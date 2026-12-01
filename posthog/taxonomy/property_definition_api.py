@@ -3,6 +3,7 @@ import uuid
 import hashlib
 import functools
 import dataclasses
+from contextlib import nullcontext
 from typing import Any, Optional, Self, Union, cast
 
 from django.core.cache import cache
@@ -39,6 +40,7 @@ from posthog.settings import EE_AVAILABLE
 from posthog.taxonomy.definition_listing import (
     DEFINITION_LIST_STATEMENT_TIMEOUT_MS,
     DefinitionListTimedOut,
+    definition_list_select_column,
     definition_read_db_alias,
 )
 from posthog.taxonomy.definition_search import search_plan
@@ -50,10 +52,13 @@ from posthog.taxonomy.taxonomy import (
 )
 from posthog.utils import relative_date_parse
 
-from products.event_definitions.backend.models import EventProperty, PropertyDefinition
+from products.event_definitions.backend.facade.api import get_definition_metadata, lock_definition_for_delete
+from products.event_definitions.backend.models import EventProperty, PropertyDefinition, PropertyDefinitionMetadata
 from products.event_definitions.backend.models.property_definition import effective_project_id_expr
 
 tracer = trace.get_tracer(__name__)
+
+_METADATA_TABLE = PropertyDefinitionMetadata._meta.db_table
 
 # list of all event properties defined in the taxonomy, that don't start with $
 EXCLUDED_EVENT_CORE_PROPERTIES = [
@@ -550,12 +555,9 @@ class QueryContext:
     def with_verified_filter(self, verified: Optional[bool], use_enterprise_taxonomy: bool) -> Self:
         if verified is not None and use_enterprise_taxonomy:
             if verified:
-                verified_filter = " AND ee_enterprisepropertydefinition.verified = true"
+                verified_filter = f" AND {_METADATA_TABLE}.verified = true"
             else:
-                verified_filter = (
-                    " AND (ee_enterprisepropertydefinition.verified IS NULL"
-                    " OR ee_enterprisepropertydefinition.verified = false)"
-                )
+                verified_filter = f" AND ({_METADATA_TABLE}.verified IS NULL OR {_METADATA_TABLE}.verified = false)"
             return dataclasses.replace(
                 self,
                 excluded_properties_filter=(
@@ -568,7 +570,7 @@ class QueryContext:
 
     def with_hidden_filter(self, exclude_hidden: bool, use_enterprise_taxonomy: bool) -> Self:
         if exclude_hidden and use_enterprise_taxonomy:
-            hidden_filter = " AND (ee_enterprisepropertydefinition.hidden IS NULL OR ee_enterprisepropertydefinition.hidden = false)"
+            hidden_filter = f" AND ({_METADATA_TABLE}.hidden IS NULL OR {_METADATA_TABLE}.hidden = false)"
             return dataclasses.replace(
                 self,
                 excluded_properties_filter=(
@@ -596,8 +598,8 @@ class QueryContext:
             },
         )
 
-    def as_sql(self, order_by_verified: bool):
-        verified_ordering = "ee_enterprisepropertydefinition.verified DESC NULLS LAST," if order_by_verified else ""
+    def as_sql(self, order_by_verified: bool) -> str:
+        verified_ordering = f"{_METADATA_TABLE}.verified DESC NULLS LAST," if order_by_verified else ""
         length_ordering = (
             f"length({self.property_definition_table}.name) ASC," if self.order_by_search_relevance else ""
         )
@@ -812,12 +814,9 @@ class PropertyDefinitionViewSet(
                 # Prevent fetching deprecated `tags` field. Tags are separately fetched in TaggedItemSerializerMixin
                 property_definition_fields = ", ".join(
                     [
-                        f'{f.cached_col.alias}."{f.column}"'
+                        definition_list_select_column(f, PropertyDefinition, _METADATA_TABLE)
                         for f in enterprise_model._meta.get_fields()
-                        if isinstance(f, Field)
-                        and f.column is not None
-                        and f.column not in ["deprecated_tags", "tags"]
-                        and hasattr(f, "cached_col")
+                        if isinstance(f, Field) and f.column is not None and f.column not in ["deprecated_tags", "tags"]
                     ]
                 )
 
@@ -856,7 +855,8 @@ class PropertyDefinitionViewSet(
                 QueryContext(
                     project_id=self.project_id,
                     table=(
-                        "posthog_propertydefinition LEFT JOIN ee_enterprisepropertydefinition ON posthog_propertydefinition.id=ee_enterprisepropertydefinition.propertydefinition_ptr_id"
+                        f"posthog_propertydefinition LEFT JOIN {_METADATA_TABLE}"
+                        f" ON {_METADATA_TABLE}.property_definition_id = posthog_propertydefinition.id"
                         if EE_AVAILABLE
                         else "posthog_propertydefinition"
                     ),
@@ -935,7 +935,7 @@ class PropertyDefinitionViewSet(
         user = self.request.user if self.request.user.is_authenticated else None
         return get_restricted_property_names(team_id=self.team_id, user=user, property_type=pd_type)
 
-    def safely_get_object(self, queryset):
+    def safely_get_object(self, queryset: QuerySet) -> PropertyDefinition:
         id = self.kwargs["id"]
         # A non-UUID lookup (e.g. the literal "undefined" from a link built without a saved
         # definition id) would raise a ValueError deep in the ORM and surface as a 500. Return a
@@ -949,24 +949,15 @@ class PropertyDefinitionViewSet(
             id=id,
             effective_project_id=self.project_id,
         )
-        if EE_AVAILABLE:
-            from ee.models.property_definition import EnterprisePropertyDefinition
+        if not EE_AVAILABLE or self.action == "destroy":
+            return non_enterprise_property
 
-            enterprise_property = (
-                EnterprisePropertyDefinition.objects.alias(effective_project_id=effective_project_id_expr())
-                .filter(id=id, effective_project_id=self.project_id)
-                .first()
-            )
-            if enterprise_property:
-                return enterprise_property
-            # Lazy-create enterprise row if it doesn't exist
-            new_enterprise_property = EnterprisePropertyDefinition(
-                propertydefinition_ptr_id=non_enterprise_property.id, description=""
-            )
-            new_enterprise_property.__dict__.update(non_enterprise_property.__dict__)
-            new_enterprise_property.save()
-            return new_enterprise_property
-        return non_enterprise_property
+        from ee.models.property_definition import EnterprisePropertyDefinition
+
+        metadata = get_definition_metadata("property", [non_enterprise_property.id]).get(
+            str(non_enterprise_property.id)
+        )
+        return EnterprisePropertyDefinition.from_metadata(non_enterprise_property, metadata)
 
     @extend_schema(parameters=[PropertyDefinitionQuerySerializer])
     def list(self, request, *args, **kwargs):
@@ -1164,7 +1155,9 @@ class PropertyDefinitionViewSet(
     def destroy(self, request: request.Request, *args: Any, **kwargs: Any) -> response.Response:
         instance: PropertyDefinition = self.get_object()
         instance_id = str(instance.id)
-        self.perform_destroy(instance)
+        # Without ee there are no ee rows and no metadata copies to wait for
+        with lock_definition_for_delete("property", instance.id) if EE_AVAILABLE else nullcontext():
+            self.perform_destroy(instance)
         report_user_action(
             request.user,
             "property definition deleted",

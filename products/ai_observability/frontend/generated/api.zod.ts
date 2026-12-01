@@ -10,6 +10,24 @@
 import * as zod from 'zod'
 
 /**
+ * A read that writes nothing: when each error first occurred, checked from 30 days before the date range to
+ * its end. It takes the keys in the body because a page of them does not fit in a query string. Send the date
+ * range and the test account switch of the list the keys came from. The check ignores the list's other
+ * filters.
+ */
+export const aiObservabilityErrorsFirstSeenCreateBodyKeysItemMax = 65536
+
+export const aiObservabilityErrorsFirstSeenCreateBodyKeysMax = 100
+
+export const AiObservabilityErrorsFirstSeenCreateBody = /* @__PURE__ */ zod.object({
+    keys: zod
+        .array(zod.string().max(aiObservabilityErrorsFirstSeenCreateBodyKeysItemMax))
+        .min(1)
+        .max(aiObservabilityErrorsFirstSeenCreateBodyKeysMax)
+        .describe('Up to 100 error keys, as the errors list hands them out.'),
+})
+
+/**
  * Mark a check as not applicable to this project.
  */
 export const AiObservabilityInstrumentationChecklistDismissCreateBody = /* @__PURE__ */ zod.object({
@@ -641,6 +659,40 @@ export const AiObservabilityOfflineExperimentsUploadCreateBody = /* @__PURE__ */
 })
 
 /**
+ * When each person on a page was first seen, from the lookback bound to the end of the date range. A read,
+ * sent as a POST because a page of ids may not fit in a query string.
+ */
+export const aiObservabilityPeopleFirstSeenCreateBodyPersonIdsMax = 100
+
+export const AiObservabilityPeopleFirstSeenCreateBody = /* @__PURE__ */ zod.object({
+    date_from: zod
+        .string()
+        .optional()
+        .describe(
+            'Start of the date range, as an ISO 8601 date or datetime, a relative date such as -24h or -7d, or all for the past year. Defaults to seven days ago.'
+        ),
+    date_to: zod
+        .string()
+        .optional()
+        .describe(
+            'End of the date range, as an ISO 8601 date or datetime or a relative date. A date without a time includes that whole day. Defaults to now.'
+        ),
+    filter_test_accounts: zod
+        .boolean()
+        .nullish()
+        .describe(
+            "Whether to leave out events from the project's test accounts. Defaults to the project's own setting for filtering test accounts."
+        ),
+    person_ids: zod
+        .array(zod.uuid())
+        .min(1)
+        .max(aiObservabilityPeopleFirstSeenCreateBodyPersonIdsMax)
+        .describe(
+            'The UUIDs of the people on a page of the list, from 1 to 100. Items come back in this order, once per person.'
+        ),
+})
+
+/**
  * The person each session on a page ran for, which is its first trace's person, labeled by the project's
  * display name properties. A read, sent as a POST because a page of session ids may not fit in a query string.
  */
@@ -674,6 +726,46 @@ export const AiObservabilitySessionsPreviewsCreateBody = /* @__PURE__ */ zod.obj
         .describe(
             'The IDs of the sessions on a page of the list, from 1 to 100. Items come back in this order, once per ID. A session ID is at most 400 characters, the longest the sessions list hands out.'
         ),
+})
+
+/**
+ * A read that writes nothing: how many times each trace called the tool in the date range and failed, with
+ * the latest of each. It takes the trace ids in the body because a page of them does not fit in a query string.
+ * Send the filters of the list the tool came from.
+ */
+export const aiObservabilityToolsTraceCallsCreateBodyKeyMax = 65536
+
+export const aiObservabilityToolsTraceCallsCreateBodyTraceIdsItemMax = 65536
+
+export const aiObservabilityToolsTraceCallsCreateBodyTraceIdsMax = 100
+
+export const AiObservabilityToolsTraceCallsCreateBody = /* @__PURE__ */ zod.object({
+    key: zod
+        .string()
+        .max(aiObservabilityToolsTraceCallsCreateBodyKeyMax)
+        .describe("The tool's key, as the tools list hands it out."),
+    trace_ids: zod
+        .array(zod.string().max(aiObservabilityToolsTraceCallsCreateBodyTraceIdsItemMax))
+        .min(1)
+        .max(aiObservabilityToolsTraceCallsCreateBodyTraceIdsMax)
+        .describe('Up to 100 trace ids, as the traces list hands them out.'),
+})
+
+/**
+ * A read that writes nothing: the share of the date range's traces that called each tool. It takes the keys
+ * in the body because a page of them does not fit in a query string. Send the filters of the list the keys came
+ * from.
+ */
+export const aiObservabilityToolsTraceSharesCreateBodyKeysItemMax = 65536
+
+export const aiObservabilityToolsTraceSharesCreateBodyKeysMax = 100
+
+export const AiObservabilityToolsTraceSharesCreateBody = /* @__PURE__ */ zod.object({
+    keys: zod
+        .array(zod.string().max(aiObservabilityToolsTraceSharesCreateBodyKeysItemMax))
+        .min(1)
+        .max(aiObservabilityToolsTraceSharesCreateBodyKeysMax)
+        .describe('Up to 100 tool keys, as the tools list hands them out.'),
 })
 
 /**

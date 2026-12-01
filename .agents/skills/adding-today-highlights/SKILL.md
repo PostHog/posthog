@@ -1,13 +1,13 @@
 ---
 name: adding-today-highlights
-description: Add a "For you today" highlight source, the rule that turns a product's facts into items on the Today home page (firing alerts, flags that lose reach, ticket SLA breaches, workflow failures). Use when asked to "add a Today highlight", "show X in For you today", "surface X on the home page", or when changing an existing source's query, thresholds, copy or icon. Covers where the rule and its declaration live, the Today facade contract, scopes, caching, ranking inputs, tests, and the frontend icon.
+description: Add a "For you today" highlight source, the rule that turns a product's facts into items on the Today home page (firing alerts, flags that lose reach, ticket SLA breaches, workflow failures). Use when asked to "add a Today highlight", "show X in For you today", "surface X on the home page", or when changing an existing source's query, thresholds, copy or icon. Covers where the rule and its declaration live, the highlights facade contract, scopes, caching, ranking inputs, tests, and the frontend icon.
 ---
 
 # Adding a Today highlight source
 
 Today ranks facts that other products find and shows the best few in "For you today".
 The product that owns the data owns its source: the query, the thresholds, and the copy.
-Today owns the contract, the ranking, the shared helpers, and its own pulse (routine and key-metric tiles, pinned numbers, home dashboard).
+The foundation product `products/highlights/` owns the contract and the shared helpers. Today owns the ranking, the trend detection, and its own pulse (routine and key-metric tiles, pinned numbers, home dashboard).
 
 **A source lives in its own product, never in `products/today/`.**
 Today has no list of sources to edit. It finds each product's declaration by module name.
@@ -22,7 +22,7 @@ Today has no list of sources to edit. It finds each product's declaration by mod
    ```python
    """<Product>'s sources for the "For you today" list. Today finds this module by name."""
 
-   from products.today.backend.facade.contracts import HighlightSource
+   from products.highlights.backend.facade.contracts import HighlightSource
 
    from ..today_highlights import find_stale_things
 
@@ -38,11 +38,11 @@ Today has no list of sources to edit. It finds each product's declaration by mod
 
 ## Contract
 
-Import only from Today's facade:
+Import only from the highlights facade, never from `products.today` outside tests. An import of Today closes a package cycle with every product that Today reads, and Hoglint fails CI:
 
 - `facade/contracts.py`: `HighlightCandidate`, `HighlightFindings`, `HighlightContext`, `HighlightSource`, `HighlightMetric`, `DailyValueNotReady`
 - `facade/enums.py`: `HighlightLabel`, `HighlightUnit`, `HighlightInterval`
-- `facade/highlight_helpers.py`: number and text formatting, `uses_product`, and trend detection
+- `facade/api.py`: number and text formatting (`human`, `exact`, `users`, `short`) and `uses_product`
 
 Rules that are easy to get wrong:
 

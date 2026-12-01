@@ -206,6 +206,16 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "updated_at": "The time the bank account was last updated.",
         },
     },
+    "bank_establishments": {
+        "description": "A bank establishment, the bank behind a bank account.",
+        "docs_url": f"{_REFERENCE}/getbankestablishments",
+        "columns": {
+            "id": "The bank establishment identifier.",
+            "name": "The bank establishment name.",
+            "created_at": "The time the bank establishment was created.",
+            "updated_at": "The time the bank establishment was last updated.",
+        },
+    },
     "journals": {
         "description": "An accounting journal of the company.",
         "docs_url": f"{_REFERENCE}/getjournals",
@@ -340,6 +350,33 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "status": "The payment status.",
             "created_at": "The time the payment was created.",
             "updated_at": "The time the payment was last updated.",
+        },
+    },
+    "customer_invoice_installments": {
+        "description": "A scheduled payment installment of a customer invoice.",
+        "docs_url": f"{_REFERENCE}/getcustomerinvoiceinstallments",
+        "columns": {
+            "id": "The installment identifier.",
+            "customer_invoice_id": "The identifier of the customer invoice the installment belongs to.",
+            "deadline": "The payment deadline of the installment.",
+            "amount": "The total value of the installment, in euros.",
+            "currency_amount": "The total value of the installment, in the currency of the invoice.",
+            "currency": "The currency of the invoice.",
+            "remaining_amount_with_tax": "The amount with VAT that is still to pay for the installment to count as paid.",
+            "status": "The installment status: upcoming, late, paid, waiting_funds or cancelled.",
+            "payment_methods": "The payment methods accepted for the installment.",
+        },
+    },
+    "customer_invoice_comments": {
+        "description": "A comment in the Comments section of a customer invoice.",
+        "docs_url": f"{_REFERENCE}/getcustomerinvoicecomments",
+        "columns": {
+            "id": "The comment identifier.",
+            "customer_invoice_id": "The identifier of the customer invoice the comment belongs to.",
+            "content": "The plain text of the comment.",
+            "user": "The first and last name of the author, or null when a user did not write the comment.",
+            "created_at": "The time the comment was added.",
+            "updated_at": "The time the comment was last updated.",
         },
     },
     "supplier_invoice_lines": {
