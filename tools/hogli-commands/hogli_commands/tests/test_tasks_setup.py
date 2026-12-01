@@ -320,6 +320,18 @@ def test_secrets_never_reach_the_output(sandbox: Sandbox, args: tuple[str, ...])
     assert not [secret for secret in _SECRETS if secret in result.stdout + result.stderr]
 
 
+@pytest.mark.parametrize("mode", ["--non-interactive", "--json"])
+def test_token_from_stdin_is_written_without_minting_or_printing_it(sandbox: Sandbox, mode: str) -> None:
+    sandbox.write(".env", f"SANDBOX_AI_GATEWAY_DEV_TOKEN={_OLD_TOKEN}\n")
+
+    result = sandbox.run("--yes", mode, "--token-stdin", answer=f"{_NEW_TOKEN}\n")
+
+    assert result.exit_code == 0, result.output
+    assert env_file.values(sandbox.read(".env"))["SANDBOX_AI_GATEWAY_DEV_TOKEN"] == [_NEW_TOKEN]
+    assert sandbox.minted == []
+    assert not [secret for secret in _SECRETS if secret in result.stdout + result.stderr]
+
+
 @pytest.mark.parametrize(
     "args,terminal,message",
     [

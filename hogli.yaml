@@ -1294,6 +1294,9 @@ environment:
     sandbox:
         bin_script: sandbox
         description: Manage isolated dev sandboxes
+    tasks:funnel:
+        click: hogli_commands.tasks.funnel:tasks_funnel
+        description: Expose your dev stack to Modal task sandboxes through a token-gated Tailscale Funnel (up, down, status)
     start:stripe:mock:
         bin_script: start-stripe-mock
         description: 'Start the local Stripe mock API server'
