@@ -2488,7 +2488,7 @@ Re-audited 2026-11-19 against <https://docs.browse.ai/api/llms.txt>: no new gaps
 
 ## Browserbase — **thin**
 
-Today (6): `agent_runs`, `agents`, `project_usage`, `projects`, `session_logs`, `sessions`
+Today (10): `agent_run_messages`, `agent_runs`, `agents`, `downloads`, `function_invocations`, `functions`, `project_usage`, `projects`, `session_logs`, `sessions`
 
 Diffed against: <https://docs.browserbase.com/reference/api/openapi.v1.yaml>
 
@@ -2496,15 +2496,15 @@ Diffed against: <https://docs.browserbase.com/reference/api/openapi.v1.yaml>
 - [x] `GET /v1/sessions/{id}/logs` — per-session request/action log lines; the event-grain data behind every session (high)
 - [x] `GET /v1/agents/runs` — agent run outcomes, status and duration — the core analytical object of the agent platform (high)
 - [x] `GET /v1/agents` — lookup resolving the agentId referenced by every run (high)
-- [ ] `GET /v1/agents/runs/{runId}/messages` — per-run message transcript, the step-level detail under a run (medium)
-- [ ] `GET /v1/contexts` — lookup resolving the contextId (persistent browser profile) attached to sessions (medium)
-- [ ] `GET /v1/functions and GET /v1/functions/versions/{id}/invocations` — deployed function inventory plus per-invocation records for reliability and cost analysis (medium)
-- [ ] `GET /v1/downloads` — artifacts produced by sessions, joinable to the session table (medium)
+- [x] `GET /v1/agents/runs/{runId}/messages` — per-run message transcript, the step-level detail under a run (medium)
+- [ ] `GET /v1/contexts` — lookup resolving the contextId (persistent browser profile) attached to sessions (medium). Skipped: the v1 spec has no list route, only `GET /v1/contexts/{id}`, and a per-session fetch would repeat the same context once for every session that uses it.
+- [x] `GET /v1/functions and GET /v1/functions/versions/{id}/invocations` — deployed function inventory plus per-invocation records for reliability and cost analysis (medium)
+- [x] `GET /v1/downloads` — artifacts produced by sessions, joinable to the session table (medium)
 - [ ] `GET /v1/sessions/{id}/replays and /v1/sessions/{id}/recording` — per-page replay metadata and timings for a session (low)
 - [ ] `GET /v1/functions/builds and /v1/functions/builds/{id}/logs` — build history and failure diagnostics for deployed functions (low)
 - [ ] `GET /v1/sessions/{id}/uploads` — files pushed into a session, completing the session artifact picture (low)
 
-Note: Fetched the official OpenAPI v1 spec (124KB, 38 paths). The agent platform (/v1/agents and /v1/agents/runs), per-project usage and per-session logs are now synced. What remains is the functions control plane, session artifacts (downloads, uploads, replays) and the contexts lookup. Every Browserbase endpoint is full refresh: only the agent endpoints accept a time filter, and it filters on creation time while the rows keep changing afterwards.
+Note: Fetched the official OpenAPI v1 spec (124KB, 38 paths). The agent platform (/v1/agents, /v1/agents/runs and run messages), per-project usage, per-session logs and downloads, functions and function invocations are now synced. What remains is function builds, session uploads and replays, and the contexts lookup, which has no list route. Every Browserbase endpoint is full refresh: the agent endpoints filter on creation time while the rows keep changing afterwards, and the downloads filter applies per session, so it saves no requests.
 
 ## BrowserUse — adequate
 
