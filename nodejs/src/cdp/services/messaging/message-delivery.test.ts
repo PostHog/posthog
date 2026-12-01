@@ -29,6 +29,7 @@ type DeliveryRow = {
     attempts: number
     provider_message_id: string | null
     job_id: string
+    settled_at: string
 }
 
 describe('MessageDelivery', () => {
@@ -110,7 +111,7 @@ describe('MessageDelivery', () => {
 
     const rowOf = async (messageId: string): Promise<DeliveryRow | undefined> => {
         const result = await pool.query<DeliveryRow>(
-            `SELECT state, unknown_by, failed_reason, attempts, provider_message_id, job_id
+            `SELECT state, unknown_by, failed_reason, attempts, provider_message_id, job_id, settled_at
              FROM cyclotron_email_deliveries WHERE message_id = $1`,
             [messageId]
         )
@@ -276,7 +277,7 @@ describe('MessageDelivery', () => {
             ['sent', ACCEPTED, 'sent', 'sent'],
             ['failed', REFUSED, 'failed', 'failed'],
             ['not_sent is ignored', THROTTLED, 'unknown', 'settle_missed'],
-            ['unknown keeps the observer as its writer', UNKNOWN, 'unknown', 'unknown'],
+            ['unknown keeps the observer as its writer and its settle time', UNKNOWN, 'unknown', 'unknown'],
         ])('%s', async (_name, lateOutcome, expectedState, countedAs) => {
             const messageId = uuidv7()
             const ownerSes = heldProvider()
@@ -287,14 +288,17 @@ describe('MessageDelivery', () => {
             await Promise.race([ownerSes.started, owner])
             await delivery('enforce').deliverOnce(await attemptFor(messageId), provider(ACCEPTED).call)
             const countedBefore = await countOf({ mode: 'enforce', would: 'send', result: countedAs })
+            const observerSettledAt = (await rowOf(messageId))?.settled_at
 
             ownerSes.answer(lateOutcome)
             await owner
 
-            expect(await rowOf(messageId)).toMatchObject({
+            const row = await rowOf(messageId)
+            expect(row).toMatchObject({
                 state: expectedState,
                 unknown_by: expectedState === 'unknown' ? 'observer' : null,
             })
+            expect(row?.settled_at === observerSettledAt).toBe(expectedState === 'unknown')
             expect(await countOf({ mode: 'enforce', would: 'send', result: countedAs })).toBe(countedBefore + 1)
         })
     })
@@ -568,6 +572,7 @@ describe('MessageDelivery', () => {
                     ses.call
                 )
                 expect(result).toMatchObject(expected)
+                expect(readRefused.stats.requested).toBe(2)
             } finally {
                 await readRefused.pool.end()
             }
