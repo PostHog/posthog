@@ -2,6 +2,7 @@ import { z } from 'zod'
 
 import type { MenuAction } from '../../menu/menuAction'
 import type { PanelMenuContext } from '../core/panelDefinition'
+import { CLICK_MENU, CLICK_NONE, type ChartClickAction } from './chartClick'
 import type { ChartConfig } from './chartSpec'
 import type { VizSpec } from './vizTypes'
 
@@ -60,7 +61,41 @@ function optionActions(
  * The chart's own menu entries: a "Chart type" submenu that switches the kind of chart, and the options the current
  * kind declares in its schema. Switching kind keeps the query and drops options the new kind does not have.
  */
-export function chartMenuActions(vizTypes: VizSpec[], context: PanelMenuContext<ChartConfig>): MenuAction[] {
+function clickChoiceAction(
+    clickActions: ChartClickAction[],
+    defaultClick: string | undefined,
+    { panel, setConfig, disabledReason }: PanelMenuContext<ChartConfig>
+): MenuAction {
+    const choices = [
+        { key: CLICK_NONE, label: 'Nothing' },
+        { key: CLICK_MENU, label: 'Show menu' },
+        ...clickActions.map(({ key, label }) => ({ key, label })),
+    ]
+    const current = panel.config.click ?? defaultClick ?? CLICK_NONE
+    return {
+        key: 'chart-click',
+        group: 'display',
+        choice: true,
+        label: 'On click',
+        dataAttr: 'dashboard-v2-chart-click',
+        disabledReason,
+        submenu: choices.map((choice) => ({
+            key: choice.key,
+            label: choice.label,
+            dataAttr: `dashboard-v2-chart-click-${choice.key}`,
+            disabledReason,
+            checked: current === choice.key,
+            onSelect: () => setConfig({ ...panel.config, click: choice.key }),
+        })),
+    }
+}
+
+export function chartMenuActions(
+    vizTypes: VizSpec[],
+    context: PanelMenuContext<ChartConfig>,
+    clickActions: ChartClickAction[] = [],
+    defaultClick?: string
+): MenuAction[] {
     const { panel, setConfig, disabledReason } = context
     const current = vizTypes.find((viz) => viz.type === panel.config.viz.type)
     const actions: MenuAction[] = [
@@ -81,6 +116,9 @@ export function chartMenuActions(vizTypes: VizSpec[], context: PanelMenuContext<
             })),
         },
     ]
+    if (current?.clickable && clickActions.length > 0) {
+        actions.push(clickChoiceAction(clickActions, defaultClick, context))
+    }
     const options = current ? optionActions(current, context) : []
     if (options.length > 0) {
         actions.push({
