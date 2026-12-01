@@ -132,6 +132,12 @@ return (
 )
 ```
 
+A chart can override what applies to it alone, in its `config`:
+
+- `timeOverride` replaces the time range around it, and the picker no longer changes it.
+- `filterOverrides: { values }` adds its own filters to the dashboard's, and `replace: true` uses only its own.
+- `ignoredFilterTypes` drops kinds of filter last, after the overrides.
+
 With no `filters`, `timeRange`, `refresh` or `history`, the dashboard shows no filter bar, picker, refresh button or undo.
 With no `onEdit`, it is read-only. With no `onActiveTabChange`, it keeps the shown tab itself.
 
@@ -154,7 +160,7 @@ const errorRate = {
 </FiltersContext.Provider>
 ```
 
-- Wrap it in `FiltersContext` only to give a time range or filters. Without it, the query runs on the range saved in it.
+- Wrap it in `FiltersContext` only to give a time range or filters. Without it, the query runs on the panel's `timeOverride`.
 - Wrap it in `PanelHostContext` only to pass a refresh count down.
 - A tile menu takes `actions` for what the tile does to itself. A tile on its own leaves out `placementActions`, which move or remove it in a grid.
 

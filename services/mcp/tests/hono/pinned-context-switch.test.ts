@@ -96,6 +96,19 @@ const mswServer = setupServer(
         recordApiPath(request)
         return HttpResponse.json({})
     }),
+    // Tool calls also read these in the background, and no test here depends on the answer.
+    // A 404 fails each read at once. An unanswered read goes to the real network instead,
+    // where it fails and retries with backoff on every call.
+    ...[
+        'signals/inbox_status',
+        'data_catalog/metric_availability',
+        'business_knowledge/sources/availability',
+        'releases/flag_suggestions',
+    ].map((path) =>
+        http.get(`*/api/projects/:projectId/${path}/`, () =>
+            HttpResponse.json({ detail: 'Not found.' }, { status: 404 })
+        )
+    ),
     ...handlers,
     contextMillHandler
 )

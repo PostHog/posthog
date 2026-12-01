@@ -5107,7 +5107,9 @@
         },
         "input": {
             "aliases": {},
-            "casts": {},
+            "casts": {
+                "dateRange": "castObjectToJsonString"
+            },
             "validators": []
         }
     },
@@ -5184,7 +5186,9 @@
         },
         "input": {
             "aliases": {},
-            "casts": {},
+            "casts": {
+                "dateRange": "castObjectToJsonString"
+            },
             "validators": []
         }
     },
@@ -7995,7 +7999,10 @@
             "textInclude": []
         },
         "input": {
-            "aliases": {},
+            "aliases": {
+                "id": ["document_id"],
+                "around_ordinal": ["ordinal"]
+            },
             "casts": {},
             "validators": []
         }
@@ -10744,6 +10751,83 @@
                 "kind": "list",
                 "baseUrl": "/code-review"
             },
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
+    "code-review-approvals-project-settings-get": {
+        "name": "code-review-approvals-project-settings-get",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "GET",
+            "path": "/api/projects/{project_id}/code_review/approvals/project_settings/",
+            "pathParams": [],
+            "fallbacks": [],
+            "query": null,
+            "body": null,
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
+    "code-review-approvals-project-settings-update": {
+        "name": "code-review-approvals-project-settings-update",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "PATCH",
+            "path": "/api/projects/{project_id}/code_review/approvals/project_settings/",
+            "pathParams": [],
+            "fallbacks": [],
+            "query": null,
+            "body": [
+                {
+                    "param": "broadcast_enabled",
+                    "key": "broadcast_enabled"
+                },
+                {
+                    "param": "broadcast_slack_channel_id",
+                    "key": "broadcast_slack_channel_id"
+                },
+                {
+                    "param": "broadcast_slack_channel_name",
+                    "key": "broadcast_slack_channel_name"
+                }
+            ],
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
             "agentNote": null,
             "informational": null,
             "textInclude": []
@@ -41827,7 +41911,7 @@
             "list": false,
             "filter": {
                 "kind": "pick",
-                "fields": ["results"],
+                "fields": ["results", "hasMore", "nextCursor"],
                 "selectable": false
             },
             "stripNulls": false,
@@ -43786,7 +43870,15 @@
             "list": false,
             "filter": null,
             "stripNulls": false,
-            "enrich": null,
+            "enrich": {
+                "kind": "item",
+                "baseUrl": "/inbox",
+                "joiner": "/",
+                "prefix": "scouts/",
+                "field": "skill_name",
+                "suffix": "",
+                "source": "result"
+            },
             "agentNote": null,
             "informational": null,
             "textInclude": []
@@ -43956,8 +44048,8 @@
                 "kind": "item",
                 "baseUrl": "/inbox",
                 "joiner": "/",
-                "prefix": "",
-                "field": "id",
+                "prefix": "scouts/",
+                "field": "skill_name",
                 "suffix": "",
                 "source": "result"
             },
@@ -46960,8 +47052,8 @@
                 "kind": "item",
                 "baseUrl": "/inbox",
                 "joiner": "/",
-                "prefix": "",
-                "field": "id",
+                "prefix": "scouts/",
+                "field": "skill_name",
                 "suffix": "",
                 "source": "result"
             },
