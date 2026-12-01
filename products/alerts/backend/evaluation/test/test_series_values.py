@@ -343,6 +343,8 @@ class TestSeriesValuesShadowForAlerts(ClickhouseTestMixin, APIBaseTest):
         ):
             ensure.side_effect = OperationalError("connection lost")
             checked = _platform_check(alert)
+        ensure.assert_called_once()
+        assert ensure.call_args.kwargs["run_inserts"] is False
         assert checked.value == 3
         assert self._jobs() == 0
 
