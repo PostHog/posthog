@@ -12,6 +12,7 @@ from collections.abc import Iterator
 
 from django.conf import settings
 from django.db import transaction
+from django.utils import timezone
 
 import aiohttp
 import pyarrow as pa
@@ -23,6 +24,8 @@ from structlog.contextvars import bind_contextvars
 from structlog.types import FilteringBoundLogger
 from temporalio import activity
 from temporalio.exceptions import ApplicationError
+
+from posthog.schema import HogQLQueryModifiers
 
 from posthog.hogql import ast
 from posthog.hogql.constants import HogQLGlobalSettings, LimitContext
@@ -66,6 +69,7 @@ from products.data_modeling.backend.facade.api import (
     WritePlan,
     clear_incremental_state,
     describe_ast_settings,
+    deserialize_watermark,
     duplicate_output_columns,
     duplicate_output_columns_message,
     get_incremental_state,
@@ -78,13 +82,31 @@ from products.data_modeling.backend.facade.api import (
     set_incremental_state,
     wrap_with_incremental_guard,
 )
+from products.data_modeling.backend.facade.contracts import IncrementalConfig, IncrementalKeyValue, IncrementalState
 from products.data_modeling.backend.facade.modeling import bounded_resolver_factory_for_view
 from products.data_modeling.backend.facade.models import DataModelingJob, DataWarehouseSavedQuery, Node, NodeType
 from products.data_modeling.backend.facade.system_tables import DATA_MODELING_ALLOWED_SYSTEM_TABLES
+from products.data_modeling.backend.logic.incremental import finish_first_build, start_first_build
+from products.data_modeling.backend.logic.incremental_eligibility import key_filter_reaches_source
+from products.data_modeling.backend.logic.incremental_filter import ungrouped_key_rows
+from products.data_modeling.backend.logic.incremental_windows import (
+    FAST_WINDOW,
+    WindowSpan,
+    advance,
+    fits_in_one_window,
+    initial_span,
+    integer_span,
+    precedes,
+    search_lower_bound,
+    skip_empty_ranges,
+    temporal_span_for,
+    windowed_materialization_enabled,
+)
 from products.data_modeling.backend.temporal.activities.incremental_write import (
     DuplicateUniqueKeyError,
     IncrementalWriteError,
     SchemaDriftError,
+    UniqueKeyCapError,
     UniqueKeyTracker,
     assert_schema_matches,
     max_of,
@@ -510,6 +532,17 @@ async def _write_empty_parquet_for_zero_rows(table_uri: str, schema: pa.Schema, 
     return file_uri
 
 
+def _materialization_database(team: Team, modifiers: HogQLQueryModifiers) -> Database:
+    # Userless materialization context; bypass warehouse HogQL access control so the model query
+    # can resolve its source tables/views.
+    return Database.create_for(
+        team=team,
+        modifiers=modifiers,
+        bypass_warehouse_access_control=True,
+        allowed_system_tables=DATA_MODELING_ALLOWED_SYSTEM_TABLES,
+    )
+
+
 @contextlib.contextmanager
 def _span_kept_out_of_context(name: str) -> Iterator[trace.Span]:
     span = tracer.start_span(name)
@@ -524,25 +557,29 @@ def _span_kept_out_of_context(name: str) -> Iterator[trace.Span]:
 
 
 async def hogql_table(
-    query: str,
+    query: "str | ast.SelectQuery | ast.SelectSetQuery",
     team: Team,
     logger: FilteringBoundLogger,
     view_name: str | None = None,
     window: "IncrementalWindow | None" = None,
     progress: "_AttemptProgress | None" = None,
+    on_query_start: typing.Callable[[], None] | None = None,
 ):
     with _hogql_errors_as_customer_errors():
-        async for batch_with_types in _hogql_table_batches(query, team, logger, view_name, window, progress):
+        async for batch_with_types in _hogql_table_batches(
+            query, team, logger, view_name, window, progress, on_query_start
+        ):
             yield batch_with_types
 
 
 async def _hogql_table_batches(
-    query: str,
+    query: "str | ast.SelectQuery | ast.SelectSetQuery",
     team: Team,
     logger: FilteringBoundLogger,
     view_name: str | None = None,
     window: "IncrementalWindow | None" = None,
     progress: "_AttemptProgress | None" = None,
+    on_query_start: typing.Callable[[], None] | None = None,
 ):
     """Execute a HogQL query and yield batches of results.
 
@@ -550,10 +587,19 @@ async def _hogql_table_batches(
     else happens. Its guard goes on after DESCRIBE, once the columns carry the names ClickHouse
     gives them, and before the arrow type-conversion wrapper below re-wraps the node, so the
     guard's column reference still resolves against the user's own output.
+
+    A query passed as a syntax tree runs as given. ``on_query_start`` is called once the read holds a
+    ClickHouse slot, so a deadline it starts does not count the wait for that slot.
     """
-    if window is not None:
+    if not isinstance(query, str):
+        query_node = query
+    elif window is not None:
         query_node = narrow_to_incremental_window(
-            parse_select(query), incremental_key=window.incremental_key, since=window.since
+            parse_select(query),
+            incremental_key=window.incremental_key,
+            since=window.since,
+            until=window.until,
+            include_null_keys=window.include_null_keys,
         )
     else:
         query_node = parse_model_query(query)
@@ -574,14 +620,7 @@ async def _hogql_table_batches(
         limit_top_select=False,
         modifiers=modifiers,
     )
-    # Userless materialization context; bypass warehouse HogQL access control so the model query
-    # can resolve its source tables/views.
-    context.database = await database_sync_to_async_pool(Database.create_for)(
-        team=team,
-        modifiers=context.modifiers,
-        bypass_warehouse_access_control=True,
-        allowed_system_tables=DATA_MODELING_ALLOWED_SYSTEM_TABLES,
-    )
+    context.database = await database_sync_to_async_pool(_materialization_database)(team, context.modifiers)
 
     if PromptJevFinder.contains(query_node):
         # A factory of its own: the deadline is wall clock, and the jev calls between the two
@@ -685,7 +724,13 @@ async def _hogql_table_batches(
     if window is not None or has_type_to_convert:
         alias_output_columns(query_node, [column.name for column in described_columns])
     if window is not None:
-        query_node = wrap_with_incremental_guard(query_node, incremental_key=window.incremental_key, since=window.since)
+        query_node = wrap_with_incremental_guard(
+            query_node,
+            incremental_key=window.incremental_key,
+            since=window.since,
+            until=window.until,
+            include_null_keys=window.include_null_keys,
+        )
     if has_type_to_convert:
         await logger.adebug("Query has fields that need converting")
         # ClickHouse keeps a bare column's qualifier when another column takes its plain name, so it
@@ -754,6 +799,8 @@ async def _hogql_table_batches(
         _clickhouse_query_semaphore,
         get_clickhouse_client(max_block_size=CLICKHOUSE_MAX_BLOCK_SIZE_ROWS) as client,
     ):
+        if on_query_start is not None:
+            on_query_start()
         batches = []
         batches_size = 0
         yielded_results = False
@@ -807,7 +854,9 @@ async def _hogql_table_batches(
 @dataclasses.dataclass(frozen=True, kw_only=True, slots=True)
 class IncrementalWindow:
     incremental_key: str
-    since: typing.Any
+    since: IncrementalKeyValue | None
+    until: IncrementalKeyValue | None = None
+    include_null_keys: bool = False
 
 
 @dataclasses.dataclass(frozen=True, kw_only=True, slots=True)
@@ -977,12 +1026,37 @@ class _AttemptProgress:
     queries: int = 0
     query_id: str | None = None
     batch_seconds: dict[str, float] = dataclasses.field(default_factory=dict)
+    window: str | None = None
+    window_started_at: float = 0.0
+    window_rows_at_start: int = 0
+    window_seconds: dict[str, float] = dataclasses.field(default_factory=dict)
 
     def enter(self, step: str) -> None:
         now = time.monotonic()
-        self.batch_seconds[self.step] = self.batch_seconds.get(self.step, 0.0) + now - self.step_started_at
+        elapsed = now - self.step_started_at
+        self.batch_seconds[self.step] = self.batch_seconds.get(self.step, 0.0) + elapsed
+        if self.window is not None:
+            self.window_seconds[self.step] = self.window_seconds.get(self.step, 0.0) + elapsed
         self.step = step
         self.step_started_at = now
+
+    def start_window(self, window: str) -> None:
+        self.enter(self.step)
+        self.window = window
+        self.window_started_at = time.monotonic()
+        self.window_rows_at_start = self.rows
+        self.window_seconds = {}
+
+    def finish_window(self) -> str:
+        self.enter(self.step)
+        steps = ", ".join(f"{step} {seconds:.1f}s" for step, seconds in self.window_seconds.items())
+        query = f", query_id={self.query_id}" if self.query_id else ""
+        message = (
+            f"Finished window {self.window}: {self.rows - self.window_rows_at_start:,} rows "
+            f"in {time.monotonic() - self.window_started_at:.1f}s ({steps}){query}"
+        )
+        self.window = None
+        return message
 
     def next_query_id(self) -> str:
         self.queries += 1
@@ -1001,8 +1075,9 @@ class _AttemptProgress:
         in_step = time.monotonic() - self.step_started_at
         batch_word = "batch" if self.batches == 1 else "batches"
         query = f", query_id={self.query_id}" if self.query_id else ""
+        window = f" in the window {self.window}" if self.window else ""
         return (
-            f"while {self.step} ({in_step:.0f}s in that step), "
+            f"while {self.step}{window} ({in_step:.0f}s in that step), "
             f"after {self.batches} {batch_word} and {self.rows:,} rows{query}"
         )
 
@@ -1288,6 +1363,555 @@ async def _materialize_incrementally(
     return row_count, live_files(delta_table)
 
 
+KEY_RANGE_ALIAS = "__ph_key_range"
+HAS_ROWS_ALIAS = "__ph_has_rows"
+# A window's reads get the ClickHouse limit plus this margin, so a stream that stops sending
+# without an error still ends and the window is retried at half its span.
+WINDOW_DEADLINE_MARGIN = dt.timedelta(minutes=5)
+FIRST_BUILD_RESUMED_REASON = "first build resumed"
+# HogQL prints a date bound as toDate(), which ClickHouse clamps to 1970-01-01, so a window cannot
+# bound a Date32 or DateTime64 key earlier than that. Such data builds in one query.
+UNIX_EPOCH = dt.datetime(1970, 1, 1, tzinfo=dt.UTC)
+
+
+class WindowCannotShrinkError(NonReportableError):
+    """A window at the smallest span still timed out or produced too many keys. A retry runs the same
+    window again, so the run fails without one and keeps the windows it already saved."""
+
+
+@frozen
+class _KeyRange:
+    minimum: IncrementalKeyValue | None
+    maximum: IncrementalKeyValue | None
+
+
+@frozen
+class _WindowPlan:
+    start: IncrementalKeyValue
+    end: IncrementalKeyValue
+    span: WindowSpan
+    first_build: bool
+    resumed_first_build: bool
+    backfill_until: int | None = None
+    backfill_span: int | None = None
+
+    @property
+    def rebuilds(self) -> bool:
+        return self.first_build or self.resumed_first_build
+
+
+@dataclasses.dataclass(frozen=False, slots=True)
+class _WrittenRows:
+    row_count: int = 0
+    watermark: IncrementalKeyValue | None = None
+    # The schema of the batch that created the table, for an empty parquet when no rows came back.
+    schema: pa.Schema | None = None
+    rows_replaced: int = 0
+
+
+def _window_deadline_seconds() -> float:
+    return HOGQL_INCREASED_MAX_EXECUTION_TIME + WINDOW_DEADLINE_MARGIN.total_seconds()
+
+
+_Read = typing.TypeVar("_Read")
+
+
+class _ReadDeadline:
+    """Bounds a query's reads from the moment it holds a ClickHouse slot. Writes run between reads
+    and outside the deadline, so a timeout never cancels a write that runs in a thread."""
+
+    def __init__(self) -> None:
+        self._when: float | None = None
+        self._scope: asyncio.Timeout | None = None
+
+    def start(self) -> None:
+        self._when = asyncio.get_running_loop().time() + _window_deadline_seconds()
+        if self._scope is not None:
+            self._scope.reschedule(self._when)
+
+    async def read(self, batches: typing.AsyncGenerator[_Read]) -> typing.AsyncGenerator[_Read]:
+        async with contextlib.aclosing(batches):
+            while True:
+                async with asyncio.timeout_at(self._when) as scope:
+                    self._scope = scope
+                    try:
+                        batch = await anext(batches)
+                    except StopAsyncIteration:
+                        return
+                    finally:
+                        self._scope = None
+                yield batch
+
+
+async def _first_batch(
+    query: ast.SelectQuery | ast.SelectSetQuery,
+    team: Team,
+    logger: FilteringBoundLogger,
+    progress: _AttemptProgress | None = None,
+) -> pa.RecordBatch | None:
+    """The first non-empty batch. The stream closes on return, so the probe gives its ClickHouse slot
+    back at once instead of when the garbage collector finds it."""
+    deadline = _ReadDeadline()
+    async with contextlib.aclosing(
+        deadline.read(hogql_table(query, team, logger, progress=progress, on_query_start=deadline.start))
+    ) as stream:
+        async for batch, ch_types in stream:
+            if batch.num_rows:
+                # ClickHouse sends a DateTime as uint32 seconds. Unconverted, a datetime key would
+                # plan integer windows.
+                return arrow_batch_transforms._transform_date_and_datetimes(batch, ch_types)
+    return None
+
+
+async def _probe_key_range(
+    hogql_query: str,
+    team: Team,
+    logger: FilteringBoundLogger,
+    incremental_key: str,
+    progress: _AttemptProgress | None = None,
+) -> _KeyRange:
+    key = ast.Field(chain=[KEY_RANGE_ALIAS, incremental_key])
+    probe = ast.SelectQuery(
+        select=[
+            ast.Alias(alias="key_min", expr=ast.Call(name="min", args=[key])),
+            ast.Alias(alias="key_max", expr=ast.Call(name="max", args=[key])),
+        ],
+        select_from=ast.JoinExpr(
+            table=ungrouped_key_rows(hogql_query, incremental_key=incremental_key), alias=KEY_RANGE_ALIAS
+        ),
+    )
+    batch = await _first_batch(probe, team, logger, progress)
+    if batch is None:
+        return _KeyRange(minimum=None, maximum=None)
+    return _KeyRange(minimum=batch.column("key_min")[0].as_py(), maximum=batch.column("key_max")[0].as_py())
+
+
+async def _sample_key(
+    hogql_query: str,
+    team: Team,
+    logger: FilteringBoundLogger,
+    incremental_key: str,
+    progress: _AttemptProgress | None = None,
+) -> IncrementalKeyValue | None:
+    key = ast.Field(chain=[KEY_RANGE_ALIAS, incremental_key])
+    sample = ast.SelectQuery(
+        select=[ast.Alias(alias="key_sample", expr=key)],
+        select_from=ast.JoinExpr(
+            table=ungrouped_key_rows(hogql_query, incremental_key=incremental_key), alias=KEY_RANGE_ALIAS
+        ),
+        where=ast.Call(name="isNotNull", args=[key]),
+        limit=ast.Constant(value=1),
+    )
+    batch = await _first_batch(sample, team, logger, progress)
+    return None if batch is None else batch.column("key_sample")[0].as_py()
+
+
+async def _has_rows(
+    hogql_query: str,
+    team: Team,
+    logger: FilteringBoundLogger,
+    incremental_key: str,
+    *,
+    since: IncrementalKeyValue | None = None,
+    until: IncrementalKeyValue | None = None,
+    progress: _AttemptProgress | None = None,
+) -> bool:
+    bounded = ungrouped_key_rows(hogql_query, incremental_key=incremental_key, since=since, until=until)
+    existence = ast.SelectQuery(
+        select=[ast.Alias(alias="hit", expr=ast.Constant(value=1))],
+        select_from=ast.JoinExpr(table=bounded, alias=HAS_ROWS_ALIAS),
+        limit=ast.Constant(value=1),
+    )
+    return await _first_batch(existence, team, logger, progress) is not None
+
+
+def _shaped_like(key: IncrementalKeyValue, instant: dt.datetime) -> dt.datetime | dt.date:
+    if isinstance(key, dt.datetime):
+        return instant if key.tzinfo is not None else instant.replace(tzinfo=None)
+    return instant.date()
+
+
+def _key_filter_reaches_source(team: Team, view_name: str, hogql_query: str, incremental_key: str) -> bool:
+    try:
+        return key_filter_reaches_source(
+            hogql_query,
+            incremental_key,
+            # The database the run reads, so an upstream materialized view stays a table here too.
+            database=_materialization_database(team, create_default_modifiers_for_team(team)),
+            resolver_factory=bounded_resolver_factory_for_view(view_name),
+        )
+    except Exception as error:
+        capture_exception(error)
+        return False
+
+
+async def _plan_windows(
+    objects: MatviewInputObjects,
+    plan: WritePlan,
+    hogql_query: str,
+    logger: FilteringBoundLogger,
+    *,
+    cdp_sink: "_CDPRowSink",
+    person_property_sink: PersonPropertyRowSink | None,
+    progress: _AttemptProgress,
+) -> _WindowPlan | None:
+    """Windows for this run, or None to run one query as before."""
+    config = plan.config
+    if config is None:
+        return None
+    if not await database_sync_to_async_pool(windowed_materialization_enabled)(objects.team.pk):
+        return None
+    if cdp_sink.enabled or person_property_sink is not None:
+        # Staged rows are kept per job and cleared when an attempt fails, so a build that resumed in
+        # a later attempt or job would not deliver the rows of the windows before it.
+        await logger.ainfo("Building in one query: this view stages its rows for other products")
+        return None
+    progress.enter("planning windows")
+    if not await database_sync_to_async_pool(_key_filter_reaches_source)(
+        objects.team, objects.saved_query.name, hogql_query, config.incremental_key
+    ):
+        await logger.ainfo("Building in one query: a filter on the incremental key cannot reach the source table")
+        return None
+
+    state = get_incremental_state(objects.saved_query)
+    if plan.incremental:
+        return _catch_up_windows(plan.since, state)
+    return await _first_build_windows(objects, hogql_query, config, logger, progress)
+
+
+def _catch_up_windows(since: IncrementalKeyValue, state: IncrementalState) -> _WindowPlan | None:
+    span: WindowSpan | None
+    end: IncrementalKeyValue
+    if state.first_build_in_progress and state.backfill_until is not None and state.backfill_span is not None:
+        span, end = integer_span(state.backfill_span), state.backfill_until
+    else:
+        span = temporal_span_for(since)
+        if span is None:
+            return None
+        assert isinstance(since, dt.date)
+        end = _shaped_like(since, timezone.now())
+    try:
+        fits = fits_in_one_window(since, end, span)
+    except TypeError:
+        return None
+    if fits and not state.first_build_in_progress:
+        return None
+    return _WindowPlan(
+        start=since, end=end, span=span, first_build=False, resumed_first_build=state.first_build_in_progress
+    )
+
+
+async def _first_build_windows(
+    objects: MatviewInputObjects,
+    hogql_query: str,
+    config: IncrementalConfig,
+    logger: FilteringBoundLogger,
+    progress: _AttemptProgress,
+) -> _WindowPlan | None:
+    key = config.incremental_key
+    sample = await _sample_key(hogql_query, objects.team, logger, key, progress=progress)
+    if sample is None:
+        return None
+    span = temporal_span_for(sample)
+    if span is not None:
+        assert isinstance(sample, dt.date)
+        return await _first_temporal_build_windows(objects, hogql_query, key, sample, span, logger, progress)
+    if isinstance(sample, bool) or not isinstance(sample, int):
+        return None
+    return await _first_integer_build_windows(objects, hogql_query, key, logger, progress)
+
+
+async def _first_temporal_build_windows(
+    objects: MatviewInputObjects,
+    hogql_query: str,
+    key: str,
+    sample: dt.date,
+    span: WindowSpan,
+    logger: FilteringBoundLogger,
+    progress: _AttemptProgress,
+) -> _WindowPlan | None:
+    async def has_rows_below(bound: IncrementalKeyValue) -> bool:
+        return await _has_rows(hogql_query, objects.team, logger, key, until=bound, progress=progress)
+
+    end = _shaped_like(sample, timezone.now())
+    start = await search_lower_bound(has_rows_below, end)
+    if start is None:
+        start = (await _probe_key_range(hogql_query, objects.team, logger, key, progress=progress)).minimum
+    if start is None or precedes(start, _shaped_like(start, UNIX_EPOCH)) or fits_in_one_window(start, end, span):
+        return None
+    return _WindowPlan(start=start, end=end, span=span, first_build=True, resumed_first_build=False)
+
+
+async def _first_integer_build_windows(
+    objects: MatviewInputObjects,
+    hogql_query: str,
+    key: str,
+    logger: FilteringBoundLogger,
+    progress: _AttemptProgress,
+) -> _WindowPlan | None:
+    key_range = await _probe_key_range(hogql_query, objects.team, logger, key, progress=progress)
+    key_min, key_max = key_range.minimum, key_range.maximum
+    if not isinstance(key_min, int) or not isinstance(key_max, int):
+        return None
+    # The observed maximum is inclusive and window ends are exclusive.
+    end = key_max + 1
+    span = initial_span(key_min, end)
+    if span is None or not isinstance(span.size, int) or fits_in_one_window(key_min, end, span):
+        return None
+    return _WindowPlan(
+        start=key_min,
+        end=end,
+        span=span,
+        first_build=True,
+        resumed_first_build=False,
+        backfill_until=end,
+        backfill_span=span.size,
+    )
+
+
+async def _target_schema(table_uri: str, storage_options: dict[str, str]) -> pa.Schema:
+    delta_table = await _open_delta_table(table_uri, storage_options)
+    # See _materialize_incrementally for why the arro3 schema is rewrapped.
+    return pa.schema(typing.cast(typing.Any, delta_table.schema().to_arrow()))
+
+
+def _converted_batch(
+    batch: pa.RecordBatch, ch_types: list[tuple[str, str]], key_columns: frozenset[str]
+) -> pa.RecordBatch:
+    batch = arrow_batch_transforms._transform_unsupported_decimals(batch)
+    batch = arrow_batch_transforms._replace_invalid_utf8(batch, key_columns=key_columns)
+    batch = arrow_batch_transforms._transform_date_and_datetimes(batch, ch_types)
+    batch = arrow_batch_transforms._transform_unsigned_integers(batch)
+    return arrow_batch_transforms._force_nullable(batch)
+
+
+async def _write_window(
+    objects: MatviewInputObjects,
+    config: IncrementalConfig,
+    batches: typing.AsyncIterator[tuple[pa.RecordBatch, list[tuple[str, str]]]],
+    table_uri: str,
+    storage_options: dict[str, str],
+    logger: FilteringBoundLogger,
+    written: _WrittenRows,
+    *,
+    target_schema: pa.Schema | None,
+    key_columns: frozenset[str],
+    progress: _AttemptProgress,
+) -> None:
+    """Write one window. Without a ``target_schema`` the window seeds the table: its first batch
+    creates the table and the rest append. Otherwise every batch is upserted.
+
+    The unique key is checked within the window. A key that repeats a key of an earlier window
+    replaces that row, the same as a key repeated across two incremental runs, because a check over
+    every window would hold every key of the table."""
+    seeding = target_schema is None
+    tracker = UniqueKeyTracker(config.unique_key)
+    try:
+        async for batch, ch_types in batches:
+            progress.enter("converting the batch")
+            batch = _converted_batch(batch, ch_types, key_columns)
+            creates_table = seeding and written.schema is None
+            if batch.num_rows == 0 and not creates_table:
+                progress.enter("reading from ClickHouse")
+                continue
+            if target_schema is not None:
+                assert_schema_matches(batch, target_schema)
+            await asyncio.to_thread(tracker.check, batch)
+
+            stats_fields: dict[str, int | float | str | bool] = {}
+            if seeding:
+                progress.enter("writing to Delta")
+                with _batch_span("materialize_view.write_batch", batch):
+                    if creates_table:
+                        await asyncio.to_thread(
+                            deltalake.write_deltalake,
+                            table_or_uri=table_uri,
+                            data=batch,
+                            mode="overwrite",
+                            schema_mode="overwrite",
+                            storage_options=storage_options,
+                        )
+                        written.schema = batch.schema
+                    else:
+                        await asyncio.to_thread(
+                            deltalake.write_deltalake,
+                            table_or_uri=table_uri,
+                            data=batch,
+                            mode="append",
+                            schema_mode="merge",
+                            storage_options=storage_options,
+                        )
+            else:
+                progress.enter("upserting into Delta")
+                with _batch_span("materialize_view.upsert_batch", batch):
+                    stats = await asyncio.to_thread(
+                        upsert_batch,
+                        table_uri,
+                        storage_options,
+                        batch,
+                        config.unique_key,
+                        commit_metadata={"posthog_job_id": str(objects.job.id)},
+                    )
+                written.rows_replaced += getattr(stats, "rows_updated", 0) or 0
+                stats_fields = upsert_stats_fields(stats)
+
+            if config.incremental_key in batch.schema.names:
+                written.watermark = max_of(batch, config.incremental_key, written.watermark)
+            written.row_count += batch.num_rows
+            objects.job.rows_materialized = written.row_count
+            progress.enter("saving the job")
+            await database_sync_to_async_pool(objects.job.save)()
+            await logger.ainfo(progress.finish_batch(batch.num_rows), **stats_fields)
+            progress.enter("reading from ClickHouse")
+    finally:
+        tracker.close()
+
+
+async def _materialize_in_windows(
+    objects: MatviewInputObjects,
+    plan: WritePlan,
+    windows: _WindowPlan,
+    hogql_query: str,
+    table_uri: str,
+    storage_options: dict[str, str],
+    logger: FilteringBoundLogger,
+    *,
+    progress: _AttemptProgress,
+) -> tuple[int, LiveFiles]:
+    """Read and write the key range one bounded window at a time.
+
+    The largest key written is saved after every window, so a failed attempt, or a later job, resumes
+    from it. The window end is never saved: a grouped key (a week, a month) can still gain rows below
+    it. A window that times out or produces too many keys is retried at half its span."""
+    config = plan.config
+    assert config is not None  # _plan_windows only plans windows with a config
+    key = config.incremental_key
+    mode = "full_refresh" if windows.rebuilds else "incremental"
+    key_columns = _key_columns(plan)
+    written = _WrittenRows()
+    span = windows.span
+    start = windows.start
+    seeding = windows.first_build
+
+    if windows.first_build:
+        progress.enter("starting the first build")
+        # Cleared before the delete for the reason _materialize_fully gives.
+        await database_sync_to_async_pool(clear_incremental_state)(objects.saved_query)
+        await database_sync_to_async_pool(start_first_build)(
+            objects.saved_query, backfill_until=windows.backfill_until, backfill_span=windows.backfill_span
+        )
+        s3 = get_s3_client()
+        try:
+            await asyncio.to_thread(s3.delete, table_uri, recursive=True)
+        except FileNotFoundError:
+            pass
+    target_schema = None if seeding else await _target_schema(table_uri, storage_options)
+    # A window that only re-reads the rows at the saved key saves the same key again, which is not
+    # progress, so a job counts as moving the build only when the saved key changes.
+    saved_state = get_incremental_state(objects.saved_query)
+    saved_watermark = deserialize_watermark(saved_state.watermark, saved_state.watermark_type)
+
+    async def has_rows_between(since: IncrementalKeyValue, until: IncrementalKeyValue) -> bool:
+        return await _has_rows(hogql_query, objects.team, logger, key, since=since, until=until, progress=progress)
+
+    try:
+        while True:
+            until = None if fits_in_one_window(start, windows.end, span) else advance(start, span.size)
+            label = f"from {start} to {until if until is not None else 'now'}"
+            progress.start_window(label)
+            await logger.ainfo(f"Started window {label}")
+            before = dataclasses.replace(written)
+            started_at = time.monotonic()
+            window = IncrementalWindow(incremental_key=key, since=start, until=until, include_null_keys=seeding)
+            deadline = _ReadDeadline()
+            reads = hogql_table(
+                hogql_query, objects.team, logger, window=window, progress=progress, on_query_start=deadline.start
+            )
+            try:
+                async with contextlib.aclosing(deadline.read(reads)) as batches:
+                    await _write_window(
+                        objects,
+                        config,
+                        batches,
+                        table_uri,
+                        storage_options,
+                        logger,
+                        written,
+                        target_schema=target_schema,
+                        key_columns=key_columns,
+                        progress=progress,
+                    )
+            except (ClickHouseQueryTimeoutError, UniqueKeyCapError, TimeoutError) as error:
+                smaller = span.halved()
+                if smaller is None:
+                    raise WindowCannotShrinkError(
+                        f"The window {label} did not finish at the smallest window size ({span.size}). "
+                        f"Reduce the rows the query returns for each {key} value, or turn off incremental "
+                        f"materialization for this view."
+                    ) from error
+                await logger.awarning(f"Retrying the window {label} with a span of {smaller.size}: {error}")
+                span = smaller
+                # Rows a failed window streamed are read again by its retry, so they must not move the
+                # saved watermark past rows the retry has not written yet.
+                written = before
+                continue
+
+            if written.watermark is not None:
+                progress.enter("saving the watermark")
+                await database_sync_to_async_pool(set_incremental_state)(
+                    objects.saved_query,
+                    watermark=written.watermark,
+                    fingerprint=plan.fingerprint,
+                    mode=mode,
+                    table_uri=table_uri,
+                    progress_job_id=str(objects.job.id) if written.watermark != saved_watermark else None,
+                )
+                saved_watermark = written.watermark
+            await logger.ainfo(progress.finish_window())
+            if seeding:
+                target_schema = await _target_schema(table_uri, storage_options)
+                seeding = False
+            if until is None:
+                break
+            window_seconds = time.monotonic() - started_at
+            start = until
+            if written.row_count == before.row_count:
+                start = await skip_empty_ranges(has_rows_between, until, span.size, windows.end)
+            if window_seconds < FAST_WINDOW.total_seconds():
+                span = span.grown()
+    except DuplicateUniqueKeyError:
+        # See _materialize_incrementally: a rebuild would fail on the same repeat.
+        raise
+    except (IncrementalWriteError, IncrementalFilterError) as err:
+        await _drop_watermark_and_say_why(objects.saved_query, objects.job, _failed_update_reason(err))
+        if isinstance(err, SchemaDriftError):
+            await logger.awarning(f"Rebuilding after schema drift: {err}")
+        raise
+
+    if windows.rebuilds and written.rows_replaced:
+        await logger.ainfo(
+            f"{written.rows_replaced:,} rows repeated the unique key of a row an earlier window wrote, and replaced it",
+            rows_deduped=written.rows_replaced,
+        )
+
+    progress.enter("reopening the Delta table")
+    delta_table = await _open_delta_table(table_uri, storage_options)
+    if windows.rebuilds or len(delta_table.file_uris()) > INCREMENTAL_COMPACT_FILE_THRESHOLD:
+        progress.enter("compacting the Delta table")
+        await _compact(delta_table)
+    progress.enter("vacuuming the Delta table")
+    await _vacuum(delta_table, logger)
+    files = live_files(delta_table)
+    if not files.uris and written.row_count == 0 and written.schema is not None:
+        progress.enter("writing an empty parquet file")
+        empty_parquet_uri = await _write_empty_parquet_for_zero_rows(table_uri, written.schema, logger)
+        files = LiveFiles(uris=[empty_parquet_uri], sizes_by_relative_path={})
+
+    if windows.rebuilds:
+        await database_sync_to_async_pool(finish_first_build)(objects.saved_query)
+    return written.row_count, files
+
+
 @tracer.start_as_current_span("materialize_view.compact")
 async def _compact(delta_table: deltalake.DeltaTable) -> None:
     await asyncio.to_thread(delta_table.optimize.compact)
@@ -1441,8 +2065,33 @@ async def materialize_view_activity(inputs: MaterializeViewInputs) -> Materializ
 
             try:
                 person_property_complete_table_read = False
+                windows: _WindowPlan | None = None
                 with _rust_panics_as_errors():
-                    if plan.incremental:
+                    windows = await _plan_windows(
+                        objects,
+                        plan,
+                        hogql_query,
+                        logger,
+                        cdp_sink=cdp_sink,
+                        person_property_sink=person_property_sink,
+                        progress=progress,
+                    )
+                    if windows is not None and windows.resumed_first_build:
+                        objects.job.run_mode = DataModelingJob.RunMode.FULL_REFRESH
+                        objects.job.full_refresh_reason = FIRST_BUILD_RESUMED_REASON
+                        await database_sync_to_async_pool(objects.job.save)()
+                    if windows is not None:
+                        row_count, files = await _materialize_in_windows(
+                            objects,
+                            plan,
+                            windows,
+                            hogql_query,
+                            table_uri,
+                            storage_options,
+                            logger,
+                            progress=progress,
+                        )
+                    elif plan.incremental:
                         row_count, files = await _materialize_incrementally(
                             objects,
                             plan,
@@ -1504,7 +2153,7 @@ async def materialize_view_activity(inputs: MaterializeViewInputs) -> Materializ
             file_sizes=files.sizes_by_relative_path,
             saved_query_id=str(objects.saved_query.id),
             quality_audit=quality_audit,
-            incremental=plan.incremental,
+            incremental=plan.incremental and not (windows is not None and windows.rebuilds),
             person_property_sync_enabled=person_property_sink is not None,
             person_property_complete_table_read=person_property_complete_table_read,
             account_property_sync_enabled=account_property_sync_enabled,
