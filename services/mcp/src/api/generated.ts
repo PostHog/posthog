@@ -25121,10 +25121,10 @@ export namespace Schemas {
     } as const;
 
     /**
-     * * `pending` - Waiting for Stamphog
+     * * `pending` - Waiting for auto-approval
      * * `open` - Waiting for a person
      * * `approved` - Approved by a person
-     * * `stamphog_approved` - Approved by Stamphog
+     * * `stamphog_approved` - Auto-approved
      * * `merged` - Merged
      * * `closed` - Closed
      */
@@ -30942,10 +30942,10 @@ export namespace Schemas {
       readonly id: string;
       /** 'pending' while auto-approval reviews the head, so nothing is posted yet. 'open' when auto-approval did not approve and the request waits for a person. 'approved' when a person approved the current head; a new push sets 'open' again. 'stamphog_approved' when auto-approval approved, so no person needs to look. 'merged' or 'closed' when the pull request merged or closed. Only 'pending', 'open' and 'approved' are active, and a pull request has at most one active request.
        *
-       * * `pending` - Waiting for Stamphog
+       * * `pending` - Waiting for auto-approval
        * * `open` - Waiting for a person
        * * `approved` - Approved by a person
-       * * `stamphog_approved` - Approved by Stamphog
+       * * `stamphog_approved` - Auto-approved
        * * `merged` - Merged
        * * `closed` - Closed */
       readonly status: BroadcastRequestStatusEnum;
@@ -31398,7 +31398,7 @@ export namespace Schemas {
          * @nullable
          */
       summary?: string | null;
-      /** Whether a standing stamphog approval (posted at the head, or kept there because the diff did not change) covers the head this routing run decided on. That is the head routing last decided on with latest_per_pr, which is usually but not always the merged head. */
+      /** Whether a standing auto-approval (posted at the head, or kept there because the diff did not change) covers the head this routing run decided on. That is the head routing last decided on with latest_per_pr, which is usually but not always the merged head. */
       auto_approved?: boolean;
     }
 
@@ -46210,7 +46210,8 @@ export namespace Schemas {
       tags?: unknown[];
       /** @nullable */
       readonly created_at: string | null;
-      readonly updated_at: string;
+      /** @nullable */
+      readonly updated_at: string | null;
       readonly updated_by: UserBasic;
       /** @nullable */
       readonly last_seen_at: string | null;
@@ -46257,7 +46258,8 @@ export namespace Schemas {
       tags?: unknown[];
       /** @nullable */
       readonly created_at: string | null;
-      readonly updated_at: string;
+      /** @nullable */
+      readonly updated_at: string | null;
       readonly updated_by: UserBasic;
       /** @nullable */
       readonly last_seen_at: string | null;
@@ -46325,7 +46327,8 @@ export namespace Schemas {
       description?: string | null;
       tags?: unknown[];
       readonly is_numerical: boolean;
-      readonly updated_at: string;
+      /** @nullable */
+      readonly updated_at: string | null;
       readonly updated_by: UserBasic;
       /** @nullable */
       readonly is_seen_on_filtered_events: boolean | null;
@@ -72809,34 +72812,31 @@ export namespace Schemas {
     }
 
     /**
-     * * `personal_api_key` - personal_api_key
-     * * `project_secret_api_key` - project_secret_api_key
-     * * `team_secret_token` - team_secret_token
-     * * `oauth_access_token` - oauth_access_token
-     * * `oauth_refresh_token` - oauth_refresh_token
+     * * `personal_api_key` - Personal Api Key
+     * * `project_secret_api_key` - Project Secret Api Key
+     * * `oauth_access_token` - Oauth Access Token
+     * * `oauth_refresh_token` - Oauth Refresh Token
      */
-    export type LeakedKeyReportResponseTypeEnum = typeof LeakedKeyReportResponseTypeEnum[keyof typeof LeakedKeyReportResponseTypeEnum];
+    export type LeakedKeyTypeEnum = typeof LeakedKeyTypeEnum[keyof typeof LeakedKeyTypeEnum];
 
 
-    export const LeakedKeyReportResponseTypeEnum = {
+    export const LeakedKeyTypeEnum = {
       PersonalApiKey: 'personal_api_key',
       ProjectSecretApiKey: 'project_secret_api_key',
-      TeamSecretToken: 'team_secret_token',
       OauthAccessToken: 'oauth_access_token',
       OauthRefreshToken: 'oauth_refresh_token',
     } as const;
 
     export interface LeakedKeyReportResponse {
-      /** Whether a matching PostHog key or token was found. It was revoked, or, for team_secret_token, its project admins were told to rotate it. */
+      /** Whether a matching PostHog key or token was found and revoked. */
       found: boolean;
-      /** The type of key that was found and revoked, or null if no match was found. team_secret_token means the string is a legacy feature flags secure API key: its migrated project secret API key row was removed, but the legacy key itself cannot be auto-rotated, so project admins are emailed to rotate it.
+      /** The type of key that was found and revoked, or null if no match was found. A legacy feature flags secure API key matches as project_secret_api_key through its migrated row (#63111).
        *
-       * * `personal_api_key` - personal_api_key
-       * * `project_secret_api_key` - project_secret_api_key
-       * * `team_secret_token` - team_secret_token
-       * * `oauth_access_token` - oauth_access_token
-       * * `oauth_refresh_token` - oauth_refresh_token */
-      type: LeakedKeyReportResponseTypeEnum | null;
+       * * `personal_api_key` - Personal Api Key
+       * * `project_secret_api_key` - Project Secret Api Key
+       * * `oauth_access_token` - Oauth Access Token
+       * * `oauth_refresh_token` - Oauth Refresh Token */
+      type: LeakedKeyTypeEnum | null;
     }
 
     export interface LegacyDesktopAccessResponse {
@@ -80303,6 +80303,8 @@ export namespace Schemas {
     /**
      * * `auto` - Automatic
      * * `select` - Dropdown
+     * * `query_select` - Query dropdown
+     * * `date_range` - Date range
      * * `slider` - Slider
      * * `table` - Editable table
      */
@@ -80312,6 +80314,8 @@ export namespace Schemas {
     export const NotebookAppInputKindEnum = {
       Auto: 'auto',
       Select: 'select',
+      QuerySelect: 'query_select',
+      DateRange: 'date_range',
       Slider: 'slider',
       Table: 'table',
     } as const;
@@ -80405,10 +80409,17 @@ export namespace Schemas {
          * @maxLength 80
          */
       variable?: string;
+      /**
+         * End date variable for a date range.
+         * @maxLength 80
+         */
+      end_variable?: string;
       /** Control used for an input.
        *
        * * `auto` - Automatic
        * * `select` - Dropdown
+       * * `query_select` - Query dropdown
+       * * `date_range` - Date range
        * * `slider` - Slider
        * * `table` - Editable table */
       input_kind?: NotebookAppInputKindEnum;
@@ -80418,6 +80429,11 @@ export namespace Schemas {
          * @items.maxLength 80
          */
       table_columns?: string[];
+      /**
+         * Column supplying choices for a query dropdown.
+         * @maxLength 256
+         */
+      option_column?: string;
       /**
          * Allowed values for a dropdown.
          * @maxItems 100
@@ -87483,6 +87499,28 @@ export namespace Schemas {
       /** @nullable */
       previous?: string | null;
       results: ScoreDefinition[];
+    }
+
+    export interface ServiceAccount {
+      /** Stable identifier of the service account. */
+      readonly id: string;
+      /** Display name of the service account. */
+      readonly name: string;
+      /** User identity used for permissions and object attribution. */
+      readonly user: UserBasic;
+      /** Whether credentials can authenticate as this account. */
+      readonly is_active: boolean;
+      /** When the service account was created. */
+      readonly created_at: string;
+    }
+
+    export interface PaginatedServiceAccountList {
+      count: number;
+      /** @nullable */
+      next?: string | null;
+      /** @nullable */
+      previous?: string | null;
+      results: ServiceAccount[];
     }
 
     /**
@@ -95762,7 +95800,8 @@ export namespace Schemas {
       tags?: unknown[];
       /** @nullable */
       readonly created_at?: string | null;
-      readonly updated_at?: string;
+      /** @nullable */
+      readonly updated_at?: string | null;
       readonly updated_by?: UserBasic;
       /** @nullable */
       readonly last_seen_at?: string | null;
@@ -95802,7 +95841,8 @@ export namespace Schemas {
       description?: string | null;
       tags?: unknown[];
       readonly is_numerical?: boolean;
-      readonly updated_at?: string;
+      /** @nullable */
+      readonly updated_at?: string | null;
       readonly updated_by?: UserBasic;
       /** @nullable */
       readonly is_seen_on_filtered_events?: boolean | null;
@@ -101833,6 +101873,14 @@ export namespace Schemas {
       description?: string | null;
       /** Whether the scorer is archived. */
       archived?: boolean;
+    }
+
+    export interface PatchedServiceAccountWrite {
+      /**
+         * Display name of the service account.
+         * @maxLength 150
+         */
+      name?: string;
     }
 
     export type PatchedSessionRecordingExternalReferencesItem = { [key: string]: unknown };
@@ -123578,6 +123626,14 @@ export namespace Schemas {
       policies?: ToolPolicyEntry[];
     }
 
+    export interface ServiceAccountWrite {
+      /**
+         * Display name of the service account.
+         * @maxLength 150
+         */
+      name: string;
+    }
+
     export interface ServiceEdge {
       /** The calling service. */
       caller: string;
@@ -142338,6 +142394,17 @@ export namespace Schemas {
     };
 
     export type RolesRoleMembershipsListParams = {
+    /**
+     * Number of results to return per page.
+     */
+    limit?: number;
+    /**
+     * The initial index from which to return the results.
+     */
+    offset?: number;
+    };
+
+    export type ServiceAccountsListParams = {
     /**
      * Number of results to return per page.
      */

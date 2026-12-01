@@ -93,6 +93,7 @@ export type CdpConfig = ClickhouseConfig & {
     CDP_CYCLOTRON_COMPRESS_KAFKA_DATA: boolean
     CDP_CYCLOTRON_BACKGROUND_DEPTH_CHECK: boolean
     CDP_CYCLOTRON_RELEASE_WRITE_RETRY: boolean
+    CDP_CYCLOTRON_RELEASE_WRITE_RETRY_UNTIL_LIMIT_TEAMS: string
     // Off until Django emits `$workflow_step_resume`, or parked steps never wake.
     CDP_HOGFLOW_AWAITED_STEPS_ENABLED: boolean
     WORKFLOWS_SANDBOX_SENDER_ENABLED: boolean
@@ -277,6 +278,7 @@ export type CdpConfig = ClickhouseConfig & {
     CDP_EMAIL_TEMPLATE_TAGS_TEAMS: string
     // Comma-separated team ids, or "*", whose sends without text get a text/plain part made from their html.
     CDP_EMAIL_TEXT_PART_TEAMS: string
+    CDP_EMAIL_SES_ONE_ATTEMPT_TEAMS: string
     CDP_EMAIL_ATTACHMENTS_S3_BUCKET: string
     CDP_EMAIL_ATTACHMENTS_S3_REGION: string
     CDP_EMAIL_ATTACHMENTS_S3_PREFIX: string
@@ -432,6 +434,7 @@ export function getDefaultCdpConfig(): CdpConfig {
         CDP_CYCLOTRON_COMPRESS_KAFKA_DATA: true,
         CDP_CYCLOTRON_BACKGROUND_DEPTH_CHECK: false,
         CDP_CYCLOTRON_RELEASE_WRITE_RETRY: false,
+        CDP_CYCLOTRON_RELEASE_WRITE_RETRY_UNTIL_LIMIT_TEAMS: '',
         CDP_HOGFLOW_AWAITED_STEPS_ENABLED: isProdEnv() ? false : true,
         WORKFLOWS_SANDBOX_SENDER_ENABLED: false,
         SES_SANDBOX_CONFIGURATION_SET: '',
@@ -575,6 +578,7 @@ export function getDefaultCdpConfig(): CdpConfig {
         CDP_EMAIL_JOB_OWNERSHIP_CHECK_TEAMS: '',
         CDP_EMAIL_TEMPLATE_TAGS_TEAMS: '',
         CDP_EMAIL_TEXT_PART_TEAMS: '',
+        CDP_EMAIL_SES_ONE_ATTEMPT_TEAMS: '',
         CDP_EMAIL_ATTACHMENTS_S3_BUCKET: isDevEnv() || isTestEnv() ? 'email-attachments' : '',
         CDP_EMAIL_ATTACHMENTS_S3_REGION: 'us-east-1',
         CDP_EMAIL_ATTACHMENTS_S3_PREFIX: 'attachments',

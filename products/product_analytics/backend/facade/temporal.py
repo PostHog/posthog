@@ -9,12 +9,12 @@ objects, not data, so they live in their own facade submodule, which keeps the
 from posthog.temporal.common.registration import QueueBinding, TemporalRegistration
 
 from products.product_analytics.backend.temporal import ACTIVITIES, WORKFLOWS
-from products.product_analytics.backend.temporal.upgrade_queries_workflow import UpgradeQueriesWorkflowInputs
+from products.product_analytics.backend.temporal.schedule import create_upgrade_queries_schedule
 
 __all__ = [
     "ACTIVITIES",
     "WORKFLOWS",
-    "UpgradeQueriesWorkflowInputs",
+    "create_upgrade_queries_schedule",
 ]
 
 TEMPORAL = TemporalRegistration(
@@ -23,4 +23,5 @@ TEMPORAL = TemporalRegistration(
             queue_setting="GENERAL_PURPOSE_TASK_QUEUE", workflows=tuple(WORKFLOWS), activities=tuple(ACTIVITIES)
         ),
     ),
+    schedules=(create_upgrade_queries_schedule,),
 )
