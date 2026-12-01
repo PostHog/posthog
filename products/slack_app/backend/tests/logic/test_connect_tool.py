@@ -17,7 +17,10 @@ from products.slack_app.backend.logic.connect_tool import (
     offer_tool_connections,
     read_connected_state,
 )
-from products.slack_app.backend.services.workspace_integrations import require_workspace_integration
+from products.slack_app.backend.services.workspace_integrations import (
+    get_workspace_integration,
+    require_workspace_integration,
+)
 from products.slack_app.backend.tests.conftest import SLACK_TEAM_ID, SLACK_USER_ID
 from products.slack_app.backend.tests.helpers import action_ids
 
@@ -178,7 +181,29 @@ def test_the_connect_button_logs_in_then_starts_the_tool_oauth(logged_in: bool, 
 
 
 @pytest.mark.django_db
-def test_continue_without_the_tool_resumes_the_run_and_removes_the_offer(workspace_integration) -> None:
+def test_a_failed_attribution_lookup_still_returns_the_person_to_the_thread(client, org_team_user) -> None:
+    _, _, user = org_team_user
+    client.force_login(user)
+    state = signing.dumps(
+        {"workflow_id": "wf-1", "slack_team_id": SLACK_TEAM_ID, "channel": "C1", "return_url": THREAD_LINK},
+        salt="slack_app_connect_tool",
+    )
+
+    with (
+        patch("products.slack_app.backend.views.slack_tool_connected.resume_mention_workflow") as resume,
+        patch(f"{CONNECT_TOOL}.get_workspace_integration", side_effect=RuntimeError("database is down")),
+    ):
+        response = client.get(f"/complete/slack-tool-connected/?state={state}&oauth_complete=true")
+
+    assert response.status_code == 302 and response["Location"] == THREAD_LINK
+    resume.assert_called_once_with("wf-1")
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("lookup_fails", [False, True])
+def test_continue_without_the_tool_resumes_the_run_and_removes_the_offer(
+    lookup_fails: bool, workspace_integration
+) -> None:
     payload = {
         "response_url": "https://hooks.slack.example/response",
         "team": {"id": SLACK_TEAM_ID},
@@ -197,10 +222,16 @@ def test_continue_without_the_tool_resumes_the_run_and_removes_the_offer(workspa
         patch("products.slack_app.backend.api.resume_mention_workflow") as resume,
         patch("products.slack_app.backend.api._delete_ephemeral_via_response_url") as delete,
         patch(CAPTURE) as capture,
+        patch(
+            f"{CONNECT_TOOL}.get_workspace_integration",
+            side_effect=RuntimeError("database is down") if lookup_fails else get_workspace_integration,
+        ),
     ):
         _handle_connect_tool_skip(payload)
 
     resume.assert_called_once_with("wf-1")
     delete.assert_called_once_with("https://hooks.slack.example/response")
-    [resolved] = _captured(capture, CONNECT_RESOLVED_EVENT)
-    assert (resolved["outcome"], resolved["workflow_id"], resolved["template_id"]) == ("continued", "wf-1", "t-1")
+    resolved = _captured(capture, CONNECT_RESOLVED_EVENT)
+    assert [(event["outcome"], event["workflow_id"], event["template_id"]) for event in resolved] == (
+        [] if lookup_fails else [("continued", "wf-1", "t-1")]
+    )

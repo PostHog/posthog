@@ -13,7 +13,6 @@ from products.slack_app.backend.logic.connect_tool import (
     resume_mention_workflow,
     return_to_slack_url,
 )
-from products.slack_app.backend.services.workspace_integrations import get_workspace_integration
 
 
 @require_GET
@@ -39,15 +38,13 @@ def slack_tool_connected(request: HttpRequest) -> HttpResponse:
     # A failed connection leaves the run to its own timeout, or to the "Continue without it" button.
     if connected:
         resume_mention_workflow(state["workflow_id"])
-    # A state signed before the offer carried the integration has nothing to attribute the event to.
-    integration = get_workspace_integration(state.get("integration_id"), state["slack_team_id"])
-    if integration is not None:
-        capture_connect_resolved(
-            integration,
-            outcome="connected" if connected else "connect_failed",
-            workflow_id=state["workflow_id"],
-            template_id=state.get("template_id"),
-            slack_user_id=state.get("slack_user_id"),
-            posthog_user=cast(User, request.user),
-        )
+    capture_connect_resolved(
+        state.get("integration_id"),
+        state["slack_team_id"],
+        outcome="connected" if connected else "connect_failed",
+        workflow_id=state["workflow_id"],
+        template_id=state.get("template_id"),
+        slack_user_id=state.get("slack_user_id"),
+        posthog_user=cast(User, request.user),
+    )
     return HttpResponseRedirect(return_to_slack_url(state))

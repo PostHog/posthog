@@ -24,7 +24,7 @@ from products.mcp_store.backend.facade.contracts import UnconnectedTeamTool
 from products.slack_app.backend.analytics import capture_slack_event
 from products.slack_app.backend.feature_flags import is_slack_app_connect_tool_from_chat_enabled
 from products.slack_app.backend.services.slack_messages import section_block
-from products.slack_app.backend.services.workspace_integrations import WorkspaceIntegration
+from products.slack_app.backend.services.workspace_integrations import WorkspaceIntegration, get_workspace_integration
 
 logger = structlog.get_logger(__name__)
 
@@ -123,7 +123,8 @@ def offer_tool_connections(
 
 
 def capture_connect_resolved(
-    integration: WorkspaceIntegration,
+    integration_id: object,
+    slack_team_id: str,
     *,
     outcome: Literal["connected", "connect_failed", "continued"],
     workflow_id: str,
@@ -132,7 +133,17 @@ def capture_connect_resolved(
     posthog_user: User | None = None,
 ) -> None:
     """An offer with no resolved event inside the mention workflow's wait timed out. ``workflow_id`` joins the two
-    events, so the timeout needs no event of its own."""
+    events, so the timeout needs no event of its own.
+
+    Never raises, because the callers still have to redirect the person or remove the offer. An offer posted before
+    it carried ``integration_id`` resolves no integration, so it records nothing."""
+    try:
+        integration = get_workspace_integration(integration_id, slack_team_id)
+    except Exception:
+        logger.warning("slack_app_connect_tool_resolved_capture_failed", workflow_id=workflow_id, exc_info=True)
+        return
+    if integration is None:
+        return
     capture_slack_event(
         integration,
         CONNECT_RESOLVED_EVENT,

@@ -4824,15 +4824,14 @@ def _handle_connect_tool_skip(payload: dict) -> HttpResponse:
     workflow_id = value.get("workflow_id") if value else None
     if isinstance(workflow_id, str) and workflow_id:
         resume_mention_workflow(workflow_id)
-        integration = get_workspace_integration(value.get("integration_id"), payload.get("team", {}).get("id", ""))
-        if integration is not None:
-            capture_connect_resolved(
-                integration,
-                outcome="continued",
-                workflow_id=workflow_id,
-                template_id=value.get("template_id"),
-                slack_user_id=payload.get("user", {}).get("id"),
-            )
+        capture_connect_resolved(
+            value.get("integration_id"),
+            payload.get("team", {}).get("id", ""),
+            outcome="continued",
+            workflow_id=workflow_id,
+            template_id=value.get("template_id"),
+            slack_user_id=payload.get("user", {}).get("id"),
+        )
     response_url = payload.get("response_url")
     if isinstance(response_url, str) and response_url:
         _delete_ephemeral_via_response_url(response_url)
