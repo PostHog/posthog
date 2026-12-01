@@ -29,7 +29,6 @@ CELERY_IMPORTS: list[str] = [
     "posthog.caching.warming",
     "posthog.email",
     "posthog.integrations.mirror.tasks",
-    "posthog.integrations.mirror.reconcile",
     "posthog.models.product_intent.product_intent",
     "posthog.models.scoping",
     "posthog.query_cache.tasks",
