@@ -140,6 +140,13 @@ def _scrub_colored_line(line: str) -> str:
 
 
 def _scrub_log_value(value: object, depth: int) -> object:
+    try:
+        return _scrub_readable_value(value, depth)
+    except Exception:
+        return value
+
+
+def _scrub_readable_value(value: object, depth: int) -> object:
     if isinstance(value, str):
         return scrub_log_text(value)
     if isinstance(value, _JSON_SCALARS):

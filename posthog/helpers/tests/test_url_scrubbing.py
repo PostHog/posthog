@@ -1,6 +1,7 @@
 import re
 import json
 from collections import OrderedDict
+from typing import NoReturn
 from urllib.parse import quote, urlsplit
 
 from django.test import SimpleTestCase
@@ -91,6 +92,11 @@ class _ClientWithUrlInStr:
 
     def __repr__(self) -> str:
         return "_ClientWithUrlInStr()"
+
+
+class _UnreadableMapping(dict):
+    def items(self) -> NoReturn:
+        raise RuntimeError("unreadable")
 
 
 class TestScrubUrlForLogs(SimpleTestCase):
@@ -456,6 +462,13 @@ class TestScrubUrlForLogs(SimpleTestCase):
         }
         assert not isinstance(scrubbed_event["client"], str)
         assert not isinstance(scrubbed_event["target"], str)
+
+    def test_log_event_keeps_a_nested_value_it_cannot_read(self) -> None:
+        unreadable = _UnreadableMapping(url="https://user:pw@example.com/a")
+
+        scrubbed_event = scrub_log_event(None, "info", {"extra": {"inner": unreadable}})
+
+        assert scrubbed_event["extra"]["inner"] is unreadable
 
     def test_log_event_keeps_entries_whose_keys_match_after_scrubbing(self) -> None:
         first = "https://example.com/a?api_key=one"
