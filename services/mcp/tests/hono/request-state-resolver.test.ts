@@ -1186,6 +1186,7 @@ describe('RequestStateResolver MCP client contexts', () => {
             scopes: ['*'],
             tools: ['inbox-reports-list'],
             count: 3,
+            exposed: true,
         },
         {
             name: 'a flag without variants',
@@ -1194,6 +1195,7 @@ describe('RequestStateResolver MCP client contexts', () => {
             scopes: ['*'],
             tools: ['inbox-reports-list'],
             count: 3,
+            exposed: false,
         },
         {
             name: 'the control variant',
@@ -1201,7 +1203,8 @@ describe('RequestStateResolver MCP client contexts', () => {
             props: {},
             scopes: ['*'],
             tools: ['inbox-reports-list'],
-            count: undefined,
+            count: 3,
+            exposed: true,
         },
         {
             name: 'the test variant without the list tool',
@@ -1210,6 +1213,7 @@ describe('RequestStateResolver MCP client contexts', () => {
             scopes: ['*'],
             tools: [],
             count: undefined,
+            exposed: false,
         },
         {
             name: 'the test variant in a run that PostHog started',
@@ -1219,6 +1223,7 @@ describe('RequestStateResolver MCP client contexts', () => {
             scopes: ['internal_run:read'],
             tools: ['inbox-reports-list'],
             count: undefined,
+            exposed: false,
         },
         {
             name: 'the test variant on the PostHog app for ChatGPT and Codex',
@@ -1228,6 +1233,7 @@ describe('RequestStateResolver MCP client contexts', () => {
             tools: ['inbox-reports-list'],
             oauthClientId: CHATGPT_APP_OAUTH_CLIENT_ID,
             count: undefined,
+            exposed: true,
         },
         {
             name: 'the test variant on an OAuth token whose client id left the cache',
@@ -1236,6 +1242,7 @@ describe('RequestStateResolver MCP client contexts', () => {
             scopes: ['*'],
             tools: ['inbox-reports-list'],
             count: undefined,
+            exposed: true,
         },
         {
             name: 'the test variant on an OAuth token from another client',
@@ -1245,25 +1252,41 @@ describe('RequestStateResolver MCP client contexts', () => {
             tools: ['inbox-reports-list'],
             oauthClientId: 'another-client',
             count: 3,
+            exposed: true,
+        },
+        {
+            name: 'the test variant with an empty inbox',
+            flag: 'test',
+            props: {},
+            scopes: ['*'],
+            tools: ['inbox-reports-list'],
+            waiting: 0,
+            count: 0,
+            exposed: false,
         },
     ])(
-        'reads the inbox count only where the inbox line shows it: $name',
-        async ({ flag, props, scopes, tools, oauthClientId, count }) => {
+        'reads the inbox count and reports the exposure only where the inbox line could show: $name',
+        async ({ flag, props, scopes, tools, oauthClientId, waiting = 3, count, exposed }) => {
             mockApiKey.scopes = scopes
             if (oauthClientId) {
                 mockTokenStore.set('oauthClientId', oauthClientId)
             }
+            const reportExposure = vi.fn()
             vi.mocked(evaluateFeatureFlags).mockResolvedValueOnce({
                 flags: { [MCP_SELF_DRIVING_NUDGE_FLAG]: flag },
                 payloads: {},
+                reportExposure,
             })
-            mockInboxForYouCount.mockReset().mockResolvedValue(3)
+            mockInboxForYouCount.mockReset().mockResolvedValue(waiting)
             const { resolver, getFilteredTools } = makeResolverWithCatalog()
             getFilteredTools.mockReturnValue(tools.map((name) => ({ name, scopes: [] })))
 
             const result = await resolver.resolve(makeProps(props))
 
-            expect(result.inboxWaitingCount).toBe(count)
+            expect({ count: result.inboxWaitingCount, exposures: reportExposure.mock.calls }).toEqual({
+                count,
+                exposures: exposed ? [[MCP_SELF_DRIVING_NUDGE_FLAG]] : [],
+            })
         }
     )
 

@@ -50,7 +50,7 @@ import {
 import { GUIDANCE_RULE_FLAGS } from './guidance/rules'
 import type { SelfDrivingGuidanceCaller } from './guidance/self-driving-activation'
 import { withSelfDrivingStatusNotes } from './guidance/self-driving-status-note'
-import { isInboxNudgeShown } from './inbox-nudge'
+import { isInboxNudgeEligible } from './inbox-nudge'
 import { MCP_INTENT_PROMPT_FLAG, resolveIntentPrompt } from './intent-prompt'
 import {
     type InterviewRecruitmentConfig,
@@ -454,7 +454,7 @@ export class RequestStateResolver {
             sandboxTaskId: _apiKey?.sandbox_task_id,
             isTaskBound: Boolean(props.taskId || props.taskOriginProduct),
         } satisfies SelfDrivingGuidanceCaller
-        const inboxNudgeShown = isInboxNudgeShown({
+        const inboxNudge = {
             flag: toolFeatureFlags[MCP_SELF_DRIVING_NUDGE_FLAG],
             tools: filteredTools,
             surface: () => ({
@@ -464,7 +464,8 @@ export class RequestStateResolver {
                 oauthClientId: oauthClientId || undefined,
                 taskOriginProduct: props.taskOriginProduct,
             }),
-        })
+        }
+        const inboxNudgeEligible = isInboxNudgeEligible(inboxNudge)
         // OpenAI caches the exec schema, which carries the inbox line, across accounts of its PostHog app, so a
         // person's own count must not reach it. The client id has its own cache entry, so an OAuth token whose
         // client id is gone counts as that app.
@@ -479,10 +480,20 @@ export class RequestStateResolver {
             filteredTools.some(({ name }) => name === METRIC_LIST_TOOL)
                 ? timed('metric_catalog', () => this.resolveMetricCatalog(context))
                 : undefined,
-            inboxNudgeShown && !mayBeOpenAiApp
+            inboxNudgeEligible && !mayBeOpenAiApp
                 ? timed('inbox_waiting_count', () => this.resolveInboxWaitingCount(context))
                 : undefined,
         ])
+        // Both arms of an experiment report where the line could show, so they cover the same people. An inbox known to
+        // hold no reports shows no line, so it reports nothing.
+        if (
+            inboxNudgeEligible &&
+            typeof inboxNudge.flag === 'string' &&
+            inboxWaitingCount !== 0 &&
+            !(_apiKey?.is_impersonated || props.suppressAnalytics)
+        ) {
+            reportExposure?.(MCP_SELF_DRIVING_NUDGE_FLAG)
+        }
         // Scope-gated hints are only consumed by the exec `search` command, which
         // only exists in single-exec mode — skip the extra scan otherwise.
         const scopeGatedTools = useSingleExec ? getScopeGatedTools(apiKeyScopes, filterOptions).filter(isHeld) : []
