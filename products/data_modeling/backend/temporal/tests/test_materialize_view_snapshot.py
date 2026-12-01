@@ -9,16 +9,22 @@ import deltalake
 import structlog
 from structlog.testing import capture_logs
 
+from posthog.hogql.query import execute_hogql_query
+
 from posthog.sync import database_sync_to_async
 
 from products.data_modeling.backend.facade.contracts import SnapshotDisabledError, SnapshotRunConflictError
 from products.data_modeling.backend.facade.models import DataModelingJob, DataWarehouseSavedQuery
-from products.data_modeling.backend.logic.snapshot import SNAPSHOT_LOCK_TTL, begin_snapshot_run
+from products.data_modeling.backend.logic.snapshot import SNAPSHOT_LOCK_TTL, begin_snapshot_run, reset_history_state
 from products.data_modeling.backend.temporal.activities.incremental_write import DuplicateUniqueKeyError
 from products.data_modeling.backend.temporal.activities.materialize_view import (
     MaterializeViewInputs,
     get_aws_storage_options,
     materialize_view_activity,
+)
+from products.data_modeling.backend.temporal.activities.prepare_queryable_table import (
+    PrepareQueryableTableInputs,
+    prepare_queryable_table_activity,
 )
 from products.data_modeling.backend.temporal.activities.snapshot_write import (
     VALID_FROM,
@@ -32,6 +38,7 @@ from products.data_modeling.backend.temporal.workflows.materialize_view import (
     MATERIALIZE_VIEW_RETRY_POLICY,
     MATERIALIZE_VIEW_TIMEOUT,
 )
+from products.warehouse_sources.backend.facade.models import DataWarehouseTable
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.django_db]
 
@@ -202,3 +209,57 @@ def test_the_snapshot_lock_outlasts_an_attempt_and_its_retry_wait():
     assert SNAPSHOT_LOCK_TTL > MATERIALIZE_VIEW_TIMEOUT + typing.cast(
         dt.timedelta, MATERIALIZE_VIEW_RETRY_POLICY.maximum_interval
     )
+
+
+async def _publish(activity_environment, ateam, asaved_query, job, result) -> None:
+    await activity_environment.run(
+        prepare_queryable_table_activity,
+        PrepareQueryableTableInputs(
+            team_id=ateam.pk,
+            job_id=str(job.id),
+            saved_query_id=str(asaved_query.id),
+            table_uri=result.table_uri,
+            file_uris=result.file_uris,
+            row_count=result.row_count,
+            file_sizes=result.file_sizes,
+        ),
+    )
+
+
+async def _query_history(ateam, asaved_query) -> list[tuple]:
+    response = await database_sync_to_async(execute_hogql_query)(
+        f"SELECT id, plan, _ph_is_current FROM {asaved_query.name}_history ORDER BY id, _ph_valid_from", ateam
+    )
+    return [tuple(row) for row in response.results]
+
+
+@pytest.mark.usefixtures("minio_client")
+class TestSnapshotHistoryPublishing:
+    async def test_history_is_queryable_and_a_reset_points_the_name_at_the_new_history(
+        self, activity_environment, ateam, anode, asaved_query, ajob, bucket_name, adag
+    ):
+        await _configure(asaved_query)
+        jobs = [ajob, await _new_job(ateam, asaved_query), await _new_job(ateam, asaved_query)]
+
+        with _settings(bucket_name), _enabled():
+            for job, rows in zip(jobs[:2], [[(1, "free"), (2, "free")], [(1, "paid")]]):
+                result = await _snapshot_run(activity_environment, ateam, anode, job, adag, rows)
+                await _publish(activity_environment, ateam, asaved_query, job, result)
+            assert await _query_history(ateam, asaved_query) == [(1, "free", 0), (1, "paid", 1), (2, "free", 0)]
+
+            await database_sync_to_async(asaved_query.refresh_from_db)()
+            published = await database_sync_to_async(DataWarehouseTable.objects.get)(
+                team_id=ateam.pk, name=f"{asaved_query.name}_history"
+            )
+            asaved_query.snapshot_state = reset_history_state(asaved_query.snapshot_state)
+            await database_sync_to_async(asaved_query.save)(update_fields=["snapshot_state"])
+
+            result = await _snapshot_run(activity_environment, ateam, anode, jobs[2], adag, [(3, "free")])
+            await _publish(activity_environment, ateam, asaved_query, jobs[2], result)
+            assert await _query_history(ateam, asaved_query) == [(3, "free", 1)]
+
+        republished = await database_sync_to_async(DataWarehouseTable.objects.get)(
+            team_id=ateam.pk, name=f"{asaved_query.name}_history"
+        )
+        assert republished.id == published.id
+        assert republished.url_pattern != published.url_pattern
