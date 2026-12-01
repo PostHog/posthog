@@ -104,6 +104,14 @@ class TestParseScannerConfig:
             ("no_experiment", {"prompt": "p"}, None),
             ("absent_keys_are_omitted", {"experiment_id": 7}, {"experiment_id": 7, "variants": None}),
             (
+                "an_empty_variant_list_stays_a_list",
+                {"experiment_id": 7, "variants": []},
+                {"experiment_id": 7, "variants": []},
+            ),
+            ("an_id_stored_as_text_still_scopes", {"experiment_id": "7"}, {"experiment_id": 7, "variants": None}),
+            ("an_id_stored_as_a_float_still_scopes", {"experiment_id": 7.0}, {"experiment_id": 7, "variants": None}),
+            ("an_id_that_is_no_number_reads_as_no_scope", {"experiment_id": "seven"}, None),
+            (
                 "defaults_are_omitted",
                 {"experiment_id": 7, "balance_variants": True, "start_on_launch": False},
                 {"experiment_id": 7, "variants": None},

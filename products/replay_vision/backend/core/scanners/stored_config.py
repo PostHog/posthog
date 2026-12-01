@@ -1,7 +1,7 @@
 """A typed read of the `scanner_config` JSON stored on a scanner or an observation snapshot.
 
-The write gate lives in `scanner_config.py` and the scan-time schemas in this package; parsing a config never
-raises, because rows saved before a field existed, or by a path that skipped the gate, still have to be readable.
+The write gate lives in `scanner_config.py` and the scan-time schemas in this package; a missing or mistyped
+field never raises, because rows saved before a field existed, or by a path that skipped the gate, still have to be readable.
 """
 
 from typing import Any
@@ -107,13 +107,25 @@ def _scale(value: object) -> StoredScoreScale | None:
     )
 
 
+def _experiment_id(value: object) -> int | None:
+    # A whole number stored as text or as a float still names its experiment, and reading it as absent would unscope the scanner.
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    if isinstance(value, str) and value.isascii() and value.isdigit():
+        return int(value)
+    return None
+
+
 def parse_experiment_config(raw: object) -> ExperimentConfig:
     config = raw if isinstance(raw, dict) else {}
-    experiment_id = config.get("experiment_id")
     return ExperimentConfig(
         prompt=_str(config.get("prompt")) or "",
         length=_str(config.get("length")),
-        experiment_id=experiment_id if isinstance(experiment_id, int) and not isinstance(experiment_id, bool) else None,
+        experiment_id=_experiment_id(config.get("experiment_id")),
         variants=_str_list(config.get("variants")),
         balance_variants=_bool(config.get("balance_variants")),
         start_on_launch=_bool(config.get("start_on_launch")),
@@ -121,7 +133,10 @@ def parse_experiment_config(raw: object) -> ExperimentConfig:
 
 
 def parse_scanner_config(scanner_type: ScannerType | str, raw: object) -> StoredScannerConfig:
-    """Read a stored config as its type's shape; a missing or mistyped field reads as that field's default."""
+    """Read a stored config as its type's shape; a missing or mistyped field reads as that field's default.
+
+    Raises `ValueError` for a scanner type that does not exist.
+    """
     config = raw if isinstance(raw, dict) else {}
     prompt = _str(config.get("prompt")) or ""
     match ScannerType(scanner_type):
