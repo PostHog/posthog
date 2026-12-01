@@ -91,7 +91,7 @@ _ENCODED_URL = re.compile(r"[A-Za-z][A-Za-z0-9+.-]{0,31}%3[Aa]%2[Ff]%2[Ff]")
 _WHITESPACE = re.compile(r"\s")
 _CLOSING_QUOTE_FOLLOWER = re.compile(r"[\s\"<>`,;:)\]}]|\Z")
 _HOST_THEN_FIELD = re.compile(
-    r"[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2}(?:\[[0-9A-Fa-f:.]*\]|[^/\\?#@:,\s]*)(?::[0-9]*)?(?=,[A-Za-z_][A-Za-z0-9_.-]*=)"
+    r"[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2}(?:[^/\\?#@,\s]*@)?(?:\[[0-9A-Fa-f:.]*\]|[^/\\?#@:,\s]*)(?::[0-9]*)?(?=,[A-Za-z_][A-Za-z0-9_.-]*=)"
 )
 _PARAM_MARK = re.compile(r"[=&]")
 _JOINED_URL = re.compile(r",(?=[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2})")
@@ -141,7 +141,11 @@ def scrub_log_text(text: str) -> str:
     if not isinstance(text, str):
         return text  # type: ignore[unreachable]
     if ":/" in text or ":\\" in text:
-        text = _scrub_urls_in_text(text)
+        return _scrub_urls_in_text(text)
+    return _redact_prose(text)
+
+
+def _redact_prose(text: str) -> str:
     return _redact_secret_shapes(text, _BEARER_TOKEN, _looks_like_token)
 
 
@@ -251,12 +255,12 @@ def _scrub_urls_in_text(text: str) -> str:
             stop = _URL_STOP.search(text, match.end())
             next_stop = stop.start() if stop is not None else len(text)
         end = next_stop
+        opener = text[start - 1 : start]
+        closing = _closing_bracket(text, opener, match.end(), closings) if opener in _CLOSING_BRACKET else len(text)
         host = _HOST_THEN_FIELD.match(text, start, end)
         if host is not None:
             end = host.end()
-        elif (opener := text[start - 1 : start]) in _CLOSING_BRACKET and (
-            closing := _closing_bracket(text, opener, match.end(), closings)
-        ) < end:
+        elif closing < end:
             end = closing
         elif _authority_cut_short(url := text[start:end]):
             if next_space < end:
@@ -267,16 +271,16 @@ def _scrub_urls_in_text(text: str) -> str:
                 next_at = at if at >= 0 else len(text) + 1
             if next_at < next_space:
                 end = next_space
-        elif _runs_past_quote(text, url, end, text[start - 1 : start] == "'"):
+        elif _runs_past_quote(text, url, end, opener == "'"):
             if next_space < end:
                 space = _WHITESPACE.search(text, end)
                 next_space = space.start() if space is not None else len(text)
-            end = next_space
+            end = min(next_space, closing)
         elif text.startswith('"', end):
             end -= _escaping_backslash(text, start, end)
-        parts += [text[position:start], _scrub_url(text[start:end], in_text=True)]
+        parts += [_redact_prose(text[position:start]), _scrub_url(text[start:end], in_text=True)]
         position = end
-    parts.append(text[position:])
+    parts.append(_redact_prose(text[position:]))
     return "".join(parts)
 
 

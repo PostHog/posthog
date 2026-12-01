@@ -472,6 +472,16 @@ class TestScrubUrlForLogs(SimpleTestCase):
                 "(https://a.example.com/?token=[REDACTED]),https://b.example.com/?token=[REDACTED] done",
             ),
             (
+                "bracketed_url_with_apostrophe_in_path",
+                "see (https://example.com/O'Brien?token=fake),status=failed",
+                "see (https://example.com/O'Brien?token=[REDACTED]),status=failed",
+            ),
+            (
+                "user_info_host_then_email_field",
+                "url=https://u:p@api.example.com,owner=someone@example.org done",
+                "url=https://api.example.com,owner=someone@example.org done",
+            ),
+            (
                 "bracketed_url_with_parens_in_path",
                 "see (https://example.com/wiki/Foo_(bar)?token=fake) done",
                 "see (https://example.com/wiki/Foo_(bar)?token=[REDACTED]) done",
@@ -584,6 +594,10 @@ class TestScrubUrlForLogs(SimpleTestCase):
                 "GET https://example.com/search?q=bearer%20bond%20prices%20in%202024 done",
             ),
             ("bearer_search_term_with_a_year_kept", "GET https://example.com/search?q=bearer+bond+2026 done"),
+            (
+                "long_bearer_search_term_with_a_year_kept",
+                "GET https://example.com/search?q=bearer+bond+market+prices+2026 done",
+            ),
             (
                 "bearer_search_term_with_an_encoded_comma_kept",
                 "GET https://example.com/search?q=bearer+bond%2Cprices done",
