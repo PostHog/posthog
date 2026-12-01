@@ -2630,6 +2630,9 @@ filters:
         - '!products/*/backend/hogql_queries/**/test_*.py'
         - '!products/*/backend/hogql_queries/**/__snapshots__/**'
         - '!products/web_analytics/backend/hogql_queries/bot_ua_fixtures.py'
+        - 'products/analytics_platform/backend/lazy_computation/**'
+        - '!products/analytics_platform/backend/lazy_computation/tests/**'
+        - 'products/analytics_platform/backend/models/**'
         - 'products/*/backend/facade/hogql.py'
         - 'products/*/backend/facade/queries.py'
         - products/signals/backend/facade/api.py
@@ -3266,7 +3269,7 @@ images:
             analytics-platform:
                 repository: posthog-temporal-workers/analytics-platform
                 filter: analyticsPlatformWorker
-                bootstrapPolicyDigest: b6e5abefe91ba4f1708a116fbdd1ff717eb0d4fed62c6a6877b79f534bb3c3e1
+                bootstrapPolicyDigest: 915850538bd0b2e0ca104bcdd1a34638b406c02c7bf9582e4c12fc5d5062947a
             data-modeling:
                 repository: posthog-temporal-workers/data-modeling
                 filter: dataModelingWorker
