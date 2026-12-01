@@ -387,20 +387,29 @@ describe('CdpCyclotronWorkerEmail on Cyclotron Postgres', () => {
     )
 
     it.each([
-        ['one email step', 'exit', 1],
-        ['two email steps in a row', 'function_email', 2],
+        ['one email step', 'exit', [1]],
+        ['two email steps in a row', 'function_email', [1, 3]],
     ] as const)(
         'a workflow with %s sends each email once, each as the first action of its own dequeue',
-        async (_name, stepAfterEmail, emails) => {
+        async (_name, stepAfterEmail, transitionsAtEachSend) => {
             hogFlow = await insertEmailFlow(undefined, stepAfterEmail)
             const [id] = await enqueue(workflowRun())
-            await startWorker(null)
+            const transitionCount = async (): Promise<number> =>
+                (await db.query('SELECT transition_count FROM cyclotron_jobs WHERE id = $1', [id])).rows[0]
+                    .transition_count
+            const sends: number[] = []
+            const transport = sesTransportFor(ses)
+            const send = transport.send.bind(transport)
+            transport.send = async (email) => {
+                sends.push(await transitionCount())
+                return send(email)
+            }
+            await startWorker(null, transport)
 
             expect(await ended(id)).toBe('completed')
-            const aClaimAndARelease = 2
-            const { rows } = await db.query('SELECT transition_count FROM cyclotron_jobs WHERE id = $1', [id])
-            expect(rows).toEqual([{ transition_count: emails * aClaimAndARelease }])
-            expect(delivered()).toHaveLength(emails)
+            expect(sends).toEqual(transitionsAtEachSend)
+            expect(await transitionCount()).toBe(transitionsAtEachSend.length * 2)
+            expect(delivered()).toHaveLength(transitionsAtEachSend.length)
         }
     )
 
