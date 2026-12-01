@@ -60,6 +60,8 @@ READERS: dict[str, str] = {
     ),
     "products/alerts/backend/legacy_row_switch_off.py": "F1 switches off legacy rows",
     "products/logs/backend/legacy_row_switch_off.py": "F1 switches off legacy rows",
+    "products/alerts/backend/legacy_row_delete.py": "G2 deletes legacy rows",
+    "products/logs/backend/legacy_row_delete.py": "G2 deletes legacy rows",
     "products/alerts/backend/legacy_history_copy.py": "G1 history copy",
     "products/alerts/backend/investigation_row_detach.py": "G2 clears investigations' row link before rows go",
     "products/logs/backend/legacy_history_copy.py": "G1 history copy",
