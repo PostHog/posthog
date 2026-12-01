@@ -1,14 +1,19 @@
 import { BindLogic, useValues } from 'kea'
-import { useEffect } from 'react'
+import { Suspense, useEffect } from 'react'
 
 import { LemonButton } from 'lib/lemon-ui/LemonButton'
+import { lazyWithRetry } from 'lib/utils/retryImport'
 import { isExternalLink } from 'lib/utils/url'
 
-import { BroadcastHtml } from './BroadcastHtml'
-import { captureBroadcastCtaClicked, captureBroadcastEvent } from './navPanelAdEvents'
+import { captureBroadcastEvent } from './navPanelAdEvents'
 import { AdvertisementCard, BroadcastPayload, NavPanelPlacement, broadcastDismissKey } from './navPanelAdShared'
 import { navPanelAdvertisementLogic } from './NavPanelAdvertisementLogic'
 import { findProductPushDisplay } from './navPanelProductPushDisplay'
+
+// The sidebar ships with every logged-in page, so DOMPurify loads only when a broadcast has an html body.
+const BroadcastHtml = lazyWithRetry(() =>
+    import('./BroadcastHtml').then(({ BroadcastHtml }) => ({ default: BroadcastHtml }))
+)
 
 export function NavPanelBroadcastAd({
     broadcast,
@@ -38,17 +43,29 @@ export function NavPanelBroadcastAd({
                 hero={findProductPushDisplay(broadcast.productKey)}
                 text={
                     <div className="flex flex-col gap-2">
-                        {broadcast.html ? <BroadcastHtml html={broadcast.html} /> : <div>{broadcast.text}</div>}
+                        {broadcast.html ? (
+                            <Suspense fallback={null}>
+                                <BroadcastHtml html={broadcast.html} />
+                            </Suspense>
+                        ) : (
+                            <div>{broadcast.text}</div>
+                        )}
                         {broadcast.ctas?.length ? (
                             <div className="flex flex-wrap gap-1 pb-0.5">
                                 {broadcast.ctas.map((cta, index) => (
                                     <LemonButton
-                                        key={`${index}-${cta.href}`}
+                                        key={index}
                                         type={index === 0 ? 'primary' : 'secondary'}
                                         size="xsmall"
                                         to={cta.href}
                                         targetBlank={isExternalLink(cta.href)}
-                                        onClick={() => captureBroadcastCtaClicked(broadcast, cta, index, placement)}
+                                        onClick={() =>
+                                            captureBroadcastEvent('ctaClicked', broadcast, placement, {
+                                                cta_text: cta.text,
+                                                cta_href: cta.href,
+                                                cta_index: index,
+                                            })
+                                        }
                                         data-attr="nav-panel-broadcast-cta"
                                     >
                                         {cta.text}

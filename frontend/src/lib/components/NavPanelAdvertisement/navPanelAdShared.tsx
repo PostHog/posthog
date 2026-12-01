@@ -4,6 +4,8 @@ import type { AssetSvgProps } from '@posthog/brand'
 import { IconX } from '@posthog/icons'
 
 import { LemonButton } from 'lib/lemon-ui/LemonButton'
+import { isObject, isString } from 'lib/utils/guards'
+import { getRelativeNextPath, isHttpsUrl } from 'lib/utils/url'
 
 import { navPanelAdvertisementLogic } from './NavPanelAdvertisementLogic'
 
@@ -31,14 +33,11 @@ export const NAV_PANEL_PLACEMENT = {
 
 export type NavPanelPlacement = (typeof NAV_PANEL_PLACEMENT)[keyof typeof NAV_PANEL_PLACEMENT]
 
-export const MAX_BROADCAST_CTAS = 2
+const MAX_BROADCAST_CTAS = 2
 
 export interface BroadcastCta {
     text: string
-    /**
-     * In-app path (`/insights`), absolute `https://` URL, or `mailto:` link. An absolute URL opens in a
-     * new tab. Any other scheme fails validation, so a typo cannot turn into a `javascript:` link.
-     */
+    /** In-app path, `https://` URL, or `mailto:` link. Validation rejects anything else, including `javascript:`. */
     href: string
 }
 
@@ -46,20 +45,15 @@ export interface BroadcastPayload {
     /** Slug identifying this broadcast, e.g. 'managed-warehouse-beta'. Keys dismissal state. */
     broadcast: string
     title: string
-    /** Plain-text body. A payload needs `text`, `html`, or both. */
     text?: string
-    /**
-     * Rich body, shown instead of `text`. `BroadcastHtml` sanitizes it, so only basic formatting, lists,
-     * and links survive.
-     */
+    /** Shown instead of `text`, after `BroadcastHtml` sanitizes it. */
     html?: string
-    /** Buttons under the body. The first one is the primary action. */
+    /** The first one is the primary action. */
     ctas?: BroadcastCta[]
     /**
      * ProductKey the broadcast advertises, e.g. 'session_replay'. Optional, because a broadcast
      * need not be about a product at all (a legal notice, say). Set it whenever the broadcast does
      * promote one, so its impressions can be compared against the product push for that product.
-     * When the product has an entry in `PRODUCT_PUSH_DISPLAY`, the cards also show its hog and color.
      */
     productKey?: string
 }
@@ -69,50 +63,41 @@ export function broadcastDismissKey(broadcast: BroadcastPayload): string {
     return `broadcast-${broadcast.broadcast}`
 }
 
-const BROADCAST_CTA_HREF_PATTERN = /^(\/(?!\/)|https:\/\/|mailto:)/
-
 function isNonEmptyString(value: unknown): value is string {
-    return typeof value === 'string' && value.trim() !== ''
+    return isString(value) && value.trim() !== ''
 }
 
 function isOptionalString(value: unknown): value is string | undefined {
-    return value === undefined || typeof value === 'string'
+    return value === undefined || isString(value)
+}
+
+function isSafeCtaHref(href: string): boolean {
+    return href.startsWith('mailto:') || isHttpsUrl(href) || getRelativeNextPath(href, window.location) !== null
 }
 
 function isBroadcastCta(value: unknown): value is BroadcastCta {
-    const cta = value as BroadcastCta | null
+    return isObject(value) && isNonEmptyString(value.text) && isString(value.href) && isSafeCtaHref(value.href)
+}
+
+function hasValidCtas(ctas: unknown): boolean {
     return (
-        typeof cta === 'object' &&
-        cta !== null &&
-        isNonEmptyString(cta.text) &&
-        isNonEmptyString(cta.href) &&
-        BROADCAST_CTA_HREF_PATTERN.test(cta.href)
+        ctas === undefined || (Array.isArray(ctas) && ctas.length <= MAX_BROADCAST_CTAS && ctas.every(isBroadcastCta))
     )
 }
 
-/**
- * Payloads are hand-written JSON in a feature flag, so anything malformed hides the broadcast instead of
- * rendering half of it. Extra keys are ignored, which keeps payloads written for older versions of the
- * card (with `emoji` and `emojiLabel`) valid.
- */
+function hasValidBody({ text, html }: Record<string, unknown>): boolean {
+    return isOptionalString(text) && isOptionalString(html) && (isNonEmptyString(text) || isNonEmptyString(html))
+}
+
+/** A malformed payload hides the broadcast. Extra keys, such as the old `emoji`, are ignored. */
 export function isBroadcastPayload(value: unknown): value is BroadcastPayload {
-    const payload = value as BroadcastPayload | null
-    if (typeof payload !== 'object' || payload === null) {
-        return false
-    }
-
-    const hasValidCtas =
-        payload.ctas === undefined ||
-        (Array.isArray(payload.ctas) && payload.ctas.length <= MAX_BROADCAST_CTAS && payload.ctas.every(isBroadcastCta))
-
     return (
-        isNonEmptyString(payload.broadcast) &&
-        isNonEmptyString(payload.title) &&
-        isOptionalString(payload.text) &&
-        isOptionalString(payload.html) &&
-        (isNonEmptyString(payload.text) || isNonEmptyString(payload.html)) &&
-        isOptionalString(payload.productKey) &&
-        hasValidCtas
+        isObject(value) &&
+        isNonEmptyString(value.broadcast) &&
+        isNonEmptyString(value.title) &&
+        isOptionalString(value.productKey) &&
+        hasValidBody(value) &&
+        hasValidCtas(value.ctas)
     )
 }
 

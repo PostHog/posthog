@@ -32,6 +32,11 @@ describe('navPanelAdShared', () => {
             ['with a CTA missing its label', { ...VALID_PAYLOAD, ctas: [{ ...CTA, text: ' ' }] }, false],
             ['with a javascript CTA', { ...VALID_PAYLOAD, ctas: [{ ...CTA, href: 'javascript:alert(1)' }] }, false],
             ['with a protocol-relative CTA', { ...VALID_PAYLOAD, ctas: [{ ...CTA, href: '//example.com' }] }, false],
+            [
+                'with a backslash protocol-relative CTA',
+                { ...VALID_PAYLOAD, ctas: [{ ...CTA, href: '/\\example.com' }] },
+                false,
+            ],
             ['with an http CTA', { ...VALID_PAYLOAD, ctas: [{ ...CTA, href: 'http://example.com' }] }, false],
             ['with ctas that are not a list', { ...VALID_PAYLOAD, ctas: CTA }, false],
         ])('accepts or rejects a payload %s', (_description, value, expected) => {

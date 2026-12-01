@@ -1,6 +1,6 @@
 import posthog from 'posthog-js'
 
-import { BroadcastCta, BroadcastPayload, NAV_PANEL_CARD_TYPE, NavPanelPlacement } from './navPanelAdShared'
+import { BroadcastPayload, NAV_PANEL_CARD_TYPE, NavPanelPlacement } from './navPanelAdShared'
 
 // pinned: analytics event names in both maps. Renaming them breaks dashboards.
 const BROADCAST_EVENTS = {
@@ -16,32 +16,17 @@ const MCP_CARD_EVENTS = {
 } as const
 
 export function captureBroadcastEvent(
-    action: Exclude<keyof typeof BROADCAST_EVENTS, 'ctaClicked'>,
+    action: keyof typeof BROADCAST_EVENTS,
     broadcast: Pick<BroadcastPayload, 'broadcast' | 'productKey'>,
-    placement: NavPanelPlacement
+    placement: NavPanelPlacement,
+    extraProperties?: Record<string, unknown>
 ): void {
     posthog.capture(BROADCAST_EVENTS[action], {
         broadcast: broadcast.broadcast,
         card_type: NAV_PANEL_CARD_TYPE.BROADCAST,
         product_key: broadcast.productKey,
         placement,
-    })
-}
-
-export function captureBroadcastCtaClicked(
-    broadcast: Pick<BroadcastPayload, 'broadcast' | 'productKey'>,
-    cta: BroadcastCta,
-    ctaIndex: number,
-    placement: NavPanelPlacement
-): void {
-    posthog.capture(BROADCAST_EVENTS.ctaClicked, {
-        broadcast: broadcast.broadcast,
-        card_type: NAV_PANEL_CARD_TYPE.BROADCAST,
-        product_key: broadcast.productKey,
-        placement,
-        cta_text: cta.text,
-        cta_href: cta.href,
-        cta_index: ctaIndex,
+        ...extraProperties,
     })
 }
 
