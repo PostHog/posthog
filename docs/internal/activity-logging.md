@@ -315,6 +315,7 @@ Unlike `client`, they are evidence of which credential made a change.
 | `export_renderer`        | the export's creator        | the exported asset id                                                                                                    |
 | `webhook`                | none                        | none                                                                                                                     |
 | `cross_region_signature` | none                        | none                                                                                                                     |
+| `agent_registration`     | none                        | the agent registration id, `reg_` followed by a UUID                                                                     |
 | `unattributed`           | the session user, if any    | none                                                                                                                     |
 
 - A credential without a user clears any user the middleware took from a session cookie. The row has `user=None` and `is_system=True`, and it keeps the credential.

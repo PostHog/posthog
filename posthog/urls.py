@@ -21,6 +21,7 @@ from posthog.api import (
     uploaded_media,
     user,
 )
+from posthog.api.agent_registration import AgentClaimPageView
 from posthog.api.cli_catalog import cli_catalog
 from posthog.api.github_callback.views import github_oauth_callback, github_setup_callback
 from posthog.api.integration_connect import integration_connect_redirect
@@ -465,5 +466,6 @@ urlpatterns = [
     # the SPA handles the code→token exchange client-side, so it must load without auth.
     re_path(r"^oauth/callback", home),
     opt_slash_path("device", device_approval_page),
+    opt_slash_path("agent/claim", AgentClaimPageView.as_view()),
     re_path(r"^.*", home_with_region_redirect),
 ]

@@ -1,6 +1,7 @@
 from django.urls import path, re_path
 from django.views.generic.base import RedirectView
 
+from posthog.api.agent_registration import AgentClaimViewSet
 from posthog.api.oauth import (
     DynamicClientRegistrationView,
     OAuthAuthorizationServerMetadataView,
@@ -28,6 +29,7 @@ urlpatterns = [
     opt_slash_path("oauth/revoke", OAuthRevokeTokenView.as_view(), name="revoke"),
     opt_slash_path("oauth/introspect", OAuthIntrospectTokenView.as_view(), name="introspect"),
     opt_slash_path("oauth/device-authorization", OAuthDeviceAuthorizationView.as_view(), name="device-authorization"),
+    opt_slash_path("oauth/agent-claim", AgentClaimViewSet.as_view({"post": "create"}), name="agent-claim"),
     re_path(
         r"^\.well-known/openid-configuration/?$",
         OAuthConnectDiscoveryInfoView.as_view(),

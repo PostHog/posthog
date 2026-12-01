@@ -20,6 +20,13 @@ rules:
       owners: team-analytics-platform
     - match: ['/cli_notices.py', '/test/test_cli_notices.py']
       owners: team-growth
+    - match:
+          - '/agent_registration/'
+          - '/api/agent_registration.py'
+          - '/models/agent_registration.py'
+          - '/tasks/agent_registration.py'
+          - '/templates/agent_claim.html'
+      owners: team-growth
     - match: '/clickhouse/hcl/'
       owners: clickhouse
     - match:

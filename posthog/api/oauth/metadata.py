@@ -6,6 +6,10 @@ so they are built here rather than separately.
 
 from oauth2_provider.models import AbstractApplication
 
+from posthog.agent_registration import (
+    registration as agent_registration,
+    tokens as agent_registration_tokens,
+)
 from posthog.api import id_jag
 from posthog.api.oauth.claims import OIDC_CLAIMS
 from posthog.models.oauth import TokenEndpointAuthMethod
@@ -53,7 +57,10 @@ def _shared_metadata(base_url: str) -> Document:
         # Only the authorization code flow is implemented.
         "response_types_supported": ["code"],
         "response_modes_supported": ["query"],
-        "grant_types_supported": SUPPORTED_GRANT_TYPES,
+        "grant_types_supported": [
+            *SUPPORTED_GRANT_TYPES,
+            *([agent_registration_tokens.CLAIM_GRANT_TYPE] if agent_registration.registration_enabled() else []),
+        ],
         "token_endpoint_auth_methods_supported": SUPPORTED_TOKEN_ENDPOINT_AUTH_METHODS,
         # The `enforce_supported_code_challenge_method` constraint rejects `plain`.
         "code_challenge_methods_supported": ["S256"],
@@ -70,6 +77,23 @@ def openid_provider_metadata(base_url: str) -> Document:
         "id_token_signing_alg_values_supported": ["RS256"],
         "claims_supported": sorted(OIDC_CLAIMS),
     }
+
+
+def _agent_auth_metadata(base_url: str) -> Document:
+    """auth.md agent registration profile (https://workos.com/auth-md). Advertise only the flows this server
+    accepts. The revocation receiver (`events_endpoint`) isn't built."""
+    agent_auth: Document = {
+        "skill": AGENT_AUTH_SKILL_URL,
+        "identity_endpoint": f"{base_url}/oauth/token/",
+        "identity_types_supported": ["identity_assertion"],
+        "identity_assertion": {
+            "assertion_types_supported": ["urn:ietf:params:oauth:token-type:id-jag"],
+        },
+    }
+    if agent_registration.registration_enabled():
+        agent_auth["identity_types_supported"] = ["identity_assertion", "anonymous"]
+        agent_auth["claim_endpoint"] = f"{base_url}/oauth/agent-claim/"
+    return agent_auth
 
 
 def authorization_server_metadata(base_url: str, region_info: Document | None = None) -> Document:
@@ -91,19 +115,7 @@ def authorization_server_metadata(base_url: str, region_info: Document | None = 
         "authorization_grant_profiles_supported": [id_jag.ID_JAG_GRANT_PROFILE],
         # Client ID Metadata Document (draft-ietf-oauth-client-id-metadata-document-00)
         "client_id_metadata_document_supported": True,
-        # auth.md agent registration profile (https://workos.com/auth-md).
-        # Only flows that actually exist are advertised: ID-JAG identity
-        # assertions at the identity endpoint. The user-claimed device flow
-        # (claim_endpoint) and revocation receiver (events_endpoint) are not
-        # built yet, so they are deliberately omitted rather than advertised.
-        "agent_auth": {
-            "skill": AGENT_AUTH_SKILL_URL,
-            "identity_endpoint": f"{base_url}/oauth/token/",
-            "identity_types_supported": ["identity_assertion"],
-            "identity_assertion": {
-                "assertion_types_supported": ["urn:ietf:params:oauth:token-type:id-jag"],
-            },
-        },
+        "agent_auth": _agent_auth_metadata(base_url),
         **(region_info or {}),
     }
 

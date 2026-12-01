@@ -43,7 +43,14 @@ from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from posthog.api import id_jag
+from posthog.agent_registration import (
+    registration as agent_registration,
+    tokens as agent_registration_tokens,
+)
+from posthog.api import (
+    agent_registration as agent_registration_api,
+    id_jag,
+)
 from posthog.api.oauth.cimd import (
     CIMD_THROTTLE_CLASSES,
     CIMDFetchError,
@@ -2522,7 +2529,7 @@ class OAuthTokenView(TokenView):
             headers={"Cache-Control": "no-store", "Pragma": "no-cache"},
         )
 
-    def post(self, request, *args, **kwargs):
+    def post(self, request: HttpRequest, *args: Any, **kwargs: Any) -> HttpResponse:
         if request.content_type == "application/json" and request.body:
             try:
                 json_data = json.loads(request.body)
@@ -2542,7 +2549,7 @@ class OAuthTokenView(TokenView):
             # Everything downstream (oauthlib, our own logging) treats these as form
             # parameters, so anything that isn't a scalar is rejected here rather than
             # left to blow up as a string operation on a dict or a list.
-            request.POST = request.POST.copy()
+            request.POST = request.POST.copy()  # type: ignore[assignment]  # ty: ignore[invalid-assignment]
             for key, value in json_data.items():
                 if value is None:
                     continue
@@ -2557,6 +2564,17 @@ class OAuthTokenView(TokenView):
                 request.POST[str(key)] = str(value)
 
         grant_type = request.POST.get("grant_type", "unknown")
+
+        if agent_registration.registration_enabled():
+            if grant_type == id_jag.JWT_BEARER_GRANT_TYPE and agent_registration_api.is_registration_assertion_grant(
+                request
+            ):
+                return agent_registration_api.handle_registration_assertion(request)
+            if grant_type == agent_registration_tokens.CLAIM_GRANT_TYPE:
+                return agent_registration_api.handle_claim_grant(request)
+            # Agent metadata names this endpoint as the identity endpoint, where a registration has a type and no grant.
+            if "grant_type" not in request.POST and request.POST.get("type") == "anonymous":
+                return agent_registration_api.handle_anonymous_registration(request, self)
 
         if grant_type == id_jag.JWT_BEARER_GRANT_TYPE:
             return self._handle_jwt_bearer_grant(request)

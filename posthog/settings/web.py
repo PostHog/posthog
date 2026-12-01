@@ -1407,6 +1407,28 @@ ID_JAG_ALLOWED_AUDIENCES: list[str] = get_list(get_from_env("ID_JAG_ALLOWED_AUDI
 # e.g. "https://mcp.posthog.com,https://mcp.us.posthog.com" on Cloud. SITE_URL is always accepted.
 ID_JAG_ALLOWED_RESOURCES: list[str] = get_list(get_from_env("ID_JAG_ALLOWED_RESOURCES", ""))
 
+# The auth.md `anonymous` identity type: an agent registers with no account and a person claims the project later.
+AGENT_ANONYMOUS_REGISTRATION_ENABLED: bool = get_from_env(
+    "AGENT_ANONYMOUS_REGISTRATION_ENABLED", False, type_cast=str_to_bool
+)
+# Signs registration identity assertions and pre-claim access tokens. Comma-separated `new,old` for rotation.
+# Never reuse SECRET_KEY. Production has no default, so registration stays off until a key is provisioned.
+AGENT_REGISTRATION_SIGNING_KEYS: list[str] = get_list(
+    get_from_env("AGENT_REGISTRATION_SIGNING_KEYS", "dev-agent-registration-signing-key" if (TEST or DEBUG) else "")
+)
+AGENT_REGISTRATION_TTL_SECONDS: int = get_from_env("AGENT_REGISTRATION_TTL_SECONDS", 60 * 60 * 72, type_cast=int)
+AGENT_REGISTRATION_ACCESS_TOKEN_TTL_SECONDS: int = get_from_env(
+    "AGENT_REGISTRATION_ACCESS_TOKEN_TTL_SECONDS", 60 * 15, type_cast=int
+)
+AGENT_REGISTRATION_CLAIM_ATTEMPT_TTL_SECONDS: int = get_from_env(
+    "AGENT_REGISTRATION_CLAIM_ATTEMPT_TTL_SECONDS", 60 * 10, type_cast=int
+)
+AGENT_REGISTRATION_CLAIMED_ASSERTION_TTL_SECONDS: int = get_from_env(
+    "AGENT_REGISTRATION_CLAIMED_ASSERTION_TTL_SECONDS", 60 * 60 * 24 * 30, type_cast=int
+)
+# Registrations across every client per hour, on top of the per-IP throttle, so a botnet can't fill the database.
+AGENT_REGISTRATION_GLOBAL_HOURLY_LIMIT: int = get_from_env("AGENT_REGISTRATION_GLOBAL_HOURLY_LIMIT", 500, type_cast=int)
+
 # Callback URLs of services/oauth-proxy. See OAuthApplication.redirect_uri_allowed for the paths under them.
 # Each ends in "/" because a client's own path is the callback followed by "<client_id>/".
 OAUTH_PROXY_CALLBACK_URLS: list[str] = [

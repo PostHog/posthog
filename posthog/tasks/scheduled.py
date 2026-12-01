@@ -12,6 +12,7 @@ from posthog.clickhouse.client.execute_async import QueryStatusManager
 from posthog.cloud_utils import is_hobby
 from posthog.integrations.mirror.reconcile import reconcile_enrolled_integration_kinds
 from posthog.models.async_deletion.celery_fallback import celery_sweeps_enabled
+from posthog.tasks.agent_registration import delete_expired_agent_registrations
 from posthog.tasks.ai_observability_usage_report import send_ai_observability_usage_reports
 from posthog.tasks.auth_token_cache_verification import verify_and_fix_auth_token_cache_task
 from posthog.tasks.calculate_cohort import (
@@ -403,6 +404,14 @@ def setup_periodic_tasks(sender: Celery, **kwargs: Any) -> None:
         kill_stale_queued_task_runs.s(),
         name="kill stale queued task runs",
     )
+
+    if settings.AGENT_ANONYMOUS_REGISTRATION_ENABLED:
+        add_periodic_task_with_expiry(
+            sender,
+            crontab(minute="29"),
+            delete_expired_agent_registrations.s(),
+            name="delete expired agent registrations",
+        )
 
     # Re-dispatch orphaned QUEUED task runs whose on_commit dispatch was lost - every 2 minutes
     add_periodic_task_with_expiry(
