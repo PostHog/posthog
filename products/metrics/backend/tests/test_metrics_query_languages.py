@@ -573,14 +573,24 @@ class TestMetricsPromQLMode(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("as_written", "up" + " " * 9000, "api"),
-            ("after_variable_substitution", 'up{job="$job"}', "a" * 9000),
+            ("as_written", "up" + " " * 9000, "api", DATE_RANGE.date_from),
+            ("after_variable_substitution", 'up{job="$job"}', "a" * 9000, DATE_RANGE.date_from),
+            # 202 days is 17452800s, one character longer than `$__range`.
+            ("after_range_fill", "rate(up[$__range])".ljust(8192), "api", "2026-03-01T12:00:00Z"),
         ]
     )
     def test_promql_longer_than_the_api_limit_is_rejected_without_a_query(
-        self, _name: str, promql: str, job: str
+        self, _name: str, promql: str, job: str, date_from: str
     ) -> None:
-        runner = self._runner(promql)
+        runner = MetricsQueryRunner(
+            query=MetricsQuery(
+                clauses=[],
+                language="promql",
+                promql=promql,
+                dateRange=DateRange(date_from=date_from, date_to=DATE_RANGE.date_to),
+            ),
+            team=self.team,
+        )
         runner.apply_dashboard_filters(
             DashboardFilter(
                 metricVariables=[

@@ -77,7 +77,7 @@ from products.metrics.backend.hogql_queries.tail_refresh import (
 )
 from products.metrics.backend.metric_query_runner import _resolve_interval
 from products.metrics.backend.precompute.gate import precompute_enabled
-from products.metrics.backend.promql import check_promql_length, run_promql_range
+from products.metrics.backend.promql import check_promql_length, fill_range_variables, run_promql_range
 from products.metrics.backend.query_concurrency import query_concurrency_slots
 from products.metrics.backend.query_interval import resolve_query_interval
 from products.metrics.backend.sql_mode import run_metrics_sql
@@ -258,6 +258,8 @@ class MetricsQueryRunner(TailRefreshMixin, AnalyticsQueryRunner[MetricsQueryResp
             check_promql_length(promql.text)
             # A variable set to All writes `label=~".*"`, which matches every series.
             text = drop_match_all_matchers(promql.text) if promql.text != self.query.promql else promql.text
+            # `$__range` is filled in just before dispatch, and a long date range writes more characters than it.
+            check_promql_length(fill_range_variables(text, date_from, date_to))
             if self._tile_dashboard_id is not None and self._precompute_enabled:
                 return self._keep_precompute(
                     run_precomputed_promql_query(
