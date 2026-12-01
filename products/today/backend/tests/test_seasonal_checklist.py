@@ -1,6 +1,6 @@
 from datetime import timedelta
 from types import SimpleNamespace
-from typing import cast
+from typing import Any, cast
 
 from posthog.test.base import APIBaseTest
 from unittest.mock import patch
@@ -10,6 +10,9 @@ from django.utils import timezone
 
 from parameterized import parameterized
 from rest_framework import status
+
+from posthog.models import PersonalAPIKey
+from posthog.models.personal_api_key import hash_key_value
 
 from products.signals.backend.facade.inbox_status import InboxSetupState
 from products.today.backend.admin import SeasonalCampaignItemForm
@@ -74,6 +77,43 @@ class TestSeasonalChecklistAPI(APIBaseTest):
             ("first", {"kind": "ask_ai", "prompt": "Connect Slack", "path": None, "button_text": None}, None),
             ("second", {"kind": "ask_ai", "prompt": "Set up an alert", "path": None, "button_text": None}, None),
         ]
+
+    @parameterized.expand(
+        [
+            ("browser session", None, ["flags", "first", "second"]),
+            ("token without flag access", ["today:read"], ["first", "second"]),
+            ("token with flag access", ["today:read", "feature_flag:read"], ["flags", "first", "second"]),
+        ]
+    )
+    def test_shows_only_items_the_caller_may_read(
+        self, _name: str, scopes: list[str] | None, expected: list[str]
+    ) -> None:
+        campaign = make_campaign()
+        add_item(campaign, "flags", 0, {"prompt": "Review my flags"}, rule="flags_rollout")
+        add_item(campaign, "first", 1, {"prompt": "Connect Slack"})
+        add_item(campaign, "second", 2, {"prompt": "Set up an alert"})
+        headers: dict[str, Any] = {}
+        if scopes is not None:
+            raw_key = "today_seasonal_key"
+            PersonalAPIKey.objects.create(
+                user=self.user, label="Today", secure_value=hash_key_value(raw_key), scopes=scopes
+            )
+            self.client.logout()
+            headers["HTTP_AUTHORIZATION"] = f"Bearer {raw_key}"
+
+        with (
+            patch(
+                "products.today.backend.feature_flags.feature_enabled_or_false",
+                side_effect=lambda flag, *args, **kwargs: flag in BOTH_FLAGS,
+            ),
+            patch(
+                "products.today.backend.logic.seasonal_rules.declared_facts",
+                return_value={"feature_flags.has_partial_rollout": lambda team, user: True},
+            ),
+        ):
+            response = self.client.get(f"/api/projects/{self.team.id}/today/seasonal_checklist/", **headers)
+
+        assert [item["key"] for item in response.json()["items"]] == expected
 
     @parameterized.expand(
         [

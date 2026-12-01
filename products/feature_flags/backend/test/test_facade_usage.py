@@ -9,6 +9,7 @@ from posthog.test.base import (
     _create_person,
     flush_persons_and_events,
 )
+from unittest.mock import patch
 
 from django.utils import timezone
 
@@ -18,6 +19,7 @@ from posthog.models.team import Team
 
 from products.experiments.backend.facade.testing import create_experiment
 from products.feature_flags.backend.facade.enums import FlagEvaluationsMode
+from products.feature_flags.backend.facade.today_seasonal import partial_rollouts_scheduled
 from products.feature_flags.backend.facade.usage import (
     FlagCalls,
     PartialRollouts,
@@ -178,4 +180,27 @@ class TestPartialRollouts(BaseTest):
         flag("paused", [50], active=False)
         flag("gone", [50], deleted=True)
 
-        assert partial_rollouts(self.team) == PartialRollouts(flags=2, unscheduled=1)
+        assert partial_rollouts(self.team) == PartialRollouts(flags=2, unscheduled=1, complete=True)
+
+    def test_reads_the_project_flags_from_an_environment(self) -> None:
+        FeatureFlag.objects.create(
+            team=self.team, key="half", filters={"groups": [{"properties": [], "rollout_percentage": 50}]}
+        )
+        environment = Team.objects.create(organization=self.organization, project=self.project, parent_team=self.team)
+
+        assert partial_rollouts(environment) == PartialRollouts(flags=1, unscheduled=1, complete=True)
+
+    def test_a_truncated_scan_never_reports_every_rollout_scheduled(self) -> None:
+        for key in ("first", "second"):
+            flag = FeatureFlag.objects.create(
+                team=self.team, key=key, filters={"groups": [{"properties": [], "rollout_percentage": 50}]}
+            )
+            ScheduledChange.objects.create(
+                team=self.team,
+                record_id=str(flag.id),
+                model_name=ScheduledChange.AllowedModels.FEATURE_FLAG,
+                scheduled_at=timezone.now() + timedelta(days=1),
+            )
+
+        with patch("products.feature_flags.backend.facade.usage.PARTIAL_ROLLOUT_SCAN_LIMIT", 1):
+            assert not partial_rollouts_scheduled(self.team, self.user)

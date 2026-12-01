@@ -140,6 +140,7 @@ def _scheduled_flag_ids(team_id: int, flags: list[FeatureFlag]) -> set[int]:
 class PartialRollouts:
     flags: int
     unscheduled: int
+    complete: bool
 
 
 PARTIAL_ROLLOUT_SCAN_LIMIT = 500
@@ -154,14 +155,14 @@ def _is_partly_rolled_out(filters: dict | None) -> bool:
 
 
 def partial_rollouts(team: Team) -> PartialRollouts:
-    flags = [
-        flag
-        for flag in FeatureFlag.objects.filter(team=team, active=True).only("id", "filters")[
-            :PARTIAL_ROLLOUT_SCAN_LIMIT
-        ]
-        if _is_partly_rolled_out(flag.filters)
-    ]
+    scanned = list(
+        FeatureFlag.objects.filter(team_id=team.id, active=True).only("id", "filters")[: PARTIAL_ROLLOUT_SCAN_LIMIT + 1]
+    )
+    complete = len(scanned) <= PARTIAL_ROLLOUT_SCAN_LIMIT
+    flags = [flag for flag in scanned[:PARTIAL_ROLLOUT_SCAN_LIMIT] if _is_partly_rolled_out(flag.filters)]
     if not flags:
-        return PartialRollouts(flags=0, unscheduled=0)
+        return PartialRollouts(flags=0, unscheduled=0, complete=complete)
     scheduled = _scheduled_flag_ids(team.id, flags)
-    return PartialRollouts(flags=len(flags), unscheduled=sum(1 for flag in flags if flag.id not in scheduled))
+    return PartialRollouts(
+        flags=len(flags), unscheduled=sum(1 for flag in flags if flag.id not in scheduled), complete=complete
+    )

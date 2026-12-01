@@ -10,9 +10,12 @@ from pydantic import BaseModel, ConfigDict, StringConstraints, ValidationError, 
 
 from posthog.models import Team, User
 
+from products.access_control.backend.facade.user_access_control import UserAccessControl
+
 from ..facade.contracts import SeasonalAction, SeasonalChecklist, SeasonalChecklistItem
 from ..facade.enums import HogAccessory, SeasonalActionKind, SeasonalItemIcon
 from ..models import SeasonalCampaign, SeasonalCampaignItem
+from .highlight_types import allows
 from .seasonal_rules import Facts, RuleResult, evaluate, select
 
 logger = structlog.get_logger(__name__)
@@ -111,23 +114,27 @@ def _item(item: SeasonalCampaignItem, result: RuleResult) -> SeasonalChecklistIt
     )
 
 
-def _rule_results(team: Team, user: User, rules: set[str]) -> dict[str, RuleResult]:
-    key = f"today:seasonal_rules:{team.id}:{user.id}:{','.join(sorted(rules))}"
+def _rule_results(team: Team, user: User, rules: set[str], scopes: frozenset[str] | None) -> dict[str, RuleResult]:
+    granted = "session" if scopes is None else ",".join(sorted(scopes))
+    key = f"today:seasonal_rules:{team.id}:{user.id}:{granted}:{','.join(sorted(rules))}"
     cached = cache.get(key)
     if isinstance(cached, dict):
         return {rule: RuleResult(*value) for rule, value in cached.items()}
     facts = Facts(team, user)
-    results = {rule: evaluate(rule, facts) for rule in rules}
+    access = UserAccessControl(user=user, team=team)
+    results = {rule: evaluate(rule, facts, lambda required: allows(access, scopes, *required)) for rule in rules}
     cache.set(key, {rule: (result.shown, result.done) for rule, result in results.items()}, RULE_RESULTS_CACHE_SECONDS)
     return results
 
 
-def seasonal_checklist(team: Team, user: User, now: datetime) -> SeasonalChecklist | None:
+def seasonal_checklist(
+    team: Team, user: User, now: datetime, scopes: frozenset[str] | None = None
+) -> SeasonalChecklist | None:
     campaign = active_campaign(now)
     if campaign is None:
         return None
     campaign_items = list(campaign.items.all())
-    results = _rule_results(team, user, {item.rule for item in campaign_items})
+    results = _rule_results(team, user, {item.rule for item in campaign_items}, scopes)
     candidates = [
         (found, found.done)
         for item in campaign_items

@@ -8,7 +8,8 @@ def has_partial_rollout(team: Team, user: User) -> bool:
 
 
 def partial_rollouts_scheduled(team: Team, user: User) -> bool:
-    return partial_rollouts(team).unscheduled == 0
+    rollouts = partial_rollouts(team)
+    return rollouts.complete and rollouts.unscheduled == 0
 
 
 SEASONAL_FACTS = {

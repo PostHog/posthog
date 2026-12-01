@@ -137,7 +137,10 @@ class TodayViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
     )
     @action(detail=False, methods=["get"], url_path="seasonal_checklist")
     def seasonal_checklist(self, request: Request, **kwargs) -> Response:
-        found = api.get_seasonal_checklist(team=self.team, user=cast(User, request.user))
+        scopes = get_authenticator_scopes(request.successful_authenticator)
+        found = api.get_seasonal_checklist(
+            team=self.team, user=cast(User, request.user), scopes=None if scopes is None else frozenset(scopes)
+        )
         if found is None:
             raise NotFound()
         return Response(SeasonalChecklistSerializer(found).data)

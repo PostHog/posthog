@@ -64,7 +64,8 @@ class Facts:
             team_id=self.team.id, user_id=self.user.id, limit=RECENT_INSIGHTS_SCANNED
         ):
             viewed_at = getattr(insight, "last_viewed_at", None)
-            kind = ((insight.query or {}).get("source") or {}).get("kind")
+            query = insight.query or {}
+            kind = (query.get("source") or {}).get("kind") or query.get("kind")
             if kind == "TrendsQuery" and viewed_at is not None and viewed_at >= since:
                 return True
         return False
@@ -104,6 +105,8 @@ HIDDEN = RuleResult(shown=False)
 
 
 class Rule(ABC):
+    scopes: tuple[str, ...] = ()
+
     @abstractmethod
     def evaluate(self, facts: Facts) -> RuleResult: ...
 
@@ -114,6 +117,8 @@ class _Always(Rule):
 
 
 class _ErrorAlerts(Rule):
+    scopes = ("error_tracking:read",)
+
     def evaluate(self, facts: Facts) -> RuleResult:
         if not facts.uses_error_tracking:
             return HIDDEN
@@ -121,6 +126,8 @@ class _ErrorAlerts(Rule):
 
 
 class _MetricAlert(Rule):
+    scopes = ("insight:read", "alert:read")
+
     def evaluate(self, facts: Facts) -> RuleResult:
         if not facts.viewed_trends_insight:
             return HIDDEN
@@ -128,6 +135,8 @@ class _MetricAlert(Rule):
 
 
 class _Scout(Rule):
+    scopes = ("inbox:read",)
+
     def evaluate(self, facts: Facts) -> RuleResult:
         if facts.inbox.setup_state == InboxSetupState.ACTIVE:
             return RuleResult(shown=True, done=True)
@@ -137,6 +146,8 @@ class _Scout(Rule):
 
 
 class _FlagsRollout(Rule):
+    scopes = ("feature_flag:read",)
+
     def evaluate(self, facts: Facts) -> RuleResult:
         if not facts.has_partial_rollout:
             return HIDDEN
@@ -144,6 +155,8 @@ class _FlagsRollout(Rule):
 
 
 class _RunningExperiments(Rule):
+    scopes = ("experiment:read",)
+
     def evaluate(self, facts: Facts) -> RuleResult:
         return RuleResult(shown=True) if facts.has_running_experiment else HIDDEN
 
@@ -164,8 +177,11 @@ RULES: dict[SeasonalItemRule, Rule] = {
 }
 
 
-def evaluate(rule: str, facts: Facts) -> RuleResult:
-    return RULES[SeasonalItemRule(rule)].evaluate(facts) if rule in SeasonalItemRule.values else HIDDEN
+def evaluate(rule: str, facts: Facts, allowed: Callable[[tuple[str, ...]], bool] = lambda scopes: True) -> RuleResult:
+    if rule not in SeasonalItemRule.values:
+        return HIDDEN
+    found = RULES[SeasonalItemRule(rule)]
+    return found.evaluate(facts) if allowed(found.scopes) else HIDDEN
 
 
 T = TypeVar("T")
