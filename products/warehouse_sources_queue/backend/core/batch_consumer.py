@@ -944,7 +944,10 @@ class BatchConsumer:
                     # OperationalError, so a bare except on that class alone would let it escape
                     # this loop uncaught and crash the whole consumer instead of waiting out the
                     # blip like every other transient shape here does.
-                    self._report_queue_failure(self._event("poll_failed_queue_db_unreachable"), e)
+                    if _is_schema_lag_error(e):
+                        logger.warning(self._event("poll_failed_queue_db_schema_lag"), error=str(e))
+                    else:
+                        self._report_queue_failure(self._event("poll_failed_queue_db_unreachable"), e)
                     self._note_poll_failure("db_unreachable", duration=time.monotonic() - poll_start)
                     await self._wait_or_shutdown(self._poll_retry_delay())
                     continue
