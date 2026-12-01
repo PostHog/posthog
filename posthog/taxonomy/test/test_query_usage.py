@@ -1,3 +1,4 @@
+import uuid
 from datetime import UTC, date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -13,7 +14,15 @@ from parameterized import parameterized
 from posthog.errors import ClickHouseClusterMemoryLimitExceeded, ClickHouseQueryTimeOut
 from posthog.hogql_queries.utils.event_usage import EVENT_USAGE_APP_SOURCE, PROPERTY_USAGE_APP_SOURCE
 from posthog.models.app_metrics2.sql import TRUNCATE_APP_METRICS2_TABLE_SQL
-from posthog.taxonomy.query_usage import fetch_query_usage, query_usage_windows
+from posthog.taxonomy.query_usage import (
+    QueryUsageOrdering,
+    TooManyDefinitionsToOrderByUsage,
+    UsedDefinition,
+    fetch_query_usage,
+    fetch_query_usage_totals,
+    plan_usage_page,
+    query_usage_windows,
+)
 from posthog.test.fixtures import create_app_metric2
 
 
@@ -41,6 +50,47 @@ class TestQueryUsageWindows(SimpleTestCase):
         assert windows.previous_end == now.astimezone(ZoneInfo(timezone)) - timedelta(days=30)
 
 
+USED = [
+    UsedDefinition(id=uuid.UUID(int=3), name="c", count=1),
+    UsedDefinition(id=uuid.UUID(int=2), name="b", count=5),
+    UsedDefinition(id=uuid.UUID(int=1), name="a", count=5),
+]
+# Three definitions with queries and three without match the filters.
+TOTAL = 6
+
+
+class TestPlanUsagePage(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("most_first_page_is_all_used", QueryUsageOrdering.MOST_QUERIED, 0, 2, ["a", "b"], 0, 0),
+            ("most_page_crosses_into_unused", QueryUsageOrdering.MOST_QUERIED, 2, 2, ["c"], 0, 1),
+            ("most_page_is_all_unused", QueryUsageOrdering.MOST_QUERIED, 4, 2, [], 1, 2),
+            ("most_page_past_the_end", QueryUsageOrdering.MOST_QUERIED, 6, 2, [], 3, 0),
+            ("least_first_page_is_all_unused", QueryUsageOrdering.LEAST_QUERIED, 0, 2, [], 0, 2),
+            ("least_page_crosses_into_used", QueryUsageOrdering.LEAST_QUERIED, 2, 2, ["c"], 2, 1),
+            ("least_last_page_is_all_used", QueryUsageOrdering.LEAST_QUERIED, 4, 2, ["a", "b"], 4, 0),
+            ("least_whole_list_in_one_page", QueryUsageOrdering.LEAST_QUERIED, 0, 10, ["c", "a", "b"], 0, 3),
+        ]
+    )
+    def test_splits_the_page_between_used_and_unused(
+        self,
+        _name: str,
+        ordering: QueryUsageOrdering,
+        offset: int,
+        limit: int,
+        expected_used: list[str],
+        expected_unused_offset: int,
+        expected_unused_limit: int,
+    ) -> None:
+        plan = plan_usage_page(ordering, USED, TOTAL, offset, limit)
+
+        assert [row.name for row in plan.used] == expected_used
+        assert plan.unused_limit == expected_unused_limit
+        if expected_unused_limit:
+            assert plan.unused_offset == expected_unused_offset
+        assert plan.unused_first == (ordering == QueryUsageOrdering.LEAST_QUERIED)
+
+
 class TestQueryUsageUnavailable(SimpleTestCase):
     @parameterized.expand(
         [
@@ -61,15 +111,53 @@ class TestQueryUsageUnavailable(SimpleTestCase):
         team = MagicMock(pk=1, timezone_info=ZoneInfo("UTC"))
         today = datetime.now(UTC).date()
 
-        with patch(
-            "posthog.taxonomy.query_usage.sync_execute",
-            side_effect=[[("event:signed_up", today, 4)], ClickHouseQueryTimeOut()],
-        ):
+        current_rows = [("event:signed_up", today, 4)]
+
+        def answer_only_the_counts(*_args: object, **_kwargs: object) -> list:
+            if current_rows:
+                return [current_rows.pop()]
+            raise ClickHouseQueryTimeOut()
+
+        with patch("posthog.taxonomy.query_usage.sync_execute", side_effect=answer_only_the_counts):
             usage = fetch_query_usage(team, EVENT_USAGE_APP_SOURCE, ["event:signed_up"], with_previous=True)
 
         assert usage is not None
         assert usage["event:signed_up"].total == 4
         assert usage["event:signed_up"].previous_total is None
+        assert usage["event:signed_up"].tracked_since is None
+
+    @parameterized.expand(
+        [
+            ("usage_before_the_window", [(1,)], None),
+            ("first_usage_inside_the_window", [], "first_day"),
+        ]
+    )
+    def test_tracked_since_looks_before_the_lookback(
+        self, _name: str, before_window: list, expected: str | None
+    ) -> None:
+        cache.clear()
+        team = MagicMock(pk=1, timezone_info=ZoneInfo("UTC"))
+        first_day = datetime.now(UTC).date() - timedelta(days=3)
+
+        with patch(
+            "posthog.taxonomy.query_usage.sync_execute",
+            side_effect=[[("event:signed_up", first_day, 4)], before_window, [(first_day, 1)]],
+        ):
+            usage = fetch_query_usage(team, EVENT_USAGE_APP_SOURCE, ["event:signed_up"], with_previous=False)
+
+        assert usage is not None
+        assert usage["event:signed_up"].tracked_since == (first_day if expected else None)
+
+    def test_refuses_to_sort_when_too_many_definitions_have_usage(self) -> None:
+        team = MagicMock(pk=1, timezone_info=ZoneInfo("UTC"))
+        rows = [(f"event:e{index}", 1) for index in range(3)]
+
+        with (
+            patch("posthog.taxonomy.query_usage.MAX_DEFINITIONS_FOR_USAGE_ORDERING", 2),
+            patch("posthog.taxonomy.query_usage.sync_execute", return_value=rows),
+            self.assertRaises(TooManyDefinitionsToOrderByUsage),
+        ):
+            fetch_query_usage_totals(team, EVENT_USAGE_APP_SOURCE, "event:")
 
 
 class TestFetchQueryUsage(ClickhouseTestMixin, BaseTest):
@@ -108,13 +196,14 @@ class TestFetchQueryUsage(ClickhouseTestMixin, BaseTest):
         assert (signed_up.total, signed_up.previous_total) == (5, 5)
         assert (signed_up.daily[0].count, signed_up.daily[-1].count) == (2, 3)
         assert signed_up.daily[-1].date == now.date()
+        # Usage the day before the window shows that tracking covered all of it.
+        assert signed_up.tracked_since is None
         assert (usage["event:never"].total, usage["event:never"].previous_total) == (0, 0)
 
         property_usage = fetch_query_usage(
             self.team, PROPERTY_USAGE_APP_SOURCE, ["property:event:plan"], with_previous=True, now=now
         )
         assert property_usage is not None
-        assert (property_usage["property:event:plan"].total, property_usage["property:event:plan"].previous_total) == (
-            4,
-            None,
-        )
+        # Property usage starts today, so its counts cover only today.
+        plan = property_usage["property:event:plan"]
+        assert (plan.total, plan.previous_total, plan.tracked_since) == (4, None, now.date())

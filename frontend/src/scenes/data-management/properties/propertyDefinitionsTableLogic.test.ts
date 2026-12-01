@@ -4,7 +4,8 @@ import { combineUrl, router } from 'kea-router'
 import { expectLogic, partial } from 'kea-test-utils'
 import posthog from 'posthog-js'
 
-import { EVENT_PROPERTY_DEFINITIONS_PER_PAGE } from 'lib/constants'
+import { EVENT_PROPERTY_DEFINITIONS_PER_PAGE, FEATURE_FLAGS } from 'lib/constants'
+import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { propertyDefinitionsTableLogic } from 'scenes/data-management/properties/propertyDefinitionsTableLogic'
 import { organizationLogic } from 'scenes/organizationLogic'
 import { urls } from 'scenes/urls'
@@ -84,6 +85,23 @@ describe('propertyDefinitionsTableLogic', () => {
 
         afterEach(() => {
             jest.useRealTimers()
+            featureFlagLogic.actions.setFeatureFlags([], {})
+        })
+
+        it.each([
+            [false, {}],
+            [true, { [FEATURE_FLAGS.DEFINITION_USAGE_SECTION]: true }],
+        ])('sorts by query usage from the URL only behind its flag (%s)', async (expected, flags) => {
+            featureFlagLogic.actions.setFeatureFlags(Object.keys(flags), flags)
+            router.actions.push(urls.propertyDefinitions(), { ordering: '-query_usage' })
+            logic = propertyDefinitionsTableLogic({ key: '1', syncWithUrl: true })
+            logic.mount()
+            await jest.advanceTimersByTimeAsync(0)
+
+            const requestUrls = listRequests().map(([url]) => String(url))
+            expect(requestUrls).toHaveLength(1)
+            expect(requestUrls[0].includes('ordering=-query_usage')).toBe(expected)
+            expect(requestUrls[0].includes('include=query_usage')).toBe(expected)
         })
 
         it.each<[string, Record<string, string>]>([

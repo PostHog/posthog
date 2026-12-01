@@ -3187,6 +3187,8 @@ const api = {
             teamId?: TeamType['id']
             type?: PropertyDefinitionType
             group_type_index?: number
+            include?: 'query_usage'
+            ordering?: string
         }): string {
             return new ApiRequest()
                 .propertyDefinitions(teamId)

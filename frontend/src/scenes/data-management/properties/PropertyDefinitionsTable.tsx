@@ -10,6 +10,7 @@ import { EVENT_PROPERTY_DEFINITIONS_PER_PAGE } from 'lib/constants'
 import { LemonBanner } from 'lib/lemon-ui/LemonBanner'
 import { LemonTable, LemonTableColumn, LemonTableColumns } from 'lib/lemon-ui/LemonTable'
 import { cn } from 'lib/utils/css-classes'
+import { DefinitionQueryUsageCell } from 'scenes/data-management/definition/usage/DefinitionQueryUsageCell'
 import { DefinitionsSceneTabs } from 'scenes/data-management/DefinitionsSceneTabs'
 import { DefinitionHeader, getPropertyDefinitionIcon } from 'scenes/data-management/events/DefinitionHeader'
 import { propertyDefinitionsTableLogic } from 'scenes/data-management/properties/propertyDefinitionsTableLogic'
@@ -22,9 +23,26 @@ import { SceneContent } from '~/layout/scenes/components/SceneContent'
 import { SceneTitleSection } from '~/layout/scenes/components/SceneTitleSection'
 import { PropertyDefinition } from '~/types'
 
+function queryUsageTooltip(definitions: PropertyDefinition[]): string {
+    const usage = definitions.find((definition) => definition.query_usage?.tracked_since)?.query_usage
+    const trackedSince = usage?.tracked_since
+    if (usage && trackedSince) {
+        const days = usage.daily.filter((day) => day.date >= trackedSince).length
+        const dayNoun = days === 1 ? 'day' : 'days'
+        return `How often queries used this property. The counts cover only the last ${days} ${dayNoun}, because tracking started recently for this project.`
+    }
+    return 'How often queries used this property in the last 30 days, including today.'
+}
+
 export function PropertyDefinitionsTable(): JSX.Element {
-    const { propertyDefinitions, propertyDefinitionsLoading, filters, propertyTypeOptions, showVerifiedFilter } =
-        useValues(propertyDefinitionsTableLogic)
+    const {
+        propertyDefinitions,
+        propertyDefinitionsLoading,
+        filters,
+        propertyTypeOptions,
+        showVerifiedFilter,
+        showQueryUsage,
+    } = useValues(propertyDefinitionsTableLogic)
     const { loadPropertyDefinitions, setFilters, setPropertyType } = useActions(propertyDefinitionsTableLogic)
 
     const columns: LemonTableColumns<PropertyDefinition> = [
@@ -79,6 +97,20 @@ export function PropertyDefinitionsTable(): JSX.Element {
                 )
             },
         },
+        ...(showQueryUsage
+            ? [
+                  {
+                      title: 'Queries · 30d',
+                      key: 'query_usage',
+                      align: 'right',
+                      tooltip: queryUsageTooltip(propertyDefinitions.results),
+                      sorter: true,
+                      render: function Render(_, definition: PropertyDefinition) {
+                          return definition.virtual ? null : <DefinitionQueryUsageCell usage={definition.query_usage} />
+                      },
+                  } as LemonTableColumn<PropertyDefinition, keyof PropertyDefinition | undefined>,
+              ]
+            : []),
         {
             title: 'Tags',
             key: 'tags',
@@ -170,6 +202,20 @@ export function PropertyDefinitionsTable(): JSX.Element {
                         : undefined,
                 }}
                 dataSource={propertyDefinitions.results}
+                useURLForSorting={false}
+                sorting={
+                    filters.ordering
+                        ? { columnKey: 'query_usage', order: filters.ordering.startsWith('-') ? -1 : 1 }
+                        : undefined
+                }
+                onSort={(newSorting) =>
+                    setFilters({
+                        ordering:
+                            newSorting?.columnKey === 'query_usage'
+                                ? `${newSorting.order === -1 ? '-' : ''}query_usage`
+                                : undefined,
+                    })
+                }
                 emptyState="No property definitions"
                 nouns={['property', 'properties']}
             />

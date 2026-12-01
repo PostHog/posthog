@@ -46218,6 +46218,11 @@ export namespace Schemas {
       previous_total: number | null;
       /** Query executions per day for the last 30 days, oldest first. The last day is today and is still in progress. */
       daily: QueryUsageDay[];
+      /**
+         * First day with usage tracking, when tracking for this project started inside the 30-day window. The counts then cover only the days since. Null when they cover all 30 days.
+         * @nullable
+         */
+      tracked_since: string | null;
     }
 
     /**
@@ -46376,6 +46381,8 @@ export namespace Schemas {
          * @nullable
          */
       readonly group_type_index: number | null;
+      /** How often queries used this definition in the last 30 days. Only computed when the request passes `include=query_usage`, and null when it doesn't or when the counts could not be loaded in time. */
+      readonly query_usage: QueryUsage | null;
     }
 
     export interface ErrorDetail {
@@ -95962,6 +95969,8 @@ export namespace Schemas {
          * @nullable
          */
       readonly group_type_index?: number | null;
+      /** How often queries used this definition in the last 30 days. Only computed when the request passes `include=query_usage`, and null when it doesn't or when the counts could not be loaded in time. */
+      readonly query_usage?: QueryUsage | null;
     }
 
     export interface PatchedEnvironmentMappingUpdate {
@@ -156447,6 +156456,10 @@ export namespace Schemas {
      */
     group_type_index?: number;
     /**
+     * Extra data to compute for each definition. `query_usage` adds how often queries used the definition in the last 30 days. Pass values as repeated or comma-separated parameters.
+     */
+    include?: PropertyDefinitionsListIncludeItem[];
+    /**
      * Whether to return only (or excluding) feature flag properties ($feature/*). Flags are global, not per-event, so they can't be scoped by event_names/filter_by_event_names — pass is_feature_flag=true to list them all.
      * @nullable
      */
@@ -156465,6 +156478,14 @@ export namespace Schemas {
      * The initial index from which to return the results.
      */
     offset?: number;
+    /**
+     * Sort by query usage in the last 30 days. `-query_usage` puts the most queried properties first and `query_usage` puts unqueried ones first. Ties sort by name. Both also set `query_usage` on each result. Refused with a 400 when more than 250,000 properties match. Omit for the default order.
+     *
+     * * `-query_usage` - Most queried first
+     * * `query_usage` - Least queried first
+     * @minLength 1
+     */
+    ordering?: string;
     /**
      * Comma-separated list of properties to filter
      * @minLength 1
@@ -156491,6 +156512,13 @@ export namespace Schemas {
     verified?: boolean | null;
     };
 
+    export type PropertyDefinitionsListIncludeItem = typeof PropertyDefinitionsListIncludeItem[keyof typeof PropertyDefinitionsListIncludeItem];
+
+
+    export const PropertyDefinitionsListIncludeItem = {
+      QueryUsage: 'query_usage',
+    } as const;
+
     export type PropertyDefinitionsListType = typeof PropertyDefinitionsListType[keyof typeof PropertyDefinitionsListType];
 
 
@@ -156499,6 +156527,20 @@ export namespace Schemas {
       Person: 'person',
       Group: 'group',
       Session: 'session',
+    } as const;
+
+    export type PropertyDefinitionsRetrieveParams = {
+    /**
+     * Extra data to compute for each definition. `query_usage` adds how often queries used the definition in the last 30 days. Pass values as repeated or comma-separated parameters.
+     */
+    include?: PropertyDefinitionsRetrieveIncludeItem[];
+    };
+
+    export type PropertyDefinitionsRetrieveIncludeItem = typeof PropertyDefinitionsRetrieveIncludeItem[keyof typeof PropertyDefinitionsRetrieveIncludeItem];
+
+
+    export const PropertyDefinitionsRetrieveIncludeItem = {
+      QueryUsage: 'query_usage',
     } as const;
 
     export type PulseBriefConfigsListParams = {

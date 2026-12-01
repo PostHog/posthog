@@ -4,8 +4,9 @@ import { actionToUrl, combineUrl, router, urlToAction } from 'kea-router'
 import posthog from 'posthog-js'
 
 import api from 'lib/api'
-import { EVENT_PROPERTY_DEFINITIONS_PER_PAGE } from 'lib/constants'
+import { EVENT_PROPERTY_DEFINITIONS_PER_PAGE, FEATURE_FLAGS } from 'lib/constants'
 import { LemonSelectOption } from 'lib/lemon-ui/LemonSelect'
+import { FeatureFlagsSet, featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { objectsEqual } from 'lib/utils/objects'
 import { capitalizeFirstLetter } from 'lib/utils/strings'
 import {
@@ -25,6 +26,8 @@ export interface Filters {
     type: string
     group_type_index: number | null
     verified?: boolean
+    /** `-query_usage` or `query_usage`. The list has no other server-side sort. */
+    ordering?: string
 }
 
 function cleanFilters(filter: Partial<Filters>): Filters {
@@ -33,6 +36,7 @@ function cleanFilters(filter: Partial<Filters>): Filters {
         type: 'event',
         group_type_index: null,
         verified: undefined,
+        ordering: undefined,
         ...filter,
     }
 }
@@ -43,6 +47,7 @@ function removeDefaults(filter: Filters): Partial<Filters> {
         type: filter.type !== 'event' ? filter.type : undefined,
         group_type_index: filter.group_type_index !== null ? filter.group_type_index : undefined,
         verified: filter.verified,
+        ordering: filter.ordering,
     }
 }
 
@@ -54,11 +59,13 @@ export interface PropertyDefinitionsTableLogicProps {
 export interface propertyDefinitionsTableLogicValues {
     aggregationLabel: (groupTypeIndex: number | null | undefined, deferToUserWording?: boolean) => Noun // groupsModel
     groupTypes: Map<GroupTypeIndex, GroupType> // groupsModel
+    featureFlags: FeatureFlagsSet // featureFlagLogic
     filters: Filters
     hoveredDefinition: string | null
     propertyDefinitions: PropertyDefinitionsPaginatedResponse
     propertyDefinitionsLoading: boolean
     propertyTypeOptions: LemonSelectOption<string>[]
+    showQueryUsage: boolean
     showVerifiedFilter: boolean
 }
 
@@ -132,6 +139,7 @@ export interface propertyDefinitionsTableLogicMeta {
             groupTypes: Map<GroupTypeIndex, GroupType>,
             aggregationLabel: (groupTypeIndex: number | null | undefined, deferToUserWording?: boolean) => Noun // groupsModel
         ) => LemonSelectOption<string>[]
+        showQueryUsage: (featureFlags: FeatureFlagsSet) => boolean
         showVerifiedFilter: (propertyDefinitions: PropertyDefinitionsPaginatedResponse) => boolean
     }
 }
@@ -148,7 +156,7 @@ export const propertyDefinitionsTableLogic = kea<propertyDefinitionsTableLogicTy
     props({} as PropertyDefinitionsTableLogicProps),
     key((props) => props.key || 'scene'),
     connect(() => ({
-        values: [groupsModel, ['groupTypes', 'aggregationLabel']],
+        values: [groupsModel, ['groupTypes', 'aggregationLabel'], featureFlagLogic, ['featureFlags']],
     })),
     actions({
         loadPropertyDefinitions: (url: string | null = '') => ({
@@ -181,6 +189,10 @@ export const propertyDefinitionsTableLogic = kea<propertyDefinitionsTableLogicTy
         ],
     }),
     selectors({
+        showQueryUsage: [
+            (s) => [s.featureFlags],
+            (featureFlags: FeatureFlagsSet): boolean => !!featureFlags[FEATURE_FLAGS.DEFINITION_USAGE_SECTION],
+        ],
         propertyTypeOptions: [
             (s) => [s.groupTypes, s.aggregationLabel],
             (
@@ -217,7 +229,9 @@ export const propertyDefinitionsTableLogic = kea<propertyDefinitionsTableLogicTy
                     }
 
                     if (!url) {
-                        url = api.propertyDefinitions.determineListEndpoint({})
+                        url = api.propertyDefinitions.determineListEndpoint(
+                            values.showQueryUsage ? { include: 'query_usage' } : {}
+                        )
                     }
                     cache.propertiesStartTime = performance.now()
                     // nosemgrep: prefer-codegen-api -- Legacy raw API call with a URL built at runtime and an unchecked response type. Use a generated function if one covers this endpoint.
@@ -279,6 +293,8 @@ export const propertyDefinitionsTableLogic = kea<propertyDefinitionsTableLogicTy
                 type: values.filters.type,
                 group_type_index: values.filters.group_type_index,
                 verified: values.filters.verified,
+                ordering: values.showQueryUsage ? values.filters.ordering : undefined,
+                include: values.showQueryUsage ? 'query_usage' : undefined,
             }
             actions.loadPropertyDefinitions(
                 normalizePropertyDefinitionEndpointUrl(values.propertyDefinitions.current, params, true)

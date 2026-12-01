@@ -1,7 +1,7 @@
 import json
 from typing import Any, Optional, Union, cast
 
-from posthog.test.base import APIBaseTest
+from posthog.test.base import APIBaseTest, ClickhouseTestMixin, run_clickhouse_statement_in_parallel
 from unittest.mock import ANY, patch
 
 from django.core.cache import cache
@@ -10,7 +10,9 @@ from django.test import SimpleTestCase
 from parameterized import parameterized
 from rest_framework import status
 
+from posthog.hogql_queries.utils.event_usage import PROPERTY_USAGE_APP_SOURCE
 from posthog.models import ActivityLog, Organization, Team
+from posthog.models.app_metrics2.sql import TRUNCATE_APP_METRICS2_TABLE_SQL
 from posthog.taxonomy import definition_search
 from posthog.taxonomy.property_definition_api import (
     PropertyDefinitionQuerySerializer,
@@ -19,6 +21,7 @@ from posthog.taxonomy.property_definition_api import (
     PropertyUsageMetricsRequestSerializer,
     QueryContext,
 )
+from posthog.test.fixtures import create_app_metric2
 
 from products.event_definitions.backend.models import EventDefinition, EventProperty, PropertyDefinition
 
@@ -1258,3 +1261,87 @@ class TestPropertyUsageMetricsAPI(APIBaseTest):
             f"/api/projects/{self.team.pk}/property_definitions/usage_metrics/", {"properties": []}, format="json"
         )
         assert response.status_code == status.HTTP_400_BAD_REQUEST
+
+
+EVENT_PROPERTY_NAMES = {"a", "b", "c", "d", "e"}
+
+
+class TestPropertyDefinitionQueryUsage(ClickhouseTestMixin, APIBaseTest):
+    def setUp(self) -> None:
+        super().setUp()
+        cache.clear()
+        run_clickhouse_statement_in_parallel([TRUNCATE_APP_METRICS2_TABLE_SQL])
+        for name in sorted(EVENT_PROPERTY_NAMES):
+            PropertyDefinition.objects.create(team=self.team, name=name, type=PropertyDefinition.Type.EVENT)
+        self.person_b = PropertyDefinition.objects.create(team=self.team, name="b", type=PropertyDefinition.Type.PERSON)
+        for instance_id, count in [
+            ("property:event:b", 5),
+            ("property:event:c", 1),
+            ("property:event:e", 5),
+            ("property:person:b", 50),
+        ]:
+            create_app_metric2(
+                team_id=self.team.pk,
+                app_source=PROPERTY_USAGE_APP_SOURCE,
+                instance_id=instance_id,
+                metric_name="viewed",
+                count=count,
+            )
+        self.url = f"/api/projects/{self.team.pk}/property_definitions/"
+
+    def _event_rows(self, **params: Any) -> list[dict[str, Any]]:
+        response = self.client.get(self.url, {"type": "event", **params})
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        return [row for row in response.json()["results"] if row["name"] in EVENT_PROPERTY_NAMES]
+
+    @parameterized.expand(
+        [
+            ("most_queried", "-query_usage", ["b", "e", "c", "a", "d"]),
+            ("least_queried", "query_usage", ["a", "d", "c", "b", "e"]),
+        ]
+    )
+    def test_orders_by_query_usage_across_pages(self, _name: str, ordering: str, expected: list[str]) -> None:
+        rows = [row for offset in (0, 2, 4) for row in self._event_rows(ordering=ordering, limit=2, offset=offset)]
+
+        assert [row["name"] for row in rows] == expected
+        assert {row["name"]: row["query_usage"]["total"] for row in rows} == {"a": 0, "b": 5, "c": 1, "d": 0, "e": 5}
+
+    def test_include_query_usage_on_list_and_retrieve(self) -> None:
+        assert {row["name"]: row["query_usage"] for row in self._event_rows()} == dict.fromkeys(EVENT_PROPERTY_NAMES)
+        assert {row["name"]: row["query_usage"]["total"] for row in self._event_rows(include="query_usage")} == {
+            "a": 0,
+            "b": 5,
+            "c": 1,
+            "d": 0,
+            "e": 5,
+        }
+
+        retrieved = self.client.get(f"{self.url}{self.person_b.id}/", {"include": "query_usage"}).json()
+        assert retrieved["query_usage"]["total"] == 50
+
+    @parameterized.expand(
+        [
+            (
+                "too_many_definitions",
+                "posthog.taxonomy.property_definition_api.MAX_DEFINITIONS_FOR_USAGE_ORDERING",
+                2,
+                status.HTTP_400_BAD_REQUEST,
+                "too_many_definitions_to_order_by_usage",
+            ),
+            (
+                "counts_time_out",
+                "posthog.taxonomy.property_definition_api.fetch_query_usage_totals",
+                lambda *args, **kwargs: None,
+                status.HTTP_503_SERVICE_UNAVAILABLE,
+                "query_usage_unavailable",
+            ),
+        ]
+    )
+    def test_refuses_the_usage_sort(
+        self, _name: str, target: str, replacement: Any, expected_status: int, expected_code: str
+    ) -> None:
+        with patch(target, replacement):
+            response = self.client.get(self.url, {"type": "event", "ordering": "-query_usage"})
+
+        assert response.status_code == expected_status
+        assert response.json()["code"] == expected_code
