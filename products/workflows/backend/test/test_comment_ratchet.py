@@ -91,6 +91,7 @@ def write_tree(root: Path, files: dict[str, str]) -> None:
                     "// eslint-disable-next-line no-console",
                     "// oxlint-disable-next-line no-console",
                     "// prettier-ignore",
+                    "// sort-imports-ignore",
                     "// biome-ignore lint/suspicious/noExplicitAny: ok",
                     "/* istanbul ignore next */",
                     "/* c8 ignore next */",

@@ -73,6 +73,7 @@ EXEMPT_TS_LINE_RE = re.compile(
     r"|eslint(?:-disable|-enable|\s)"
     r"|oxlint(?:-disable|-enable)\b"
     r"|prettier-ignore\b"
+    r"|sort-imports-ignore\b"
     r"|biome-ignore\b"
     r"|stylelint(?:-disable|-enable)\b"
     r"|istanbul\s+ignore\b"
