@@ -597,11 +597,11 @@ class EventDefinitionViewSet(
         # A filter that matches few rows makes `ORDER BY name LIMIT` walk most of the project in name order,
         # probing each row, before it fills a page or reaches the count cap. The recency sort and the exact
         # count read the project once with a parallel scan instead. So only the filters that leave most
-        # rows matching take the name-ordered, bounded path on a large project.
+        # rows matching take the name-ordered, bounded path on a large project. `only_stale` is one of them:
+        # a project large enough for that path holds mostly definitions nobody has sent in a month.
         sparse_filter = (
             has_search_terms
             or exclude_stale
-            or only_stale
             or verified_param is not None
             or bool(names)
             or bool(tags_list)
@@ -931,7 +931,7 @@ class EventDefinitionViewSet(
         description=(
             "List the event definitions of a project. On projects with more than "
             f"{PROJECT_SCAN_MAX_DEFINITIONS} event definitions, `count` stops at {LARGE_PROJECT_COUNT_CAP} and "
-            "`count_is_capped` is true, unless the request sets `search`, `exclude_stale`, `only_stale`, `verified`, `names`, "
+            "`count_is_capped` is true, unless the request sets `search`, `exclude_stale`, `verified`, `names`, "
             f"`tags` or `event_type=event_posthog`. Projects with more than {NAME_ORDER_MIN_DEFINITIONS} event "
             "definitions also default to ordering by name under the same condition."
         ),
@@ -976,7 +976,7 @@ class EventDefinitionViewSet(
                 description=(
                     "Sort keys, prefixed with `-` for descending. Default `-last_seen_at::date` then `name`. "
                     f"Projects with more than {NAME_ORDER_MIN_DEFINITIONS} event definitions default to `name`, "
-                    "unless the request sets `search`, `exclude_stale`, `only_stale`, `verified`, `names`, `tags` or "
+                    "unless the request sets `search`, `exclude_stale`, `verified`, `names`, `tags` or "
                     "`event_type=event_posthog`. `-query_usage` and `query_usage` sort by query usage in the last "
                     "30 days, most or least queried first, and replace every other key."
                 ),

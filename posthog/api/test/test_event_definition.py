@@ -361,6 +361,12 @@ class TestEventDefinitionAPI(APIBaseTest):
                     "watched_movie",
                 ],
             ),
+            (
+                "only_stale_keeps_the_bounded_path",
+                "?only_stale=true",
+                2,
+                ["$pageview", "aardvark", "entered_free_trial", "installed_app", "purchase", "rated_app"],
+            ),
         ]
     )
     def test_large_project_default_order_and_capped_count(
@@ -390,8 +396,6 @@ class TestEventDefinitionAPI(APIBaseTest):
             # Postgres applies the stale cutoff with its own clock, which time_machine does not freeze, so every
             # dated fixture is stale and only the never-seen definition remains.
             ("exclude_stale", {"exclude_stale": "true"}, 1, False),
-            # The inverse keeps every dated fixture and drops the never-seen one.
-            ("only_stale", {"only_stale": "true"}, 5, False),
             ("verified", {"verified": "true"}, 1, False),
             ("names", {"names": "installed_app,purchase"}, 2, False),
             ("tags", {"tags": '["billing"]'}, 2, False),
