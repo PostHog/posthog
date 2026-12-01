@@ -208,6 +208,22 @@ describe('sessionRecordingsListPropertiesLogic', () => {
         expect(logic.values.recordingPropertiesById).toMatchObject(EXPECTED_RECORDING_PROPERTIES_BY_ID)
     })
 
+    it('gets a row back for every session in a batch of more than 100', async () => {
+        const sessions = Array.from({ length: 101 }, (_, index) => ({ ...mockSessons[0], id: `batch-${index}` }))
+        // the query endpoint returns 100 rows unless the query sets its own LIMIT
+        useQueryMocks((query) => {
+            const ids = [...query.matchAll(/'(batch-\d+)'/g)].map((match) => match[1])
+            const limit = Number(/\bLIMIT\s+(\d+)/.exec(query)?.[1] ?? 100)
+            return { results: ids.slice(0, limit).map((id) => [id, ...S1_BASE_ROW.slice(1)]) }
+        })
+
+        await expectLogic(logic, () => {
+            logic.actions.loadPropertiesForSessions(sessions)
+        }).toDispatchActions(['loadPropertiesForSessionsSuccess'])
+
+        expect(Object.keys(logic.values.recordingPropertiesById)).toHaveLength(101)
+    })
+
     it.each([
         ['absent', undefined, false],
         ['off', false, false],
@@ -440,7 +456,6 @@ describe('sessionRecordingsListPropertiesLogic', () => {
             }).toDispatchActions(['loadPropertiesForSessionsSuccess'])
             expect(logic.values.recordingPropertiesById[session.id]).toMatchObject({ $entry_utm_medium: 'email' })
         }
-        // the failed pin is remembered, so the second session skips it rather than failing again
         const secondSessionQueries = issuedQueries.filter((query) => query.includes("'s2'"))
         expect(secondSessionQueries).toHaveLength(1)
         expect(secondSessionQueries[0].split('FROM events')[0]).not.toContain('$channel_type')
