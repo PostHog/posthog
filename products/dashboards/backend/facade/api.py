@@ -22,7 +22,7 @@ import json
 from collections.abc import AsyncIterator, Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from datetime import datetime
-from typing import TYPE_CHECKING, Any, Literal, cast
+from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from django.db.models import Exists, OuterRef, Prefetch, Q, QuerySet
@@ -30,6 +30,7 @@ from django.db.models import Exists, OuterRef, Prefetch, Q, QuerySet
 from pydantic import JsonValue
 
 from posthog.caching.insight_result import InsightResult
+from posthog.constants import UserType
 from posthog.helpers.full_text_search import to_search_results
 from posthog.models.user import User
 from posthog.models.user_home_settings import UserHomeSettings
@@ -1193,7 +1194,7 @@ def _to_template_creator(user: User | None) -> contracts.DashboardTemplateCreato
     if user is None:
         return None
     return contracts.DashboardTemplateCreator(
-        type=cast(Literal["human", "service_account"], user.type),
+        type=UserType(user.type),
         id=user.id,
         uuid=user.uuid,
         distinct_id=user.distinct_id,

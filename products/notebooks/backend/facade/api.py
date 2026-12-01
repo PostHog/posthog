@@ -13,12 +13,14 @@ lives in ``facade.collab``.
 """
 
 from collections.abc import Iterable
-from typing import TYPE_CHECKING, Any, Literal, cast
+from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from django.db import transaction
 
 from asgiref.sync import sync_to_async
+
+from posthog.constants import UserType
 
 from .. import logic, markdown_migration
 
@@ -275,7 +277,7 @@ def _to_notebook_user(user) -> contracts.NotebookUserInfo | None:
     if user is None:
         return None
     return contracts.NotebookUserInfo(
-        type=cast(Literal["human", "service_account"], user.type),
+        type=UserType(user.type),
         id=user.id,
         uuid=user.uuid,
         distinct_id=user.distinct_id,

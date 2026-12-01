@@ -6,10 +6,12 @@ The facade accepts and returns these; the presentation layer serializes them.
 """
 
 from datetime import datetime
-from typing import Any, Literal
+from typing import Any
 from uuid import UUID
 
 from pydantic.dataclasses import dataclass
+
+from posthog.constants import UserType
 
 from products.annotations.backend.facade.enums import AnnotationCreationType, AnnotationScope, ChangeKind
 
@@ -31,7 +33,7 @@ class AnnotationWriteRejectedError(ValueError):
 class AnnotationCreator:
     """The user fields an annotation response shows for its creator."""
 
-    type: Literal["human", "service_account"]
+    type: UserType
     id: int
     uuid: UUID
     distinct_id: str | None

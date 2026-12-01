@@ -11,6 +11,8 @@ import dataclasses
 from collections.abc import Mapping
 from datetime import datetime
 
+from posthog.constants import UserType
+
 
 class SubscriptionTriggerType:
     """How a subscription delivery was triggered.
@@ -119,7 +121,7 @@ class SubscriptionQuotaExceededError(Exception):
 class SubscriptionCreator:
     """The user fields a subscription response shows for its creator."""
 
-    type: typing.Literal["human", "service_account"]
+    type: UserType
     id: int
     uuid: uuid.UUID
     distinct_id: str | None

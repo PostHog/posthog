@@ -12,10 +12,12 @@ instead of producing a malformed payload further down the call stack.
 
 from dataclasses import field
 from datetime import datetime
-from typing import Any, Literal
+from typing import Any
 from uuid import UUID
 
 from pydantic.dataclasses import dataclass
+
+from posthog.constants import UserType
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -165,7 +167,7 @@ class NotebookActivitySummary:
 class NotebookUserInfo:
     """The creator/modifier of a notebook — raw user values, mirroring UserBasicSerializer's input."""
 
-    type: Literal["human", "service_account"]
+    type: UserType
     id: int
     uuid: UUID
     distinct_id: str | None

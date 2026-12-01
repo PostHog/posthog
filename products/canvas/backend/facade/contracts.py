@@ -9,10 +9,12 @@ contract the wrong shape fails at the facade boundary instead of in a consumer.
 """
 
 from datetime import datetime
-from typing import Any, Literal
+from typing import Any
 from uuid import UUID
 
 from pydantic.dataclasses import dataclass
+
+from posthog.constants import UserType
 
 
 @dataclass(frozen=True)
@@ -134,7 +136,7 @@ class CanvasViewer:
 class CanvasUser:
     """The user fields canvas responses show for a creator."""
 
-    type: Literal["human", "service_account"]
+    type: UserType
     id: int
     uuid: UUID
     distinct_id: str | None
