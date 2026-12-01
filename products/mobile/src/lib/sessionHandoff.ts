@@ -1,9 +1,11 @@
 import * as Crypto from 'expo-crypto'
+import * as WebBrowser from 'expo-web-browser'
 import { Linking } from 'react-native'
 
 import { useAuthStore } from '@/auth/authStore'
 import { HANDOFF_PARAM, handoffMarker, isMobileHandoffUrl, takeHandoff } from '../../shared/handoffProtocol'
 import { track, trackWhenReady } from './analytics'
+import { webLinkTarget } from './deepLinkKind'
 import { isInternalBuild } from './environment'
 
 function enabled(): boolean {
@@ -51,6 +53,11 @@ export function openPostHogUrl(path: string): Promise<unknown> {
         } catch {
             // Navigation still works when a URL cannot participate in the experiment.
         }
+    }
+    // The system hands an associated link such as an inbox report straight back to this app, so it opens in an
+    // in-app browser instead. The app links are listed in posthog/mobile_app_links.py.
+    if (webLinkTarget(target)?.startsWith('/report/')) {
+        return WebBrowser.openBrowserAsync(target)
     }
     return Linking.openURL(target)
 }
