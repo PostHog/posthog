@@ -16,6 +16,7 @@ describe('served skills', () => {
                 'gated-skill': { feature_flag: 'gate' },
                 'slack-skill': { consumers: ['slack'] },
                 'gated-slack-skill': { feature_flag: 'gate', consumers: ['slack'] },
+                'scout-skill': { audience: 'scout' },
             },
         }),
         ...servedSkillsFromHeaders([
@@ -45,6 +46,10 @@ describe('served skills', () => {
         { name: 'gated-slack-skill', caller: { featureFlags: { gate: true }, consumer: 'slack' }, expected: true },
         { name: 'gated-slack-skill', caller: { featureFlags: { gate: true } }, expected: false },
         { name: 'gated-slack-skill', caller: { consumer: 'slack' }, expected: false },
+        { name: 'scout-skill', caller: {}, expected: false },
+        { name: 'scout-skill', caller: { scopePreset: 'user' as const }, expected: false },
+        { name: 'scout-skill', caller: { scopePreset: 'scout' as const }, expected: true },
+        { name: 'scout-skill', caller: { scopePreset: 'sandbox' as const }, expected: true },
         { name: 'unlisted-skill', caller: { featureFlags: { gate: true }, consumer: 'slack' }, expected: false },
         { name: 'constructor', caller: {}, expected: false },
     ])('serves $name to $caller: $expected', ({ name, caller, expected }) => {

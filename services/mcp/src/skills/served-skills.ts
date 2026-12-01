@@ -3,6 +3,7 @@ import z from 'zod'
 import servedSkillsJson from '@/generated/served-skills.json'
 import { POSTHOG_AI_CONSUMER, SLACK_CONSUMER } from '@/lib/client-detection'
 import type { EvaluatedFlags } from '@/lib/posthog/flags'
+import { MCP_SCOPE_PRESET, type McpScopePreset } from '@/lib/scope-preset'
 
 import type { SkillHeader } from './skill-catalog'
 
@@ -26,6 +27,7 @@ export type ServedSkills = ReadonlyMap<string, z.infer<typeof ServedSkillSchema>
 export interface SkillCaller {
     featureFlags?: EvaluatedFlags | undefined
     consumer?: string | undefined
+    scopePreset?: McpScopePreset | undefined
 }
 
 export function parseServedSkills(json: unknown): ServedSkills {
@@ -52,9 +54,10 @@ export function getServedSkillFeatureFlags(served: ServedSkills = PRODUCT_SERVED
     return [...new Set([...served.values()].flatMap(({ feature_flag }) => (feature_flag ? [feature_flag] : [])))]
 }
 
-// The audiences each archive may serve: context-mill skills to customers only, product skills also to scouts.
+// The audiences the CLI serves from each archive. The CLI runs with a person's own key, so it leaves out
+// scout skills, as the server does for that caller.
 export const CONTEXT_MILL_AUDIENCES: readonly string[] = ['customer']
-export const PRODUCT_AUDIENCES: readonly string[] = ['customer', 'scout']
+export const PRODUCT_AUDIENCES: readonly string[] = ['customer']
 
 // The CLI reads this from the bundle it downloads, not from a list built into its binary, so a newly
 // published skill is served without an upgrade. It cannot evaluate feature flags, so it does not apply
@@ -70,6 +73,10 @@ export function isSkillServed(
 ): boolean {
     const entry = served.get(name)
     if (!entry) {
+        return false
+    }
+    // A scout skill is written for a run that PostHog starts. A person's own key is not one.
+    if (entry.audience === 'scout' && (caller.scopePreset ?? MCP_SCOPE_PRESET.USER) === MCP_SCOPE_PRESET.USER) {
         return false
     }
     if (entry.feature_flag !== undefined && caller.featureFlags?.[entry.feature_flag] !== true) {

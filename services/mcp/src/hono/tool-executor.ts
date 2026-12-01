@@ -40,6 +40,7 @@ import { getPostHogClient } from '@/lib/posthog'
 import { sanitizeErrorToken } from '@/lib/posthog/analytics'
 import { observedNames } from '@/lib/request-properties'
 import { byteLength } from '@/lib/response-budget'
+import { resolveScopePreset } from '@/lib/scope-preset'
 import { hasSqlFilters, isPrivateScoutTrialTool } from '@/lib/tool-privacy'
 import type { UiAppKey } from '@/resources/ui-apps.generated'
 import { isSkillServed } from '@/skills/served-skills'
@@ -1063,7 +1064,11 @@ export class ToolExecutor {
         }
         const consumer = getEffectiveMCPClientContext(state.requestContext, state.sessionContext).mcpConsumer
         return catalog.filter((name) =>
-            isSkillServed(name, { featureFlags: state.toolFeatureFlags, consumer }, service.getServedSkills())
+            isSkillServed(
+                name,
+                { featureFlags: state.toolFeatureFlags, consumer, scopePreset: resolveScopePreset(state.apiKeyScopes) },
+                service.getServedSkills()
+            )
         )
     }
 

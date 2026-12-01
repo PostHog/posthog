@@ -63,7 +63,8 @@ Each product skill states its audience under `metadata` in its frontmatter, and 
 - `audience: scout`, for the instructions that a scheduled scout run follows.
 - `audience: internal`, for any other PostHog job or for staff.
 
-`learn` serves `customer` and `scout` skills.
+`learn` serves `customer` skills to every caller.
+It serves `scout` skills only to a run that PostHog starts, such as a scout run, and never to a customer's own agent.
 Add `feature_flag: <flag>` under `metadata` when the product's MCP tools need a feature flag, so that only callers with the flag get the skill.
 Add `consumers: slack` when only a PostHog-run agent can use the skill. The names are `slack` and `posthog_ai`, separated by commas.
 

@@ -80,8 +80,8 @@ def _check_skill_audience(repo_root: Path, skills: list[skill_manifest.Discovere
             errors.append(
                 f"{label}: the frontmatter has no `metadata.audience`. Use `{CUSTOMER_AUDIENCE}` for a customer's "
                 f"agent, `{SCOUT_AUDIENCE}` for a scheduled scout run, or `{INTERNAL_AUDIENCE}` for any other "
-                f"PostHog job or for staff. The MCP `learn` command serves `{CUSTOMER_AUDIENCE}` and "
-                f"`{SCOUT_AUDIENCE}` skills."
+                f"PostHog job or for staff. The MCP `learn` command serves `{CUSTOMER_AUDIENCE}` skills to "
+                f"every caller, and `{SCOUT_AUDIENCE}` skills only to a run that PostHog starts."
             )
         elif audience not in AUDIENCES:
             errors.append(
