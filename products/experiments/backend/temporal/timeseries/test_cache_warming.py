@@ -9,10 +9,12 @@ from django.core.cache import cache
 from django.test import override_settings
 
 from parameterized import parameterized
+from temporalio.exceptions import ApplicationError
 
 from posthog.schema import CachedExperimentQueryResponse, EventsNode, ExperimentMeanMetric, ExperimentQuery
 
 from posthog.constants import AvailableFeature
+from posthog.errors import ClickHouseQueryMemoryLimitExceeded, InternalCHQueryError
 from posthog.hogql_queries.query_runner import ExecutionMode
 from posthog.models.organization import OrganizationMembership
 
@@ -272,3 +274,48 @@ class TestTemporalRecalcWarmsResponseCache(ExperimentQueryRunnerBaseTest):
         result_row = ExperimentMetricResult.objects.get(experiment=experiment, metric_uuid=bad_metric["uuid"])
         assert result_row.status == ExperimentMetricResult.Status.FAILED
         mock_event.assert_called_once()
+
+    @parameterized.expand(
+        [
+            ("out_of_memory", ClickHouseQueryMemoryLimitExceeded(), True),
+            ("server_error", InternalCHQueryError("connection reset", code=210, code_name="NETWORK_ERROR"), False),
+        ]
+    )
+    @time_machine.travel("2020-01-10T12:00:00Z", tick=False)
+    def test_saved_metric_activity_stops_retrying_errors_a_retry_repeats(
+        self, _name: str, error: Exception, expect_non_retryable: bool
+    ):
+        feature_flag = self.create_feature_flag()
+        experiment = self.create_experiment(
+            feature_flag=feature_flag,
+            start_date=datetime(2020, 1, 1, 0, 0, 0),
+        )
+        metric = ExperimentMeanMetric(uuid=str(uuid4()), source=EventsNode(event="purchase"))
+        saved_metric = ExperimentSavedMetric.objects.create(
+            name="test saved metric",
+            team=self.team,
+            query=metric.model_dump(mode="json"),
+            created_by=self.user,
+        )
+        saved_metric_link = ExperimentToSavedMetric.objects.create(
+            experiment=experiment,
+            saved_metric=saved_metric,
+            metadata={"type": "primary"},
+        )
+        fingerprint = metric_calculation_keys(experiment.id, team_id=self.team.id).saved[saved_metric_link.id]
+
+        with (
+            patch(f"{_ACTIVITIES_MODULE}.close_old_connections"),
+            patch(f"{_ACTIVITIES_MODULE}.capture_experiment_metric_error_event") as mock_event,
+            patch.object(ExperimentQueryRunner, "run", side_effect=error),
+            self.assertRaises(Exception) as raised,
+        ):
+            _calculate_experiment_saved_metric_sync.func(  # type: ignore[attr-defined]
+                experiment.id, metric.uuid, fingerprint, attempt=1
+            )
+
+        is_non_retryable = isinstance(raised.exception, ApplicationError) and raised.exception.non_retryable
+        self.assertEqual(is_non_retryable, expect_non_retryable)
+        self.assertEqual(mock_event.call_count, 1 if expect_non_retryable else 0)
+        result_row = ExperimentMetricResult.objects.get(experiment=experiment, metric_uuid=metric.uuid)
+        assert result_row.status == ExperimentMetricResult.Status.FAILED

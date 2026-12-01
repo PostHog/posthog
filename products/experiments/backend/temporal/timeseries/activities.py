@@ -9,6 +9,7 @@ import structlog
 import temporalio.activity
 from pydantic import ValidationError as PydanticValidationError
 from rest_framework.exceptions import ValidationError
+from temporalio.exceptions import ApplicationError
 
 from posthog.schema import (
     ExperimentFunnelMetric,
@@ -46,6 +47,7 @@ from products.experiments.backend.hogql_queries.error_handling import (
 from products.experiments.backend.hogql_queries.experiment_query_runner import ExperimentQueryRunner
 from products.experiments.backend.hogql_queries.utils import sanitize_non_finite
 from products.experiments.backend.models.experiment import Experiment, ExperimentToSavedMetric
+from products.experiments.backend.temporal.models import NON_RETRYABLE_ERROR_TYPES
 from products.experiments.backend.temporal.timeseries.models import (
     TIMESERIES_METRIC_MAX_ATTEMPTS,
     ExperimentRegularMetricInput,
@@ -329,9 +331,13 @@ def _calculate_experiment_regular_metric_sync(
         )
 
     except Exception as e:
+        error_type = classify_experiment_query_error(e)
         # A broken metric config fails deterministically: return it (not raise) so Temporal
         # doesn't retry and the worker interceptor doesn't report it to error tracking.
-        is_permanent = classify_experiment_query_error(e) == "validation_error"
+        is_config_error = error_type == "validation_error"
+        # Out-of-memory and byte-limit failures repeat the same full-window scan on every attempt,
+        # often while the previous attempt is still running on ClickHouse.
+        is_non_retryable = error_type in NON_RETRYABLE_ERROR_TYPES
 
         record_daily_metric_failure(
             experiment_id,
@@ -343,7 +349,7 @@ def _calculate_experiment_regular_metric_sync(
             display_key=display_key,
         )
 
-        if is_permanent:
+        if is_config_error:
             logger.warning(
                 "Experiment metric calculation failed due to invalid metric configuration",
                 experiment_id=experiment_id,
@@ -359,7 +365,7 @@ def _calculate_experiment_regular_metric_sync(
 
         # Temporal retries this activity; emit only on the terminal attempt so a transient
         # failure that recovers on a later attempt is never counted.
-        if is_permanent or attempt >= TIMESERIES_METRIC_MAX_ATTEMPTS:
+        if is_non_retryable or attempt >= TIMESERIES_METRIC_MAX_ATTEMPTS:
             capture_experiment_metric_error_event(
                 team=experiment.team,
                 error=e,
@@ -371,7 +377,7 @@ def _calculate_experiment_regular_metric_sync(
                 user=experiment.created_by,
             )
 
-        if is_permanent:
+        if is_config_error:
             return ExperimentRegularMetricResult(
                 experiment_id=experiment_id,
                 metric_uuid=metric_uuid,
@@ -379,6 +385,9 @@ def _calculate_experiment_regular_metric_sync(
                 success=False,
                 error_message=str(e),
             )
+
+        if is_non_retryable:
+            raise ApplicationError(str(e), type=error_type, non_retryable=True) from e
 
         raise
 
@@ -637,9 +646,13 @@ def _calculate_experiment_saved_metric_sync(
         )
 
     except Exception as e:
+        error_type = classify_experiment_query_error(e)
         # A broken metric config fails deterministically: return it (not raise) so Temporal
         # doesn't retry and the worker interceptor doesn't report it to error tracking.
-        is_permanent = classify_experiment_query_error(e) == "validation_error"
+        is_config_error = error_type == "validation_error"
+        # Out-of-memory and byte-limit failures repeat the same full-window scan on every attempt,
+        # often while the previous attempt is still running on ClickHouse.
+        is_non_retryable = error_type in NON_RETRYABLE_ERROR_TYPES
 
         record_daily_metric_failure(
             experiment_id,
@@ -651,7 +664,7 @@ def _calculate_experiment_saved_metric_sync(
             display_key=display_key,
         )
 
-        if is_permanent:
+        if is_config_error:
             logger.warning(
                 "Experiment saved metric calculation failed due to invalid metric configuration",
                 experiment_id=experiment_id,
@@ -667,7 +680,7 @@ def _calculate_experiment_saved_metric_sync(
 
         # Temporal retries this activity; emit only on the terminal attempt so a transient
         # failure that recovers on a later attempt is never counted.
-        if is_permanent or attempt >= TIMESERIES_METRIC_MAX_ATTEMPTS:
+        if is_non_retryable or attempt >= TIMESERIES_METRIC_MAX_ATTEMPTS:
             capture_experiment_metric_error_event(
                 team=experiment.team,
                 error=e,
@@ -679,7 +692,7 @@ def _calculate_experiment_saved_metric_sync(
                 user=experiment.created_by,
             )
 
-        if is_permanent:
+        if is_config_error:
             return ExperimentSavedMetricResult(
                 experiment_id=experiment_id,
                 metric_uuid=metric_uuid,
@@ -687,6 +700,9 @@ def _calculate_experiment_saved_metric_sync(
                 success=False,
                 error_message=str(e),
             )
+
+        if is_non_retryable:
+            raise ApplicationError(str(e), type=error_type, non_retryable=True) from e
 
         raise
 
