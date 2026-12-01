@@ -41,17 +41,20 @@ describe('message team member on Slack template', () => {
     })
 
     it('sends the same idempotency key again when Django says the step is still sending', async () => {
+        let firstRequestReceived: () => void = () => {}
+        const firstRequest = new Promise<void>((resolve) => (firstRequestReceived = resolve))
         tester.mockInternalFetch
-            .mockResolvedValueOnce({ status: 409, text: () => Promise.resolve('{"detail": "Already sending."}') })
+            .mockImplementationOnce(() => {
+                firstRequestReceived()
+                return Promise.resolve({ status: 409, text: () => Promise.resolve('{"detail": "Already sending."}') })
+            })
             .mockResolvedValueOnce({ status: 200, text: () => Promise.resolve('{"detail": "The message was sent."}') })
         jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] })
         let invoked
         try {
             let settled = false
             const pending = tester.invoke(INPUTS, undefined, WORKFLOW_STEP).finally(() => (settled = true))
-            for (let tick = 0; tick < 1000 && !settled && tester.mockInternalFetch.mock.calls.length === 0; tick++) {
-                await new Promise((resolve) => setImmediate(resolve))
-            }
+            await Promise.race([firstRequest, pending])
             for (let step = 0; step < 200 && !settled; step++) {
                 await jest.advanceTimersByTimeAsync(50)
             }

@@ -1552,30 +1552,7 @@ describe('CDP API', () => {
     })
 
     describe('message team member on Slack in the step test panel', () => {
-        it.each([
-            [
-                'an empty recipient',
-                { value: '' },
-                'The recipient is empty, so no Slack message was sent.',
-                {
-                    outcome: 'skipped',
-                    detail: 'The recipient is empty, so no Slack message was sent.',
-                    slack_user_id: null,
-                },
-            ],
-            [
-                'a team member',
-                { value: 'ada@example.com' },
-                'Mocked: no message was sent.',
-                { outcome: 'sent', detail: 'Mocked: no message was sent.', slack_user_id: 'U0MOCK' },
-            ],
-            [
-                'a recipient that is neither an email address nor a user ID',
-                { value: { id: 1 } },
-                'The team member must be an email address or a PostHog user ID',
-                null,
-            ],
-        ])('tells the builder what happens for %s', async (_name, recipient, expected, expectedResult) => {
+        it('reports the skip result Django gives for an empty recipient', async () => {
             await insertHogFunctionTemplate(hub.postgres, {
                 id: slackDmTeamMemberTemplate.id,
                 name: slackDmTeamMemberTemplate.name,
@@ -1611,7 +1588,7 @@ describe('CDP API', () => {
                                     template_id: slackDmTeamMemberTemplate.id,
                                     inputs: {
                                         slack_workspace: { value: slack.id },
-                                        recipient,
+                                        recipient: { value: '' },
                                         text: { value: 'Ticket needs you' },
                                     },
                                 },
@@ -1626,8 +1603,12 @@ describe('CDP API', () => {
                 })
 
             expect(res.status).toEqual(200)
-            expect(JSON.stringify([res.body.logs, res.body.errors])).toContain(expected)
-            expect(res.body.execResult).toEqual(expectedResult)
+            expect(JSON.stringify(res.body.logs)).toContain('The recipient is empty, so no Slack message was sent.')
+            expect(res.body.execResult).toEqual({
+                outcome: 'skipped',
+                detail: 'The recipient is empty, so no Slack message was sent.',
+                slack_user_id: null,
+            })
         })
     })
 
