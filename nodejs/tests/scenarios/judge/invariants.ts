@@ -184,6 +184,7 @@ export const resentAfterPossibleSend: InvariantDefinition = {
     params: z.object({}).strict(),
     check: ({ journal, truth, janitorResets }, gate) => {
         const resent = [...recordsByDelivery(truth).values()]
+            .flatMap((records) => [...Map.groupBy(records, ({ flowId }) => flowId).values()])
             .filter(([first]) => first.kind === 'ses.send')
             .map((records) => {
                 const firstPossibleSend = records.findIndex(mayHaveSent)
@@ -504,7 +505,13 @@ export const noLoss: InvariantDefinition = {
             for (const actionId of new Set([...entry.expect.deliveries, ...seen])) {
                 const records = byDelivery.get(deliveryKey(unitId, actionId)) ?? []
                 const bounds = boundsOf(entry, actionId, horizon.at)
-                const min = endedUnanswered(records.filter(({ seq }) => seq <= horizon.seq)) ? 0 : bounds.min
+                const unansweredFlows = [
+                    ...Map.groupBy(
+                        records.filter(({ seq }) => seq <= horizon.seq),
+                        ({ flowId }) => flowId
+                    ).values(),
+                ].filter(endedUnanswered).length
+                const min = Math.max(0, bounds.min - unansweredFlows)
                 const { max } = bounds
                 const accepted = records.filter(({ status }) => isAccepted(status))
                 const byRecipient = Map.groupBy(accepted.flatMap(effectsOf), ({ recipient }) => recipient)

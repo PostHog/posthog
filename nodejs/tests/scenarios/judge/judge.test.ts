@@ -442,6 +442,15 @@ describe('judge', () => {
     it.each<[string, () => Promise<unknown>, number, object]>([
         ['sent once', () => deliver(UNIT), 0, { passed: true, observed: 0, unitIds: [] }],
         [
+            'sent once from each of two flows',
+            async () => {
+                await deliver(UNIT)
+                await deliver(UNIT, 'email', 'follow-up-flow')
+            },
+            0,
+            { passed: true, observed: 0, unitIds: [] },
+        ],
+        [
             'throttled, then accepted',
             async () => {
                 answerNextSendWith(429, 'TooManyRequestsException')
@@ -616,6 +625,16 @@ describe('judge', () => {
             },
             {},
             { passed: true, observed: 0 },
+        ],
+        [
+            'with a follow-up the intake accepted, whose first flow never sent and follow-up SES dropped unanswered',
+            { ...offered(), followUp: { accepted: true } },
+            async () => {
+                dropNextSendUnanswered()
+                await deliver(UNIT, 'email', 'follow-up-flow')
+            },
+            {},
+            { passed: false, observed: 1, missing: [UNIT], extra: [] },
         ],
         [
             'with a follow-up the intake accepted, whose first flow sent twice and follow-up never',
