@@ -22,6 +22,7 @@ import type {
 } from 'products/signals/frontend/generated/api.schemas'
 
 import { captureSlackChannelScoutCreateFailed, captureSlackChannelScoutFormOpened } from '../inboxAnalytics'
+import { scoutFleetLogic } from './scoutFleetLogic'
 
 /** Mirrors `MAX_SLACK_SCOUT_CHANNELS` in `slack_channel_scouts.py`. */
 export const MAX_SLACK_SCOUT_CHANNELS = 20
@@ -252,6 +253,7 @@ export const slackChannelScoutLogic = kea<slackChannelScoutLogicType>([
                 })
                 actions.closeSlackScoutModal()
                 actions.loadSlackScouts()
+                scoutFleetLogic.findMounted()?.actions.loadScoutConfigs()
             },
         },
     })),
