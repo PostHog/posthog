@@ -1,5 +1,6 @@
 from typing import TYPE_CHECKING, Any
 
+from django.db import transaction
 from django.db.models import Model
 from django.utils import timezone
 
@@ -126,7 +127,11 @@ class EnterpriseEventDefinitionSerializer(TaggedItemSerializerMixin, serializers
             "default_columns",
             "media_preview_urls",
         )
-        extra_kwargs = {"owner": {"help_text": "ID of the user responsible for the event. Null removes the owner."}}
+        extra_kwargs = {
+            "owner": {"help_text": "ID of the user responsible for the event. Null removes the owner."},
+            # Null for a definition whose metadata nobody edited
+            "updated_at": {"allow_null": True},
+        }
         read_only_fields = [
             "id",
             "name",
@@ -288,13 +293,15 @@ class EnterpriseEventDefinitionSerializer(TaggedItemSerializerMixin, serializers
         user = self.context["request"].user
         updated_by = validated_data.pop("updated_by", user)
         change = split_definition_update(validated_data)
-        event_definition = EventDefinition.objects.create(**change.definition)
-        written = update_definition_metadata(
-            "event",
-            [event_definition.id],
-            lambda _current: DefinitionMetadataChange(metadata=change.metadata),
-            updated_by_id=updated_by.pk if updated_by else None,
-        )
+        # One transaction, so a failed metadata write leaves no definition behind for a retry to collide with
+        with transaction.atomic():
+            event_definition = EventDefinition.objects.create(**change.definition)
+            written = update_definition_metadata(
+                "event",
+                [event_definition.id],
+                lambda _current: DefinitionMetadataChange(metadata=change.metadata),
+                updated_by_id=updated_by.pk if updated_by else None,
+            )
         instance = EnterpriseEventDefinition.from_metadata(event_definition, written[0].after)
         self._attempt_set_tags(self.initial_data.get("tags"), instance)
         return instance

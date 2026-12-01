@@ -1,8 +1,9 @@
 """Reads and writes the team-scoped definition metadata tables, and copies the ee definition columns to them.
 
 The metadata tables are the source of truth: every edit writes them through `update_definition_metadata`.
-The copy from the ee tables stays until the ee tables are dropped. It runs only where an ee row is still
-saved, and in the `backfill_definition_metadata` command. The copy reads the definition tables only by
+The copy from the ee tables stays until the ee tables are dropped. It adds the metadata row of an ee row
+that has none, where an ee row is still saved and in the `backfill_definition_metadata` command, and
+never overwrites a metadata row. The copy reads the definition tables only by
 primary key, for the team_id, and never writes or locks them.
 """
 
@@ -60,16 +61,13 @@ class _MetadataCopy:
     def copy_sql(self) -> str:
         insert_columns = ", ".join(self.columns)
         select_columns = ", ".join(f"ee.{column}" for column in self.columns)
-        written = ("team_id", *self.columns)
-        updates = ", ".join(f"{column} = EXCLUDED.{column}" for column in written)
-        current = ", ".join(f"metadata.{column}" for column in written)
-        incoming = ", ".join(f"EXCLUDED.{column}" for column in written)
         # FOR SHARE makes a save of one of these ee rows wait until this statement commits, so the copy
         # of an older save never lands after the copy of a newer one. It locks each ee row, in id order,
         # before it writes the metadata row. Every writer must lock in the same order: definition row,
         # then ee row, then metadata row. A save and a bulk edit do. A delete must start with
         # `lock_definition_for_delete`, because Django's cascade deletes the metadata row first.
-        # The IS DISTINCT FROM check skips unchanged rows, so the row count of a rerun shows the drift.
+        # The metadata row is the source of truth, so the copy only adds a missing one and never
+        # overwrites an edit with the ee row's older values. The row count is the rows it added.
         return f"""
             INSERT INTO {self.metadata_table} AS metadata ({self.link_column}, team_id, {insert_columns})
             SELECT ee.{self.enterprise_link_column}, definition.team_id, {select_columns}
@@ -78,8 +76,7 @@ class _MetadataCopy:
             WHERE ee.{self.enterprise_link_column} = ANY(%s::uuid[])
             ORDER BY ee.{self.enterprise_link_column}
             FOR SHARE OF ee
-            ON CONFLICT ({self.link_column}) DO UPDATE SET {updates}
-            WHERE ({current}) IS DISTINCT FROM ({incoming})
+            ON CONFLICT ({self.link_column}) DO NOTHING
         """
 
     def lock_for_delete_sqls(self) -> list[str]:
@@ -119,7 +116,7 @@ _COPIES: dict[DefinitionKind, _MetadataCopy] = {
 
 
 def copy_definition_metadata(kind: DefinitionKind, definition_ids: Sequence[UUID | str]) -> int:
-    """Copy the ee rows of these definitions to the metadata table. Returns the number of rows that changed."""
+    """Copy the ee rows of these definitions that have no metadata row. Returns the number of rows added."""
     if not definition_ids:
         return 0
     with connection.cursor() as cursor:

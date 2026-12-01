@@ -2,6 +2,7 @@
 
 from datetime import datetime, timedelta
 
+from django.db import DEFAULT_DB_ALIAS
 from django.utils import timezone
 
 import structlog
@@ -117,10 +118,13 @@ def _retry_later(definition: EventDefinition, now: datetime) -> None:
 
 def _delete(definition: EventDefinition, now: datetime) -> None:
     # Lock the definition row and check again, so an unhide that just landed wins. An unhide locks the
-    # same row before it writes the metadata, so the metadata read under this lock is current.
+    # same row before it writes the metadata, so the metadata read under this lock is current. Both
+    # reads go to the writer: a replica could still show a schedule or a hide that has changed.
     with lock_definition_for_delete("event", definition.id):
-        locked = EventDefinition.objects.filter(pk=definition.pk, scheduled_deletion_at__lte=now).first()
-        current = get_definition_metadata("event", [definition.pk]).get(str(definition.pk))
+        locked = (
+            EventDefinition.objects.select_for_update().filter(pk=definition.pk, scheduled_deletion_at__lte=now).first()
+        )
+        current = get_definition_metadata("event", [definition.pk], using=DEFAULT_DB_ALIAS).get(str(definition.pk))
         if locked is None or not (current and current.hidden):
             return
         locked.delete()

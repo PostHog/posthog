@@ -49,6 +49,8 @@ class EnterprisePropertyDefinitionSerializer(
             "type",
             "group_type_index",
         )
+        # Null for a definition whose metadata nobody edited
+        extra_kwargs = {"updated_at": {"allow_null": True}}
         read_only_fields = [
             "id",
             "name",

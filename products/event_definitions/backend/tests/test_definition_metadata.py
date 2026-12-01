@@ -163,7 +163,18 @@ class TestDefinitionMetadataCopy(BaseTest):
 
         rerun = StringIO()
         call_command("backfill_definition_metadata", **{**options, "stdout": rerun})
-        assert "0 rows changed" in rerun.getvalue().splitlines()[-1]
+        assert "0 rows added" in rerun.getvalue().splitlines()[-1]
+
+    @parameterized.expand(_KINDS)
+    def test_a_copy_never_overwrites_an_edit_of_the_metadata(self, kind, enterprise_model, metadata_model):
+        definition = enterprise_model.objects.create(team=self.team, name="signed_up", description="From ee")
+        copy_definition_metadata(kind, [definition.pk])
+        update_definition_metadata(kind, [definition.pk], _set(description="Edited"), updated_by_id=None)
+
+        # The edit wrote only the metadata row, so the ee row still holds the old description
+        call_command("backfill_definition_metadata", kind=kind, sleep_seconds=0, stdout=StringIO())
+
+        assert metadata_model.all_teams.get(pk=definition.pk).description == "Edited"
 
     @parameterized.expand(
         [

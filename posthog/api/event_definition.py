@@ -11,7 +11,7 @@ from typing import Any, Literal, Optional, cast
 
 from django.core.cache import cache
 from django.core.exceptions import ValidationError as DjangoValidationError
-from django.db import connections, transaction
+from django.db import DEFAULT_DB_ALIAS, connections, transaction
 from django.db.models import Field, Manager
 from django.http import Http404
 from django.utils import timezone
@@ -1017,6 +1017,13 @@ class EventDefinitionViewSet(
         )
         return response.Response({"updated": updated, "skipped": skipped})
 
+    @staticmethod
+    def _cancel_scheduled_deletions(definition_ids: Sequence[uuid.UUID]) -> None:
+        """Clear the scheduled delete of these definitions in one statement, writing only the rows that have one."""
+        EventDefinition.objects.filter(pk__in=definition_ids).exclude(scheduled_deletion_at=None).update(
+            scheduled_deletion_at=None
+        )
+
     def _log_bulk_state_change(
         self,
         definition_id: uuid.UUID,
@@ -1079,21 +1086,19 @@ class EventDefinitionViewSet(
         definitions = {
             row["id"]: row
             for row in EventDefinition.objects.filter(id__in=validated_ids, team__project_id=self.project_id).values(
-                "id", "name", "scheduled_deletion_at"
+                "id", "name"
             )
         }
         skipped = [{"id": obj_id, "reason": "Not found"} for obj_id in validated_ids if obj_id not in definitions]
 
         # Skip events already in the target state without writing. A definition without metadata is
         # unverified. The write checks each row again under its lock.
-        current = get_definition_metadata("event", list(definitions))
+        current = get_definition_metadata("event", list(definitions), using=DEFAULT_DB_ALIAS)
         to_change = [
             obj_id
             for obj_id in definitions
             if (current[str(obj_id)].verified if str(obj_id) in current else False) != verified
         ]
-        # Verifying unhides the event, which cancels a scheduled delete on the definition row
-        scheduled = {obj_id for obj_id in to_change if definitions[obj_id]["scheduled_deletion_at"] is not None}
 
         user = cast(User, request.user)
         now = timezone.now()
@@ -1107,17 +1112,20 @@ class EventDefinitionViewSet(
                     metadata={"verified": False, "verified_by_id": None, "verified_at": None}
                 )
             return DefinitionMetadataChange(
-                metadata={"verified": True, "verified_by_id": user.pk, "verified_at": now, "hidden": False},
-                definition={"scheduled_deletion_at": None} if metadata.definition_id in scheduled else {},
+                metadata={"verified": True, "verified_by_id": user.pk, "verified_at": now, "hidden": False}
             )
 
         # One transaction for the whole batch: if any event fails part-way the write rolls back
         # entirely, so the caller never has to reason about a half-applied set. Activity logs are
         # transaction-aware and defer to commit, so they roll back with it too.
         with transaction.atomic():
+            # Verifying unhides the event, which cancels its scheduled delete. The write locks the
+            # definition rows for update, so no schedule can land between it and the cancel.
             written = update_definition_metadata(
-                "event", to_change, change, updated_by_id=user.pk, update_definitions=bool(scheduled)
+                "event", to_change, change, updated_by_id=user.pk, update_definitions=verified
             )
+            if verified:
+                self._cancel_scheduled_deletions([write.after.definition_id for write in written])
             for write in written:
                 before, after = write.before, write.after
                 self._log_bulk_state_change(
@@ -1169,7 +1177,7 @@ class EventDefinitionViewSet(
                 return DefinitionMetadataChange(
                     metadata={"hidden": True, "verified": False, "verified_by_id": None, "verified_at": None}
                 )
-            return DefinitionMetadataChange(metadata={"hidden": False}, definition={"scheduled_deletion_at": None})
+            return DefinitionMetadataChange(metadata={"hidden": False})
 
         # Same batch semantics as bulk_update_verified: one transaction, so a failure rolls back the
         # whole set and its activity logs. The definition rows are locked first, in id order, as every
@@ -1183,7 +1191,7 @@ class EventDefinitionViewSet(
                 .only("id", "name", "scheduled_deletion_at")
             }
             # A definition without metadata is visible and unverified
-            current = get_definition_metadata("event", list(definitions))
+            current = get_definition_metadata("event", list(definitions), using=DEFAULT_DB_ALIAS)
             to_change = [
                 obj_id
                 for obj_id in definitions
@@ -1192,6 +1200,9 @@ class EventDefinitionViewSet(
             written = update_definition_metadata(
                 "event", to_change, change, updated_by_id=user.pk, update_definitions=True
             )
+            if not hidden:
+                # A scheduled delete only applies to hidden events
+                self._cancel_scheduled_deletions([write.after.definition_id for write in written])
             for write in written:
                 before, after = write.before, write.after
                 definition = definitions[before.definition_id]

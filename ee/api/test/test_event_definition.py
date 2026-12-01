@@ -616,33 +616,39 @@ class TestEventDefinitionEnterpriseAPI(APIBaseTest):
         assert log.detail is not None
         assert sorted((c["field"], c["before"], c["after"]) for c in log.detail["changes"]) == expected_changes
 
+    @parameterized.expand([("hide", True), ("unhide", False)])
     @patch("posthog.api.event_definition.posthoganalytics.feature_enabled", new=Mock(return_value=True))
-    def test_bulk_update_hidden_query_count_does_not_grow_with_the_batch(self):
+    def test_bulk_update_hidden_query_count_does_not_grow_with_the_batch(self, _name: str, hidden: bool):
         super(LicenseManager, cast(LicenseManager, License.objects)).create(
             plan="enterprise", valid_until=datetime(2500, 1, 19, 3, 14, 7)
         )
+        # Unhiding starts from hidden events with a scheduled delete, which it cancels
+        start = {"verified": True} if hidden else {"hidden": True, "scheduled_deletion_at": timezone.now()}
 
-        def hide(count: int) -> tuple[int, list[EnterpriseEventDefinition]]:
-            events = [
-                _define(team=self.demo_team, name=f"bulk_hide_batch_{count}_{i}", verified=True) for i in range(count)
-            ]
+        def set_hidden(count: int) -> tuple[int, list[EnterpriseEventDefinition]]:
+            events = [_define(team=self.demo_team, name=f"bulk_hide_batch_{count}_{i}", **start) for i in range(count)]
             with CaptureQueriesContext(connection) as queries, self.captureOnCommitCallbacks(execute=True):
                 response = self.client.post(
                     f"/api/projects/{self.demo_team.pk}/event_definitions/bulk_update_hidden/",
-                    {"ids": [str(e.id) for e in events], "hidden": True},
+                    {"ids": [str(e.id) for e in events], "hidden": hidden},
                 )
             assert response.status_code == status.HTTP_200_OK, response.json()
             assert len(response.json()["updated"]) == count
             return len(queries), events
 
-        hide(1)  # the first request warms per-process caches
-        small_count, _ = hide(2)
-        large_count, events = hide(6)
+        set_hidden(1)  # the first request warms per-process caches
+        small_count, _ = set_hidden(2)
+        large_count, events = set_hidden(6)
 
         assert large_count == small_count
-        # bulk_update skips save(), so the metadata copy and the activity log must still cover every row
         metadata = EventDefinitionMetadata.objects.for_team(self.demo_team.pk, canonical=True)
-        assert set(metadata.filter(hidden=True, verified=False).values_list("pk", flat=True)) >= {e.id for e in events}
+        assert set(metadata.filter(hidden=hidden, verified=False).values_list("pk", flat=True)) >= {
+            e.id for e in events
+        }
+        if not hidden:
+            assert not EventDefinition.objects.filter(
+                pk__in=[e.id for e in events], scheduled_deletion_at__isnull=False
+            ).exists()
         assert ActivityLog.objects.filter(
             team_id=self.demo_team.pk, scope="EventDefinition", item_id__in=[str(e.id) for e in events]
         ).count() == len(events)
@@ -859,6 +865,20 @@ class TestEventDefinitionEnterpriseAPI(APIBaseTest):
         assert response.status_code == status.HTTP_200_OK
         assert response.json()["count"] == 2
         assert [row["name"] for row in response.json()["results"]] == ["rated_app", "installed_app"]
+
+    def test_create_leaves_no_definition_when_the_metadata_write_fails(self):
+        License.objects.create(key="test_key", plan="enterprise", valid_until=datetime(2500, 1, 19, 3, 14, 7))
+
+        with patch("ee.api.ee_event_definition.update_definition_metadata", side_effect=RuntimeError("write failed")):
+            response = self.client.post(
+                "/api/projects/@current/event_definitions/",
+                {"name": "half_created_event", "description": "Never stored"},
+            )
+
+        assert response.status_code == status.HTTP_500_INTERNAL_SERVER_ERROR
+
+        # A retry of the same name would otherwise fail validation against the half-created definition
+        assert not EventDefinition.objects.filter(name="half_created_event", team=self.demo_team).exists()
 
     def test_create_event_definition_with_description(self):
         """Test creating an event definition with enterprise fields"""
