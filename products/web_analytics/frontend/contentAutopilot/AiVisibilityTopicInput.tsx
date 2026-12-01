@@ -6,6 +6,8 @@ import {
     AutocompleteInput,
     AutocompleteItem,
     AutocompleteList,
+    AutocompleteTrigger,
+    InputGroupButton,
 } from '@posthog/quill'
 
 import { pluralize } from 'lib/utils/strings'
@@ -13,7 +15,7 @@ import { pluralize } from 'lib/utils/strings'
 import { aiVisibilityTopicsLogic } from './aiVisibilityTopicsLogic'
 import { sameTopic } from './utils'
 
-/** A topic field that offers the project's topics as the user types, so a new spelling of a topic is a choice. */
+/** A topic field that lists the project's topics on click, so picking one is the default and typing adds a new one. */
 export const AiVisibilityTopicInput = ({
     id,
     value,
@@ -38,7 +40,7 @@ export const AiVisibilityTopicInput = ({
     const promptCounts = new Map(namedTopics.map(({ topic, prompts }) => [topic, prompts]))
 
     return (
-        <Autocomplete items={items} value={value} onValueChange={(next: string) => onChange(next)}>
+        <Autocomplete items={items} value={value} onValueChange={(next: string) => onChange(next)} openOnInputClick>
             <AutocompleteInput
                 id={id}
                 showSearchIcon={false}
@@ -46,7 +48,9 @@ export const AiVisibilityTopicInput = ({
                 placeholder={placeholder}
                 autoFocus={autoFocus}
                 data-attr={dataAttr}
-            />
+            >
+                <AutocompleteTrigger aria-label="Show topics" render={<InputGroupButton size="icon-xs" />} />
+            </AutocompleteInput>
             <AutocompleteContent>
                 <AutocompleteList>
                     {(topic: string) => (
