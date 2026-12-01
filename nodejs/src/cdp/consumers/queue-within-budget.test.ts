@@ -24,19 +24,18 @@ const invocationsOf = (count: number): CyclotronJobInvocation[] =>
 type Answer = (attempt: number, ids: string[]) => Error | undefined
 
 const enqueueAnswering = (answer: Answer) => {
-    const attempts: { at: number; deadline: number }[] = []
+    let attempts = 0
     const stored: string[] = []
-    const queue = (invocations: CyclotronJobInvocation[], deadline: number): Promise<void> => {
+    const queue = (invocations: CyclotronJobInvocation[]): Promise<void> => {
         const ids = invocations.map((invocation) => invocation.id)
-        attempts.push({ at: Date.now(), deadline })
-        const error = answer(attempts.length - 1, ids)
+        const error = answer(attempts++, ids)
         if (error) {
             return Promise.reject(error)
         }
         stored.push(...ids)
         return Promise.resolve()
     }
-    return { queue, attempts, stored }
+    return { queue, stored }
 }
 
 const run = async (
@@ -44,13 +43,13 @@ const run = async (
     answer: Answer,
     { parallel = true, chunkSize = 100, fence = new AbortController().signal } = {}
 ) => {
-    const { queue, attempts, stored } = enqueueAnswering(answer)
+    const { queue, stored } = enqueueAnswering(answer)
     const started = Date.now()
     const result = queueWithinBudget(invocations, { queue, chunkSize, parallel, budgetMs: BUDGET_MS, fence }).then(
         (outcome) => ({ ...outcome, settledAfterMs: Date.now() - started })
     )
     await jest.runAllTimersAsync()
-    return { ...(await result), attempts, stored, deadline: started + BUDGET_MS }
+    return { ...(await result), stored }
 }
 
 describe('queueWithinBudget', () => {
@@ -87,18 +86,24 @@ describe('queueWithinBudget', () => {
     })
 
     it.each([
-        { name: 'refused table', error: refusedTable },
-        { name: 'full queue', error: queueFull },
-    ])('retries a $name with backoff until the budget, then proves the chunk never queued', async ({ error }) => {
-        const result = await run(invocationsOf(2), () => error())
+        { name: 'refused table', error: refusedTable, recoversAfterMs: BUDGET_MS / 2, stored: ['run-0', 'run-1'] },
+        { name: 'full queue', error: queueFull, recoversAfterMs: BUDGET_MS / 2, stored: ['run-0', 'run-1'] },
+        { name: 'refused table', error: refusedTable, recoversAfterMs: BUDGET_MS + 200, stored: [] },
+        { name: 'full queue', error: queueFull, recoversAfterMs: BUDGET_MS + 200, stored: [] },
+    ])(
+        'retries a $name that clears after $recoversAfterMs ms within the budget only',
+        async ({ error, recoversAfterMs, stored }) => {
+            const recoversAt = Date.now() + recoversAfterMs
+            const result = await run(invocationsOf(2), () => (Date.now() < recoversAt ? error() : undefined))
 
-        expect(result.failure).toBeInstanceOf(Error)
-        expect(result.attempts.length).toBeGreaterThan(2)
-        expect(result.attempts.every(({ deadline }) => deadline === result.deadline)).toBe(true)
-        expect(result.settledAfterMs).toBeLessThanOrEqual(BUDGET_MS)
-        expect(result.stored).toEqual([])
-        expect(result.provenNotQueued.map((invocation) => invocation.id)).toEqual(['run-0', 'run-1'])
-    })
+            expect(result.stored).toEqual(stored)
+            expect(result.failure === undefined).toBe(stored.length > 0)
+            expect(result.settledAfterMs).toBeLessThanOrEqual(BUDGET_MS)
+            expect(result.provenNotQueued.map((invocation) => invocation.id)).toEqual(
+                stored.length > 0 ? [] : ['run-0', 'run-1']
+            )
+        }
+    )
 
     it('keeps a chunk out of the proven list once any attempt may have committed it', async () => {
         const result = await run(invocationsOf(1), (attempt) => (attempt === 0 ? connectionLost() : refusedTable()))

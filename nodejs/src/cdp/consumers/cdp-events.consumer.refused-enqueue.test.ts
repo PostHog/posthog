@@ -38,11 +38,18 @@ describe('CdpEventsConsumer when Cyclotron refuses an enqueue', () => {
     let enqueuesSeen: number
     let processor: CdpEventsConsumer | undefined
     let onRefusalAnswered: () => void
+    let committedRepliesDropped: number
 
     const faults: PgFaults = {
         refusePg: () => (plan.refuses(enqueuesSeen++) ? randomUUID().replace(/-/g, '') : undefined),
         pgRefusalAnswered: () => onRefusalAnswered(),
-        losePgCommitReply: () => plan.lostCommitReplies-- > 0,
+        losePgCommitReply: () => {
+            if (committedRepliesDropped >= plan.lostCommitReplies) {
+                return false
+            }
+            committedRepliesDropped++
+            return true
+        },
     }
 
     const schemaUrl = (): string => {
@@ -69,6 +76,7 @@ describe('CdpEventsConsumer when Cyclotron refuses an enqueue', () => {
         plan = { refuses: () => false, lostCommitReplies: 0 }
         enqueuesSeen = 0
         onRefusalAnswered = () => {}
+        committedRepliesDropped = 0
         edge = await startPgProxy(schemaUrl(), faults)
     })
 
@@ -168,7 +176,7 @@ describe('CdpEventsConsumer when Cyclotron refuses an enqueue', () => {
 
         expect(batch.failure).toBeNull()
         expect(batch.invocations).toHaveLength(events)
-        expect(plan.lostCommitReplies).toBeLessThanOrEqual(0)
+        expect(committedRepliesDropped).toBe(edgePlan.lostCommitReplies)
         expect(await queuedJobIds()).toEqual(batch.invocations.map((invocation) => invocation.id).sort())
     })
 
@@ -247,7 +255,7 @@ describe('CdpEventsConsumer when Cyclotron refuses an enqueue', () => {
             expect(batch.failure).toMatchObject({ code: UNDEFINED_TABLE })
             const queued = await queuedJobIds()
             expect(queued).toHaveLength(1)
-            expect(plan.lostCommitReplies).toBeLessThanOrEqual(0)
+            expect(committedRepliesDropped).toBe(lostCommitReplies)
 
             plan = { refuses: () => false, lostCommitReplies: 0 }
             const replay = await queueBatch(consumer, events)

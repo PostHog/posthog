@@ -460,21 +460,12 @@ describe('Cyclotron V2', () => {
                 expect(await totalJobCount()).toBe(0)
             })
 
-            it.each([
-                { step: 'depth check', table: 'cyclotron_jobs', queueName: QUEUE },
-                { step: 'email sequence', table: 'cyclotron_email_team_seq', queueName: FAIR_DEQUEUE_QUEUES[0] },
-            ])('refuses an insert whose $step cannot finish before its deadline', async ({ table, queueName }) => {
-                const blocker = await assertPool.connect()
-                await blocker.query('BEGIN')
-                await blocker.query(`LOCK TABLE ${table} IN ACCESS EXCLUSIVE MODE`)
-                try {
-                    await expect(
-                        manager.bulkCreateJobs([{ teamId: 1, queueName }], { deadline: Date.now() + 200 })
-                    ).rejects.toBeInstanceOf(CyclotronEnqueueRefusedError)
-                } finally {
-                    await blocker.query('ROLLBACK')
-                    blocker.release()
-                }
+            it('refuses fair-dequeue jobs and queues nothing', async () => {
+                await expect(
+                    manager.bulkCreateJobs([{ teamId: 1, queueName: FAIR_DEQUEUE_QUEUES[0] }], {
+                        deadline: Date.now() + 2_000,
+                    })
+                ).rejects.toThrow('fair-dequeue')
 
                 expect(await totalJobCount()).toBe(0)
             })

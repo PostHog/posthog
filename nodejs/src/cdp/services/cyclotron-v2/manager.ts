@@ -478,19 +478,18 @@ export class CyclotronV2Manager {
 
         const jobs = inputs.map((input) => CyclotronV2JobInitSchema.parse(input))
         const overwriteExisting = jobs.some((j) => j.overwriteExisting)
+        if (deadline !== undefined && jobs.some((job) => this.fairDequeueQueues.includes(job.queueName))) {
+            throw new Error('bulkCreateJobs with a deadline does not support fair-dequeue queues')
+        }
 
-        await (deadline === undefined
-            ? this.insertGuard()
-            : beforeDeadline(this.insertGuard(), deadline, () => {}, notCommittedBeforeDeadline))
+        await this.insertGuard()
 
         const ids = jobs.map((job) => job.id ?? uuidv7())
 
         // Fair-dequeue sort key for email-queue jobs. NULL for everything else.
         // Atomically bumps the per-team counter (one UPSERT for the whole batch
         // regardless of size) and then derives a unique dequeue_seq per job.
-        const dequeueSeqs = await (deadline === undefined
-            ? this.computeEmailDequeueSeqs(jobs)
-            : beforeDeadline(this.computeEmailDequeueSeqs(jobs), deadline, () => {}, notCommittedBeforeDeadline))
+        const dequeueSeqs = await this.computeEmailDequeueSeqs(jobs)
 
         const upsertClause = overwriteExisting
             ? `ON CONFLICT (id) DO UPDATE SET
@@ -774,6 +773,9 @@ export class CyclotronV2Manager {
                 throw notCommitted()
             }
             await answered(client.query(`BEGIN; SET LOCAL statement_timeout = ${remainingMs}`))
+            if (Date.now() >= deadline) {
+                throw notCommitted()
+            }
             const result = await answered(this.insertJobRows(client, jobs, ids, dequeueSeqs, conflictClause))
             if (Date.now() >= deadline) {
                 throw notCommitted()
