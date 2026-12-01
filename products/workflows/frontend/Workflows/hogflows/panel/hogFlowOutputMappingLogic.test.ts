@@ -611,9 +611,12 @@ describe('hogFlowOutputMappingLogic', () => {
             })
 
             it.each([
-                ['a new key another row already uses', 7, 'summary'],
-                ['a new key named after a variable another step writes', 7, 'owner'],
-                ['a new key the task result reserves', 7, 'ci_status'],
+                ['a new key another row already uses', 12, 'summary'],
+                ['a new key named after a variable another step writes', 12, 'owner'],
+                ['a new key the task result reserves', 12, 'ci_status'],
+                ['a rename of a key another row of the step also writes', 7, 'pair_renamed'],
+                ['a rename of a key a later step reads', 9, 'quoted_renamed'],
+                ['a rename of a field a bracket path reads', 10, 'plain_renamed'],
                 ['a rename onto an agent field another row asks for', 3, 'details'],
                 ['an empty name on a saved key', 3, ''],
                 ['a rename onto an existing variable', 3, 'notes'],
@@ -628,6 +631,11 @@ describe('hogFlowOutputMappingLogic', () => {
                     { key: 'report', result_path: 'output.details' },
                     { key: 'final_message', result_path: 'final_message' },
                     { key: 'pr_urls', result_path: 'pr_urls' },
+                    { key: 'pair', result_path: 'output.pair_a' },
+                    { key: 'pair', result_path: 'output.pair_b' },
+                    { key: 'quoted', result_path: 'output.quoted' },
+                    { key: 'plain2', result_path: 'output.plain2' },
+                    { key: 'bracket_reader', result_path: 'output["plain2"].x' },
                 ]
                 const variables = [...rows.map((row) => row.key), 'notes', 'owner'].map((key) => ({
                     key,
@@ -636,10 +644,13 @@ describe('hogFlowOutputMappingLogic', () => {
                     default: '',
                 }))
                 await openAiTask(rows, variables, [
-                    makeActionNode('other-step', [
-                        { key: 'owner', result_path: 'body.owner' },
-                        { key: 'score', result_path: 'body.score' },
-                    ]).data,
+                    {
+                        ...makeActionNode('other-step', [
+                            { key: 'owner', result_path: 'body.owner' },
+                            { key: 'score', result_path: 'body.score' },
+                        ]).data,
+                        config: { inputs: { body: { value: 'Summary: {{ variables.quoted }}' } } },
+                    } as HogFlowAction,
                 ])
                 logic.actions.addMapping()
 
@@ -699,6 +710,7 @@ describe('hogFlowOutputMappingLogic', () => {
                     { key: 'report_score', result_path: 'output.details.score' },
                     { key: 'details', result_path: 'final_message.details' },
                     { key: 'deep', result_path: 'output.meta.score' },
+                    { key: 'orphan', result_path: 'output.nobody.asks' },
                     { key: 'first_letter', result_path: 'final_message[0]' },
                     { key: 'headline', result_path: 'output.head', spread: true },
                     { key: 'task_final_message', result_path: 'final_message' },
@@ -711,6 +723,7 @@ describe('hogFlowOutputMappingLogic', () => {
                         { key: 'grade', result_path: 'final_message.grade' },
                         { key: 'notes', result_path: '["final_message"].notes' },
                         { key: 'meta', result_path: 'final_message.meta' },
+                        { key: 'orphan', result_path: 'final_message.orphan' },
                         { key: 'headline', result_path: 'final_message.headline' },
                         ...untouched,
                     ],
@@ -731,6 +744,7 @@ describe('hogFlowOutputMappingLogic', () => {
                     { key: 'period', result_path: 'output.period' },
                     { key: 'notes', result_path: 'output.notes' },
                     { key: 'meta', result_path: 'output.meta' },
+                    { key: 'orphan', result_path: 'output.orphan' },
                     ...untouched,
                     { key: 'pr_urls_3', result_path: 'pr_urls' },
                 ])

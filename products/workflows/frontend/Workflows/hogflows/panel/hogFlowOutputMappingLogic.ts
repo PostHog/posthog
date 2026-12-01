@@ -53,6 +53,7 @@ const BUILT_IN_RESULT_PATHS = new Set(AI_TASK_BUILT_IN_RESULTS.map((result) => r
 // The final message is text, so a saved path into it, such as `final_message.dates`, never reads a value.
 const READS_INTO_FINAL_MESSAGE = /^(final_message|\[["']final_message["']\])(\.|\[["'])/
 const CANONICAL_FIELD = /^output\.([A-Za-z_][A-Za-z0-9_]*)$/
+const NESTED_FIELD = /^output\.([A-Za-z_][A-Za-z0-9_]*)[.[]/
 // The tasks API refuses any other agent field name, and more than MAX_AGENT_FIELDS fields.
 const AGENT_FIELD_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/
 const MAX_AGENT_FIELDS = 20
@@ -66,17 +67,25 @@ function isFieldInUse(field: string, rows: OutputMapping[], exceptIndex: number)
     return rows.some(
         (row, i) =>
             i !== exceptIndex &&
-            (row.result_path === `output.${field}` ||
-                row.result_path.startsWith(`output.${field}.`) ||
-                row.result_path.startsWith(`output.${field}[`))
+            [`output.${field}`, `output["${field}"]`, `output['${field}']`].some(
+                (prefix) =>
+                    row.result_path === prefix ||
+                    row.result_path.startsWith(`${prefix}.`) ||
+                    row.result_path.startsWith(`${prefix}[`)
+            )
     )
 }
 
 // One key per row: the agent returns a field named after the variable it fills. A saved `final_message.<x>`
 // row asks the agent for its key instead; every other saved row stays as it is.
 function toKeyRows(mappings: OutputMapping[], takenKeys: Set<string>): OutputMapping[] {
-    const keys = new Set(mappings.filter((m) => !READS_INTO_FINAL_MESSAGE.test(m.result_path)).map((m) => m.key))
     const fields = new Set(mappings.flatMap((m) => CANONICAL_FIELD.exec(m.result_path)?.slice(1, 2) ?? []))
+    // A row reading into a field no row asks for supplies nothing, so it does not take the key from a legacy row.
+    const suppliesNothing = (m: OutputMapping): boolean => {
+        const nested = NESTED_FIELD.exec(m.result_path)?.[1]
+        return READS_INTO_FINAL_MESSAGE.test(m.result_path) || (!!nested && !fields.has(nested))
+    }
+    const keys = new Set(mappings.filter((m) => !suppliesNothing(m)).map((m) => m.key))
     const rows = mappings.flatMap((mapping) => {
         if (!READS_INTO_FINAL_MESSAGE.test(mapping.result_path)) {
             return [mapping]
@@ -119,6 +128,15 @@ function keysOtherStepsWrite(workflow: HogFlow, actionId: string | undefined): S
     )
 }
 
+// The step's own key when another step's config reads `{variables.<key>}`.
+function keysOtherStepsRead(workflow: HogFlow, actionId: string | undefined, key: string | undefined): Set<string> {
+    if (!key) {
+        return new Set()
+    }
+    const others = JSON.stringify(workflow.actions.filter((action) => action.id !== actionId))
+    return new RegExp(`variables\\.${key}(?![A-Za-z0-9_])`).test(others) ? new Set([key]) : new Set()
+}
+
 function renameVariable(variables: NonNullable<HogFlow['variables']>, from: string, to: string): HogFlow['variables'] {
     return variables.map((variable) =>
         variable.key === from
@@ -128,10 +146,20 @@ function renameVariable(variables: NonNullable<HogFlow['variables']>, from: stri
 }
 
 // Renaming a key another step writes, or an agent field another row reads into, would leave that writer or reader behind.
-function isSharedKey(row: OutputMapping, index: number, rows: OutputMapping[], otherStepsKeys: Set<string>): boolean {
+// Renaming a key that later steps read, or that another row of this step also writes, would leave them behind.
+function isSharedKey(
+    row: OutputMapping,
+    index: number,
+    rows: OutputMapping[],
+    otherStepsKeys: Set<string>,
+    referencedKeys: Set<string>
+): boolean {
     return (
         !!row.key &&
-        (otherStepsKeys.has(row.key) || (row.result_path === `output.${row.key}` && isFieldInUse(row.key, rows, index)))
+        (otherStepsKeys.has(row.key) ||
+            referencedKeys.has(row.key) ||
+            rows.some((mapping, i) => i !== index && mapping.key === row.key) ||
+            (row.result_path === `output.${row.key}` && isFieldInUse(row.key, rows, index)))
     )
 }
 
@@ -140,14 +168,15 @@ function isRefusedKey(
     index: number,
     rows: OutputMapping[],
     variables: HogFlow['variables'],
-    otherStepsKeys: Set<string>
+    otherStepsKeys: Set<string>,
+    referencedKeys: Set<string>
 ): boolean {
     const row = rows[index]
     return (
         rows.some((mapping, i) => i !== index && mapping.key === name) ||
         (!!row.key && !!variables?.some((variable) => variable.key === name)) ||
         otherStepsKeys.has(name) ||
-        isSharedKey(row, index, rows, otherStepsKeys) ||
+        isSharedKey(row, index, rows, otherStepsKeys, referencedKeys) ||
         (!BUILT_IN_RESULT_PATHS.has(row.result_path) && isFieldInUse(name, rows, index)) ||
         (!BUILT_IN_RESULT_PATHS.has(row.result_path) && RESERVED_AGENT_FIELD_NAMES.has(name))
     )
@@ -558,7 +587,14 @@ export const hogFlowOutputMappingLogic = kea<hogFlowOutputMappingLogicType>([
                     !row ||
                     !name ||
                     name === row.key ||
-                    isRefusedKey(name, index, values.mappings, variables, otherStepsKeys)
+                    isRefusedKey(
+                        name,
+                        index,
+                        values.mappings,
+                        variables,
+                        otherStepsKeys,
+                        keysOtherStepsRead(values.workflow, values.selectedNode?.data.id, row?.key)
+                    )
                 ) {
                     return
                 }
