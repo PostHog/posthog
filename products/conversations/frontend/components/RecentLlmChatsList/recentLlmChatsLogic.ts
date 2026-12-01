@@ -150,7 +150,6 @@ export const recentLlmChatsLogic: LogicWrapper<recentLlmChatsLogicType> = kea<re
         previews: [
             null as Record<string, TracePreviewApi> | null,
             {
-                // A chat is still worth listing without its message, so a failed read answers with no previews.
                 loadRecentLlmChatPreviews: async (traceIds: string[]) => {
                     try {
                         const { items } = await aiObservabilityApi.aiObservabilityTracesPreviewsCreate(

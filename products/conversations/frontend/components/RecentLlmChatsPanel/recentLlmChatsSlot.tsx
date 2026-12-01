@@ -6,7 +6,6 @@ import { TicketSidebarWidgetSlot } from '../TicketSidebarWidgets/ticketSidebarLa
 import { RecentLlmChatsPanel } from './RecentLlmChatsPanel'
 
 export function recentLlmChatsSlot(personId: string | undefined): TicketSidebarWidgetSlot {
-    // The traces endpoint refuses a viewer without AI observability access, and no retry changes that.
     if (!userHasAccess(AccessControlResourceType.LlmAnalytics, AccessControlLevel.Viewer)) {
         return { content: null, unavailableReason: "You don't have access to AI observability in this project." }
     }
