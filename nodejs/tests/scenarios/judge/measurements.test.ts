@@ -398,7 +398,7 @@ describe('measurements', () => {
             ],
         ],
         [
-            'times a delivery that is never sent up to the last truth record, not the horizon, and censors the delay',
+            'times a delivery that is never sent up to the truth record with the last seq, not the horizon or a later clock, and censors the delay',
             [offered('run-a-1', 0), offered('run-a-2', 0)],
             [
                 throttledAt(1, 'run-a-1', 0),
@@ -412,8 +412,8 @@ describe('measurements', () => {
                 { key: 'deliveries', value: 2 },
                 { key: 'max_per_delivery', value: 2 },
                 { key: 'p50', value: 200, censored: true },
-                { key: 'p95', value: 2000, censored: true },
-                { key: 'max', value: 2000, censored: true },
+                { key: 'p95', value: 1200, censored: true },
+                { key: 'max', value: 1200, censored: true },
             ],
         ],
         [

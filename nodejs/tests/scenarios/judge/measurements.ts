@@ -471,7 +471,8 @@ export const sesThrottleDelayMs: MeasurementDefinition = {
         if (throttledFirst.length === 0) {
             return []
         }
-        const lastRecordAt = maxOf(evidence.truth.map(({ at }) => Date.parse(at)))
+        const lastRecord = evidence.truth.reduce((last, record) => (record.seq > last.seq ? record : last))
+        const lastRecordAt = Date.parse(lastRecord.at)
         const delays = throttledFirst
             .map(({ firstThrottledAt, acceptedAt }) => (acceptedAt ?? lastRecordAt) - firstThrottledAt)
             .sort((a, b) => a - b)
