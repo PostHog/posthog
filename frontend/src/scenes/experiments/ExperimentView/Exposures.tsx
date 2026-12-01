@@ -3,12 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { IconCheckCircle, IconCorrelationAnalysis, IconInfo, IconPencil, IconWarning } from '@posthog/icons'
 import { LemonButton, LemonCollapse, LemonTable, LemonTag, Spinner, Tooltip } from '@posthog/lemon-ui'
-import {
-    LineChart,
-    type LineChartConfig,
-    TimeSeriesLineChart,
-    type TimeSeriesLineChartConfig,
-} from '@posthog/quill-charts'
+import { TimeSeriesLineChart, type TimeSeriesLineChartConfig } from '@posthog/quill-charts'
 
 import { useChartConfig, useChartTheme } from 'lib/charts/hooks'
 import { humanFriendlyLargeNumber, humanFriendlyNumber } from 'lib/utils/numbers'
@@ -34,6 +29,7 @@ import { experimentSceneLogic } from '../experimentSceneLogic'
 import { filterLowMultipleVariant, resolveMultipleVariantHandling } from '../utils'
 import { exposureCriteriaModalLogic } from './exposureCriteriaModalLogic'
 import { buildExposureSeries, getExposureCriteriaLabel } from './exposuresTransforms'
+import { MicroChart } from './MicroChart'
 import { VariantTag } from './VariantTag'
 
 // Below this, a load looks like any other; above it, the user has no way to tell a slow query
@@ -65,36 +61,6 @@ function useElapsedSeconds(active: boolean): number {
     }, [active])
 
     return elapsed
-}
-
-interface MicroChartProps {
-    exposures: ExperimentExposureQueryResponse
-}
-
-const CHART_CONFIG: LineChartConfig = {
-    hideXAxis: true,
-    hideYAxis: true,
-    showGrid: false,
-    showCrosshair: false,
-    curve: 'monotone',
-    margins: { top: 1, right: 0, bottom: 1, left: 0 },
-    tooltip: { enabled: false },
-}
-
-export function MicroChart({ exposures }: MicroChartProps): JSX.Element | null {
-    const theme = useChartTheme()
-    const timeseries = exposures?.timeseries
-    const { labels, series } = useMemo(() => buildExposureSeries(timeseries ?? []), [timeseries])
-
-    if (!timeseries?.length) {
-        return null
-    }
-
-    return (
-        <div className="inline-flex flex-col w-[60px] h-[20px] pointer-events-none border-b border-r border-primary">
-            <LineChart series={series} labels={labels} theme={theme} config={CHART_CONFIG} />
-        </div>
-    )
 }
 
 interface ExposuresChartProps {
