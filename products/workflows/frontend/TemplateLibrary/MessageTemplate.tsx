@@ -317,7 +317,9 @@ export function MessageTemplate(props: MessageTemplateSceneLogicProps): JSX.Elem
                                             <p className="text-secondary text-sm m-0 mt-1">
                                                 For emails with login codes or reset links. PostHog keeps no copy of
                                                 what each email contained, turns link click tracking off by default, and
-                                                records only the site address when click tracking is on.
+                                                records only the site address when click tracking is on. Links to your
+                                                site without a query still get the run tag, so Impact can count their
+                                                sessions.
                                             </p>
                                         </div>
                                     </div>

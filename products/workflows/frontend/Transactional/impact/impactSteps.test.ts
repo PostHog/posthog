@@ -175,21 +175,21 @@ describe('impactSteps', () => {
             'a sensitive template',
             'every-send',
             null,
-            "From sends with link tracking on. Links with a query aren't measured.",
-            /^This email protects sensitive data, so PostHog tags only its links without a query\. A link with a query/,
+            "From sends with link tracking on. Links with a query in sensitive sends aren't measured.",
+            /^This email protects sensitive data\. In a sensitive send, PostHog tags only links to your site without a query\./,
         ],
         [
             'a code email whose sends are sensitive unless a send says otherwise',
             'by-default',
             null,
             "From sends with link tracking on. Links with a query in sensitive sends aren't measured.",
-            /^Sends marked sensitive, the default for this email, tag only links without a query\./,
+            /^Sends of this email are sensitive by default\. In a sensitive send, PostHog tags only links to your site/,
         ],
         [
             'a sensitive template over a period that starts before the tag',
             'every-send',
             'December 1, 2026',
-            "From sends with link tracking on. Links with a query aren't measured.",
+            "From sends with link tracking on. Links with a query in sensitive sends aren't measured.",
             /Sensitive sends carry the tag from December 1, 2026, so clicks on earlier sends aren't counted\.$/,
         ],
     ] as const)(
@@ -204,15 +204,20 @@ describe('impactSteps', () => {
 
     it.each([
         ['starts before sensitive sends got the tag', 30, '2026-12-15T12:00:00Z', 'December 1, 2026'],
-        ['starts just after sensitive sends got the tag', 1, '2026-12-02T19:14:00Z', null],
+        ['starts just before sensitive sends got the tag', 1, '2026-12-02T19:59:00Z', 'December 1, 2026'],
+        ['starts just after sensitive sends got the tag', 1, '2026-12-02T20:01:00Z', null],
         ['starts after sensitive sends got the tag', 7, '2026-12-15T12:00:00Z', null],
     ])('names the tag date only when the period %s', (_, days, now, date) => {
         expect(untaggedSensitiveSendsBefore(days, dayjs.utc(now))).toBe(date)
     })
 
     it.each([
-        ['a sensitive template', 'every-send', ' Turn on Track link clicks on the API tab to count them.'],
-        ['a sensitive code email', 'by-default', ' Pass tracking: true on a send to count its clicks.'],
+        [
+            'a sensitive template',
+            'every-send',
+            " A send counts its clicks when Track link clicks is on in the API tab and the send doesn't turn it off.",
+        ],
+        ['a sensitive code email', 'by-default', ' A send counts its clicks when it passes tracking: true.'],
         ['any other email', 'none', ''],
     ] as const)('says how to count the clicks of %s whose sends all had click tracking off', (_, sensitive, how) => {
         const sessionStep = impactSteps({ ...impact, clicked: 0, clicks_untracked: 100 }, null, 'on', sensitive)[4]

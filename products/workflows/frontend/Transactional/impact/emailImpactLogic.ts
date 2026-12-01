@@ -355,7 +355,8 @@ export const emailImpactLogic = kea<emailImpactLogicType>([
                 impact ? impactSteps(impact, event, linkTagging, sensitive, untaggedBefore) : null,
         ],
         untaggedBefore: [
-            (s) => [s.days, s.sensitive],
+            // Reads the clock again on each load, as the loader does when it picks the period's start.
+            (s) => [s.days, s.sensitive, s.impact],
             (days: number, sensitive: SensitiveSends): string | null =>
                 sensitive === 'none' ? null : untaggedSensitiveSendsBefore(days, dayjs()),
         ],

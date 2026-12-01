@@ -102,7 +102,7 @@ describe('ImpactFunnelCard', () => {
             'the email protects sensitive data while tagging is on',
             true,
             'every-send',
-            "From sends with link tracking on. Links with a query aren't measured.",
+            "From sends with link tracking on. Links with a query in sensitive sends aren't measured.",
             false,
         ],
     ] as const)(
@@ -400,7 +400,9 @@ describe('ImpactFunnelCard', () => {
         rerender(tab('every-send'))
 
         expect(
-            await screen.findByText("From sends with link tracking on. Links with a query aren't measured.")
+            await screen.findByText(
+                "From sends with link tracking on. Links with a query in sensitive sends aren't measured."
+            )
         ).toBeInTheDocument()
     })
 

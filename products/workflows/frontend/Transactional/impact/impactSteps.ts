@@ -32,31 +32,27 @@ export interface ImpactLift {
     notClicked: number | null
 }
 
-const SKIPPED_LINKS =
-    "A link with a query, such as a reset or sign-in link, keeps its address as written, so its clicks can't be tied to a session."
+const TAGGED_LINKS =
+    "In a sensitive send, PostHog tags only links to your site without a query. A link with a query, such as a reset or sign-in link, gets no tag, so its clicks can't be tied to a session."
 
-const SENSITIVE_SESSIONS: Record<
-    Exclude<SensitiveSends, 'none'>,
-    { note: string; detail: string; clicksOff: string }
-> = {
+const SENSITIVE_SESSIONS: Record<Exclude<SensitiveSends, 'none'>, { detail: string; clicksOff: string }> = {
     'every-send': {
-        note: "Links with a query aren't measured.",
-        detail: `This email protects sensitive data, so PostHog tags only its links without a query. ${SKIPPED_LINKS}`,
-        clicksOff: ' Turn on Track link clicks on the API tab to count them.',
+        detail: `This email protects sensitive data. ${TAGGED_LINKS}`,
+        clicksOff:
+            " A send counts its clicks when Track link clicks is on in the API tab and the send doesn't turn it off.",
     },
     'by-default': {
-        note: "Links with a query in sensitive sends aren't measured.",
-        detail: `Sends marked sensitive, the default for this email, tag only links without a query. ${SKIPPED_LINKS}`,
-        clicksOff: ' Pass tracking: true on a send to count its clicks.',
+        detail: `Sends of this email are sensitive by default. ${TAGGED_LINKS}`,
+        clicksOff: ' A send counts its clicks when it passes tracking: true.',
     },
 }
 
 // Remove after 2027-01-15, when every period the tab offers starts after sensitive sends got the tag.
-const SENSITIVE_SENDS_TAGGED_SINCE = '2026-12-01T19:13:00Z'
+const SENSITIVE_SENDS_TAGGED_SINCE = '2026-12-01T20:00:00Z'
 
 export function untaggedSensitiveSendsBefore(days: number, now: Dayjs): string | null {
     const since = dayjs.utc(SENSITIVE_SENDS_TAGGED_SINCE)
-    return now.subtract(days * 24, 'hour').isBefore(since) ? since.format('MMMM D, YYYY') : null
+    return now.subtract(days * 24, 'hour').isBefore(since) ? since.local().format('MMMM D, YYYY') : null
 }
 
 function sessionStep(
@@ -94,7 +90,7 @@ function sessionStep(
     return {
         ...step,
         value: impact.sessions,
-        note: `${from}. ${sensitiveSessions.note}`,
+        note: `${from}. Links with a query in sensitive sends aren't measured.`,
         noteDetail: sensitiveSessions.detail + untagged,
     }
 }
