@@ -15,7 +15,8 @@ from posthog.models.tagged_items_relation import Taggable
 
 from products.actions.backend.facade.testing import create_action
 from products.dashboards.backend.models.dashboard import Dashboard
-from products.event_definitions.backend.models import EventDefinition, PropertyDefinition
+from products.event_definitions.backend.facade.testing import create_property_definition
+from products.event_definitions.backend.models import EventDefinition
 from products.product_analytics.backend.facade.models import Insight
 
 
@@ -93,12 +94,13 @@ class TestTaggedItem(BaseTest):
             tag_object(tag)
 
     def test_uniqueness_constraint_property_definition(self):
-        property_definition = PropertyDefinition.objects.create(team=self.team, name="property")
+        property_definition = create_property_definition(team_id=self.team.id, name="property")
         tag = Tag.objects.create(name="tag", team_id=self.team.id)
+        content_type_id = content_type_id_for_legacy_field("property_definition")
 
-        property_definition.tagged_items.create(tag=tag)
+        TaggedItem.objects.create(tag=tag, content_type_id=content_type_id, object_uuid=property_definition.id)
         with self.assertRaises(ValidationError):
-            property_definition.tagged_items.create(tag=tag)
+            TaggedItem.objects.create(tag=tag, content_type_id=content_type_id, object_uuid=property_definition.id)
 
 
 class TestTaggedItemGenericColumns(BaseTest):

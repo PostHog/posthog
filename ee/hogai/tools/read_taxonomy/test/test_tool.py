@@ -8,8 +8,7 @@ from parameterized import parameterized
 from posthog.event_usage import EventSource
 from posthog.models import Team, User
 
-from products.event_definitions.backend.facade.testing import set_definition_metadata
-from products.event_definitions.backend.models import EventDefinition
+from products.event_definitions.backend.facade.testing import create_event_definition, set_definition_metadata
 from products.posthog_ai.backend.models.assistant import Conversation
 
 from ee.hogai.tool_errors import MaxToolRetryableError
@@ -166,8 +165,8 @@ class TestReadTaxonomyTool(NonAtomicBaseTest):
         mock_toolkit = mock_toolkit_class.return_value
         mock_toolkit.retrieve_event_or_action_properties.return_value = "- mixer_session_id\n- is_autoplay"
         if stored_description is not None:
-            definition = EventDefinition.objects.create(team=self.team, name="quiz_retaken")
-            set_definition_metadata("event", definition.id, description=stored_description)
+            definition_id = create_event_definition(team_id=self.team.id, name="quiz_retaken")
+            set_definition_metadata("event", definition_id, description=stored_description)
 
         result = execute_taxonomy_query(
             ReadEventProperties(event_name="quiz_retaken"), mock_toolkit, self.team, self.user
@@ -202,8 +201,8 @@ class TestReadTaxonomyTool(NonAtomicBaseTest):
         owner = User.objects.create_and_join(
             self.organization, "ada@example.com", None, first_name=first_name, last_name=last_name
         )
-        definition = EventDefinition.objects.create(team=self.team, name=event_name)
-        set_definition_metadata("event", definition.id, owner_id=owner.id)
+        definition_id = create_event_definition(team_id=self.team.id, name=event_name)
+        set_definition_metadata("event", definition_id, owner_id=owner.id)
 
         result = execute_taxonomy_query(ReadEventProperties(event_name=event_name), mock_toolkit, self.team, self.user)
 
@@ -214,8 +213,8 @@ class TestReadTaxonomyTool(NonAtomicBaseTest):
     def test_event_properties_omit_owner_when_unset(self, mock_toolkit_class):
         mock_toolkit = mock_toolkit_class.return_value
         mock_toolkit.retrieve_event_or_action_properties.return_value = "- mixer_session_id"
-        definition = EventDefinition.objects.create(team=self.team, name="quiz_retaken")
-        set_definition_metadata("event", definition.id, description="Retook a quiz")
+        definition_id = create_event_definition(team_id=self.team.id, name="quiz_retaken")
+        set_definition_metadata("event", definition_id, description="Retook a quiz")
 
         result = execute_taxonomy_query(
             ReadEventProperties(event_name="quiz_retaken"), mock_toolkit, self.team, self.user
@@ -233,10 +232,10 @@ class TestReadTaxonomyTool(NonAtomicBaseTest):
         # Without a project, the manager creates a new one for the team.
         project_kwargs = {"project_id": self.team.project_id} if same_project else {}
         other_team = Team.objects.create(organization=self.organization, name="other", **project_kwargs)
-        definition = EventDefinition.objects.create(
-            team=other_team, project_id=other_team.project_id, name="quiz_retaken"
+        definition_id = create_event_definition(
+            team_id=other_team.id, project_id=other_team.project_id, name="quiz_retaken"
         )
-        set_definition_metadata("event", definition.id, owner_id=owner.id)
+        set_definition_metadata("event", definition_id, owner_id=owner.id)
 
         result = execute_taxonomy_query(
             ReadEventProperties(event_name="quiz_retaken"), mock_toolkit, self.team, self.user

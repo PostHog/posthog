@@ -1,4 +1,6 @@
+from types import SimpleNamespace
 from typing import Any
+from uuid import uuid4
 
 from posthog.test.base import BaseTest
 
@@ -6,12 +8,15 @@ from posthog.models import User
 from posthog.taxonomy.definition_metadata_view import attach_metadata_users, with_metadata
 
 from products.event_definitions.backend.facade.contracts import DefinitionMetadata
-from products.event_definitions.backend.models import EventDefinition, PropertyDefinition
+
+
+def _definition() -> Any:
+    return SimpleNamespace(pk=uuid4())
 
 
 class TestDefinitionMetadataView(BaseTest):
     def test_a_definition_nobody_edited_gets_the_defaults(self) -> None:
-        definition = EventDefinition.objects.create(team=self.team, name="signed_up")
+        definition = _definition()
 
         view: Any = with_metadata("event", definition, None)
 
@@ -25,9 +30,9 @@ class TestDefinitionMetadataView(BaseTest):
         assert view.default_columns is None
 
     def test_sets_the_metadata_and_its_users(self) -> None:
-        definition = EventDefinition.objects.create(team=self.team, name="signed_up")
+        definition = _definition()
         metadata = DefinitionMetadata(
-            definition_id=definition.id,
+            definition_id=definition.pk,
             description="A user signed up",
             verified=True,
             verified_by_id=self.user.id,
@@ -43,7 +48,7 @@ class TestDefinitionMetadataView(BaseTest):
         assert view.default_columns == ["event", "person"]
 
     def test_a_property_gets_no_event_only_fields(self) -> None:
-        definition = PropertyDefinition.objects.create(team=self.team, name="$browser")
+        definition = _definition()
 
         with_metadata("property", definition, None)
 
@@ -52,9 +57,7 @@ class TestDefinitionMetadataView(BaseTest):
 
     def test_attaches_the_users_of_a_page_in_one_query(self) -> None:
         other = User.objects.create_and_join(self.organization, "other@posthog.com", None)
-        definitions: list[Any] = [
-            EventDefinition.objects.create(team=self.team, name=name) for name in ("first", "second")
-        ]
+        definitions = [_definition(), _definition()]
         definitions[0].owner_id, definitions[0].updated_by_id, definitions[0].verified_by_id = self.user.id, None, None
         definitions[1].owner_id, definitions[1].updated_by_id, definitions[1].verified_by_id = None, other.id, other.id
 

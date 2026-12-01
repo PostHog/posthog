@@ -8,11 +8,13 @@ from typing import Any
 from uuid import UUID
 
 from ..logic.definition_metadata import update_definition_metadata
+from ..models.event_definition import EventDefinition as EventDefinitionModel
 from ..models.property_definition import PropertyDefinition as PropertyDefinitionModel
 from . import contracts
 from .enums import PropertyDefinitionType, PropertyType
 
 __all__ = [
+    "create_event_definition",
     "create_property_definition",
     "find_property_definitions",
     "property_definition_exists",
@@ -55,6 +57,11 @@ def create_property_definition(
         is_numerical=is_numerical,
     )
     return _to_property_definition(instance)
+
+
+def create_event_definition(*, team_id: int, name: str, project_id: int | None = None) -> UUID:
+    """Create an event definition and return its id."""
+    return EventDefinitionModel.objects.create(team_id=team_id, project_id=project_id, name=name).id
 
 
 def property_definition_exists(*, team_id: int, name: str) -> bool:
