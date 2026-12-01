@@ -3,18 +3,35 @@ name: installing-posthog-in-a-codebase
 metadata:
   audience: customer
 description: >-
-  Install and configure a PostHog SDK in a repository you can read and edit, following PostHog's docs for
-  the framework. Use when a user working in their codebase asks to add, install, or set up PostHog, product
-  analytics, session replay, or a PostHog SDK. Covers finding the right docs page, installing the latest
-  package, getting the project token and ingestion host from project-get, keeping them in the env file,
-  server-side setup, identifying users, and verifying the change. If you can't access the user's code, as is
-  common in ChatGPT on the web or Claude on the web, use installing-posthog-from-chat instead.
+  Install and configure PostHog in a repository you can read and edit. Use when a user working in their
+  codebase asks to add, install, or set up PostHog, product analytics, session replay, or a PostHog SDK.
+  When you can run shell commands, lead with `hog setup` from hog, PostHog's command line: it logs the user
+  in, gives you the project token, host and install steps, and checks that events arrive. Otherwise covers
+  finding the right docs page, installing the latest package, getting the project token and ingestion host
+  from project-get, keeping them in the env file, server-side setup, identifying users, and verifying the
+  change. If you can't access the user's code, as is common in ChatGPT on the web or Claude on the web, use
+  installing-posthog-from-chat instead.
 ---
 
 # Installing PostHog in a codebase
 
 Use this skill when you can read and edit the user's code.
 If you can't access their code, as is common in ChatGPT on the web or Claude on the web, use `installing-posthog-from-chat`.
+
+## Set up with hog when you can run commands
+
+hog is PostHog's command line, and `hog setup` is built for coding agents.
+It logs the user in through the browser, where a new user can sign up.
+It gives you the project token, the host and the install instructions, then checks that events arrive.
+It also writes `posthog.json` and a PostHog section in `AGENTS.md`, so a later session can continue the setup.
+
+1. Run `hog --version`. If hog is missing, install it with `npm install -g hog`. If npm can't install it, run `curl -fsSL https://releases.posthog.com/hog/install.sh | sh` on macOS or Linux.
+2. In the app's folder, run `hog setup`. Follow the `next` instructions in each result, and run `hog setup` again after each step until setup is done.
+3. hog logs in to US Cloud unless you pass `--region eu` with the answers it asks for. Pass it when `project-get` returns an `api_host` on `eu.i.posthog.com`, because the user's account is on EU Cloud.
+4. Send the user the login message that hog returns. Never approve the login yourself.
+5. When setup is done, do section 7 below.
+
+When hog can't run where you work, for example without network access to install it, follow sections 1 to 7 below instead.
 
 PostHog's docs are the source of truth for each SDK's setup.
 Init options, file locations and recommended settings change between SDK releases, so read the docs page for the framework before you write code, and follow it rather than what you remember.
