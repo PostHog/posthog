@@ -1107,7 +1107,6 @@ class EventDefinitionViewSet(
                     metadata={"verified": False, "verified_by_id": None, "verified_at": None}
                 )
             return DefinitionMetadataChange(
-                # An event cannot be both hidden and verified
                 metadata={"verified": True, "verified_by_id": user.pk, "verified_at": now, "hidden": False},
                 definition={"scheduled_deletion_at": None} if metadata.definition_id in scheduled else {},
             )
@@ -1166,11 +1165,9 @@ class EventDefinitionViewSet(
             if bool(metadata.hidden) == hidden:
                 return None
             if hidden:
-                # An event cannot be both hidden and verified
                 return DefinitionMetadataChange(
                     metadata={"hidden": True, "verified": False, "verified_by_id": None, "verified_at": None}
                 )
-            # A scheduled delete only applies to hidden events
             return DefinitionMetadataChange(metadata={"hidden": False}, definition={"scheduled_deletion_at": None})
 
         # Same batch semantics as bulk_update_verified: one transaction, so a failure rolls back the

@@ -205,7 +205,6 @@ def next_enterprise_definition_ids(kind: DefinitionKind, *, after: str | None, l
 @dataclass(frozen=True)
 class _MetadataModel:
     model: type[MetadataRow]
-    # The metadata row's column that holds its definition's id
     link_column: str
     definition_model: type[EventDefinition] | type[PropertyDefinition]
     # The metadata fields a write may set, with foreign keys by id

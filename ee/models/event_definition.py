@@ -39,7 +39,6 @@ class EnterpriseEventDefinition(EventDefinition):
         db_column="tags",
     )
 
-    # Set on an instance that `from_metadata` built, which must not be saved
     _from_metadata = False
 
     @classmethod
@@ -73,5 +72,4 @@ class EnterpriseEventDefinition(EventDefinition):
         if self._from_metadata:
             raise RuntimeError("Edits to a definition's metadata go through update_definition_metadata")
         super().save(*args, **kwargs)
-        # Keep the team-scoped metadata table in step while ee rows are still saved
         copy_definition_metadata_on_commit("event", self.pk)
