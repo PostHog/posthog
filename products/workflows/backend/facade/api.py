@@ -261,14 +261,18 @@ def is_email_workflow_run_link_tag_enabled(*, team_id: int) -> bool:
 
 def accept_github_event(delivery: WebhookDelivery) -> None:
     """The inbound GitHub App webhook enters workflows here, so its consumer needs no internal import."""
-    from products.workflows.backend.github_workflow_events import emit_github_event  # noqa: PLC0415
+    from products.workflows.backend.github_workflow_events import (  # noqa: PLC0415 - keep Kafka producer off facade import path
+        emit_github_event,
+    )
 
     emit_github_event(delivery.event_type, dict(delivery.payload), delivery.delivery_id or "")
 
 
 def accept_ses_event(delivery: WebhookDelivery) -> None:
     """The inbound SES events SNS topic enters workflows here, so its consumer needs no internal import."""
-    from products.workflows.backend.services.ses_tenant_events import handle_ses_tenant_event  # noqa: PLC0415
+    from products.workflows.backend.services.ses_tenant_events import (  # noqa: PLC0415 - keep Celery and SNS client off facade import path
+        handle_ses_tenant_event,
+    )
 
     handle_ses_tenant_event(delivery)
 
@@ -452,7 +456,7 @@ def get_active_workflows_using_integration(*, team_id: int, integration_id: int)
 def get_active_workflows_using_realtime_cohort(
     *, team_id: int, cohort_ids: Collection[int]
 ) -> list[CohortDependentWorkflow]:
-    from products.workflows.backend.services.cohort_usage import (  # noqa: PLC0415
+    from products.workflows.backend.services.cohort_usage import (  # noqa: PLC0415 - keep CDP filter compiler and HogQL schema off django.setup()
         get_active_hog_flows_using_realtime_cohort,
     )
 
@@ -464,7 +468,7 @@ def get_active_workflows_using_realtime_cohort(
 
 def team_has_active_workflows_using_cohorts(*, team_id: int) -> bool:
     """Cheap pre-check: False means no active workflow in the team can rely on any cohort."""
-    from products.workflows.backend.services.cohort_usage import (  # noqa: PLC0415
+    from products.workflows.backend.services.cohort_usage import (  # noqa: PLC0415 - keep CDP filter compiler and HogQL schema off django.setup()
         team_has_active_hog_flows_mentioning_cohorts,
     )
 
@@ -474,7 +478,7 @@ def team_has_active_workflows_using_cohorts(*, team_id: int) -> bool:
 def recompute_email_sending_tier(
     team_id: int, *, user_id: int | None = None, was_impersonated: bool = False
 ) -> TierDecision | None:
-    from products.workflows.backend.services.email_sending_tier import (  # noqa: PLC0415
+    from products.workflows.backend.services.email_sending_tier import (  # noqa: PLC0415 - keep ClickHouse metrics client off facade import path
         recompute_email_sending_tier_for_team,
     )
 
@@ -485,7 +489,9 @@ def suspend_email_sending(
     team_id: int, reason: str, *, user_id: int | None = None, was_impersonated: bool = False
 ) -> EmailSendingSuspensionChange:
     """Suspends the team's workflow email, writes the audit row, and tells the team by email and in the app."""
-    from products.workflows.backend.services import email_sending_suspension  # noqa: PLC0415
+    from products.workflows.backend.services import (  # noqa: PLC0415 - defer until Django models load
+        email_sending_suspension,
+    )
 
     return email_sending_suspension.suspend_email_sending(
         team_id, reason, user_id=user_id, was_impersonated=was_impersonated
@@ -496,7 +502,9 @@ def unsuspend_email_sending(
     team_id: int, *, user_id: int | None = None, was_impersonated: bool = False
 ) -> EmailSendingSuspensionChange:
     """Re-enables the team's workflow email, writes the audit row, and tells the team by email and in the app."""
-    from products.workflows.backend.services import email_sending_suspension  # noqa: PLC0415
+    from products.workflows.backend.services import (  # noqa: PLC0415 - defer until Django models load
+        email_sending_suspension,
+    )
 
     return email_sending_suspension.unsuspend_email_sending(team_id, user_id=user_id, was_impersonated=was_impersonated)
 

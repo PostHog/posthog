@@ -85,7 +85,7 @@ def import_resend_automation(
 
     `segments` holds the name of each segment the automation adds people to, by id, or None if Resend no longer has it.
     """
-    from products.workflows.backend.presentation.views.workflow_import_drafts import (  # noqa: PLC0415
+    from products.workflows.backend.presentation.views.workflow_import_drafts import (  # noqa: PLC0415 - keep views layer off service import path
         save_provider_draft,
     )
 

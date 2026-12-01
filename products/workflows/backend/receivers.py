@@ -17,7 +17,9 @@ from products.workflows.backend.models import (
 
 def _sync_after_commit(team_id: int) -> None:
     def sync() -> None:
-        from products.workflows.backend.services import suggestions_scout  # noqa: PLC0415
+        from products.workflows.backend.services import (  # noqa: PLC0415 - keep signals facade off django.setup()
+            suggestions_scout,
+        )
 
         try:
             team = Team.objects.filter(id=team_id).select_related("parent_team").first()

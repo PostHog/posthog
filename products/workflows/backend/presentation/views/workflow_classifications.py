@@ -169,9 +169,13 @@ class WorkflowClassificationViewSet(viewsets.GenericViewSet):
                 status.HTTP_403_FORBIDDEN,
             )
 
-        from posthog.llm.gateway_client import GatewayNotConfiguredError  # noqa: PLC0415
+        from posthog.llm.gateway_client import (  # noqa: PLC0415 - keep LLM SDKs off django.setup() path
+            GatewayNotConfiguredError,
+        )
 
-        from products.ml_inference.backend.facade import api as decisions_api  # noqa: PLC0415
+        from products.ml_inference.backend.facade import (  # noqa: PLC0415 - keep LLM SDKs off django.setup() path
+            api as decisions_api,
+        )
 
         categories: dict[str, str] = data["categories"]
         try:
