@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import subprocess
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -44,8 +45,8 @@ class Sandbox:
     def snapshot(self) -> dict[str, str]:
         return {path.name: path.read_text() for path in sorted(self.root.iterdir())}
 
-    def run(self, *args: str, answer: str | None = None) -> Result:
-        return CliRunner(mix_stderr=False).invoke(tasks_setup.tasks_setup, list(args), input=answer)
+    def run(self, *args: str, answer: str | None = None, color: bool = False) -> Result:
+        return CliRunner(mix_stderr=False).invoke(tasks_setup.tasks_setup, list(args), input=answer, color=color)
 
 
 @pytest.fixture
@@ -77,6 +78,10 @@ def sandbox(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Sandbox:
     for key in (*tasks_setup.LEGACY_KEYS, "SANDBOX_PROVIDER", "SANDBOX_API_URL"):
         monkeypatch.delenv(key, raising=False)
     return box
+
+
+def _flat(text: str) -> str:
+    return " ".join(text.split())
 
 
 def _build(
@@ -267,7 +272,7 @@ def test_missing_op_leaves_modal_keys_as_a_remaining_step(
     result = sandbox.run(*args)
 
     assert result.exit_code == exit_code, result.output
-    assert tasks_setup.MODAL_STEP in result.stdout
+    assert tasks_setup.MODAL_STEP in _flat(result.stdout)
     assert "MODAL_TOKEN_ID" not in env_file.values(sandbox.read(".env.local"))
 
 
@@ -302,14 +307,17 @@ def test_missing_op_still_lists_both_modal_keys_in_the_plan(
     assert not [step for step in plan.remaining if step.startswith("shell:MODAL_")]
 
 
-def test_non_interactive_lists_the_token_mint_instead_of_opening_a_browser(sandbox: Sandbox) -> None:
+@pytest.mark.parametrize("args,exit_code", [(("--non-interactive",), 1), (("--json",), 0)])
+def test_unattended_runs_list_the_token_mint_instead_of_opening_a_browser(
+    sandbox: Sandbox, args: tuple[str, ...], exit_code: int
+) -> None:
     sandbox.write(".env", _CONFIGURED)
     sandbox.token_expires_in = timedelta(hours=3)
 
-    result = sandbox.run("--non-interactive")
+    result = sandbox.run(*args)
 
-    assert result.exit_code == 1
-    assert "hogli tasks:setup --refresh-token" in result.stdout
+    assert result.exit_code == exit_code, result.output
+    assert "hogli tasks:setup --refresh-token" in _flat(result.stdout)
     assert sandbox.minted == []
 
 
@@ -330,7 +338,7 @@ def test_a_failed_mint_still_writes_the_rest(
     written = env_file.values(sandbox.read(".env.local"))
     assert written["SANDBOX_PROVIDER"] == ["MODAL_DOCKER"]
     assert "SANDBOX_AI_GATEWAY_DEV_TOKEN" not in written
-    assert "hogli tasks:setup --refresh-token" in result.stdout
+    assert "hogli tasks:setup --refresh-token" in _flat(result.stdout)
 
 
 @pytest.mark.parametrize("value", ["https://laptop.ts.net", "laptop", "bad host.ts.net"])
@@ -378,3 +386,63 @@ def test_keys_added_on_a_later_run_reuse_the_existing_header(sandbox: Sandbox, m
     text = sandbox.read(".env.local")
     assert text.count(tasks_setup.HEADER) == 1
     assert text.endswith(f"SANDBOX_API_URL=https://{_DNS}\nSANDBOX_MCP_URL=https://{_DNS}:10000/mcp\n")
+
+
+def test_plain_dry_run_output_is_stable_and_free_of_ansi(sandbox: Sandbox) -> None:
+    sandbox.write(".env", _CONFIGURED.replace("SANDBOX_PROVIDER=MODAL_DOCKER", "SANDBOX_PROVIDER=docker"))
+    sandbox.write(".env.local", "SANDBOX_LLM_GATEWAY_URL=http://localhost:3308\n")
+
+    result = sandbox.run("--dry-run")
+
+    assert result.exit_code == 0, result.output
+    assert result.stdout == (
+        "Plan for local Tasks runs on Modal\n"
+        "  update   SANDBOX_PROVIDER             docker → MODAL_DOCKER\n"
+        "           .env · Modal sandboxes, like production\n"
+        "  disable  SANDBOX_LLM_GATEWAY_URL      http://localhost:3308 → (commented out)\n"
+        "           .env.local · the legacy LLM gateway is retired for local runs\n"
+        "  7 unchanged (--verbose to show)\n"
+        "\n"
+        "1 to update · 1 to disable · 7 unchanged\n"
+        "\n"
+        "[DRY-RUN] Nothing changed.\n"
+    )
+
+
+@pytest.mark.parametrize("args,shows_kept", [((), False), (("--verbose",), True)])
+def test_unchanged_keys_collapse_unless_verbose(sandbox: Sandbox, args: tuple[str, ...], shows_kept: bool) -> None:
+    sandbox.write(".env", _CONFIGURED)
+
+    result = sandbox.run("--dry-run", *args)
+
+    assert ("  keep     MODAL_TOKEN_SECRET" in result.stdout) is shows_kept
+    assert ("8 unchanged (--verbose to show)" in result.stdout) is not shows_kept
+
+
+@pytest.mark.parametrize("no_color,has_ansi", [("", True), ("1", False)])
+def test_colour_follows_the_terminal_and_no_color(
+    sandbox: Sandbox, monkeypatch: pytest.MonkeyPatch, no_color: str, has_ansi: bool
+) -> None:
+    monkeypatch.setenv("NO_COLOR", no_color)
+
+    result = sandbox.run("--dry-run", color=True)
+
+    assert ("\x1b[" in result.stdout) is has_ansi
+
+
+def test_json_reports_the_plan_checks_and_steps_with_secrets_masked(sandbox: Sandbox) -> None:
+    sandbox.write(".env", _CONFIGURED.replace(f"SANDBOX_API_URL=https://{_DNS}\n", ""))
+    sandbox.token_expires_in = timedelta(hours=3)
+
+    result = sandbox.run("--json", "--yes", "--non-interactive")
+
+    assert result.exit_code == 1, result.output
+    report = json.loads(result.stdout)
+    rows = {row["key"]: row for row in report["plan"]}
+    assert rows["SANDBOX_API_URL"]["action"] == "add"
+    assert rows["MODAL_TOKEN_SECRET"]["current"] == "…lue2"
+    assert report["writes"] == [{"file": ".env.local", "backup": None}]
+    assert {check["label"]: check["ok"] for check in report["checks"]}["Modal token present"] is True
+    assert [step["topic"] for step in report["remaining"]] == ["token"]
+    assert report["restart"] == tasks_setup.RESTART_COMMAND
+    assert not [secret for secret in _SECRETS if secret in result.stdout]
