@@ -19,7 +19,7 @@ from posthog.models.organization import Organization, OrganizationMembership
 from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.tagged_item_registry import content_type_for
 from posthog.models.team.team import Team
-from posthog.models.user import User
+from posthog.models.user import User, UserType
 from posthog.models.utils import generate_random_token_personal, hash_key_value
 from posthog.session_recordings.models.session_recording import SessionRecording
 from posthog.session_recordings.models.session_recording_playlist import SessionRecordingPlaylist
@@ -2210,13 +2210,17 @@ class TestAccessControlMembersEndpoint(BaseAccessControlTest):
         assert expected_access_entry_keys <= set(member_data["project"].keys())
         assert expected_access_entry_keys <= set(member_data["resources"]["dashboard"].keys())
 
-    def test_returns_all_active_members(self):
-        """All org members are included in the response."""
+    @parameterized.expand([(UserType.HUMAN,), (UserType.SERVICE_ACCOUNT,)])
+    def test_returns_all_active_members(self, user_type: UserType) -> None:
+        self.user2.type = user_type
+        self.user2.save(update_fields=["type"])
         res = self.client.get("/api/projects/@current/access_control_members")
         data = res.json()
         member_ids = [str(m["organization_membership_id"]) for m in data["results"]]
         assert str(self.organization_membership.id) in member_ids
         assert str(self.user2_membership.id) in member_ids
+        member = self._find_member(data["results"], self.user2_membership.id)
+        assert member["user"]["type"] == user_type
 
     def test_saved_overrides_returned(self):
         """Member-specific overrides appear in access_level field."""

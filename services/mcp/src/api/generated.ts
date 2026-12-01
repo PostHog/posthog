@@ -2819,9 +2819,26 @@ export namespace Schemas {
      */
     export type AccessControlMemberAccessResources = {[key: string]: SubjectAccessEntry};
 
+    /**
+     * * `human` - Human
+     * * `service_account` - Service account
+     */
+    export type UserTypeEnum = typeof UserTypeEnum[keyof typeof UserTypeEnum];
+
+
+    export const UserTypeEnum = {
+      Human: 'human',
+      ServiceAccount: 'service_account',
+    } as const;
+
     export interface AccessControlMemberUser {
       /** The user's UUID. */
       uuid: string;
+      /** Whether this is a human or service account.
+       *
+       * * `human` - Human
+       * * `service_account` - Service account */
+      type: UserTypeEnum;
       /** The user's first name. */
       first_name: string;
       /** The user's last name. */

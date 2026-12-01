@@ -1132,9 +1132,25 @@ export interface AccessControlMemberRuleRequestApi {
     member_id: string
 }
 
+/**
+ * * `human` - Human
+ * * `service_account` - Service account
+ */
+export type UserTypeEnumApi = (typeof UserTypeEnumApi)[keyof typeof UserTypeEnumApi]
+
+export const UserTypeEnumApi = {
+    Human: 'human',
+    ServiceAccount: 'service_account',
+} as const
+
 export interface AccessControlMemberUserApi {
     /** The user's UUID. */
     uuid: string
+    /** Whether this is a human or service account.
+     *
+     * * `human` - Human
+     * * `service_account` - Service account */
+    type: UserTypeEnumApi
     /** The user's first name. */
     first_name: string
     /** The user's last name. */
