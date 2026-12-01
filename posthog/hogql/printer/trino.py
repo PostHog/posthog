@@ -409,11 +409,20 @@ _ARITHMETIC_CALL_OPERATORS = {
 }
 
 
-def _arithmetic_operands(node: ast.Expr) -> tuple[ast.ArithmeticOperationOp, ast.Expr, ast.Expr] | None:
+@frozen
+class _ArithmeticOperands:
+    op: ast.ArithmeticOperationOp
+    left: ast.Expr
+    right: ast.Expr
+
+
+def _arithmetic_operands(node: ast.Expr) -> _ArithmeticOperands | None:
     if isinstance(node, ast.ArithmeticOperation):
-        return node.op, node.left, node.right
+        return _ArithmeticOperands(op=node.op, left=node.left, right=node.right)
     if isinstance(node, ast.Call) and len(node.args) == 2 and node.name.lower() in _ARITHMETIC_CALL_OPERATORS:
-        return _ARITHMETIC_CALL_OPERATORS[node.name.lower()], node.args[0], node.args[1]
+        return _ArithmeticOperands(
+            op=_ARITHMETIC_CALL_OPERATORS[node.name.lower()], left=node.args[0], right=node.args[1]
+        )
     return None
 
 
@@ -1786,12 +1795,12 @@ class TrinoPrinter(PostgresPrinter):
             return ast.FloatType(nullable=division_type.nullable if division_type is not None else True)
         operands = _arithmetic_operands(node)
         sides: tuple[ast.Expr, ast.Expr] | None = None
-        if operands is not None and operands[0] in (
+        if operands is not None and operands.op in (
             ast.ArithmeticOperationOp.Add,
             ast.ArithmeticOperationOp.Sub,
             ast.ArithmeticOperationOp.Mult,
         ):
-            sides = (operands[1], operands[2])
+            sides = (operands.left, operands.right)
         if (
             sides is not None
             and any(isinstance(self._resolve_type(side), ast.FloatType) for side in sides)
@@ -1950,18 +1959,17 @@ class TrinoPrinter(PostgresPrinter):
     def _interval_type(self, node: ast.Expr) -> ast.IntervalType | None:
         operands = _arithmetic_operands(node)
         if operands is not None:
-            return self._interval_arithmetic_type(*operands)
+            return self._interval_arithmetic_type(operands)
         if isinstance(node, ast.Call) and node.name.lower() in _INTERVAL_PRESERVING_AGGREGATES and node.args:
             argument_type = self._resolve_type(node.args[0])
             if isinstance(argument_type, ast.IntervalType):
                 return argument_type
         return None
 
-    def _interval_arithmetic_type(
-        self, op: ast.ArithmeticOperationOp, left: ast.Expr, right: ast.Expr
-    ) -> ast.IntervalType | None:
-        left_type = self._resolve_type(left)
-        right_type = self._resolve_type(right)
+    def _interval_arithmetic_type(self, operands: _ArithmeticOperands) -> ast.IntervalType | None:
+        op = operands.op
+        left_type = self._resolve_type(operands.left)
+        right_type = self._resolve_type(operands.right)
         nullable = any(side_type is None or side_type.nullable for side_type in (left_type, right_type))
         dates = (ast.DateType, ast.DateTimeType)
         if op == ast.ArithmeticOperationOp.Sub and isinstance(left_type, dates) and isinstance(right_type, dates):
@@ -1973,8 +1981,8 @@ class TrinoPrinter(PostgresPrinter):
         ):
             return ast.IntervalType(nullable=nullable)
         if op == ast.ArithmeticOperationOp.Mult and (
-            (isinstance(left_type, ast.IntervalType) and self._is_numeric(right))
-            or (isinstance(right_type, ast.IntervalType) and self._is_numeric(left))
+            (isinstance(left_type, ast.IntervalType) and self._is_numeric(operands.right))
+            or (isinstance(right_type, ast.IntervalType) and self._is_numeric(operands.left))
         ):
             return ast.IntervalType(nullable=nullable)
         return None
