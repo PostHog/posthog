@@ -10250,8 +10250,7 @@
             "idempotentHint": true,
             "openWorldHint": true,
             "readOnlyHint": false
-        },
-        "feature_flag": "workflows-email-from-code"
+        }
     },
     "integrations-domain-connect-check-retrieve": {
         "description": "Check whether a domain's DNS host supports one-click record setup with Domain Connect (for example Cloudflare or Vercel). Pass the sending domain of an email sender, for example `mail.example.com`. When `supported` is true, use integrations-domain-connect-apply-url-create to get a URL the person approves at their DNS host. When it is false, add the records from integrations-email-status-retrieve yourself, or give them to the person to add.",
@@ -10266,8 +10265,7 @@
             "idempotentHint": true,
             "openWorldHint": true,
             "readOnlyHint": true
-        },
-        "feature_flag": "workflows-email-from-code"
+        }
     },
     "integrations-email-create": {
         "description": "Create an email sender for Workflows on a custom domain, for example hello@mail.example.com, the first step before any workflow can send email. Pass config with email (the from address), name (the from name shown in the inbox), and optionally mail_from_subdomain and reply_to. Ask the user before adding a sender: it is a sending identity for a domain they control, and an address that cannot receive replies breaks any email that asks for one. Use the domain people signed up at rather than a new one, so the mail comes from somewhere they recognise. This registers the sending domain with the email provider and returns the new integration; pass its `id` as id to the status, verify and update email tools, and as integration_id to integrations-domain-connect-apply-url-create. The sender cannot send until its domain is verified. Next, call integrations-email-status-retrieve to get the DNS records the domain needs, then publish them: either with integrations-domain-connect-check-retrieve and integrations-domain-connect-apply-url-create, or with your own DNS tools. An address that already has a sender is rejected, so this cannot overwrite or unverify one: find that sender with integrations-list (kind email) and continue setup with its id, or change it with integrations-email-partial-update. A domain that already has a sender keeps the mail_from_subdomain the email provider uses for it over the one you pass; the response carries the value that applies. Free mailbox domains such as gmail.com are rejected, and a domain another organization has verified fails. When another organization has only started on the domain, the status adds an organization TXT record to publish.",
@@ -10297,8 +10295,7 @@
             "idempotentHint": true,
             "openWorldHint": true,
             "readOnlyHint": false
-        },
-        "feature_flag": "workflows-email-from-code"
+        }
     },
     "integrations-email-status-retrieve": {
         "description": "Get the setup progress of an email sender's domain by integration ID. Returns the overall status, the three setup steps, and every DNS record to publish with its current status (pending, found, verified). Poll it after adding DNS records until status is verified, waiting at least 10 seconds between calls. Pass refresh=true right after changing DNS to skip the 10 second cache. It does not change DNS or SES, and it does not mark the sender verified: once status is verified, call integrations-email-verify-create.",
@@ -16602,8 +16599,7 @@
             "idempotentHint": true,
             "openWorldHint": true,
             "readOnlyHint": false
-        },
-        "feature_flag": "workflows-bulk-suppressions-mcp"
+        }
     },
     "suppressions-list": {
         "description": "List the email addresses on the project's suppression list, most recently updated first. Workflows skip these addresses. Pass search to find one address or a domain, and page through the rest with page and page_size. source says why an address is on the list: BOUNCE for an address that kept bouncing, COMPLAINT for a recipient who reported a message as spam, and MANUAL for one a person or a tool added. Transactional email skips an address only after a hard bounce, and this list doesn't show which entries had one. Use this before suppressions-remove to check an address and its source.",
@@ -16618,8 +16614,7 @@
             "idempotentHint": true,
             "openWorldHint": true,
             "readOnlyHint": true
-        },
-        "feature_flag": "workflows-bulk-suppressions-mcp"
+        }
     },
     "suppressions-remove": {
         "description": "Remove up to 100 addresses from the project's suppression list, so workflows can email them again. Remove only the addresses the user asked for. Sending to an address that bounced or reported spam can hurt the project's sender reputation, so check the source with suppressions-list first and tell the user what it was. Before you remove more than one address, show the user the addresses you will remove, with their sources, and remove them only after the user confirms that list. An address that reported spam is removed only with confirm_complaints set to true; without it, the call removes nothing and returns 400. The response lists the removed addresses and the ones that were not on the list. Repeating a call is safe.",
@@ -16634,8 +16629,7 @@
             "idempotentHint": true,
             "openWorldHint": true,
             "readOnlyHint": false
-        },
-        "feature_flag": "workflows-bulk-suppressions-mcp"
+        }
     },
     "survey-create": {
         "description": "Creates a new survey in the project. For the draft, targeting, preview, and launch workflow, load the creating-surveys skill when available. Use this for both in-app surveys and hosted forms. Prefer draft creation by default and do not set start_date unless the user explicitly asks to launch immediately. For in-app surveys, popover is the default unless the user asks for widget or api. For hosted forms, use external_survey. Keep surveys short unless the user asks for a longer flow. For in-app surveys, start with a single choice or rating question and put any open-text question after it, because surveys that open with open text get far fewer responses. For a popover, recommend showing it after the event it asks about, and ask before adding a trigger or audience the user did not request. Survey content is public: anyone can read the name, questions, and appearance text. In-app surveys send them to every visitor's browser, and a hosted survey shows them on its public page. Tell the user before putting a customer name or other private detail in a survey. For substantial visual changes, preview the final draft once before launch if browser access is already available. Skip browser checks for small edits.",
@@ -19755,8 +19749,7 @@
             "idempotentHint": true,
             "openWorldHint": true,
             "readOnlyHint": false
-        },
-        "feature_flag": "workflows-transactional-email-api"
+        }
     },
     "workflows-make-email-template-transactional-prepare": {
         "description": "Step 1 of 2 for make email template transactional. Validates the arguments and returns a signed confirmation_hash plus a message to surface to the user. The user must reply with the literal word \"confirm\" before you call the matching -execute tool with the hash. Original action: Make an email template sendable from code with one API call, for emails a person triggers such as password resets, receipts and sign-in codes. This is one-way: the template can't be made non-transactional again. Transactional sends ignore marketing opt-outs, so never use this for marketing email. The template needs a subject and a body, and the project needs a verified email sender (pass from_integration_id to pick one, otherwise the project's default sender is used). Requires human typed confirmation. The response has transactional_hog_flow_id, the workflow that sends the email. Share the template's _posthogUrl so the user can review and publish it. Then tell the user what is left: create a project secret API key with Transactional email set to Write, and send from their backend with posthog.emails.send in the Node.js or Python SDK, or POST /api/messaging/send/email/ with template.id in the body. Each send returns a message ID, and posthog.emails.get or GET /api/messaging/emails/{message_id}/ reads its status.",
@@ -19770,8 +19763,7 @@
             "idempotentHint": true,
             "openWorldHint": true,
             "readOnlyHint": true
-        },
-        "feature_flag": "workflows-transactional-email-api"
+        }
     },
     "workflows-patch-action-email": {
         "description": "Surgically edit the email inside one function_email or email_sandbox step - the fastest path for copy tweaks and design changes on a workflow email. A PostHog test sender step (email_sandbox) sends from the PostHog test sender to verified members of the organization only, so its email_patch takes subject, preheader, text and to. Switch a step's sender with sender: 'sandbox' (set up for the project on first use; settings the PostHog test sender can't keep are refused unless you clear them or confirm with the user and send drop_own_sender_settings: true), or sender: 'own' with email_patch.from.integrationId to move a PostHog test sender step to a verified sender. Use operations (the same design ops as workflows-patch-email-template, addressing blocks by id from the step's config.inputs.email.value.design, which workflows-get returns when you pass that path in `expand`) to edit the design, and email_patch to change subject, preheader, text, or recipients. After design ops the HTML is re-rendered server-side, so the sent email always matches the design. Edits apply atomically: an invalid batch changes nothing. On an active workflow or one disabled while active, edits stage a draft (composing with any staged graph edits) and nothing reaches real people until workflows-publish. The updated workflow is returned without step inputs; read one back with workflows-get. Prefer this over workflows-patch-graph update_action for email content - it's smaller to send and keeps design and HTML in sync. For library templates use workflows-patch-email-template instead.",
@@ -19846,8 +19838,7 @@
             "idempotentHint": true,
             "openWorldHint": true,
             "readOnlyHint": true
-        },
-        "feature_flag": "workflows-sending-tier-requests"
+        }
     },
     "workflows-restore-revision": {
         "description": "Roll a workflow back (or forward) by copying a revision's content into its staged draft — the live config is untouched until you publish. Then run the normal cycle: test with workflows-test-run (use_draft=true), preview with workflows-publish, confirm. The preview shows exactly what the rollback does to people in-flight. A 409 means a draft is already open — publish or discard it, or pass overwrite=true to replace it. Note what a rollback can't undo: runs that already moved on while the newer version was live keep their positions.",
@@ -19877,8 +19868,7 @@
             "idempotentHint": false,
             "openWorldHint": true,
             "readOnlyHint": false
-        },
-        "feature_flag": "workflows-email-from-code"
+        }
     },
     "workflows-send-email-prepare": {
         "description": "Step 1 of 2 for send email. Validates the arguments and returns a signed confirmation_hash plus a message to surface to the user. The user must reply with the literal word \"confirm\" before you call the matching -execute tool with the hash. Original action: Send one transactional email to one recipient with the content you pass, such as a receipt or an order update. No template has to exist in PostHog first. Name the email with template_key (for example welcome); sends under one key share a workflow, so their metrics and runs group together. Pass the subject and the body as html, text or both, exactly as the recipient should see it: PostHog renders nothing, so {{ }} goes out as typed. When the user points you at a local file, such as an HTML email in their repository, read the file yourself and pass its content as html. This tool can't read files or URLs. When the project has a verified sending domain, from must be an address on it; sender_not_verified means nothing was sent. Leave from out to send from the project's default sender; sender_required means the project has several senders and no default, so ask the user which address to send from. Sending takes two calls: prepare checks only the arguments and returns a message for the user, and execute sends it only after the user replies with the literal word 'confirm'. PostHog checks the sender and the content when execute runs, so settle from before prepare, and tell the user which address the email goes out from (the address you pass, or the project's default sender). Also tell them before they confirm that if the project has no verified sending domain when execute runs, PostHog may send from the PostHog test sender instead, only to members of their organization, and ignore from and reply_to. Pass on any warnings execute returns. Each execute call sends an email, so never repeat one that succeeded. A 503, a timeout or a connection error means PostHog did not confirm the send, and the email may still go out: do not try again on your own, tell the user. A 404 with code not_found means sending email from code is not enabled for this project, or the project does not exist: stop and tell the user.",
@@ -19892,8 +19882,7 @@
             "idempotentHint": true,
             "openWorldHint": true,
             "readOnlyHint": true
-        },
-        "feature_flag": "workflows-email-from-code"
+        }
     },
     "workflows-send-email-template-execute": {
         "description": "Step 2 of 2 for send email template. Verifies the confirmation_hash from -prepare and the literal \"confirm\" string typed by the user, then performs the action. ONLY call this after the user has explicitly typed \"confirm\" in chat. Original action: Send one email from a stored email template to one recipient, such as a password reset or a receipt the user already designed in PostHog. The template must be transactional first: if it isn't, use workflows-make-email-template-transactional. Pass the template's id as template_id. The template sets the subject, the body and the sender. It can't read the person's properties, so pass every value its {{ variables.* }} placeholders need in message_data, for example {\"reset_link\": \"https://...\"} for {{ variables.reset_link }}. To send content you wrote instead of a template, use workflows-send-email. Sending takes two calls: prepare checks only the arguments and returns a message for the user, and execute sends it only after the user replies with the literal word 'confirm'. The message doesn't show message_data, so show the user its values with the message before they confirm. A success means PostHog queued the email, not that it arrived: pass the returned message_id as id to workflows-transactional-email-get to see whether it was sent and delivered. Right after the send, that read answers 404 until PostHog records the email, so read again a few times, pausing between reads, before you report it missing. Each execute call sends an email, so never repeat one that succeeded. A 503, a timeout or a connection error means PostHog did not confirm the send, and the email may still go out: do not try again on your own, tell the user. A 404 from execute means the template doesn't exist, or sending transactional email is not enabled for this project.",
@@ -19908,8 +19897,7 @@
             "idempotentHint": false,
             "openWorldHint": true,
             "readOnlyHint": false
-        },
-        "feature_flag": "workflows-transactional-email-api"
+        }
     },
     "workflows-send-email-template-prepare": {
         "description": "Step 1 of 2 for send email template. Validates the arguments and returns a signed confirmation_hash plus a message to surface to the user. The user must reply with the literal word \"confirm\" before you call the matching -execute tool with the hash. Original action: Send one email from a stored email template to one recipient, such as a password reset or a receipt the user already designed in PostHog. The template must be transactional first: if it isn't, use workflows-make-email-template-transactional. Pass the template's id as template_id. The template sets the subject, the body and the sender. It can't read the person's properties, so pass every value its {{ variables.* }} placeholders need in message_data, for example {\"reset_link\": \"https://...\"} for {{ variables.reset_link }}. To send content you wrote instead of a template, use workflows-send-email. Sending takes two calls: prepare checks only the arguments and returns a message for the user, and execute sends it only after the user replies with the literal word 'confirm'. The message doesn't show message_data, so show the user its values with the message before they confirm. A success means PostHog queued the email, not that it arrived: pass the returned message_id as id to workflows-transactional-email-get to see whether it was sent and delivered. Right after the send, that read answers 404 until PostHog records the email, so read again a few times, pausing between reads, before you report it missing. Each execute call sends an email, so never repeat one that succeeded. A 503, a timeout or a connection error means PostHog did not confirm the send, and the email may still go out: do not try again on your own, tell the user. A 404 from execute means the template doesn't exist, or sending transactional email is not enabled for this project.",
@@ -19923,8 +19911,7 @@
             "idempotentHint": true,
             "openWorldHint": true,
             "readOnlyHint": true
-        },
-        "feature_flag": "workflows-transactional-email-api"
+        }
     },
     "workflows-sending-rules-get": {
         "description": "The project-wide rules every workflow and broadcast follows when it sends: the marketing frequency cap, email tracking consent, and whether email engagement events are captured. Null cap fields mean no cap.",
@@ -20044,8 +20031,7 @@
             "idempotentHint": true,
             "openWorldHint": true,
             "readOnlyHint": true
-        },
-        "feature_flag": "workflows-transactional-email-api"
+        }
     },
     "workflows-transactional-email-get": {
         "description": "Get one transactional email send by its message_id, with every step it went through: queued, sent, delivered or bounced, and each open and click, with their times and reasons. The subject is empty when the email was never sent, and an email marked sensitive keeps no subject values. Share the _posthogUrl so the user can see the rendered email.",
@@ -20060,8 +20046,7 @@
             "idempotentHint": true,
             "openWorldHint": true,
             "readOnlyHint": true
-        },
-        "feature_flag": "workflows-transactional-email-api"
+        }
     },
     "workflows-transactional-email-results": {
         "description": "Of the people a transactional email was sent to, count those who did an event within window_days of their first send, the median time until they did, and the sum of a revenue property on those events. workflow_id is the email's transactional_hog_flow_id. Pick the event with the user, such as a signup or a purchase, and check its name with the event definitions first. Only sends that named a distinct ID count.",
@@ -20076,8 +20061,7 @@
             "idempotentHint": true,
             "openWorldHint": true,
             "readOnlyHint": true
-        },
-        "feature_flag": "workflows-transactional-email-api"
+        }
     },
     "workflows-transactional-email-stats": {
         "description": "Count the project's transactional email sends by outcome, per email (group_by template) or per sending domain (group_by sending_domain): sent, delivered, bounced, spam reports, opened, clicked and not sent. To get rates, divide delivered and bounced by sent, and spam reports, opened and clicked by delivered. Defaults to the last 7 days, and the log keeps 30.",
@@ -20092,8 +20076,7 @@
             "idempotentHint": true,
             "openWorldHint": true,
             "readOnlyHint": true
-        },
-        "feature_flag": "workflows-transactional-email-api"
+        }
     },
     "workflows-transactional-emails-list": {
         "description": "List the project's transactional email sends from the last 30 days, newest first, with each send's recipient, email, delivery status, the bounce or failure reason, and whether it was opened or clicked. Use it to answer \"did the password reset reach jane@example.com\" or \"which sends bounced today\". Search takes a message_id for an exact match, or part of an email address. workflow_id is the transactional_hog_flow_id of the email to filter on. Page with limit and offset while has_more is true.",
@@ -20108,8 +20091,7 @@
             "idempotentHint": true,
             "openWorldHint": true,
             "readOnlyHint": true
-        },
-        "feature_flag": "workflows-transactional-email-api"
+        }
     },
     "workflows-update": {
         "description": "Updates workflow fields a graph patch can't express: name, description, tags, exit_condition, conversion, trigger_masking, variables. Graph content (actions/edges) is rejected here - a partial list would silently drop every step it omits - so all graph edits go through workflows-patch-graph. On an active workflow or one disabled while active, content fields stage a draft (published with workflows-publish) while name, description and tags apply immediately. tags replaces the whole tag list, so send the tags to keep as well as the new ones. Status changes go through workflows-enable / workflows-archive.",

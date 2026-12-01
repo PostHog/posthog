@@ -12,6 +12,8 @@ GROUP BY event ORDER BY c_7d DESC
 LIMIT 10
 ```
 
+Read the names before you use one: a match such as "feature flag not found" or `notification_found` is not a page event.
+
 No matching event → tell the user the project does not capture 404s, and that a custom event on the not-found page would make them visible. With an event and a baseline (≥ ~100/day), watch for volume stepping ≥ ~3× above both aligned windows, then make it actionable by naming the feeder:
 
 ```sql
