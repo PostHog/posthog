@@ -2339,7 +2339,7 @@ class FeatureFlagSerializer(
             except ConfigValidationError as exc:
                 raise self._v2_validation_error(exc) from exc
 
-    def _validate_filters_inner(self, filters, operation: str):
+    def _validate_filters_inner(self, filters: Any, operation: str) -> Any:
         stored_filters = (self.instance.filters or {}) if self.instance is not None else {}
         if filters and detect_config_format(stored_filters).kind == "v2" and detect_config_format(filters).kind == "v1":
             # Writing version 1 filters would silently convert the flag, which nothing may do.
