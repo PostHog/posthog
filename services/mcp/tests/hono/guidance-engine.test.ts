@@ -640,17 +640,24 @@ describe('Self-driving activation guidance', () => {
         )
     })
 
-    it.each(['production', 'staging', undefined])('does not offer simulated guidance in %s', async (environment) => {
-        vi.stubEnv('NODE_ENV', environment)
-        try {
-            const state = activationState()
-            const notice = await new GuidanceEngine(makeGuidanceRedis()).evaluate(state, issueCall)
-            expect(notice).toBeUndefined()
-            expect(state.context.api.request).not.toHaveBeenCalled()
-        } finally {
-            vi.unstubAllEnvs()
+    it.each(['production', 'staging', undefined])(
+        'offers the notice to a customer but not to an eval consumer in %s',
+        async (environment) => {
+            vi.stubEnv('NODE_ENV', environment)
+            try {
+                const customer = activationState()
+                expect(await new GuidanceEngine(makeGuidanceRedis()).evaluate(customer, issueCall)).toMatchObject({
+                    ruleId: 'error-tracking-sd-activation',
+                    outcome: 'shown',
+                })
+                const evalRun = activationState(evalHarnessRun)
+                expect(await new GuidanceEngine(makeGuidanceRedis()).evaluate(evalRun, issueCall)).toBeUndefined()
+                expect(evalRun.context.api.request).not.toHaveBeenCalled()
+            } finally {
+                vi.unstubAllEnvs()
+            }
         }
-    })
+    )
 
     it.each([
         [true, 'error-tracking-sd-activation:shown'],
@@ -785,6 +792,30 @@ describe('Self-driving activation guidance', () => {
             expect(await engine.evaluate(state, issueCall)).toMatchObject({ outcome: 'shown' })
         }
     )
+
+    it.each([
+        ['fails', () => Promise.reject(new Error('inbox status unavailable'))],
+        [
+            'times out',
+            ({ signal }: { signal?: AbortSignal }) =>
+                new Promise((_resolve, reject) => signal?.addEventListener('abort', () => reject(signal.reason))),
+        ],
+    ] as const)('skips the status note lookup for 30 seconds after it %s', async (_label, failure) => {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+        const redis = makeGuidanceRedis()
+        const state = activationState()
+        const request = stubSelfDrivingRequests()
+        request.mockImplementationOnce(failure)
+        state.context.api.request = request as ApiClient['request']
+        const first = hasStatusNote(redis, state)
+        await vi.runAllTimersAsync()
+        expect(await first).toBe(false)
+        redis.advance(29)
+        expect(await hasStatusNote(redis, state)).toBe(false)
+        expect(inboxStatusReads(request)).toBe(1)
+        redis.advance(1)
+        expect(await hasStatusNote(redis, state)).toBe(true)
+    })
 
     it('offers once across list/detail tools and projects, reserving concurrent eligible calls atomically', async () => {
         const state = activationState()
