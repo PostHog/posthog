@@ -53,6 +53,7 @@ describe('markdownContent', () => {
         ['javascript:alert(1)', false],
         ['//evil.example', false],
         ['/\\evil', false],
+        ['/\t/evil.example', false],
         ['/ok', true],
         ['#a', true],
         ['mailto:a@example.com', true],
