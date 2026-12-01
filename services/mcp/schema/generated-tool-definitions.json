@@ -3669,7 +3669,6 @@
             "openWorldHint": true,
             "readOnlyHint": true
         },
-        "feature_flag": "metrics",
         "system_prompt_hint": "First call when investigating \"metric X looks wrong\" — magnitude, onset, which labels moved",
         "search_keywords": ["prometheus", "grafana", "alertmanager", "alert", "incident"]
     },
@@ -9735,7 +9734,7 @@
         "feature_flag_behavior": "enable"
     },
     "inbox-reports-retrieve": {
-        "description": "Get a single inbox report by ID, with its work_state, current assignee, attached pull requests and their latest known state, and typed impact metrics. Each metric holds a bounded live Trends query built only from EventsNode or ActionsNode sources, and may hold a cached snapshot fallback. This call returns that stored content without running the query. Queryless legacy or malformed metrics are redacted. The `ranking` field has the ranking model's predictions and the key of the model that made them; inbox-ranking-outcomes-list explains them. Read the full work log with inbox-report-artefacts-list before acting. The raw underlying signals need a HogQL query (see the 'signals' skill). `work_state` `unclaimed` means no active claim and no pull request in progress, so the report is free to take with inbox-reports-claim. A null `assignee` alone does not mean that: a report stays `in_review` when its holder released the claim and left a pull request. `suggested_reviewers` routes the report to the people who should read it, and is not a claim. A report may be claimed in potential, candidate, in_progress, pending_input, ready, or failed state, so a suppressed report must be restored with inbox-reports-set-state first. `plan` is the plan the report leads or belongs to, and `plan.steps` lists its steps in order. When the inbox-reports-plan-steps tools are available, use them to add or remove a step, and inbox-reports-plan-step-dependencies-update to change what a step builds on.",
+        "description": "Get a single inbox report by ID, with its work_state, current assignee, attached pull requests and their latest known state, and typed impact metrics. Each metric holds a bounded live Trends query built only from EventsNode or ActionsNode sources, and may hold a cached snapshot fallback. This call returns that stored content without running the query. Queryless legacy or malformed metrics are redacted. The `ranking` field has the ranking model's predictions and the key of the model that made them; inbox-ranking-outcomes-list explains them. Read the full work log with inbox-report-artefacts-list before acting. The raw underlying signals need a HogQL query (see the 'signals' skill). `work_state` `unclaimed` means no active claim and no pull request in progress, so the report is free to take with inbox-reports-claim. A null `assignee` alone does not mean that: a report stays `in_review` when its holder released the claim and left a pull request. A report resolves on its own when its linked pull request merges. When you finish the work without a pull request, such as a config or settings change, resolve the report with inbox-reports-set-state: state `resolved`, `dismissal_reason` `fixed_outside_posthog`, and a `dismissal_note` that says what you changed. When the pull request is in a repository without a connected GitHub integration, PostHog cannot see it merge, so resolve the report the same way after it merges, with `pr_merged`. `suggested_reviewers` routes the report to the people who should read it, and is not a claim. A report may be claimed in potential, candidate, in_progress, pending_input, ready, or failed state, so a suppressed report must be restored with inbox-reports-set-state first. `plan` is the plan the report leads or belongs to, and `plan.steps` lists its steps in order. When the inbox-reports-plan-steps tools are available, use them to add or remove a step, and inbox-reports-plan-step-dependencies-update to change what a step builds on.",
         "category": "Signals",
         "feature": "signals",
         "summary": "Get Self-driving inbox report",
@@ -12840,8 +12839,7 @@
             "idempotentHint": true,
             "openWorldHint": true,
             "readOnlyHint": true
-        },
-        "feature_flag": "metrics"
+        }
     },
     "metric-attributes-list": {
         "description": "List the attribute keys (labels) of the project's metrics, from the key on the most series to the key on the fewest. Pass metricName to list the keys of one metric. Pass a search term with search_values to also find keys by one of their values, for example the key that carries a service or deployment name. Use a key as a filter or a group-by key in query-metrics, or as a PromQL label name. In PromQL, service.name is service_name and other names with dots need quotes.",
@@ -12857,7 +12855,6 @@
             "openWorldHint": true,
             "readOnlyHint": true
         },
-        "feature_flag": "metrics",
         "system_prompt_hint": "Find the labels of a metric before you filter or group it",
         "search_keywords": ["prometheus", "promql", "grafana"]
     },
@@ -12905,7 +12902,6 @@
             "openWorldHint": true,
             "readOnlyHint": true
         },
-        "feature_flag": "metrics",
         "system_prompt_hint": "Discover which server/infrastructure (Prometheus/OTel) metrics exist before querying them",
         "search_keywords": ["prometheus", "grafana", "victoriametrics", "infrastructure"]
     },
@@ -14191,7 +14187,6 @@
             "openWorldHint": true,
             "readOnlyHint": true
         },
-        "feature_flag": "metrics",
         "system_prompt_hint": "Server/infrastructure metrics (OTel/Prometheus) — time series, rates, quantiles, formulas, or a PromQL expression from an alert, runbook or Grafana panel",
         "search_keywords": [
             "prometheus",
