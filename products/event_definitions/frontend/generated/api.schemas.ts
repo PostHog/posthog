@@ -90,7 +90,8 @@ export interface EnterpriseEventDefinitionApi {
     tags?: unknown[]
     /** @nullable */
     readonly created_at: string | null
-    readonly updated_at: string
+    /** @nullable */
+    readonly updated_at: string | null
     readonly updated_by: UserBasicApi
     /** @nullable */
     readonly last_seen_at: string | null
@@ -148,7 +149,8 @@ export interface EnterpriseEventDefinitionRequestApi {
     tags?: unknown[]
     /** @nullable */
     readonly created_at: string | null
-    readonly updated_at: string
+    /** @nullable */
+    readonly updated_at: string | null
     readonly updated_by: UserBasicApi
     /** @nullable */
     readonly last_seen_at: string | null
@@ -195,7 +197,8 @@ export interface PatchedEnterpriseEventDefinitionApi {
     tags?: unknown[]
     /** @nullable */
     readonly created_at?: string | null
-    readonly updated_at?: string
+    /** @nullable */
+    readonly updated_at?: string | null
     readonly updated_by?: UserBasicApi
     /** @nullable */
     readonly last_seen_at?: string | null

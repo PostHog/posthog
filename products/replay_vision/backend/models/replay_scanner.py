@@ -1,11 +1,15 @@
 import hashlib
 import datetime as dt
 from collections.abc import Iterable
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models, transaction
+from django.db.models import F
 from django.db.models.fields.json import KeyTransform
+from django.db.models.fields.reverse_related import ForeignObjectRel
+from django.db.models.signals import pre_delete
+from django.dispatch import receiver
 from django.utils import timezone
 from django.utils.functional import Promise
 
@@ -150,6 +154,35 @@ def skipped_window_watermarks() -> dict[str, Any]:
     }
 
 
+class ReplayScannerQuerySet(models.QuerySet["ReplayScanner"]):
+    def update(self, **kwargs: Any) -> int:
+        """Also copies sweep-state columns to `ReplayScannerSweepState`, which they are moving to."""
+        # Deferred: the sweep-state model imports this module for its defaults.
+        from products.replay_vision.backend.models.replay_scanner_sweep_state import (  # noqa: PLC0415
+            SWEEP_STATE_FIELDS,
+            ReplayScannerSweepState,
+        )
+
+        mirrored = {name: value for name, value in kwargs.items() if name in SWEEP_STATE_FIELDS}
+        if not mirrored:
+            return super().update(**kwargs)
+        if any(isinstance(value, F) for value in mirrored.values()):
+            # An F() names a scanner column, which the sweep-state row may not have.
+            raise TypeError("Sweep-state columns cannot be updated from an F() expression while they are copied.")
+        # Set before `self.db` is read, or the transaction opens on the read replica when one is routed.
+        self._for_write = True
+        with transaction.atomic(using=self.db):
+            # The update takes these row locks anyway; taking them first names the rows a conditional update hit.
+            locked = self.order_by("pk").select_for_update(no_key=True, of=("self",))
+            ids = list(locked.values_list("pk", flat=True))
+            if not ids:
+                return 0
+            updated = models.QuerySet(self.model, using=self.db).filter(pk__in=ids).update(**kwargs)
+            # Unscoped because the rows are keyed by scanners this queryset already selected, across teams for the read meter.
+            ReplayScannerSweepState.objects.unscoped().filter(pk__in=ids).update(**mirrored)
+        return updated
+
+
 class ReplayScannerManager(models.Manager["ReplayScanner"]):
     """Fail-closed: `objects` is configured-only, so a new call site can't leak inline scanners.
 
@@ -158,8 +191,13 @@ class ReplayScannerManager(models.Manager["ReplayScanner"]):
     naming `all_origins` yourself.
     """
 
-    def get_queryset(self) -> "models.QuerySet[ReplayScanner]":
-        return super().get_queryset().filter(origin=ScannerOrigin.CONFIGURED)
+    def get_queryset(self) -> ReplayScannerQuerySet:
+        return ReplayScannerQuerySet(self.model, using=self._db).filter(origin=ScannerOrigin.CONFIGURED)
+
+
+class ReplayScannerAllOriginsManager(models.Manager["ReplayScanner"]):
+    def get_queryset(self) -> ReplayScannerQuerySet:
+        return ReplayScannerQuerySet(self.model, using=self._db)
 
 
 class SweepPauseReason(models.TextChoices):
@@ -176,7 +214,7 @@ class ReplayScanner(Taggable, ModelActivityMixin, UUIDModel):
     activity_logging_on_delete = True
 
     objects = ReplayScannerManager()
-    all_origins = models.Manager()
+    all_origins = ReplayScannerAllOriginsManager()
 
     team = models.ForeignKey("posthog.Team", on_delete=models.CASCADE, related_name="+")
     name = models.CharField(
@@ -519,6 +557,9 @@ class ReplayScanner(Taggable, ModelActivityMixin, UUIDModel):
 
     # Written by sweeps and the read meter through queryset updates; a stale full save must not clobber them.
     _MACHINE_OWNED_FIELDS = (
+        "primed_at",
+        "estimated_at",
+        "estimated_monthly_observations",
         "estimate_attempted_at",
         "filter_error",
         "filter_error_at",
@@ -618,8 +659,46 @@ class ReplayScanner(Taggable, ModelActivityMixin, UUIDModel):
                     if update_fields is not None and extra_fields:
                         kwargs["update_fields"] = [*update_fields, *extra_fields]
                 super().save(*args, **kwargs)
+                self._mirror_sweep_state(kwargs.get("update_fields"), adding=False)
             return
-        super().save(*args, **kwargs)
+        adding = self._state.adding
+        with transaction.atomic():
+            super().save(*args, **kwargs)
+            self._mirror_sweep_state(kwargs.get("update_fields"), adding=adding)
+
+    def _mirror_sweep_state(self, update_fields: Iterable[str] | None, *, adding: bool) -> None:
+        """Copy what a save wrote to the sweep-state table, which these columns are moving to."""
+        # Deferred: the sweep-state model imports this module for its defaults.
+        from products.replay_vision.backend.models.replay_scanner_sweep_state import (  # noqa: PLC0415
+            SWEEP_STATE_FIELDS,
+            ReplayScannerSweepState,
+        )
+
+        loaded = cast(ForeignObjectRel, self._meta.get_field("sweep_state"))
+        if adding:
+            values = {name: getattr(self, name) for name in SWEEP_STATE_FIELDS}
+            state = ReplayScannerSweepState(scanner_id=self.pk, team_id=self.team_id, **values)
+            state.save(force_insert=True)
+            loaded.set_cached_value(self, state)
+            return
+        written = SWEEP_STATE_FIELDS if update_fields is None else [f for f in SWEEP_STATE_FIELDS if f in update_fields]
+        if not written:
+            return
+        values = {name: getattr(self, name) for name in written}
+        copied = ReplayScannerSweepState.objects.unscoped().filter(pk=self.pk).update(**values)
+        if not copied and update_fields is None:
+            # A full save re-inserts a scanner that a concurrent delete removed, and that scanner needs its row back.
+            state, _ = ReplayScannerSweepState.objects.unscoped().get_or_create(
+                scanner_id=self.pk, defaults={"team_id": self.team_id, **values}
+            )
+            loaded.set_cached_value(self, state)
+            return
+        # A join that found no row caches None, so there is nothing loaded to keep current.
+        loaded_state = loaded.get_cached_value(self) if loaded.is_cached(self) else None
+        if loaded_state is not None:
+            # A row loaded before this save would otherwise keep showing the values the save replaced.
+            for name, value in values.items():
+                setattr(loaded_state, name, value)
 
     def turn_off(self, reason: ScannerDisabledReason) -> None:
         """Turn the scanner off and record why, so the owner sees the cause instead of a bare "Off"."""
@@ -720,3 +799,12 @@ class ReplayScanner(Taggable, ModelActivityMixin, UUIDModel):
 
     def __str__(self) -> str:
         return f"{self.name} ({self.scanner_type})"
+
+
+@receiver(pre_delete, sender=ReplayScanner)
+def _lock_scanner_before_its_delete_cascade(
+    sender: type[ReplayScanner], instance: ReplayScanner, using: str, **kwargs: Any
+) -> None:
+    # A delete removes the sweep-state row before the scanner row, the reverse of every copied write, so it takes the scanner lock first.
+    locked = ReplayScanner.all_origins.using(using).select_for_update(no_key=True).filter(pk=instance.pk)
+    list(locked.values_list("pk", flat=True))

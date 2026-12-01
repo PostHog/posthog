@@ -57,20 +57,34 @@ export function AdventShareModal({ isOpen, onClose }: AdventShareModalProps): JS
         }
     }
 
+    const shareOnLinkedIn = (): void => {
+        share()
+        void navigator.clipboard?.writeText(`${text} ${SHARE_URL}`).then(
+            () => lemonToast.success('Message copied. Paste it into your LinkedIn post.'),
+            () => undefined
+        )
+    }
+
     return (
         <LemonModal
             isOpen={isOpen}
             onClose={onClose}
             width={720}
             title="Share your calendar"
-            description="Post about it, or add the picture of your village to a post."
+            description="Post about it, or add this picture of your calendar to a post."
             footer={
                 <div className="flex w-full flex-wrap items-center justify-end gap-2">
                     <LemonButton
                         type="secondary"
                         targetBlank
                         data-attr="advent-share-linkedin"
-                        onClick={() => share()}
+                        tooltip="Copies a message to paste into your post"
+                        onClickCapture={shareOnLinkedIn}
+                        onAuxClick={(event) => {
+                            if (event.button === 1) {
+                                shareOnLinkedIn()
+                            }
+                        }}
                         to={`https://www.linkedin.com/sharing/share-offsite/?url=${encodeURIComponent(SHARE_URL)}`}
                     >
                         Post on LinkedIn

@@ -1,3 +1,20 @@
+// The player covers the window as a popover when the browser has no Fullscreen API, see fillWindowWithElement in
+// sessionRecordingPlayerLogic. These rules replace the default popover box of the browser, which is centered,
+// sized to its content, and has a border, padding and system colors.
+@mixin fills-window-as-popover {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    max-width: none;
+    height: 100%;
+    max-height: none;
+    padding: 0;
+    margin: 0;
+    color: inherit;
+    background-color: var(--color-bg-surface-primary);
+    border: none;
+}
+
 .SessionRecordingPlayerWrapper {
     position: relative;
     display: flex;
@@ -8,6 +25,10 @@
 
     &:fullscreen {
         background-color: var(--color-bg-surface-primary);
+    }
+
+    &[popover] {
+        @include fills-window-as-popover;
     }
 
     .SessionRecordingPlayer__sidebar {
@@ -51,6 +72,10 @@
 
         &-right-dock {
             flex-direction: row;
+
+            .SessionRecordingPlayer__sidebar {
+                max-width: 50%;
+            }
         }
 
         .SessionRecordingPlayerWrapper__player {
@@ -62,6 +87,21 @@
                 position: static;
                 height: auto;
             }
+        }
+
+        &-stacked {
+            height: auto;
+            container-type: inline-size;
+
+            .SessionRecordingPlayerWrapper__player {
+                flex: none;
+                height: clamp(18rem, min(60vh, 62.5cqw + 6rem), 40rem);
+            }
+        }
+
+        // The resizable panel puts the player ref on an element that has no class, one level above the player.
+        .SessionRecordingPlayerWrapper__column > [popover] {
+            @include fills-window-as-popover;
         }
 
         &-right-dock .SessionRecordingPlayer__sidebar,

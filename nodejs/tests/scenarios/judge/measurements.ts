@@ -13,7 +13,7 @@ import type { VacuumRead, VacuumSettingsRead } from '../probe/vacuum-probe'
 import type { WriterSample } from '../probe/writer-probe'
 import type { ValveTimelineEntry } from '../valves/valves'
 import { CounterReading, counterDrift } from './drift'
-import { deliveryKey, unjudgedNoLossOf } from './invariants'
+import { deliveryKey, isThrottled, unjudgedNoLossOf } from './invariants'
 import type { JudgeEvidence } from './invariants'
 import type { IntakeAnswer, JournalEntry } from './judge'
 import { SCRAPE_GAP_MS, WORKER_OF } from './pickups'
@@ -402,6 +402,41 @@ export const sesNotificationsLost: MeasurementDefinition = {
             { key: 'recorded', value: recorded, ...incomplete },
             { key: 'skipped', value: skipped, ...incomplete },
             { key: 'failed', value: failed, ...incomplete },
+        ]
+    },
+}
+
+function sesThrottlesByDelivery({ journal, truth }: MeasureEvidence): number[] {
+    const expected = new Set(
+        journal
+            .filter(({ answer }) => answer.accepted)
+            .flatMap(({ unitId, expect }) => expect.deliveries.map((actionId) => deliveryKey(unitId, actionId)))
+    )
+    const throttles = new Map<string, number>()
+    for (const record of truth) {
+        const { kind, unitId, actionId } = record
+        const key = unitId !== undefined && actionId !== undefined ? deliveryKey(unitId, actionId) : undefined
+        if (kind === 'ses.send' && key !== undefined && expected.has(key) && isThrottled(record)) {
+            throttles.set(key, (throttles.get(key) ?? 0) + 1)
+        }
+    }
+    return [...throttles.values()]
+}
+
+export const sesThrottledRequests: MeasurementDefinition = {
+    name: 'ses_throttled_requests',
+    params: z.object({}).strict(),
+    unit: 'requests',
+    measure: (evidence) => {
+        if (evidence.unread !== undefined) {
+            return truthUnread(evidence, evidence.unread)
+        }
+        const completeness = feedbackCompleteness(evidence)
+        const throttled = sesThrottlesByDelivery(evidence)
+        return [
+            { key: 'total', value: throttled.reduce((sum, throttles) => sum + throttles, 0), ...completeness },
+            { key: 'deliveries', value: throttled.length, ...completeness },
+            { key: 'max_per_delivery', value: throttled.length === 0 ? 0 : maxOf(throttled), ...completeness },
         ]
     },
 }
@@ -919,6 +954,21 @@ const perWriterStep =
             }))
         )
 
+const deadTuplesPeak: MeasurementDefinition['measure'] = ({ vacuum = [], drive, steps }) =>
+    stepPhasesOf(drive, steps).map(({ scale, step }) => {
+        const taken = inside(vacuum, step)
+        const read = taken.flatMap((each) => ('error' in each ? [] : [each.deadTuples]))
+        const failed = taken.find((each) => 'error' in each)
+        if (read.length > 0) {
+            return { key: `${scale}x`, ...measuredOf(maxOf(read), failed !== undefined) }
+        }
+        const unmeasured =
+            failed !== undefined && 'error' in failed
+                ? `every vacuum read in the step failed: ${failed.error}`
+                : 'no vacuum read landed in the step'
+        return { key: `${scale}x`, value: null, censored: true, unmeasured }
+    })
+
 export type Baseline = {
     seconds: number
     scrapedSeconds: number
@@ -1278,6 +1328,12 @@ export const RECOVERY_MEASUREMENTS: MeasurementDefinition[] = [
         measure: perWriterStep(({ state, wait }) => (state === 'active' ? wait : undefined)),
     },
     {
+        name: 'step_dead_tuples_peak',
+        params: z.object({}).strict(),
+        unit: 'tuples',
+        measure: deadTuplesPeak,
+    },
+    {
         name: 'step_host_busy_percent',
         params: z.object({}).strict(),
         unit: '%',
@@ -1330,6 +1386,7 @@ export const MEASUREMENTS: MeasurementDefinition[] = [
     sesFeedbackMs,
     sesFeedbackPosts,
     sesNotificationsLost,
+    sesThrottledRequests,
     roleExitMs,
     leaseReclaimMs,
     resentInvocations,

@@ -9,14 +9,14 @@ from posthog.models import Team, User
 from products.access_control.backend.facade.user_access_control import UserAccessControl
 from products.ai_observability.backend.models.evaluation_reports import EvaluationReportRun
 from products.ai_observability.backend.models.evaluations import Evaluation
-from products.today.backend.facade.contracts import (
+from products.highlights.backend.facade.api import short
+from products.highlights.backend.facade.contracts import (
     HighlightContext,
     HighlightFindings,
     HighlightMetric,
     HighlightValueFormat,
 )
-from products.today.backend.facade.enums import HighlightMetricReason, HighlightUnit
-from products.today.backend.facade.highlight_helpers import short
+from products.highlights.backend.facade.enums import HighlightMetricReason, HighlightUnit
 
 NUMBER_PREFIX = "evaluation:"
 NUMBER_CANDIDATES = 3

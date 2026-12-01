@@ -1,1 +1,1 @@
-0029_slack_channel_metadata
+0031_untrack_slacksettings_chatgpt_apps_enabled

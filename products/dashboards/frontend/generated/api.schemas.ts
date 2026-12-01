@@ -586,6 +586,42 @@ export interface QueryBatchTimeApi {
 }
 
 /**
+ * * `event` - Event
+ * * `person` - Person
+ */
+export type QueryBatchPropertyTypeEnumApi =
+    (typeof QueryBatchPropertyTypeEnumApi)[keyof typeof QueryBatchPropertyTypeEnumApi]
+
+export const QueryBatchPropertyTypeEnumApi = {
+    Event: 'event',
+    Person: 'person',
+} as const
+
+export interface QueryBatchPropertyApi {
+    /**
+     * The property's name, such as `$browser`.
+     * @maxLength 400
+     */
+    key: string
+    /** Whether `key` is an event or a person property.
+     *
+     * * `event` - Event
+     * * `person` - Person */
+    type: QueryBatchPropertyTypeEnumApi
+    /**
+     * A PostHog property operator, such as `exact`, `is_not` or `icontains`.
+     * @maxLength 40
+     */
+    operator: string
+    /**
+     * The values the operator compares against. Left out for `is_set` and `is_not_set`.
+     * @maxItems 100
+     * @items.maxLength 1000
+     */
+    value?: string[]
+}
+
+/**
  * SQL variable values by variable ID, as `/query` takes in `variables_override`.
  * @nullable
  */
@@ -621,6 +657,11 @@ export interface QueryBatchQueryApi {
      * @maxLength 64
      */
     tile?: string
+    /**
+     * Property filters around the panel, such as a dashboard's. They apply to query targets as dashboard filters do, and to hogql targets through `{filters}`. Ignored by promql and logql targets.
+     * @maxItems 50
+     */
+    properties?: QueryBatchPropertyApi[]
 }
 
 /**
@@ -5265,6 +5306,8 @@ export interface WebAnalyticsSamplingApi {
 export interface WebAnalyticsQueryModifiersApi {
     /** Serve web overview and stats table queries from the dimensional precompute tables when they hold ready data for the whole date range. Falls back to the normal path otherwise. */
     useDimensionalTables?: boolean | null
+    /** Serve the Page, Entry page and Exit page breakdowns from the dimensional tables by first picking the paths with the most views, then computing the metrics for those paths only. Unset, a per-project flag decides. */
+    useDimensionalTopKPaths?: boolean | null
 }
 
 export interface WebStatsTableQueryApi {
@@ -6099,6 +6142,7 @@ export const IntegrationKindApi = {
     GooglePubsub: 'google-pubsub',
     GoogleCloudServiceAccount: 'google-cloud-service-account',
     GoogleCloudStorage: 'google-cloud-storage',
+    GoogleAdmob: 'google-admob',
     GoogleAds: 'google-ads',
     GoogleAnalytics: 'google-analytics',
     GoogleCalendar: 'google-calendar',
