@@ -2,6 +2,7 @@ import { MOCK_DEFAULT_USER } from 'lib/api.mock'
 
 import { decodeParams, router } from 'kea-router'
 import { expectLogic } from 'kea-test-utils'
+import posthog from 'posthog-js'
 
 import { timeSensitiveAuthenticationLogic } from 'lib/components/TimeSensitiveAuthentication/timeSensitiveAuthenticationLogic'
 import { lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
@@ -714,6 +715,25 @@ describe('oauthAuthorizeLogic', () => {
             await expectLogic(logic, () => logic.actions.leaveSetupStep('github')).toFinishAllListeners()
 
             expect(grantRequests).toEqual([expect.objectContaining({ allow: true })])
+        })
+
+        it.each([
+            { name: 'after the step', enabled: true, exit: 'github' as const, reported: true },
+            { name: 'without the step', enabled: false, exit: null, reported: false },
+        ])('reports leaving for the app $name: $reported', async ({ enabled, exit, reported }) => {
+            const capture = jest.spyOn(posthog, 'capture').mockImplementation(() => undefined)
+            mountWithSetupStep(enabled)
+            if (exit) {
+                await expectLogic(logic, () => logic.actions.leaveSetupStep(exit)).toFinishAllListeners()
+            }
+
+            logic.actions.setRedirecting('https://example.com/callback?code=test-auth-code')
+
+            expect(capture.mock.calls.filter(([event]) => event === 'oauth_setup_step_redirected')).toEqual(
+                reported
+                    ? [['oauth_setup_step_redirected', expect.objectContaining({ exit }), { transport: 'sendBeacon' }]]
+                    : []
+            )
         })
 
         it('returns to the consent form when the grant fails, and grants on the next authorize', async () => {

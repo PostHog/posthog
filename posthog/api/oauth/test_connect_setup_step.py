@@ -6,7 +6,7 @@ from django.test import SimpleTestCase
 
 from parameterized import parameterized
 
-from posthog.api.oauth.connect_setup_step import is_setup_step_candidate
+from posthog.api.oauth.connect_setup_step import is_setup_step_candidate, redirects_to_web
 from posthog.models.user import OnboardingSkippedReason
 
 NOW = datetime(2026, 12, 1, 12, 0, tzinfo=UTC)
@@ -20,6 +20,8 @@ class TestSetupStepCandidate(SimpleTestCase):
             ("signed_up_at_the_window_edge", {"date_joined": NOW - timedelta(hours=24)}, True),
             ("signed_up_before_the_window", {"date_joined": NOW - timedelta(hours=24, seconds=1)}, False),
             ("connecting_something_other_than_the_mcp_server", {"connects_posthog_mcp": False}, False),
+            ("connecting_a_client_that_redirects_to_a_loopback_or_app_url", {"redirects_to_web": False}, False),
+            ("staff_impersonating_the_person", {"impersonated": True}, False),
             ("signed_up_on_the_web", {"onboarding_skipped_reason": None}, False),
             (
                 "signed_up_through_a_device_login",
@@ -34,6 +36,8 @@ class TestSetupStepCandidate(SimpleTestCase):
     def test_is_setup_step_candidate(self, _name: str, overrides: dict[str, Any], expected: bool) -> None:
         values: dict[str, Any] = {
             "connects_posthog_mcp": True,
+            "redirects_to_web": True,
+            "impersonated": False,
             "onboarding_skipped_reason": OnboardingSkippedReason.CONNECTOR,
             "signup_organization_id": SIGNUP_ORGANIZATION_ID,
             "current_organization_id": SIGNUP_ORGANIZATION_ID,
@@ -42,3 +46,16 @@ class TestSetupStepCandidate(SimpleTestCase):
             **overrides,
         }
         self.assertEqual(is_setup_step_candidate(**values), expected)
+
+    @parameterized.expand(
+        [
+            ("web_callback", "https://app.example.com/oauth/callback", True),
+            ("loopback_cli", "http://localhost:33418/callback", False),
+            ("loopback_ip", "http://127.0.0.1:33418/callback", False),
+            ("loopback_over_https", "https://localhost/callback", False),
+            ("custom_app_scheme", "exampleapp://oauth/callback", False),
+            ("missing", None, False),
+        ]
+    )
+    def test_redirects_to_web(self, _name: str, redirect_uri: str | None, expected: bool) -> None:
+        self.assertEqual(redirects_to_web(redirect_uri), expected)

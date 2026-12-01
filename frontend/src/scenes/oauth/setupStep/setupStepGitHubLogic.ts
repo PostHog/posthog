@@ -3,6 +3,7 @@ import { loaders } from 'kea-loaders'
 import posthog from 'posthog-js'
 
 import { ApiError } from 'lib/api-error'
+import { OAUTH_SETUP_STEP_CONNECT_FROM } from 'lib/integrations/connectFrom'
 import { resolveTeamGitHubIntegration } from 'lib/integrations/GitHubIntegrationHelpers'
 import { integrationsLogic } from 'lib/integrations/integrationsLogic'
 import type { IntegrationConnectSurface } from 'lib/integrations/utils'
@@ -18,8 +19,7 @@ import { wizardEventProperties } from 'products/wizard/frontend/lib/wizardAnalyt
 
 import { type OAuthClientEventProperties, oauthAuthorizeLogic } from '../oauthAuthorizeLogic'
 
-// pinned: `oauth_setup` is in the server's connect allowlist, and AccountConnected sends the person back to this tab for it
-export const CONNECT_GITHUB_URL = '/integrations/connect/github/?connect_from=oauth_setup'
+export const CONNECT_GITHUB_URL = `/integrations/connect/github/?connect_from=${OAUTH_SETUP_STEP_CONNECT_FROM}`
 
 export type SetupStepGitHubPanelState = 'loading' | 'error' | 'connect' | 'pick_repository' | 'started'
 

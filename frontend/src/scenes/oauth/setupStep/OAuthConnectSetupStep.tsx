@@ -64,7 +64,7 @@ export function OAuthConnectSetupStep(): JSX.Element {
             <div className="shrink-0 mb-3">
                 <AuthCardTitle
                     title="Add PostHog to your app"
-                    sub={`${appName} can answer questions about your app once PostHog receives its events. Choose a way to set it up, or skip for now.`}
+                    sub={`${appName} can answer questions about your app once PostHog receives its events. Choose a way to set it up, or skip for now. ${appName} finishes connecting when you continue.`}
                     className="mb-2"
                 />
             </div>

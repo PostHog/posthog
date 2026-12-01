@@ -5,6 +5,7 @@ import { type ReactNode, useEffect } from 'react'
 import { IconCheckCircle, IconHourglass, IconWarning } from '@posthog/icons'
 
 import { SSO_PROVIDER_NAMES } from 'lib/constants'
+import { OAUTH_SETUP_STEP_CONNECT_FROM } from 'lib/integrations/connectFrom'
 import {
     GITHUB_INSTALL_PENDING_MESSAGE,
     describeGithubSetupError,
@@ -85,8 +86,7 @@ function headline(kind: Exclude<AccountConnectedKind, 'invalid'>, label: string,
 /** What to do next, for a surface the person goes back to by hand. */
 type ManualReturnCopy = { connected: string; pending: string; failed: string }
 
-// pinned: `connect_from` values. `mcp` is in the GitHub connect URL the PostHog MCP hands out, and
-// `oauth_setup` is in the one the setup step after OAuth consent opens in a new tab.
+// pinned: `mcp` is the `connect_from` value in the GitHub connect URL the PostHog MCP hands out.
 const MANUAL_RETURN_COPY = new Map<string, ManualReturnCopy>([
     [
         'mcp',
@@ -97,7 +97,7 @@ const MANUAL_RETURN_COPY = new Map<string, ManualReturnCopy>([
         },
     ],
     [
-        'oauth_setup',
+        OAUTH_SETUP_STEP_CONNECT_FROM,
         {
             connected: 'Close this tab and pick a repository in the PostHog tab you came from.',
             pending: "After it's approved, select Connect GitHub again in the PostHog tab you came from.",
@@ -137,7 +137,7 @@ export const scene: SceneExport<AccountConnectedProps> = {
  * integration (`github-integration`), or team Slack integration (`slack-integration`). Navigates
  * to the matching `posthog-code://…` deep link so the desktop app refreshes its integrations —
  * except when started from Slack (`connect_from=slack`), from an AI chat through the PostHog MCP
- * (`connect_from=mcp`), or from the setup step after OAuth consent (`connect_from=oauth_setup`),
+ * (`connect_from=mcp`), or from the setup step after OAuth consent (`connect_from=oauth_setup_step`),
  * where it shows a terminal state and the user returns there manually.
  */
 function isValidKind(kind: AccountConnectedKind | undefined): kind is Exclude<AccountConnectedKind, 'invalid'> {

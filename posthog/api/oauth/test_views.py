@@ -6,8 +6,9 @@ import hashlib
 import importlib
 from datetime import timedelta
 from types import SimpleNamespace
-from typing import Optional, cast
+from typing import Any, Optional, cast
 from urllib.parse import parse_qs, quote, urlencode, urlparse, urlunparse
+from uuid import uuid4
 
 import pytest
 import time_machine
@@ -509,32 +510,45 @@ class TestOAuthAPI(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("test_arm", OnboardingSkippedReason.CONNECTOR, False, "test", True, True),
-            ("control_arm", OnboardingSkippedReason.CONNECTOR, False, "control", None, True),
-            ("web_signup", None, False, "test", None, False),
-            ("organization_already_sends_events", OnboardingSkippedReason.CONNECTOR, True, "test", None, False),
+            ("test_arm", {}, "test", True, True),
+            ("control_arm", {}, "control", None, True),
+            ("web_signup", {"skipped_reason": None}, "test", None, False),
+            ("organization_already_sends_events", {"ingested_event": True}, "test", None, False),
+            ("signed_up_into_another_organization", {"signup_organization_id": uuid4()}, "test", None, False),
+            ("untrusted_resource", {"resource": "https://evil.example.com/mcp"}, "test", None, False),
+            ("loopback_redirect", {"redirect_uri": "http://localhost:8237/callback"}, "test", None, False),
         ]
     )
     @patch("posthoganalytics.get_feature_flag")
     def test_authorize_offers_the_setup_step_only_to_new_connector_signups(
         self,
         _name: str,
-        skipped_reason: OnboardingSkippedReason | None,
-        ingested_event: bool,
+        overrides: dict[str, Any],
         flag_variant: str,
         expected_step: bool | None,
         expect_exposure: bool,
         mock_get_feature_flag: MagicMock,
     ) -> None:
+        case: dict[str, Any] = {
+            "skipped_reason": OnboardingSkippedReason.CONNECTOR,
+            "signup_organization_id": self.organization.id,
+            "ingested_event": False,
+            "resource": "https://mcp.posthog.com/mcp",
+            "redirect_uri": "https://example.com/callback",
+            **overrides,
+        }
         mock_get_feature_flag.return_value = flag_variant
-        self.user.onboarding_skipped_reason = skipped_reason
-        self.user.onboarding_skipped_organization_id = self.organization.id
+        self.user.onboarding_skipped_reason = case["skipped_reason"]
+        self.user.onboarding_skipped_organization_id = case["signup_organization_id"]
         self.user.date_joined = timezone.now()
         self.user.save()
-        self.team.ingested_event = ingested_event
+        self.team.ingested_event = case["ingested_event"]
         self.team.save()
+        self.confidential_application.redirect_uris = "https://example.com/callback http://localhost:8237/callback"
+        self.confidential_application.save()
+        url = self.replace_param_in_url(self.base_authorization_url, "redirect_uri", case["redirect_uri"])
 
-        response = self.client.get(f"{self.base_authorization_url}&resource=https%3A%2F%2Fmcp.posthog.com%2Fmcp")
+        response = self.client.get(f"{url}&{urlencode({'resource': case['resource']})}")
 
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(response.context["posthog_app_context"].get("oauth_connect_setup_step"), expected_step)
@@ -544,6 +558,8 @@ class TestOAuthAPI(APIBaseTest):
         self.assertEqual(len(flag_calls), 1 if expect_exposure else 0)
         if expect_exposure:
             self.assertEqual(flag_calls[0].kwargs["groups"]["organization"], str(self.organization.id))
+            self.assertIs(flag_calls[0].kwargs["send_feature_flag_events"], True)
+            self.assertIs(flag_calls[0].kwargs["only_evaluate_locally"], True)
 
     def test_authorize_reports_whether_access_controls_apply(self):
         def applies() -> bool:

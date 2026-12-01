@@ -5111,7 +5111,7 @@ export interface AppContext {
     oauth_ema_issuer_consent?: OAuthEmaIssuerConsent
     /** Set when `/authorize` would issue a code without consent but the sign-in is too old: the page asks for a re-auth, then reloads. */
     oauth_reauthentication_required?: boolean
-    /** Set when the consent page shows the setup step: the person signed up through a connector in the last 24 hours, and their organization is in the `test` arm of `oauth-connect-setup-step`. */
+    /** Set when the consent page shows the setup step: a person who signed up through a connector in the last 24 hours connects the PostHog MCP server from a web client, and their organization is in the `test` arm of `oauth-connect-setup-step`. */
     oauth_connect_setup_step?: boolean
     /** Set on `/toolbar_oauth/error` after the server refuses a toolbar sign-in request. */
     toolbar_oauth_error?: ToolbarOAuthErrorContext

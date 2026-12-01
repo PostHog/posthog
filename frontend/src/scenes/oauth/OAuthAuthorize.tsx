@@ -3,6 +3,7 @@ import { Form } from 'kea-forms'
 import { Suspense, useMemo } from 'react'
 
 import { IconCheckCircle, IconLock, IconPlus, IconWarning } from '@posthog/icons'
+import { PostHogErrorBoundary } from '@posthog/react'
 
 import { OAuthScopeList } from 'lib/components/ScopeAccessRow/OAuthScopeList'
 import { upgradeModalLogic } from 'lib/components/UpgradeModal/upgradeModalLogic'
@@ -123,6 +124,7 @@ export const OAuthAuthorize = (): JSX.Element => {
         setOauthAuthorizationValue,
         setScopeAccess,
         setScopeGroupAccess,
+        leaveSetupStep,
     } = useActions(oauthAuthorizeLogic)
 
     const { isReadOnly: isImpersonationReadOnly, isImpersonated } = useValues(impersonationNoticeLogic)
@@ -228,15 +230,36 @@ export const OAuthAuthorize = (): JSX.Element => {
     if (setupStepVisible) {
         return (
             <OAuthAuthorizeLayout>
-                <Suspense
+                {/* Not ChunkLoadErrorBoundary: its page reload would drop the person back on the consent form,
+                    and a chunk that keeps failing would then never let them finish connecting. */}
+                <PostHogErrorBoundary
                     fallback={
-                        <div className="flex items-center justify-center py-12">
-                            <Spinner />
-                        </div>
+                        <OAuthAuthorizeError
+                            title="The setup options didn't load"
+                            description={`You can still finish connecting ${appName}.`}
+                            action={
+                                <LemonButton
+                                    type="primary"
+                                    loading={isOauthAuthorizationSubmitting}
+                                    onClick={() => leaveSetupStep('skip')}
+                                    data-attr="oauth-setup-step-fallback-continue"
+                                >
+                                    {`Continue to ${appName}`}
+                                </LemonButton>
+                            }
+                        />
                     }
                 >
-                    <LazyOAuthConnectSetupStep.Component />
-                </Suspense>
+                    <Suspense
+                        fallback={
+                            <div className="flex items-center justify-center py-12">
+                                <Spinner />
+                            </div>
+                        }
+                    >
+                        <LazyOAuthConnectSetupStep.Component />
+                    </Suspense>
+                </PostHogErrorBoundary>
             </OAuthAuthorizeLayout>
         )
     }

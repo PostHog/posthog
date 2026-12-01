@@ -73,7 +73,7 @@ export const GithubIntegrationConnectedFromSetupStep: Story = {
     parameters: {
         pageUrl: pageUrlFor(
             'github-integration',
-            '?connect_from=oauth_setup&provider=github&project_id=2&installation_id=12345&integration_id=42'
+            '?connect_from=oauth_setup_step&provider=github&project_id=2&installation_id=12345&integration_id=42'
         ),
         testOptions: { snapshotBrowsers: [] },
     },

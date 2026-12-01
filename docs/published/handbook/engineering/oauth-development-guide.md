@@ -394,9 +394,9 @@ Analytics: `/login` and `/signup` render the same page, which asks for the email
 A person who signed up inside a connection to the PostHog MCP server can see one setup step after they select Authorize, before the redirect to the application.
 The step offers a `hog setup` prompt for a coding agent, a pull request from the setup agent through GitHub, and the website builder guides.
 
-- Who sees it: the `oauth-connect-setup-step` flag, evaluated for the organization, returns `test`. The authorize view evaluates the flag only for a person who signed up through a connector in the last 24 hours, into the current organization, when no project in that organization has ingested an event. `posthog/api/oauth/connect_setup_step.py` holds the rule.
+- Who sees it: the `oauth-connect-setup-step` flag, evaluated for the organization, returns `test`. The authorize view evaluates the flag only for a person who signed up through a connector in the last 24 hours, into the current organization, when no project in that organization has ingested an event. The request must connect the PostHog MCP server and redirect to an `https` web address, and the session must not be an impersonation. A command line client waits on a loopback redirect for a few minutes from the start of the login, so the step could make it time out. `posthog/api/oauth/connect_setup_step.py` holds the rule.
 - When access is granted: the consent `POST` runs when the person leaves the step, not when they select Authorize. An authorization code expires a few minutes after it is issued, and connecting GitHub during the step can take longer.
-- GitHub: the step opens the GitHub connection in a new tab, which lands on the account-connected page with `connect_from=oauth_setup`. The step refetches the connection when the person comes back to its tab.
+- GitHub: the step opens the GitHub connection in a new tab, which lands on the account-connected page with `connect_from=oauth_setup_step`. The step refetches the connection when the person comes back to its tab.
 - Analytics: the frontend captures `oauth_setup_step_*` events, and `oauth_setup_step_redirected` carries the option the person left from as `exit`.
 
 ### Signed-out device logins
