@@ -6,7 +6,7 @@ from uuid import UUID
 from django.db.models import QuerySet
 
 from posthog.models.jsonb_path import jsonb_path_exists
-from posthog.resource_references.contracts import EventMatch, ReferencingResource
+from posthog.resource_references.contracts import REFERENCING_RESOURCE_FIELDS, EventMatch, ReferencingResource
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
 from products.surveys.backend.desktop_feedback import (
@@ -94,19 +94,9 @@ def surveys_referencing_event(*, project_id: int, match: EventMatch, limit: int)
         Survey.objects.filter(team__project_id=project_id, archived=False)
         .filter(jsonb_path_exists("conditions", _CONDITIONS_EVENT_JSONPATH, match.jsonpath_vars()))
         .order_by("-created_at", "id")
-        .values("id", "team_id", "name", "created_at", "created_by_id")
+        .values(*REFERENCING_RESOURCE_FIELDS)
     )
-    return [
-        ReferencingResource(
-            id=str(row["id"]),
-            url_id=str(row["id"]),
-            team_id=row["team_id"],
-            name=row["name"],
-            created_at=row["created_at"],
-            created_by_id=row["created_by_id"],
-        )
-        for row in rows[:limit]
-    ]
+    return [ReferencingResource.from_row(row) for row in rows[:limit]]
 
 
 def _linkable_surveys(

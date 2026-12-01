@@ -4,6 +4,7 @@ The action references and the event references endpoints share these, so the two
 No Django imports: product facades take and return these types.
 """
 
+from collections.abc import Mapping
 from datetime import datetime
 from typing import Any
 from uuid import UUID
@@ -59,6 +60,22 @@ class ReferencingResource:
     name: str | None
     created_at: datetime | None
     created_by_id: int | None
+
+    @classmethod
+    def from_row(cls, row: Mapping[str, Any]) -> "ReferencingResource":
+        """A resource from a `.values(*REFERENCING_RESOURCE_FIELDS)` row, for a resource whose URL takes its own id."""
+        return cls(
+            id=str(row["id"]),
+            url_id=str(row["id"]),
+            team_id=row["team_id"],
+            name=row["name"],
+            created_at=row["created_at"],
+            created_by_id=row["created_by_id"],
+        )
+
+
+# The model fields `ReferencingResource.from_row` reads.
+REFERENCING_RESOURCE_FIELDS = ("id", "team_id", "name", "created_at", "created_by_id")
 
 
 @frozen

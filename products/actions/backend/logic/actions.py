@@ -10,7 +10,7 @@ from django.db.models import F, Q, QuerySet
 from django.db.models.functions import Substr
 
 from posthog.helpers.full_text_search import build_rank
-from posthog.resource_references.contracts import ReferencingResource
+from posthog.resource_references.contracts import REFERENCING_RESOURCE_FIELDS, ReferencingResource
 
 from products.actions.backend.facade.contracts import ActionCatalogEntry
 from products.actions.backend.models.action import Action
@@ -52,19 +52,9 @@ def using_event(*, project_id: int, event: str) -> list[ReferencingResource]:
     rows = (
         Action.objects.filter(team__project_id=project_id, deleted=False, steps_json__contains=[{"event": event}])
         .order_by("-created_at", "id")
-        .values("id", "team_id", "name", "created_at", "created_by_id")
+        .values(*REFERENCING_RESOURCE_FIELDS)
     )
-    return [
-        ReferencingResource(
-            id=str(row["id"]),
-            url_id=str(row["id"]),
-            team_id=row["team_id"],
-            name=row["name"],
-            created_at=row["created_at"],
-            created_by_id=row["created_by_id"],
-        )
-        for row in rows
-    ]
+    return [ReferencingResource.from_row(row) for row in rows]
 
 
 def team_id_of(*, action_id: int, include_deleted: bool) -> int | None:

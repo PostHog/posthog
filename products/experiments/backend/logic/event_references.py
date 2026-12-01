@@ -3,7 +3,7 @@
 from django.db.models import Q
 
 from posthog.models.jsonb_path import jsonb_path_exists
-from posthog.resource_references.contracts import EventMatch, ReferencingResource
+from posthog.resource_references.contracts import REFERENCING_RESOURCE_FIELDS, EventMatch, ReferencingResource
 
 from products.experiments.backend.models.experiment import Experiment, ExperimentSavedMetric, ExperimentToSavedMetric
 
@@ -40,9 +40,9 @@ def experiments_referencing_event(*, project_id: int, match: EventMatch, limit: 
         .exclude(deleted=True)
         .filter(metrics_use_event(match) | uses_exposure)
         .order_by("-created_at", "id")
-        .values("id", "team_id", "name", "created_at", "created_by_id")
+        .values(*REFERENCING_RESOURCE_FIELDS)
     )
-    return [_to_resource(row) for row in rows[:limit]]
+    return [ReferencingResource.from_row(row) for row in rows[:limit]]
 
 
 def shared_metrics_referencing_event(*, project_id: int, match: EventMatch, limit: int) -> list[ReferencingResource]:
@@ -50,17 +50,6 @@ def shared_metrics_referencing_event(*, project_id: int, match: EventMatch, limi
         ExperimentSavedMetric.objects.filter(team__project_id=project_id)
         .filter(jsonb_path_exists("query", _METRIC_JSONPATH, match.jsonpath_vars()))
         .order_by("-created_at", "id")
-        .values("id", "team_id", "name", "created_at", "created_by_id")
+        .values(*REFERENCING_RESOURCE_FIELDS)
     )
-    return [_to_resource(row) for row in rows[:limit]]
-
-
-def _to_resource(row: dict) -> ReferencingResource:
-    return ReferencingResource(
-        id=str(row["id"]),
-        url_id=str(row["id"]),
-        team_id=row["team_id"],
-        name=row["name"],
-        created_at=row["created_at"],
-        created_by_id=row["created_by_id"],
-    )
+    return [ReferencingResource.from_row(row) for row in rows[:limit]]
