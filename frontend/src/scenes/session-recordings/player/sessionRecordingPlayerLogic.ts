@@ -1486,6 +1486,9 @@ function canUseFullscreenApi(element: HTMLElement): boolean {
     return !!document.fullscreenEnabled && typeof element.requestFullscreen === 'function'
 }
 
+// The popover attribute does not identify a player, because other code can use a popover.
+const PLAYER_FILLS_WINDOW_ATTRIBUTE = 'data-replay-player-fills-window'
+
 // The browser hides an element that has the popover attribute and is not shown, so only a shown element has it.
 function fillWindowWithElement(element: HTMLElement): void {
     if (typeof element.showPopover !== 'function' || element.hasAttribute('popover')) {
@@ -1494,6 +1497,7 @@ function fillWindowWithElement(element: HTMLElement): void {
     element.setAttribute('popover', 'manual')
     try {
         element.showPopover()
+        element.setAttribute(PLAYER_FILLS_WINDOW_ATTRIBUTE, '')
     } catch {
         element.removeAttribute('popover')
     }
@@ -1505,6 +1509,13 @@ function elementFillsWindow(element: HTMLElement): boolean {
 
 function stopFillingWindowWithElement(element: HTMLElement): void {
     element.removeAttribute('popover')
+    element.removeAttribute(PLAYER_FILLS_WINDOW_ATTRIBUTE)
+}
+
+// document.fullscreenElement stays null while a player fills the window as a popover, so a parent that must not
+// remount a full screen player calls this function too.
+export function isPlayerFillingWindow(): boolean {
+    return document.querySelector(`[${PLAYER_FILLS_WINDOW_ATTRIBUTE}]`) !== null
 }
 
 function debugReplayContextProviderId(props: SessionRecordingPlayerLogicProps): string {

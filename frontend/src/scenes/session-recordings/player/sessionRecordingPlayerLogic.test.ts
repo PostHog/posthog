@@ -49,6 +49,7 @@ import {
     findNewEvents,
     findSegmentForTimestamp,
     INSTANT_SKIP_INACTIVITY_THRESHOLD_MS,
+    isPlayerFillingWindow,
     stripRrwebScriptShims,
 } from './sessionRecordingPlayerLogic'
 import { markLoaded } from './snapshot-store/test-utils'
@@ -454,6 +455,7 @@ describe('sessionRecordingPlayerLogic', () => {
             delete (document as any).fullscreenElement
             delete (document as any).fullscreenEnabled
             delete (document as any).exitFullscreen
+            document.body.replaceChildren()
         })
 
         it.each([
@@ -503,7 +505,7 @@ describe('sessionRecordingPlayerLogic', () => {
             { given: 'has the Fullscreen API', fullscreenEnabled: true, popover: null, native: true },
             { given: 'has no Fullscreen API', fullscreenEnabled: false, popover: 'manual', native: false },
         ])('the full screen toggle works when the browser $given', async (testCase) => {
-            const playerElement = document.createElement('div')
+            const playerElement = document.body.appendChild(document.createElement('div'))
             let fullscreenElement: Element | null = null
             playerElement.requestFullscreen = async () => {
                 fullscreenElement = playerElement
@@ -533,10 +535,12 @@ describe('sessionRecordingPlayerLogic', () => {
             await expectLogic(logic, () => logic.actions.setIsFullScreen(true)).toFinishAllListeners()
             expect(playerElement.getAttribute('popover')).toBe(testCase.popover)
             expect(document.fullscreenElement).toBe(testCase.native ? playerElement : null)
+            expect(isPlayerFillingWindow()).toBe(!testCase.native)
 
             await expectLogic(logic, () => logic.actions.setIsFullScreen(false)).toFinishAllListeners()
             expect(playerElement.hasAttribute('popover')).toBe(false)
             expect(document.fullscreenElement).toBeNull()
+            expect(isPlayerFillingWindow()).toBe(false)
         })
     })
 
