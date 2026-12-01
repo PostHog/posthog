@@ -50,7 +50,9 @@ class SteamSource(SimpleSource[SteamSourceConfig]):
                 "The `friends` table needs a public friend list.\n\n"
                 "The tables identify each player by an opaque key. They hold no Steam ID, name, or location.\n\n"
                 "Steam reports playtime totals, not sessions. Sync the `playtime_snapshots` table daily and "
-                "subtract consecutive days to get the time played on each day."
+                "subtract consecutive days to get the time played on each day.\n\n"
+                "The `player_achievements`, `player_stats` and `game_schema` tables make one Steam request for each game. "
+                "Steam allows each key 100,000 requests a day, so sync these tables less often for many players."
             ),
             iconPath="/static/services/steam.png",
             fields=cast(

@@ -220,6 +220,15 @@ def _player_achievements(
                 yield rows
 
 
+def _float(value: Any) -> float | None:
+    # Steam sends a percentage as a string, for example "49.5", and a stat as an integer or a float.
+    # One type keeps each column the same in every batch.
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
 def _player_stats(
     session: Session, api_key: str, team_id: int, steam_ids: list[str], logger: FilteringBoundLogger
 ) -> Iterator[list[dict[str, Any]]]:
@@ -300,15 +309,6 @@ def _current_players(session: Session, api_key: str, steam_ids: list[str]) -> It
         count = (_json(response).get("response") or {}).get("player_count")
         if count is not None:
             yield [{"app_id": app_id, "player_count": count, "captured_at": captured_at}]
-
-
-def _float(value: Any) -> float | None:
-    # Steam sends a percentage as a string, for example "49.5", and a stat as an integer or a float.
-    # One type keeps each column the same in every batch.
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return None
 
 
 def _global_achievement_percentages(
