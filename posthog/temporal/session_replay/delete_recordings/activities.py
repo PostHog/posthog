@@ -30,8 +30,6 @@ from posthog.temporal.session_replay.delete_recordings.types import (
     LoadChunkInput,
     LoadRecordingError,
     LoadRecordingsPage,
-    PurgeDeletedMetadataInput,
-    PurgeDeletedMetadataResult,
     RecordingsWithPersonInput,
     RecordingsWithQueryInput,
     RecordingsWithTeamInput,
@@ -143,55 +141,6 @@ async def load_recordings_with_query(input: RecordingsWithQueryInput) -> LoadRec
 
     logger.info("Loaded session IDs page", session_count=len(session_ids), has_more=next_cursor is not None)
     return LoadRecordingsPage(session_ids=session_ids, next_cursor=next_cursor)
-
-
-@activity.defn(name="purge-deleted-metadata")
-async def purge_deleted_metadata(input: PurgeDeletedMetadataInput) -> PurgeDeletedMetadataResult:
-    """Purge metadata from ClickHouse for recordings that have been deleted.
-
-    This runs nightly to clean up metadata.
-    Uses lightweight DELETE to remove rows where is_deleted=1 and older than the grace period.
-    The grace period provides a safety buffer for recovery if needed.
-    """
-    from posthog.settings.data_stores import CLICKHOUSE_CLUSTER
-
-    started_at = datetime.now(UTC)
-    logger = LOGGER.bind()
-    logger.info(
-        "Starting metadata purge for deleted recordings",
-        grace_period_days=input.grace_period_days,
-    )
-
-    query_id = str(uuid4())
-
-    if not (1 <= input.grace_period_days <= 365):
-        raise ValueError(f"grace_period_days must be between 1 and 365, got {input.grace_period_days}")
-
-    delete_query = f"""
-        DELETE FROM sharded_session_replay_events
-        ON CLUSTER '{CLICKHOUSE_CLUSTER}'
-        WHERE is_deleted = 1
-          AND _timestamp < now() - INTERVAL {{grace_period_days:Int32}} DAY
-    """
-
-    logger.info("Executing delete query", query_id=query_id)
-    async with get_client() as client:
-        await client.execute_query(
-            delete_query,
-            query_id=query_id,
-            query_parameters={"grace_period_days": input.grace_period_days},
-        )
-
-    completed_at = datetime.now(UTC)
-    logger.info(
-        "Metadata purge completed",
-        duration_seconds=(completed_at - started_at).total_seconds(),
-    )
-
-    return PurgeDeletedMetadataResult(
-        started_at=started_at,
-        completed_at=completed_at,
-    )
 
 
 @activity.defn(name="delete-recordings")

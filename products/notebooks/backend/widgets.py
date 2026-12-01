@@ -26,7 +26,14 @@ from products.notebooks.backend.models import (
     NotebookNodeRun,
     NotebookWidgetInstance,
 )
-from products.notebooks.backend.sql_v2 import SQLV2KernelNotRunning, SQLV2PageError, fetch_sql_v2_page
+from products.notebooks.backend.sql_v2 import (
+    DELIVERY_DIRECT,
+    RESULT_CACHE_ROWS,
+    SQLV2KernelNotRunning,
+    SQLV2PageError,
+    fetch_sql_v2_page,
+)
+from products.notebooks.backend.sql_v2_direct import sync_direct_run
 from products.notebooks.backend.sql_v2_state import extract_cells, get_dataframe_owners
 from products.notebooks.backend.temporal.client import start_widget_generation_workflow
 from products.notebooks.backend.util import (
@@ -266,7 +273,7 @@ def normalize_widget_inputs(inputs: list[str]) -> list[str]:
     return normalized
 
 
-def _widget_node_ids(content: object) -> set[str]:
+def widget_node_ids(content: object) -> set[str]:
     node_ids: set[str] = set()
     markdown = _get_markdown_notebook_markdown(content)
     if markdown is not None:
@@ -291,7 +298,7 @@ def _widget_node_ids(content: object) -> set[str]:
 def assert_widget_node_exists(notebook: Notebook, node_id: str) -> None:
     if len(node_id) > MAX_WIDGET_NODE_ID_LENGTH:
         raise WidgetError("This widget identifier is invalid.", "invalid_node_id")
-    if node_id in _widget_node_ids(notebook.content):
+    if node_id in widget_node_ids(notebook.content):
         return
     raise WidgetError("This generated widget is no longer in the notebook.", "node_not_found")
 
@@ -1807,6 +1814,15 @@ def _bounded_rows(
     }
 
 
+def widget_source_name(instance: NotebookWidgetInstance, contract_item: dict) -> str:
+    slot = contract_item["slot"]
+    bindings = instance.input_bindings if isinstance(instance.input_bindings, dict) else {}
+    binding = bindings.get(slot)
+    if isinstance(binding, dict) and isinstance(binding.get("source"), str):
+        return binding["source"]
+    return str(contract_item.get("sourceName") or slot)
+
+
 def read_widget_frame(
     *,
     notebook: Notebook,
@@ -1826,13 +1842,9 @@ def read_widget_frame(
     )
     if contract_item is None:
         raise WidgetError("This dataframe is not available to this widget version.", "frame_not_allowed")
+    source_name = widget_source_name(instance, contract_item)
     bindings = instance.input_bindings if isinstance(instance.input_bindings, dict) else {}
     binding = bindings.get(frame_name)
-    source_name = (
-        str(binding.get("source"))
-        if isinstance(binding, dict) and isinstance(binding.get("source"), str)
-        else str(contract_item.get("sourceName") or frame_name)
-    )
     owners = _dataframe_owners(notebook)
     node_id_for_frame = owners.get(source_name)
     if node_id_for_frame is None:
@@ -1860,7 +1872,39 @@ def read_widget_frame(
             f"Widget data is limited to {MAX_FRAME_TOTAL_ROWS:,} rows per dataframe.",
             "frame_row_limit",
         )
+    if limit == 0:
+        return WidgetFrameRead(
+            frame={
+                "sourceNodeId": node_id_for_frame,
+                **_bounded_rows(
+                    name=frame_name,
+                    run_id=run.id,
+                    columns=columns,
+                    candidates=[],
+                    total_row_count=total_row_count,
+                    offset=offset,
+                ),
+            }
+        )
     page_limit = min(max(limit, 1), MAX_FRAME_PAGE_ROWS, MAX_FRAME_TOTAL_ROWS - offset)
+    if envelope.get("delivery") == DELIVERY_DIRECT and envelope.get("has_more"):
+        rows = sync_direct_run(run)
+        if rows is None:
+            raise WidgetConflictError(
+                f'Re-run the cell that creates "{source_name}" to reload its SQL results.',
+                "frame_page_unavailable",
+            )
+        frame = _bounded_rows(
+            name=frame_name,
+            run_id=run.id,
+            columns=columns,
+            candidates=rows[offset : offset + page_limit],
+            total_row_count=len(rows),
+            offset=offset,
+        )
+        # The cached SQL row ceiling cannot prove that the query result is complete.
+        frame["truncated"] = frame["truncated"] or len(rows) >= RESULT_CACHE_ROWS
+        return WidgetFrameRead(frame={**frame, "sourceNodeId": node_id_for_frame})
     first_page = envelope.get("first_page")
     candidates: object
     requested_end = min(offset + page_limit, total_row_count)
@@ -1878,12 +1922,15 @@ def read_widget_frame(
         if isinstance(page, dict) and isinstance(page.get("row_count"), int):
             total_row_count = page["row_count"]
     return WidgetFrameRead(
-        frame=_bounded_rows(
-            name=frame_name,
-            run_id=run.id,
-            columns=columns,
-            candidates=candidates,
-            total_row_count=total_row_count,
-            offset=offset,
-        )
+        frame={
+            "sourceNodeId": node_id_for_frame,
+            **_bounded_rows(
+                name=frame_name,
+                run_id=run.id,
+                columns=columns,
+                candidates=candidates,
+                total_row_count=total_row_count,
+                offset=offset,
+            ),
+        }
     )
