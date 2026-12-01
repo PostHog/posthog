@@ -304,6 +304,7 @@ class TestLazyJoinManifest(SimpleTestCase):
             "persons",
             "persons_pdi",
             "persons_revenue_analytics",
+            "replay_scanner_sweep_state",
             "replay_to_console_logs",
             "replay_to_events",
             "replay_to_sessions_v1",

@@ -16,7 +16,7 @@ from temporalio.exceptions import ApplicationError, WorkflowAlreadyStartedError
 from posthog.hogql.errors import QueryError, TableAccessDeniedError
 
 from posthog.errors import wrap_clickhouse_query_error
-from posthog.models import Organization, Team, User
+from posthog.models import Organization, User
 from posthog.redis import get_client
 from posthog.temporal.session_replay.rasterize_recording.activities.stuck_counter import (
     STUCK_SESSION_THRESHOLD,
@@ -26,6 +26,7 @@ from posthog.temporal.session_replay.rasterize_recording.activities.stuck_counte
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.replay_vision.backend import quota
 from products.replay_vision.backend.billing import observation_credits_for_model
+from products.replay_vision.backend.capacity import InFlight, in_flight_headroom
 from products.replay_vision.backend.core.constants import (
     MAX_IN_FLIGHT_APPLIES_PER_SCANNER,
     MAX_IN_FLIGHT_APPLIES_PER_TEAM,
@@ -72,7 +73,6 @@ from products.replay_vision.backend.temporal.constants import (
     PRIMING_LOOKBACK,
     PRIMING_SCAN_SESSIONS,
     SWEEP_READ_BUDGET_BYTES_24H,
-    in_flight_headroom,
 )
 from products.replay_vision.backend.temporal.snapshots import BackfillScannerSnapshot
 from products.replay_vision.backend.temporal.sweep_cadence import (
@@ -92,6 +92,7 @@ from products.replay_vision.backend.temporal.sweep_types import (
 from products.replay_vision.backend.temporal.sweep_workflow import SweepScannerWorkflow
 from products.replay_vision.backend.tests.helpers import (
     create_experiment,
+    make_scanner,
     seed_scanner_spend,
     snapshot_for,
     unsynced_allowance,
@@ -139,19 +140,8 @@ _WITHIN_DEEP_INTERVAL = DEEP_SWEEP_INTERVAL - dt.timedelta(hours=1)
 
 
 def _make_scanner(**overrides) -> ReplayScanner:
-    org = Organization.objects.create(name="vision-sweep-test-org")
-    team = Team.objects.create(organization=org, name="vision-sweep-test-team")
-    defaults: dict[str, Any] = {
-        "team": team,
-        "name": "sweep-scanner",
-        "scanner_type": ScannerType.MONITOR,
-        "scanner_config": {"prompt": "p"},
-        "model": ScannerModel.GEMINI_3_8_FLASH,
-        # Primed by default so only the priming-specific tests exercise the one-off pass.
-        "primed_at": timezone.now(),
-    }
-    defaults.update(overrides)
-    return ReplayScanner.objects.create(**defaults)
+    # Primed by default so only the priming-specific tests exercise the one-off pass.
+    return make_scanner(**{"name": "sweep-scanner", "primed_at": timezone.now(), **overrides})
 
 
 def _settle_edit_clock(scanner: ReplayScanner) -> None:
@@ -1851,7 +1841,8 @@ _TEAM_SCHEDULED_CAP = MAX_IN_FLIGHT_APPLIES_PER_TEAM - ON_DEMAND_RESERVED_TEAM_S
 def test_in_flight_headroom_takes_the_tighter_cap_minus_the_on_demand_reserve(
     scanner_in_flight: int, team_in_flight: int, expected_headroom: int
 ) -> None:
-    assert max(0, in_flight_headroom(scanner_in_flight, team_in_flight)) == expected_headroom
+    in_flight = InFlight(team=team_in_flight, scanner=scanner_in_flight)
+    assert max(0, in_flight_headroom(in_flight, scheduled=True)) == expected_headroom
 
 
 # SweepScannerWorkflow (mocked-Temporal)

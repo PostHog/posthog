@@ -642,6 +642,9 @@ jobs:
                   echo "path=$path" >> "$GITHUB_OUTPUT"
                   cat "$path"
 
+            # GitHub refuses to let an App create the release branch at a commit whose workflow files differ
+            # from master's without the workflows permission, and master often changes workflows while the
+            # release waits for approval.
             - name: Get the hog releaser token
               id: app-token
               uses: actions/create-github-app-token@1b10c78c7865c340bc4f6099eb2f838309f1e8c3 # v3.1.1
@@ -650,6 +653,7 @@ jobs:
                   private-key: ${{ secrets.GH_APP_POSTHOG_HOG_RELEASER_PRIVATE_KEY }}
                   permission-contents: write
                   permission-pull-requests: write
+                  permission-workflows: write
 
             - name: Check for remaining changesets
               id: recheck-changesets
