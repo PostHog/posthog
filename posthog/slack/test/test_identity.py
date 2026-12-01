@@ -1,4 +1,4 @@
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 from django.core.cache import cache
 from django.test import SimpleTestCase
@@ -95,3 +95,20 @@ class TestSlackProfileByEmailWorkspaceNamespacing(SimpleTestCase):
 
         entry = next(log for log in logs if log["event"] == "slack_profile_lookup_failed")
         assert "ada@example.com" not in str(entry)
+
+    def test_cache_errors_during_a_lookup_do_not_log_the_email(self) -> None:
+        client = _client_resolving_email("Ada", "https://example.com/ada.png")
+
+        with (
+            patch.object(cache, "get", side_effect=Exception("redis down")),
+            patch.object(cache, "set", side_effect=Exception("redis down")),
+            capture_logs() as logs,
+        ):
+            resolve_slack_profile_by_email(client, "ada@example.com", workspace="T_A")
+
+        cache_errors = [log for log in logs if log["event"].startswith("slack_identity_cache_")]
+        assert {log["event"] for log in cache_errors} == {
+            "slack_identity_cache_get_error",
+            "slack_identity_cache_set_error",
+        }
+        assert "ada@example.com" not in str(cache_errors)
