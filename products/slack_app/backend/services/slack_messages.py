@@ -255,15 +255,42 @@ def flatten_block_text(node: Any) -> list[str]:
         # `context` blocks can carry useful labels — recurse into `elements` only.
         if node.get("type") == "context":
             return flatten_block_text(node.get("elements"))
-        # Skip interactive/decorative blocks that carry no information for the agent.
-        if node.get("type") in ("actions", "divider", "image"):
+        # A card often keeps its key link (a trace, a report) only in a button, and Slack's
+        # fallback `text` names the button without its URL. So keep link buttons and drop
+        # every other interactive element.
+        if node.get("type") == "actions":
+            return _link_buttons_text(node.get("elements"))
+        if node.get("type") in ("divider", "image"):
             return []
         out = []
         for key in ("text", "fields", "elements", "title", "pretext", "fallback"):
             if key in node:
                 out.extend(flatten_block_text(node[key]))
+        # A section's `accessory`, and the `actions` list of a legacy attachment.
+        out.extend(_link_buttons_text([node.get("accessory")]))
+        out.extend(_link_buttons_text(node.get("actions")))
         return out
     return []
+
+
+def _link_buttons_text(elements: Any) -> list[str]:
+    """The link buttons among ``elements`` as ``<url|label>``, the link markup the thread text uses."""
+    if not isinstance(elements, list):
+        return []
+    out: list[str] = []
+    for element in elements:
+        if not isinstance(element, dict) or element.get("type") != "button":
+            continue
+        url = element.get("url")
+        if not isinstance(url, str) or not url.strip():
+            continue
+        # Block Kit wraps the label in a text object; a legacy attachment action gives a plain string.
+        label = element.get("text")
+        if isinstance(label, dict):
+            label = label.get("text")
+        label = label.strip() if isinstance(label, str) else ""
+        out.append(f"<{url.strip()}|{label}>" if label else f"<{url.strip()}>")
+    return out
 
 
 def extract_message_text(msg: dict) -> str:

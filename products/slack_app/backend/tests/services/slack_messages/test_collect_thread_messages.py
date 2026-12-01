@@ -76,21 +76,58 @@ class TestFlattenBlockText:
                 },
                 ["hello world"],
             ),
+            (
+                "section_link_button_accessory",
+                {
+                    "type": "section",
+                    "text": {"type": "mrkdwn", "text": "New report"},
+                    "accessory": {
+                        "type": "button",
+                        "text": {"type": "plain_text", "text": "Open"},
+                        "url": "https://example.com/report/7",
+                    },
+                },
+                ["New report", "<https://example.com/report/7|Open>"],
+            ),
+            (
+                "link_button_without_label",
+                {"type": "actions", "elements": [{"type": "button", "url": "https://example.com/r/1"}]},
+                ["<https://example.com/r/1>"],
+            ),
+            (
+                "legacy_attachment_actions",
+                {
+                    "fallback": "Build failed",
+                    "actions": [
+                        {"type": "button", "text": "View build", "url": "https://example.com/build/3"},
+                        {"type": "button", "text": "Retry", "name": "retry", "value": "3"},
+                    ],
+                },
+                ["Build failed", "<https://example.com/build/3|View build>"],
+            ),
         ]
     )
     def test_flatten_cases(self, _name: str, node, expected: list[str]) -> None:
         assert flatten_block_text(node) == expected
 
-    def test_skips_actions_and_dividers(self) -> None:
+    def test_keeps_link_buttons_and_skips_other_interactive_blocks(self) -> None:
         blocks = [
             {"type": "header", "text": {"type": "plain_text", "text": "Title"}},
             {"type": "divider"},
             {
                 "type": "actions",
-                "elements": [{"type": "button", "text": {"type": "plain_text", "text": "Click me"}}],
+                "elements": [
+                    {"type": "button", "text": {"type": "plain_text", "text": "Click me"}, "action_id": "click"},
+                    {
+                        "type": "button",
+                        "text": {"type": "plain_text", "text": "View trace"},
+                        "url": "https://example.com/trace/1",
+                    },
+                    {"type": "static_select", "action_id": "pick", "options": []},
+                ],
             },
         ]
-        assert flatten_block_text(blocks) == ["Title"]
+        assert flatten_block_text(blocks) == ["Title", "<https://example.com/trace/1|View trace>"]
 
 
 class TestExtractMessageText:
@@ -215,6 +252,32 @@ class TestExtractMessageText:
                     ],
                 },
                 "🔴 Alert firing\nvalue 42 exceeded threshold 10",
+            ),
+            (
+                "card_link_buttons_kept_beside_fallback_text",
+                {
+                    "text": "Bad rating View details button Contact button",
+                    "blocks": [
+                        {"type": "section", "text": {"type": "mrkdwn", "text": "Bad rating"}},
+                        {
+                            "type": "actions",
+                            "elements": [
+                                {
+                                    "type": "button",
+                                    "text": {"type": "plain_text", "text": "View details"},
+                                    "url": "https://example.com/details/abc",
+                                },
+                                {
+                                    "type": "button",
+                                    "text": {"type": "plain_text", "text": "Contact"},
+                                    "url": "mailto:someone@example.com",
+                                },
+                            ],
+                        },
+                    ],
+                },
+                "Bad rating View details button Contact button\nBad rating\n"
+                "<https://example.com/details/abc|View details>\n<mailto:someone@example.com|Contact>",
             ),
             (
                 "no_content_returns_empty",
