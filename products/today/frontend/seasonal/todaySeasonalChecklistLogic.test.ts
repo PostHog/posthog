@@ -1,6 +1,8 @@
 import { waitFor } from '@testing-library/react'
 import { router } from 'kea-router'
 
+import { toast } from '@posthog/quill'
+
 import { removeProjectIdIfPresent } from 'lib/utils/kea-router'
 import { urls } from 'scenes/urls'
 
@@ -11,6 +13,11 @@ import { initKeaTests } from '~/test/init'
 
 import type { SeasonalChecklistApi } from '../generated/api.schemas'
 import { todaySeasonalChecklistLogic } from './todaySeasonalChecklistLogic'
+
+jest.mock('@posthog/quill', () => ({
+    ...jest.requireActual('@posthog/quill'),
+    toast: Object.assign(jest.fn(), { error: jest.fn() }),
+}))
 
 const checklist: SeasonalChecklistApi = {
     campaign: 'test-campaign',
@@ -154,5 +161,38 @@ describe('todaySeasonalChecklistLogic', () => {
 
         await waitFor(() => expect(logic.values.completedKeys).toEqual([]))
         logic.unmount()
+    })
+
+    it('shows the checklist again when Undo finishes after the checklist came back', async () => {
+        let releaseSaves: () => void = () => {}
+        const savesReleased = new Promise<void>((resolve) => {
+            releaseSaves = resolve
+        })
+        useMocks({
+            put: {
+                '/api/projects/:team_id/today/seasonal_checklist/progress/': async ({ request }) => {
+                    const body = (await request.json()) as { dismissed: boolean }
+                    if (!body.dismissed) {
+                        await savesReleased
+                    }
+                    return [200, body]
+                },
+            },
+        })
+        const first = todaySeasonalChecklistLogic({ checklist })
+        first.mount()
+        first.actions.dismissChecklist()
+        const undo = (toast as unknown as jest.Mock).mock.calls.at(-1)[0].action.onClick
+        first.unmount()
+
+        undo()
+        const again = todaySeasonalChecklistLogic({ checklist: { ...checklist, dismissed: true } })
+        again.mount()
+        const hiddenWhileSaving = again.values.dismissed
+        releaseSaves()
+
+        await waitFor(() => expect(again.values.dismissed).toBe(false))
+        expect(hiddenWhileSaving).toBe(true)
+        again.unmount()
     })
 })

@@ -53,5 +53,9 @@ def delete_for_teams(team_ids: list[int]) -> None:
     TodaySeasonalProgress.objects.unscoped().filter(team_id__in=team_ids).delete()
 
 
+def delete_for_user(user_id: int) -> None:
+    TodaySeasonalProgress.objects.unscoped().filter(user_id=user_id).delete()
+
+
 def _canonical(team: Team) -> int:
     return team.parent_team_id or team.id

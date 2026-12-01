@@ -31,7 +31,7 @@ from products.today.backend.logic.seasonal_campaigns import (
     resolve_choices,
 )
 from products.today.backend.logic.seasonal_rules import Facts, KeyInsight, RuleResult, evaluate, select
-from products.today.backend.models import TodayPulsePins
+from products.today.backend.models import TodayPulsePins, TodaySeasonalProgress
 
 CHECKLIST_MODULE = "products.today.backend.logic.seasonal_checklist"
 
@@ -379,6 +379,16 @@ class TestSeasonalChecklistAPI(APIBaseTest):
             status.HTTP_403_FORBIDDEN,
             status.HTTP_403_FORBIDDEN,
         )
+
+    def test_deleting_a_user_removes_only_their_progress(self) -> None:
+        self._progress("put", campaign="winter-2026", completed_keys=["first"], dismissed=False)
+        leaving = User.objects.create_and_join(self.organization, "today-leaving@example.com", "password")
+        self.client.force_login(leaving)
+        self._progress("put", campaign="winter-2026", completed_keys=["second"], dismissed=True)
+
+        leaving.delete()
+
+        assert sorted(TodaySeasonalProgress.objects.unscoped().values_list("user_id", flat=True)) == [self.user.id]
 
     def test_a_read_only_token_cannot_save_progress(self) -> None:
         raw_key = "today_read_only_key"

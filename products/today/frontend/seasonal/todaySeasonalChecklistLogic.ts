@@ -86,7 +86,7 @@ export interface todaySeasonalChecklistLogicActions {
     openChecklist: () => {
         value: true
     }
-    progressNotSaved: (
+    progressSynced: (
         completedKeys: string[],
         dismissed: boolean
     ) => {
@@ -162,7 +162,7 @@ export const todaySeasonalChecklistLogic: LogicWrapper<todaySeasonalChecklistLog
             toggleChoices: (key: string) => ({ key }),
             dismissChecklist: true,
             restoreChecklist: true,
-            progressNotSaved: (completedKeys: string[], dismissed: boolean) => ({ completedKeys, dismissed }),
+            progressSynced: (completedKeys: string[], dismissed: boolean) => ({ completedKeys, dismissed }),
         }),
         reducers(({ props }) => {
             return {
@@ -188,7 +188,7 @@ export const todaySeasonalChecklistLogic: LogicWrapper<todaySeasonalChecklistLog
                     {
                         setItemDone: (state, { key, done }) =>
                             done ? (state.includes(key) ? state : [...state, key]) : state.filter((k) => k !== key),
-                        progressNotSaved: (_, { completedKeys }) => completedKeys,
+                        progressSynced: (_, { completedKeys }) => completedKeys,
                     },
                 ],
                 dismissed: [
@@ -196,7 +196,7 @@ export const todaySeasonalChecklistLogic: LogicWrapper<todaySeasonalChecklistLog
                     {
                         dismissChecklist: () => true,
                         restoreChecklist: () => false,
-                        progressNotSaved: (_, { dismissed }) => dismissed,
+                        progressSynced: (_, { dismissed }) => dismissed,
                     },
                 ],
             }
@@ -244,7 +244,7 @@ export const todaySeasonalChecklistLogic: LogicWrapper<todaySeasonalChecklistLog
                         cache.latest = cache.saved
                         todaySeasonalChecklistLogic
                             .findMounted(props)
-                            ?.actions.progressNotSaved(cache.saved.completedKeys, cache.saved.dismissed)
+                            ?.actions.progressSynced(cache.saved.completedKeys, cache.saved.dismissed)
                         toast.error({ title: "Couldn't save your checklist. Try again." })
                     }
                 })
@@ -302,9 +302,12 @@ export const todaySeasonalChecklistLogic: LogicWrapper<todaySeasonalChecklistLog
                                     mounted.actions.restoreChecklist()
                                     return
                                 }
-                                void send(teamId, { completedKeys, dismissed: false }).then(() =>
+                                void send(teamId, { completedKeys, dismissed: false }).then(() => {
+                                    todaySeasonalChecklistLogic
+                                        .findMounted(props)
+                                        ?.actions.progressSynced(completedKeys, false)
                                     todaySeasonalCampaignLogic.findMounted()?.actions.loadCampaign()
-                                )
+                                })
                             },
                         },
                     })
@@ -312,6 +315,10 @@ export const todaySeasonalChecklistLogic: LogicWrapper<todaySeasonalChecklistLog
                 restoreChecklist: () => {
                     void saveProgress()
                     capture(EVENTS.restored)
+                },
+                progressSynced: ({ completedKeys, dismissed }) => {
+                    cache.saved = { completedKeys, dismissed }
+                    cache.latest = cache.saved
                 },
             }
         }),
