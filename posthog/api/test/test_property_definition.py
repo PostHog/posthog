@@ -1181,6 +1181,7 @@ class TestPropertyDefinitionQuerySerializer(SimpleTestCase):
             ["defaults", {}],
             ["event with event_names", {"type": "event", "event_names": '["foo","bar"]'}],
             ["empty excluded_properties list", {"excluded_properties": "[]"}],
+            ["tags at the write limits", {"tags": json.dumps(["t" * 255] * 100)}],
             ["person", {"type": "person"}],
             ["group with valid index", {"type": "group", "group_type_index": 3}],
         ]
@@ -1196,6 +1197,8 @@ class TestPropertyDefinitionQuerySerializer(SimpleTestCase):
             ["excluded_properties not JSON", {"excluded_properties": "abc"}],
             ["excluded_properties not a list", {"excluded_properties": "1"}],
             ["excluded_properties with nested list", {"excluded_properties": '[["foo"]]'}],
+            ["more tags than a tag write allows", {"tags": json.dumps([f"t{i}" for i in range(101)])}],
+            ["tag name longer than a tag write allows", {"tags": json.dumps(["t" * 256])}],
             ["group type without index", {"type": "group"}],
             ["group_type_index above limit", {"type": "group", "group_type_index": 77}],
             ["negative group_type_index", {"type": "group", "group_type_index": -1}],

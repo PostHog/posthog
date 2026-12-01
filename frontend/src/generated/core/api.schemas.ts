@@ -8201,7 +8201,7 @@ export type PropertyDefinitionsListParams = {
      */
     search?: string
     /**
-     * JSON-encoded list of tag names. Keeps properties that carry any of them.
+     * JSON-encoded list of tag names, at most 100 names of up to 255 characters each. Keeps properties that carry any of them.
      * @minLength 1
      */
     tags?: string

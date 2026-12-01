@@ -23,7 +23,12 @@ from posthog.api.mixins import ValidatedRequest, validated_request
 from posthog.api.pagination import PrecountedLimitOffsetPagination
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.api.statement_timeout import statement_timeout
-from posthog.api.tagged_item import TaggedItemSerializerMixin, TaggedItemViewSetMixin
+from posthog.api.tagged_item import (
+    BULK_UPDATE_TAGS_MAX_TAGS,
+    TAG_NAME_MAX_LENGTH,
+    TaggedItemSerializerMixin,
+    TaggedItemViewSetMixin,
+)
 from posthog.api.utils import action
 from posthog.clickhouse.client import sync_execute
 from posthog.clickhouse.query_tagging import Feature, Product, tag_queries
@@ -355,7 +360,10 @@ class PropertyDefinitionQuerySerializer(serializers.Serializer):
     )
 
     tags = serializers.CharField(
-        help_text="JSON-encoded list of tag names. Keeps properties that carry any of them.",
+        help_text=(
+            "JSON-encoded list of tag names, at most 100 names of up to 255 characters each. "
+            "Keeps properties that carry any of them."
+        ),
         required=False,
     )
 
@@ -377,7 +385,13 @@ class PropertyDefinitionQuerySerializer(serializers.Serializer):
         return parse_json_encoded_list(value)
 
     def validate_tags(self, value: str) -> list[str]:
-        return parse_json_encoded_list(value)
+        tags = parse_json_encoded_list(value)
+        # Tag writes are capped at these sizes, so a longer list or name can match nothing and only costs the query.
+        if len(tags) > BULK_UPDATE_TAGS_MAX_TAGS:
+            raise ValidationError(f"At most {BULK_UPDATE_TAGS_MAX_TAGS} tags")
+        if any(len(tag) > TAG_NAME_MAX_LENGTH for tag in tags):
+            raise ValidationError(f"Tag names are at most {TAG_NAME_MAX_LENGTH} characters")
+        return tags
 
     def validate(self, attrs):
         type_ = attrs.get("type", "event")
