@@ -1,5 +1,6 @@
 from typing import Any
 
+from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError, CommandParser
 
 from posthog.integrations.mirror.purge import PurgePlan, plan_purge, purge_integration_mirror
@@ -44,10 +45,16 @@ class Command(BaseCommand):
         if options["dry_run"]:
             self.stdout.write("Dry run: enqueued nothing.")
             return
-        if plan.enabled_team_ids and not options["force"]:
+        if plan.blocked and not options["force"]:
             raise CommandError(
-                f"The rollout flag still enables {kind} for {len(plan.enabled_team_ids)} selected teams. "
+                f"The rollout flag still enables {kind} for {len(plan.enabled_team_ids)} selected teams, "
+                f"and could not be evaluated for {len(plan.unknown_team_ids)}. "
                 "Turn the kind off in the flag first, or pass --force."
+            )
+        if not settings.CREDENTIALS_SERVICE_URL:
+            self.stderr.write(
+                "CREDENTIALS_SERVICE_URL is empty in this process. "
+                "A worker with the same setting skips the purge and counts it as unconfigured."
             )
         task = purge_integration_mirror.delay(
             kind=kind, team_ids=None if plan.team_ids is None else list(plan.team_ids), force=options["force"]
@@ -71,5 +78,10 @@ class Command(BaseCommand):
             self.stdout.write(
                 f"The rollout flag still enables the kind for {len(plan.enabled_team_ids)} teams: {listed}"
             )
-        else:
-            self.stdout.write("The rollout flag enables the kind for none of the checked teams.")
+        if plan.unknown_team_ids:
+            listed = ", ".join(str(team_id) for team_id in plan.unknown_team_ids[:MAX_LISTED_TEAMS])
+            self.stdout.write(
+                f"The rollout flag could not be evaluated for {len(plan.unknown_team_ids)} teams: {listed}"
+            )
+        if not plan.blocked:
+            self.stdout.write("The rollout flag is off for the kind in every checked team.")

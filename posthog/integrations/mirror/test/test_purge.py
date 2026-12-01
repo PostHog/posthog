@@ -6,6 +6,7 @@ from posthog.test.base import BaseTest
 from unittest.mock import MagicMock, patch
 
 from django.core.management import CommandError, call_command
+from django.db import OperationalError
 from django.test import SimpleTestCase, override_settings
 
 import requests
@@ -16,13 +17,16 @@ from prometheus_client import REGISTRY
 from posthog.integrations import rollout
 from posthog.integrations.backend.fake_backend import FakeBackend
 from posthog.integrations.backend.service_transport import IntegrationServiceError, ServiceTransport
+from posthog.integrations.mirror import purge
 from posthog.integrations.mirror.purge import MAX_RETRIES, purge_integration_mirror, purge_kind
-from posthog.integrations.rollout import DUAL_WRITE_FLAG, reset_caches
+from posthog.integrations.rollout import DUAL_WRITE_FLAG, dual_write_kinds, reset_caches
 from posthog.integrations.test.credentials_service_stub import CredentialsServiceStub, write_signing_key
 from posthog.models import Team
 from posthog.models.integration import Integration
 
 URL = "http://credentials-service.test"
+# A flag payload that makes the fake flag evaluation raise.
+EVALUATION_FAILS = object()
 
 
 def _stub(test: SimpleTestCase) -> CredentialsServiceStub:
@@ -114,6 +118,10 @@ class TestPurgeKind(SimpleTestCase):
             ),
             ("not_an_object", [[1, 2]]),
             ("purged_missing", [{"legacy_ids": [], "next_after_legacy_id": None}]),
+            ("cursor_missing", [{"purged": 0, "legacy_ids": []}]),
+            ("purged_does_not_match_ids", [{"purged": 500, "legacy_ids": [], "next_after_legacy_id": None}]),
+            ("cursor_is_not_the_last_id", [{"purged": 2, "legacy_ids": [1, 2], "next_after_legacy_id": 1}]),
+            ("cursor_on_an_empty_page", [{"purged": 0, "legacy_ids": [], "next_after_legacy_id": 7}]),
             ("purged_is_a_bool", [{"purged": True, "legacy_ids": [], "next_after_legacy_id": None}]),
             ("legacy_ids_not_a_list", [{"purged": 0, "legacy_ids": None, "next_after_legacy_id": None}]),
             ("legacy_id_is_a_string", [{"purged": 1, "legacy_ids": ["1"], "next_after_legacy_id": None}]),
@@ -143,8 +151,9 @@ class TestPurgeIntegrationMirror(BaseTest):
         reset_caches()
         self.addCleanup(reset_caches)
         self.flag_payloads: dict[int, Any] = {}
+        self.sdk_disabled = False
         for name, value in (
-            ("setup", MagicMock(return_value=MagicMock(disabled=False))),
+            ("setup", MagicMock(side_effect=lambda: MagicMock(disabled=self.sdk_disabled))),
             ("get_feature_flag_result", MagicMock(side_effect=self._flag_result)),
             ("feature_flag_definitions", MagicMock(return_value=None)),
         ):
@@ -169,6 +178,8 @@ class TestPurgeIntegrationMirror(BaseTest):
 
     def _flag_result(self, _key: str, _distinct_id: str, **kwargs: Any) -> FeatureFlagResult:
         payload = self.flag_payloads.get(int(kwargs["groups"]["project"]))
+        if payload is EVALUATION_FAILS:
+            raise TimeoutError("flags API timed out")
         return FeatureFlagResult(
             key=DUAL_WRITE_FLAG, enabled=payload is not None, variant=None, payload=payload, reason=None
         )
@@ -210,16 +221,33 @@ class TestPurgeIntegrationMirror(BaseTest):
 
     @parameterized.expand(
         [
-            ("kind_enabled", {"kinds": ["slack"]}, []),
-            ("every_kind_enabled", {"kinds": ["*"]}, []),
-            ("named_team_enabled", {"kinds": ["slack"]}, ["--team", "ours"]),
+            ("kind_enabled", {"kinds": ["slack"]}, False, [], "for 1 selected teams, and could not be evaluated for 0"),
+            (
+                "every_kind_enabled",
+                {"kinds": ["*"]},
+                False,
+                [],
+                "for 1 selected teams, and could not be evaluated for 0",
+            ),
+            (
+                "named_team_enabled",
+                {"kinds": ["slack"]},
+                False,
+                ["--team", "ours"],
+                "for 1 selected teams, and could not be evaluated for 0",
+            ),
+            ("evaluation_fails", EVALUATION_FAILS, False, [], "for 0 selected teams, and could not be evaluated for 1"),
+            ("sdk_disabled", None, True, [], "for 0 selected teams, and could not be evaluated for 2"),
         ]
     )
-    def test_command_refuses_while_the_flag_enables_the_kind(self, _name: str, payload: Any, args: list[str]) -> None:
+    def test_command_refuses_unless_the_flag_is_known_off(
+        self, _name: str, payload: Any, sdk_disabled: bool, args: list[str], message: str
+    ) -> None:
         self.flag_payloads = {self.team.id: payload}
+        self.sdk_disabled = sdk_disabled
         before = dict(self.stub.mirrored)
 
-        with self.assertRaisesMessage(CommandError, "still enables slack for 1 selected teams"):
+        with self.assertRaisesMessage(CommandError, message):
             self._command(*(str(self.team.id) if arg == "ours" else arg for arg in args))
 
         assert self.stub.mirrored == before
@@ -238,6 +266,15 @@ class TestPurgeIntegrationMirror(BaseTest):
         assert f"team {self.team.id}: 1 rows" in output
         assert f"still enables the kind for 1 teams: {self.team.id}" in output
 
+    def test_command_reads_the_flag_past_a_cached_off_result(self) -> None:
+        assert dual_write_kinds(self.team.id) == frozenset()
+        self.flag_payloads = {self.team.id: {"kinds": ["slack"]}}
+
+        with self.assertRaisesMessage(CommandError, "for 1 selected teams"):
+            self._command()
+
+        assert self.ours in self.stub.mirrored
+
     @parameterized.expand([("not_forced", False), ("forced", True)])
     def test_task_checks_the_flag_again_unless_forced(self, _name: str, force: bool) -> None:
         self.flag_payloads = {self.team.id: {"kinds": ["slack"]}}
@@ -248,12 +285,26 @@ class TestPurgeIntegrationMirror(BaseTest):
 
     def test_task_does_nothing_without_a_service_url(self) -> None:
         before = dict(self.stub.mirrored)
+        runs = _runs("unconfigured")
 
         with override_settings(CREDENTIALS_SERVICE_URL=""):
             purge_integration_mirror.apply(kwargs={"kind": "slack"})
 
         assert self.stub.mirrored == before
         assert self.stub.purge_bodies == []
+        assert _runs("unconfigured") == runs + 1
+
+    @parameterized.expand([("retries_then_purges", 0, True, "retry"), ("gives_up", MAX_RETRIES, False, "gave_up")])
+    def test_task_on_a_database_failure_in_the_guard(self, _name: str, retries: int, purges: bool, result: str) -> None:
+        before = dict(self.stub.mirrored)
+        runs = _runs(result)
+        rows = purge.django_rows_by_team("slack", None)
+
+        with patch.object(purge, "django_rows_by_team", side_effect=[OperationalError("failover"), rows]):
+            purge_integration_mirror.apply(kwargs={"kind": "slack"}, retries=retries)
+
+        assert _runs(result) == runs + 1
+        assert set(self.stub.mirrored) == ({self.github} if purges else set(before))
 
     @parameterized.expand([("retries_then_purges", 0, True, "retry"), ("gives_up", MAX_RETRIES, False, "gave_up")])
     def test_task_on_an_unavailable_service(self, _name: str, retries: int, purges: bool, result: str) -> None:

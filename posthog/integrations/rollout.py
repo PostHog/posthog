@@ -146,6 +146,21 @@ def require_team_kinds(team_id: int) -> frozenset[str]:
     return _evaluate_and_cache(team)
 
 
+def confirmed_dual_write_kinds(team_ids: Iterable[int]) -> dict[int, frozenset[str] | None]:
+    """`dual_write_kinds_for_teams` for a check that must fail closed, such as the guard of a purge.
+
+    It skips the cache, so a flag change shows at once. A team whose flag could not be evaluated,
+    also because the SDK is disabled in this process, maps to None. A team that does not exist maps
+    to no kinds.
+    """
+    ids = list(dict.fromkeys(team_ids))
+    teams = _load_teams(ids)
+    return {
+        team_id: NO_KINDS if team_id not in teams else _evaluate(teams[team_id], disabled_sdk_is_off=False)
+        for team_id in ids
+    }
+
+
 def reset_caches() -> None:
     _cache.clear()
 
@@ -156,12 +171,21 @@ def _load_teams(team_ids: list[int]) -> dict[int, _TeamIdentity]:
 
 
 def _evaluate_and_cache(team: _TeamIdentity) -> frozenset[str]:
+    # A disabled SDK (tests, opted-out installs, self-capture) never evaluates flags. That is off,
+    # not a failure, so it is cached and not counted.
+    kinds = _evaluate(team, disabled_sdk_is_off=True)
+    if kinds is None:
+        # Not cached, so that one failure does not turn the dual write off for the whole TTL.
+        return NO_KINDS
+    _cache.put(team.id, kinds)
+    return kinds
+
+
+def _evaluate(team: _TeamIdentity, *, disabled_sdk_is_off: bool) -> frozenset[str] | None:
+    """The kinds of the team, or None when the flag could not be evaluated."""
     try:
-        # A disabled SDK (tests, opted-out installs, self-capture) never evaluates flags. That is off,
-        # not a failure, so it is cached and not counted.
         if posthoganalytics.setup().disabled:
-            _cache.put(team.id, NO_KINDS)
-            return NO_KINDS
+            return NO_KINDS if disabled_sdk_is_off else None
         result = posthoganalytics.get_feature_flag_result(
             DUAL_WRITE_FLAG,
             str(team.uuid),
@@ -187,7 +211,6 @@ def _evaluate_and_cache(team: _TeamIdentity) -> frozenset[str]:
             return _evaluation_failed(team, "NoResult")
     # The payload of the flag's `false` result must not enable a team outside the rollout.
     if result is None or not result.enabled:
-        _cache.put(team.id, NO_KINDS)
         return NO_KINDS
     payload = result.payload
     kinds = _parse_kinds(payload)
@@ -199,7 +222,6 @@ def _evaluate_and_cache(team: _TeamIdentity) -> frozenset[str]:
             payload_type=type(payload).__name__,
         )
         kinds = NO_KINDS
-    _cache.put(team.id, kinds)
     return kinds
 
 
@@ -216,8 +238,7 @@ def _flag_off_everywhere() -> bool:
     return definition is None or bool(definition.get("deleted")) or not definition.get("active")
 
 
-def _evaluation_failed(team: _TeamIdentity, error_type: str) -> frozenset[str]:
-    # Not cached, so that one failure does not turn the dual write off for the whole TTL.
+def _evaluation_failed(team: _TeamIdentity, error_type: str) -> None:
     FLAG_ERRORS.inc()
     logger.warning(
         "integrations_service_rollout_flag_failed",
@@ -225,7 +246,7 @@ def _evaluation_failed(team: _TeamIdentity, error_type: str) -> frozenset[str]:
         flag=DUAL_WRITE_FLAG,
         error_type=error_type,
     )
-    return NO_KINDS
+    return None
 
 
 def _parse_kinds(payload: object) -> frozenset[str] | None:

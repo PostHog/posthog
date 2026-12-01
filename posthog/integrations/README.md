@@ -279,6 +279,11 @@ To roll back a kind:
    The command enqueues the `purge_integration_mirror` task on the `integrations` Celery queue, because only the worker deployment can sign a purge.
    The task deletes the copies page by page through `POST /v1/integrations/mirror/purge`.
 4. Watch `integrations_mirror_purge_runs_total{kind, result}` and `integrations_mirror_purge_rows_total{kind}`.
+5. Wait 30 minutes after step 1, then run step 3 again.
+   A mirror task that was queued or waiting for a retry before step 1 can still send a row, and the service then stores a new copy or tombstone.
+   The retries of one mirror task end within about 21 minutes (8 retries, at most 10 minutes apart).
+   The second run must purge 0 copies: `integrations_mirror_purge_rows_total{kind}` must not rise, and the task log `integration_mirror_purge_finished` must show `purged=0`.
+   If it purged copies, wait 30 minutes and run it again.
 
 The selected teams:
 
@@ -287,20 +292,22 @@ The selected teams:
 - With `--team <id>` (repeat it for more teams), the task purges the copies of those teams only, and the flag check covers those teams only.
 
 The command and the task refuse to purge when the flag still enables the kind for a selected team.
+They also refuse when the flag cannot be evaluated for a selected team, for example during a flags outage or when the PostHog SDK is disabled in that process.
+This check reads the flag without the 60-second cache.
 `--force` skips that check. Use it only when you know that the flag value is wrong.
 A team with only tombstones in the service is not in the flag check without `--team`.
 
-| `result`     | Meaning                                                                                      |
-| ------------ | -------------------------------------------------------------------------------------------- |
-| `complete`   | The service answered its last page                                                           |
-| `page_limit` | The task stopped after 2000 pages (1M copies). Run the command again to continue             |
-| `refused`    | The flag enabled the kind again before the task ran. Turn it off, then run the command again |
-| `retry`      | The service was unavailable. The task starts again from the first page later                 |
-| `gave_up`    | The service stayed unavailable after 3 retries. Run the command again later                  |
-| `failed`     | The service refused the request, or answered a page that the task does not understand        |
+| `result`       | Meaning                                                                                                                  |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `complete`     | The service answered its last page                                                                                       |
+| `page_limit`   | The task stopped after 2000 pages (1M copies). Run the command again to continue                                         |
+| `refused`      | The flag enabled the kind again before the task ran, or could not be evaluated. Fix the flag, then run the command again |
+| `retry`        | The service or the database was unavailable. The task starts again from the first page later                             |
+| `gave_up`      | The service or the database stayed unavailable after 3 retries. Run the command again later                              |
+| `failed`       | The service refused the request, or answered a page that the task does not understand                                    |
+| `unconfigured` | `CREDENTIALS_SERVICE_URL` is empty on the worker, so the task did nothing                                                |
 
 A purge is idempotent, so you can run it again at any time.
-It does nothing when `CREDENTIALS_SERVICE_URL` is empty.
 
 ## Metrics
 

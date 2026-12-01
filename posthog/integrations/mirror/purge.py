@@ -7,9 +7,10 @@ Only the worker deployment (`posthog-worker-django`) holds the `mirror_purge` op
 """
 
 from collections.abc import Sequence
-from typing import Any
+from typing import Any, TypeGuard
 
 from django.conf import settings
+from django.db import InterfaceError, OperationalError
 from django.db.models import Count
 
 import structlog
@@ -23,7 +24,7 @@ from posthog.integrations.backend.service_transport import (
     IntegrationServiceUnavailable,
     ServiceTransport,
 )
-from posthog.integrations.rollout import ALL_KINDS, dual_write_kinds_for_teams
+from posthog.integrations.rollout import ALL_KINDS, confirmed_dual_write_kinds
 from posthog.models.integration.model import Integration
 from posthog.scoping_audit import skip_team_scope_audit
 
@@ -45,7 +46,8 @@ PURGE_ROWS = Counter(
 )
 PURGE_RUNS = Counter(
     "integrations_mirror_purge_runs_total",
-    "Number of purge task runs, by kind and result (complete, page_limit, refused, retry, gave_up, failed).",
+    "Number of purge task runs, by kind and result "
+    "(complete, page_limit, refused, retry, gave_up, failed, unconfigured).",
     labelnames=["kind", "result"],
 )
 
@@ -74,26 +76,35 @@ class PurgePlan:
     django_rows: dict[int, int]
     # The selected teams for which the rollout flag still enables the kind.
     enabled_team_ids: tuple[int, ...]
+    # The selected teams whose flag could not be evaluated. The guard counts them as enabled.
+    unknown_team_ids: tuple[int, ...] = ()
 
     @property
     def guarded_team_ids(self) -> tuple[int, ...]:
         """The teams whose flag the guard checks: the named teams, or every team with a Django row of the kind."""
         return self.team_ids if self.team_ids is not None else tuple(sorted(self.django_rows))
 
+    @property
+    def blocked(self) -> bool:
+        """True when the guard refuses the purge: the kind is on, or not known to be off, for a selected team."""
+        return bool(self.enabled_team_ids or self.unknown_team_ids)
 
-def _is_int(value: Any) -> bool:
-    return type(value) is int
+
+def _is_int(value: object) -> TypeGuard[int]:
+    # A JSON `true` is a bool, which Python also counts as an int.
+    return isinstance(value, int) and not isinstance(value, bool)
 
 
 def _parse_page(answer: Any, after_legacy_id: int | None) -> PurgePage:
-    if not isinstance(answer, dict):
-        raise IntegrationServiceError("bad_response", "the purge route did not answer an object")
-    purged, legacy_ids, cursor = answer.get("purged"), answer.get("legacy_ids"), answer.get("next_after_legacy_id")
+    if not isinstance(answer, dict) or not {"purged", "legacy_ids", "next_after_legacy_id"} <= answer.keys():
+        raise IntegrationServiceError("bad_response", "the purge route did not answer a page")
+    purged, legacy_ids, cursor = answer["purged"], answer["legacy_ids"], answer["next_after_legacy_id"]
     if (
         not _is_int(purged)
         or not isinstance(legacy_ids, list)
         or not all(_is_int(legacy_id) for legacy_id in legacy_ids)
-        or (cursor is not None and not _is_int(cursor))
+        or purged != len(legacy_ids)
+        or (cursor is not None and (not _is_int(cursor) or not legacy_ids or cursor != legacy_ids[-1]))
     ):
         raise IntegrationServiceError("bad_response", "the purge route answered a page it does not document")
     if cursor is not None and after_legacy_id is not None and cursor <= after_legacy_id:
@@ -160,43 +171,53 @@ def plan_purge(kind: str, team_ids: Sequence[int] | None = None) -> PurgePlan:
     selected = None if team_ids is None else tuple(sorted(set(team_ids)))
     django_rows = django_rows_by_team(kind, selected)
     guarded = selected if selected is not None else tuple(sorted(django_rows))
-    kinds_by_team = dual_write_kinds_for_teams(guarded)
+    kinds_by_team = confirmed_dual_write_kinds(guarded)
+    unknown = tuple(team_id for team_id in guarded if kinds_by_team[team_id] is None)
     enabled = tuple(
-        team_id for team_id in guarded if kind in kinds_by_team[team_id] or ALL_KINDS in kinds_by_team[team_id]
+        team_id
+        for team_id in guarded
+        if (kinds := kinds_by_team[team_id]) is not None and (kind in kinds or ALL_KINDS in kinds)
     )
-    return PurgePlan(kind=kind, team_ids=selected, django_rows=django_rows, enabled_team_ids=enabled)
+    return PurgePlan(
+        kind=kind, team_ids=selected, django_rows=django_rows, enabled_team_ids=enabled, unknown_team_ids=unknown
+    )
 
 
 @shared_task(bind=True, ignore_result=True, queue=CeleryQueue.INTEGRATIONS.value, max_retries=MAX_RETRIES)
 @skip_team_scope_audit
 def purge_integration_mirror(self: Task, kind: str, team_ids: list[int] | None = None, force: bool = False) -> None:
-    if not settings.CREDENTIALS_SERVICE_URL:
-        return
     ids = {
         "kind": kind,
         "team_count": None if team_ids is None else len(team_ids),
         "force": force,
         "attempt": self.request.retries,
     }
-    if not force:
-        # The flag can change between the command and this run.
-        enabled = plan_purge(kind, team_ids).enabled_team_ids
-        if enabled:
-            PURGE_RUNS.labels(kind=kind, result="refused").inc()
-            logger.warning(
-                "integration_mirror_purge_refused",
-                **ids,
-                enabled_team_count=len(enabled),
-                enabled_team_ids=list(enabled[:20]),
-            )
-            return
+    if not settings.CREDENTIALS_SERVICE_URL:
+        PURGE_RUNS.labels(kind=kind, result="unconfigured").inc()
+        logger.warning("integration_mirror_purge_unconfigured", **ids)
+        return
     try:
+        if not force:
+            # The flag can change between the command and this run.
+            plan = plan_purge(kind, team_ids)
+            if plan.blocked:
+                PURGE_RUNS.labels(kind=kind, result="refused").inc()
+                logger.warning(
+                    "integration_mirror_purge_refused",
+                    **ids,
+                    enabled_team_count=len(plan.enabled_team_ids),
+                    unknown_team_count=len(plan.unknown_team_ids),
+                    enabled_team_ids=list(plan.enabled_team_ids[:20]),
+                    unknown_team_ids=list(plan.unknown_team_ids[:20]),
+                )
+                return
         summary = purge_kind(kind, team_ids)
-    except IntegrationServiceUnavailable as error:
+    except (IntegrationServiceUnavailable, OperationalError, InterfaceError) as error:
         # A purge is idempotent, so a retry starts again from the first page.
+        error_code = getattr(error, "code", None) or type(error).__name__
         if self.request.retries >= self.max_retries:
             PURGE_RUNS.labels(kind=kind, result="gave_up").inc()
-            logger.warning("integration_mirror_purge_gave_up", **ids, error_code=error.code)
+            logger.warning("integration_mirror_purge_gave_up", **ids, error_code=error_code)
             return
         PURGE_RUNS.labels(kind=kind, result="retry").inc()
         raise self.retry(countdown=RETRY_DELAY_SECONDS)
