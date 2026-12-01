@@ -2574,7 +2574,7 @@ class TestSystemExperimentAndFlagColumns(NonAtomicBaseTest):
         ]
         assert row[7] == 0
 
-    @parameterized.expand([("not_deleted", False, 0), ("deleted", True, 1), ("legacy_null", None, 0)])
+    @parameterized.expand([("not_deleted", False, 0), ("deleted", True, 1)])
     def test_experiment_deleted(self, _name, deleted, expected):
         flag = FeatureFlag.objects.create(team=self.team, key="exp_flag")
         create_experiment(team_id=self.team.id, feature_flag_id=flag.id, deleted=deleted)

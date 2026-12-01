@@ -605,7 +605,6 @@ export-shape	products.product_analytics.backend.hogql_queries.trends.trends_acto
 export-shape	products.product_analytics.backend.models.insight.Insight	products.product_analytics.backend.facade.models	export-denied(model)	1
 export-shape	products.product_analytics.backend.models.insight_variable.InsightVariable	products.product_analytics.backend.facade.models	export-denied(model)	1
 export-shape	products.product_analytics.backend.temporal.WORKFLOWS	products.product_analytics.backend.facade.temporal	export-unknown	1
-export-shape	products.product_analytics.backend.temporal.upgrade_queries_workflow.WorkflowState	products.product_analytics.backend.facade.temporal	export-shape(class)	1
 export-shape	products.review_hog.backend.facade.contracts.Unset	products.review_hog.backend.facade.api	export-shape(class)	1
 export-shape	products.review_hog.backend.facade.contracts.Unset	products.review_hog.backend.facade.contracts	export-shape(class)	1
 export-shape	products.security.backend.logic.hub_auth.INTERNAL_PURPOSE	products.security.backend.facade.hub	export-unknown	1
@@ -1799,16 +1798,12 @@ facade-signature	products.notebooks.backend.facade.widgets	revert_widget_version
 facade-signature	products.notebooks.backend.facade.widgets	start_widget_generation	param:notebook	products.notebooks.backend.models.Notebook	1
 facade-signature	products.notebooks.backend.facade.widgets	update_reusable_widget_demo_data	param:rows	builtins.object	1
 facade-signature	products.notifications.backend.facade.api	create_notification	return	products.notifications.backend.models.NotificationEvent	1
-facade-signature	products.product_analytics.backend.facade.account_filters	plan_test_account_filter_update	param:query	typing.Any	1
-facade-signature	products.product_analytics.backend.facade.api	create_insight_variable	param:default_value	typing.Any	1
 facade-signature	products.product_analytics.backend.facade.api	insights_including_soft_deleted_for_team	return	products.product_analytics.backend.models.insight.Insight	1
 facade-signature	products.product_analytics.backend.facade.api	map_stale_to_latest	param:stale_variables	builtins.dict	1
 facade-signature	products.product_analytics.backend.facade.api	map_stale_to_latest	return	builtins.dict	1
 facade-signature	products.product_analytics.backend.facade.api	recently_viewed_insights	return	products.product_analytics.backend.models.insight.Insight	1
-facade-signature	products.product_analytics.backend.facade.api	viewable_saved_queries	return	typing.Any	1
 facade-signature	products.product_analytics.backend.facade.api	with_last_viewed_at	param:insights	django.db.models.query.QuerySet	1
 facade-signature	products.product_analytics.backend.facade.api	with_last_viewed_at	return	django.db.models.query.QuerySet	1
-facade-signature	products.product_analytics.backend.facade.contracts	InsightVariableDefinition.__init__	field:default_value	typing.Any	1
 facade-signature	products.product_analytics.backend.facade.models	generate_insight_filters_hash	param:insight	products.product_analytics.backend.models.insight.Insight	1
 facade-signature	products.product_analytics.backend.facade.models	resolve_insight_by_id_or_short_id	param:queryset	django.db.models.query.QuerySet	1
 facade-signature	products.product_analytics.backend.facade.models	resolve_insight_by_id_or_short_id	param:queryset	products.product_analytics.backend.models.insight.Insight	1
@@ -2805,7 +2800,6 @@ no-product-lists-in-core	posthog.temporal.schedule	posthog.temporal.ai_observabi
 no-product-lists-in-core	posthog.temporal.schedule	products.ai_observability.backend.temporal.eval_suggestions_client	1
 no-product-lists-in-core	posthog.temporal.schedule	products.error_tracking.backend.temporal.recommendations_refresh.types	1
 no-product-lists-in-core	posthog.temporal.schedule	products.managed_warehouse.backend.temporal.compaction_types	1
-no-product-lists-in-core	posthog.temporal.schedule	products.product_analytics.backend.temporal.upgrade_queries_workflow	1
 no-product-lists-in-core	posthog.temporal.schedule	products.web_analytics.backend.temporal.digest_notification.types	1
 no-product-lists-in-core	posthog.temporal.schedule	products.web_analytics.backend.temporal.weekly_digest.types	1
 presentation-uses-facade	products.access_control.backend.presentation.access_control	products.access_control.backend.models.access_control	1
@@ -3225,9 +3219,6 @@ reverse-accessor	posthog.models.team.team.Team	products.early_access_features.ba
 reverse-accessor	posthog.models.team.team.Team	products.error_tracking.backend.models.ErrorTrackingRecommendation	team	error_tracking_recommendations	1
 reverse-accessor	posthog.models.team.team.Team	products.error_tracking.backend.models.ErrorTrackingSettings	team	error_tracking_settings	1
 reverse-accessor	posthog.models.team.team.Team	products.error_tracking.backend.models.ErrorTrackingSpikeDetectionConfig	team	error_tracking_spike_detection_config	1
-reverse-accessor	posthog.models.team.team.Team	products.event_definitions.backend.models.event_definition.EventDefinition	team	event_definitions	1
-reverse-accessor	posthog.models.team.team.Team	products.event_definitions.backend.models.property_definition.PropertyDefinition	team	property_definitions	1
-reverse-accessor	posthog.models.team.team.Team	products.event_definitions.backend.models.schema.SchemaPropertyGroup	team	schema_property_groups	1
 reverse-accessor	posthog.models.team.team.Team	products.experiments.backend.models.experiment.Experiment	team	experiment_set	1
 reverse-accessor	posthog.models.team.team.Team	products.experiments.backend.models.team_experiments_config.TeamExperimentsConfig	team	teamexperimentsconfig	1
 reverse-accessor	posthog.models.team.team.Team	products.exports.backend.models.exported_asset.ExportedAsset	team	exportedasset_set	1
@@ -3320,7 +3311,6 @@ reverse-accessor	posthog.models.user.User	products.data_tools.backend.models.joi
 reverse-accessor	posthog.models.user.User	products.data_tools.backend.models.query_tab_state.QueryTabState	created_by	querytabstate_set	1
 reverse-accessor	posthog.models.user.User	products.early_access_features.backend.models.EarlyAccessFeature	created_by	early_access_features	1
 reverse-accessor	posthog.models.user.User	products.endpoints.backend.models.EndpointVersion	created_by	endpoint_versions_created	1
-reverse-accessor	posthog.models.user.User	products.event_definitions.backend.models.schema.SchemaPropertyGroup	created_by	created_schema_property_groups	1
 reverse-accessor	posthog.models.user.User	products.experiments.backend.models.experiment.Experiment	created_by	experiment_set	1
 reverse-accessor	posthog.models.user.User	products.exports.backend.models.exported_asset.ExportedAsset	created_by	exportedasset_set	1
 reverse-accessor	posthog.models.user.User	products.feature_flags.backend.models.feature_flag.FeatureFlag	last_modified_by	updated_feature_flags	1
