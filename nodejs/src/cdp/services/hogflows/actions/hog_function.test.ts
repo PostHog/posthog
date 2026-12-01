@@ -781,7 +781,7 @@ describe('HogFunctionHandler', () => {
             invocation,
             action: emailStep,
             result: invocationResult,
-            isFirstActionInDequeue: false,
+            hogExecutorOptions: { isFirstActionInDequeue: false },
         })
 
         expect({

@@ -226,7 +226,6 @@ export class HogFunctionHandler implements ActionHandler {
         action: step,
         result,
         hogExecutorOptions,
-        isFirstActionInDequeue,
     }: ActionHandlerOptions<Action>): Promise<ActionHandlerResult> {
         const action = withSendCategory(step, invocation.state.send)
         const awaitedStepsEnabled = this.options.awaitedStepsEnabled ?? false
@@ -237,7 +236,7 @@ export class HogFunctionHandler implements ActionHandler {
         }
 
         if (
-            isFirstActionInDequeue === false &&
+            hogExecutorOptions?.isFirstActionInDequeue === false &&
             action.type === 'function_email' &&
             isEmailQueue(invocation.queue) &&
             !invocation.state.currentAction?.hogFunctionState
@@ -356,7 +355,7 @@ export class HogFunctionHandler implements ActionHandler {
             // retries) out of this branch: both keep `queueScheduledAt` set OR leave the
             // queue unchanged, so they don't satisfy both halves of the condition.
             const queueChanged = functionResult.invocation.queue !== invocation.queue
-            if (queueChanged && !functionResult.invocation.queueScheduledAt) {
+            if (functionResult.routingOnly || (queueChanged && !functionResult.invocation.queueScheduledAt)) {
                 result.invocation.state.currentAction!.routingOnlyReschedule = true
             }
             return {
