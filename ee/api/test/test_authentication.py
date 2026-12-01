@@ -50,9 +50,9 @@ from posthog.models import OrganizationInvite, OrganizationMembership, Team, Use
 from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.models.identity_provider_config import IdentityProviderConfig
 from posthog.models.identity_provider_email_verification import IdentityProviderEmailVerification
-from posthog.models.instance_setting import override_instance_config
 from posthog.models.linked_identity_provider_config import LinkedIdentityProviderConfig
 from posthog.models.organization_domain import OrganizationDomain
+from posthog.models.user import UserType
 from posthog.redis import get_client
 from posthog.session.activity import session_public_id
 from posthog.tasks.email import login_from_new_device_notification
@@ -559,7 +559,7 @@ class TestOIDCAuthentication(APILicensedTest):
             override_settings(
                 EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend", POSTHOG_HOST="http://localhost"
             ),
-            override_instance_config("EMAIL_HOST", "localhost"),
+            override_settings(EMAIL_HOST="localhost"),
             patch("posthog.helpers.two_factor_session.is_dev_mode", return_value=True),
             patch("posthog.helpers.two_factor_session.is_email_code_exempt", return_value=True),
             patch("posthog.email.is_http_email_service_available", return_value=False),
@@ -628,7 +628,7 @@ class TestOIDCAuthentication(APILicensedTest):
 
         with (
             override_settings(POSTHOG_TRANSACTIONAL_EMAIL_API_KEY="phs_example", POSTHOG_HOST="https://example.com"),
-            override_instance_config("EMAIL_HOST", "localhost"),
+            override_settings(EMAIL_HOST="localhost"),
             patch.dict("posthog.email.WORKFLOWS_TEMPLATE_ID_MAP", {"code_based_verification": "example-template"}),
             patch("posthog.email.requests.post", side_effect=send_email),
             patch("posthog.email._send_email.apply_async", side_effect=lambda **kwargs: queued.append(kwargs)),
@@ -703,7 +703,7 @@ class TestOIDCAuthentication(APILicensedTest):
         self.client.logout()
         with (
             override_settings(DEBUG=True),
-            override_instance_config("EMAIL_HOST", "localhost"),
+            override_settings(EMAIL_HOST="localhost"),
             enable_code_sending() as sent,
         ):
             response = self._complete_oidc_login("signup@example.com", sub="signup-user")
@@ -974,7 +974,7 @@ class TestOIDCAuthentication(APILicensedTest):
         self.assertEqual(response.status_code, 200, response.content)
         with (
             override_settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend"),
-            override_instance_config("EMAIL_HOST", "localhost"),
+            override_settings(EMAIL_HOST="localhost"),
         ):
             login_from_new_device_notification(*queued.call_args.args)
         self.assertTrue(any(message.subject == "A new device logged into your account" for message in mail.outbox))
@@ -1104,7 +1104,7 @@ class TestOIDCAuthentication(APILicensedTest):
         self.client.logout()
         with (
             override_settings(DEBUG=True),
-            override_instance_config("EMAIL_HOST", "localhost"),
+            override_settings(EMAIL_HOST="localhost"),
             time_machine.travel("2026-01-10T12:00:00Z", tick=False) as clock,
         ):
             self._complete_oidc_login("new@example.com")
@@ -2099,6 +2099,27 @@ class TestEEAuthenticationAPI(APILicensedTest):
             mock_request.return_value.json.return_value = userinfo
             return self.client.get(f"/complete/google-oauth2/?code=2&state={state}")
 
+    @parameterized.expand([("email_match", False), ("linked_identity", True)])
+    def test_google_login_refuses_service_account(self, _name: str, linked: bool) -> None:
+        self.client.logout()
+        User.objects.filter(pk=self.user.pk).update(type=UserType.SERVICE_ACCOUNT, is_email_verified=False)
+        if linked:
+            UserSocialAuth.objects.create(user=self.user, provider="google-oauth2", uid="google-sub-new")
+        original_password = self.user.password
+        original_login = self.user.last_login
+        original_memberships = list(self.user.organization_memberships.values_list("pk", flat=True))
+
+        response = self._complete_google_login(self.user.email, True)
+
+        self.assertTrue(response["Location"].startswith("/login?error_code=social_login_failure"))
+        self.assertNotIn("_auth_user_id", self.client.session)
+        self.assertEqual(UserSocialAuth.objects.filter(user=self.user).count(), int(linked))
+        self.user.refresh_from_db()
+        self.assertEqual(self.user.password, original_password)
+        self.assertEqual(self.user.last_login, original_login)
+        self.assertFalse(self.user.is_email_verified)
+        self.assertEqual(list(self.user.organization_memberships.values_list("pk", flat=True)), original_memberships)
+
     def _complete_chatgpt_login(self, email: str, email_verified: bool | None, login_query: str = "") -> HttpResponse:
         def provider_response(url: str, *args: Any, **kwargs: Any) -> MagicMock:
             if url.endswith("/.well-known/openid-configuration"):
@@ -2589,9 +2610,21 @@ class TestEESAMLAuthenticationAPI(APILicensedTest):
 
     # Finish SAML flow (i.e. actual log in)
 
+    @parameterized.expand(
+        [("human", False, False), ("service_account", True, False), ("linked_service_account", True, True)]
+    )
     @time_machine.travel("2021-08-25T22:09:14.252Z", tick=False)  # Ensures the SAML timestamp validation passes
-    def test_can_login_with_saml(self):
-        user = User.objects.create(email="engineering@posthog.com", distinct_id=str(uuid.uuid4()))
+    def test_can_login_with_saml(self, _name: str, service_account: bool, linked: bool) -> None:
+        user = User.objects.create(
+            email="engineering@posthog.com",
+            distinct_id=str(uuid.uuid4()),
+            type=UserType.SERVICE_ACCOUNT if service_account else UserType.HUMAN,
+        )
+        if linked:
+            config = self.organization_domain.saml_identity_provider_configs.get()
+            UserSocialAuth.objects.create(
+                user=user, provider="saml", uid=f"{config.saml_relay_state}:engineering@posthog.com"
+            )
 
         response = self.client.get("/login/saml/?email=engineering@posthog.com")
         self.assertEqual(response.status_code, status.HTTP_302_FOUND)
@@ -2616,6 +2649,14 @@ class TestEESAMLAuthenticationAPI(APILicensedTest):
             format="multipart",
         )
 
+        if service_account:
+            self.assertTrue(response.redirect_chain[0][0].startswith("/login?error_code=social_login_failure"))
+            self.assertNotIn("_auth_user_id", self.client.session)
+            self.assertEqual(UserSocialAuth.objects.filter(user=user).count(), int(linked))
+            self.assertFalse(user.organization_memberships.exists())
+            user.refresh_from_db()
+            self.assertIsNone(user.last_login)
+            return
         self.assertEqual(response.status_code, status.HTTP_200_OK)  # because `follow=True`
         self.assertRedirects(response, "/")  # redirect to the home page
 

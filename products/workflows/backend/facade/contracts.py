@@ -840,6 +840,10 @@ class SuggestionsSample:
     reached: bool
     # Tracked sends (sent minus untracked) from the live version's busiest email step in the window.
     tracked_sends: int
+    # All sends, tracked or not, from the live version's busiest email step in the window.
+    sends: int
+    # A readable conversion goal lets untracked sends count toward the floor.
+    reads_conversion: bool
     required_sends: int
     version_live_since: datetime
 
@@ -885,6 +889,7 @@ class TransactionalEmailContent:
     message_category_id: UUID | None
     # Sends keep a placeholder instead of the body, and clicks drop the link's query string.
     sensitive: bool = False
+    click_tracking_enabled: bool | None = None
     # Empty values use the sender's own address, name and default reply-to.
     from_email: str = ""
     from_name: str = ""
@@ -1279,6 +1284,25 @@ class ImportNote:
 
 
 @frozen
+class TranslatedTransactionalEmail:
+    """A Customer.io transactional message in one language, converted to PostHog's Liquid."""
+
+    subject: str
+    preheader: str
+    html: str
+    text: str
+    reply_to: str
+    # The team's PostHog sender with the message's from address, when it has one.
+    from_integration_id: int | None
+    from_name: str
+    notes: tuple[str, ...]
+    # The `message_data` keys the email reads, as `{{ variables.<name> }}`.
+    variables: tuple[str, ...]
+    # The Customer.io profile attributes it read, which the send now passes in `message_data.customer`.
+    customer_attributes: tuple[str, ...]
+
+
+@frozen
 class TranslatedWorkflow:
     source_id: str
     name: str
@@ -1420,6 +1444,26 @@ class RehostedWorkflow:
 
     workflow: dict[str, Any]
     notes: tuple[ImportNote, ...]
+
+
+@frozen
+class EmailImageSource:
+    """An email tool that hosts the images of the emails built in it."""
+
+    # Starts the file name of every copy, so importing again finds it.
+    key: str
+    label: str
+    hosts: tuple[str, ...] = ()
+    # Every subdomain of these is an image host too.
+    host_suffixes: tuple[str, ...] = ()
+
+
+@frozen
+class CopiedImages:
+    """Source URL to media library URL, for every image that is in the library now."""
+
+    copies: Mapping[str, str]
+    downloads: int
 
 
 @dataclass(frozen=False)

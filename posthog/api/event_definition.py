@@ -1,15 +1,18 @@
 from __future__ import annotations
 
 import uuid
+import builtins
 import functools
 from collections import defaultdict
 from collections.abc import Sequence
+from contextlib import nullcontext
+from datetime import datetime
 from typing import Any, Literal, Optional, cast
 
 from django.core.cache import cache
 from django.core.exceptions import ValidationError as DjangoValidationError
-from django.db import IntegrityError, connections, transaction
-from django.db.models import Field, Manager, Prefetch
+from django.db import DEFAULT_DB_ALIAS, connections, transaction
+from django.db.models import Field, Manager
 from django.http import Http404
 from django.utils import timezone
 
@@ -21,6 +24,8 @@ from prometheus_client import Counter
 from rest_framework import exceptions, mixins, request, response, serializers, status, viewsets
 from rest_framework.permissions import SAFE_METHODS
 from rest_framework.settings import api_settings
+from rest_framework.throttling import BaseThrottle
+from rest_framework.views import APIView
 
 from posthog.accessible_teams import AccessibleTeams, CredentialScopeDenied
 from posthog.api.event_definition_generators.base import EventDefinitionGenerator
@@ -52,17 +57,26 @@ from posthog.constants import EventDefinitionType
 from posthog.event_usage import report_user_action
 from posthog.filters import TermSearchFilterBackend, term_search_filter_sql
 from posthog.helpers.impersonation import is_impersonated
-from posthog.models import ObjectMediaPreview, TaggedItem, Team
-from posthog.models.activity_logging.activity_log import Detail, dict_changes_between, log_activity
+from posthog.hogql_queries.utils.event_usage import EVENT_USAGE_APP_SOURCE, event_usage_instance_id
+from posthog.models import ObjectMediaPreview, Team
+from posthog.models.activity_logging.activity_log import (
+    Detail,
+    LogActivityEntry,
+    bulk_log_activity,
+    dict_changes_between,
+    log_activity,
+)
 from posthog.models.event_filter_config import add_event_name_drop
 from posthog.models.tagged_item_registry import content_type_for
 from posthog.models.user import User
 from posthog.models.utils import UUIDT
 from posthog.permissions import is_scout_sandbox_request, is_service_auth
+from posthog.rate_limit import PersonalApiKeyOrUserRateThrottle
 from posthog.settings import EE_AVAILABLE
 from posthog.taxonomy.definition_listing import (
     DEFINITION_LIST_STATEMENT_TIMEOUT_MS,
     DefinitionListTimedOut,
+    definition_list_select_column,
     definition_read_db_alias,
 )
 from posthog.taxonomy.definition_search import (
@@ -72,12 +86,27 @@ from posthog.taxonomy.definition_search import (
     bounded_count_sql,
     project_definition_scale,
 )
+from posthog.taxonomy.query_usage import (
+    INCLUDE_PARAMETER,
+    QUERY_USAGE_CONTEXT_KEY,
+    DefinitionInclude,
+    QueryUsage,
+    QueryUsageFieldMixin,
+    query_usage_by_definition_id,
+    requested_includes,
+)
 from posthog.taxonomy.scout_writes import check_scout_event_definition_write
 from posthog.taxonomy.taxonomy import CORE_EVENTS, STALE_EVENT_DAYS
 from posthog.utils import get_safe_cache, relative_date_parse
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
-from products.event_definitions.backend.models import EventDefinition
+from products.event_definitions.backend.facade.api import (
+    get_definition_metadata,
+    lock_definition_for_delete,
+    update_definition_metadata,
+)
+from products.event_definitions.backend.facade.contracts import DefinitionMetadata, DefinitionMetadataChange
+from products.event_definitions.backend.models import EventDefinition, EventDefinitionMetadata
 from products.event_definitions.backend.models.property_definition import effective_project_id_expr
 
 # If EE is enabled, we use ee.api.ee_event_definition.EnterpriseEventDefinitionSerializer
@@ -121,22 +150,23 @@ def read_db_alias() -> str:
     return definition_read_db_alias(event_definition_model(EE_AVAILABLE))
 
 
+_METADATA_TABLE = EventDefinitionMetadata._meta.db_table
+
+
 def _event_definitions_source_sql(
     event_type: EventDefinitionType,
     is_enterprise: bool,
     conditions: str,
 ) -> str:
     """FROM/JOIN/WHERE shared by the page fetch and the count that pages it."""
-    # LEFT, not FULL OUTER. The two return the same rows here, on two independent grounds:
-    # `eventdefinition_ptr_id` is the child's primary key and a validated NOT NULL foreign key, so an
-    # enterprise row without a base row cannot be committed; and even if one existed, the scope
+    # LEFT, not FULL OUTER. A metadata row can lack a base row, since its link has no constraint, but the scope
     # filter below reads base-table columns, so that row's `COALESCE(project_id, team_id)` would be
     # NULL and it would be filtered out regardless of join type.
     # The join type does change the plan. A full join can be neither a nested loop nor a filter
     # pushed into the scan, which leaves a sequential scan of the whole table available to the
     # planner — and it picked that plan in production once statistics shifted.
-    enterprise_join = (
-        "LEFT JOIN ee_enterpriseeventdefinition ON posthog_eventdefinition.id=ee_enterpriseeventdefinition.eventdefinition_ptr_id"
+    metadata_join = (
+        f"LEFT JOIN {_METADATA_TABLE} ON {_METADATA_TABLE}.event_definition_id = posthog_eventdefinition.id"
         if is_enterprise
         else ""
     )
@@ -150,10 +180,11 @@ def _event_definitions_source_sql(
     # `event_definition_proj_uniq`, so the planner can seek that index for the project scope and
     # for any `name` equality in `conditions`. The equivalent form
     # `project_id = X OR (project_id IS NULL AND team_id = X)` matches no index at all.
+    # The columns carry the table name because the metadata table has a `team_id` column too.
     return f"""
             FROM posthog_eventdefinition
-            {enterprise_join}
-            WHERE COALESCE(project_id, team_id) = %(project_id)s
+            {metadata_join}
+            WHERE COALESCE(posthog_eventdefinition.project_id, posthog_eventdefinition.team_id) = %(project_id)s
             {conditions}
         """
 
@@ -166,7 +197,7 @@ def create_event_definitions_count_sql(
 ) -> str:
     """Counts the rows `create_event_definitions_sql` pages over.
 
-    Selecting no column lets Postgres drop the enterprise join whenever `conditions` reads only
+    Selecting no column lets Postgres drop the metadata join whenever `conditions` reads only
     base-table columns, so the common count is an index-only scan. A bounded count stops at
     %(count_cap)s rows, because an exact count over millions of definitions walks the project's whole
     index range on every page load.
@@ -186,14 +217,13 @@ def create_event_definitions_sql(
     if order_expressions is None:
         order_expressions = []
 
-    # Qualified by table, so a column name both joined tables carry stays unambiguous.
+    # Django defers a model field that is missing from a raw result and loads it later with one query
+    # per row, so the select keeps every field. Only the deprecated tags stay out: nothing reads them.
     event_definition_fields = {
-        f'{f.model._meta.db_table}."{f.column}"'
+        definition_list_select_column(f, EventDefinition, _METADATA_TABLE)
         for f in event_definition_model(is_enterprise)._meta.get_fields()
         if isinstance(f, Field) and f.column is not None and f.column not in ["deprecated_tags", "tags"]
     }
-    # Django relies on PK being present in the result set to tell if it's a saved instance
-    event_definition_fields.add("id as pk")
     # Sorted because a set iterates in an order that depends on the process hash seed. Unsorted,
     # every worker emits a different statement text, so pg_stat_statements and Performance Insights
     # split this query's load across hundreds of fingerprints and none of them looks expensive.
@@ -233,7 +263,7 @@ class PrimaryPropertiesResponseSerializer(serializers.Serializer):
 
 
 @extend_schema_serializer(component_name="EventDefinitionRecord")
-class EventDefinitionSerializer(TaggedItemSerializerMixin, serializers.ModelSerializer):
+class EventDefinitionSerializer(QueryUsageFieldMixin, TaggedItemSerializerMixin, serializers.ModelSerializer):
     is_action = serializers.SerializerMethodField(read_only=True)
     action_id = serializers.IntegerField(read_only=True)
     created_by = UserBasicSerializer(read_only=True)
@@ -271,6 +301,7 @@ class EventDefinitionSerializer(TaggedItemSerializerMixin, serializers.ModelSeri
             "last_calculated_at",
             "created_by",
             "post_to_slack",
+            "query_usage",
         )
 
     def validate_name(self, value):
@@ -387,6 +418,35 @@ class EventDefinitionBulkUpdateVerifiedResponseSerializer(serializers.Serializer
     )
 
 
+class EventDefinitionBulkUpdateHiddenRequestSerializer(serializers.Serializer):
+    ids = serializers.ListField(
+        child=serializers.UUIDField(),
+        allow_empty=False,
+        max_length=BULK_UPDATE_TAGS_MAX_IDS,
+        help_text="List of event definition UUIDs to update.",
+    )
+    hidden = serializers.BooleanField(
+        help_text=(
+            "Target hidden state to apply to every matched event. `true` hides the events "
+            "(and unverifies them, since an event cannot be both hidden and verified); `false` unhides them."
+        ),
+    )
+
+
+class EventDefinitionBulkUpdateHiddenItemSerializer(serializers.Serializer):
+    id = serializers.UUIDField(help_text="UUID of the event definition whose hidden state changed.")
+    hidden = serializers.BooleanField(help_text="The event's hidden state after the update.")
+
+
+class EventDefinitionBulkUpdateHiddenResponseSerializer(serializers.Serializer):
+    updated = EventDefinitionBulkUpdateHiddenItemSerializer(
+        many=True, help_text="Events whose hidden state was changed. Events already in the target state are omitted."
+    )
+    skipped = BulkUpdateTagsUUIDErrorSerializer(
+        many=True, help_text="Events that were skipped (e.g. not found in this project), with a reason each."
+    )
+
+
 # Postgres LIMIT and OFFSET take a bigint. DRF accepts arbitrary-size ints, and binding one past
 # the bigint range makes Postgres answer with a 500, so clamp them.
 POSTGRES_BIGINT_MAX = 2**63 - 1
@@ -460,6 +520,27 @@ class GeneratedGolangDefinitionsSerializer(GeneratedDefinitionsSerializer):
     )
 
 
+BULK_HIDE_FLAG = "event-definitions-bulk-hide"
+
+
+class BulkHideBurstRateThrottle(PersonalApiKeyOrUserRateThrottle):
+    """Each bulk hide writes up to 500 rows and as many activity logs, so session callers get a budget too."""
+
+    scope = "event_definition_bulk_hide_burst"
+    rate = "30/minute"
+
+    def get_cache_key(self, request: request.Request, view: APIView) -> str:
+        return self.cache_format % {
+            "scope": self.scope,
+            "ident": f"{self.safely_get_team_id_from_view(view)}:{request.user.pk}",
+        }
+
+
+class BulkHideSustainedRateThrottle(BulkHideBurstRateThrottle):
+    scope = "event_definition_bulk_hide_sustained"
+    rate = "300/hour"
+
+
 class EventDefinitionViewSet(
     TeamAndOrgViewSetMixin,
     TaggedItemViewSetMixin,
@@ -471,7 +552,7 @@ class EventDefinitionViewSet(
     viewsets.GenericViewSet,
 ):
     scope_object = "event_definition"
-    # "bulk_update_tags"/"bulk_update_verified" must be opted in here so personal API keys with
+    # "bulk_update_tags"/"bulk_update_verified"/"bulk_update_hidden" must be opted in here so personal API keys with
     # event_definition:write can use them.
     scope_object_write_actions = [
         "create",
@@ -481,6 +562,7 @@ class EventDefinitionViewSet(
         "destroy",
         "bulk_update_tags",
         "bulk_update_verified",
+        "bulk_update_hidden",
     ]
     serializer_class = EventDefinitionSerializer
     lookup_field = "id"
@@ -540,9 +622,7 @@ class EventDefinitionViewSet(
 
         exclude_hidden = self.request.GET.get("exclude_hidden", "false").lower() == "true"
         if exclude_hidden and EE_AVAILABLE:
-            filter_query += (
-                " AND (ee_enterpriseeventdefinition.hidden IS NULL OR ee_enterpriseeventdefinition.hidden = false)"
-            )
+            filter_query += f" AND ({_METADATA_TABLE}.hidden IS NULL OR {_METADATA_TABLE}.hidden = false)"
 
         if exclude_stale:
             # `last_seen_at` is not indexed: the predicate runs after the project-scoped
@@ -558,13 +638,12 @@ class EventDefinitionViewSet(
         if verified_param is not None:
             if verified_param.lower() == "true":
                 filter_query += (
-                    " AND (ee_enterpriseeventdefinition.verified = true"
-                    " OR posthog_eventdefinition.name = ANY(%(core_events)s))"
+                    f" AND ({_METADATA_TABLE}.verified = true OR posthog_eventdefinition.name = ANY(%(core_events)s))"
                 )
                 params["core_events"] = CORE_EVENTS
             else:
                 filter_query += (
-                    " AND (ee_enterpriseeventdefinition.verified IS NULL OR ee_enterpriseeventdefinition.verified = false)"
+                    f" AND ({_METADATA_TABLE}.verified IS NULL OR {_METADATA_TABLE}.verified = false)"
                     " AND NOT posthog_eventdefinition.name = ANY(%(core_events)s)"
                 )
                 params["core_events"] = CORE_EVENTS
@@ -822,10 +901,11 @@ class EventDefinitionViewSet(
                     "endpoint that shares it."
                 ),
             ),
+            INCLUDE_PARAMETER,
         ],
         extensions={"x-product": "event_definitions"},
     )
-    def list(self, request, *args, **kwargs):
+    def list(self, request: request.Request, *args: Any, **kwargs: Any) -> response.Response:
         with statement_timeout(
             read_db_alias(),
             DEFINITION_LIST_STATEMENT_TIMEOUT_MS,
@@ -849,10 +929,30 @@ class EventDefinitionViewSet(
 
             serializer = self.get_serializer(objects, many=True)
             serializer.context["media_preview_urls_map"] = media_map
+            if DefinitionInclude.QUERY_USAGE in requested_includes(request):
+                serializer.context[QUERY_USAGE_CONTEXT_KEY] = self._query_usage_by_id(objects, with_previous=False)
 
             if page is not None:
                 return self.get_paginated_response(serializer.data)
             return response.Response(serializer.data)
+
+    @extend_schema(parameters=[INCLUDE_PARAMETER], extensions={"x-product": "event_definitions"})
+    def retrieve(self, request: request.Request, *args: Any, **kwargs: Any) -> response.Response:
+        instance = self.get_object()
+        serializer = self.get_serializer(instance)
+        if DefinitionInclude.QUERY_USAGE in requested_includes(request):
+            serializer.context[QUERY_USAGE_CONTEXT_KEY] = self._query_usage_by_id([instance], with_previous=True)
+        return response.Response(serializer.data)
+
+    def _query_usage_by_id(
+        self, definitions: Sequence[EventDefinition], *, with_previous: bool
+    ) -> dict[str, QueryUsage]:
+        return query_usage_by_definition_id(
+            self.team,
+            EVENT_USAGE_APP_SOURCE,
+            {str(definition.id): event_usage_instance_id(definition.name) for definition in definitions},
+            with_previous=with_previous,
+        )
 
     def dangerously_get_object(self):
         # A non-UUID lookup (e.g. the literal "undefined" from a link built without a saved
@@ -865,37 +965,35 @@ class EventDefinitionViewSet(
         return self._get_event_definition(id=self.kwargs["id"], team__project_id=self.project_id)
 
     def _get_event_definition(self, **filters) -> EventDefinition:
-        if EE_AVAILABLE:
-            from ee.models.event_definition import EnterpriseEventDefinition
+        definition = EventDefinition.objects.alias(effective_project_id=effective_project_id_expr()).get(**filters)
+        if not EE_AVAILABLE or self.action == "destroy":
+            return definition
 
-            enterprise_event = (
-                EnterpriseEventDefinition.objects.alias(effective_project_id=effective_project_id_expr())
-                .filter(**filters)
-                .first()
-            )
-            if enterprise_event:
-                return enterprise_event
+        from ee.models.event_definition import EnterpriseEventDefinition
 
-            non_enterprise_event = EventDefinition.objects.alias(effective_project_id=effective_project_id_expr()).get(
-                **filters
-            )
-            new_enterprise_event = EnterpriseEventDefinition(
-                eventdefinition_ptr_id=non_enterprise_event.id, description=""
-            )
-            new_enterprise_event.__dict__.update(non_enterprise_event.__dict__)
-            try:
-                # Savepoint so a losing race here doesn't poison a surrounding transaction.
-                with transaction.atomic():
-                    new_enterprise_event.save()
-            except IntegrityError:
-                # A concurrent request promoted the same base row first; reuse its extension.
-                existing = EnterpriseEventDefinition.objects.filter(pk=non_enterprise_event.pk).first()
-                if existing is None:
-                    raise
-                return existing
-            return new_enterprise_event
+        metadata = get_definition_metadata("event", [definition.id]).get(str(definition.id))
+        return EnterpriseEventDefinition.from_metadata(definition, metadata)
 
-        return EventDefinition.objects.alias(effective_project_id=effective_project_id_expr()).get(**filters)
+    def _bulk_hide_enabled(self, user: User) -> bool:
+        team = self.team
+        organization_id = str(team.organization_id)
+        return bool(
+            posthoganalytics.feature_enabled(
+                BULK_HIDE_FLAG,
+                str(user.distinct_id),
+                groups={"organization": organization_id, "project": str(team.id)},
+                group_properties={"organization": {"id": organization_id}, "project": {"id": str(team.id)}},
+                only_evaluate_locally=False,
+                send_feature_flag_events=False,
+            )
+        )
+
+    # `builtins.list` because this class's own `list` action shadows the builtin in annotations
+    def get_throttles(self) -> builtins.list[BaseThrottle]:
+        throttles = super().get_throttles()
+        if self.action == "bulk_update_hidden":
+            return [BulkHideBurstRateThrottle(), BulkHideSustainedRateThrottle(), *throttles]
+        return throttles
 
     def check_permissions(self, request: request.Request) -> None:
         super().check_permissions(request)
@@ -930,11 +1028,7 @@ class EventDefinitionViewSet(
         validated = serializer.validated_data
         validated_ids = validated["ids"]
 
-        objects = list(
-            EventDefinition.objects.filter(id__in=validated_ids, team__project_id=self.project_id).prefetch_related(
-                Prefetch("tagged_items", queryset=TaggedItem.objects.select_related("tag"), to_attr="prefetched_tags")
-            )
-        )
+        objects = list(EventDefinition.objects.filter(id__in=validated_ids, team__project_id=self.project_id))
 
         found_ids = {obj.id for obj in objects}
         skipped = [{"id": obj_id, "reason": "Not found"} for obj_id in validated_ids if obj_id not in found_ids]
@@ -946,18 +1040,53 @@ class EventDefinitionViewSet(
             # The single-object event-definition update path logs under the "changed" verb.
             activity="changed",
         )
-        self.validate_bulk_tag_changes(objects, validated["action"], validated["tags"])
         updated = apply_bulk_tag_changes(
-            objects, validated["action"], validated["tags"], activity_context=activity_context
+            objects,
+            validated["action"],
+            validated["tags"],
+            activity_context=activity_context,
+            validate=self.validate_bulk_tag_changes,
         )
         return response.Response({"updated": updated, "skipped": skipped})
+
+    @staticmethod
+    def _cancel_scheduled_deletions(definition_ids: Sequence[uuid.UUID]) -> None:
+        """Clear the scheduled delete of these definitions in one statement, writing only the rows that have one."""
+        EventDefinition.objects.filter(pk__in=definition_ids).exclude(scheduled_deletion_at=None).update(
+            scheduled_deletion_at=None
+        )
+
+    def _log_bulk_state_change(
+        self,
+        definition_id: uuid.UUID,
+        name: str,
+        before: dict[str, bool | datetime | None],
+        after: dict[str, bool | datetime | None],
+        *,
+        user: User,
+        was_impersonated: bool,
+    ) -> None:
+        """Log a "changed" activity for one event of a bulk update, as the single-object path does."""
+        log_activity(
+            organization_id=None,
+            team_id=self.team_id,
+            user=user,
+            item_id=str(definition_id),
+            scope="EventDefinition",
+            activity="changed",
+            was_impersonated=was_impersonated,
+            detail=Detail(
+                name=name,
+                changes=dict_changes_between("EventDefinition", before, after, use_field_exclusions=True),
+            ),
+        )
 
     @extend_schema(
         request=EventDefinitionBulkUpdateVerifiedRequestSerializer,
         responses={200: EventDefinitionBulkUpdateVerifiedResponseSerializer},
     )
     @action(methods=["POST"], detail=False)
-    def bulk_update_verified(self, request, *args, **kwargs) -> response.Response:
+    def bulk_update_verified(self, request: request.Request, *args, **kwargs) -> response.Response:
         """Mark multiple event definitions as verified or unverified in one request.
 
         In the same vein as ``bulk_update_tags``, but ``verified`` lives on the enterprise
@@ -979,85 +1108,167 @@ class EventDefinitionViewSet(
         if not EE_AVAILABLE:
             raise serializers.ValidationError("Verifying event definitions requires an enterprise license.")
 
-        from ee.models.event_definition import EnterpriseEventDefinition
-
         serializer = EventDefinitionBulkUpdateVerifiedRequestSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        # De-duplicate while preserving order: the no-op check below reads a pre-loop snapshot of
-        # verified state, so a repeated id would otherwise be written (and logged) more than once.
+        # De-duplicate while preserving order, so a repeated id is written and logged once.
         validated_ids = list(dict.fromkeys(serializer.validated_data["ids"]))
         verified = serializer.validated_data["verified"]
 
         # Base rows are authoritative for existence and project scoping.
-        found_ids = set(
-            EventDefinition.objects.filter(id__in=validated_ids, team__project_id=self.project_id).values_list(
-                "id", flat=True
+        definitions = {
+            row["id"]: row
+            for row in EventDefinition.objects.filter(id__in=validated_ids, team__project_id=self.project_id).values(
+                "id", "name"
             )
-        )
-        skipped = [{"id": obj_id, "reason": "Not found"} for obj_id in validated_ids if obj_id not in found_ids]
+        }
+        skipped = [{"id": obj_id, "reason": "Not found"} for obj_id in validated_ids if obj_id not in definitions]
 
-        # Current verified state comes from existing enterprise rows; a base row without one is
-        # unverified by default, so a missing entry means verified=False. `found_ids` is already
-        # project-scoped, but keep the team filter explicit for tenant-isolation (IDOR) safety.
-        verified_by_id = dict(
-            EnterpriseEventDefinition.objects.filter(id__in=found_ids, team__project_id=self.project_id).values_list(
-                "id", "verified"
-            )
-        )
+        # Skip events already in the target state without writing. A definition without metadata is
+        # unverified. The write checks each row again under its lock.
+        current = get_definition_metadata("event", list(definitions), using=DEFAULT_DB_ALIAS)
+        to_change = [
+            obj_id
+            for obj_id in definitions
+            if (current[str(obj_id)].verified if str(obj_id) in current else False) != verified
+        ]
 
         user = cast(User, request.user)
         now = timezone.now()
         was_impersonated = is_impersonated(request)
-        updated: list[dict[str, Any]] = []
+
+        def change(metadata: DefinitionMetadata) -> DefinitionMetadataChange | None:
+            if metadata.verified == verified:
+                return None
+            if not verified:
+                return DefinitionMetadataChange(
+                    metadata={"verified": False, "verified_by_id": None, "verified_at": None}
+                )
+            return DefinitionMetadataChange(
+                metadata={"verified": True, "verified_by_id": user.pk, "verified_at": now, "hidden": False}
+            )
 
         # One transaction for the whole batch: if any event fails part-way the write rolls back
         # entirely, so the caller never has to reason about a half-applied set. Activity logs are
         # transaction-aware and defer to commit, so they roll back with it too.
         with transaction.atomic():
-            for obj_id in validated_ids:
-                if obj_id not in found_ids:
-                    continue
-                if bool(verified_by_id.get(obj_id, False)) == verified:
-                    continue  # no-op: skip without promoting a base row or writing
-
-                # Promote base -> enterprise if needed (same lazy path as single-object updates).
-                # EE_AVAILABLE is checked above, so _get_event_definition returns an EnterpriseEventDefinition
-                # that carries the verified/hidden fields (absent from the base EventDefinition type).
-                enterprise = cast(
-                    EnterpriseEventDefinition, self._get_event_definition(id=obj_id, team__project_id=self.project_id)
-                )
-                before_hidden = bool(enterprise.hidden)
-
-                enterprise.verified = verified
-                if verified:
-                    enterprise.verified_by = user
-                    enterprise.verified_at = now
-                    enterprise.hidden = False  # an event cannot be both hidden and verified
-                    enterprise.scheduled_deletion_at = None  # a scheduled delete only applies to hidden events
-                else:
-                    enterprise.verified_by = None
-                    enterprise.verified_at = None
-                enterprise.save()
-
-                # `verified` was necessarily the opposite before (no-ops were skipped above).
-                changes = dict_changes_between(
-                    "EventDefinition",
-                    {"verified": not verified, "hidden": before_hidden},
-                    {"verified": verified, "hidden": bool(enterprise.hidden)},
-                    use_field_exclusions=True,
-                )
-                log_activity(
-                    organization_id=None,
-                    team_id=self.team_id,
+            # Verifying unhides the event, which cancels its scheduled delete. The write locks the
+            # definition rows for update, so no schedule can land between it and the cancel.
+            written = update_definition_metadata(
+                "event", to_change, change, updated_by_id=user.pk, update_definitions=verified
+            )
+            if verified:
+                self._cancel_scheduled_deletions([write.after.definition_id for write in written])
+            for write in written:
+                before, after = write.before, write.after
+                self._log_bulk_state_change(
+                    before.definition_id,
+                    str(definitions[before.definition_id]["name"]),
+                    {"verified": before.verified, "hidden": bool(before.hidden)},
+                    {"verified": after.verified, "hidden": bool(after.hidden)},
                     user=user,
-                    item_id=str(enterprise.id),
-                    scope="EventDefinition",
-                    activity="changed",
                     was_impersonated=was_impersonated,
-                    detail=Detail(name=str(enterprise.name), changes=changes),
                 )
-                updated.append({"id": enterprise.id, "verified": verified})
 
+        updated = [{"id": write.after.definition_id, "verified": verified} for write in written]
+        return response.Response({"updated": updated, "skipped": skipped})
+
+    @extend_schema(
+        request=EventDefinitionBulkUpdateHiddenRequestSerializer,
+        responses={200: EventDefinitionBulkUpdateHiddenResponseSerializer},
+    )
+    @action(methods=["POST"], detail=False)
+    def bulk_update_hidden(self, request: request.Request, *args, **kwargs) -> response.Response:
+        """Hide or unhide multiple event definitions in one request.
+
+        Mirrors ``bulk_update_verified``: ``hidden`` lives on the ``EnterpriseEventDefinition``
+        extension, so this requires an enterprise license, scopes by project, lazily promotes base
+        rows, skips events already in the target state, and logs a "changed" activity per event.
+        Mirrors the single-object semantics: hiding unverifies the event (an event cannot be both
+        hidden and verified); unhiding cancels a scheduled delete.
+        """
+        if not EE_AVAILABLE:
+            raise serializers.ValidationError("Hiding event definitions requires an enterprise license.")
+        if not self._bulk_hide_enabled(cast(User, request.user)):
+            raise exceptions.PermissionDenied(
+                "Bulk hide isn't turned on for this project yet. Hide events one at a time from each event's page."
+            )
+
+        serializer = EventDefinitionBulkUpdateHiddenRequestSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        validated_ids = list(dict.fromkeys(serializer.validated_data["ids"]))
+        hidden = serializer.validated_data["hidden"]
+
+        user = cast(User, request.user)
+        was_impersonated = is_impersonated(request)
+        log_entries: list[LogActivityEntry] = []
+
+        def change(metadata: DefinitionMetadata) -> DefinitionMetadataChange | None:
+            if bool(metadata.hidden) == hidden:
+                return None
+            if hidden:
+                return DefinitionMetadataChange(
+                    metadata={"hidden": True, "verified": False, "verified_by_id": None, "verified_at": None}
+                )
+            return DefinitionMetadataChange(metadata={"hidden": False})
+
+        # Same batch semantics as bulk_update_verified: one transaction, so a failure rolls back the
+        # whole set and its activity logs. The definition rows are locked first, in id order, as every
+        # metadata write locks them, so the schedule read here is the one the write replaces.
+        with transaction.atomic():
+            definitions = {
+                row.id: row
+                for row in EventDefinition.objects.select_for_update(no_key=True, of=("self",))
+                .filter(id__in=validated_ids, team__project_id=self.project_id)
+                .order_by("id")
+                .only("id", "name", "scheduled_deletion_at")
+            }
+            # A definition without metadata is visible and unverified
+            current = get_definition_metadata("event", list(definitions), using=DEFAULT_DB_ALIAS)
+            to_change = [
+                obj_id
+                for obj_id in definitions
+                if bool(current[str(obj_id)].hidden if str(obj_id) in current else False) != hidden
+            ]
+            written = update_definition_metadata(
+                "event", to_change, change, updated_by_id=user.pk, update_definitions=True
+            )
+            if not hidden:
+                self._cancel_scheduled_deletions([write.after.definition_id for write in written])
+            for write in written:
+                before, after = write.before, write.after
+                definition = definitions[before.definition_id]
+                log_entries.append(
+                    LogActivityEntry(
+                        organization_id=None,
+                        team_id=self.team_id,
+                        user=user,
+                        item_id=str(definition.id),
+                        scope="EventDefinition",
+                        activity="changed",
+                        was_impersonated=was_impersonated,
+                        detail=Detail(
+                            name=str(definition.name),
+                            changes=dict_changes_between(
+                                "EventDefinition",
+                                {
+                                    "hidden": bool(before.hidden),
+                                    "verified": before.verified,
+                                    "scheduled_deletion_at": definition.scheduled_deletion_at,
+                                },
+                                {
+                                    "hidden": hidden,
+                                    "verified": after.verified,
+                                    "scheduled_deletion_at": definition.scheduled_deletion_at if hidden else None,
+                                },
+                                use_field_exclusions=True,
+                            ),
+                        ),
+                    )
+                )
+            bulk_log_activity(log_entries)
+
+        updated = [{"id": write.after.definition_id, "hidden": hidden} for write in written]
+        skipped = [{"id": obj_id, "reason": "Not found"} for obj_id in validated_ids if obj_id not in definitions]
         return response.Response({"updated": updated, "skipped": skipped})
 
     @extend_schema(request=None, responses={200: EventDefinitionSerializer})
@@ -1067,7 +1278,7 @@ class EventDefinitionViewSet(
         request=None,
         required_scopes=["event_definition:write", "event_filter:write"],
     )
-    def stop_ingesting(self, request, *args, **kwargs) -> response.Response:
+    def stop_ingesting(self, request: request.Request, *args: Any, **kwargs: Any) -> response.Response:
         """Drop new events with this name at ingestion, then hide the definition and schedule its delete.
 
         Adds an exact event name condition to the live event filter of each environment in the
@@ -1098,16 +1309,27 @@ class EventDefinitionViewSet(
         from posthog.tasks.event_definitions import SCHEDULED_DELETION_DELAY
 
         before = {"hidden": bool(instance.hidden), "verified": bool(instance.verified)}
-        # An event can't be both hidden and verified.
-        instance.hidden = True
-        instance.verified = False
-        instance.verified_by = None
-        instance.verified_at = None
-        instance.updated_by = user
-        # A periodic task deletes the definition after this, if nothing recreates it meanwhile.
-        instance.ingestion_stopped_at = timezone.now()
-        instance.scheduled_deletion_at = instance.ingestion_stopped_at + SCHEDULED_DELETION_DELAY
-        instance.save()
+        stopped_at = timezone.now()
+        written = update_definition_metadata(
+            "event",
+            [instance.id],
+            lambda _current: DefinitionMetadataChange(
+                # An event can't be both hidden and verified.
+                metadata={"hidden": True, "verified": False, "verified_by_id": None, "verified_at": None},
+                # A periodic task deletes the definition after this, if nothing recreates it meanwhile.
+                definition={
+                    "ingestion_stopped_at": stopped_at,
+                    "scheduled_deletion_at": stopped_at + SCHEDULED_DELETION_DELAY,
+                },
+            ),
+            updated_by_id=user.pk,
+            update_definitions=True,
+        )
+        if not written:
+            raise exceptions.NotFound("Event definition not found.")
+        instance.ingestion_stopped_at = stopped_at
+        instance.scheduled_deletion_at = stopped_at + SCHEDULED_DELETION_DELAY
+        instance = EnterpriseEventDefinition.from_metadata(instance, written[0].after)
 
         log_activity(
             organization_id=None,
@@ -1217,7 +1439,9 @@ class EventDefinitionViewSet(
     def destroy(self, request: request.Request, *args: Any, **kwargs: Any) -> response.Response:
         instance: EventDefinition = self.get_object()
         instance_id: str = str(instance.id)
-        self.perform_destroy(instance)
+        # Without ee there are no ee rows and no metadata copies to wait for
+        with lock_definition_for_delete("event", instance.id) if EE_AVAILABLE else nullcontext():
+            self.perform_destroy(instance)
         report_user_action(
             request.user,
             "event definition deleted",

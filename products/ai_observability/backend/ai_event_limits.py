@@ -18,6 +18,7 @@ class AIEventLimits:
     media_offload_min_bytes: int
     text_offload_enabled: bool
     text_offload_min_event_bytes: int
+    heavy_properties: tuple[str, ...]
 
     def __post_init__(self) -> None:
         sizes = {
@@ -34,6 +35,13 @@ class AIEventLimits:
                 raise ValueError(f"{name} must be a positive integer of bytes, got {size!r}")
         if type(self.text_offload_enabled) is not bool:
             raise ValueError(f"text_offload_enabled must be a boolean, got {self.text_offload_enabled!r}")
+        if not self.heavy_properties:
+            raise ValueError("heavy_properties must not be empty")
+        for name in self.heavy_properties:
+            if type(name) is not str or not name.startswith("$ai_"):
+                raise ValueError(f"heavy_properties must be names starting with $ai_, got {name!r}")
+        if len(set(self.heavy_properties)) != len(self.heavy_properties):
+            raise ValueError(f"heavy_properties must not repeat a name, got {self.heavy_properties}")
         caps = (self.max_event_bytes_default, *self.max_event_bytes_overrides)
         if any(larger <= smaller for smaller, larger in zip(caps, caps[1:])):
             raise ValueError(f"each override must be larger than the default and the override before it, got {caps}")
@@ -52,6 +60,12 @@ def get_ai_event_limits() -> AIEventLimits:
     """
     raw = json.loads(_LIMITS_PATH.read_text())
     try:
-        return AIEventLimits(**{**raw, "max_event_bytes_overrides": tuple(raw["max_event_bytes_overrides"])})
+        return AIEventLimits(
+            **{
+                **raw,
+                "max_event_bytes_overrides": tuple(raw["max_event_bytes_overrides"]),
+                "heavy_properties": tuple(raw["heavy_properties"]),
+            }
+        )
     except (KeyError, TypeError) as error:
         raise ValueError(f"{_LIMITS_PATH.name} does not match AIEventLimits: {error!r}") from error
