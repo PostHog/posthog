@@ -208,6 +208,35 @@ const dataCatalogCertificationPropose = (): ToolBase<
     },
 })
 
+const DataCatalogJoinCandidatesCreateSchema = () => {
+    const DataCatalogJoinCandidatesCreateBody = orvalSchemas.DataCatalogJoinCandidatesCreateBody()
+    return DataCatalogJoinCandidatesCreateBody
+}
+
+const dataCatalogJoinCandidatesCreate = (): ToolBase<
+    ReturnType<typeof DataCatalogJoinCandidatesCreateSchema>,
+    Schemas.JoinCandidatesResponse
+> => ({
+    name: 'data-catalog-join-candidates-create',
+    schema: DataCatalogJoinCandidatesCreateSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof DataCatalogJoinCandidatesCreateSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const body: Record<string, unknown> = {}
+        if (params.source_id !== undefined) {
+            body['source_id'] = params.source_id
+        }
+        if (params.candidates !== undefined) {
+            body['candidates'] = params.candidates
+        }
+        const result = await context.api.request<Schemas.JoinCandidatesResponse>({
+            method: 'POST',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/data_catalog/join_candidates/`,
+            body,
+        })
+        return result
+    },
+})
+
 const DataCatalogMetricApproveSchema = () => {
     const DataCatalogMetricsApproveCreateBody = orvalSchemas.DataCatalogMetricsApproveCreateBody()
     const DataCatalogMetricsApproveCreateParams = orvalSchemas.DataCatalogMetricsApproveCreateParams()
@@ -649,35 +678,6 @@ const dataCatalogRelationshipPropose = (): ToolBase<
     },
 })
 
-const DataCatalogJoinCandidatesCreateSchema = () => {
-    const DataCatalogJoinCandidatesCreateBody = orvalSchemas.DataCatalogJoinCandidatesCreateBody()
-    return DataCatalogJoinCandidatesCreateBody
-}
-
-const dataCatalogJoinCandidatesCreate = (): ToolBase<
-    ReturnType<typeof DataCatalogJoinCandidatesCreateSchema>,
-    Schemas.JoinCandidatesResponse
-> => ({
-    name: 'data-catalog-join-candidates-create',
-    schema: DataCatalogJoinCandidatesCreateSchema(),
-    handler: async (context: Context, params: z.infer<ReturnType<typeof DataCatalogJoinCandidatesCreateSchema>>) => {
-        const projectId = await context.stateManager.getProjectId()
-        const body: Record<string, unknown> = {}
-        if (params.source_id !== undefined) {
-            body['source_id'] = params.source_id
-        }
-        if (params.candidates !== undefined) {
-            body['candidates'] = params.candidates
-        }
-        const result = await context.api.request<Schemas.JoinCandidatesResponse>({
-            method: 'POST',
-            path: `/api/projects/${encodeURIComponent(String(projectId))}/data_catalog/join_candidates/`,
-            body,
-        })
-        return result
-    },
-})
-
 const DataCatalogRelationshipRejectSchema = () => {
     const DataCatalogRelationshipProposalsRejectCreateBody =
         orvalSchemas.DataCatalogRelationshipProposalsRejectCreateBody()
@@ -837,6 +837,7 @@ export const GENERATED_TOOLS: Record<string, () => ToolBase<ZodObjectAny>> = {
     'data-catalog-certification-deprecate-prepare': dataCatalogCertificationDeprecatePrepare,
     'data-catalog-certification-deprecate-execute': dataCatalogCertificationDeprecateExecute,
     'data-catalog-certification-propose': dataCatalogCertificationPropose,
+    'data-catalog-join-candidates-create': dataCatalogJoinCandidatesCreate,
     'data-catalog-metric-approve-prepare': dataCatalogMetricApprovePrepare,
     'data-catalog-metric-approve-execute': dataCatalogMetricApproveExecute,
     'data-catalog-metric-create': dataCatalogMetricCreate,
@@ -848,7 +849,6 @@ export const GENERATED_TOOLS: Record<string, () => ToolBase<ZodObjectAny>> = {
     'data-catalog-relationship-accept-prepare': dataCatalogRelationshipAcceptPrepare,
     'data-catalog-relationship-accept-execute': dataCatalogRelationshipAcceptExecute,
     'data-catalog-relationship-propose': dataCatalogRelationshipPropose,
-    'data-catalog-join-candidates-create': dataCatalogJoinCandidatesCreate,
     'data-catalog-relationship-reject-prepare': dataCatalogRelationshipRejectPrepare,
     'data-catalog-relationship-reject-execute': dataCatalogRelationshipRejectExecute,
     'metric-describe': metricDescribe,
