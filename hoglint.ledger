@@ -209,7 +209,6 @@ drives	product_analytics:backend/hogql_queries/	posthog.hogql_queries.test.test_
 drives	product_analytics:backend/hogql_queries/	posthog.hogql_queries.test.test_query_runner	query-kind(TrendsQuery)	4
 drives	product_analytics:backend/hogql_queries/	posthog.tasks.alerts.test.test_alert_check_helpers	query-kind(TrendsQuery)	1
 drives	product_analytics:backend/hogql_queries/	posthog.tasks.alerts.test.test_alert_evaluation	query-kind(TrendsQuery)	5
-drives	product_analytics:backend/hogql_queries/	posthog.tasks.alerts.test.test_alert_subscriptions	query-kind(TrendsQuery)	3
 drives	product_analytics:backend/hogql_queries/	posthog.tasks.alerts.test.test_metrics_alerts	query-kind(TrendsQuery)	1
 drives	product_analytics:backend/hogql_queries/	posthog.tasks.alerts.test.test_trends_absolute_alerts	query-kind(TrendsQuery)	2
 drives	product_analytics:backend/hogql_queries/	posthog.tasks.alerts.test.test_trends_relative_alerts	query-kind(TrendsQuery)	1
@@ -262,7 +261,6 @@ drives	web_analytics:backend/hogql_queries/	posthog.models.web_preaggregated.tes
 drives	web_analytics:backend/hogql_queries/	posthog.models.web_preaggregated.test_web_preaggregated_sql	name(WebAnalyticsPreAggregatedTestBase)	1
 drives	web_analytics:backend/hogql_queries/	posthog.tasks.alerts.test.test_alert_check_helpers	query-kind(TrendsQuery)	1
 drives	web_analytics:backend/hogql_queries/	posthog.tasks.alerts.test.test_alert_evaluation	query-kind(TrendsQuery)	5
-drives	web_analytics:backend/hogql_queries/	posthog.tasks.alerts.test.test_alert_subscriptions	query-kind(TrendsQuery)	3
 drives	web_analytics:backend/hogql_queries/	posthog.tasks.alerts.test.test_metrics_alerts	query-kind(TrendsQuery)	1
 drives	web_analytics:backend/hogql_queries/	posthog.tasks.alerts.test.test_trends_absolute_alerts	query-kind(TrendsQuery)	2
 drives	web_analytics:backend/hogql_queries/	posthog.tasks.alerts.test.test_trends_relative_alerts	query-kind(TrendsQuery)	1
