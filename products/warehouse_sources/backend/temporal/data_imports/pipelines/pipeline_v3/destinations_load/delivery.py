@@ -66,7 +66,8 @@ def external_destinations_for(export_signal: ExportSignalMessage) -> list[Extern
     if not export_signal.destination_ids:
         return []
 
-    destinations = ExternalDataDestination.objects.for_team(export_signal.team_id, canonical=True).filter(
+    # Not `canonical`: destinations belong to the project, and an environment's run carries the environment id.
+    destinations = ExternalDataDestination.objects.for_team(export_signal.team_id).filter(
         id__in=export_signal.destination_ids
     )
     return sorted(
@@ -178,7 +179,7 @@ def _fail_for_unresolved_destinations(
     if not missing_ids:
         return
 
-    missing = ExternalDataDestination.objects.for_team(export_signal.team_id, canonical=True).filter(id__in=missing_ids)
+    missing = ExternalDataDestination.objects.for_team(export_signal.team_id).filter(id__in=missing_ids)
     unresolved = [d for d in missing if d.type != ExternalDataDestination.Type.POSTHOG_WAREHOUSE]
     if not unresolved:
         return
