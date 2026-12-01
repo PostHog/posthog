@@ -36,8 +36,7 @@ export class MemoryCachedKeyStore implements KeyStore {
         }
 
         const key = await this.delegate.generateKey(sessionId, teamId, retentionDays)
-        this.cache.set(this.cacheKey(sessionId, teamId), key)
-        return key
+        return this.store(sessionId, teamId, key)
     }
 
     async getKey(sessionId: string, teamId: number): Promise<SessionKey> {
@@ -47,8 +46,17 @@ export class MemoryCachedKeyStore implements KeyStore {
         }
 
         const key = await this.delegate.getKey(sessionId, teamId)
-        this.cache.set(this.cacheKey(sessionId, teamId), key)
-        return key
+        return this.store(sessionId, teamId, key)
+    }
+
+    private store(sessionId: string, teamId: number, key: SessionKey): SessionKey {
+        const retained: SessionKey = {
+            ...key,
+            plaintextKey: copyToOwnMemory(key.plaintextKey),
+            encryptedKey: copyToOwnMemory(key.encryptedKey),
+        }
+        this.cache.set(this.cacheKey(sessionId, teamId), retained)
+        return retained
     }
 
     async deleteKey(sessionId: string, teamId: number, deletedBy: string): Promise<DeleteKeyResult> {
@@ -60,4 +68,11 @@ export class MemoryCachedKeyStore implements KeyStore {
     stop(): void {
         this.delegate.stop()
     }
+}
+
+// A small Buffer is a view into a shared pool slab, so a cached view keeps the whole slab alive.
+function copyToOwnMemory(buffer: Buffer): Buffer {
+    const copy = Buffer.allocUnsafeSlow(buffer.length)
+    buffer.copy(copy)
+    return copy
 }
