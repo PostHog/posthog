@@ -8,6 +8,7 @@ from django.utils import timezone
 from posthog.models import Team, User
 
 from products.posthog_ai.evals.error_tracking.seeders import seed_error_tracking_issues
+from products.signals.backend.artefact_schemas import ActionabilityAssessment, ActionabilityChoice
 from products.signals.backend.models import SignalReport, SignalReportArtefact
 from products.tasks.backend.facade.agents import CustomPromptSandboxContext
 
@@ -23,10 +24,19 @@ def _create_report(team: Team, user: User, spec: InboxReport, *, signal_count: i
         summary=spec.summary,
         signal_count=signal_count,
         total_weight=float(signal_count),
-        latest_actionability=spec.actionability,
-        latest_already_addressed=False,
         promoted_at=now,
         first_visible_at=now,
+    )
+    # The API reads actionability from this judgment, and its receiver copies it onto the report for SQL and filters.
+    SignalReportArtefact.objects.create(
+        team=team,
+        report=report,
+        type=SignalReportArtefact.ArtefactType.ACTIONABILITY_JUDGMENT,
+        content=ActionabilityAssessment(
+            explanation="Set by the inbox consumer eval seeder.",
+            actionability=ActionabilityChoice(spec.actionability),
+            already_addressed=False,
+        ).model_dump_json(),
     )
     SignalReportArtefact.objects.create(
         team=team,

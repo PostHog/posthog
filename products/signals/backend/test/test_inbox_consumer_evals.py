@@ -38,6 +38,16 @@ REPORT = SeededReport(id="0195c0de-0000-7000-8000-000000000001", title="Team inv
 OTHER_REPORT_ID = "0195c0de-0000-7000-8000-000000000002"
 
 
+def _mcp_result(text: str, *, query: str = "") -> str:
+    """A tool result as the agent log stores it: the text the agent reads, and the `_meta` the client reads."""
+    return json.dumps(
+        {
+            "content": [{"type": "text", "text": text}],
+            "_meta": {"com.posthog.mcp/app_data": {"query": {"kind": "HogQLQuery", "query": query}}},
+        }
+    )
+
+
 def _call(
     name: str, input: dict[str, Any] | None = None, *, output: str = "", is_error: bool = False, **times: str
 ) -> ToolCall:
@@ -98,6 +108,20 @@ class TestInboxConsumerEvalScorers(SimpleTestCase):
             ("a list row with the id", _call("inbox-reports-list", output=f"id: {REPORT.id}"), True),
             ("a sql row with the title", _call("execute-sql", output=f"title: {REPORT.title}"), True),
             ("a list without the report", _call("inbox-reports-list", output=f"id: {OTHER_REPORT_ID}"), False),
+            (
+                "a sql result row with the title",
+                _call("execute-sql", output=_mcp_result(f"title\n{REPORT.title}")),
+                True,
+            ),
+            # The MCP server repeats the query in the result's `_meta`, so naming the report there finds nothing.
+            (
+                "a sql query that names the report and returns no rows",
+                _call(
+                    "execute-sql",
+                    output=_mcp_result("title", query=f"SELECT title FROM inbox_reports WHERE id = '{REPORT.id}'"),
+                ),
+                False,
+            ),
         ]
     )
     def test_returns_report(self, _name: str, call: ToolCall, expected: bool) -> None:
@@ -234,4 +258,8 @@ class TestInboxConsumerEvalSeeder(ClickhouseTestMixin, APIBaseTest):
         assert for_you["count"] == len(FOR_USER_REPORTS)
         # The list hides suppressed reports by default, as the agent's first read of the inbox does.
         assert listed["count"] == len(REPORTS) - status_counts()["suppressed"]
+        ids = {key: report["id"] for key, report in seed["reports"].items()}
+        assert {row["id"]: row["actionability"] for row in listed["results"]} == {
+            ids[report.key]: report.actionability for report in REPORTS if report.status != "suppressed"
+        }
         assert {issue["name"] for issue in seed["lookup_issues"]} >= {"Checkout API timeout", "Team invite rejected"}
