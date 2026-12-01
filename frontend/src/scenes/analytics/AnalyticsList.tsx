@@ -75,6 +75,8 @@ export function AnalyticsList(): JSX.Element {
     return analyticsEnabled ? <AnalyticsListContent /> : <NotFound object="page" />
 }
 
+const listFormat = new Intl.ListFormat('en', { type: 'conjunction' })
+
 function AnalyticsListContent(): JSX.Element {
     const {
         filters,
@@ -342,8 +344,7 @@ function AnalyticsListContent(): JSX.Element {
                 {listState === 'ready' && failedTypes.length > 0 && (
                     <div className="flex flex-wrap items-center gap-2" role="alert">
                         <Text size="sm" variant="destructive">
-                            {/* oxlint-disable-next-line react-doctor/js-hoist-intl */}
-                            {`${new Intl.ListFormat('en', { type: 'conjunction' }).format(
+                            {`${listFormat.format(
                                 failedTypes.map((type) => ANALYTICS_TYPE_INFO[type].pluralLabel)
                             )} didn’t load, so this list may be incomplete.`}
                         </Text>
