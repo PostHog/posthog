@@ -695,6 +695,11 @@ def test_ignores_clickhouse_cte_materialization_hint() -> None:
         ),
         ("0.1 + 0.2", "(DOUBLE '0.1' + DOUBLE '0.2')"),
         ("arrayResize([empty('')], 3)", "repeat(FALSE, "),
+        ("toDate(created_at) + if(1 = 1, empty(user_id), empty('a'))", "date_add('day', CAST(CAST(CASE WHEN"),
+        ("toDate(created_at) - empty(user_id)", 'date_add(\'day\', CAST(-(CAST(("users"."user_id" IS NULL'),
+        ("intDiv(if(1 = 1, empty(user_id), empty('a')), 2)", "(CAST(CASE WHEN"),
+        ("anyHeavy(if(1 = 1, empty(user_id), empty('a')))", "approx_most_frequent(1, CAST(CASE WHEN"),
+        ("roundBankers(2.45, 1)", "abs(__hogql_round_value - floor(__hogql_round_value)) = 0.5"),
     ],
 )
 def test_prints_core_trino_expression_mappings(expression: str, expected: str) -> None:
@@ -1135,6 +1140,7 @@ def test_regex_character_classes_keep_clickhouse_meaning(pattern: str, expected:
         ("SELECT sumOrDefault(1.5 + 1) FROM users WHERE false", "DOUBLE '0'", "NULL)"),
         # nullIf can always return NULL, so sumOrDefault must not invent a 0.
         ("SELECT sumOrDefault(nullIf(true, 1)) FROM users", "NULL)", ", 0)"),
+        ("SELECT minOrDefault([empty(user_id)]) FROM users WHERE false", "ARRAY[])", "NULL)"),
         # A window's OVER (ORDER BY ...) can't see output aliases, so the alias still expands there.
         (
             "SELECT toStartOfMonth(users.created_at) AS month, count() AS users, sum(count()) OVER (ORDER BY month) AS running FROM users GROUP BY month ORDER BY month",

@@ -1678,10 +1678,14 @@ class TrinoPrinter(PostgresPrinter):
         return super()._visit_in_values(node)
 
     def _date_offset(self, left: ast.Expr, right: ast.Expr, *, subtract: bool) -> DateOffset | None:
-        return date_offset(left, right, subtract=subtract, resolve_type=self._resolve_type, is_numeric=self._is_numeric)
+        return date_offset(
+            left, right, subtract=subtract, resolve_type=self._resolve_type, is_numeric=self._is_numeric_or_boolean
+        )
 
     def _print_date_offset(self, offset: DateOffset) -> str:
         amount = self.visit(offset.amount)
+        if isinstance(self._resolve_type(offset.amount), ast.BooleanType):
+            amount = f"CAST({amount} AS BIGINT)"
         if offset.subtract:
             amount = f"-({amount})"
         return f"date_add('{offset.unit}', CAST({amount} AS BIGINT), {self.visit(offset.date)})"
@@ -2012,7 +2016,7 @@ class TrinoPrinter(PostgresPrinter):
         if isinstance(resolved, ast.ArrayType) and type(resolved.item_type) is type(first_type):
             return None
         nullable = len(typed_items) < len(node.exprs) or any(item_type.nullable for item_type in item_types)
-        return ast.ArrayType(item_type=replace(first_type, nullable=nullable))
+        return ast.ArrayType(nullable=False, item_type=replace(first_type, nullable=nullable))
 
     def _is_boolean_column(self, select_type: ast.SelectQueryType | ast.SelectSetQueryType, name: str) -> bool:
         # Column types record the resolver's view of an expression, which reads a view column as its saved integer
@@ -2213,7 +2217,7 @@ class TrinoPrinter(PostgresPrinter):
     def _is_integer_operand(self, node: ast.Expr) -> bool:
         while isinstance(node, ast.Alias):
             node = node.expr
-        if isinstance(self._resolve_type(node), ast.IntegerType):
+        if isinstance(self._resolve_type(node), (ast.IntegerType, ast.BooleanType)):
             return True
         # The resolver loses array columns of derived tables, but these always return an integer in ClickHouse.
         if isinstance(node, ast.Call) and node.name.lower() in {"length", "lengthutf8", "empty", "notempty"}:
@@ -2240,6 +2244,9 @@ class TrinoPrinter(PostgresPrinter):
 
     def _is_numeric(self, node: ast.Expr) -> bool:
         return isinstance(self._resolve_type(node), (ast.IntegerType, ast.FloatType, ast.DecimalType))
+
+    def _is_numeric_or_boolean(self, node: ast.Expr) -> bool:
+        return self._is_numeric(node) or isinstance(self._resolve_type(node), ast.BooleanType)
 
     def _visit_internal_integer_cast(self, node: ast.Call) -> str:
         if len(node.args) != 1:
@@ -2912,7 +2919,7 @@ class TrinoPrinter(PostgresPrinter):
                 node, f"{node.name} does not support these aggregate modifiers in Trino mode."
             )
         value_type = self._resolve_type(node.args[0])
-        if isinstance(value_type, ast.IntegerType):
+        if isinstance(value_type, (ast.IntegerType, ast.BooleanType)):
             value = f"CAST({self.visit(node.args[0])} AS BIGINT)"
         elif isinstance(value_type, ast.StringType):
             value = self.visit(node.args[0])
@@ -4094,16 +4101,30 @@ class TrinoPrinter(PostgresPrinter):
                 node,
             )
         digits = precision.value
-        step = "0." + "0" * (digits - 1) + "1" if digits > 0 else "1" + "0" * -digits
-        half = "0." + "0" * digits + "5" if digits >= 0 else "5" + "0" * (-digits - 1)
         source = self.visit(node.args[0])
         value = "__hogql_round_value"
+        if isinstance(self._resolve_type(node.args[0]), ast.FloatType):
+            return self._round_double_half_even(source, digits, value)
+        step = "0." + "0" * (digits - 1) + "1" if digits > 0 else "1" + "0" * -digits
+        half = "0." + "0" * digits + "5" if digits >= 0 else "5" + "0" * (-digits - 1)
         rounded = f"round({value}, {digits})"
         return (
             f"element_at(transform(ARRAY[{source}], {value} -> "
             f"CASE WHEN abs({value} - {rounded}) = DECIMAL '{half}' "
             f"AND mod({rounded}, DECIMAL '{step}' * 2) <> 0 "
             f"THEN {rounded} - sign({value}) * DECIMAL '{step}' ELSE {rounded} END), 1)"
+        )
+
+    @staticmethod
+    def _round_double_half_even(source: str, digits: int, value: str) -> str:
+        scale = f"power(10, {abs(digits)})"
+        scaled = f"({source} * {scale})" if digits >= 0 else f"({source} / {scale})"
+        unscale = "/" if digits >= 0 else "*"
+        rounded = f"round({value})"
+        return (
+            f"element_at(transform(ARRAY[{scaled}], {value} -> "
+            f"(CASE WHEN abs({value} - floor({value})) = 0.5 AND mod({rounded}, 2) <> 0 "
+            f"THEN {rounded} - sign({value}) ELSE {rounded} END) {unscale} {scale}), 1)"
         )
 
     def _visit_constant_regex(self, node: ast.Call) -> str:
