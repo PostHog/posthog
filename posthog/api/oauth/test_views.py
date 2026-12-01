@@ -519,6 +519,7 @@ class TestOAuthAPI(APIBaseTest):
             ("loopback_redirect", {"redirect_uri": "http://localhost:8237/callback"}, "test", None, False),
         ]
     )
+    @time_machine.travel("2026-03-01 12:00:00", tick=False)
     @patch("posthoganalytics.get_feature_flag")
     def test_authorize_offers_the_setup_step_only_to_new_connector_signups(
         self,
