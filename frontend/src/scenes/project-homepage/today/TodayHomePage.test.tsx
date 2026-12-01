@@ -12,7 +12,7 @@ import { todayLogic } from './todayLogic'
 import { makeHighlights, makePulseMetric } from './todayTestFixtures'
 
 jest.mock('kea', () => ({ ...jest.requireActual('kea'), useActions: jest.fn(), useValues: jest.fn() }))
-jest.mock('./todayLogic', () => ({ todayLogic: { values: { homeScrollTop: null } }, reportIdFromPath: () => null }))
+jest.mock('./todayLogic', () => ({ todayLogic: { values: { homeScrollTop: null } } }))
 jest.mock('./todayHomeEditLogic', () => ({ todayHomeEditLogic: {} }))
 jest.mock('./todayHighlightsLogic', () => ({ todayHighlightsLogic: {}, pulsePinLimitReason: () => undefined }))
 jest.mock('./TodaySampleBanner', () => ({ TodaySampleBanner: () => null }))

@@ -46,14 +46,9 @@ import {
 import { type TodaySignalDestination } from './todayEvidence'
 import { type TodayMarkedFigure, markedFigures, staleEvidenceDate } from './todayFigureSources'
 import { TodayImpactNumber, impactNumbers } from './todayImpact'
-import {
-    type TodayAskSource,
-    type TodayReportOpenContext,
-    reportIdFromPath,
-    signalReportSnapshot,
-    todayLogic,
-} from './todayLogic'
+import { type TodayAskSource, type TodayReportOpenContext, signalReportSnapshot, todayLogic } from './todayLogic'
 import { reportWorkKind, reportWorkPrompt } from './todayNextStep'
+import { reportIdFromPath } from './todayPaths'
 import { TodayCodeQuote, codeIdentifiers, findCodeQuote } from './todayQuotedCode'
 import { type TodayReportState, reportState } from './todayReportState'
 import { findSampleReport, isSampleReportId } from './todaySampleReports'

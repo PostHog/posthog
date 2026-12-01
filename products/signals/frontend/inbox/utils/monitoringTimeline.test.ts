@@ -4,7 +4,7 @@ import type {
     SignalReportListApi,
 } from 'products/signals/frontend/generated/api.schemas'
 
-import { monitoringListParams } from '../logics/monitoringTabLogic'
+import { monitoringListParams } from './monitoringListParams'
 import { monitoringAxis, monitoringReadingOverdue, monitoringRowStatus, sortByVerdict } from './monitoringTimeline'
 
 const NOW = Date.parse('2026-11-18T17:00:00Z')

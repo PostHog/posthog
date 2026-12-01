@@ -4,6 +4,8 @@ import {
     IconDecisionTree,
     IconFlask,
     IconMessage,
+    IconPullRequest,
+    IconPulse,
     IconRewindPlay,
     IconSupport,
     IconToggle,
@@ -41,6 +43,13 @@ const PRODUCT_ICONS: Record<string, TodayRowIcon> = {
     warehouse_suggestions: { color: 'var(--color-product-data-warehouse-light)', glyph: <IconDatabase /> },
     workflows: { color: 'var(--color-product-workflows-light)', glyph: <IconDecisionTree /> },
 }
+
+export const MONITORING_ICON: TodayRowIcon = {
+    color: 'var(--color-product-self-driving-light)',
+    glyph: <IconPullRequest />,
+}
+
+export const PULSE_BRIEF_ICON: TodayRowIcon = { color: 'var(--color-product-activity-light)', glyph: <IconPulse /> }
 
 export const WATCHED_PRODUCT_ICONS: TodayRowIcon[] = [
     PRODUCT_ICONS.alerts,

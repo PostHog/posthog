@@ -1,12 +1,17 @@
 import type { ProductPushCampaignApi } from 'products/growth/frontend/generated/api.schemas'
+import type { SignalReportListApi } from 'products/signals/frontend/generated/api.schemas'
 import { SignalReport } from 'products/signals/frontend/inbox/types'
 import type { HighlightItemApi } from 'products/today/frontend/generated/api.schemas'
+
+import type { TodayForYouSource, TodayPulseBrief } from './todayForYouSources'
 
 export const VISIBLE_ROWS = 5
 
 export type TodayForYouRow =
     | { kind: 'report'; key: string; report: SignalReport; source: 'list' | 'more'; done: boolean }
     | { kind: 'highlight'; key: string; item: HighlightItemApi; position: number; done: boolean }
+    | { kind: 'monitoring'; key: string; report: SignalReportListApi; done: false }
+    | { kind: 'pulse_brief'; key: string; pulseBrief: TodayPulseBrief; done: false }
     | { kind: 'product_push'; key: string; campaign: ProductPushCampaignApi; done: false }
 
 /** Where the product push sits: among the rows shown at first, or first among the rows "Show more" adds. */
@@ -30,6 +35,9 @@ interface TodayForYouInput {
     highlights: HighlightItemApi[]
     doneHighlightKeys: string[]
     reportStateOverrides: Record<string, string>
+    monitoringReports: readonly SignalReportListApi[]
+    pulseBriefs: readonly TodayPulseBrief[]
+    shownSources: readonly TodayForYouSource[]
     productPush?: TodayProductPush | null
 }
 
@@ -43,18 +51,61 @@ function reportRow(report: SignalReport, source: 'list' | 'more', overrides: Rec
 }
 
 export function forYouRows(input: TodayForYouInput): TodayForYouRows {
-    const reportRows = input.reports.map((report) => reportRow(report, 'list', input.reportStateOverrides))
-    const highlightRows: TodayForYouRow[] = input.highlights.map((item, position) => ({
-        kind: 'highlight',
-        key: item.key,
-        item,
-        position,
-        done: input.doneHighlightKeys.includes(item.key),
-    }))
-    const base = [...reportRows, ...highlightRows]
-    const moreRows = input.loadedMoreReports.map((report) => reportRow(report, 'more', input.reportStateOverrides))
-    const limit = base.length <= VISIBLE_ROWS + 1 ? base.length : VISIBLE_ROWS
-    return withProductPush({ rows: [...base, ...moreRows], limit }, input.productPush ?? null)
+    const shown = (source: TodayForYouSource): boolean => input.shownSources.includes(source)
+    const reportRows = shown('reports')
+        ? input.reports.map((report) => reportRow(report, 'list', input.reportStateOverrides))
+        : []
+    // A fix being monitored is a report too, so it shows once, as the report, when both lists hold it.
+    const listedReportIds = new Set(reportRows.map((row) => row.key))
+    const monitoringRows: TodayForYouRow[] = shown('monitoring')
+        ? input.monitoringReports
+              .filter((report) => !listedReportIds.has(report.id))
+              .map((report) => ({ kind: 'monitoring', key: `monitoring:${report.id}`, report, done: false }))
+        : []
+    const pulseRows: TodayForYouRow[] = shown('pulse')
+        ? input.pulseBriefs.map((pulseBrief) => ({
+              kind: 'pulse_brief',
+              key: `pulse_brief:${pulseBrief.brief.id}`,
+              pulseBrief,
+              done: false,
+          }))
+        : []
+    const highlightRows: TodayForYouRow[] = shown('highlights')
+        ? input.highlights.map((item, position) => ({
+              kind: 'highlight',
+              key: item.key,
+              item,
+              position,
+              done: input.doneHighlightKeys.includes(item.key),
+          }))
+        : []
+    const { visible, hidden } = visibleBySource([reportRows, monitoringRows, pulseRows, highlightRows])
+    const moreRows = shown('reports')
+        ? input.loadedMoreReports.map((report) => reportRow(report, 'more', input.reportStateOverrides))
+        : []
+    return withProductPush(
+        { rows: [...visible, ...hidden, ...moreRows], limit: visible.length },
+        input.productPush ?? null
+    )
+}
+
+function visibleBySource(groups: TodayForYouRow[][]): { visible: TodayForYouRow[]; hidden: TodayForYouRow[] } {
+    const total = groups.reduce((count, group) => count + group.length, 0)
+    // One row past the limit shows too, so "Show more" never hides a single row.
+    if (total <= VISIBLE_ROWS + 1) {
+        return { visible: groups.flat(), hidden: [] }
+    }
+    const shownCounts = groups.map((group) => Math.min(group.length, 1))
+    let spare = VISIBLE_ROWS - shownCounts.reduce((count, shownCount) => count + shownCount, 0)
+    groups.forEach((group, index) => {
+        const extra = Math.min(group.length - shownCounts[index], Math.max(spare, 0))
+        shownCounts[index] += extra
+        spare -= extra
+    })
+    return {
+        visible: groups.flatMap((group, index) => group.slice(0, shownCounts[index])),
+        hidden: groups.flatMap((group, index) => group.slice(shownCounts[index])),
+    }
 }
 
 // The push is an extra row: it never takes the place of a fact. It joins a list that has rows, and the

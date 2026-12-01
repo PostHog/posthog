@@ -2,7 +2,7 @@ import { useActions, useValues } from 'kea'
 import { Suspense } from 'react'
 
 import { IconArrowRight, IconChevronDown } from '@posthog/icons'
-import { Button, Skeleton } from '@posthog/quill'
+import { Button, Skeleton, Text } from '@posthog/quill'
 
 import { LinkPrimitive } from 'lib/lemon-ui/Link'
 import { lazyWithRetry } from 'lib/utils/retryImport'
@@ -10,7 +10,9 @@ import { urls } from 'scenes/urls'
 
 import { TodayAiRow } from './TodayAiRow'
 import { TodayForYouEmpty } from './TodayForYouEmpty'
+import { TodayForYouFilterMenu } from './TodayForYouFilterMenu'
 import { type TodayForYouRow } from './todayForYouRows'
+import { todayForYouSourcesLogic } from './todayForYouSourcesLogic'
 import { TodayGitHubRow } from './TodayGitHubRow'
 import { TodayHighlightRow } from './TodayHighlightRow'
 import { TodayHomeHeading } from './TodayHomeHeading'
@@ -19,8 +21,13 @@ import { TodayNewProjectForYou } from './TodayNewProjectForYou'
 import { reportWorkKind } from './todayNextStep'
 import { TodayProductPushRow } from './TodayProductPushRow'
 import { todayPromptsLogic } from './todayPromptsLogic'
+import { TodayPulseBriefRow } from './TodayPulseBriefRow'
 import { TodayReportRow } from './TodayReportRow'
 
+// The monitoring status helpers stay out of the home page's first download.
+const TodayMonitoringRow = lazyWithRetry(() =>
+    import('./TodayMonitoringRow').then(({ TodayMonitoringRow }) => ({ default: TodayMonitoringRow }))
+)
 const TodaySelfDrivingRow = lazyWithRetry(() =>
     import('./TodaySelfDrivingRow').then(({ TodaySelfDrivingRow }) => ({ default: TodaySelfDrivingRow }))
 )
@@ -47,6 +54,14 @@ function renderRow(row: TodayForYouRow): JSX.Element {
             return <TodayReportRow key={row.key} report={row.report} source={row.source} done={row.done} />
         case 'highlight':
             return <TodayHighlightRow key={row.key} item={row.item} position={row.position} done={row.done} />
+        case 'monitoring':
+            return (
+                <Suspense key={row.key} fallback={null}>
+                    <TodayMonitoringRow report={row.report} />
+                </Suspense>
+            )
+        case 'pulse_brief':
+            return <TodayPulseBriefRow key={row.key} pulseBrief={row.pulseBrief} />
         case 'product_push':
             return <TodayProductPushRow key={row.key} campaign={row.campaign} />
     }
@@ -59,9 +74,23 @@ function countFixes(rows: TodayForYouRow[]): number {
 function TodayForYouBody(): JSX.Element | null {
     const { forYouReady, forYouRows, forYouVisibleRows, forYouFailedNote } = useValues(todayLogic)
     const { canOfferSelfDriving } = useValues(todayPromptsLogic)
+    const { sourcesFiltered } = useValues(todayForYouSourcesLogic)
+    const { showAllSources } = useActions(todayForYouSourcesLogic)
 
     if (!forYouReady) {
         return <TodayRowsSkeleton />
+    }
+    if (forYouRows.rows.length === 0 && sourcesFiltered) {
+        return (
+            <div className="TodayHome__note flex flex-wrap items-center gap-x-2">
+                <Text size="sm" variant="muted">
+                    Nothing to show from the sources you picked.
+                </Text>
+                <Button variant="outline" size="sm" onClick={showAllSources} data-attr="today-for-you-show-all">
+                    Show all sources
+                </Button>
+            </div>
+        )
     }
     if (forYouRows.rows.length === 0) {
         return forYouFailedNote ? null : <TodayForYouEmpty />
@@ -135,6 +164,7 @@ export function TodayForYou(): JSX.Element | null {
         <section className="TodayHome__list" aria-label="For you today">
             <div className="TodayHome__headingRow">
                 <TodayHomeHeading count={forYouReady ? forYouOpenCount : undefined}>For you today</TodayHomeHeading>
+                <TodayForYouFilterMenu />
             </div>
             <TodayForYouBody />
             {forYouFailedNote && (
