@@ -26,6 +26,7 @@ from posthog.taxonomy.property_definition_api import (
     PropertyDefinitionViewSet,
     PropertyUsageMetricsRequestSerializer,
     QueryContext,
+    example_value_names,
 )
 from posthog.test.fixtures import create_app_metric2
 
@@ -1218,6 +1219,22 @@ class TestPropertyDefinitionQuerySerializer(SimpleTestCase):
     )
     def test_invalid_query(self, _name: str, data: dict[str, Any]) -> None:
         assert not PropertyDefinitionQuerySerializer(data=data).is_valid()
+
+
+class TestExampleValueNames(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ["restricted child hides its parent object", {"customer.ssn"}],
+            ["restricted object hides its flat child keys", {"customer"}],
+        ]
+    )
+    def test_leaves_out_properties_that_overlap_a_restriction(self, _name: str, restricted: set[str]) -> None:
+        definitions = [
+            PropertyDefinition(name=name, type=PropertyDefinition.Type.EVENT)
+            for name in ("customer", "customer.ssn", "customer_tier", "plan")
+        ]
+
+        assert example_value_names(definitions, restricted) == ["customer_tier", "plan"]
 
 
 class TestPropertyUsageMetricsRequestSerializer(SimpleTestCase):

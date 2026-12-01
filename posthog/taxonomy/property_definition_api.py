@@ -3,6 +3,7 @@ import uuid
 import hashlib
 import functools
 import dataclasses
+from collections.abc import Collection, Iterable
 from contextlib import nullcontext
 from typing import Any, Optional, Self, Union, cast
 
@@ -80,6 +81,7 @@ from posthog.taxonomy.taxonomy import (
 )
 from posthog.utils import relative_date_parse
 
+from products.access_control.backend.facade import api as access_control_api
 from products.authorization.backend.facade import api as authorization
 from products.authorization.backend.facade.contracts import Resource
 from products.authorization.backend.facade.enums import Action, ResourceType
@@ -286,6 +288,17 @@ def parse_json_encoded_list(value: str) -> list[str]:
         raise ValidationError("Must be a JSON-encoded list of strings")
 
     return [str(item) for item in decoded]
+
+
+def example_value_names(definitions: Iterable[PropertyDefinition], restricted_names: Collection[str]) -> list[str]:
+    # A restriction on `customer.ssn` also covers `customer`, because an object property's values carry its children.
+    return [
+        definition.name
+        for definition in definitions
+        if definition.type == PropertyDefinition.Type.EVENT
+        and not getattr(definition, "hidden", False)
+        and not access_control_api.property_key_overlaps_restriction(definition.name, restricted_names)
+    ]
 
 
 class PropertyDefinitionQuerySerializer(serializers.Serializer):
@@ -1138,15 +1151,7 @@ class PropertyDefinitionViewSet(
             subject=request_subject(self.request),
         ):
             return None
-        # Hidden and restricted properties keep their values out of the list.
-        restricted = self._get_restricted_property_names("event")
-        names = [
-            definition.name
-            for definition in definitions
-            if definition.type == PropertyDefinition.Type.EVENT
-            and not getattr(definition, "hidden", False)
-            and definition.name not in restricted
-        ]
+        names = example_value_names(definitions, self._get_restricted_property_names("event"))
         return fetch_example_values(self.team, names)
 
     def _wants_query_usage(self) -> bool:
