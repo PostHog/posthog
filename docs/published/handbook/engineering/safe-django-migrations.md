@@ -371,7 +371,7 @@ Never let `makemigrations` write the drop for you as a plain `RemoveField`. That
 - Dropping a column is irreversible - the data is permanently deleted. `reverse_sql` can re-add an empty column so the migration unapplies, but it cannot restore the values
 - `DROP COLUMN` takes an `ACCESS EXCLUSIVE` lock (briefly) - on a [hot table](#altering-hot-tables) schedule it for a low-traffic window
 - Check for readers outside Django before dropping. `nodejs/`, `rust/`, Temporal workers, and Metabase queries do not go through the ORM, so hiding the field from Django tells you nothing about them
-- The "Migration Risk Analysis" CI job scores a bare `RemoveField` at 5, its highest risk. A `RunSQL` drop scores low once the analyzer finds the state removal in an ancestor migration, which it checks on its own with no allowlist to maintain
+- The "Migration Risk Analysis" CI job scores a bare `RemoveField` at 5, its highest risk. A `RunSQL` drop or `SafeDropTable` scores 2 (Needs Review) once the analyzer finds the state removal in an ancestor migration, which it checks on its own with no allowlist to maintain. It never scores Safe, because the analyzer can't tell whether the state removal has deployed yet, so a person always reviews it. Only a state removal in the same app counts, and not one that a later migration reverses by adding the field or model back
 
 ## Renaming Tables
 
