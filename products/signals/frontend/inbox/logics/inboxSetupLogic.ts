@@ -1176,7 +1176,7 @@ export const inboxSetupLogic = kea<inboxSetupLogicType>([
                     }
                     router.actions.replace(urls.inbox(), {
                         ...router.values.searchParams,
-                        onboarding_step: values.savedState?.draft ? step : undefined,
+                        onboarding_step: step,
                     })
                 } catch (error) {
                     actions.setError(
