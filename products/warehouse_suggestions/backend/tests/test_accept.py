@@ -1002,18 +1002,33 @@ class TestAcceptRowLevelIncremental(ClickhouseTestMixin, APIBaseTest):
     def test_accepting_a_row_level_proposal_counts_the_rows_again(
         self, _name: str, row_budget: int, expected_status: int, materialized_incrementally: bool
     ) -> None:
+        suggestion = self._suggest_event_rows()
+
+        with patch(ROW_BUDGET, row_budget):
+            accepted = self._accept(suggestion.id)
+
+        self.view.refresh_from_db()
+        assert (accepted["http_status"], self.view.incremental_config is not None) == (
+            expected_status,
+            materialized_incrementally,
+        ), accepted
+
+    def test_a_failed_recount_rejects_the_next_accept_without_counting_again(self) -> None:
+        suggestion = self._suggest_event_rows()
+        with patch(ROW_BUDGET, 1):
+            self._accept(suggestion.id)
+
+        with patch(ROW_BUDGET, 2):
+            accepted = self._accept(suggestion.id)
+
+        assert accepted["http_status"] == status.HTTP_409_CONFLICT, accepted
+
+    def _suggest_event_rows(self) -> WarehouseSuggestion:
         draft = make_draft(fingerprint="materialize:orders", subject_id=self.view.id)
-        suggestion = ingest_surfaced(
+        return ingest_surfaced(
             self.team.id, replace(draft, kind=WarehouseSuggestionKind.MATERIALIZE, payload=EVENT_ROW_PAYLOAD)
         )
 
-        with patch(ROW_BUDGET, row_budget):
-            response = self.client.post(
-                f"/api/projects/{self.team.id}/warehouse_suggestions/{suggestion.id}/accept/", {}
-            )
-
-        self.view.refresh_from_db()
-        assert (response.status_code, self.view.incremental_config is not None) == (
-            expected_status,
-            materialized_incrementally,
-        ), response.json()
+    def _accept(self, suggestion_id: UUID) -> dict:
+        response = self.client.post(f"/api/projects/{self.team.id}/warehouse_suggestions/{suggestion_id}/accept/", {})
+        return {**response.json(), "http_status": response.status_code}

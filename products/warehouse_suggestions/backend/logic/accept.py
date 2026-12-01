@@ -29,7 +29,6 @@ from products.data_modeling.backend.facade.api import (
     get_saved_query_summary,
     propose_incremental_config,
     repeated_keys_are_event_duplicates,
-    row_count_fits_the_unique_key_budget,
     saved_query_definitions,
     saved_query_still_materializes,
 )
@@ -70,6 +69,7 @@ from .analytics import SuggestionOutcome, report_outcomes
 from .candidates.base import inlining_could_deny_a_reader, reads_direct_source
 from .candidates.unmaterialize import effective_definition
 from .payloads import payload_from_json
+from .row_counts import count_and_remember_row_count_fit, remembered_row_count_fit
 from .rules import RULES
 from .suggestions import HUMAN_TRANSITIONS, DeprecateChoice, Transitions, deprecate_choice, transition_to
 
@@ -421,13 +421,16 @@ def _check_the_suggested_keys(suggestion: WarehouseSuggestion, config: Increment
     sql = get_saved_query_sql(suggestion.team_id, suggestion.subject_id) or ""
     if not _still_proposed(suggestion, sql, config, user):
         raise SuggestionOutdatedError(VIEW_CHANGED_SINCE_SUGGESTED)
-    if repeated_keys_are_event_duplicates(sql, config.unique_key) and not row_count_fits_the_unique_key_budget(
-        suggestion.team_id,
-        sql,
-        max_seconds=RULES.materialize.incremental_row_count_seconds,
-        workload=Workload.ONLINE,
-    ):
+    if repeated_keys_are_event_duplicates(sql, config.unique_key) and not _row_count_still_fits(suggestion, sql):
         raise SuggestionOutdatedError(TOO_MANY_ROWS_FOR_INCREMENTAL)
+
+
+def _row_count_still_fits(suggestion: WarehouseSuggestion, sql: str) -> bool:
+    if remembered_row_count_fit(suggestion.team_id, suggestion.subject_id, sql) is False:
+        return False
+    return count_and_remember_row_count_fit(
+        suggestion.team_id, suggestion.subject_id, sql, RULES.materialize, workload=Workload.ONLINE
+    )
 
 
 def _still_proposed(suggestion: WarehouseSuggestion, sql: str, config: IncrementalConfig, user: "User") -> bool:
