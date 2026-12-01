@@ -1290,7 +1290,7 @@ Note: Automox publishes six separate Scalar specs at /api/docs/specs/\*.json (co
 
 ## Autumn — gaps
 
-Today (13): `BalanceLedger`, `Balances`, `Coupons`, `Customers`, `Entities`, `Events`, `FeatureGrants`, `Features`, `Invoices`, `Licenses`, `Plans`, `Purchases`, `Subscriptions`
+Today (15): `BalanceLedger`, `Balances`, `Coupons`, `Customers`, `Entities`, `Events`, `FeatureGrants`, `Features`, `Invoices`, `LicenseAssignments`, `Licenses`, `Plans`, `Purchases`, `ReferralPrograms`, `Subscriptions`
 
 Diffed against: <https://docs.useautumn.com/llms.txt>
 
@@ -1304,8 +1304,8 @@ Re-audited 2026-11-19 against: <https://docs.useautumn.com/llms.txt>
 - [x] `Balances (POST /v1/balances.list)` — one row per grant of feature balance across customers, live or expired, for usage and credit analysis (high)
 - [x] `Purchases (POST /v1/purchases.list)` — one-off plan purchases across customers, live or expired (medium)
 - [x] `Balance ledger (POST /v1/balances.list_ledger)` — history of balance changes per customer and feature, with reason and before and after values; needs a customer and feature per request (medium)
-- [ ] `License assignments (POST /v1/licenses.list_assignments)` — which entities hold each license seat; needs a customer per request (low)
-- [ ] `Referral programs (POST /v1/referral_programs.list)` — configured referral programs, a small lookup table (low)
+- [x] `License assignments (POST /v1/licenses.list_assignments)` — which entities hold each license seat; needs a customer per request (low)
+- [x] `Referral programs (POST /v1/referral_programs.list)` — configured referral programs, a small lookup table (low)
 
 Note (2026-11-19): Compared every list endpoint in the llms.txt index with the 9 tables. subscriptions.list, purchases.list and balances.list are new and not in the earlier audit, and are the main gaps. Each page's OpenAPI block gives the POST path. All of these use the same cursor style as the existing list endpoints. Excluded webhooks, invoice templates, single gets, platform org and user routes, and mutations.
 
