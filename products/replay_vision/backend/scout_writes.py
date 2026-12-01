@@ -14,7 +14,8 @@ from typing import Any
 
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
-from products.replay_vision.backend.models.replay_scanner import ReplayScanner, ScannerType, config_experiment_scope
+from products.replay_vision.backend.core.scanners.stored_config import parse_experiment_config
+from products.replay_vision.backend.models.replay_scanner import ReplayScanner, ScannerType
 
 DELETE_REFUSED = "Scouts cannot delete scanners. Set `enabled: false` to stop this one."
 
@@ -139,7 +140,9 @@ def check_scout_scanner_credit_limit(
     changes_cost = any(field in attrs and attrs[field] != getattr(instance, field) for field in cost_fields)
     if not changes_cost and instance.scanner_type == ScannerType.EXPERIMENT and "scanner_config" in attrs:
         # The experiment type keeps its scope (and therefore its volume) in scanner_config.
-        changes_cost = config_experiment_scope(attrs["scanner_config"]) != instance.experiment_scope()
+        changes_cost = (
+            parse_experiment_config(attrs["scanner_config"]).experiment_scope() != instance.experiment_scope()
+        )
     if not changes_cost and "scope" in attrs:
         # A scope decides which sessions the scanner sweeps, so widening or clearing one costs what
         # retargeting the legacy column costs. Compared through the parsed settings rather than the
