@@ -40,10 +40,7 @@ from posthog.models.team import Team
 from products.engineering_analytics.backend.facade.contracts import CIDataFreshness, QueryWorkLimitExceededError
 from products.engineering_analytics.backend.logic import merge_queue
 from products.engineering_analytics.backend.logic.materialized_ci import MaterializedCI, ci_tables
-from products.engineering_analytics.backend.logic.queries._workflow_filters import (
-    DECISIVE_FAILURE_CONCLUSIONS_SQL,
-    run_pending_expr,
-)
+from products.engineering_analytics.backend.logic.queries._workflow_filters import LATEST_RUN_VERDICT
 from products.engineering_analytics.backend.logic.sources import (
     GitHubTables,
     TrunkQuarantineSource,
@@ -596,21 +593,16 @@ class CuratedGitHubSource:
                 SELECT
                     head_sha,
                     count() AS runs,
-                    countIf(s = 'completed' AND c = 'success') AS passing,
-                    countIf(s = 'completed' AND c IN ({DECISIVE_FAILURE_CONCLUSIONS_SQL})) AS failing,
-                    countIf({run_pending_expr("s", "stopped")}) AS pending,
+                    countIf(verdict = 'success') AS passing,
+                    countIf(verdict = 'failure') AS failing,
+                    countIf(verdict = 'pending') AS pending,
                     -- Completes the partition, so an all-cancelled PR is not read as passing.
                     runs - passing - failing - pending AS inconclusive,
                     -- The names behind `failing`, sorted for a stable order — the UI shows what is
                     -- failing under the CI tag instead of a bare count.
-                    arraySort(groupArrayIf(workflow_name, s = 'completed' AND c IN ({DECISIVE_FAILURE_CONCLUSIONS_SQL}))) AS failing_workflows
+                    arraySort(groupArrayIf(workflow_name, verdict = 'failure')) AS failing_workflows
                 FROM (
-                    SELECT
-                        head_sha,
-                        workflow_name,
-                        argMax(status, run_started_at) AS s,
-                        argMax(conclusion, run_started_at) AS c,
-                        argMax(stopped_reporting, run_started_at) AS stopped
+                    SELECT head_sha, workflow_name, {LATEST_RUN_VERDICT} AS verdict
                     FROM runs AS r
                     WHERE head_sha IN (SELECT head_sha FROM pr_scope)
                     GROUP BY head_sha, workflow_name
