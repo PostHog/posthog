@@ -711,6 +711,7 @@ jobs:
                         - 'services/mcp/schema/generated-tool-definitions.json'
                         # Exec command reference templates - feed generate-exec-docs.ts
                         - 'services/mcp/src/templates/sections/**/*'
+                        - 'products/*/mcp/instructions/**/*'
                         - 'services/mcp/schema/exec-command-reference.md'
                         # WebMCP exec tool - rendered from the templates above by generate-webmcp-exec-tool.ts
                         - 'services/mcp/src/hono/instructions.ts'
