@@ -411,6 +411,20 @@ class AccountTrackRuleViewSet(
         )
 
 
+# A scout reads content people write, so its grant is held to additions a person can review and undo.
+SCOUT_FEATURE_REQUEST_ACTIONS = frozenset({"create", "add_account", "add_evidence"})
+
+
+def refuse_scout_feature_request_write(request: Request, action: str | None) -> None:
+    if request.method in SAFE_METHODS or action in SCOUT_FEATURE_REQUEST_ACTIONS:
+        return
+    if is_scout_sandbox_request(request):
+        raise PermissionDenied(
+            "Scouts can only create feature requests, link accounts, and add evidence. "
+            "Say in your report what a person should change."
+        )
+
+
 class FeatureRequestProductAreaViewSet(
     TeamAndOrgViewSetMixin,
     AccessControlViewSetMixin,
@@ -425,6 +439,10 @@ class FeatureRequestProductAreaViewSet(
     permission_classes = [PostHogFeatureFlagPermission]
     posthog_feature_flag = CUSTOMER_ANALYTICS_FEATURE_REQUESTS_FLAG
     pagination_class = None
+
+    def initial(self, request: Request, *args: Any, **kwargs: Any) -> None:
+        super().initial(request, *args, **kwargs)
+        refuse_scout_feature_request_write(request, self.action)
 
     def _require_manager(self) -> None:
         if not self.user_access_control.check_access_level_for_resource("customer_analytics", "manager"):
@@ -516,6 +534,10 @@ class FeatureRequestViewSet(
     permission_classes = [PostHogFeatureFlagPermission]
     posthog_feature_flag = CUSTOMER_ANALYTICS_FEATURE_REQUESTS_FLAG
     pagination_class = FacadeLimitOffsetPagination
+
+    def initial(self, request: Request, *args: Any, **kwargs: Any) -> None:
+        super().initial(request, *args, **kwargs)
+        refuse_scout_feature_request_write(request, self.action)
 
     @validated_request(
         query_serializer=FeatureRequestListQuerySerializer,

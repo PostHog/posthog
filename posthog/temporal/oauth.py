@@ -229,10 +229,10 @@ CONTEXT_LAYER_INTERNAL_SCOPE = "context_layer_internal:write"
 #                          presentation/scout_notes.py`). An account note is also a notebook, so
 #                          the default `notebook:write` still edits and soft-deletes one through
 #                          the notebooks API, without the scout tags.
-#   feature_request:write  Every Customer analytics feature request in the scout's project: create,
-#                          edit, archive and restore, link accounts and GitHub issues, and add, edit
-#                          or remove evidence. No delete. Product area changes also need manager
-#                          access to Customer analytics, which the acting person must hold.
+#   feature_request:write  Customer analytics feature requests in the scout's project: create one,
+#                          link an account, and add evidence. The feature request API refuses every
+#                          other write from a scout, product areas included
+#                          (`refuse_scout_feature_request_write`).
 #   hog_flow_proposal:write
 #                          Queue a suggested change on a workflow whose owner opted in, for a
 #                          person to approve or reject. Deliberately not `hog_flow:write`, which

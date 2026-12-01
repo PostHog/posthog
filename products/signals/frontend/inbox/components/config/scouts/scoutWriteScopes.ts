@@ -82,7 +82,7 @@ export const SCOUT_WRITE_SCOPE_ROWS: ScoutWriteScopeRow[] = [
         group: 'Customer analytics',
         label: 'Feature requests',
         description:
-            'Create and edit any feature request in this project, link accounts, and add, edit, or remove evidence. Requests cannot be deleted',
+            'Create feature requests, link accounts to any request in this project, and add evidence. Scouts cannot edit, archive, or remove anything',
         featureFlag: FEATURE_FLAGS.CUSTOMER_ANALYTICS_FEATURE_REQUESTS,
     },
     {

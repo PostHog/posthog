@@ -1115,7 +1115,7 @@ _WRITE_ACCESS_OBJECTS: dict[str, str] = {
     "annotation:write": "annotations",
     "alert:write": "insight alerts, including the Slack channels they post to",
     "account_note:write": "notes on Customer analytics accounts",
-    "feature_request:write": "Customer analytics feature requests and their evidence",
+    "feature_request:write": "Customer analytics feature requests: create them, link accounts, and add evidence",
     "customer_task:write": "Customer analytics tasks",
     "llm_skill:write": "shared skills",
     "warehouse_view:write": "data warehouse views",
@@ -1181,7 +1181,7 @@ def _write_access_section(write_scopes: Sequence[str]) -> str:
         else ""
     )
     feature_request_reach = (
-        "\n- **Feature requests are a shared backlog.** When a request for the same need already exists, add your evidence to it instead of creating a second one. Never archive a request, remove or edit evidence, or change a status or a GitHub link unless your skill body says to."
+        "\n- **Feature requests are a shared backlog.** When a request for the same need already exists, add your evidence to it instead of creating a second one. The API refuses every other change, such as edits, archiving, evidence removal, GitHub links, and product areas: say in your report what a person should change."
         if "feature_request:write" in write_scopes
         else ""
     )

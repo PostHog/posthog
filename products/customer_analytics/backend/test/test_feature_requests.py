@@ -997,6 +997,43 @@ class TestFeatureRequestsAPI(APIBaseTest):
         self.assertEqual(added.json()["account_links"][0]["evidence_count"], 1)
         self.assertEqual(history.status_code, status.HTTP_200_OK)
 
+    @parameterized.expand(
+        [
+            ("add_evidence", status.HTTP_200_OK),
+            ("archive", status.HTTP_403_FORBIDDEN),
+            ("remove_evidence", status.HTTP_403_FORBIDDEN),
+            ("product_area_update", status.HTTP_403_FORBIDDEN),
+        ]
+    )
+    def test_scout_token_can_only_add_to_feature_requests(self, action: str, expected_status: int) -> None:
+        created = self.client.post(self.requests_url, self._payload(), format="json").json()
+        link_id = created["account_links"][0]["id"]
+        key_value = generate_random_token_personal()
+        PersonalAPIKey.objects.create(
+            label="scout",
+            user=self.user,
+            secure_value=hash_key_value(key_value),
+            scopes=["feature_request:write", "signal_scout_internal:write"],
+        )
+        self.client.logout()
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {key_value}")
+
+        if action == "add_evidence":
+            self._add_evidence(
+                request_id=created["id"], version=created["version"], account_link_id=link_id, summary="Asked in Slack"
+            )
+            return
+        if action == "product_area_update":
+            response = self.client.patch(f"{self.product_areas_url}{self.area_one.id}/", {"name": "Renamed"})
+        else:
+            response = self.client.post(
+                f"{self.requests_url}{created['id']}/{action}/",
+                {"expected_version": created["version"], "account_link_id": link_id, "evidence_id": str(uuid4())},
+                format="json",
+            )
+
+        self.assertEqual(response.status_code, expected_status, response.json())
+
     def test_feature_flag_blocks_the_api_without_deleting_data(self) -> None:
         created = self.client.post(self.requests_url, self._payload(), format="json")
 
