@@ -24,7 +24,7 @@ function WrappedTeaser(): JSX.Element | null {
             style={{ background: CARD_THEMES.intro.background }}
         >
             <div className="MCPWrapped__rise flex flex-col gap-2">
-                <span className="font-mono text-xs uppercase tracking-wider">MCP analytics recap · {wrapped.year}</span>
+                <span className="font-mono text-xs uppercase tracking-wider">MCP analytics recap</span>
                 <h2 className="m-0 text-2xl font-semibold leading-tight">Your MCP analytics recap is ready!</h2>
                 <p className="m-0 text-sm text-balance">
                     <span className="MCPWrapped__mark">
