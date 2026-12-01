@@ -2,6 +2,7 @@ import { useValues } from 'kea'
 import { useEffect, useRef } from 'react'
 
 import { themeLogic } from 'lib/logic/themeLogic'
+import type { NotebookVariable } from 'scenes/notebooks/Notebook/notebookVariables'
 
 import type { WidgetFrameApi } from 'products/notebooks/frontend/generated/api.schemas'
 
@@ -10,6 +11,11 @@ import { createWidgetHostMessageRouter, readWidgetFrame } from './widgetArtifact
 export type WidgetArtifactFrameProps = {
     artifactUrl: string
     title?: string
+    inputs?: NotebookVariable[]
+    onSetInput?: (name: string, value: unknown) => void
+    pendingFrames?: string[]
+    frameUpdates?: Record<string, number>
+    onStreamingChange?: (active: boolean) => void
     allowedFrames: string[]
     onReadFrame: (
         name: string,
@@ -27,6 +33,11 @@ export function WidgetArtifactFrame({
     artifactUrl,
     title,
     allowedFrames,
+    inputs,
+    onSetInput,
+    frameUpdates,
+    pendingFrames,
+    onStreamingChange,
     onReadFrame,
     onArtifactUnavailable,
     onError,
@@ -40,8 +51,33 @@ export function WidgetArtifactFrame({
     const renderTimeoutRef = useRef<number | null>(null)
     const hasLoadedRef = useRef(false)
     const initialTheme = useRef(theme).current
-    const latest = useRef({ allowedFrames, onArtifactUnavailable, onError, onReadFrame, onRendered, theme })
-    latest.current = { allowedFrames, onArtifactUnavailable, onError, onReadFrame, onRendered, theme }
+    const updatePort = useRef<() => void>(() => {})
+    const latest = useRef({
+        inputs,
+        onSetInput,
+        frameUpdates,
+        pendingFrames,
+        onStreamingChange,
+        allowedFrames,
+        onArtifactUnavailable,
+        onError,
+        onReadFrame,
+        onRendered,
+        theme,
+    })
+    latest.current = {
+        inputs,
+        onSetInput,
+        frameUpdates,
+        pendingFrames,
+        onStreamingChange,
+        allowedFrames,
+        onArtifactUnavailable,
+        onError,
+        onReadFrame,
+        onRendered,
+        theme,
+    }
 
     const themedArtifactUrl = new URL(artifactUrl)
     // Artifact HTML is cached immutably, so a new URL must pick up the pointer-lock CSP.
@@ -67,22 +103,55 @@ export function WidgetArtifactFrame({
         const runIds = new Map<string, string>()
         const initialFrames = new Map<string, Promise<WidgetFrameApi>>()
         const pageRequests = new Map<string, Promise<WidgetFrameApi>>()
+        let lastUpdates = latest.current.frameUpdates
+        let sentPending = '[]'
+        let sentInputs: string | undefined
+        let streaming: WidgetArtifactFrameProps['onStreamingChange']
+        updatePort.current = () => {
+            const { inputs, frameUpdates } = latest.current
+            const frames = latest.current.allowedFrames.filter((name) => frameUpdates?.[name] !== lastUpdates?.[name])
+            lastUpdates = frameUpdates
+            const serialized = JSON.stringify(inputs ?? [])
+            const sendInputs = serialized !== sentInputs
+            const pending = latest.current.pendingFrames ?? []
+            const nextPending = JSON.stringify(pending)
+            const sendPending = nextPending !== sentPending
+            if (frames.length || sendInputs || sendPending) {
+                sentPending = nextPending
+                sentInputs = serialized
+                port.postMessage({
+                    channel: 'posthog-canvas',
+                    type: 'notebook-update',
+                    frames,
+                    ...(sendPending ? { pending } : {}),
+                    ...(sendInputs ? { inputs: inputs ?? [] } : {}),
+                })
+            }
+        }
         const router = createWidgetHostMessageRouter(
             (message) => port.postMessage(message),
             () => ({
+                onSetInput: latest.current.onSetInput,
+                onFrameWatch: (name) => {
+                    if (!streaming && latest.current.allowedFrames.includes(name) && latest.current.onStreamingChange) {
+                        streaming = latest.current.onStreamingChange
+                        streaming(true)
+                    }
+                },
                 onDataRequest: async (_method, payload, signal) =>
                     await readWidgetFrame(
                         latest.current.allowedFrames,
                         async (name, offset, limit, requestSignal) => {
-                            let runId = runIds.get(name)
-                            const pageKey = (): string => `${name}:${runId ?? 'initial'}:${offset}:${limit}`
+                            const cacheKey = JSON.stringify([name, latest.current.frameUpdates?.[name] ?? 0])
+                            let runId = runIds.get(cacheKey)
+                            const pageKey = (): string => `${cacheKey}:${runId ?? 'initial'}:${offset}:${limit}`
                             const cachedPage = pageRequests.get(pageKey())
                             if (cachedPage) {
                                 return await cachedPage
                             }
                             const loadPage = async (): Promise<WidgetFrameApi> => {
                                 if (!runId) {
-                                    const pendingInitialFrame = initialFrames.get(name)
+                                    const pendingInitialFrame = initialFrames.get(cacheKey)
                                     if (pendingInitialFrame) {
                                         runId = (await pendingInitialFrame).runId
                                     } else {
@@ -93,13 +162,13 @@ export function WidgetArtifactFrame({
                                             undefined,
                                             requestSignal
                                         )
-                                        initialFrames.set(name, firstFrame)
+                                        initialFrames.set(cacheKey, firstFrame)
                                         try {
                                             const frame = await firstFrame
-                                            runIds.set(name, frame.runId)
+                                            runIds.set(cacheKey, frame.runId)
                                             return frame
                                         } finally {
-                                            initialFrames.delete(name)
+                                            initialFrames.delete(cacheKey)
                                         }
                                     }
                                 }
@@ -110,7 +179,7 @@ export function WidgetArtifactFrame({
                                     runId,
                                     requestSignal
                                 )
-                                runIds.set(name, frame.runId)
+                                runIds.set(cacheKey, frame.runId)
                                 return frame
                             }
                             const request = loadPage()
@@ -144,11 +213,14 @@ export function WidgetArtifactFrame({
         const receiveArtifactMessage = (event: MessageEvent): Promise<void> => router.route(event.data)
         port.addEventListener('message', receiveArtifactMessage)
         connectionDisposeRef.current = () => {
+            streaming?.(false)
+            updatePort.current = () => {}
             port.removeEventListener('message', receiveArtifactMessage)
             router.dispose()
             port.close()
         }
         port.start()
+        updatePort.current()
         port.postMessage({ channel: 'posthog-canvas', type: 'set-theme', theme: latest.current.theme })
         renderTimeoutRef.current = window.setTimeout(() => latest.current.onArtifactUnavailable?.(), 20_000)
     }
@@ -189,6 +261,8 @@ export function WidgetArtifactFrame({
     useEffect(() => {
         artifactPortRef.current?.postMessage({ channel: 'posthog-canvas', type: 'set-theme', theme })
     }, [theme])
+
+    useEffect(() => updatePort.current(), [inputs, frameUpdates, pendingFrames])
 
     return (
         <iframe

@@ -127,6 +127,92 @@ describe('WidgetArtifactFrame', () => {
         expect(onReadFrame).toHaveBeenNthCalledWith(2, 'pandas_df', 100, 100, firstFrame.runId, expect.any(AbortSignal))
     })
 
+    it('updates just the changed frame without reconnecting and revokes writes on the same port', async () => {
+        const props = {
+            artifactUrl: 'https://example.com/chart.html',
+            allowedFrames: ['rows', 'coverage'],
+            onReadFrame: jest.fn().mockResolvedValue({ runId: 'new-run' }),
+            onStreamingChange: jest.fn(),
+        }
+        const setInput = jest.fn()
+        const { rerender, unmount } = render(<WidgetArtifactFrame {...props} onSetInput={setInput} />)
+        const iframe = screen.getByTitle('Widget') as HTMLIFrameElement
+        const port = new TestMessagePort()
+        sendNotebookPort(iframe, port)
+        const route = (data: Record<string, unknown>): Promise<void> =>
+            port.addEventListener.mock.calls[0][1]({ data: { channel: 'posthog-canvas', ...data } })
+        await route({ type: 'notebook-watch', name: 'rows' })
+        expect(props.onStreamingChange).toHaveBeenCalledWith(true)
+        const write = {
+            type: 'data-request',
+            id: 'change',
+            method: 'stateSet',
+            payload: { key: '__posthog_notebook_input__:weeks', value: 3 },
+        }
+        await route(write)
+        expect(setInput).toHaveBeenCalledWith('weeks', 3)
+        rerender(<WidgetArtifactFrame {...props} pendingFrames={['rows']} />)
+        expect(port.postMessage).toHaveBeenCalledWith({
+            channel: 'posthog-canvas',
+            type: 'notebook-update',
+            frames: [],
+            pending: ['rows'],
+        })
+        rerender(<WidgetArtifactFrame {...props} frameUpdates={{ rows: 1 }} />)
+        expect(screen.getByTitle('Widget')).toBe(iframe)
+        expect(port.postMessage).toHaveBeenCalledWith({
+            channel: 'posthog-canvas',
+            type: 'notebook-update',
+            frames: ['rows'],
+            pending: [],
+        })
+        await route(write)
+        expect(setInput).toHaveBeenCalledTimes(1)
+        expect(port.postMessage).toHaveBeenCalledWith(expect.objectContaining({ id: 'change', ok: false }))
+        expect(port.close).not.toHaveBeenCalled()
+        unmount()
+        expect(props.onStreamingChange).toHaveBeenLastCalledWith(false)
+    })
+
+    it('a late read cannot repin the updated frame to its previous run', async () => {
+        let finishOldRead!: (value: { runId: string }) => void
+        const props = {
+            artifactUrl: 'https://example.com/chart.html',
+            allowedFrames: ['rows'],
+            onReadFrame: jest
+                .fn()
+                .mockImplementationOnce(
+                    () =>
+                        new Promise((resolve) => {
+                            finishOldRead = resolve
+                        })
+                )
+                .mockResolvedValue({ runId: 'new-run' }),
+        }
+        const { rerender } = render(<WidgetArtifactFrame {...props} />)
+        const port = new TestMessagePort()
+        sendNotebookPort(screen.getByTitle('Widget') as HTMLIFrameElement, port)
+        const read = (id: string, offset: number): Promise<void> =>
+            port.addEventListener.mock.calls[0][1]({
+                data: {
+                    channel: 'posthog-canvas',
+                    type: 'data-request',
+                    id,
+                    method: 'stateGet',
+                    payload: { key: NOTEBOOK_FRAME_KEY_PREFIX + 'rows:' + offset + ':100' },
+                },
+            })
+        const oldRead = read('old', 0)
+        await Promise.resolve()
+        await Promise.resolve()
+        rerender(<WidgetArtifactFrame {...props} frameUpdates={{ rows: 1 }} />)
+        await read('fresh', 0)
+        finishOldRead({ runId: 'old-run' })
+        await oldRead
+        await read('next-page', 100)
+        expect(props.onReadFrame).toHaveBeenLastCalledWith('rows', 100, 100, 'new-run', expect.any(AbortSignal))
+    })
+
     it('deduplicates only in-flight requests for the same page', async () => {
         const resolvedFrame = {
             name: 'pandas_df',

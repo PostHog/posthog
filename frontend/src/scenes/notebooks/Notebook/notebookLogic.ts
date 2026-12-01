@@ -646,7 +646,11 @@ export interface notebookLogicActions {
     setShowHistory: (showHistory: boolean) => {
         showHistory: boolean
     }
-    setVariables: (variables: NotebookVariable[]) => {
+    setVariables: (
+        variables: NotebookVariable[],
+        widgetInput?: string
+    ) => {
+        widgetInput?: string
         variables: NotebookVariable[]
     }
     showMarkdownMergeConflictDetails: (conflicts: NotebookCollaborationConflict[]) => {
@@ -821,7 +825,7 @@ export const notebookLogic = kea<notebookLogicType>([
             skipCapture,
         }),
         clearLocalContent: true,
-        setVariables: (variables: NotebookVariable[]) => ({ variables }),
+        setVariables: (variables: NotebookVariable[], widgetInput?: string) => ({ variables, widgetInput }),
         clearLocalVariables: true,
         notebookVariablesSaved: (variables: NotebookVariableApi[]) => ({ variables }),
         setPreviewContent: (jsonContent: JSONContent) => ({ jsonContent }),
@@ -1626,7 +1630,11 @@ export const notebookLogic = kea<notebookLogicType>([
     listeners(({ values, actions, cache, props, selectors }) => ({
         // Variables save on their own PATCH rather than through the markdown save path: they are
         // a notebook property, not document content. Debounced so typing a name is one request.
-        setVariables: async ({ variables }, breakpoint, _action, previousState) => {
+        setVariables: async ({ variables, widgetInput }, breakpoint, _action, previousState) => {
+            if (widgetInput) {
+                const pending: Set<string> = (cache.pendingWidgetInputs ??= new Set<string>())
+                pending.add(widgetInput)
+            }
             // Every cell that reads a changed variable now shows a result computed from the old
             // value, so mark it (and its downstream) stale — the same contract as an upstream
             // cell's run landing. Diffed against the pre-reducer state so a rename counts as
@@ -1658,6 +1666,7 @@ export const notebookLogic = kea<notebookLogicType>([
             // store. Saving anyway returned a 400 and an error toast for a row the person had not
             // finished filling in.
             if (!values.hasUnsavedVariables) {
+                cache.pendingWidgetInputs?.clear()
                 return
             }
 
@@ -1682,6 +1691,9 @@ export const notebookLogic = kea<notebookLogicType>([
             } catch (error) {
                 // The bar keeps the edit, so the next change retries it. Losing a value silently
                 // would be worse than an error the user can act on.
+                if (cache.pendingWidgetInputs?.size) {
+                    posthog.capture('notebook widget input update', { phase: 'save_failed' })
+                }
                 lemonToast.error('Could not save notebook variables')
                 posthog.captureException(error)
                 return
@@ -1698,6 +1710,17 @@ export const notebookLogic = kea<notebookLogicType>([
             // and the row the person just named disappears. An absent field falls back to what we
             // sent, which the server accepted, rather than to "no variables".
             actions.notebookVariablesSaved(response.variables ?? savable)
+            const pending: Set<string> | undefined = cache.pendingWidgetInputs
+            if (pending?.size) {
+                const changed = savable.filter(
+                    (v) => pending.has(v.name) && !objectsEqual(saved.find((s) => s.name === v.name)?.value, v.value)
+                )
+                pending.clear()
+                notebookNodeStalenessLogic.findMounted({ shortId: props.shortId })?.actions.runForWidgetVariables(
+                    changed.map((v) => v.name),
+                    values.content
+                )
+            }
             // Only drop the local copy when it still matches what we just saved — a keystroke that
             // landed during the request is newer and must survive to its own save. A draft that
             // was held back lives only in the local copy, so that copy has to stay.

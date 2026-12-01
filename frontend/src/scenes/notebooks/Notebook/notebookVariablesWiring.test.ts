@@ -101,6 +101,27 @@ describe('notebook variables wiring', () => {
         expect(stalenessLogic.values.staleNodeIds).toEqual({ sql_cell: 'variable', py_cell: 'variable' })
     })
 
+    it('runs widget dependencies once the last edit is saved', async () => {
+        await expectLogic(logic).toFinishAllListeners()
+        const rerun = jest.spyOn(stalenessLogic.actions, 'runForWidgetVariables')
+        logic.actions.setVariables([{ name: 'country', type: 'string', value: 'FR' }], 'country')
+        logic.actions.setVariables([{ name: 'country', type: 'string', value: 'DE' }], 'country')
+        expect(rerun).not.toHaveBeenCalled()
+        await expectLogic(logic).toFinishAllListeners()
+        expect(updateSpy).toHaveBeenCalledTimes(1)
+        expect(rerun).toHaveBeenCalledTimes(1)
+        expect(rerun).toHaveBeenCalledWith(['country'], notebookFixture.content)
+    })
+
+    it('a rejected widget edit does not start a run', async () => {
+        await expectLogic(logic).toFinishAllListeners()
+        updateSpy.mockRejectedValueOnce(new Error('Save failed'))
+        const rerun = jest.spyOn(stalenessLogic.actions, 'runForWidgetVariables')
+        logic.actions.setVariables([{ name: 'country', type: 'string', value: 'DE' }], 'country')
+        await expectLogic(logic).toFinishAllListeners()
+        expect(rerun).not.toHaveBeenCalled()
+    })
+
     it('reads the saved variables off the notebook', async () => {
         await expectLogic(logic).toFinishAllListeners()
         expect(logic.values.variables).toEqual([{ name: 'country', type: 'string', value: 'US' }])

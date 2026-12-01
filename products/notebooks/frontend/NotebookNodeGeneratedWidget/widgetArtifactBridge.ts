@@ -44,8 +44,14 @@ export async function readWidgetFrame(
     return await loadFrame(name, offset, Math.min(limit, MAX_FRAME_PAGE_ROWS), signal)
 }
 
+export function widgetControlNames(raw: unknown): string[] {
+    return Array.isArray(raw) ? raw.filter((name): name is string => typeof name === 'string') : []
+}
+
 export type WidgetHostCallbacks = {
     onDataRequest: (method: string, payload: unknown, signal: AbortSignal) => Promise<unknown> | unknown
+    onFrameWatch?: (name: string) => void
+    onSetInput?: (key: string, value: unknown) => void
     onError?: (message?: string) => void
     onRendered?: () => void
 }
@@ -112,6 +118,10 @@ export function createWidgetHostMessageRouter(
         if (message.channel !== CANVAS_CHANNEL) {
             return
         }
+        if (message.type === 'notebook-watch' && 'name' in message && typeof message.name === 'string') {
+            callbacks().onFrameWatch?.(message.name)
+            return
+        }
         if (message.type === 'error') {
             callbacks().onError?.(typeof message.message === 'string' ? message.message.slice(0, 500) : undefined)
             return
@@ -135,7 +145,7 @@ export function createWidgetHostMessageRouter(
         ) {
             return
         }
-        if (message.method !== 'stateGet') {
+        if (message.method !== 'stateGet' && !(message.method === 'stateSet' && callbacks().onSetInput)) {
             post({
                 channel: CANVAS_CHANNEL,
                 type: 'data-response',
@@ -176,9 +186,18 @@ export function createWidgetHostMessageRouter(
         })
         activeCancellations.add(cancelRequest)
         let timeoutId: ReturnType<typeof setTimeout> | undefined
-        const request = Promise.resolve().then(() =>
-            callbacks().onDataRequest('stateGet', message.payload, controller.signal)
-        )
+        const request = Promise.resolve().then(() => {
+            if (message.method === 'stateSet') {
+                const prefix = '__posthog_notebook_input__:'
+                const set = callbacks().onSetInput
+                if (!set || !requestKey.startsWith(prefix)) {
+                    throw new Error('This notebook input is unavailable.')
+                }
+                set(requestKey.slice(prefix.length), (message.payload as { value?: unknown }).value)
+                return null
+            }
+            return callbacks().onDataRequest('stateGet', message.payload, controller.signal)
+        })
         try {
             const result = await Promise.race([
                 request,

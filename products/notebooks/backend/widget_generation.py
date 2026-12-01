@@ -249,7 +249,8 @@ The source must:
 - Default-export one React component that takes no props. Do not import `react-dom` or call `createRoot`.
 - Use only static imports from `react`, `@posthog/quill`, `recharts`, `lucide-react`, `dayjs`, `d3`, `three`, or `framer-motion`. Do not import package subpaths.
 - Do not import `usePostHog` or any other analytics hook from `@posthog/quill`. Use React state and the provided `ph` bridge only.
-- Read notebook data only with `await ph.readFrame("literal_name", {{ offset, limit }})`, using one of {json.dumps(input_names)}.
+- For live data use React's useEffect(() => ph.watchFrame("literal_name", setFrame, onError), []). Return the unsubscribe function from the effect. Each update contains the same frame shape as readFrame. Pass {{ onLoadingChange: setLoading }} as the fourth argument to show an updating indicator inside the widget while the affected query runs. Keep previous data visible. For a requested notebook variable control, use ph.watchInput(name, listener) and ph.setInput(name, typedValue). Only variables enabled by the editor are available. An undefined value means the input is unavailable; hide the control. Handle rejected writes in the UI.
+- For a one-time or paginated read, use `await ph.readFrame("literal_name", {{ offset, limit }})`, using one of {json.dumps(input_names)}.
 - Read only the available frames that help answer the request. Do not read every frame by default, and use none when the request does not need notebook data.
 - Treat `ph.readFrame` as returning {json.dumps(read_frame_contract, separators=(",", ":"))}.
 - A frame response is bounded. Follow `nextOffset` only while the visible interaction needs more rows; each dataframe stops after 5,000 rows.

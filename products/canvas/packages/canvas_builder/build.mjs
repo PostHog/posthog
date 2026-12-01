@@ -43,8 +43,107 @@ const runtime = `(()=>{const channel="posthog-canvas",pending=new Map,queued=[];
 // load-bearing controls. Navigation interception is defense in depth: the Navigation
 // API covers Chromium, while click, submit, and window.open guards reduce accidental
 // navigation in other browsers.
+function installNotebookControls(port, frames, write) {
+    const inputs = new Map()
+    const inputListeners = new Map()
+    const loadingListeners = new Map()
+    let pending = new Set()
+    const frameListeners = new Map()
+    function subscribe(group, name, listener) {
+        const listeners = group.get(name) ?? new Set()
+        group.set(name, listeners)
+        listeners.add(listener)
+        return () => {
+            listeners.delete(listener)
+            if (!listeners.size) {
+                group.delete(name)
+            }
+        }
+    }
+    function watchFrame(name, onFrame, onError, options) {
+        if (!frames.has(name)) {
+            throw new Error('This dataframe is unavailable.')
+        }
+        let revision = 0
+        let reading = false
+        const updateLoading = () => options?.onLoadingChange?.(reading || pending.has(name))
+        const unwatchLoading = subscribe(loadingListeners, name, updateLoading)
+        function refresh() {
+            reading = true
+            updateLoading()
+            const requested = ++revision
+            ph.readFrame(name, options)
+                .then(
+                    (frame) => requested === revision && onFrame(frame),
+                    (error) => requested === revision && onError?.(error)
+                )
+                .finally(() => {
+                    if (requested === revision) {
+                        reading = false
+                        updateLoading()
+                    }
+                })
+        }
+        const unsubscribe = subscribe(frameListeners, name, refresh)
+        port.postMessage({ channel: 'posthog-canvas', type: 'notebook-watch', name })
+        refresh()
+        return () => {
+            ++revision
+            unsubscribe()
+            unwatchLoading()
+        }
+    }
+    port.addEventListener('message', ({ data }) => {
+        if (data?.channel !== 'posthog-canvas' || data.type !== 'notebook-update') {
+            return
+        }
+        if (data.inputs) {
+            const next = new Map(data.inputs.map(({ name, value }) => [name, value]))
+            for (const name of new Set([...inputs.keys(), ...next.keys()])) {
+                const value = next.get(name)
+                if (JSON.stringify(value) === JSON.stringify(inputs.get(name))) {
+                    continue
+                }
+                if (next.has(name)) {
+                    inputs.set(name, value)
+                } else {
+                    inputs.delete(name)
+                }
+                inputListeners.get(name)?.forEach((fn) => fn(value))
+            }
+        }
+        for (const name of data.frames ?? []) {
+            frameListeners.get(name)?.forEach((fn) => fn())
+        }
+        if (data.pending) {
+            const previous = pending
+            pending = new Set(data.pending)
+            for (const name of new Set([...previous, ...pending])) {
+                if (previous.has(name) !== pending.has(name)) {
+                    loadingListeners.get(name)?.forEach((fn) => fn())
+                }
+            }
+        }
+    })
+    Object.defineProperties(ph, {
+        watchFrame: { value: watchFrame },
+        watchInput: {
+            value(name, listener) {
+                const unsubscribe = subscribe(inputListeners, name, listener)
+                listener(inputs.get(name))
+                return unsubscribe
+            },
+        },
+        setInput: {
+            value(name, value) {
+                return write('__posthog_notebook_input__:' + name, value, { scope: 'user' })
+            },
+        },
+    })
+}
+
 const notebookRuntime = (allowedFrameNames) =>
-    `(()=>{const channel="posthog-canvas",bridge=new MessageChannel,allowedFrames=new Set(${JSON.stringify(allowedFrameNames)}),stateGet=ph.state.get;delete ph.state;dispatchEvent(new MessageEvent("message",{data:{channel,type:"connect"},source:parent,ports:[bridge.port1]}));parent.postMessage({channel,type:"notebook-connect"},"*",[bridge.port2]);const preventDefault=Event.prototype.preventDefault;const blockNavigation=event=>preventDefault.call(event);globalThis.navigation?.addEventListener("navigate",blockNavigation);globalThis.addEventListener("click",event=>{if(event.target instanceof Element&&event.target.closest("a"))blockNavigation(event)},true);globalThis.addEventListener("submit",blockNavigation,true);Object.defineProperty(globalThis,"open",{value:()=>null,writable:false,configurable:false});Object.defineProperty(ph,"readFrame",{value:(name,options={})=>{if(typeof name!=="string"||!allowedFrames.has(name))throw new Error("Notebook dataframe is not available");return stateGet(${JSON.stringify(notebookFrameKeyPrefix)}+encodeURIComponent(name)+":"+(options.offset??0)+":"+(options.limit??100),{scope:"user"})},writable:false,configurable:false});})();`
+    `(()=>{const channel="posthog-canvas",bridge=new MessageChannel,allowedFrames=new Set(${JSON.stringify(allowedFrameNames)}),stateGet=ph.state.get,stateSet=ph.state.set;delete ph.state;dispatchEvent(new MessageEvent("message",{data:{channel,type:"connect"},source:parent,ports:[bridge.port1]}));parent.postMessage({channel,type:"notebook-connect"},"*",[bridge.port2]);const preventDefault=Event.prototype.preventDefault;const blockNavigation=event=>preventDefault.call(event);globalThis.navigation?.addEventListener("navigate",blockNavigation);globalThis.addEventListener("click",event=>{if(event.target instanceof Element&&event.target.closest("a"))blockNavigation(event)},true);globalThis.addEventListener("submit",blockNavigation,true);Object.defineProperty(globalThis,"open",{value:()=>null,writable:false,configurable:false});Object.defineProperty(ph,"readFrame",{value:(name,options={})=>{if(typeof name!=="string"||!allowedFrames.has(name))throw new Error("Notebook dataframe is not available");return stateGet(${JSON.stringify(notebookFrameKeyPrefix)}+encodeURIComponent(name)+":"+(options.offset??0)+":"+(options.limit??100),{scope:"user"})},writable:false,configurable:false});(${installNotebookControls.toString()})(bridge.port1,allowedFrames,stateSet);})();`
 // A published canvas runs the runtime baked into its artifact by this builder,
 // while an unpublished one runs the desktop's sandbox document — two copies of
 // the same selection behavior. The pair below is ported from the desktop's

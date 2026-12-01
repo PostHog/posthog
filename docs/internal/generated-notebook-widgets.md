@@ -12,6 +12,12 @@ Costs come from recorded gateway usage and include the same markup as PostHog AI
 Older versions and generations without available usage records do not show a cost.
 The estimate does not include separate failed or canceled generation jobs, or notebook compute.
 
+## Controls inside a notebook widget
+
+With the notebook app builder flag enabled, open a widget’s settings in an editable notebook and select **Variables this widget can change**. A widget can then read those variables and set their values. Changes save to the notebook and rerun the dependent SQL and Python cells in dependency order. The notebook’s cell runner requires the affected cells to be available in the editor.
+
+Generate or improve the widget with a request such as “Add a lookback slider that changes the notebook variable weeks.” A live widget subscribes to its dataframes with `ph.watchFrame(name, onFrame, onError)`. It subscribes to a variable with `ph.watchInput(name, onValue)` and changes it with `await ph.setInput(name, value)`. The optional fourth argument to `ph.watchFrame` accepts `{ onLoadingChange }` so the widget can show progress alongside the affected result. Both subscriptions return cleanup functions for React effects. Data updates preserve the widget’s local state. Older generated builds can be rebuilt to use subscriptions.
+
 ## Notebook apps and variables
 
 Drag the bottom-right corner of an app card to resize it. In **Component settings**, you can also adjust **Width** in grid columns and enter a **Height** in pixels. Clear the height to restore automatic sizing. Publishing includes these sizes in the app release.
@@ -281,6 +287,8 @@ The sandboxed cross-origin iframe, Canvas CSP, signed artifact route, capability
 The automated review is advisory because a model cannot prove arbitrary or obfuscated JavaScript safe. A clean review improves the first-pass decision but does not replace the runtime controls above or provide a security guarantee.
 
 ## Usage instrumentation
+
+The notebook editor captures the phase of a widget input update and the number of affected cells. Variable names, values, and query results stay out of this event.
 
 The backend emits `reusable widget operation` after a successful database commit for publish, attach, fork, save version, discard, restore, demo data edits, and accepted generation jobs.
 The `operation` values are `publish`, `attach`, `fork`, `save_version`, `discard`, `restore`, `demo_data_update`, and `generate`.

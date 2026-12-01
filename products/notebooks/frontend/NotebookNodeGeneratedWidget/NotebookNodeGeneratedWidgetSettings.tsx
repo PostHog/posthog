@@ -1,12 +1,14 @@
 import { useActions, useMountedLogic, useValues } from 'kea'
 
-import { LemonBanner, LemonButton, LemonSelect, LemonTextArea } from '@posthog/lemon-ui'
+import { LemonBanner, LemonButton, LemonCheckbox, LemonSelect, LemonTextArea } from '@posthog/lemon-ui'
 
 import { useComponentPanelState } from 'lib/components/MarkdownNotebook/componentPanelContext'
 import { wasNotebookNodeJustInserted } from 'lib/components/MarkdownNotebook/freshlyInserted'
+import { FEATURE_FLAGS } from 'lib/constants'
 import { LemonLabel } from 'lib/lemon-ui/LemonLabel'
 import { LemonSkeleton } from 'lib/lemon-ui/LemonSkeleton'
 import { Spinner } from 'lib/lemon-ui/Spinner'
+import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { humanFriendlyDetailedTime } from 'lib/utils/datetime'
 import { notebookNodeLogic } from 'scenes/notebooks/Nodes/notebookNodeLogic'
 import type { NotebookNodeAttributeProperties } from 'scenes/notebooks/types'
@@ -29,6 +31,7 @@ import { NotebookWidgetBetaNotice } from './NotebookWidgetBetaNotice'
 import { NotebookWidgetGenerationCost } from './NotebookWidgetGenerationCost'
 import { NotebookWidgetGenerationModal } from './NotebookWidgetGenerationModal'
 import { NotebookWidgetSourceModal } from './NotebookWidgetSourceModal'
+import { widgetControlNames } from './widgetArtifactBridge'
 import { DEFAULT_WIDGET_MODEL, DEFAULT_WIDGET_PROMPT, WIDGET_MODEL_OPTIONS } from './widgetModels'
 
 export function NotebookNodeGeneratedWidgetSettings({
@@ -39,6 +42,9 @@ export function NotebookNodeGeneratedWidgetSettings({
     const componentPanelState = useComponentPanelState()
     const { isEditable, notebookLogic } = useValues(nodeLogic)
     const { currentTeamId } = useValues(teamLogic)
+    const { featureFlags } = useValues(featureFlagLogic)
+    const { variables, isLocalOnly, mode } = useValues(notebookLogic)
+    const controlNames = widgetControlNames(attributes.variableControls)
     const logicProps: NotebookNodeGeneratedWidgetLogicProps = {
         projectId: currentTeamId,
         notebookShortId: notebookLogic.props.shortId,
@@ -158,6 +164,35 @@ export function NotebookNodeGeneratedWidgetSettings({
 
     return (
         <div className="flex flex-col gap-3 p-3">
+            {isEditable &&
+                !isLocalOnly &&
+                mode === 'notebook' &&
+                featureFlags[FEATURE_FLAGS.NOTEBOOK_APP_BUILDER] &&
+                variables.length > 0 && (
+                    <fieldset className="flex flex-col gap-1">
+                        <legend>Variables this widget can change</legend>
+                        <p className="text-xs text-muted mb-1">
+                            Changing a value saves it in this notebook and reruns the cells that depend on it.
+                        </p>
+                        {variables
+                            .filter((v) => v.name)
+                            .map(({ name }) => (
+                                <LemonCheckbox
+                                    key={name}
+                                    data-attr="notebook-widget-variable-control"
+                                    label={name}
+                                    checked={controlNames.includes(name)}
+                                    onChange={(checked) =>
+                                        updateAttributes({
+                                            variableControls: checked
+                                                ? [...controlNames, name]
+                                                : controlNames.filter((n) => n !== name),
+                                        })
+                                    }
+                                />
+                            ))}
+                    </fieldset>
+                )}
             {status.is_reusable && status.widget_id ? (
                 <LemonBanner type="info">
                     <div className="flex flex-wrap items-center gap-2">
