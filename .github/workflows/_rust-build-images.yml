@@ -20,7 +20,7 @@ on:
                 description: 'Per-image build timeout'
                 type: number
                 # Fits both build attempts plus the debug symbol export and upload.
-                default: 55
+                default: 65
             event-name:
                 description: 'PostHog event name for failure reporting'
                 type: string
@@ -216,7 +216,7 @@ jobs:
             - name: Build and push image
               id: docker_build
               continue-on-error: true
-              timeout-minutes: 20
+              timeout-minutes: 25
               uses: depot/build-push-action@5f3b3c2e5a00f0093de47f657aeaefcedff27d18 # v1.17.0
               with: &rust-image-build
                   project: ${{ matrix.project }}
@@ -244,7 +244,7 @@ jobs:
             - name: Build and push image (retry)
               id: docker_build_retry
               if: steps.docker_build.outcome == 'failure'
-              timeout-minutes: 20
+              timeout-minutes: 25
               uses: depot/build-push-action@5f3b3c2e5a00f0093de47f657aeaefcedff27d18 # v1.17.0
               with: *rust-image-build
 
