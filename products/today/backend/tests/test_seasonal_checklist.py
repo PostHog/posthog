@@ -364,7 +364,7 @@ class TestSelect(SimpleTestCase):
         assert (None if picked is None else [key for key, _ in picked]) == expected
 
 
-TEAM = cast(Team, SimpleNamespace(id=1, pk=1, parent_team_id=None))
+TEAM = cast(Team, SimpleNamespace(id=1, pk=1, parent_team_id=None, parent_team=None))
 USER = cast(User, SimpleNamespace(id=2, pk=2))
 RULES_MODULE = "products.today.backend.logic.seasonal_rules"
 
@@ -404,3 +404,14 @@ class TestFacts(SimpleTestCase):
             patch(f"{RULES_MODULE}.has_active_flags", return_value=True),
         ):
             assert Facts(TEAM, USER).has_active_flags is expected
+
+    def test_has_active_flags_reads_the_owning_project_in_an_environment(self) -> None:
+        project = cast(Team, SimpleNamespace(id=1, pk=1, parent_team_id=None, parent_team=None))
+        environment = cast(Team, SimpleNamespace(id=3, pk=3, parent_team_id=1, parent_team=project))
+        allowed = SimpleNamespace(complete=True, excluded=True, ids=[])
+        with (
+            patch(f"{RULES_MODULE}.authorization.list_objects", return_value=allowed),
+            patch(f"{RULES_MODULE}.has_active_flags", side_effect=lambda team: team is project) as active,
+        ):
+            assert Facts(environment, USER).has_active_flags is True
+        active.assert_called_once_with(project)

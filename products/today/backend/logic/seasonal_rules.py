@@ -88,7 +88,7 @@ class Facts:
             subject=Subject(user_id=self.user.pk),
         )
         sees_every_flag = allowed.complete and allowed.excluded and not allowed.ids
-        return sees_every_flag and has_active_flags(self.team)
+        return sees_every_flag and has_active_flags(self.team.parent_team or self.team)
 
     @cached_property
     def has_running_experiment(self) -> bool:
