@@ -388,8 +388,11 @@ class TestGitHubSandboxCredential:
 
         assert outcome.next_refresh_seconds == 2 * 60 * 60
 
-    @pytest.mark.parametrize("repository", [None, "explore-science/paper-wizard-frontend"])
-    def test_read_only_run_re_mints_read_only_token(self, repository):
+    @pytest.mark.parametrize(
+        "repository,discovery_scope",
+        [(None, []), (None, ["acme/allowed"]), ("explore-science/paper-wizard-frontend", [])],
+    )
+    def test_read_only_run_re_mints_read_only_token(self, repository, discovery_scope):
         # The team integration is attached to every task, so this periodic refresh would otherwise
         # resolve the full credential path and swap a downscoped token for the write-capable one
         # partway through the run. It must hold whether or not the run cloned a repository,
@@ -398,7 +401,14 @@ class TestGitHubSandboxCredential:
         sandbox.execute.return_value = _ok("")
         sandbox.write_file.return_value = _ok()
         repositories = [repository, "acme/second"] if repository else []
-        ctx = _context(repository=repository, state={"github_read_access": True, "repositories": repositories})
+        ctx = _context(
+            repository=repository,
+            state={
+                "github_read_access": True,
+                "repositories": repositories,
+                "github_access_repositories": discovery_scope,
+            },
+        )
 
         with (
             patch(
@@ -411,7 +421,7 @@ class TestGitHubSandboxCredential:
         ):
             outcome = GitHubSandboxCredential().refresh(sandbox, ctx, MagicMock(repository_integration_id=None))
 
-        resolve_readonly.assert_called_once_with(ctx.team_id, repositories=ctx.repositories)
+        resolve_readonly.assert_called_once_with(ctx.team_id, repositories=ctx.repositories or discovery_scope)
         resolve_full.assert_not_called()
         assert outcome.refreshed is True
         assert b"ghs_readonly" in sandbox.write_file.call_args.args[1]

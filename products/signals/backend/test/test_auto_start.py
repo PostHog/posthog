@@ -93,6 +93,7 @@ from products.signals.backend.trial.funding import TrialFunding
 from products.skills.backend.models.skills import LLMSkill
 from products.tasks.backend.facade import api as tasks_facade
 from products.tasks.backend.facade.profiles import SourceKind, TaskSource
+from products.tasks.backend.facade.repo_selection_types import RepoSelectionResult, RepositoryDiscoveryScope
 
 SCOUT_SKILL = "signals-scout-error-tracking"
 
@@ -101,6 +102,64 @@ SCOUT_SKILL = "signals-scout-error-tracking"
 def reachable_implementation_repository():
     with patch("products.signals.backend.github_optional.ResearchAccessPolicy.repository_available", return_value=True):
         yield
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("enabled", [False, True])
+def test_settled_report_can_choose_an_implementation_target(
+    team, organization, enabled, reachable_implementation_repository
+):
+    enabler = _create_org_member_with_github("enabler@example.com", organization, "example-enabler")
+    SignalSourceConfig.objects.create(
+        team=team, source_product="error_tracking", source_type="issue_created", created_by=enabler
+    )
+    SignalTeamConfig.objects.update_or_create(team=team, defaults={"autostart_enabled": enabled})
+    report = SignalReport.objects.create(
+        team=team, status=SignalReport.Status.READY, title="Example", summary="The renderer drops an event."
+    )
+    scope = RepositoryDiscoveryScope(source_repositories=[], require_private_destination=False)
+    for kind, content in (
+        ("repo_selection", RepoSelectionResult(repository=None, reason="No initial match", discovery_scope=scope)),
+        ("priority_judgment", PriorityAssessment(priority=Priority.P2, explanation="Affects sessions")),
+        (
+            "actionability_judgment",
+            ActionabilityAssessment(
+                actionability=ActionabilityChoice.IMMEDIATELY_ACTIONABLE,
+                already_addressed=False,
+                explanation="Reproducible rendering bug",
+            ),
+        ),
+    ):
+        SignalReportArtefact.objects.create(team=team, report=report, type=kind, content=content.model_dump_json())
+    target = "example/app"
+    with (
+        patch("products.signals.backend.report_generation.select_repo.discovery_candidates", return_value=[target]),
+        patch("products.signals.backend.auto_start.discovery_candidates", return_value=[target]),
+        patch(
+            "products.signals.backend.report_generation.select_repo.select_repository_for_team",
+            return_value=RepoSelectionResult(repository=target, reason="Contains the renderer"),
+        ) as select,
+        patch.object(tasks_facade, "create_and_run_task") as launch,
+    ):
+
+        def create_task(**kwargs):
+            task = apps.get_model("tasks", "Task").objects.create(
+                team=team, title=kwargs["title"], description=kwargs["description"]
+            )
+            run = apps.get_model("tasks", "TaskRun").objects.create(team=team, task=task)
+            return SimpleNamespace(task_id=task.id, team_id=team.id, latest_run=SimpleNamespace(id=run.id))
+
+        launch.side_effect = create_task
+        outcome = async_to_sync(maybe_autostart_from_report_artefacts)(
+            team_id=team.id, report_id=str(report.id), can_run_repository_selector=True
+        )
+    assert select.await_count == int(enabled)
+    if enabled:
+        assert outcome.status == "started"
+        assert launch.call_args.kwargs["repository"] == target
+    else:
+        assert outcome.status == "blocked"
+        launch.assert_not_called()
 
 
 @pytest.fixture

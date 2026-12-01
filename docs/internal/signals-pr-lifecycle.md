@@ -333,6 +333,8 @@ For information from a private repository or another explicitly private source, 
 Each candidate carries a private, public, or unknown label from the cached GitHub repository list, so the agent does not query GitHub for visibility.
 These broader context checks remain prompt guidance; the source-repository restriction does not validate selections made outside the shared selector.
 
+When initial selection is inconclusive, research can identify a target from the report evidence and the project’s connected repositories. Discovery starts without a checkout. It can read candidate repositories and records a selection when the evidence identifies one. The server checks project access, source visibility and prior repository corrections before accepting it. An eligible implementation can start on that target through the usual autonomy and budget checks. If research leaves the target open, an eligible implementation uses the finished report to select within the same source constraints. It starts only if the selected repository is still accessible and the report still qualifies.
+
 ### GitHub-optional research access
 
 The `self-driving-github-optional` flag targets the canonical project group (project UUID, with its numeric `id` as a group property). It defaults to off, including in development.
