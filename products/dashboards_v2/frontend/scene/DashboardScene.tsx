@@ -24,6 +24,7 @@ import { SaveConflictDialog } from '../dashboard/saved/SaveConflictDialog'
 import { savedDashboardLogic } from '../dashboard/saved/savedDashboardLogic'
 import { SaveStatus } from '../dashboard/saved/SaveStatus'
 import { ANALYTICS_FILTER_TYPES } from '../filters/analytics/analyticsFilterTypes'
+import { BREAKDOWN_FILTER_TYPE } from '../filters/breakdown/breakdownFilterSpec'
 import { useDashboardFilters } from '../filters/useDashboardFilters'
 import { runSampleQuery } from '../fixtures/runSampleQuery'
 import { ImportDashboardDialog } from '../import/ImportDashboardDialog'
@@ -68,6 +69,8 @@ export function DashboardScene({ uid }: DashboardSceneLogicProps): JSX.Element {
         </FlaggedFeature>
     )
 }
+
+const REAL_QUERY_FILTER_TYPES = ANALYTICS_FILTER_TYPES.filter((type) => type.type !== BREAKDOWN_FILTER_TYPE)
 
 function DashboardV2(): JSX.Element {
     const { dashboard, canUndo, canRedo, unavailable } = useValues(savedDashboardLogic)
@@ -117,10 +120,10 @@ function DashboardV2(): JSX.Element {
             KITCHEN_SINK_CUSTOM_PANEL,
         ]
     }, [runsRealQueries, currentTeamId, sampleData])
-    // TODO(2026-11-25): Offer filters with real queries once the query batch request carries them; until then only the
-    // sample runner applies them, so a filter bar there would narrow nothing.
+    // TODO(2026-11-30): Offer the breakdown filter with real queries once the query batch request carries it.
+    // The batch carries property filters only, so a breakdown there would split nothing.
     const { filters, timeRange } = useDashboardFilters({
-        types: runsRealQueries ? undefined : ANALYTICS_FILTER_TYPES,
+        types: runsRealQueries ? REAL_QUERY_FILTER_TYPES : ANALYTICS_FILTER_TYPES,
         time: { timezone },
     })
     const dashboardActions = useCallback(
