@@ -21,15 +21,15 @@ from products.access_control.backend.facade.user_access_control import (
     RESOURCE_INHERITANCE_MAP,
     UserAccessControl,
 )
-
-from ..facade.contracts import (
+from products.highlights.backend.facade.contracts import (
     DailyValueNotReady,
     HighlightCandidate,
     HighlightContext,
     HighlightFindings,
     HighlightSource,
-    PulseSlot,
 )
+
+from ..facade.contracts import PulseSlot
 
 # Short names for Today's own sources in today_highlights/. Other products use the facade contract.
 Candidate = HighlightCandidate

@@ -95,6 +95,17 @@ test('each distrusted input has its own reason, so telemetry can tell them apart
             },
             'empty_selection',
         ],
+        // Django renders this template, and the selector has no rule for it, so it selects no test.
+        [
+            {
+                dagsterOnlyLegacyEdit: isDagsterOnlyLegacyEdit(['posthog/dags/backfill.py', 'posthog/templates/llms_txt.md'], () => true),
+                selection: selectionFixture({
+                    snob: { status: 'ok' },
+                    combined: { count: 0, products: [], segments: segments() },
+                }),
+            },
+            'empty_selection',
+        ],
         [{ selection: selectionFixture({ durations: { total_seconds: 0, selected_seconds: 0, skipped_seconds: 0 } }) }, 'no_durations'],
         [{ selection: selectionFixture({ durations: undefined }) }, 'no_durations'],
     ]
@@ -214,6 +225,7 @@ test('only Dagster Python that still exists counts as a Dagster-only legacy edit
         [['posthog/dags/backfill.py'], true],
         [['posthog/dags/backfill.py', 'posthog/dags/README.md', 'products/foo/backend/bar.py'], true],
         [['posthog/dags/backfill.py', 'posthog/models/team.py'], false],
+        [['posthog/dags/backfill.py', 'posthog/templates/llms_txt.md'], false],
         [['posthog/dags/schedule.yaml'], false],
         [['posthog/dags/deleted_job.py'], false],
         [undefined, false],
@@ -245,6 +257,10 @@ test('a product cascade gets the lowest phase that covers every file it changed'
             3,
         ],
         ['non_isolated_product', ['products/tasks/backend/tests/test_api.py', 'products/tasks/backend/facade/temporal_types.py'], 3],
+        ['non_isolated_product', ['products/tasks/backend/tests/test_api.py', 'products/tasks/backend/prompts/plan.md'], 3],
+        // Only product code reads skills, so a skills file other than Python cannot reach core.
+        ['non_isolated_product', ['products/tasks/backend/tests/test_api.py', 'products/tasks/skills/building-loops/SKILL.md'], 1],
+        ['non_isolated_product', ['products/tasks/backend/tests/test_api.py', 'products/tasks/skills/x/scripts/run.py'], 3],
         ['contract_cascade', ['products/logs/backend/logic.py'], 2],
         ['contract_cascade', ['products/logs/backend/migrations/0002_add_column.py'], 2],
         ['non_isolated_product', ['products/tasks/backend/logic.py', 'products/tasks/backend/tests/test_logic.py'], 3],
@@ -331,12 +347,22 @@ test('only phase 1 product cascades select today, and the rest report a shadow s
     }
 })
 
-test('a changed non-Python test input selects its own product', () => {
-    const allProducts = new Set(['access-control', 'signals'])
+test('a changed non-Python test input selects its own product, and a skills file every product that reads it', () => {
+    const allProducts = new Set(['access-control', 'context-layer', 'replay-vision', 'signals', 'skills', 'tasks', 'workflows'])
     const cases = [
         [['products/access_control/backend/tests/__snapshots__/test_access_control.ambr'], ['access-control']],
-        [['products/signals/skills/authoring-scouts/SKILL.md'], ['signals']],
+        [['products/signals/skills/authoring-scouts/SKILL.md'], ['signals', 'skills', 'tasks']],
+        [['products/context_layer/skills/context-layer-dreaming/SKILL.md'], ['context-layer', 'skills', 'tasks']],
+        [
+            ['products/replay_vision/skills/exploring-replay-vision-observations/SKILL.md'],
+            ['replay-vision', 'signals', 'skills', 'tasks'],
+        ],
+        [['products/replay_vision/skills/creating-replay-vision-scanners/SKILL.md'], ['replay-vision', 'skills', 'tasks']],
+        [['products/workflows/skills/building-workflows/SKILL.md'], ['skills', 'tasks', 'workflows']],
         [['products/signals/backend/AGENTS.md'], []],
+        [['products/signals/backend/reviewer/prompts/core.md'], ['signals']],
+        [['products/signals/mcp/prompts/query-signals.md'], ['signals']],
+        [['products/signals/frontend/prompts/hint.md'], []],
         [['products/signals/frontend/Scouts.tsx'], []],
         [['products/signals/backend/__pycache__/models.cpython-312.pyc'], []],
         [['products/unregistered/backend/fixtures/rows.json'], []],
@@ -693,6 +719,15 @@ test('a changed product file reaches its product whatever Turbo reports, and fro
         ],
         [{ changedFiles: ['products/canvas/frontend/Canvas.tsx'] }, { products: [], runLegacy: false, runLegacyReason: '' }],
         [{ changedFiles: ['products/canvas/backend/AGENTS.md'] }, { products: [], runLegacy: false, runLegacyReason: '' }],
+        // Markdown in a prompts/ directory is read at runtime, so it counts like any other product data file.
+        [
+            { changedFiles: ['products/canvas/backend/reviewer/prompts/core.md'] },
+            { products: ['canvas', 'error-tracking'], runLegacy: true, runLegacyReason: 'contract_cascade' },
+        ],
+        [
+            { changedFiles: ['products/canvas/mcp/prompts/query-canvas.md'] },
+            { products: ['canvas', 'error-tracking'], runLegacy: true, runLegacyReason: 'contract_cascade' },
+        ],
         [
             { changedFiles: ['products/canvas/backend/tests/test_layout.py'] },
             { products: ['canvas'], runLegacy: false, runLegacyReason: '' },
@@ -705,6 +740,28 @@ test('a changed product file reaches its product whatever Turbo reports, and fro
     for (const [overrides, expected] of cases) {
         const { products, runLegacy, runLegacyReason } = decideCanvas({ affectedProducts: [], ...overrides })
         assert.deepEqual({ products, runLegacy, runLegacyReason }, expected, JSON.stringify(overrides.changedFiles))
+    }
+})
+
+// The script adds productsWithUndeclaredInputChanges to the products decideProductChange picks,
+// without setting runLegacy, so together they are the matrix.
+test('a skills file other than Python runs the suites of the products that read it, and no Django', () => {
+    const allProducts = new Set([...ALL_PRODUCTS, 'skills'])
+    const cases = [
+        [
+            'products/tasks/skills/building-loops/SKILL.md',
+            { products: [], runLegacy: false, runLegacyReason: '', readers: ['skills', 'tasks'] },
+        ],
+        // A skills script is Python that Turbo sees, and tasks is not isolated.
+        [
+            'products/tasks/skills/analyzing-task-runs/scripts/summarize.py',
+            { products: ALL_PRODUCTS, runLegacy: true, runLegacyReason: 'non_isolated_product', readers: ['tasks'] },
+        ],
+    ]
+    for (const [file, expected] of cases) {
+        const { products, runLegacy, runLegacyReason } = decideCanvas({ affectedProducts: [], changedFiles: [file] })
+        const readers = productsWithUndeclaredInputChanges([file], allProducts)
+        assert.deepEqual({ products, runLegacy, runLegacyReason, readers }, expected, file)
     }
 })
 

@@ -46,7 +46,7 @@ from products.alerts_platform.backend.facade.enums import (
     PlatformAlertOwner,
     PlatformAlertState,
 )
-from products.alerts_platform.backend.logic import platform_alert_events
+from products.alerts_platform.backend.logic import alert_destinations, platform_alert_events
 from products.alerts_platform.backend.models import PlatformAlert, PlatformAlertConfiguration, PlatformAlertThread
 
 
@@ -108,7 +108,7 @@ def _configuration_view(configuration: PlatformAlertConfiguration) -> PlatformAl
     )
 
 
-_HELD = Q(legacy_configuration_id__isnull=True) | Q(owner=PlatformAlertOwner.PLATFORM)
+_HELD = PlatformAlertConfiguration.held()
 
 
 def _readable(team_id: int, source_kinds: Sequence[str]) -> QuerySet[PlatformAlertConfiguration]:
@@ -379,10 +379,12 @@ def enabled_native_configurations(
     firing_at: datetime | None = None,
     errored_at: datetime | None = None,
     owned_copies: bool = False,
+    subscribed_by_id: int | None = None,
 ) -> tuple[EnabledNativeConfiguration, ...]:
     """The enabled configurations of a kind with no source row in these teams, and with `owned_copies`
     also the copies the platform owns, newest first. With
-    `created_by_id`, only the ones that user created. With `source_config_key`, only the ones whose
+    `created_by_id`, only the ones that user created. With `subscribed_by_id`, only the ones whose
+    subscriber destinations name that user. With `source_config_key`, only the ones whose
     `source_config[key]` is one of `values`. With `limit`, at most that many. With `firing_at`, only
     the ones a reader sees firing then: a group fires, the last check succeeded, and no mute holds. With
     `errored_at`, only the ones a reader sees errored then: the last check failed, and no mute holds."""
@@ -398,6 +400,12 @@ def enabled_native_configurations(
     )
     if created_by_id is not None:
         rows = rows.filter(created_by_id=created_by_id)
+    if subscribed_by_id is not None:
+        rows = rows.filter(
+            id__in=alert_destinations.enabled_configuration_ids_subscribed_by(
+                team_ids=team_ids, source_kind=source_kind, user_id=subscribed_by_id
+            )
+        )
     if source_config_key is not None:
         rows = rows.filter(_source_config_in(source_config_key, values))
     if firing_at is not None:
@@ -425,17 +433,17 @@ def enabled_native_configurations(
     )
 
 
-def native_source_config_values(
+def source_config_values(
     *, team_ids: Collection[int], source_kind: str, source_config_key: str, values: Collection[Any]
 ) -> set[Any]:
-    """Which of `values` a configuration of a kind with no source row in these teams holds as
-    `source_config[key]`, enabled or not."""
+    """Which of `values` a configuration of a kind in these teams holds as `source_config[key]`, enabled
+    or not, whether or not its source keeps a row for it."""
     if not team_ids or not values:
         return set()
     # The caller names the teams, as a source's readers of its own rows across teams do.
     configs = (
         PlatformAlertConfiguration.objects.unscoped()
-        .filter(team_id__in=list(team_ids), source_kind=source_kind, legacy_configuration_id__isnull=True)
+        .filter(team_id__in=list(team_ids), source_kind=source_kind)
         .filter(_source_config_in(source_config_key, values))
         .values_list("source_config", flat=True)
     )
@@ -444,16 +452,25 @@ def native_source_config_values(
 
 
 def native_configuration_ids_by_source_config(
-    *, team_id: int, source_kind: str, source_config_key: str, values: Collection[Any]
+    *,
+    team_id: int,
+    source_kind: str,
+    source_config_key: str,
+    values: Collection[Any],
+    owned_copies_except: Collection[UUID] | None = None,
 ) -> dict[Any, list[UUID]]:
     """The configurations of a kind with no source row in the team, by which of `values` each holds as
-    `source_config[key]`, enabled or not. A value no configuration holds is left out."""
+    `source_config[key]`, enabled or not. With `owned_copies_except`, also the copies the platform owns,
+    apart from those of the source rows it names. A value no configuration holds is left out."""
     if not values:
         return {}
-    # The caller names the team, as `native_source_config_values` takes its teams.
+    held = Q(legacy_configuration_id__isnull=True)
+    if owned_copies_except is not None:
+        held |= Q(owner=PlatformAlertOwner.PLATFORM) & ~Q(legacy_configuration_id__in=list(owned_copies_except))
+    # The caller names the team, as `source_config_values` takes its teams.
     configs = (
         PlatformAlertConfiguration.objects.unscoped()
-        .filter(team_id=team_id, source_kind=source_kind, legacy_configuration_id__isnull=True)
+        .filter(held, team_id=team_id, source_kind=source_kind)
         .filter(_source_config_in(source_config_key, values))
         .order_by("created_at", "id")
         .values_list("id", "source_config")
@@ -470,13 +487,13 @@ def _source_config_in(key: str, values: Collection[Any]) -> Q:
     return reduce(operator.or_, (Q(source_config__contains={key: value}) for value in values))
 
 
-def native_configuration_team_id(*, configuration_id: UUID, source_kind: str) -> int | None:
-    """The team of a configuration of a kind with no source row, or None when there is none. For a
-    caller with no team yet, such as a click on a button in a message, which then checks access
-    against the team this returns."""
+def configuration_team_id(*, public_id: UUID, source_kind: str) -> int | None:
+    """The team of the configuration of a kind whose public id is `public_id`, or None when there is
+    none. For a caller with no team yet, such as a click on a button in a message, which then checks
+    access against the team this returns."""
     unscoped = PlatformAlertConfiguration.objects.unscoped()
     # nosemgrep: idor-lookup-without-team — resolves the team only; the caller authorizes against it
-    rows = unscoped.filter(id=configuration_id, source_kind=source_kind, legacy_configuration_id__isnull=True)
+    rows = unscoped.filter(PlatformAlertConfiguration.with_destination_alert_ids([public_id]), source_kind=source_kind)
     return rows.values_list("team_id", flat=True).first()
 
 
@@ -550,6 +567,21 @@ def _configurations_matching(
     if check_interval_minutes is not None:
         configurations = configurations.filter(check_interval_minutes=check_interval_minutes)
     return configurations
+
+
+def held_configuration(
+    *, team_id: int, source_kinds: Sequence[str], public_id: UUID, lock: bool = False
+) -> PlatformAlertConfigurationView | None:
+    """The configuration whose settings the platform holds under the public id `public_id`: one with no
+    source row by its own id, or a copy the platform owns by its source row's id. None otherwise. With
+    `lock`, its row stays locked until the caller's transaction ends."""
+    rows = _readable(team_id, source_kinds).filter(
+        PlatformAlertConfiguration.with_destination_alert_ids([public_id]), _HELD
+    )
+    if lock:
+        rows = rows.select_for_update(no_key=True)
+    row = rows.first()
+    return None if row is None else _configuration_view(row)
 
 
 def get_configuration(

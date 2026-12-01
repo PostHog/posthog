@@ -14,6 +14,19 @@ import {
 } from 'react'
 import { useContainerWidth } from 'react-grid-layout'
 
+import { IconDashboard } from '@posthog/icons'
+import {
+    Button,
+    Empty,
+    EmptyContent,
+    EmptyDescription,
+    EmptyHeader,
+    EmptyMedia,
+    EmptyTitle,
+    IconStack,
+    IconStackItem,
+} from '@posthog/quill'
+
 import { getJSHeapMemory } from 'lib/utils/dom'
 
 import { FilterBar } from '../../filters/bar/FilterBar'
@@ -23,13 +36,15 @@ import type { DropTarget } from '../../grid/drag/dropTargets'
 import { GridDragContext, type GridDragState } from '../../grid/drag/gridDrag'
 import { stackTiles } from '../../grid/layout/gridTiles'
 import { CapturingTileContext, TileMountContext, createTileMountScheduler } from '../../grid/tileMounting'
+import { ErrorBoundary } from '../../panels/core/ErrorBoundary'
 import { PanelHostContext } from '../../panels/core/panelHostContext'
 import { sizeOfPanels } from '../../panels/core/panelSpec'
+import { AddTileMenu } from '../../tiles/menu/AddTileMenu'
 import { TileSlideshow } from '../../tiles/TileSlideshow'
 import { useDashboardImage } from '../actions/useDashboardImage'
 import { useDashboardRefresh } from '../actions/useDashboardRefresh'
 import { type Dashboard, GRID, activeGridTab } from '../document/dashboardTypes'
-import { everyTile } from '../document/tileTree'
+import { allTiles, everyTile } from '../document/tileTree'
 import { withFolds } from '../edits/dashboardEdits'
 import { useUndoShortcut } from '../edits/useUndoShortcut'
 import { type DashboardLoadTrigger, createDashboardTiming } from '../timing/dashboardTiming'
@@ -39,9 +54,9 @@ import {
     type DashboardState,
     DashboardStateContext,
 } from './dashboardContext'
-import { DashboardErrorBoundary } from './DashboardErrorBoundary'
 import { DashboardTabs } from './DashboardTabs'
 import { DashboardTileGrid } from './DashboardTileGrid'
+import { DashboardUnavailable } from './DashboardUnavailable'
 import { useStableController } from './useStableController'
 
 // A stacked column is not the saved layout, so only dragging and resizing tiles in it is blocked.
@@ -60,9 +75,56 @@ export type DashboardViewProps = DashboardController & {
 /** A whole dashboard: tabs and grid. Its own state is only what the screen and a drag in progress decide. */
 export function DashboardView(props: DashboardViewProps): JSX.Element {
     return (
-        <DashboardErrorBoundary dashboard={props.dashboard}>
+        <ErrorBoundary
+            resetKey={props.dashboard}
+            tag="dashboards-v2-dashboard"
+            fallback={<DashboardFailed history={props.history} />}
+        >
             <DashboardViewContent {...props} />
-        </DashboardErrorBoundary>
+        </ErrorBoundary>
+    )
+}
+
+/** A bad edit is the likeliest cause, and the boundary tries again on the document an undo gives. */
+function DashboardFailed({ history }: { history: DashboardController['history'] }): JSX.Element {
+    return (
+        <DashboardUnavailable
+            problem="error"
+            actions={
+                history?.canUndo && (
+                    <Button variant="outline" onClick={history.onUndo} data-attr="dashboard-v2-error-undo">
+                        Undo last change
+                    </Button>
+                )
+            }
+        />
+    )
+}
+
+function EmptyTab({ gridId, canAdd }: { gridId: string; canAdd: boolean }): JSX.Element {
+    return (
+        <Empty className="border-none py-16" data-attr="dashboard-v2-empty-tab">
+            <EmptyHeader>
+                <EmptyMedia>
+                    <IconStack>
+                        <IconStackItem color="var(--color-product-product-analytics-light)">
+                            <IconDashboard />
+                        </IconStackItem>
+                    </IconStack>
+                </EmptyMedia>
+                <EmptyTitle>This tab is empty</EmptyTitle>
+                <EmptyDescription>
+                    {canAdd
+                        ? 'Add a chart, text or section to get started.'
+                        : 'No tiles have been added to this tab yet.'}
+                </EmptyDescription>
+            </EmptyHeader>
+            {canAdd && (
+                <EmptyContent>
+                    <AddTileMenu gridId={gridId} label="Add tile" />
+                </EmptyContent>
+            )}
+        </Empty>
     )
 }
 
@@ -78,6 +140,14 @@ function DashboardViewContent({ header, surface, ...props }: DashboardViewProps)
         (id: string, collapsed: boolean) => setFolds((previous) => ({ ...previous, [id]: collapsed })),
         []
     )
+    // A new section can get the id of a removed one, and must not take over its fold.
+    useEffect(() => {
+        setFolds((previous) => {
+            const ids = new Set(allTiles(controller.dashboard).map((tile) => tile.id))
+            const kept = Object.entries(previous).filter(([id]) => ids.has(id))
+            return kept.length === Object.keys(previous).length ? previous : Object.fromEntries(kept)
+        })
+    }, [controller.dashboard])
     const rootRef = useRef<HTMLDivElement>(null)
     const [slideshowTileId, showSlideshow] = useState<string | null>(null)
     const refresh = useDashboardRefresh(controller.refresh)
@@ -150,7 +220,8 @@ function DashboardViewContent({ header, surface, ...props }: DashboardViewProps)
         })
     )
     useEffect(() => () => timing.dispose(), [timing])
-    const panelHost = useMemo(() => ({ refresh: refresh.count, timing }), [refresh.count, timing])
+    const timezone = controller.timeRange?.timezone
+    const panelHost = useMemo(() => ({ refresh: refresh.count, timing, timezone }), [refresh.count, timing, timezone])
 
     const { activeTab, can, history } = state
     const savedFilters = controller.dashboard.filters
@@ -253,16 +324,27 @@ function DashboardViewContent({ header, surface, ...props }: DashboardViewProps)
                                             ref={containerRef as RefObject<HTMLDivElement>}
                                             className="DashboardView__canvas"
                                         >
-                                            {mounted && width > 0 && (
-                                                <DashboardTileGrid
-                                                    key={`${activeTab.id}-${stacked ? 'stacked' : 'grid'}`}
-                                                    gridId={activeTab.id}
-                                                    tiles={tiles}
-                                                    cols={GRID.columns}
-                                                    width={width}
-                                                    editable={can('placeTiles')}
-                                                />
-                                            )}
+                                            {/* The header, filters and tabs stay outside, so a broken tab still lets a person switch tabs or undo. */}
+                                            <ErrorBoundary
+                                                key={activeTab.id}
+                                                resetKey={state.dashboard}
+                                                tag="dashboards-v2-grid"
+                                                fallback={<DashboardFailed history={history} />}
+                                            >
+                                                {mounted && width > 0 && (
+                                                    <DashboardTileGrid
+                                                        key={`${activeTab.id}-${stacked ? 'stacked' : 'grid'}`}
+                                                        gridId={activeTab.id}
+                                                        tiles={tiles}
+                                                        cols={GRID.columns}
+                                                        width={width}
+                                                        editable={can('placeTiles')}
+                                                    />
+                                                )}
+                                                {activeTab.tiles.length === 0 && (
+                                                    <EmptyTab gridId={activeTab.id} canAdd={can('addTile')} />
+                                                )}
+                                            </ErrorBoundary>
                                         </div>
                                     </div>
                                     <TileSlideshow />

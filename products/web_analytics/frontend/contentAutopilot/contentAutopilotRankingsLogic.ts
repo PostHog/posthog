@@ -8,6 +8,7 @@ import type { AEOPromptSetRankingsApi } from 'products/web_analytics/frontend/ge
 import type { BrandedSegmentEnumApi } from 'products/web_analytics/frontend/generated/api.schemas'
 
 import { aiVisibilityCompetitorReviewLogic } from './aiVisibilityCompetitorReviewLogic'
+import { aiVisibilityDataFreshnessLogic } from './aiVisibilityDataFreshnessLogic'
 import { type AiVisibilityFilters, filtersToQueryParams } from './aiVisibilityFilters'
 import type { AiVisibilityFilterTab } from './aiVisibilityFilters'
 import { contentAutopilotFiltersLogic } from './contentAutopilotFiltersLogic'
@@ -158,6 +159,9 @@ export const contentAutopilotRankingsLogic = kea<contentAutopilotRankingsLogicTy
         applyUrlFilters: () => actions.loadRankings(),
         // Rankings name confirmed competitors and leave out ignored brands, so either decision changes the rows.
         confirmSelectedSuccess: () => actions.loadRankings(),
+        // A run can finish while the page stays open, so the freshness chip reads the run time again with the new numbers.
+        // findMounted leaves the chip's logic alone on a page without it.
+        loadRankingsSuccess: () => aiVisibilityDataFreshnessLogic.findMounted()?.actions.loadLastRun(),
     })),
     afterMount(({ actions }) => {
         actions.loadRankings()
