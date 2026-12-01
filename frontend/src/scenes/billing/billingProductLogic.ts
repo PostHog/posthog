@@ -166,12 +166,12 @@ export interface billingProductLogicValues {
     hedgehogSatisfied: boolean
     heldCompanions: BillingProductV2Type[]
     isAddonProduct: boolean
-    isOrgWideDowngrade: boolean
     isBillingLimitInputSubmitting: boolean
     isBillingLimitInputValid: boolean
     isDataPipelinesDeprecated: boolean
     isEditingBillingLimit: boolean
     isLowerTierThanCurrentAddon: boolean
+    isOrgWideDowngrade: boolean
     isPlanComparisonModalOpen: boolean
     isPricingModalOpen: boolean
     isProductWithVariants: boolean
