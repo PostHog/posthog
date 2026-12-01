@@ -257,7 +257,9 @@ export function MessageTemplate(props: MessageTemplateSceneLogicProps): JSX.Elem
                 { key: 'design', label: 'Design', content: editor, keepMounted: true },
                 impact &&
                     !!transactionalHogFlowId &&
-                    impactTab(transactionalHogFlowId, { alwaysSensitive: !!originalTemplate.sensitive }),
+                    impactTab(transactionalHogFlowId, {
+                        sensitive: originalTemplate.sensitive ? 'every-send' : 'none',
+                    }),
                 ...(transactionalHogFlowId
                     ? [
                           {

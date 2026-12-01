@@ -15,6 +15,7 @@ import { TeamType } from '~/types'
 import type { TransactionalEmailImpactApi } from 'products/messaging/frontend/generated/api.schemas'
 
 import { RUNNING_QUERY_WAIT_LIMIT_MS, emailImpactLogic } from './emailImpactLogic'
+import type { ImpactStep } from './impactSteps'
 
 const ENVIRONMENT: TeamType = { ...MOCK_DEFAULT_TEAM, id: MOCK_TEAM_ID + 5, project_id: MOCK_TEAM_ID }
 
@@ -352,6 +353,54 @@ describe('emailImpactLogic', () => {
         const step = logic.values.steps?.find(({ key }) => key === 'session')
         expect([step?.value ?? null, !!step?.missingFixedByLinkTagging]).toEqual([sessions, offered])
     })
+
+    it.each([
+        ['every send of a sensitive template', 'every-send', "Links with a query aren't measured.", true],
+        [
+            'the sends of a code email marked sensitive',
+            'by-default',
+            "Links with a query in sensitive sends aren't measured.",
+            true,
+        ],
+        ['the sends of any other email', 'none', null, false],
+    ] as const)(
+        'counts the sessions of %s and names the tag date only for a period that starts before it',
+        async (_, sensitive, linksNote, namesDate) => {
+            jest.useFakeTimers({
+                now: new Date('2026-12-15T12:00:00Z'),
+                doNotFake: [
+                    'nextTick',
+                    'setImmediate',
+                    'setTimeout',
+                    'clearTimeout',
+                    'setInterval',
+                    'clearInterval',
+                    'queueMicrotask',
+                ],
+            })
+            try {
+                initKeaTests(true, MOCK_DEFAULT_TEAM)
+                answer = [200, { ...WITHOUT_EVENT, sessions: 3 }]
+                logic = emailImpactLogic({ workflowId, sensitive })
+                logic.mount()
+                await expectLogic(logic).toFinishAllListeners()
+                const session = (): ImpactStep | undefined => logic.values.steps?.find(({ key }) => key === 'session')
+
+                expect(session()?.value).toBe(3)
+                expect(session()?.note).toBe(
+                    linksNote ? `From sends with link tracking on. ${linksNote}` : 'From sends with link tracking on'
+                )
+                expect(!!session()?.noteDetail?.includes('carry the tag from December 1, 2026')).toBe(namesDate)
+
+                logic.actions.setDays(7)
+                await expectLogic(logic).toFinishAllListeners()
+
+                expect(session()?.noteDetail?.includes('carry the tag from')).not.toBe(true)
+            } finally {
+                jest.useRealTimers()
+            }
+        }
+    )
 
     it('asks for the last 24 hours, not one calendar day, the day after the clocks change', async () => {
         // Jest gives each test file its own copy of process.env, so the time zone has to change on Node's process.
