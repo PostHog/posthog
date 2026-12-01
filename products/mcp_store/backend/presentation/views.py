@@ -2160,13 +2160,13 @@ class MCPServerInstallationViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet
             _server_slug_base(_installation_display_name(row), row.url) for row in namespace_rows
         )
 
-        installations = list(installations)
+        installation_rows = list(installations)
         eligible_sharer_ids = eligible_credential_owners(
-            {row.user_id for row in installations if row.scope == "shared" and row.user_id != user.id},
+            {row.user_id for row in installation_rows if row.scope == "shared" and row.user_id != user.id},
             self.team_id,
         )
         servers: list[dict[str, Any]] = []
-        for installation in installations:
+        for installation in installation_rows:
             # The same credential checks `call_tool` runs, so the list can never
             # advertise a connection the call path would immediately reject.
             if (
