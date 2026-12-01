@@ -683,6 +683,10 @@ export const commentsLinkSlackThreadCreateBodyItemIdMax = 72
 
 export const commentsLinkSlackThreadCreateBodyUrlMax = 2048
 
+export const commentsLinkSlackThreadCreateBodyUrlRegExp = new RegExp(
+    '^\\s\*https:\/\/([A-Za-z0-9-]+\\.)\*slack\\.com\/archives\/[A-Z0-9]+\/p\\d{16}\/?([?#]\\S\*)?\\s\*$'
+)
+
 export const CommentsLinkSlackThreadCreateBody = () => zod.object({
     scope: zod
         .string()
@@ -698,6 +702,7 @@ export const CommentsLinkSlackThreadCreateBody = () => zod.object({
     url: zod
         .string()
         .max(commentsLinkSlackThreadCreateBodyUrlMax)
+        .regex(commentsLinkSlackThreadCreateBodyUrlRegExp)
         .describe(
             "Slack message link (Copy link in Slack) to the thread's first message or any reply in it. The bot must be a member of the channel."
         ),

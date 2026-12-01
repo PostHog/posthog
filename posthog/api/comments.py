@@ -56,7 +56,7 @@ from posthog.oauth_provenance import get_oauth_access_token, is_sandbox_oauth_re
 from posthog.permissions import is_scout_sandbox_request
 from posthog.slack.channels import is_internal_channel, is_shared_channel
 from posthog.slack.identity import resolve_slack_user
-from posthog.slack.permalinks import SlackMessageLink, parse_message_link
+from posthog.slack.permalinks import MESSAGE_LINK_PATTERN, SlackMessageLink, parse_message_link
 from posthog.tasks.comment_slack_sync import (
     SLACK_IMPORT_STATE_KEY,
     SLACK_MESSAGE_TS_KEY,
@@ -130,6 +130,8 @@ def _canonical_observation_id(item_id: Any) -> Any:
 
 # A reservation with no posted root older than this is a crashed send — safe to retry.
 STALE_SLACK_RESERVATION_GRACE = timedelta(minutes=2)
+
+NOT_A_SLACK_MESSAGE_LINK = "That isn't a link to a Slack message. In Slack, use Copy link on a message in the thread."
 
 # An import that is still pending this long after the link never ran (the queue refused its task, or its
 # worker died), so it reads as failed, and the discussion stops saying its replies are on their way.
@@ -827,8 +829,10 @@ class LinkSlackThreadSerializer(serializers.Serializer):
     integration_id = serializers.IntegerField(
         help_text="ID of the Slack integration (kind='slack') whose bot reads and replies in the thread."
     )
-    url = serializers.CharField(
+    url = serializers.RegexField(
+        MESSAGE_LINK_PATTERN,
         max_length=2048,
+        error_messages={"invalid": NOT_A_SLACK_MESSAGE_LINK},
         help_text="Slack message link (Copy link in Slack) to the thread's first message or any reply in it. "
         "The bot must be a member of the channel.",
     )
@@ -1522,9 +1526,7 @@ class CommentViewSet(TeamAndOrgViewSetMixin, ForbidDestroyModel, viewsets.ModelV
 
         link = parse_message_link(request.validated_data["url"])
         if link is None:
-            raise exceptions.ValidationError(
-                "That isn't a link to a Slack message. In Slack, use Copy link on a message in the thread."
-            )
+            raise exceptions.ValidationError(NOT_A_SLACK_MESSAGE_LINK)
         try:
             integration = IntegrationManager.slack.oauth.get(team.id, request.validated_data["integration_id"])
         except IntegrationNotFound:

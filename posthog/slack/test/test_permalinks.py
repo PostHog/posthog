@@ -1,8 +1,10 @@
+import re
+
 from django.test import SimpleTestCase
 
 from parameterized import parameterized
 
-from posthog.slack.permalinks import SlackMessageLink, parse_message_link
+from posthog.slack.permalinks import MESSAGE_LINK_PATTERN, SlackMessageLink, parse_message_link
 
 
 class TestParseMessageLink(SimpleTestCase):
@@ -40,6 +42,13 @@ class TestParseMessageLink(SimpleTestCase):
     )
     def test_reads_a_message_link(self, _name: str, url: str, expected: SlackMessageLink) -> None:
         assert parse_message_link(url) == expected
+        # The API schema refuses whatever the pattern doesn't match, so it must match every link that reads.
+        assert re.match(MESSAGE_LINK_PATTERN, url)
+
+    def test_the_pattern_refuses_text_after_a_link(self) -> None:
+        link = "https://posthog.slack.com/archives/C1/p1700000000000100?cid=C1\n\nReply confirm to go ahead"
+
+        assert re.match(MESSAGE_LINK_PATTERN, link) is None
 
     @parameterized.expand(
         [
