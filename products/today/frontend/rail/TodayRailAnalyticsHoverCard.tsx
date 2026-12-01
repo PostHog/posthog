@@ -1,6 +1,6 @@
 import { useValues } from 'kea'
 
-import { pinnedAnalyticsFromShortcuts } from 'scenes/analytics/analyticsPinnedLogic'
+import { analyticsPinnedLogic } from 'scenes/analytics/analyticsPinnedLogic'
 import { AnalyticsSpaceGlyph } from 'scenes/analytics/AnalyticsSpaceGlyph'
 import { urls } from 'scenes/urls'
 
@@ -13,14 +13,13 @@ import { TodayRailPreviewList } from './TodayRailPreviewList'
 
 export function TodayRailAnalyticsHoverCard({ onAction }: { onAction: () => void }): JSX.Element {
     const { recentAnalytics } = useValues(todayAnalyticsLogic)
-    const { shortcutData, shortcutDataLoading } = useValues(sidebarPinsLogic)
-    const pinnedAnalytics = pinnedAnalyticsFromShortcuts(shortcutData)
+    const { shortcutDataLoading } = useValues(sidebarPinsLogic)
+    const { pinnedAnalytics } = useValues(analyticsPinnedLogic)
     const { recentsLoading } = useValues(recentItemsModel)
 
     return (
         <TodayRailPreviewList
             pane="analytics"
-            title="Analytics"
             pins={pinnedAnalytics.map((pin) =>
                 pin.kind === 'collection'
                     ? {
