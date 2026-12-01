@@ -3,6 +3,8 @@ from unittest.mock import MagicMock
 from django.core.cache import cache
 from django.test import SimpleTestCase
 
+from structlog.testing import capture_logs
+
 from posthog.slack.identity import resolve_slack_profile_by_email, resolve_slack_user
 
 
@@ -83,3 +85,13 @@ class TestSlackProfileByEmailWorkspaceNamespacing(SimpleTestCase):
 
         assert resolve_slack_profile_by_email(client, "nobody@example.com", workspace="T_B") is None
         assert client.users_lookupByEmail.call_count == 2
+
+    def test_failed_lookup_does_not_log_the_email(self) -> None:
+        client = MagicMock()
+        client.users_lookupByEmail.side_effect = Exception("ratelimited")
+
+        with capture_logs() as logs:
+            assert resolve_slack_profile_by_email(client, "ada@example.com", workspace="T_A") is None
+
+        entry = next(log for log in logs if log["event"] == "slack_profile_lookup_failed")
+        assert "ada@example.com" not in str(entry)

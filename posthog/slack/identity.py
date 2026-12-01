@@ -161,7 +161,7 @@ def resolve_slack_profile_by_email(client: WebClient, email: str, *, workspace: 
     except Exception:
         # Don't negative-cache on transient errors (rate limits, network)
         # so the next reply retries the lookup.
-        logger.warning("slack_profile_lookup_failed", email=email)
+        logger.warning("slack_profile_lookup_failed", workspace=workspace)
         return None
 
 
