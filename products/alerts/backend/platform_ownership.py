@@ -24,7 +24,7 @@ from posthog.tasks.alerts.utils import next_check_at_after_schedule_restriction_
 
 from products.alerts.backend.activity_logging import log_platform_alert_edit
 from products.alerts.backend.evaluation.validation import validate_alert_config
-from products.alerts.backend.facade.contracts import PlatformCannotOwn
+from products.alerts.backend.facade.contracts import NewAlertThreshold, PlatformCannotOwn
 from products.alerts.backend.llm_detector_limits import is_llm_detector_config
 from products.alerts.backend.logic.destinations import retire_alert_hog_functions
 from products.alerts.backend.models.alert import AlertConfiguration, Threshold
@@ -248,11 +248,31 @@ def _apply_changes(alert: AlertConfiguration, changes: Mapping[str, Any]) -> Non
         alert.threshold.name = name
 
 
-def hand_over_new_alert(*, team_id: int, alert_id: UUID, at: datetime) -> bool:
+def hand_over_new_alert(
+    *, team_id: int, alert_id: UUID, at: datetime, threshold: NewAlertThreshold | None = None
+) -> bool:
     """Hands an alert created in the caller's transaction to the platform unless its team keeps its
-    alerts on insight. False when the alert stays with insight."""
+    alerts on insight. False when the alert stays with insight.
+
+    The copy holds `threshold` when the platform takes the alert, so no `Threshold` row is written for
+    it; otherwise it is saved onto the row."""
     alert = _locked(team_id, alert_id)
-    return alert is not None and on_created(alert, at)
+    if alert is None:
+        return False
+    if threshold is not None:
+        alert.threshold = Threshold(
+            team_id=team_id,
+            insight_id=alert.insight_id,
+            created_by_id=threshold.created_by_id,
+            name=threshold.name,
+            configuration=threshold.configuration,
+        )
+    if on_created(alert, at):
+        return True
+    if alert.threshold is not None and alert.threshold._state.adding:
+        alert.threshold.save()
+        AlertConfiguration.objects.filter(team_id=team_id, id=alert_id).update(threshold=alert.threshold)
+    return False
 
 
 def close_moved_alert_firings(*, team_id: int, alert_id: UUID) -> None:
