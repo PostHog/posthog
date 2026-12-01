@@ -115,6 +115,18 @@ class HogFlowState(LabeledStrEnum):
     ARCHIVED = "archived"
 
 
+class HogFlowABTestStatus(LabeledStrEnum):
+    DRAFT = "draft"
+    RUNNING = "running"
+    CONCLUDED = "concluded"
+    STOPPED = "stopped"
+
+
+class HogFlowABTestMetric(LabeledStrEnum):
+    CONVERSION = "conversion"
+    LINK_CLICKS = "link_clicks", "Link clicks"
+
+
 class HogFlowWarningCode(LabeledStrEnum):
     TEST_SENDER_LIVE = "test_sender_live", "Test sender live"
 
