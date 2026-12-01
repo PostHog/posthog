@@ -10,10 +10,7 @@ function result(math: (typeof EVENT_VOLUME_MATHS)[number], extra: Record<string,
 
 describe('eventVolumeFromResults', () => {
     it('takes the daily lines from the daily query and the totals from the current compare results', () => {
-        const daily = [
-            result(BaseMathType.TotalCount, { days: DAYS, data: [10, 4] }),
-            result(BaseMathType.UniqueUsers, { days: DAYS, data: [3, 2] }),
-        ]
+        const daily = [result(BaseMathType.TotalCount, { days: DAYS, data: [10, 4] })]
         const totals = [
             result(BaseMathType.TotalCount, { compare_label: 'previous', aggregated_value: 7 }),
             result(BaseMathType.UniqueUsers, { compare_label: 'previous', aggregated_value: 5 }),
@@ -25,7 +22,6 @@ describe('eventVolumeFromResults', () => {
         expect(eventVolumeFromResults(daily, totals)).toEqual({
             days: DAYS,
             events: [10, 4],
-            persons: [3, 2],
             total: 14,
             previousTotal: 7,
             uniquePersons: 4,

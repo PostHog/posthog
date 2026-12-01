@@ -12,7 +12,7 @@ export interface DefinitionEventVolumeLogicProps {
     eventName: string
 }
 
-// The last 30 whole days in the project's timezone, today included, like the Queries card.
+// The last 30 whole days in the project's timezone, today included, like the query usage stat.
 const DATE_RANGE = { date_from: '-29d' }
 
 function volumeSeries(eventName: string): EventsNode[] {
@@ -76,7 +76,7 @@ export const definitionEventVolumeLogic = kea<definitionEventVolumeLogicType>([
                         performQuery(
                             setLatestVersionsOnQuery({
                                 kind: NodeKind.TrendsQuery,
-                                series,
+                                series: series.slice(0, 1),
                                 interval: 'day',
                                 dateRange: DATE_RANGE,
                             }) as TrendsQuery,

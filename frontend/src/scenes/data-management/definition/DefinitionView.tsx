@@ -55,6 +55,7 @@ import {
 } from '~/types'
 
 import { getEventDefinitionIcon, getPropertyDefinitionIcon } from '../events/DefinitionHeader'
+import { DefinitionEventsStat } from './usage/DefinitionEventsStat'
 import { DefinitionQueriesStat } from './usage/DefinitionQueriesStat'
 
 const DEFINITIONS_DOCS_URL = 'https://posthog.com/docs/data/events#managing-event-definitions'
@@ -449,7 +450,10 @@ export function DefinitionView(rawProps: DefinitionLogicProps): JSX.Element {
                     </div>
                 )}
                 {isEvent && showUsageSection && definition.id !== 'new' && (
-                    <DefinitionQueriesStat logicProps={{ definitionType: 'event', id: definition.id }} />
+                    <>
+                        <DefinitionQueriesStat logicProps={{ definitionType: 'event', id: definition.id }} />
+                        <DefinitionEventsStat eventName={definition.name} />
+                    </>
                 )}
                 {'owner' in definition && (
                     <div className="flex flex-col flex-1 basis-48 min-w-48" data-attr="definition-owner-view">

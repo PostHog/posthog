@@ -53,7 +53,7 @@ type MockHandler = ({ request }: { request: Request }) => [number, Record<string
 
 const MOCK_EVENT_VOLUME_DAYS = MOCK_QUERY_USAGE_DAILY.map((day) => day.date)
 
-/** Answers the Events card's two trends queries: the daily lines, and the compared 30-day totals. */
+/** Answers the events stat's two trends queries: the daily counts, and the compared 30-day totals. */
 async function eventVolumeResponse({ request }: { request: Request }): Promise<[number, Record<string, unknown>]> {
     const body = await request.json()
     if (body.query?.kind !== 'TrendsQuery') {
@@ -76,14 +76,7 @@ async function eventVolumeResponse({ request }: { request: Request }): Promise<[
     return [
         200,
         {
-            results: [
-                { order: 0, days: MOCK_EVENT_VOLUME_DAYS, data: events },
-                {
-                    order: 1,
-                    days: MOCK_EVENT_VOLUME_DAYS,
-                    data: events.map((count) => Math.round(count / 6)),
-                },
-            ],
+            results: [{ order: 0, days: MOCK_EVENT_VOLUME_DAYS, data: events }],
         },
     ]
 }
