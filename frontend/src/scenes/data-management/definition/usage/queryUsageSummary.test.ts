@@ -1,6 +1,6 @@
 import type { QueryUsageApi } from 'products/event_definitions/frontend/generated/api.schemas'
 
-import { queryUsageChange, queryUsageSubtitle } from './queryUsageSummary'
+import { formatQueryUsageChange, queryUsageChange, queryUsageSubtitle } from './queryUsageSummary'
 
 const DAYS = Array.from({ length: 30 }, (_, index) => `2026-03-${String(index + 1).padStart(2, '0')}`)
 
@@ -23,5 +23,13 @@ describe('queryUsageSummary', () => {
     ])('summarizes %s', (_, queryUsage, expectedChange, expectedSubtitle) => {
         expect(queryUsageChange(queryUsage)?.value ?? null).toBe(expectedChange)
         expect(queryUsageSubtitle(queryUsage)).toBe(expectedSubtitle)
+    })
+
+    test.each([
+        [12.4, '+12%'],
+        [-5.6, '-6%'],
+        [0, '0%'],
+    ])('formats a change of %s as %s', (percent, expected) => {
+        expect(formatQueryUsageChange(percent)).toBe(expected)
     })
 })

@@ -27,3 +27,8 @@ export function queryUsageSubtitle(usage: QueryUsageApi): string {
     }
     return `In ${period}`
 }
+
+export function formatQueryUsageChange(percent: number): string {
+    const rounded = Math.round(percent)
+    return `${rounded > 0 ? '+' : ''}${rounded}%`
+}

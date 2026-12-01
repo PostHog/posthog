@@ -56,9 +56,7 @@ import {
 } from '~/types'
 
 import { getEventDefinitionIcon, getPropertyDefinitionIcon } from '../events/DefinitionHeader'
-import { DefinitionQueriesCard } from './usage/DefinitionQueriesCard'
-import { DefinitionSavedInsightsCard } from './usage/DefinitionSavedInsightsCard'
-import { DefinitionUsageSection } from './usage/DefinitionUsageSection'
+import { DefinitionQueriesStat } from './usage/DefinitionQueriesStat'
 import { PropertyDefinitionUsage } from './usage/PropertyDefinitionUsage'
 import { propertyUsageEntry } from './usage/propertyUsageEntry'
 
@@ -456,6 +454,9 @@ export function DefinitionView(rawProps: DefinitionLogicProps): JSX.Element {
                         </b>
                     </div>
                 )}
+                {isEvent && showUsageSection && definition.id !== 'new' && (
+                    <DefinitionQueriesStat logicProps={{ definitionType: 'event', id: definition.id }} />
+                )}
                 {'owner' in definition && (
                     <div className="flex flex-col flex-1 basis-48 min-w-48" data-attr="definition-owner-view">
                         <h5>Owner</h5>
@@ -519,24 +520,6 @@ export function DefinitionView(rawProps: DefinitionLogicProps): JSX.Element {
                     </FlaggedFeature>
                     <EventDefinitionProperties definition={definition} />
                     <SceneDivider />
-                    {showUsageSection && (
-                        <>
-                            <DefinitionUsageSection
-                                noun="event"
-                                cards={
-                                    <>
-                                        <DefinitionQueriesCard
-                                            logicProps={{ definitionType: 'event', id: definition.id }}
-                                        />
-                                        <DefinitionSavedInsightsCard
-                                            logicProps={{ definitionType: 'event', name: definition.name }}
-                                        />
-                                    </>
-                                }
-                            />
-                            <SceneDivider />
-                        </>
-                    )}
                     <EventDefinitionInsights
                         definition={definition}
                         onInsightOpened={showUsageSection ? reportUsageInsightOpened : undefined}
