@@ -630,6 +630,21 @@ def test_cleanup_without_terminal_or_flags_names_the_flag(
             {921},
             id="dev-process-whose-manager-died",
         ),
+        pytest.param(
+            [
+                (930, 1, "/Applications/Ghostty.app/Contents/MacOS/ghostty"),
+                (931, 930, "node frontend/node_modules/vite/bin/vite.js"),
+            ],
+            {930: "{repo}", 931: "{repo}"},
+            set(),
+            id="app-started-from-repo-shell",
+        ),
+        pytest.param(
+            [(940, 1, "python {repo}/manage.py runserver")],
+            {940: "/Users/dev"},
+            {940},
+            id="repo-path-process-launched-from-home",
+        ),
     ],
 )
 def test_scan_marks_only_abandoned_dev_processes_as_orphans(

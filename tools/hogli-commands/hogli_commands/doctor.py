@@ -1877,40 +1877,49 @@ def _scan_posthog_processes(repo_root: Path) -> list[DevProcess]:
     # are a known dev executable whose cwd still needs checking. Defer the cwd
     # lookups so they resolve in a single batched lsof call below instead of
     # spawning lsof once per process — the dominant cost on a busy machine.
-    candidates: list[tuple[_PsLine, bool]] = []
-    cwd_pids: list[int] = []
+    candidates: list[_PsLine] = []
+    cwd_pids: set[int] = set()
     for entry in parsed:
         pid, _, _, _, _, args = entry
         if pid in own_tree or _is_excluded(args):
             continue
-        if _matches_repo_path(args, repo_str, repo_prefix):
-            candidates.append((entry, True))
-        elif _has_known_executable(args):
-            candidates.append((entry, False))
-            cwd_pids.append(pid)
+        repo_match = _matches_repo_path(args, repo_str, repo_prefix)
+        if not (repo_match or _has_known_executable(args)):
+            continue
+        candidates.append(entry)
+        if not repo_match:
+            cwd_pids.add(pid)
 
-    cwd_by_pid = process_cwds(cwd_pids)
+    owner_by_pid = {entry[0]: _find_owner(entry[0], all_procs) for entry in candidates}
+    adopted_roots = {root for manager, root in owner_by_pid.values() if not manager and all_procs[root][0] <= 1}
+    cwd_by_pid = process_cwds(sorted(cwd_pids | adopted_roots))
 
-    def in_repo(cwd: str | None) -> bool:
-        return cwd is not None and (cwd == repo_str or cwd.startswith(repo_prefix))
-
-    owned: list[tuple[_PsLine, str, int]] = []
-    for entry, repo_match in candidates:
-        if repo_match or in_repo(cwd_by_pid.get(entry[0])):
-            owned.append((entry, *_find_owner(entry[0], all_procs)))
-
-    # launchd adopts both a dev process whose parent died and every GUI app and
-    # terminal. Only the dev process runs from the repo; apps run from /.
-    root_cwds = process_cwds(sorted({root for _, manager, root in owned if not manager}))
+    def runs_from_repo(pid: int) -> bool:
+        cwd = cwd_by_pid.get(pid, "")
+        return (
+            cwd == repo_str
+            or cwd.startswith(repo_prefix)
+            or _matches_repo_path(all_procs[pid][1], repo_str, repo_prefix)
+        )
 
     processes: list[DevProcess] = []
-    for entry, manager, root in owned:
+    for entry in candidates:
         pid, ppid, cpu, rss, start_time, args = entry
+        if not runs_from_repo(pid):
+            continue
+        manager, root = owner_by_pid[pid]
+        is_orphan = False
+        if not manager:
+            root_ppid, root_args = all_procs[root]
+            # launchd adopts both a dev process whose parent died and every GUI app and
+            # terminal. An app runs from / when launched from the Dock, but from the repo
+            # when started from a repo shell, so its cwd cannot tell the two apart.
+            root_is_app = "/Applications/" in root_args or _is_excluded(root_args)
+            is_orphan = root_ppid <= 1 and not root_is_app and runs_from_repo(root)
+            if not is_orphan:
+                manager = f"PID {ppid}" if root == pid else f"{_extract_process_name(root_args)} (PID {root})"
         name = _extract_process_name(args)
         category = _categorize_process(args)
-        is_orphan = not manager and all_procs[root][0] <= 1 and in_repo(root_cwds.get(root))
-        if not manager and not is_orphan:
-            manager = f"{_extract_process_name(all_procs[root][1])} (PID {root})"
 
         processes.append(
             DevProcess(
@@ -1933,8 +1942,8 @@ def _scan_posthog_processes(repo_root: Path) -> list[DevProcess]:
 def _find_owner(pid: int, all_procs: dict[int, tuple[int, str]]) -> tuple[str, int]:
     """Walk up from pid, the process itself included, to the nearest known process manager.
 
-    Returns (manager_description, 0) when one is found. Otherwise returns ("", root),
-    where root is the topmost ancestor in the process table.
+    Returns (manager_description, manager_pid) when one is found. Otherwise returns
+    ("", root), where root is the topmost ancestor in the process table.
     """
 
     visited: set[int] = {pid}
@@ -1945,7 +1954,7 @@ def _find_owner(pid: int, all_procs: dict[int, tuple[int, str]]) -> tuple[str, i
         # Check the manager before the parent: a detached phrocs is itself adopted by launchd.
         manager_name = _identify_manager(args)
         if manager_name:
-            return f"{manager_name} (PID {current})", 0
+            return f"{manager_name} (PID {current})", current
         if ppid <= 1 or ppid not in all_procs or ppid in visited:
             return "", current
         visited.add(ppid)
