@@ -1,25 +1,25 @@
-import type { ListTableState } from '../lists/components/ListTable'
-import { ListRequestScope, listRequestParams } from '../lists/cursorPaging'
-import type { ListFilters } from '../lists/listFiltersLogic'
-import { SelectionNarrowingParams, narrowsSelection } from '../lists/listParams'
+import type { ListTableState } from './components/ListTable'
+import { ListRequestScope, listRequestParams } from './cursorPaging'
+import type { ListFilters } from './listFiltersLogic'
+import { SelectionNarrowingParams, narrowsSelection } from './listParams'
 
-export const DIAGNOSTICS_PAGE_SIZE = 50
+export const LIST_PAGE_SIZE = 50
 
-/** The fields of an errors or tools page that decide what the list shows. */
-export interface DiagnosticsPageSummary {
+/** The fields of a page that decide what the list shows. */
+export interface ListPageSummary {
     count: number
     nothingCaptured: boolean
 }
 
-export interface DiagnosticsPageRequest<Params> {
+export interface ListPageRequest<Params> {
     pageIndex: number
     params: Params
 }
 
 /** A page with the request it answered, so the pager and the empty state agree with the rows on screen. */
-export interface ShownDiagnosticsPage<Page, Params> {
+export interface ShownListPage<Page, Params> {
     page: Page
-    request: DiagnosticsPageRequest<Params>
+    request: ListPageRequest<Params>
 }
 
 /**
@@ -31,10 +31,10 @@ export function enumValue<Value extends string>(values: Record<string, Value>, r
 }
 
 /**
- * The params of an errors or tools list: the shared list params, the view of its quick filter, and its order when one
+ * The params of a list read by offset: the shared list params, the view of its quick filter, and its order when one
  * is chosen, so the API sorts by its own default otherwise.
  */
-export function diagnosticsListParams<View extends string, Order extends string>(
+export function listSelectionParams<View extends string, Order extends string>(
     filters: ListFilters,
     scope: Omit<ListRequestScope, 'searchEnabled'>,
     views: Record<string, View>,
@@ -47,8 +47,8 @@ export function diagnosticsListParams<View extends string, Order extends string>
     }
 }
 
-export function diagnosticsListState(
-    shown: ShownDiagnosticsPage<DiagnosticsPageSummary, SelectionNarrowingParams> | null,
+export function listPageState(
+    shown: ShownListPage<ListPageSummary, SelectionNarrowingParams> | null,
     pageError: unknown
 ): ListTableState {
     if (!shown) {
