@@ -364,7 +364,7 @@ describe('measurements', () => {
         detail: { errorType: 'TooManyRequestsException' },
     })
     const THROTTLE_MEASURES = [
-        { name: 'ses_throttle_reschedules', params: {} },
+        { name: 'ses_throttled_requests', params: {} },
         { name: 'ses_throttle_delay_ms', params: {} },
     ]
 
@@ -398,7 +398,7 @@ describe('measurements', () => {
             ],
         ],
         [
-            'times a delivery that is never sent up to the horizon and censors the delay',
+            'times a delivery that is never sent up to the last truth record, not the horizon, and censors the delay',
             [offered('run-a-1', 0), offered('run-a-2', 0)],
             [
                 throttledAt(1, 'run-a-1', 0),
@@ -412,12 +412,37 @@ describe('measurements', () => {
                 { key: 'deliveries', value: 2 },
                 { key: 'max_per_delivery', value: 2 },
                 { key: 'p50', value: 200, censored: true },
-                { key: 'p95', value: 5000, censored: true },
-                { key: 'max', value: 5000, censored: true },
+                { key: 'p95', value: 2000, censored: true },
+                { key: 'max', value: 2000, censored: true },
             ],
         ],
         [
-            'reports no reschedules and no delay when SES throttled nothing',
+            'counts a throttle after SES accepted the delivery, but times no wait for it',
+            [offered('run-a-1', 0)],
+            [record(1, 'run-a-1', 0), throttledAt(2, 'run-a-1', 500)],
+            {},
+            [
+                { key: 'total', value: 1 },
+                { key: 'deliveries', value: 1 },
+                { key: 'max_per_delivery', value: 1 },
+            ],
+        ],
+        [
+            'marks every row incomplete when the run did not converge',
+            [offered('run-a-1', 0)],
+            [throttledAt(1, 'run-a-1', 0), record(2, 'run-a-1', 100)],
+            { converged: false },
+            [
+                { key: 'total', value: 1, incomplete: true },
+                { key: 'deliveries', value: 1, incomplete: true },
+                { key: 'max_per_delivery', value: 1, incomplete: true },
+                { key: 'p50', value: 100, incomplete: true },
+                { key: 'p95', value: 100, incomplete: true },
+                { key: 'max', value: 100, incomplete: true },
+            ],
+        ],
+        [
+            'reports no throttled requests and no delay when SES throttled nothing',
             [offered('run-a-1', 0)],
             [record(1, 'run-a-1', 100)],
             {},

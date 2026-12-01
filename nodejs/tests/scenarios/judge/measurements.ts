@@ -406,50 +406,52 @@ export const sesNotificationsLost: MeasurementDefinition = {
     },
 }
 
-type ThrottledDelivery = { throttles: number; firstThrottledAt: number; acceptedAt?: number }
+type SesSends = { throttles: number; firstThrottledAt?: number; acceptedAt?: number }
 
-function throttledDeliveries({ journal, truth }: MeasureEvidence): ThrottledDelivery[] {
+function sesSendsByDelivery({ journal, truth }: MeasureEvidence): SesSends[] {
     const expected = new Set(
         journal
             .filter(({ answer }) => answer.accepted)
             .flatMap(({ unitId, expect }) => expect.deliveries.map((actionId) => deliveryKey(unitId, actionId)))
     )
-    const byDelivery = new Map<string, ThrottledDelivery>()
+    const byDelivery = new Map<string, SesSends>()
     for (const record of [...truth].sort((a, b) => a.seq - b.seq)) {
         const { kind, unitId, actionId, status, at } = record
         const key = unitId !== undefined && actionId !== undefined ? deliveryKey(unitId, actionId) : undefined
         if (kind !== 'ses.send' || key === undefined || !expected.has(key)) {
             continue
         }
-        const delivery = byDelivery.get(key)
+        const delivery = byDelivery.get(key) ?? { throttles: 0 }
         if (isThrottled(record)) {
-            if (delivery === undefined) {
-                byDelivery.set(key, { throttles: 1, firstThrottledAt: Date.parse(at) })
-            } else {
-                delivery.throttles += 1
+            delivery.throttles += 1
+            if (delivery.acceptedAt === undefined) {
+                delivery.firstThrottledAt ??= Date.parse(at)
             }
-        } else if (delivery !== undefined && isAccepted(status)) {
+        } else if (isAccepted(status)) {
             delivery.acceptedAt ??= Date.parse(at)
         }
+        byDelivery.set(key, delivery)
     }
     return [...byDelivery.values()]
 }
 
-export const sesThrottleReschedules: MeasurementDefinition = {
-    name: 'ses_throttle_reschedules',
+export const sesThrottledRequests: MeasurementDefinition = {
+    name: 'ses_throttled_requests',
     params: z.object({}).strict(),
-    unit: 'reschedules',
+    unit: 'requests',
     measure: (evidence) => {
         if (evidence.unread !== undefined) {
             return truthUnread(evidence, evidence.unread)
         }
-        const throttled = throttledDeliveries(evidence)
+        const completeness = feedbackCompleteness(evidence)
+        const throttled = sesSendsByDelivery(evidence).filter(({ throttles }) => throttles > 0)
         return [
-            { key: 'total', value: throttled.reduce((sum, { throttles }) => sum + throttles, 0) },
-            { key: 'deliveries', value: throttled.length },
+            { key: 'total', value: throttled.reduce((sum, { throttles }) => sum + throttles, 0), ...completeness },
+            { key: 'deliveries', value: throttled.length, ...completeness },
             {
                 key: 'max_per_delivery',
                 value: throttled.length === 0 ? 0 : maxOf(throttled.map(({ throttles }) => throttles)),
+                ...completeness,
             },
         ]
     },
@@ -463,22 +465,24 @@ export const sesThrottleDelayMs: MeasurementDefinition = {
         if (evidence.unread !== undefined) {
             return truthUnread(evidence, evidence.unread)
         }
-        const throttled = throttledDeliveries(evidence)
-        if (throttled.length === 0) {
+        const throttledFirst = sesSendsByDelivery(evidence).flatMap(({ firstThrottledAt, acceptedAt }) =>
+            firstThrottledAt === undefined ? [] : [{ firstThrottledAt, acceptedAt }]
+        )
+        if (throttledFirst.length === 0) {
             return []
         }
-        const lastSeenAt = evidence.horizonAt ?? maxOf(evidence.truth.map(({ at }) => Date.parse(at)))
-        const delays = throttled
-            .map(
-                ({ firstThrottledAt, acceptedAt }) =>
-                    (acceptedAt ?? Math.max(lastSeenAt, firstThrottledAt)) - firstThrottledAt
-            )
+        const lastRecordAt = maxOf(evidence.truth.map(({ at }) => Date.parse(at)))
+        const delays = throttledFirst
+            .map(({ firstThrottledAt, acceptedAt }) => (acceptedAt ?? lastRecordAt) - firstThrottledAt)
             .sort((a, b) => a - b)
-        const censored = throttled.some(({ acceptedAt }) => acceptedAt === undefined) ? { censored: true as const } : {}
+        const censored = throttledFirst.some(({ acceptedAt }) => acceptedAt === undefined)
+            ? { censored: true as const }
+            : {}
+        const completeness = feedbackCompleteness(evidence)
         return [
-            { key: 'p50', value: nearestRank(delays, 0.5), ...censored },
-            { key: 'p95', value: nearestRank(delays, 0.95), ...censored },
-            { key: 'max', value: delays.at(-1)!, ...censored },
+            { key: 'p50', value: nearestRank(delays, 0.5), ...censored, ...completeness },
+            { key: 'p95', value: nearestRank(delays, 0.95), ...censored, ...completeness },
+            { key: 'max', value: delays.at(-1)!, ...censored, ...completeness },
         ]
     },
 }
@@ -1428,7 +1432,7 @@ export const MEASUREMENTS: MeasurementDefinition[] = [
     sesFeedbackMs,
     sesFeedbackPosts,
     sesNotificationsLost,
-    sesThrottleReschedules,
+    sesThrottledRequests,
     sesThrottleDelayMs,
     roleExitMs,
     leaseReclaimMs,
