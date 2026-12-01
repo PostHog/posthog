@@ -179,7 +179,7 @@ const LOAD_MORE_ROWS_LIMIT = 10000
 const PERSONS_EXACT_COUNT_LIMIT = 10000
 const PERSONS_ESTIMATE_COUNT_QUERY: HogQLQuery = {
     kind: NodeKind.HogQLQuery,
-    query: 'SELECT uniq(id) - uniqIf(id, is_deleted = 1), uniq(id) FROM raw_persons',
+    query: 'SELECT uniq(id) - uniqIf(id, is_deleted = 1), uniq(id) FROM raw_persons WHERE created_at < now() + interval 1 day',
 }
 const PERSONS_EXACT_COUNT_QUERY: HogQLQuery = { kind: NodeKind.HogQLQuery, query: 'SELECT count(*) FROM persons' }
 
