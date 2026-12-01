@@ -150,3 +150,10 @@ def refresh_repository_activity(
     refresh_repository_activity_for_source(
         team_id=team_id, integration_id=integration_id, user_integration_id=user_integration_id
     )
+
+
+@shared_task(ignore_result=True, autoretry_for=(Exception,), retry_backoff=True, max_retries=5)
+def stop_runs_from_before_no_data_access_task(*, organization_id: str) -> None:
+    from products.tasks.backend.facade.cancellation import stop_runs_from_before_no_data_access  # noqa: PLC0415
+
+    stop_runs_from_before_no_data_access(organization_id)

@@ -1,3 +1,4 @@
+import re
 import json
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
@@ -14,6 +15,9 @@ logger = structlog.get_logger(__name__)
 
 METADATA_ONLY_SCOPE = "data_access:metadata_only"
 METADATA_ONLY_REQUEST_ATTR = "posthog_data_access_metadata_only"
+# Every agent token is an OAuth access token. A personal API key cannot carry the marker, because it is
+# not a scope a person can choose, so other credentials skip the lookup.
+_OAUTH_BEARER = re.compile(r"^Bearer\s+(pha_\S+)$")
 
 
 STANDARD_ACTIONS = frozenset({"list", "retrieve", "create", "update", "partial_update", "destroy", "options"})
@@ -298,18 +302,20 @@ def metadata_only_mcp_tool_response(
     }
 
 
-def _token_scopes(request: HttpRequest) -> list[str] | None:
-    from posthog.auth import OAuthAccessTokenAuthentication, PersonalAPIKeyAuthentication
-    from posthog.permissions import get_authenticator_scopes
+def _oauth_token_scopes(request: HttpRequest) -> list[str] | None:
+    from hashlib import sha256
 
-    for authenticator_class in (PersonalAPIKeyAuthentication, OAuthAccessTokenAuthentication):
-        authenticator = authenticator_class()
-        try:
-            if authenticator.authenticate(request):
-                return get_authenticator_scopes(authenticator)
-        except Exception:
-            continue
-    return None
+    from posthog.models import OAuthAccessToken
+
+    match = _OAUTH_BEARER.match(request.META.get("HTTP_AUTHORIZATION", ""))
+    if match is None:
+        return None
+    scope = (
+        OAuthAccessToken.objects.filter(token_checksum=sha256(match.group(1).encode()).hexdigest())
+        .values_list("scope", flat=True)
+        .first()
+    )
+    return scope.split() if scope else None
 
 
 def team_requires_metadata_only(team_id: int) -> bool:
@@ -355,10 +361,11 @@ class DataAccessPolicyMiddleware:
         self.get_response = get_response
 
     def __call__(self, request: HttpRequest) -> HttpResponse:
-        has_token = "HTTP_AUTHORIZATION" in request.META or "personal_api_key" in request.GET
-        if not has_token or not request.path_info.startswith("/api/"):
+        if not request.path_info.startswith("/api/") or not _OAUTH_BEARER.match(
+            request.META.get("HTTP_AUTHORIZATION", "")
+        ):
             return self.get_response(request)
-        scopes = _token_scopes(request)
+        scopes = _oauth_token_scopes(request)
         if not scopes or METADATA_ONLY_SCOPE not in scopes:
             return self.get_response(request)
 

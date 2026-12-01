@@ -271,3 +271,38 @@ def cancel_task_run(
 
     capture_cancel_request(run, signal_outcome)
     return "accepted", dto
+
+
+def stop_runs_from_before_no_data_access(organization_id: str) -> int:
+    """Stop the organization's live cloud runs that started before no data access was turned on.
+
+    Their sandboxes already hold project data from earlier turns, and their tokens carry no marker.
+    """
+    from products.tasks.backend.models import NO_DATA_ACCESS_STATE_KEY, NO_DATA_ACCESS_STATE_VALUE  # noqa: PLC0415
+
+    runs = (
+        TaskRun.objects.filter(
+            team__organization_id=organization_id,
+            environment=TaskRun.Environment.CLOUD,
+            status__in=[TaskRun.Status.QUEUED, TaskRun.Status.IN_PROGRESS],
+        )
+        .exclude(state__contains={NO_DATA_ACCESS_STATE_KEY: NO_DATA_ACCESS_STATE_VALUE})
+        .values_list("id", "task_id", "team_id")
+    )
+    stopped = 0
+    for run_id, task_id, team_id in runs:
+        outcome, _ = cancel_task_run(
+            run_id,
+            task_id,
+            team_id,
+            reason="No data access was turned on for this organization.",
+            source="no_data_access",
+        )
+        stopped += outcome == "accepted"
+    return stopped
+
+
+def request_stop_runs_from_before_no_data_access(organization_id: str) -> None:
+    from products.tasks.backend.tasks.tasks import stop_runs_from_before_no_data_access_task  # noqa: PLC0415
+
+    stop_runs_from_before_no_data_access_task.delay(organization_id=organization_id)

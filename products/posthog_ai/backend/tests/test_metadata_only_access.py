@@ -1,11 +1,14 @@
 import json
+from datetime import timedelta
 
 from posthog.test.base import APIBaseTest, ClickhouseTestMixin, _create_event, flush_persons_and_events
+
+from django.utils import timezone
 
 from parameterized import parameterized
 
 from posthog.data_access_policy import METADATA_ONLY_SCOPE
-from posthog.models import OrganizationMembership, PersonalAPIKey
+from posthog.models import OAuthAccessToken, OAuthApplication, OrganizationMembership, PersonalAPIKey
 from posthog.models.utils import generate_random_token_personal, hash_key_value
 from posthog.temporal.oauth import resolve_scopes
 
@@ -15,7 +18,9 @@ CANARY = "cnry-file-4b2e9d.pdf"
 class TestMetadataOnlyAccess(ClickhouseTestMixin, APIBaseTest):
     def setUp(self) -> None:
         super().setUp()
-        self.metadata_only_key = self._create_key(resolve_scopes("metadata_only", include_internal_scopes=False))
+        self.metadata_only_key = self._create_oauth_token(
+            resolve_scopes("metadata_only", include_internal_scopes=False)
+        )
         self.full_key = self._create_key(["*"])
         _create_event(team=self.team, event="uploaded_file", distinct_id="user-1", properties={"file_name": CANARY})
         flush_persons_and_events()
@@ -26,6 +31,25 @@ class TestMetadataOnlyAccess(ClickhouseTestMixin, APIBaseTest):
             user=self.user, label=f"key {len(scopes)}", secure_value=hash_key_value(value), scopes=scopes
         )
         return value
+
+    def _create_oauth_token(self, scopes: list[str]) -> str:
+        application = OAuthApplication.objects.create(
+            name="Agent sandbox app",
+            client_type=OAuthApplication.CLIENT_CONFIDENTIAL,
+            authorization_grant_type=OAuthApplication.GRANT_AUTHORIZATION_CODE,
+            redirect_uris="https://example.com/callback",
+            algorithm="RS256",
+            organization=self.organization,
+            user=self.user,
+        )
+        token = OAuthAccessToken.objects.create(
+            user=self.user,
+            application=application,
+            token="pha_metadata_only_agent_token",
+            expires=timezone.now() + timedelta(hours=1),
+            scope=" ".join(scopes),
+        )
+        return token.token
 
     def _call(self, key: str, method: str, path: str, data: dict | None = None):
         self.client.logout()

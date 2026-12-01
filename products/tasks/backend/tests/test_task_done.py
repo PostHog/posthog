@@ -19,10 +19,17 @@ from posthog.models.organization import OrganizationMembership
 from posthog.models.user import User
 
 from products.tasks.backend.constants import STOPPED_BEFORE_TURN_CLOSED_STATE_KEY
+from products.tasks.backend.facade.cancellation import stop_runs_from_before_no_data_access
 from products.tasks.backend.facade.profiles import TaskProfile
 from products.tasks.backend.logic.services.workflow_dispatch import materialize_due_scheduled_task_runs
-from products.tasks.backend.models import TASK_RUN_FINISH_REPORT_STATE_KEY, Task, TaskRun, TaskStatusChange
-from products.tasks.backend.task_done import TaskDoneError, record_pull_request_outcome
+from products.tasks.backend.models import (
+    NO_DATA_ACCESS_STATE_KEY,
+    TASK_RUN_FINISH_REPORT_STATE_KEY,
+    Task,
+    TaskRun,
+    TaskStatusChange,
+)
+from products.tasks.backend.task_done import TaskDoneError, TaskPredatesNoDataAccessError, record_pull_request_outcome
 from products.tasks.backend.task_profiles import USER
 from products.tasks.backend.task_run_sync import (
     DONE_RETRY_SECONDS,
@@ -242,6 +249,49 @@ class TestTaskDone(TestCase):
 
         self.assertEqual(self.task.runs.exists(), not refused)
         self.assertEqual(savepoints_at_flag_read, [open_savepoints])
+
+    def test_no_data_access_refuses_new_runs_on_a_task_from_before_the_switch(self) -> None:
+        earlier_run = self.task.create_run()
+        TaskRun.objects.filter(pk=earlier_run.pk).update(status=TaskRun.Status.COMPLETED)
+        Organization.objects.filter(pk=self.organization.pk).update(ai_data_access="metadata_only")
+        fresh_task = Task.objects.create(
+            team=self.team,
+            created_by=self.user,
+            title="Fresh",
+            description="d",
+            origin_product=Task.OriginProduct.USER_CREATED,
+            profile=USER.key,
+        )
+
+        with self.assertRaises(TaskPredatesNoDataAccessError):
+            self.task.create_run()
+        fresh_run = fresh_task.create_run()
+        TaskRun.objects.filter(pk=fresh_run.pk).update(status=TaskRun.Status.COMPLETED)
+        follow_up = fresh_task.create_run()
+
+        self.assertEqual(self.task.runs.count(), 1)
+        self.assertEqual(follow_up.state[NO_DATA_ACCESS_STATE_KEY], "metadata_only")
+
+    def test_turning_on_no_data_access_stops_only_live_runs_from_before_the_switch(self) -> None:
+        earlier_run = self.task.create_run()
+        Organization.objects.filter(pk=self.organization.pk).update(ai_data_access="metadata_only")
+        fresh_task = Task.objects.create(
+            team=self.team,
+            created_by=self.user,
+            title="Fresh",
+            description="d",
+            origin_product=Task.OriginProduct.USER_CREATED,
+            profile=USER.key,
+        )
+        fresh_task.create_run()
+
+        with patch(
+            "products.tasks.backend.facade.cancellation.cancel_task_run", return_value=("accepted", None)
+        ) as cancel:
+            stopped = stop_runs_from_before_no_data_access(str(self.organization.id))
+
+        self.assertEqual(stopped, 1)
+        self.assertEqual([call.args[0] for call in cancel.call_args_list], [earlier_run.id])
 
     def test_scheduled_run_on_a_done_task_is_canceled(self) -> None:
         run = self.task.create_run(scheduled_at=django_timezone.now() - timedelta(minutes=1))

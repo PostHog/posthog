@@ -30,6 +30,15 @@ class TaskDoneError(ValueError):
         super().__init__("This task is done. Start a new task to keep working on it.")
 
 
+class TaskPredatesNoDataAccessError(TaskDoneError):
+    def __init__(self) -> None:
+        ValueError.__init__(
+            self,
+            "This task started before no data access was turned on, so its history can hold project data. "
+            "Start a new task to keep working.",
+        )
+
+
 def warm_done_mode(task: Task) -> None:
     if task.status == Task.Status.DONE:
         done_mode(task.profile, task.team_id)

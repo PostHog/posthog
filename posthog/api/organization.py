@@ -441,7 +441,16 @@ class OrganizationSerializer(
                 .get()
             )
             self.validate_is_ai_data_processing_approved(validated_data.get("is_ai_data_processing_approved"))
+            turned_on_no_data_access = (
+                validated_data.get("ai_data_access") == Organization.AIDataAccess.METADATA_ONLY
+                and instance.ai_data_access != Organization.AIDataAccess.METADATA_ONLY
+            )
             instance = super().update(instance, validated_data, *args, **kwargs)
+            if turned_on_no_data_access:
+                from products.tasks.backend.facade.cancellation import request_stop_runs_from_before_no_data_access
+
+                organization_id = str(instance.id)
+                transaction.on_commit(lambda: request_stop_runs_from_before_no_data_access(organization_id))
             if ip_restrictions is not None or ip_restrictions_enabled is not None:
                 defaults: dict[str, Any] = {}
                 if ip_restrictions is not None:
