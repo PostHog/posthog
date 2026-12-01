@@ -50,107 +50,58 @@ export const AI_TASK_BUILT_IN_RESULTS = [
     { key: 'pr_urls', result_path: 'pr_urls', label: 'PR links' },
 ]
 const BUILT_IN_RESULT_PATHS = new Set(AI_TASK_BUILT_IN_RESULTS.map((result) => result.result_path))
-// Fields the task result carries next to the agent's own, so a path into them reads a real value.
-const RESULT_FIELDS = new Set(['id', 'run_id', 'status', 'error_message', 'pr_urls', 'warnings'])
+// The final message is text, so a saved path into it, such as `final_message.dates`, never reads a value.
+const READS_INTO_FINAL_MESSAGE = /^final_message[.[]/
+const CANONICAL_FIELD = /^output\.([A-Za-z_][A-Za-z0-9_]*)$/
 // The tasks API refuses any other agent field name, and more than MAX_AGENT_FIELDS fields.
 const AGENT_FIELD_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/
 const MAX_AGENT_FIELDS = 20
-
-const OUTPUT_FIELD = /^output\.([^.]+)(\.)?/
-const CANONICAL_FIELD = /^output\.([A-Za-z_][A-Za-z0-9_]*)$/
-
-// Saved paths may use bracket segments, such as `["output"].details`, which read the same as dot segments.
-function dotPath(path: string): string {
-    return path.replace(/\[\s*["']?([^\]"']+)["']?\s*\]/g, '.$1').replace(/^\./, '')
-}
-
-// The agent field a path reads, and whether it reads into that field, such as `output.details.score`.
-function outputField(path: string): { field: string; nested: boolean } | null {
-    const match = OUTPUT_FIELD.exec(dotPath(path))
-    return match ? { field: match[1], nested: !!match[2] } : null
-}
-
-function isReadInto(field: string, rows: OutputMapping[]): boolean {
-    return rows.some((row) => {
-        const read = outputField(row.result_path)
-        return !!read?.nested && read.field === field
-    })
-}
-
-function readsRealResult(mapping: OutputMapping, rows: OutputMapping[]): boolean {
-    const path = dotPath(mapping.result_path)
-    if (!path || path === 'output' || BUILT_IN_RESULT_PATHS.has(path) || RESULT_FIELDS.has(path.split('.')[0])) {
-        return true
-    }
-    const read = outputField(path)
-    if (!read) {
-        return false
-    }
-    // A nested path works while another row asks the agent for its field, and that row keeps its field for it.
-    return read.nested
-        ? rows.some((row) => row.result_path === `output.${read.field}`)
-        : mapping.result_path === `output.${read.field}` && isReadInto(read.field, rows)
-}
-
-function isConvertible(mapping: OutputMapping, rows: OutputMapping[]): boolean {
-    return (
-        !!mapping.key &&
-        !readsRealResult(mapping, rows) &&
-        AGENT_FIELD_NAME.test(mapping.key) &&
-        !RESERVED_AGENT_FIELD_NAMES.has(mapping.key)
-    )
-}
-
-// A path that asks the agent for nothing yet, such as `final_message.dates` or `output.missing.score`.
-function asksForNewField(mapping: OutputMapping): boolean {
-    const read = outputField(mapping.result_path)
-    return !read || read.nested
-}
 
 function isAiTaskAction(action: HogFlowAction): boolean {
     return action.type === 'function' && action.config.template_id === 'template-posthog-create-task'
 }
 
-// One key per row: the agent returns a field named after the variable it fills. A row whose path reads
-// nothing, such as `final_message.dates` from before agent fields existed, asks the agent for its key instead.
+// Whether another row's path reads the agent field `field`, whole or a part of it.
+function isFieldInUse(field: string, rows: OutputMapping[], exceptIndex: number): boolean {
+    return rows.some(
+        (row, i) =>
+            i !== exceptIndex &&
+            (row.result_path === `output.${field}` ||
+                row.result_path.startsWith(`output.${field}.`) ||
+                row.result_path.startsWith(`output.${field}[`))
+    )
+}
+
+// One key per row: the agent returns a field named after the variable it fills. A saved `final_message.<x>`
+// row asks the agent for its key instead; every other saved row stays as it is.
 function toKeyRows(mappings: OutputMapping[], takenKeys: Set<string>): OutputMapping[] {
-    const seen = new Set<string>()
-    // The fields the step asks for once working rows are renamed to their keys; the engine reads only `output.<field>`.
-    const fields = new Set(
-        mappings.flatMap((mapping) => {
-            if (isConvertible(mapping, mappings)) {
-                return asksForNewField(mapping) ? [] : [mapping.key]
-            }
-            return CANONICAL_FIELD.exec(mapping.result_path)?.slice(1, 2) ?? []
-        })
-    )
-    // A row that already works keeps its variable when a broken row shares the key.
-    const workingKeys = new Set(
-        mappings.filter((m) => !isConvertible(m, mappings) || !asksForNewField(m)).map((m) => m.key)
-    )
-    const rows = mappings.flatMap((mapping) => {
-        const isNewField = asksForNewField(mapping)
-        if (!isConvertible(mapping, mappings)) {
+    const keys = new Set(mappings.filter((m) => !READS_INTO_FINAL_MESSAGE.test(m.result_path)).map((m) => m.key))
+    const fields = new Set(mappings.flatMap((m) => CANONICAL_FIELD.exec(m.result_path)?.slice(1, 2) ?? []))
+    const rows = mappings.flatMap((mapping, index) => {
+        if (!READS_INTO_FINAL_MESSAGE.test(mapping.result_path)) {
             return [mapping]
         }
-        // Rows that shared a variable would ask the agent for the same field twice.
-        if (seen.has(mapping.key) || (isNewField && workingKeys.has(mapping.key))) {
+        // The row never stored a value, so another row that writes its variable keeps it.
+        if (keys.has(mapping.key)) {
             return []
         }
-        if (isNewField && fields.size >= MAX_AGENT_FIELDS) {
+        if (
+            !AGENT_FIELD_NAME.test(mapping.key) ||
+            RESERVED_AGENT_FIELD_NAMES.has(mapping.key) ||
+            isFieldInUse(mapping.key, mappings, index) ||
+            fields.size >= MAX_AGENT_FIELDS
+        ) {
             return [mapping]
         }
-        seen.add(mapping.key)
+        keys.add(mapping.key)
         fields.add(mapping.key)
-        const keyRow = { key: mapping.key, result_path: `output.${mapping.key}` }
-        // A working `output.<field>` mapping may feed `<key>_<property>` variables; a path that read nothing fed none.
-        return [isNewField ? keyRow : { ...mapping, ...keyRow }]
+        return [{ key: mapping.key, result_path: `output.${mapping.key}` }]
     })
     const taken = new Set([...takenKeys, ...rows.map((row) => row.key)])
     // A mapping of the whole result already carries the built-in results, and a second copy would crowd the variable budget.
     const keepsWholeResult = rows.some((row) => row.key && !row.result_path)
     for (const builtIn of AI_TASK_BUILT_IN_RESULTS) {
-        if (!keepsWholeResult && !rows.some((row) => dotPath(row.result_path) === builtIn.result_path)) {
+        if (!keepsWholeResult && !rows.some((row) => row.result_path === builtIn.result_path)) {
             let key = builtIn.key
             for (let n = 2; taken.has(key); n++) {
                 key = `${builtIn.key}_${n}`
@@ -179,10 +130,10 @@ function renameVariable(variables: NonNullable<HogFlow['variables']>, from: stri
 }
 
 // Renaming a key another step writes, or an agent field another row reads into, would leave that writer or reader behind.
-function isSharedKey(row: OutputMapping, rows: OutputMapping[], otherStepsKeys: Set<string>): boolean {
+function isSharedKey(row: OutputMapping, index: number, rows: OutputMapping[], otherStepsKeys: Set<string>): boolean {
     return (
         !!row.key &&
-        (otherStepsKeys.has(row.key) || (row.result_path === `output.${row.key}` && isReadInto(row.key, rows)))
+        (otherStepsKeys.has(row.key) || (row.result_path === `output.${row.key}` && isFieldInUse(row.key, rows, index)))
     )
 }
 
@@ -198,7 +149,8 @@ function isRefusedKey(
         rows.some((mapping, i) => i !== index && mapping.key === name) ||
         (!!row.key && !!variables?.some((variable) => variable.key === name)) ||
         otherStepsKeys.has(name) ||
-        isSharedKey(row, rows, otherStepsKeys) ||
+        isSharedKey(row, index, rows, otherStepsKeys) ||
+        isFieldInUse(name, rows, index) ||
         (!BUILT_IN_RESULT_PATHS.has(row.result_path) && RESERVED_AGENT_FIELD_NAMES.has(name))
     )
 }

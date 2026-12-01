@@ -607,9 +607,10 @@ describe('hogFlowOutputMappingLogic', () => {
             })
 
             it.each([
-                ['a new key another row already uses', 6, 'summary'],
-                ['a new key named after a variable another step writes', 6, 'owner'],
-                ['a new key the task result reserves', 6, 'ci_status'],
+                ['a new key another row already uses', 7, 'summary'],
+                ['a new key named after a variable another step writes', 7, 'owner'],
+                ['a new key the task result reserves', 7, 'ci_status'],
+                ['a rename onto an agent field another row asks for', 3, 'details'],
                 ['an empty name on a saved key', 3, ''],
                 ['a rename onto an existing variable', 3, 'notes'],
                 ['a rename of a key another step also writes', 1, 'rating'],
@@ -620,6 +621,7 @@ describe('hogFlowOutputMappingLogic', () => {
                     { key: 'score', result_path: 'output.score' },
                     { key: 'detail', result_path: 'output.summary.detail' },
                     { key: 'plain', result_path: 'output.plain' },
+                    { key: 'report', result_path: 'output.details' },
                     { key: 'final_message', result_path: 'final_message' },
                     { key: 'pr_urls', result_path: 'pr_urls' },
                 ]
@@ -652,106 +654,41 @@ describe('hogFlowOutputMappingLogic', () => {
                 expect(savedRows()).toEqual([{ key: 'task', result_path: '' }])
             })
 
-            it('reads bracket paths like dot paths, though the engine asks only for `output.<field>`', async () => {
-                await openAiTask(
-                    [
-                        { key: 'links', result_path: '["pr_urls"]' },
-                        { key: 'details', result_path: '["output"].details' },
-                        { key: 'score', result_path: 'output.details.score' },
-                        { key: 'final_message', result_path: 'final_message' },
-                    ],
-                    ['links', 'details', 'score', 'final_message'].map((key) => ({
-                        key,
-                        label: key,
-                        type: 'string',
-                        default: '',
-                    }))
-                )
-
-                expect(savedRows()).toEqual([
-                    { key: 'links', result_path: '["pr_urls"]' },
-                    { key: 'details', result_path: 'output.details' },
-                    { key: 'score', result_path: 'output.score' },
-                    { key: 'final_message', result_path: 'final_message' },
-                ])
-            })
-
-            it('turns old rows into key rows and adds the built-in results when an AI task step opens', async () => {
+            it('turns final message rows into key rows and adds the built-in results when an AI task step opens', async () => {
                 const variable = (key: string): Record<string, string> => ({
                     key,
                     label: key,
                     type: 'string',
                     default: '',
                 })
-                await expectLogic(wfLogic).toFinishAllListeners()
-                wfLogic.actions.setWorkflowInfo({
-                    actions: [
-                        aiTask('first-task', [{ key: 'pr_urls', result_path: 'pr_urls' }]),
-                        aiTask('weekly-report', [
-                            { key: 'report_dates', result_path: 'final_message.dates', spread: true },
-                            { key: 'report_dates', result_path: 'final_message.date_range' },
-                            { key: 'period', result_path: '["final_message"].period' },
-                            { key: 'grade', result_path: 'output.missing.grade' },
-                            { key: 'grade', result_path: 'output.grade', spread: true },
-                            { key: 'triage_summary', result_path: 'output.summary', spread: true },
-                            { key: 'task_run_id', result_path: 'run_id' },
-                            { key: 'run', result_path: '["run_id"]' },
-                            { key: 'agent_output', result_path: 'output' },
-                            { key: 'report', result_path: 'output.details' },
-                            { key: 'report_score', result_path: 'output.details.score' },
-                            { key: 'risk_score', result_path: 'output.missing.score' },
-                            { key: 'task_final_message', result_path: 'final_message' },
-                        ]),
-                    ],
-                    variables: [
-                        'pr_urls',
-                        'pr_urls_2',
-                        'report_dates',
-                        'period',
-                        'grade',
-                        'triage_summary',
-                        'task_final_message',
-                        'task_run_id',
-                        'run',
-                        'agent_output',
-                        'report',
-                        'report_score',
-                        'risk_score',
-                    ].map(variable) as any,
-                })
-                editorLogic.actions.setSelectedNodeId('weekly-report')
-
-                logic.actions.setSelectedActionId('weekly-report')
-
-                expect(wfLogic.values.workflow.actions.find((a) => a.id === 'weekly-report')?.output_variable).toEqual([
-                    { key: 'report_dates', result_path: 'output.report_dates' },
-                    { key: 'period', result_path: 'output.period' },
-                    { key: 'grade', result_path: 'output.grade', spread: true },
-                    { key: 'triage_summary', result_path: 'output.triage_summary', spread: true },
+                const untouched = [
+                    { key: 'triage_summary', result_path: 'output.summary', spread: true },
                     { key: 'task_run_id', result_path: 'run_id' },
-                    { key: 'run', result_path: '["run_id"]' },
-                    { key: 'agent_output', result_path: 'output' },
+                    { key: 'grade', result_path: 'output.grade' },
                     { key: 'report', result_path: 'output.details' },
                     { key: 'report_score', result_path: 'output.details.score' },
-                    { key: 'risk_score', result_path: 'output.risk_score' },
+                    { key: 'details', result_path: 'final_message.details' },
                     { key: 'task_final_message', result_path: 'final_message' },
+                ]
+                await openAiTask(
+                    [
+                        { key: 'report_dates', result_path: 'final_message.dates', spread: true },
+                        { key: 'report_dates', result_path: 'final_message.date_range' },
+                        { key: 'period', result_path: 'final_message["period"]' },
+                        { key: 'grade', result_path: 'final_message.grade' },
+                        ...untouched,
+                    ],
+                    ['pr_urls', 'pr_urls_2', 'report_dates', 'period', ...untouched.map((row) => row.key)].map(
+                        variable
+                    ),
+                    [aiTask('first-task', [{ key: 'pr_urls', result_path: 'pr_urls' }])]
+                )
+
+                expect(savedRows()).toEqual([
+                    { key: 'report_dates', result_path: 'output.report_dates' },
+                    { key: 'period', result_path: 'output.period' },
+                    ...untouched,
                     { key: 'pr_urls_3', result_path: 'pr_urls' },
-                ])
-                expect(wfLogic.values.workflow.variables?.map((v) => v.key)).toEqual([
-                    'pr_urls',
-                    'pr_urls_2',
-                    'report_dates',
-                    'period',
-                    'grade',
-                    'triage_summary',
-                    'task_final_message',
-                    'task_run_id',
-                    'run',
-                    'agent_output',
-                    'report',
-                    'report_score',
-                    'risk_score',
-                    'pr_urls_3',
                 ])
             })
         })
