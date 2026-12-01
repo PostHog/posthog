@@ -306,6 +306,16 @@ describe('scrubUrlForLogs', () => {
             'hosts https://a.example.com/?page=1,https://b.example.com/?token=[REDACTED] done',
         ],
         [
+            'credential_before_a_comma_joined_url',
+            'hosts https://a.example.com/?token=fake,https://u:pw@b.example.com/?event=signup done',
+            'hosts https://a.example.com/?token=[REDACTED],https://b.example.com/?event=signup done',
+        ],
+        [
+            'comma_inside_a_credential_kept_redacted',
+            'GET https://example.com/?token=fake,part&page=2 failed',
+            'GET https://example.com/?token=[REDACTED]&page=2 failed',
+        ],
+        [
             'unencoded_redirect_query',
             'GET https://example.com/cb?next=https://example.org/x?token=fake&page=2 failed',
             'GET https://example.com/cb?next=https://example.org/x?token=[REDACTED]&page=2 failed',

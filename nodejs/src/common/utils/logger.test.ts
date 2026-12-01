@@ -64,6 +64,7 @@ describe('Logger', () => {
             url: 'https://example.com/b?api_key=abc&page=2',
             request: { headers: ['Bearer fake.jwt-token-0123456789'], retries: 2 },
             target: new URL('https://user:pw@example.com/c?token=abc#setup'),
+            list: Object.assign(['https://example.com/d?token=abc'], { map: 1 }),
         })
         expect(records()).toEqual([
             expect.objectContaining({
@@ -71,6 +72,7 @@ describe('Logger', () => {
                 url: 'https://example.com/b?api_key=[REDACTED]&page=2',
                 request: { headers: ['[REDACTED]'], retries: 2 },
                 target: 'https://example.com/c?token=[REDACTED]#setup',
+                list: ['https://example.com/d?token=[REDACTED]'],
             }),
         ])
     })
@@ -89,11 +91,7 @@ describe('Logger', () => {
             'a nested object',
             (logger: Logger) => logger.error('lookup failed', { detail: { payload: withThrowingGetter({}) } }),
         ],
-        [
-            'an array with its own map property',
-            (logger: Logger) => logger.error('lookup failed', { list: Object.assign(['item'], { map: 1 }) }),
-        ],
-    ])('logs without throwing for %s', (_name, log) => {
+    ])('does not read throwing getters for %s', (_name, log) => {
         expect(() => log(captureLogger().logger)).not.toThrow()
     })
 

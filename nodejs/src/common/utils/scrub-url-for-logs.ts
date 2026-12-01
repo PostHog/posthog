@@ -151,7 +151,8 @@ const isCredentialName = (name: string): boolean => {
 
 const NAME_END = /[=&?]/g
 const SAFE_VALUE_END = /[&?]/g
-const QUOTED_URL_END = /[\s"<>`]/g
+const CREDENTIAL_VALUE_END = /&/g
+const CREDENTIAL_VALUE_END_IN_TEXT = /&|,(?=[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2})/g
 
 const nextMatch = (pattern: RegExp, text: string, from: number): number => {
     pattern.lastIndex = from
@@ -159,8 +160,9 @@ const nextMatch = (pattern: RegExp, text: string, from: number): number => {
 }
 
 // A `?` in a name or a safe value starts a nested query, such as an unencoded redirect URL, so the scan
-// goes on after it. A credential value runs to the next `&`, because a `?` in it is part of the secret.
-const redactParams = (params: string): string => {
+// goes on after it. A credential value runs to the next `&`, because a `?` in it is part of the secret. In
+// log text, a comma before another URL also ends it, so a comma-joined second URL is kept.
+const redactParams = (params: string, inText: boolean): string => {
     let output = ''
     let start = 0
     while (start < params.length) {
@@ -169,13 +171,17 @@ const redactParams = (params: string): string => {
             return output + params.slice(start)
         }
         if (params[nameEnd] === '=' && isCredentialName(params.slice(start, nameEnd))) {
-            const amp = params.indexOf('&', nameEnd + 1)
+            const valueEnd = nextMatch(
+                inText ? CREDENTIAL_VALUE_END_IN_TEXT : CREDENTIAL_VALUE_END,
+                params,
+                nameEnd + 1
+            )
             output += `${params.slice(start, nameEnd)}=${REDACTED}`
-            if (amp < 0) {
+            if (valueEnd < 0) {
                 return output
             }
-            output += '&'
-            start = amp + 1
+            start = params[valueEnd] === '&' ? valueEnd + 1 : valueEnd
+            output += params[valueEnd] === '&' ? '&' : ''
             continue
         }
         const end = params[nameEnd] === '=' ? nextMatch(SAFE_VALUE_END, params, nameEnd + 1) : nameEnd
@@ -195,10 +201,10 @@ const scrubUrl = (value: unknown, inText: boolean): string => {
     const withoutUserInfo = inText ? outerScrubbed.replace(NESTED_USER_INFO, '$1') : outerScrubbed
     const hash = withoutUserInfo.indexOf('#')
     const beforeFragment = hash < 0 ? withoutUserInfo : withoutUserInfo.slice(0, hash)
-    const fragment = inText && hash >= 0 ? `#${redactParams(withoutUserInfo.slice(hash + 1))}` : ''
+    const fragment = inText && hash >= 0 ? `#${redactParams(withoutUserInfo.slice(hash + 1), true)}` : ''
     const queryStart = beforeFragment.indexOf('?')
     const head = queryStart < 0 ? beforeFragment : beforeFragment.slice(0, queryStart)
-    const query = queryStart < 0 ? '' : `?${redactParams(beforeFragment.slice(queryStart + 1))}`
+    const query = queryStart < 0 ? '' : `?${redactParams(beforeFragment.slice(queryStart + 1), inText)}`
     return redactSecretShapes(`${head}${query}${fragment}`, anyToken)
 }
 
@@ -209,29 +215,45 @@ const URL_IN_TEXT =
 
 const AUTHORITY_ENDED = /^[^:]*:[/\\]{2}[^/\\?#]*[/\\?#]/
 
-const CLOSES_QUOTE = /[\s,;)\]}]/
+const QUOTED_URL_END = /[\s"<>`]/
+const CLOSES_QUOTE = /[\s"<>`,;)\]}]/
+const SCHEME_AHEAD = /[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2}/y
 
-// A credential value has no end marker, so a quote that closes the URL and the fields after it would be
-// redacted with it. A quote inside a credential value that is followed by a field separator, a closing
-// bracket or the end of the text ends the URL there instead.
-const endOfQuotedCredential = (text: string, start: number, limit: number): number => {
+const startsUrl = (text: string, at: number): boolean => {
+    SCHEME_AHEAD.lastIndex = at
+    return SCHEME_AHEAD.test(text)
+}
+
+// Once the authority has ended, a quoted URL runs on to the next whitespace, double quote, angle bracket or
+// backtick. A credential value has no end marker, so a quote that closes the URL and the fields after it
+// would be redacted with it. A quote inside a credential value that is followed by a field separator, a
+// closing bracket or the end of the text ends the URL there instead.
+const endOfQuotedUrl = (text: string, start: number): number => {
     let nameStart = start
     let sawEquals = false
     let inCredential = false
-    for (let i = start; i < limit; i++) {
+    for (let i = start; i < text.length; i++) {
         const char = text[i]
-        if (char === '&' || char === '#' || (char === '?' && !inCredential)) {
+        if (QUOTED_URL_END.test(char)) {
+            return i
+        }
+        if (
+            char === '&' ||
+            char === '#' ||
+            (char === '?' && !inCredential) ||
+            (char === ',' && inCredential && startsUrl(text, i + 1))
+        ) {
             nameStart = i + 1
             sawEquals = false
             inCredential = false
         } else if (char === '=' && !sawEquals) {
             sawEquals = true
             inCredential = isCredentialName(text.slice(nameStart, i))
-        } else if (char === "'" && inCredential && (i + 1 === limit || CLOSES_QUOTE.test(text[i + 1]))) {
+        } else if (char === "'" && inCredential && (i + 1 === text.length || CLOSES_QUOTE.test(text[i + 1]))) {
             return i
         }
     }
-    return limit
+    return text.length
 }
 
 const scrubUrlsInText = (text: string): string => {
@@ -240,13 +262,9 @@ const scrubUrlsInText = (text: string): string => {
     URL_IN_TEXT.lastIndex = 0
     for (let match = URL_IN_TEXT.exec(text); match; match = URL_IN_TEXT.exec(text)) {
         let end = match.index + match[0].length
-        // An apostrophe often closes a quoted URL, but a path or a credential value can also hold one. Once
-        // the authority has ended, the URL runs on to the next whitespace, double quote, angle bracket or
-        // backtick. Scrubbing changes only credentials, so a quote and fields after it stay, unless they
-        // follow a credential value, which has no end marker.
+        // An apostrophe often closes a quoted URL, but a path or a credential value can also hold one.
         if (text[end] === "'" && AUTHORITY_ENDED.test(match[0])) {
-            const stop = nextMatch(QUOTED_URL_END, text, end)
-            end = endOfQuotedCredential(text, match.index, stop < 0 ? text.length : stop)
+            end = endOfQuotedUrl(text, match.index)
         }
         output += text.slice(last, match.index) + scrubUrl(text.slice(match.index, end), true)
         last = end
