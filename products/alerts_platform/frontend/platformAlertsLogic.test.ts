@@ -2,6 +2,7 @@ import { router } from 'kea-router'
 import { expectLogic } from 'kea-test-utils'
 
 import { dayjs } from 'lib/dayjs'
+import { teamLogic } from 'scenes/teamLogic'
 import { urls } from 'scenes/urls'
 
 import { useMocks } from '~/mocks/jest'
@@ -246,6 +247,20 @@ describe('platformAlertsLogic', () => {
         })
         const [, params] = mockList.mock.lastCall!
         expect(getPlatformAlertsListUrl('1', params)).toContain('source_kind=metrics&source_kind=traces')
+    })
+
+    it('keeps the chosen types when the current project refreshes', async () => {
+        logic.actions.toggleFilterValue('source_kind', 'metrics')
+        await expectLogic(logic).toFinishAllListeners()
+
+        teamLogic.actions.loadCurrentTeamSuccess(teamLogic.values.currentTeam)
+        await expectLogic(logic).toFinishAllListeners()
+
+        expect(logic.values.filters).toEqual({ source_kind: ['metrics'] })
+        expect(mockList).toHaveBeenLastCalledWith(
+            expect.any(String),
+            expect.objectContaining({ source_kind: ['metrics'] })
+        )
     })
 
     it('disables the alert and shows it in the reloaded list', async () => {

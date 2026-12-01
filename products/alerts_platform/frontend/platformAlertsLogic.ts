@@ -274,7 +274,6 @@ export const platformAlertsLogic = kea<platformAlertsLogicType>([
                         ? state[param].filter((chosen) => chosen !== value)
                         : [...state[param], value],
                 }),
-                loadCurrentTeamSuccess: () => NO_PLATFORM_ALERT_FILTERS,
             },
         ],
         facetNameSearch: ['', { setFacetNameSearch: (_, { search }) => search }],
