@@ -1,3 +1,4 @@
+import asyncio
 from datetime import timedelta
 
 from temporalio import common, workflow
@@ -6,6 +7,7 @@ from temporalio.exceptions import ActivityError
 from posthog.temporal.common.base import PostHogWorkflow
 
 with workflow.unsafe.imports_passed_through():
+    from ...logic.metric_suggestions import SuggestionRun
     from .activities import list_proposed_metrics_teams, suggest_for_team
     from .types import ProposedMetricsInput, SuggestTeamInput
 
@@ -23,11 +25,15 @@ _TEAM_TIMEOUT = timedelta(hours=2)
 # The longest gap between heartbeats is the agent query read and the fold, or one model call. The model
 # client waits up to 10 minutes for each attempt of a call.
 _TEAM_HEARTBEAT = timedelta(minutes=30)
+# The bound limits the model calls and the ClickHouse reads that one run makes at the same time. With the run timeout,
+# it also sets how many teams one run can take when every team uses its whole timeout and its retry.
+_TEAM_CONCURRENCY = 4
 
 
 @workflow.defn(name=PROPOSED_METRICS_WORKFLOW_NAME)
 class DataCatalogProposedMetricsWorkflow(PostHogWorkflow):
-    """One team at a time. A team that fails does not stop the others. A compute list that cannot be read fails the run.
+    """Up to ``_TEAM_CONCURRENCY`` teams at a time. A team that fails does not stop the others. A compute list that
+    cannot be read fails the run.
 
     Each run reads the compute list once and runs only the eligible teams, also when the input names the teams.
     """
@@ -51,22 +57,29 @@ class DataCatalogProposedMetricsWorkflow(PostHogWorkflow):
         window_end = workflow.now()
         window_start = window_end - timedelta(days=input.lookback_days)
 
+        semaphore = asyncio.Semaphore(_TEAM_CONCURRENCY)
+
+        async def suggest(team_id: int) -> SuggestionRun | ActivityError:
+            async with semaphore:
+                try:
+                    return await workflow.execute_activity(
+                        suggest_for_team,
+                        SuggestTeamInput(team_id=team_id, window_start=window_start, window_end=window_end),
+                        start_to_close_timeout=_TEAM_TIMEOUT,
+                        heartbeat_timeout=_TEAM_HEARTBEAT,
+                        retry_policy=_TEAM_RETRY_POLICY,
+                    )
+                except ActivityError as error:
+                    workflow.logger.warning(
+                        "data_catalog_proposed_metrics_team_failed",
+                        extra={"team_id": team_id, "error": str(error.cause or error)},
+                    )
+                    return error
+
         suggested = skipped = failed = draft_failures = 0
-        for team_id in team_ids:
-            try:
-                result = await workflow.execute_activity(
-                    suggest_for_team,
-                    SuggestTeamInput(team_id=team_id, window_start=window_start, window_end=window_end),
-                    start_to_close_timeout=_TEAM_TIMEOUT,
-                    heartbeat_timeout=_TEAM_HEARTBEAT,
-                    retry_policy=_TEAM_RETRY_POLICY,
-                )
-            except ActivityError as error:
+        for result in await asyncio.gather(*(suggest(team_id) for team_id in team_ids)):
+            if isinstance(result, ActivityError):
                 failed += 1
-                workflow.logger.warning(
-                    "data_catalog_proposed_metrics_team_failed",
-                    extra={"team_id": team_id, "error": str(error.cause or error)},
-                )
                 continue
             draft_failures += result.draft_failures
             if result.skipped:
