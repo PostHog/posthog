@@ -3,6 +3,7 @@ import uuid
 import hashlib
 import functools
 import dataclasses
+from collections.abc import Collection, Iterable
 from contextlib import nullcontext
 from typing import Any, Optional, Self, Union, cast
 
@@ -42,6 +43,7 @@ from posthog.models import Team, User
 from posthog.models.activity_logging.activity_log import Detail, log_activity
 from posthog.models.tagged_item_registry import content_type_for
 from posthog.models.utils import UUIDT
+from posthog.permissions import request_subject
 from posthog.settings import EE_AVAILABLE
 from posthog.taxonomy.definition_listing import (
     DEFINITION_LIST_STATEMENT_TIMEOUT_MS,
@@ -50,6 +52,12 @@ from posthog.taxonomy.definition_listing import (
     definition_read_db_alias,
 )
 from posthog.taxonomy.definition_search import search_plan
+from posthog.taxonomy.property_examples import (
+    EXAMPLE_VALUES_CONTEXT_KEY,
+    PROPERTY_INCLUDE_PARAMETER,
+    ExampleValuesFieldMixin,
+    fetch_example_values,
+)
 from posthog.taxonomy.query_usage import (
     INCLUDE_PARAMETER,
     MAX_DEFINITIONS_FOR_USAGE_ORDERING,
@@ -73,6 +81,10 @@ from posthog.taxonomy.taxonomy import (
 )
 from posthog.utils import relative_date_parse
 
+from products.access_control.backend.facade import api as access_control_api
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource
+from products.authorization.backend.facade.enums import Action, ResourceType
 from products.event_definitions.backend.facade.api import get_definition_metadata, lock_definition_for_delete
 from products.event_definitions.backend.models import EventProperty, PropertyDefinition, PropertyDefinitionMetadata
 from products.event_definitions.backend.models.property_definition import effective_project_id_expr
@@ -276,6 +288,17 @@ def parse_json_encoded_list(value: str) -> list[str]:
         raise ValidationError("Must be a JSON-encoded list of strings")
 
     return [str(item) for item in decoded]
+
+
+def example_value_names(definitions: Iterable[PropertyDefinition], restricted_names: Collection[str]) -> list[str]:
+    # A restriction on `customer.ssn` also covers `customer`, because an object property's values carry its children.
+    return [
+        definition.name
+        for definition in definitions
+        if definition.type == PropertyDefinition.Type.EVENT
+        and not getattr(definition, "hidden", False)
+        and not access_control_api.property_key_overlaps_restriction(definition.name, restricted_names)
+    ]
 
 
 class PropertyDefinitionQuerySerializer(serializers.Serializer):
@@ -792,7 +815,11 @@ ALWAYS_EXCLUDED_EVENT_PROPERTIES = set(
 
 
 class PropertyDefinitionSerializer(
-    PropertyDefinitionTypeSerializerMixin, QueryUsageFieldMixin, TaggedItemSerializerMixin, serializers.ModelSerializer
+    PropertyDefinitionTypeSerializerMixin,
+    QueryUsageFieldMixin,
+    ExampleValuesFieldMixin,
+    TaggedItemSerializerMixin,
+    serializers.ModelSerializer,
 ):
     warehouse_origin = serializers.JSONField(
         read_only=True,
@@ -816,6 +843,7 @@ class PropertyDefinitionSerializer(
             "type",
             "group_type_index",
             "query_usage",
+            "example_values",
         )
 
     def validate(self, data):
@@ -1091,14 +1119,40 @@ class PropertyDefinitionViewSet(
             return queryset
         return super().filter_queryset(queryset)
 
+    def dangerously_get_required_scopes(self, request: request.Request, view: Any) -> list[str] | None:
+        # Example values are captured event data, which every other read of property values gates behind
+        # query:read. The result replaces the default scope, so both are listed.
+        if getattr(view, "action", None) == "list" and DefinitionInclude.EXAMPLE_VALUES in requested_includes(request):
+            return ["property_definition:read", "query:read"]
+        return None
+
     def get_serializer(self, *args: Any, **kwargs: Any) -> serializers.BaseSerializer:
         serializer = super().get_serializer(*args, **kwargs)
-        if args and self._wants_query_usage():
-            definitions = list(args[0]) if kwargs.get("many") else [args[0]]
+        if not args:
+            return serializer
+        definitions = list(args[0]) if kwargs.get("many") else [args[0]]
+        if self._wants_query_usage():
             serializer.context[QUERY_USAGE_CONTEXT_KEY] = self._query_usage_by_id(
                 definitions, with_previous=self.action == "retrieve"
             )
+        if self.action == "list" and DefinitionInclude.EXAMPLE_VALUES in requested_includes(self.request):
+            examples = self._example_values_by_name(definitions)
+            if examples is not None:
+                serializer.context[EXAMPLE_VALUES_CONTEXT_KEY] = examples
         return serializer
+
+    def _example_values_by_name(self, definitions: list[PropertyDefinition]) -> dict[str, list[str]] | None:
+        # Session users carry no scopes, so the query:read scope in dangerously_get_required_scopes misses them, and
+        # AccessControlPermission checks only the property_definition resource. A member denied query access
+        # must not read captured values here either. The list still loads, without the examples.
+        if not authorization.check(
+            resource=Resource(type=ResourceType.QUERY, project_id=self.team.pk),
+            action=Action.VIEW,
+            subject=request_subject(self.request),
+        ):
+            return None
+        names = example_value_names(definitions, self._get_restricted_property_names("event"))
+        return fetch_example_values(self.team, names)
 
     def _wants_query_usage(self) -> bool:
         if self.action not in ("list", "retrieve"):
@@ -1172,7 +1226,7 @@ class PropertyDefinitionViewSet(
         )
         return EnterprisePropertyDefinition.from_metadata(non_enterprise_property, metadata)
 
-    @extend_schema(parameters=[PropertyDefinitionQuerySerializer, INCLUDE_PARAMETER])
+    @extend_schema(parameters=[PropertyDefinitionQuerySerializer, PROPERTY_INCLUDE_PARAMETER])
     def list(self, request: request.Request, *args: Any, **kwargs: Any) -> response.Response:
         event_type = request.query_params.get("type", "event")
 
