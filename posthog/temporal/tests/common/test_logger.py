@@ -7,7 +7,7 @@ import asyncio
 import datetime as dt
 import operator
 import dataclasses
-from typing import cast
+from typing import Any, cast
 
 import pytest
 import time_machine
@@ -314,7 +314,7 @@ async def test_logger_scrubs_credential_urls(log_capture: LogCapture) -> None:
 def test_logger_scrubs_before_the_otel_mirror_and_on_the_console() -> None:
     mirrored: list[dict] = []
 
-    def mirror(logger: object, method_name: str, event_dict: dict) -> dict:
+    def mirror(logger: Any, method_name: str, event_dict: structlog.types.EventDict) -> structlog.types.EventDict:
         mirrored.append(dict(event_dict))
         return event_dict
 
