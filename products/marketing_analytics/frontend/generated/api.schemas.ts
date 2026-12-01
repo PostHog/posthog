@@ -41,6 +41,41 @@ export interface ApplySetupOpsResponseApi {
 }
 
 /**
+ * * `search_console` - Search Console
+ * * `brand_campaign` - Brand Campaign
+ * * `project_name` - Project Name
+ */
+export type BrandSuggestionSourceEnumApi =
+    (typeof BrandSuggestionSourceEnumApi)[keyof typeof BrandSuggestionSourceEnumApi]
+
+export const BrandSuggestionSourceEnumApi = {
+    SearchConsole: 'search_console',
+    BrandCampaign: 'brand_campaign',
+    ProjectName: 'project_name',
+} as const
+
+export interface BrandNameSuggestionApi {
+    /** Brand name to suggest, as it would be saved. */
+    name: string
+    /** Where the name comes from: the Search Console domain, the top searches of a campaign named brand or marca, or the project name.
+     *
+     * * `search_console` - Search Console
+     * * `brand_campaign` - Brand Campaign
+     * * `project_name` - Project Name */
+    origin: BrandSuggestionSourceEnumApi
+    /**
+     * Share of Google Ads search term spend in the last 30 days whose search contains the name, from 0 to 1. Null without search term spend.
+     * @nullable
+     */
+    search_spend_share: number | null
+}
+
+export interface BrandNameSuggestionsResponseApi {
+    /** Up to 5 brand names not saved yet, most search spend first. */
+    suggestions: BrandNameSuggestionApi[]
+}
+
+/**
  * * `EventsNode` - EventsNode
  * * `ActionsNode` - ActionsNode
  * * `DataWarehouseNode` - DataWarehouseNode

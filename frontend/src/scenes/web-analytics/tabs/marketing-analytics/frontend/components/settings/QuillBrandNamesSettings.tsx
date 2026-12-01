@@ -1,6 +1,9 @@
+import { IconPlus } from '@posthog/icons'
 import { Button, Heading, Spinner, Text } from '@posthog/quill'
 
 import { QuillPropertyValueSelect } from 'lib/components/PropertyFilters/components/QuillPropertyValueSelect'
+
+import type { BrandNameSuggestionOption } from './BrandNamesSettings'
 
 export function QuillBrandNamesSettings({
     description,
@@ -10,6 +13,8 @@ export function QuillBrandNamesSettings({
     saving,
     saveDisabledReason,
     restricted,
+    suggestions,
+    onAddSuggestion,
 }: {
     description: string
     draft: string[]
@@ -18,6 +23,8 @@ export function QuillBrandNamesSettings({
     saving: boolean
     saveDisabledReason: string | null
     restricted: boolean
+    suggestions: BrandNameSuggestionOption[]
+    onAddSuggestion: (suggestion: BrandNameSuggestionOption) => void
 }): JSX.Element {
     return (
         <section className="flex flex-col gap-4">
@@ -56,6 +63,25 @@ export function QuillBrandNamesSettings({
                     Save
                 </Button>
             </div>
+            {suggestions.length > 0 && !restricted && (
+                <div className="flex flex-wrap items-center gap-2">
+                    <Text size="xs" variant="muted" render={<span />}>
+                        Suggested:
+                    </Text>
+                    {suggestions.map((suggestion) => (
+                        <Button
+                            key={suggestion.name}
+                            size="sm"
+                            variant="outline"
+                            onClick={() => onAddSuggestion(suggestion)}
+                            data-attr="marketing-brand-name-suggestion"
+                        >
+                            <IconPlus />
+                            {suggestion.label}
+                        </Button>
+                    ))}
+                </div>
+            )}
         </section>
     )
 }

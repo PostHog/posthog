@@ -51,6 +51,10 @@ def _site_brand(site_url: str) -> Brand | None:
     return Brand(name=name, origin=BrandOrigin.SITE, words=(name,)) if len(name) >= MIN_SITE_BRAND_LENGTH else None
 
 
+def site_brand_names(site_urls: Iterable[str]) -> list[str]:
+    return list(dict.fromkeys(brand.name for url in site_urls if (brand := _site_brand(url))))
+
+
 def _named_brand(name: str) -> Brand | None:
     words = tuple(_normalize(name).split())
     # The saved spelling is what the advertiser pastes as a negative keyword, so only matching is normalized.
