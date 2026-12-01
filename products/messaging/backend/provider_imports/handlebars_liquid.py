@@ -87,9 +87,10 @@ _DATE_TOKENS = {
 # A run of one letter is one token, so a run with no strftime code, such as DDD (day of the year), stays as written.
 _DATE_TOKEN = re.compile(r"([A-Za-z])\1*|[^A-Za-z]+")
 _MAX_OUTPUT_CHARS = 5_000_000
-_URL_ATTRIBUTES = frozenset(
-    {"href", "src", "action", "formaction", "background", "poster", "cite", "data", "longdesc", "xlink:href", "ping"}
-)
+# The attributes Go's html/template treats as plain text and as a link. It refuses or rewrites values in some others,
+# such as `content` and anything that holds script or style.
+PLAIN_ATTRIBUTES = frozenset({"align", "alt", "class", "height", "id", "lang", "name", "title", "valign", "width"})
+LINK_ATTRIBUTES = frozenset({"href", "src"})
 # An entity could hide where the query starts.
 _LINK_QUERY = re.compile(r"https?://[^&?#\s<>\"']{0,2000}[?#]", re.IGNORECASE)
 # The entities are written escaped, because an editor that parses the HTML decodes it once, and so does a send.
@@ -242,7 +243,11 @@ class HandlebarsToLiquid:
         value = self._print_piece(piece.value_path, raw=piece.raw)
         if piece.person_path is not None and self._person_value_fits():
             self.person_values.append(piece.source)
-            person = self._print_piece(piece.person_path, raw=False)
+            person = (
+                f'{{{{ {piece.person_path} | join: "," | url_encode }}}}'
+                if self._in_link_query()
+                else self._print_piece(piece.person_path, raw=False)
+            )
             if self._html is not None and self._html.state == "sq":
                 # A single quote would end the attribute for an editor that parses the HTML.
                 person = person.replace("['", '["').replace("']", '"]')
@@ -787,18 +792,18 @@ class HandlebarsToLiquid:
 
     def _person_value_fits(self) -> bool:
         """Anyone with the project's public token can set a person's property, so it never picks where a link goes or
-        what an image loads. After the `?` of a written-out address, it only fills the query."""
+        what an image loads. In an attribute it fills only text, or the query after the `?` of a written-out address.
+        """
         if self._html is None:
             return True
-        # A meta refresh's content holds the address it sends the reader to.
-        is_url = self._html.attribute in _URL_ATTRIBUTES or (
-            self._html.tag_name == "meta" and self._html.attribute == "content"
-        )
-        if not is_url:
-            return True
+        # Raw HTML before it can open an attribute that the text that follows can't see.
+        if self._after_raw_html:
+            return False
         if self._html.state not in ("dq", "sq", "before_value", "unquoted"):
             return True
-        return self._in_link_query()
+        if self._html.attribute in PLAIN_ATTRIBUTES:
+            return True
+        return self._html.attribute in LINK_ATTRIBUTES and self._in_link_query()
 
     def _snapshot(self) -> Place | None:
         return self._html.snapshot() if self._html is not None else None

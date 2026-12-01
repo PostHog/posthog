@@ -25,6 +25,10 @@ def _recipient_x(printed: str) -> str:
 PLAIN_X = '{{ variables.x | join: "," }}'
 
 
+def _recipient_in_query(passed: str) -> str:
+    return _recipient(passed, '{{ person.properties.x | join: "," | url_encode }}').replace('"', "&quot;")
+
+
 class TestMailgunTemplateConversion(SimpleTestCase):
     @parameterized.expand([(case["name"], case) for case in RENDER_CASES])
     def test_converted_templates_match_the_rendered_fixture(self, _name: str, case: dict) -> None:
@@ -63,6 +67,12 @@ class TestMailgunTemplateConversion(SimpleTestCase):
                 f"<img src='{PLAIN_X}'>",
             ),
             (
+                "recipient_variable_in_an_unknown_attribute",
+                "handlebars",
+                '<a xml:base="%recipient.x%" href="/a">',
+                f'<a xml:base="{PLAIN_X.replace(chr(34), "&quot;")}" href="/a">',
+            ),
+            (
                 "recipient_variable_as_a_ping_target",
                 "handlebars",
                 '<a ping="%recipient.x%">',
@@ -90,7 +100,7 @@ class TestMailgunTemplateConversion(SimpleTestCase):
                 "recipient_variable_in_a_link_query",
                 "handlebars",
                 '<a href="https://example.com/?c=%recipient.x%">',
-                f'<a href="https://example.com/?c={_recipient_x(PLAIN_X).replace(chr(34), "&quot;")}">',
+                f'<a href="https://example.com/?c={_recipient_in_query(PLAIN_X)}">',
             ),
             (
                 "after_a_style",
@@ -115,7 +125,7 @@ class TestMailgunTemplateConversion(SimpleTestCase):
                 "recipient_variable_in_a_go_link",
                 "go",
                 '<a href="https://example.com/?%recipient.x%">',
-                f'<a href="https://example.com/?{_recipient_x(ESCAPED_X).replace(chr(34), "&quot;")}">',
+                f'<a href="https://example.com/?{_recipient_in_query(ESCAPED_X)}">',
             ),
             ("after_a_stray_less_than", "handlebars", "a<3 {{x}}", f"a<3 {ESCAPED_X}"),
             ("brace_before_a_value", "handlebars", "{ {{x}}", f"{{ {ESCAPED_X}"),
@@ -277,9 +287,7 @@ class TestMailgunTemplateConversion(SimpleTestCase):
                 "{{{a}}}%recipient.x%",
                 True,
                 '{{ variables.a | join: "," | raw }}'
-                + _recipient_x(
-                    '{{ variables.x | join: "," | escape | replace: "=", "&amp;#x3D;" | replace: "`", "&amp;#x60;" | raw }}'
-                ),
+                '{{ variables.x | join: "," | escape | replace: "=", "&amp;#x3D;" | replace: "`", "&amp;#x60;" | raw }}',
             ),
         ]
     )

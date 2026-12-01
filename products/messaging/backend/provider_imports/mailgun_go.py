@@ -10,6 +10,8 @@ from collections.abc import Iterator
 from posthog.dataclasses import frozen
 
 from products.messaging.backend.provider_imports.handlebars_liquid import (
+    LINK_ATTRIBUTES,
+    PLAIN_ATTRIBUTES,
     HandlebarsToLiquid,
     TextSplitter,
     TextValue,
@@ -28,10 +30,6 @@ _EQUAL = re.compile(r'eq\s+(?P<path>\S+)\s+"(?P<text>[^"\\]*)"')
 _RESERVED_NAME = re.compile(r"this|variables|forloop|pair|and|or|not|nil|null|true|false|contains|empty|blank|\w*\d")
 # Liquid reads these as properties of any list or object, where Go finds a field of that name.
 _LIQUID_PROPERTIES = frozenset({"size", "first", "last"})
-# The attributes html/template treats as plain text and as a link. It refuses or rewrites values in some others, such
-# as `content` and anything that holds script or style.
-_PLAIN_ATTRIBUTES = frozenset({"align", "alt", "class", "height", "id", "lang", "name", "title", "valign", "width"})
-_LINK_ATTRIBUTES = frozenset({"href", "src"})
 
 
 class GoUnsupported(Exception):
@@ -249,7 +247,7 @@ class GoToLiquid(HandlebarsToLiquid):
     # HTML context -----------------------------------------------------------------------------------------------------
 
     def _in_link_query(self) -> bool:
-        return self._html is not None and self._html.attribute in _LINK_ATTRIBUTES and super()._in_link_query()
+        return self._html is not None and self._html.attribute in LINK_ATTRIBUTES and super()._in_link_query()
 
     def _value_fits(self, *, raw: bool, in_attribute: bool) -> bool:
         if self._html is None:
@@ -258,7 +256,7 @@ class GoToLiquid(HandlebarsToLiquid):
             return False
         if not self._in_attribute():
             return True
-        return self._html.state == "dq" and (self._html.attribute in _PLAIN_ATTRIBUTES or self._in_link_query())
+        return self._html.state == "dq" and (self._html.attribute in PLAIN_ATTRIBUTES or self._in_link_query())
 
     def _print_piece(self, value: str, *, raw: bool) -> str:
         # Mailgun fills these after Go has run, so Go never encodes them for a link.
