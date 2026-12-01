@@ -3,7 +3,7 @@
  * MCP service uses these Zod schemas for generated tool handlers.
  * To regenerate: hogli build:openapi
  *
- * PostHog API - MCP 34 enabled ops
+ * PostHog API - MCP 33 enabled ops
  * OpenAPI spec version: 1.0.0
  */
 import * as zod from 'zod'
@@ -724,59 +724,6 @@ export const HogFlowsPartialUpdateBody = () => zod
             .describe('Workflow vars (key, type, default). Total <5KB.'),
     })
     .describe('Mixin for serializers to add user access control fields')
-
-/**
- * Create a draft A/B test for one ab_test step of this workflow.
- */
-export const HogFlowsAbTestsCreateParams = () => zod.object({
-    id: zod.string().describe('A UUID string identifying this hog flow.'),
-    project_id: zod
-        .string()
-        .describe(
-            "Project ID of the project you're trying to access. To find the ID of the project, make a call to \/api\/projects\/."
-        ),
-})
-
-export const hogFlowsAbTestsCreateBodyActionIdMax = 200
-
-export const hogFlowsAbTestsCreateBodyArmsItemKeyRegExp = new RegExp('^[a-z0-9_-]{1,64}$')
-export const hogFlowsAbTestsCreateBodyArmsItemWeightMax = 99
-
-export const hogFlowsAbTestsCreateBodyArmsItemHoldoutDefault = false
-
-export const HogFlowsAbTestsCreateBody = () => zod.object({
-    action_id: zod
-        .string()
-        .max(hogFlowsAbTestsCreateBodyActionIdMax)
-        .describe('Id of the ab_test step that runs this test. The step can be added before or after the test.'),
-    arms: zod
-        .array(
-            zod.object({
-                key: zod
-                    .string()
-                    .regex(hogFlowsAbTestsCreateBodyArmsItemKeyRegExp)
-                    .describe("The arm's key: lowercase letters, digits, - and _. The first arm is always 'control'."),
-                weight: zod
-                    .number()
-                    .min(1)
-                    .max(hogFlowsAbTestsCreateBodyArmsItemWeightMax)
-                    .describe('Percent of people this arm gets. The two weights sum to 100.'),
-                holdout: zod
-                    .boolean()
-                    .default(hogFlowsAbTestsCreateBodyArmsItemHoldoutDefault)
-                    .describe(
-                        "Challenger only. A holdout arm sends nothing: its branch edge goes straight to an exit step. Needs metric 'conversion'."
-                    ),
-            })
-        )
-        .describe("Exactly two arms in branch edge order: [{key: 'control', weight}, {key, weight, holdout?}]."),
-    metric: zod
-        .enum(['conversion', 'link_clicks'])
-        .describe('\* `conversion` - Conversion\n\* `link_clicks` - Link clicks')
-        .describe(
-            "What picks the winner: 'conversion' (the workflow's conversion goal) or 'link_clicks' (clicks on links in the arm's emails).\n\n\* `conversion` - Conversion\n\* `link_clicks` - Link clicks"
-        ),
-})
 
 export const HogFlowsActionsEmailPartialUpdateParams = () => zod.object({
     action_id: zod.string().describe('Id of the function_email or email_sandbox step to edit.'),

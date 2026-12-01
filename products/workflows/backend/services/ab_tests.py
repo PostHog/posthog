@@ -8,7 +8,6 @@ from rest_framework import serializers
 from posthog.models.team.team import Team
 from posthog.ph_client import feature_enabled_or_false
 
-from products.workflows.backend.facade.contracts import ABTestSummary
 from products.workflows.backend.models.hog_flow_ab_test import HogFlowABTest
 from products.workflows.backend.models.team_workflows_config import TeamWorkflowsConfig
 
@@ -193,25 +192,3 @@ def refuse_ab_test_start(
                     )
     # Remove once the worker runs ab_test steps: an older worker fails every run that reaches one.
     raise serializers.ValidationError({"actions": "Workflows with an A/B test step can't go live yet."})
-
-
-def create_ab_test(
-    *, team: Team, user_id: Optional[int], hog_flow_id: str, action_id: str, arms: list[dict[str, Any]], metric: str
-) -> ABTestSummary:
-    test = HogFlowABTest.objects.unscoped().create(
-        team_id=team.id,
-        hog_flow_id=hog_flow_id,
-        action_id=action_id,
-        arms=arms,
-        metric=metric,
-        created_by_id=user_id,
-    )
-    return ABTestSummary(
-        id=test.id,
-        hog_flow_id=test.hog_flow_id,
-        action_id=test.action_id,
-        status=test.status,
-        arms=test.arms,
-        metric=test.metric,
-        winner=test.winner,
-    )

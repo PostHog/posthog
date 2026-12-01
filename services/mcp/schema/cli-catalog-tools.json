@@ -58505,51 +58505,6 @@
             "validators": []
         }
     },
-    "workflows-ab-test-create": {
-        "name": "workflows-ab-test-create",
-        "kind": "http",
-        "requires": [],
-        "hooks": null,
-        "uiApp": null,
-        "request": {
-            "method": "POST",
-            "path": "/api/projects/{project_id}/hog_flows/{id}/ab_tests/",
-            "pathParams": ["id"],
-            "fallbacks": [],
-            "query": null,
-            "body": [
-                {
-                    "param": "action_id",
-                    "key": "action_id"
-                },
-                {
-                    "param": "arms",
-                    "key": "arms"
-                },
-                {
-                    "param": "metric",
-                    "key": "metric"
-                }
-            ],
-            "injectBody": {},
-            "softDelete": null,
-            "transformBody": false
-        },
-        "response": {
-            "list": false,
-            "filter": null,
-            "stripNulls": false,
-            "enrich": null,
-            "agentNote": null,
-            "informational": null,
-            "textInclude": []
-        },
-        "input": {
-            "aliases": {},
-            "casts": {},
-            "validators": []
-        }
-    },
     "workflows-convert-to-broadcast": {
         "name": "workflows-convert-to-broadcast",
         "kind": "http",

@@ -34,17 +34,6 @@ if TYPE_CHECKING:
 
 
 @frozen
-class ABTestSummary:
-    id: UUID
-    hog_flow_id: UUID
-    action_id: str
-    status: str
-    arms: list[dict[str, Any]]
-    metric: str
-    winner: str | None
-
-
-@frozen
 class WorkflowViewAccess:
     viewable_ids: frozenset[str]
     blocked_ids: frozenset[str]
