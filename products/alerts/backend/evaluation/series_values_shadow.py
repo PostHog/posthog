@@ -143,16 +143,41 @@ def calculate_alert_trends(
         return calculate()
 
     if not query.modifiers and _shadow_covers_result_shape(query) and (served_features := _served_features(alert.team)):
-        with serving_ready_series_values(served_features) as used_stored_values:
+        try:
+            with serving_ready_series_values(served_features) as served:
+                result = calculate()
+        except Exception as err:
+            if not (served() and _retries_live(err)):
+                raise
+            capture_exception(
+                err,
+                {
+                    "feature": "alerts",
+                    "phase": "series_values_serve",
+                    "team_id": alert.team_id,
+                    "alert_id": str(alert.id),
+                    "served_features": sorted(served_features),
+                },
+            )
             result = calculate()
+        else:
             # A serving-cache hit may also contain stored values. Neither is an independent shadow baseline.
-            if used_stored_values() or result.is_cached:
+            if served() or result.is_cached:
                 return result
     else:
         result = calculate()
 
     compare_series_values_shadow(alert, query, filters_override, result, alert_kind=alert_kind)
     return result
+
+
+def _retries_live(err: Exception) -> bool:
+    if isinstance(err, _CANCELLATION) or classify_query_error(err) in (
+        QueryErrorCategory.RATE_LIMITED,
+        QueryErrorCategory.QUERY_PERFORMANCE_ERROR,
+    ):
+        return False
+    return attempt_outlasts(0)
 
 
 def effective_trends_runner(

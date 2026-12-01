@@ -392,17 +392,22 @@ class SeriesValuesRewrite:
     declined: list[Blocker] = field(default_factory=list)
     # One entry per rewritten count query: whether its values were built for this call.
     built: list[bool] = field(default_factory=list)
+    raised: bool = False
 
     def rewrite(
         self, node: ast.SelectQuery | ast.SelectSetQuery, context: HogQLContext
     ) -> ast.SelectQuery | ast.SelectSetQuery:
-        rewriter = _Rewriter(self, context)
-        rewritten = rewriter.visit(node)
-        if self.mode == "stored_only":
-            reads = _EventsReads()
-            reads.visit(rewritten)
-            if reads.found or not rewriter.count_queries:
-                raise _Declined(Blocker.NO_COUNT_QUERY)
+        try:
+            rewriter = _Rewriter(self, context)
+            rewritten = rewriter.visit(node)
+            if self.mode == "stored_only":
+                reads = _EventsReads()
+                reads.visit(rewritten)
+                if reads.found or not rewriter.count_queries:
+                    raise _Declined(Blocker.NO_COUNT_QUERY)
+        except Exception:
+            self.raised = True
+            raise
         return rewritten
 
 
@@ -557,9 +562,10 @@ def rewriting_series_values(
 
 @contextmanager
 def serving_ready_series_values(features: frozenset[Feature]) -> Iterator[Callable[[], bool]]:
-    """Yield a probe that reports whether a query in this scope read stored values."""
+    """Yield a probe that reports whether serving changed a query in this scope: the query read stored values,
+    or the rewrite raised before the query ran."""
     with rewriting_series_values("serve", build_on_miss=False, served_features=features) as request:
-        yield lambda: bool(request.built)
+        yield lambda: bool(request.built) or request.raised
 
 
 def precomputed_series_values(

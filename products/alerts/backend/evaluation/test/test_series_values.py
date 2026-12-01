@@ -59,6 +59,7 @@ from products.product_analytics.backend.facade.models import Insight
 
 _NOW = "2024-01-15T12:00:00Z"
 _SHADOW = "products.alerts.backend.evaluation.series_values_shadow"
+_REWRITE = "products.product_analytics.backend.hogql_queries.trends.series_values_rewrite"
 _EXECUTOR_SYNC_EXECUTE = "products.analytics_platform.backend.lazy_computation.lazy_computation_executor.sync_execute"
 _LIVE_DURATION_MS = 25
 
@@ -77,6 +78,20 @@ def _shadow_events(capture: MagicMock) -> list[dict[str, Any]]:
         for call in capture.call_args_list
         if call.kwargs.get("event") == SHADOW_COMPARISON_EVENT
     ]
+
+
+@contextmanager
+def _failing_queries(error: Exception, reading: str) -> Iterator[list[str]]:
+    failed: list[str] = []
+
+    def execute(sql: str, *args: Any, **kwargs: Any) -> Any:
+        if reading in sql:
+            failed.append(sql)
+            raise error
+        return sync_execute(sql, *args, **kwargs)
+
+    with patch("posthog.hogql.query.sync_execute", side_effect=execute):
+        yield failed
 
 
 def _platform_check(
@@ -337,9 +352,7 @@ class TestSeriesValuesShadowForAlerts(ClickhouseTestMixin, APIBaseTest):
         alert = self._alert(detector=None)
         with (
             self._enrolled(SERIES_VALUES_SERVE_FLAG),
-            patch(
-                "products.product_analytics.backend.hogql_queries.trends.series_values_rewrite.ensure_precomputed"
-            ) as ensure,
+            patch(f"{_REWRITE}.ensure_precomputed") as ensure,
         ):
             ensure.side_effect = OperationalError("connection lost")
             checked = _platform_check(alert)
@@ -347,6 +360,93 @@ class TestSeriesValuesShadowForAlerts(ClickhouseTestMixin, APIBaseTest):
         assert ensure.call_args.kwargs["run_inserts"] is False
         assert checked.value == 3
         assert self._jobs() == 0
+
+    def test_serving_reads_the_live_value_when_the_rewrite_fails(self) -> None:
+        alert = self._alert(detector=None)
+        with (
+            self._enrolled(SERIES_VALUES_SERVE_FLAG),
+            patch(f"{_REWRITE}.team_has_property_access_rules", side_effect=OperationalError("connection lost")),
+            patch(f"{_SHADOW}.capture_exception") as capture,
+        ):
+            checked = _platform_check(alert)
+        assert checked.value == 3
+        [(error, context)] = [call.args for call in capture.call_args_list]
+        assert isinstance(error, OperationalError)
+        assert context["phase"] == "series_values_serve"
+
+    @parameterized.expand(
+        [
+            (
+                "stored_read_fails",
+                _ALL_KINDS,
+                "series_values_preaggregated",
+                ServerException("no table", code=60),
+                True,
+            ),
+            (
+                "stored_read_refused_for_load",
+                _ALL_KINDS,
+                "series_values_preaggregated",
+                ServerException("busy", code=202),
+            ),
+            ("stored_read_out_of_time", _ALL_KINDS, "series_values_preaggregated", ServerException("slow", code=159)),
+            (
+                "stored_read_cancelled",
+                _ALL_KINDS,
+                "series_values_preaggregated",
+                CHQueryErrorQueryWasCancelled("killed", code=394),
+            ),
+            (
+                "attempt_out_of_time",
+                _ALL_KINDS,
+                "series_values_preaggregated",
+                ServerException("no table", code=60),
+                False,
+                False,
+            ),
+            (
+                "live_read_while_serving_declines",
+                (SeriesValuesFeature.EVENT_PROPERTY_FILTERS.value,),
+                "events",
+                ServerException("no table", code=60),
+            ),
+        ]
+    )
+    def test_a_failed_served_query_reruns_live_once_only_when_serving_changed_it(
+        self,
+        _name: str,
+        served_kinds: tuple[str, ...],
+        reading: str,
+        error: Exception,
+        reruns_live: bool = False,
+        attempt_live: bool = True,
+    ) -> None:
+        alert = self._alert(detector=None)
+        self._shadowed_check(alert)
+        with (
+            self._enrolled(SERIES_VALUES_SERVE_FLAG, served=served_kinds),
+            patch(f"{_SHADOW}.attempt_outlasts", return_value=attempt_live),
+            patch(f"{_SHADOW}.capture_exception") as capture,
+            _failing_queries(error, reading) as failed,
+            nullcontext() if reruns_live else self.assertRaises(type(error)),
+        ):
+            checked = _platform_check(alert)
+
+        assert len(failed) == 1
+        if reruns_live:
+            assert checked.value == 3
+            capture.assert_called_once_with(
+                error,
+                {
+                    "feature": "alerts",
+                    "phase": "series_values_serve",
+                    "team_id": self.team.pk,
+                    "alert_id": str(alert.pk),
+                    "served_features": sorted(served_kinds),
+                },
+            )
+        else:
+            capture.assert_not_called()
 
     @parameterized.expand(
         [("preparing_the_request", "payload_bytes"), ("reading_stored_values", "precomputed_series_values")]
