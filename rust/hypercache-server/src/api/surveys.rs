@@ -9,8 +9,11 @@ use axum::{
     http::{Method, StatusCode},
     response::{IntoResponse, Json, Response},
 };
+use common_metrics::inc;
 use serde::{Deserialize, Serialize};
 use tracing::info;
+
+const SURVEYS_COUNTER: &str = "surveys_requests_total";
 
 /// Query parameters for the surveys endpoint.
 /// Accepts `token` or `api_key` to identify the project (Django accepts both).
@@ -141,6 +144,15 @@ fn token_error_response(e: TokenError) -> Response {
             StatusCode::BAD_REQUEST
         }
     };
+    let result = match e {
+        TokenError::SecretKey => "secret_key",
+        _ => "invalid_token",
+    };
+    inc(
+        SURVEYS_COUNTER,
+        &[("result".to_string(), result.to_string())],
+        1,
+    );
     (status, e.to_string()).into_response()
 }
 
@@ -166,6 +178,19 @@ mod tests {
 
         let (status, _body) = get(&router, "/api/surveys?token=token.with.dots").await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
+
+        let (status, body) = get(&router, "/api/surveys?token=phx_testonlynotarealkey0001").await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(body.contains("project token"), "{body}");
+
+        let (status, body) = post_form(
+            &router,
+            "/api/surveys",
+            "api_key=phx_testonlynotarealkey0001",
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(body.contains("project token"), "{body}");
     }
 
     #[tokio::test]

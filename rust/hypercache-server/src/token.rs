@@ -34,7 +34,7 @@ impl fmt::Display for TokenError {
             TokenError::InvalidCharacters => write!(f, "Invalid token format"),
             TokenError::SecretKey => write!(
                 f,
-                "This is a secret key, not a project token. Use your project token, which starts with phc_, and rotate this key because it is visible in your site's code."
+                "This is a secret key, not a project token. Use your project token, which starts with phc_, and rotate this key."
             ),
         }
     }
@@ -48,6 +48,12 @@ impl Token {
         if raw.is_empty() {
             return Err(TokenError::Empty);
         }
+        if SECRET_KEY_PREFIXES.iter().any(|prefix| {
+            raw.get(..prefix.len())
+                .is_some_and(|p| p.eq_ignore_ascii_case(prefix))
+        }) {
+            return Err(TokenError::SecretKey);
+        }
         if raw.len() > 200 {
             return Err(TokenError::TooLong);
         }
@@ -56,12 +62,6 @@ impl Token {
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
         {
             return Err(TokenError::InvalidCharacters);
-        }
-        if SECRET_KEY_PREFIXES
-            .iter()
-            .any(|prefix| raw.starts_with(prefix))
-        {
-            return Err(TokenError::SecretKey);
         }
         Ok(Token(raw.to_owned()))
     }
@@ -78,15 +78,12 @@ impl fmt::Display for Token {
 }
 
 /// Keeps `phc_` project tokens whole, because they are public and identify the project in logs.
-/// Any other value in a token field can be a private key, so only its prefix and suffix are logged.
+/// Any other value in a token field can be a private key, so none of it is logged.
 pub fn loggable_token(token: &str) -> Cow<'_, str> {
     if token.starts_with("phc_") {
         return Cow::Borrowed(token);
     }
-    match (token.get(..4), token.get(token.len().saturating_sub(4)..)) {
-        (Some(prefix), Some(suffix)) if token.len() > 8 => Cow::Owned(format!("{prefix}…{suffix}")),
-        _ => Cow::Borrowed("***"),
-    }
+    Cow::Borrowed("<redacted>")
 }
 
 #[cfg(test)]
@@ -142,6 +139,14 @@ mod tests {
                 "Expected SecretKey for {input:?}"
             );
         }
+        assert_eq!(
+            Token::parse("PHX_testonlynotarealkey0001"),
+            Err(TokenError::SecretKey)
+        );
+        assert_eq!(
+            Token::parse("phx_testonly.notarealkey"),
+            Err(TokenError::SecretKey)
+        );
         assert!(Token::parse("phc_testonlyprojecttoken").is_ok());
         assert!(Token::parse("legacy_phx_lookalike").is_ok());
     }
@@ -158,10 +163,7 @@ mod tests {
             loggable_token("phc_abcdefghijklmnop"),
             "phc_abcdefghijklmnop"
         );
-        assert_eq!(loggable_token("phx_abcdefghijklmnop"), "phx_…mnop");
-        assert_eq!(loggable_token("legacy-token-value"), "lega…alue");
-        assert_eq!(loggable_token("short"), "***");
-        assert_eq!(loggable_token("12345678"), "***");
-        assert_eq!(loggable_token("123456789"), "1234…6789");
+        assert_eq!(loggable_token("phx_abcdefghijklmnop"), "<redacted>");
+        assert_eq!(loggable_token("legacy-token-value"), "<redacted>");
     }
 }

@@ -262,10 +262,7 @@ impl Client for ReadWriteClient {
         match self.reader.get(k.clone()).await {
             Ok(value) => Ok(value),
             Err(err) if !err.is_unrecoverable_error() => {
-                warn!(
-                    "Replica read failed for key '{}', falling back to primary: {}",
-                    k, err
-                );
+                warn!("Replica read failed, falling back to primary: {}", err);
                 self.writer.get(k).await
             }
             Err(err) => Err(err),
@@ -280,10 +277,7 @@ impl Client for ReadWriteClient {
         match self.reader.get_with_format(k.clone(), format).await {
             Ok(value) => Ok(value),
             Err(err) if !err.is_unrecoverable_error() => {
-                warn!(
-                    "Replica read failed for key '{}', falling back to primary: {}",
-                    k, err
-                );
+                warn!("Replica read failed, falling back to primary: {}", err);
                 self.writer.get_with_format(k, format).await
             }
             Err(err) => Err(err),
@@ -294,10 +288,7 @@ impl Client for ReadWriteClient {
         match self.reader.get_raw_bytes(k.clone()).await {
             Ok(value) => Ok(value),
             Err(err) if !err.is_unrecoverable_error() => {
-                warn!(
-                    "Replica read failed for key '{}', falling back to primary: {}",
-                    k, err
-                );
+                warn!("Replica read failed, falling back to primary: {}", err);
                 self.writer.get_raw_bytes(k).await
             }
             Err(err) => Err(err),
@@ -308,10 +299,7 @@ impl Client for ReadWriteClient {
         match self.reader.hget(k.clone(), field.clone()).await {
             Ok(value) => Ok(value),
             Err(err) if !err.is_unrecoverable_error() => {
-                warn!(
-                    "Replica read failed for key '{}' field '{}', falling back to primary: {}",
-                    k, field, err
-                );
+                warn!("Replica read failed, falling back to primary: {}", err);
                 self.writer.hget(k, field).await
             }
             Err(err) => Err(err),
