@@ -237,6 +237,10 @@ _BOOLEAN_PRINTED_FUNCTIONS = frozenset(
     }
 )
 _NEVER_NULL_BOOLEAN_FUNCTIONS = frozenset({"empty", "notempty"})
+_BRANCH_PRESERVED_TYPES: tuple[type[ast.BooleanType] | type[ast.IntervalType], ...] = (
+    ast.BooleanType,
+    ast.IntervalType,
+)
 _ANY_HEAVY_CAPACITY = 10
 _SCALAR_ARRAY_ITEM_TYPES = (
     ast.BooleanType,
@@ -1775,9 +1779,9 @@ class TrinoPrinter(PostgresPrinter):
         interval_type = self._interval_type(node)
         if interval_type is not None:
             return interval_type
-        boolean_branches_type = self._boolean_branches_type(node)
-        if boolean_branches_type is not None:
-            return boolean_branches_type
+        shared_branch_type = self._shared_branch_type(node)
+        if shared_branch_type is not None:
+            return shared_branch_type
         if isinstance(node, ast.Array):
             array_literal_type = self._array_literal_type(node)
             if array_literal_type is not None:
@@ -1991,18 +1995,26 @@ class TrinoPrinter(PostgresPrinter):
             return ast.IntervalType(nullable=nullable)
         return None
 
-    def _boolean_branches_type(self, node: ast.Expr) -> ast.BooleanType | None:
+    def _shared_branch_type(self, node: ast.Expr) -> ast.BooleanType | ast.IntervalType | None:
         values = _branch_values(node)
         if values is None:
             return None
         typed_values = [value for value in values if not _is_null_constant(value)]
         value_types = [self._resolve_type(value) for value in typed_values]
-        if not value_types or not all(isinstance(value_type, ast.BooleanType) for value_type in value_types):
+        shared_type = next(
+            (
+                branch_type
+                for branch_type in _BRANCH_PRESERVED_TYPES
+                if value_types and all(isinstance(value_type, branch_type) for value_type in value_types)
+            ),
+            None,
+        )
+        if shared_type is None:
             return None
         nullable_values = [value_type is None or value_type.nullable for value_type in value_types]
         if isinstance(node, ast.Call) and node.name.lower() in {"coalesce", "ifnull"}:
-            return ast.BooleanType(nullable=all(nullable_values))
-        return ast.BooleanType(nullable=len(typed_values) < len(values) or any(nullable_values))
+            return shared_type(nullable=all(nullable_values))
+        return shared_type(nullable=len(typed_values) < len(values) or any(nullable_values))
 
     def _array_literal_type(self, node: ast.Array) -> ast.ArrayType | None:
         typed_items = [item for item in node.exprs if not _is_null_constant(item)]

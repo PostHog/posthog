@@ -690,6 +690,10 @@ def test_ignores_clickhouse_cte_materialization_hint() -> None:
             '(CAST("users"."created_at" AS DATE) - (CURRENT_DATE - CAST("users"."created_at" AS DATE)))',
         ),
         (
+            "created_at - if(id > 0, now() - created_at, now() - created_at)",
+            '("users"."created_at" - CASE WHEN',
+        ),
+        (
             "max(created_at) - avg(now() - created_at)",
             '(max("users"."created_at") - avg((now() - "users"."created_at")))',
         ),
