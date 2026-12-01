@@ -164,7 +164,6 @@ class TestNativeSourceFeatureFlags:
         [
             (source, flag, enabled)
             for source, flag in [
-                ("TwitterAds", "marketing-analytics-twitter-ads"),
                 ("AppleSearchAds", "marketing-analytics-apple-ads"),
                 ("OpenAIAds", "marketing-analytics-openai-ads"),
             ]

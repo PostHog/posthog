@@ -244,8 +244,8 @@ class TestGetMarketingDiagnostic(SimpleTestCase):
             integrations=[
                 _attr_entry(),
                 _attr_entry(
-                    integration_key="twitter_ads",
-                    display_name="X Ads",
+                    integration_key="apple_ads",
+                    display_name="Apple Ads",
                     events_matched_paid_last_7d=100,
                 ),
             ],
@@ -253,9 +253,9 @@ class TestGetMarketingDiagnostic(SimpleTestCase):
 
         response = await get_marketing_diagnostic(self.team, include_conversion_goals=False)
 
-        assert any(i.integration_key == "twitter_ads" for i in response.integrations) is enabled
+        assert any(i.integration_key == "apple_ads" for i in response.integrations) is enabled
         assert any(i.integration_key == "google_ads" for i in response.integrations)
-        assert any("Connect X Ads" in a.title for a in response.recommended_actions) is enabled
+        assert any("Connect Apple Ads" in a.title for a in response.recommended_actions) is enabled
         assert response.overall_status == ("degraded" if enabled else "healthy")
 
     @pytest.mark.asyncio

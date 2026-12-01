@@ -605,7 +605,7 @@ class TestNativeSourceKillSwitch(SimpleTestCase):
         assert [adapter.get_source_type() for adapter in adapters] == (
             ["GoogleAds", "AppleSearchAds", "OpenAIAds", "AmazonAds", "RoktAds", "TwitterAds"]
             if enabled
-            else ["GoogleAds", "AmazonAds", "RoktAds"]
+            else ["GoogleAds", "AmazonAds", "RoktAds", "TwitterAds"]
         )
         errors = factory.get_validation_errors(adapters)
         assert set(errors) == {adapter.config.source_id for adapter in adapters[1:]}

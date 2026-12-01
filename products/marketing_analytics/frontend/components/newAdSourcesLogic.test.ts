@@ -18,7 +18,7 @@ describe('newAdSourcesLogic', () => {
         newAdSourcesLogic.mount()
     })
 
-    const ungatedNewSources = ['AmazonAds']
+    const ungatedNewSources = ['AmazonAds', 'TwitterAds']
 
     it.each([
         ['an enabled source', true, {}, true, true],
