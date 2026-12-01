@@ -630,8 +630,8 @@ export type QueryBatchQueryApiVariables = { [key: string]: unknown } | null
 export interface QueryBatchQueryApi {
     /** What to run. */
     target: QueryBatchTargetApi
-    /** The panel's time range. Relative expressions keep the cache key the same across reloads. */
-    time: QueryBatchTimeApi
+    /** The panel's time range. Relative expressions keep the cache key the same across reloads. Left out, a query node runs over its own saved range, SQL has no date filter, and PromQL or LogQL covers the last hour. */
+    time?: QueryBatchTimeApi | null
     /**
      * SQL variable values by variable ID, as `/query` takes in `variables_override`.
      * @nullable
