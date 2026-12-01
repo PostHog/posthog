@@ -160,11 +160,11 @@ def _redact_prose(text: str) -> str:
 
 
 def scrub_log_event(
-    _logger: object, _method_name: str, event_dict: MutableMapping[str, Any]
+    _logger: object, _method_name: str, event_dict: MutableMapping[str, Any], kept: frozenset[str] = frozenset()
 ) -> MutableMapping[str, Any]:
     suffixes: dict[Any, int] = {}
     for key in list(event_dict):
-        if key == "exc_info":
+        if key == "exc_info" or key in kept:
             continue
         value = _scrub_log_value(event_dict[key], depth=_MAX_FIELD_DEPTH)
         scrubbed_key = scrub_log_text(key)
@@ -218,11 +218,18 @@ def _scrub_readable_value(value: object, depth: int) -> object:
             if key not in kept:
                 scrubbed_key = _unique_key(scrubbed_key, lambda name: name in scrubbed_dict or name in kept, suffixes)
             scrubbed_dict[scrubbed_key] = _scrub_log_value(item, depth - 1)
-        return scrubbed_dict
-    if isinstance(value, list):
-        return [_scrub_log_value(item, depth - 1) for item in value]
-    if isinstance(value, tuple):
-        return tuple(_scrub_log_value(item, depth - 1) for item in value)
+        unchanged = len(scrubbed_dict) == len(value) and all(
+            key in scrubbed_dict
+            and (scrubbed_dict[key] is item or (isinstance(item, str) and scrubbed_dict[key] == item))
+            for key, item in value.items()
+        )
+        return value if unchanged else scrubbed_dict
+    if isinstance(value, list | tuple):
+        items = [_scrub_log_value(item, depth - 1) for item in value]
+        if isinstance(value, list):
+            return items
+        make = getattr(type(value), "_make", None)
+        return make(items) if callable(make) else tuple(items)
     if inspect.getattr_static(value, "__structlog__", None) is not None:
         return ScrubbedSerializerOnRender(value, depth)
     return ScrubbedOnRender(value)

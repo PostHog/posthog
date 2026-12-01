@@ -1,7 +1,7 @@
 import re
 import json
 from collections import OrderedDict
-from typing import NoReturn
+from typing import NamedTuple, NoReturn
 from urllib.parse import quote, urlsplit
 
 from django.test import SimpleTestCase
@@ -107,6 +107,11 @@ class _RecordWithOwnSerializer:
     def __structlog__(self) -> object:
         self.reads += 1
         return {"url": self.url, "page": self.reads} if self.structured is ... else self.structured
+
+
+class _Result(NamedTuple):
+    status: int
+    url: str
 
 
 class _LazyQuery:
@@ -777,6 +782,28 @@ class TestScrubUrlForLogs(SimpleTestCase):
         rendered = json.loads(structlog.processors.JSONRenderer()(None, "info", dict(scrubbed_event)))
 
         assert rendered == {"record": expected}
+
+    @parameterized.expand(
+        [
+            (
+                "named_tuple",
+                _Result(200, "https://example.com/a?page=2"),
+                "_Result(status=200, url='https://example.com/a?page=2')",
+            ),
+            (
+                "named_tuple_with_credential",
+                _Result(200, "https://user:pw@example.com/a?api_key=abc"),
+                "_Result(status=200, url='https://example.com/a?api_key=[REDACTED]')",
+            ),
+            ("ordered_dict", OrderedDict({"page": 2}), "OrderedDict({'page': 2})"),
+        ]
+    )
+    def test_log_event_keeps_container_types_on_the_console(self, _name: str, value: object, expected: str) -> None:
+        scrubbed_event = scrub_log_event(None, "info", {"event": "done", "result": value})
+
+        rendered = structlog.dev.ConsoleRenderer(colors=False)(None, "info", dict(scrubbed_event))
+
+        assert rendered.endswith(f"result={expected}")
 
     def test_log_event_leaves_values_past_the_depth_cap_as_they_are(self) -> None:
         past_cap = {"callback": "https://user:pw@example.com/a", "pages": [1, 2]}

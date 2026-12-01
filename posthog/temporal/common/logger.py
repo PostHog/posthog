@@ -125,6 +125,24 @@ class LogMessages(typing.TypedDict):
 DEFAULT_SERIALIZER = functools.partial(json.dumps, default=str)
 
 
+ROUTING_KEYS = frozenset(
+    {
+        "team_id",
+        "workflow_type",
+        "workflow_id",
+        "workflow_run_id",
+        "instance_id",
+        "log_source",
+        "log_source_id",
+        "level",
+        "timestamp",
+        "write_only",
+        "produce_only",
+    }
+)
+scrub_routed_log_event = functools.partial(scrub_log_event, kept=ROUTING_KEYS)
+
+
 class LogMessagesRenderer:
     """Render messages for writing and producing.
 
@@ -580,7 +598,7 @@ def configure_logger(
 
     # Before the renderers, so the mirror sees the structured event dict (message still under `event`).
     if otel_log_mirror is not None:
-        base_processors += [scrub_log_event, otel_log_mirror]
+        base_processors += [scrub_routed_log_event, otel_log_mirror]
 
     log_queue = queue if queue is not None else asyncio.Queue(maxsize=0)
     log_producer = None
@@ -618,7 +636,7 @@ def configure_logger(
 
         base_processors += [
             add_otel_exception_attributes,
-            scrub_log_event,
+            scrub_routed_log_event,
             EventRenamer("msg"),
             LogMessagesRenderer(event_key="msg", log_sources=log_sources),
         ]

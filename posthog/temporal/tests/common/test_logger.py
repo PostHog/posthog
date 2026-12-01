@@ -306,7 +306,7 @@ async def test_logger_scrubs_credential_urls(log_capture: LogCapture) -> None:
         "team_id": 1,
         "workflow_type": "external-data-job",
         "workflow_id": "00000000-0000-0000-0000-000000000000-2026-12-01T00:00:00",
-        "workflow_run_id": "run",
+        "workflow_run_id": "sk-ant-fake-run",
     }
 
     with structlog.contextvars.bound_contextvars(**routing):
@@ -324,6 +324,7 @@ async def test_logger_scrubs_credential_urls(log_capture: LogCapture) -> None:
     (produced_message,) = log_capture.produce_entries
     produced = cast(bytes, produced_message).decode()
     assert scrubbed in json.loads(produced)["message"]
+    assert json.loads(produced)["instance_id"] == "sk-ant-fake-run"
     assert "api_key=abc" not in produced
     assert "user:pw" not in produced
 
