@@ -317,14 +317,19 @@ class ReplayScannerBackfillViewSet(
         """
         snapshot = BackfillScannerSnapshot.from_scanner(scanner)
         # The same per-variant rates the tick samples with, or the quote counts a different set of sessions.
-        variant_plan = variant_sampling_plan_for_scope(
-            self.team,
-            scope=scope_for(snapshot),
-            scanner_config=snapshot.scanner_config,
-            sampling_rate=snapshot.sampling_rate,
-            user=cast(Any, self.request.user),
-            scanner_id=str(scanner.id),
-            max_execution_time_seconds=ENUMERATION_MAX_EXECUTION_SECONDS,
+        # At full sampling every rate is 1, so the exposure count behind the plan would change nothing.
+        variant_plan = (
+            variant_sampling_plan_for_scope(
+                self.team,
+                scope=scope_for(snapshot),
+                scanner_config=snapshot.scanner_config,
+                sampling_rate=snapshot.sampling_rate,
+                user=cast(Any, self.request.user),
+                scanner_id=str(scanner.id),
+                max_execution_time_seconds=ENUMERATION_MAX_EXECUTION_SECONDS,
+            )
+            if snapshot.sampling_rate < 1
+            else None
         )
         rates = variant_plan.rates if variant_plan is not None else None
         unobserved = self._enumerate(
