@@ -19,12 +19,13 @@ because no other key in the query log groups the queries of one agent session.
 
 import re
 from collections.abc import Iterable, Sequence
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from posthog.clickhouse.client.execute import sync_execute
 from posthog.clickhouse.query_tagging import Feature, Product, tags_context
 from posthog.clickhouse.workload import Workload
 from posthog.dataclasses import frozen
+from posthog.errors import InternalCHQueryError
 from posthog.event_usage import MAX_HEADER_VALUE_LENGTH, EventSource, sanitize_header_value
 from posthog.models import Team, User
 from posthog.models.oauth import OAuthApplication
@@ -70,8 +71,13 @@ LIMIT %(row_limit)s
 MAX_AGENT_ROWS = 200_000
 # A longer text is almost always generated SQL, such as a long list of literals, and its measures lose those runs.
 _MAX_SQL_BYTES = 64 * 1024
-# Each row holds a whole query text, so the row cap alone allows a result of many gigabytes.
-_MAX_RESULT_BYTES = 256 * 1024 * 1024
+# Each row holds a whole query text, so the row cap alone allows a result of many gigabytes. The worker holds several
+# times these bytes as Python objects, and it reads the query logs of several teams at once.
+_MAX_RESULT_BYTES = 64 * 1024 * 1024
+# The archive keeps `log_comment`, which holds the `source` tag, for one month (`_V3_TTL_1_MONTH` in
+# posthog/clickhouse/query_log_archive.py), and the shortest month has 28 days. Past that, the filter drops every agent
+# row, while the human read keeps its rows, because the `lc_*` columns stay longer.
+MAX_AGENT_WINDOW = timedelta(days=28)
 # The team activity fails after 30 minutes with no heartbeat and sends none during this read. So the server stops
 # the query first, and the socket timeout ends a read from a server that stopped answering.
 _READ_SECONDS = 15 * 60
@@ -79,7 +85,12 @@ _SOCKET_SECONDS = _READ_SECONDS + 60
 
 
 class AgentQueriesTruncated(Exception):
-    """The window holds more agent rows than the cap, so a partial read would undercount measures without a sign."""
+    """The window holds more agent rows or bytes than the cap, so a partial read would undercount measures without a
+    sign."""
+
+
+class AgentWindowTooLong(ValueError):
+    """The window is longer than the archive keeps the agent tags, so the read would count agents for part of it."""
 
 
 @frozen
@@ -125,28 +136,35 @@ def fetch_agent_runs(
     team_ids: Sequence[int] | None = None,
 ) -> list[AgentRun]:
     """The agent runs of the window. ``team_ids`` defaults to the team, and a project passes its environments too."""
+    if window_end - window_start > MAX_AGENT_WINDOW:
+        raise AgentWindowTooLong(f"The agent read covers at most {MAX_AGENT_WINDOW.days} days.")
     scoped_team_ids = query_log_team_ids(team, team_ids)
     with tags_context(product=Product.DATA_CATALOG, feature=Feature.ENRICHMENT, team_id=team.id):
-        rows = sync_execute(
-            _AGENT_SQL,
-            {
-                "team_ids": scoped_team_ids,
-                "window_start": window_start,
-                "window_end": window_end,
-                "mcp_source": EventSource.MCP.value,
-                "scout_client_names": sorted(excluded_client_names),
-                "row_limit": MAX_AGENT_ROWS + 1,
-                "max_sql_bytes": _MAX_SQL_BYTES,
-            },
-            settings={
-                "max_execution_time": _READ_SECONDS,
-                "max_result_bytes": _MAX_RESULT_BYTES,
-                "result_overflow_mode": "throw",
-            },
-            team_id=team.id,
-            workload=Workload.OFFLINE,
-            send_receive_timeout=_SOCKET_SECONDS,
-        )
+        try:
+            rows = sync_execute(
+                _AGENT_SQL,
+                {
+                    "team_ids": scoped_team_ids,
+                    "window_start": window_start,
+                    "window_end": window_end,
+                    "mcp_source": EventSource.MCP.value,
+                    "scout_client_names": sorted(excluded_client_names),
+                    "row_limit": MAX_AGENT_ROWS + 1,
+                    "max_sql_bytes": _MAX_SQL_BYTES,
+                },
+                settings={
+                    "max_execution_time": _READ_SECONDS,
+                    "max_result_bytes": _MAX_RESULT_BYTES,
+                    "result_overflow_mode": "throw",
+                },
+                team_id=team.id,
+                workload=Workload.OFFLINE,
+                send_receive_timeout=_SOCKET_SECONDS,
+            )
+        except InternalCHQueryError as error:
+            if error.code_name != "too_many_rows_or_bytes":
+                raise
+            raise AgentQueriesTruncated(f"The agent queries fill more than {_MAX_RESULT_BYTES} bytes.") from error
     if len(rows) > MAX_AGENT_ROWS:
         raise AgentQueriesTruncated(f"The agent queries fill more than {MAX_AGENT_ROWS} rows.")
     # The human shapes name people by distinct id, so a person who also works through an agent counts once.
