@@ -422,14 +422,18 @@ class TestBackfillFinalizer(BaseTest):
                 )
             ],
         )
+        email_kwargs = {
+            "team_id": self.team.id,
+            "cohort_id": cohort.id,
+            "cohort_name": "Weekly " * 20,
+            "user_id": self.user.id,
+            "realtime_enabled_at": cohort.realtime_enabled_at.isoformat(),
+        }
         self.assertIn(
-            mock.call(
-                READY_EMAIL_TASK,
-                args=(self.team.id, cohort.id, "Weekly " * 20, self.user.id, cohort.realtime_enabled_at.isoformat()),
-                queue="email",
-            ),
+            mock.call(READY_EMAIL_TASK, kwargs=email_kwargs, queue="email"),
             self.mock_celery_app.send_task.call_args_list,
         )
+        self.assertEqual(set(email_kwargs), set(send_cohort_realtime_ready_email.run.__annotations__) - {"return"})
 
     def test_waits_for_the_cohorts_it_includes_before_telling_anyone(self) -> None:
         included_run, (included,) = self._make_run(["completed"], scope=CohortBackfillScope.COHORT, observed=False)
@@ -509,7 +513,7 @@ class TestBackfillFinalizer(BaseTest):
         self.assertEqual([n.resource_id for n in stored_notifications_for_team(self.team.id)], [str(cohort.id)])
         self.assertEqual(
             [
-                each.kwargs["args"][1]
+                each.kwargs["kwargs"]["cohort_id"]
                 for each in self.mock_celery_app.send_task.call_args_list
                 if each.args[0] == READY_EMAIL_TASK
             ],

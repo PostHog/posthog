@@ -28,7 +28,7 @@ import {
     READINESS_GRACE_POLLS,
     REALTIME_POLL_INTERVAL_MS,
     isBuildingHistory,
-    readyNotificationPromise,
+    readyNotificationText,
 } from './realtimeReadiness'
 
 export interface CohortRealtimeReadinessLogicProps {
@@ -143,7 +143,7 @@ export const cohortRealtimeReadinessLogic: LogicWrapper<cohortRealtimeReadinessL
                     preflight: PreflightStatus | null
                 ): string | null =>
                     realtimeSwitch && featureFlags[FEATURE_FLAGS.REAL_TIME_NOTIFICATIONS]
-                        ? readyNotificationPromise(!!preflight?.email_service_available)
+                        ? readyNotificationText(!!preflight?.email_service_available)
                         : null,
             ],
         }),

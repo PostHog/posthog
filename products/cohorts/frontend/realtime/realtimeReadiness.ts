@@ -12,7 +12,7 @@ export const REALTIME_POLL_INTERVAL_MS = 15_000
 export const READINESS_GRACE_POLLS = 12
 
 // An instance that can't send email must not promise one, so callers pass `email_service_available` from preflight.
-export const readyNotificationPromise = (emailServiceAvailable: boolean): string =>
+export const readyNotificationText = (emailServiceAvailable: boolean): string =>
     emailServiceAvailable
         ? "We'll notify you in PostHog and by email when it's ready."
         : "We'll notify you when it's ready."

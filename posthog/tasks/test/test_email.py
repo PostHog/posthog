@@ -755,15 +755,17 @@ class TestEmail(APIBaseTest, ClickhouseTestMixin):
         assert team is not None
         turned_on_at = "2026-11-27T15:25:46.123456+00:00"
 
-        send_cohort_realtime_ready_email(team.id, 42, "Buyers from example.com", user.id, turned_on_at)
-        send_cohort_realtime_ready_email(team.id, 42, "Buyers from example.com", user.id, turned_on_at)
+        send_cohort_realtime_ready_email(team.id, 42, "R&D <beta> from example.com", user.id, turned_on_at)
+        send_cohort_realtime_ready_email(team.id, 42, "R&D <beta> from example.com", user.id, turned_on_at)
 
         assert len(mocked_email_messages) == 1
         assert mocked_email_messages[0].campaign_key == f"cohort_realtime_ready_42_{turned_on_at}"
+        assert mocked_email_messages[0].send.call_args.kwargs.get("send_async", True) is True
         html_body = mocked_email_messages[0].html_body
         assert f'href="{settings.SITE_URL}/project/{team.project_id}/cohorts/42?utm_' in html_body
         assert "example.com" not in html_body
-        assert "Buyers from example.&#8203;com" in html_body
+        assert "&amp;amp;" not in html_body
+        assert "R&amp;D &lt;beta&gt; from example.&#8203;com" in html_body
 
     @parameterized.expand(
         [

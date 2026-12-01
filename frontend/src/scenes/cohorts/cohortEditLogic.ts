@@ -88,7 +88,7 @@ import {
     REALTIME_POLL_INTERVAL_MS,
     canTurnOnRealtime,
     isBuildingHistory,
-    readyNotificationPromise,
+    readyNotificationText,
 } from 'products/cohorts/frontend/realtime/realtimeReadiness'
 import { personsLogic } from 'products/persons/frontend/logics/personsLogic'
 
@@ -1491,7 +1491,7 @@ export const cohortEditLogic = kea<cohortEditLogicType>([
                 values.featureFlags[FEATURE_FLAGS.REAL_TIME_NOTIFICATIONS]
             ) {
                 lemonToast.success(
-                    `Realtime is on, and PostHog is preparing this cohort. ${readyNotificationPromise(!!values.preflight?.email_service_available)}`
+                    `Realtime is on, and PostHog is preparing this cohort. ${readyNotificationText(!!values.preflight?.email_service_available)}`
                 )
             }
             const saved = cohortsModel.values.cohortsById[realtimeSwitch.id]

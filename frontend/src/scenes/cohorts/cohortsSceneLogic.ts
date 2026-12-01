@@ -25,7 +25,7 @@ import { ActivityScope, Breadcrumb, CohortType, ExporterFormat, PreflightStatus 
 import { cohortsRealtimeCreate, getCohortsPersonsRetrieveUrl } from 'products/cohorts/frontend/generated/api'
 import type { RealtimeCohortsJoinStateEnumApi } from 'products/cohorts/frontend/generated/api.schemas'
 import { realtimeCohortsJoinLogic } from 'products/cohorts/frontend/realtime/realtimeCohortsJoinLogic'
-import { readyNotificationPromise } from 'products/cohorts/frontend/realtime/realtimeReadiness'
+import { readyNotificationText } from 'products/cohorts/frontend/realtime/realtimeReadiness'
 import { personsLogic } from 'products/persons/frontend/logics/personsLogic'
 
 import type { TriggerExportProps } from '../../lib/components/ExportButton/exporter'
@@ -393,7 +393,7 @@ export const cohortsSceneLogic = kea<cohortsSceneLogicType>([
                 const promise =
                     values.featureFlags[FEATURE_FLAGS.REAL_TIME_NOTIFICATIONS] &&
                     turnedOn.realtime?.state === 'building'
-                        ? ` ${readyNotificationPromise(!!values.preflight?.email_service_available)}`
+                        ? ` ${readyNotificationText(!!values.preflight?.email_service_available)}`
                         : ''
                 lemonToast.success(
                     `Realtime is on for '${cohortName || 'Untitled'}'. PostHog is preparing it, so feature flags can't target it yet.${promise}`

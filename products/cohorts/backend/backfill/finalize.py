@@ -325,13 +325,13 @@ def _notify_people_waiting_for_cohorts(team_ids: set[int]) -> None:
             else:
                 current_app.send_task(
                     READY_EMAIL_TASK,
-                    args=(
-                        cohort.team_id,
-                        cohort.id,
-                        cohort.name or "",
-                        cohort.realtime_ready_notify_user_id,
-                        cohort.realtime_enabled_at.isoformat(),
-                    ),
+                    kwargs={
+                        "team_id": cohort.team_id,
+                        "cohort_id": cohort.id,
+                        "cohort_name": cohort.name or "",
+                        "user_id": cohort.realtime_ready_notify_user_id,
+                        "realtime_enabled_at": cohort.realtime_enabled_at.isoformat(),
+                    },
                     queue=CeleryQueue.EMAIL.value,
                 )
             # A conditional update sends no `post_save`, so nothing rebuilds, and it leaves in place a turn-off or a

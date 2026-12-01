@@ -247,10 +247,9 @@ After queuing the email, the finalizer clears the recipient with a conditional u
 A notification that `create_notification` drops also clears it, and the finalizer logs `cohort_backfill_finalizer_ready_notice_dropped`.
 It drops one when the flag is off for the organization, when the user has muted the type or has no access to the project, and also when the evaluation of the flag fails.
 A dropped notification queues no email, so a flags service error means the person gets neither.
-A notification or an email queue that raises leaves the recipient in place, and the next pass that makes a cohort of the team ready tries again.
+A notification, an email queue or a clear of the recipient that raises leaves the recipient in place, and the next pass that makes a cohort of the team ready tries again.
 On that pass `create_notification` returns the notification it stored before, so the email is queued again.
 The notification's idempotency key and the email's campaign key both hold the cohort and the turn-on time, so one turn-on sends at most one notification and one email.
-The recipient is clear once the email is queued, so the finalizer does not queue it again.
 The task hands the message to the shared send task in `posthog/email.py`, which retries a failed send on the transport's own schedule and skips an address the provider refuses as undeliverable.
 An email queued while a worker on the email queue runs a release without the task is discarded by that worker, and the recipient is already clear, so it is not sent.
 A recipient stays set, and nothing sends until another cohort of the team becomes ready, in these cases:
