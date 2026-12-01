@@ -752,6 +752,23 @@ class TestWorkflowEndpointsWarehouse(_EndpointsWarehouseMixin, BaseTest):
         assert [item.workflow_name for item in scoped] == ["CI"]
         assert scoped[0].run_count == ci.run_count
 
+    def test_workflow_health_lists_every_workflow(self) -> None:
+        self._create_table(
+            "github_pull_requests",
+            PULL_REQUESTS_COLUMNS,
+            [_pr_row(30, "alice", "open", 0, _ago(1), head_sha="sha30")],
+        )
+        self._create_table(
+            "github_workflow_runs",
+            WORKFLOW_RUNS_COLUMNS,
+            [
+                _run_row(7000 + index, f"Workflow {index:03d}", "sha30", "completed", "success", _ago(1), _ago(1))
+                for index in range(101)
+            ],
+        )
+        items = api.list_workflow_health(team=self.team, date_from="-30d")
+        assert sorted(item.workflow_name for item in items) == [f"Workflow {index:03d}" for index in range(101)]
+
     def test_workflow_health_prev_window_survives_raw_scan_floor(self) -> None:
         # The previous-window query must floor its raw scan on prev_from. A floor on date_from would
         # drop the run at _ago(45), which is inside the previous window [-60d, -30d).

@@ -48,10 +48,6 @@ from products.engineering_analytics.backend.logic.queries._workflow_filters impo
 )
 from products.engineering_analytics.backend.logic.queries.pr_cost import query_workflow_window_costs
 
-_LIMIT = 100
-# Must cover _LIMIT workflows times the most buckets pick_granularity gives one window.
-_BUCKET_LIMIT = 40000
-
 _SELECT = f"""
     SELECT
         repo_owner,
@@ -77,11 +73,10 @@ _SELECT = f"""
     WHERE run_started_at >= {{date_from}} __DATE_TO__ __BRANCH__ __RUN_SCOPE__ __WORKFLOW__
     GROUP BY repo_owner, repo_name, workflow_name
     ORDER BY run_count DESC
-    LIMIT {_LIMIT}
+    LIMIT {UNPAGED_SCAN_LIMIT}
 """
 
-# Success rate over the equal-length window before date_from. The rows are unranked, so a cap of
-# _LIMIT would drop workflows that _SELECT returned and make them read as having no previous window.
+# Success rate over the equal-length window before date_from.
 _PREV_SELECT = f"""
     SELECT
         repo_owner,
@@ -95,7 +90,6 @@ _PREV_SELECT = f"""
 """
 
 # Merge-queue run counts with no branch or run_scope filter, for the workflows _SELECT returned.
-# _SELECT returns at most _LIMIT workflows, so the same LIMIT drops none of them.
 _GATING_SELECT = f"""
     SELECT
         repo_owner,
@@ -106,7 +100,7 @@ _GATING_SELECT = f"""
     WHERE run_started_at >= {{date_from}} __DATE_TO__ AND workflow_name IN {{gating_workflow_names}}
     GROUP BY repo_owner, repo_name, workflow_name
     HAVING merge_queue_run_count > 0
-    LIMIT {_LIMIT}
+    LIMIT {UNPAGED_SCAN_LIMIT}
 """
 
 _BUCKET_SELECT = f"""
@@ -122,7 +116,7 @@ _BUCKET_SELECT = f"""
     FROM __RUNS_SOURCE__ AS r
     WHERE run_started_at >= {{date_from}} __DATE_TO__ __BRANCH__ __RUN_SCOPE__ __WORKFLOW__
     GROUP BY repo_owner, repo_name, workflow_name, bucket_start
-    LIMIT {_BUCKET_LIMIT}
+    LIMIT {UNPAGED_SCAN_LIMIT}
 """
 
 
@@ -173,7 +167,7 @@ _TIME_TO_GREEN_SELECT = (
         quantile(0.5)(wall_seconds) AS p50_seconds
     FROM green_rounds
     GROUP BY bucket_start
-    LIMIT {_BUCKET_LIMIT}
+    LIMIT {UNPAGED_SCAN_LIMIT}
 """
 )
 
