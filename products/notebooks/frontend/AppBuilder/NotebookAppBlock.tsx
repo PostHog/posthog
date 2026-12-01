@@ -1,5 +1,5 @@
 import posthog from 'posthog-js'
-import { useState } from 'react'
+import { createContext, useContext, useState } from 'react'
 
 import { IconWarning } from '@posthog/icons'
 import { LemonBanner, LemonButton, LemonTag, Tooltip, lemonToast } from '@posthog/lemon-ui'
@@ -71,6 +71,10 @@ function FunnelRecordingsButton({ cell }: { cell: NotebookBlockNode }): JSX.Elem
     )
 }
 
+export const NotebookAppOutputControlsContext = createContext<
+    ((cell: NotebookBlockNode) => JSX.Element | undefined) | null
+>(null)
+
 export function NotebookAppBlock({
     block,
     cell,
@@ -92,6 +96,7 @@ export function NotebookAppBlock({
     onCellOutput?: (nodeId: string, markdown: string) => void
     renderOutput?: (cell: NotebookBlockNode, block: NotebookAppBlockApi) => JSX.Element | undefined
 }): JSX.Element {
+    const renderOutputControls = useContext(NotebookAppOutputControlsContext)
     if (block.kind === 'divider') {
         return <hr aria-label={block.title || undefined} />
     }
@@ -189,6 +194,8 @@ export function NotebookAppBlock({
                 </div>
             )}
             {block.display !== 'source' && <FunnelRecordingsButton cell={cell} />}
+
+            {block.display !== 'source' && renderOutputControls?.(cell)}
             {block.display === 'source' || block.display === 'both' ? (
                 <pre className="p-3 rounded bg-surface-secondary overflow-auto text-xs">
                     <code>{source}</code>
