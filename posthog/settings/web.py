@@ -53,6 +53,7 @@ PRODUCTS_APPS = [
     "products.canvas.backend.apps.CanvasConfig",
     "products.stamphog.backend.apps.StamphogConfig",
     "products.knowledge_writer.backend.apps.KnowledgeWriterConfig",
+    "products.highlights.backend.apps.HighlightsConfig",
     "products.today.backend.apps.TodayConfig",
     "products.ui_customization.backend.apps.UiCustomizationConfig",
     "products.links.backend.apps.LinksConfig",

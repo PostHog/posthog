@@ -28,7 +28,7 @@ from products.authorization.backend.facade.contracts import Subject
 from products.authorization.backend.facade.enums import Action
 from products.authorization.backend.presentation.resources import resource_for_object
 from products.replay_vision.backend.billing import observation_credits_for_model, projected_monthly_credits
-from products.replay_vision.backend.consent import AI_CONSENT_REQUIRED_CODE
+from products.replay_vision.backend.consent import require_ai_consent
 from products.replay_vision.backend.models.replay_scanner import (
     ReplayScanner,
     ScannerDisabledReason,
@@ -64,6 +64,7 @@ from products.replay_vision.backend.scanner_dashboard import (
     live_dashboard_ids,
     scanners_ready_for_dashboard,
 )
+from products.replay_vision.backend.scanner_lifecycle import scanner_lifecycle_properties
 from products.replay_vision.backend.scope.experiment import ExperimentScope
 from products.replay_vision.backend.scope.flag import scope_api_enabled
 from products.replay_vision.backend.scope.load import experiment_id_of, scope_for
@@ -157,7 +158,9 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
         allow_null=True,
         help_text=(
             "Which sessions the scanner watches beyond its filters, and the label it gives each "
-            "one. Null watches every session the filters match. Set null to remove the scope."
+            "one. Null on a scanner that has no scope watches every session the filters match. A "
+            "stored scope can be narrowed or widened but not removed, because its experiment is "
+            "fixed after creation; make a new scanner to watch every session instead."
         ),
     )
     scope_summary = serializers.SerializerMethodField(
@@ -646,11 +649,7 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
         take_over = attrs.pop("take_over_as_creator", False)
         if self.instance is None or self.instance.enabled or not attrs.get("enabled"):
             return
-        if not self.context["get_team"]().organization.is_ai_data_processing_approved:
-            raise serializers.ValidationError(
-                "Your organization needs to allow AI analysis before you can turn on a Replay Vision scanner.",
-                code=AI_CONSENT_REQUIRED_CODE,
-            )
+        require_ai_consent(self.context["get_team"]().id, "turn on a Replay Vision scanner")
         if not creator_can_scan(self.instance):
             if not take_over:
                 raise serializers.ValidationError(
@@ -732,7 +731,11 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
         the scope model treats as immutable.
         """
         self._refuse_a_legacy_write_that_moves_the_scope(attrs)
-        if "scope" not in attrs or attrs["scope"] is None:
+        self._refuse_clearing_the_store_a_scope_mirrors(attrs)
+        if "scope" not in attrs:
+            return
+        if attrs["scope"] is None:
+            self._refuse_clearing_a_stored_scope()
             return
         scope = attrs["scope"]
         self._refuse_a_new_scope_that_names_no_variant(scope)
@@ -768,6 +771,52 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
             raise serializers.ValidationError(
                 {"scope": "A scanner's experiment is fixed after creation. Make a new scanner instead."}
             )
+
+    def _refuse_clearing_a_stored_scope(self) -> None:
+        """Hold the experiment fixed across a clear, not only across an edit.
+
+        The immutability check below compares a written scope against the stored one, so it has
+        nothing to compare after a clear. Allowing one would let two writes do what a single
+        retarget cannot: `scope: null`, then a scope naming another experiment. The scanner's
+        earlier observations stay, and a later per-variant readout counts them under the new
+        experiment, which is the comparison the fixed-experiment rule exists to protect.
+
+        Nothing offers clearing a scope: the editor narrows or widens one, and a scanner that
+        should watch every session is a new scanner without one.
+        """
+        if self.instance is None or not isinstance(self.instance.scope, dict):
+            return
+        raise serializers.ValidationError({"scope": "A scanner's scope cannot be removed. Make a new scanner instead."})
+
+    def _refuse_clearing_the_store_a_scope_mirrors(self, attrs: dict[str, Any]) -> None:
+        """Refuse a legacy clear that would take the scope with it.
+
+        Clearing `experiment_targeting` on a row whose scope the mirror derived from it makes
+        `save()` derive None and write it, so the scope goes too. That is the same removal
+        `_refuse_clearing_a_stored_scope` refuses, reached through the older store: empty it, and
+        the fixed-experiment check has nothing left to compare, so the next write may name another
+        experiment. The scanner's earlier observations stay, and a per-variant readout then counts
+        them under the experiment they were never scanned for.
+        """
+        if self.instance is None or "experiment_targeting" not in attrs or attrs["experiment_targeting"]:
+            return
+        if not isinstance(self.instance.experiment_targeting, dict):
+            return
+        if not isinstance(self.instance.scope, dict):
+            return
+        # Only under the flag. With it off a scope cannot be written, so there is no scope edit to
+        # protect and clearing the older store is the ordinary way to stop watching an experiment.
+        get_team = self.context.get("get_team")
+        if get_team is None or not scope_api_enabled(get_team(), acting_user(self.context)):
+            return
+        raise serializers.ValidationError(
+            {
+                "experiment_targeting": (
+                    "A scanner's experiment is fixed after creation, and clearing this would remove "
+                    "its scope. Make a new scanner instead."
+                )
+            }
+        )
 
     def _refuse_a_new_scope_that_names_no_variant(self, scope: dict[str, Any]) -> None:
         """Keep the variant-less shape to the rows that already carry it.
@@ -1139,11 +1188,7 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
     def create(self, validated_data: dict[str, Any]) -> ReplayScanner:
         team = self.context["get_team"]()
         user = acting_user(self.context)
-        if not team.organization.is_ai_data_processing_approved:
-            raise serializers.ValidationError(
-                "Your organization needs to allow AI analysis before you can create a Replay Vision scanner.",
-                code=AI_CONSENT_REQUIRED_CODE,
-            )
+        require_ai_consent(team.id, "create a Replay Vision scanner")
         # Tags become TaggedItem rows below, not a scanner column.
         tags = validated_data.pop("tags", None)
         # Telemetry only, so it must not reach the model constructor.
@@ -1173,7 +1218,7 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
             # scanners turn out better. It names the calling surface when the caller is not the app,
             # since only the UI knows how the form was filled.
             {
-                **lifecycle.scanner_lifecycle_properties(scanner),
+                **scanner_lifecycle_properties(scanner),
                 "creation_method": _reported_creation_method(self.context, creation_method),
                 "entry_point": _reported_entry_point(self.context, entry_point),
             },
@@ -1245,7 +1290,7 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
             report_user_action(
                 user,
                 "replay_vision_scanner_enabled" if scanner.enabled else "replay_vision_scanner_disabled",
-                lifecycle.scanner_lifecycle_properties(scanner),
+                scanner_lifecycle_properties(scanner),
                 team=team,
                 **source_kwargs,
             )
@@ -1255,7 +1300,7 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
                 user,
                 "replay_vision_scanner_edited",
                 {
-                    **lifecycle.scanner_lifecycle_properties(scanner),
+                    **scanner_lifecycle_properties(scanner),
                     "edited_fields": changed_fields,
                     # Applying a recommendation edits the scanner too, and reports itself as such.
                     "edit_source": "manual",

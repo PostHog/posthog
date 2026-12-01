@@ -8,6 +8,7 @@ from posthog.models import Organization, Team, User
 
 from products.alerts.backend.evaluation.validation import (
     THRESHOLD_BOUNDS_REQUIRED_MESSAGE,
+    config_without_refused_ongoing_flag,
     should_default_check_ongoing_interval,
     validate_alert_config,
     validate_alert_insight_query,
@@ -84,6 +85,16 @@ def validate_alert_write(
             config = {**config, "check_ongoing_interval": True}
             attrs["config"] = config
 
+    # A write that leaves the config alone must not be refused for a flag the insight no longer allows.
+    # A write that sends the flag is still refused below.
+    if "config" not in attrs and (
+        cleared := config_without_refused_ongoing_flag(
+            query, condition, config, threshold_config, calculation_interval, detector_config
+        )
+    ):
+        config = cleared
+        attrs["config"] = config
+
     try:
         validate_evaluation_delay(query, config, evaluation_delay)
         validate_alert_insight_query(
@@ -101,6 +112,7 @@ def validate_alert_write(
             calculation_interval,
             detector_config=detector_config,
             require_threshold_bounds=require_threshold_bounds,
+            reject_ongoing_on_excluded_periods=True,
         )
     except ValueError as e:
         if str(e) == THRESHOLD_BOUNDS_REQUIRED_MESSAGE:
