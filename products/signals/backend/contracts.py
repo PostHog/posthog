@@ -129,6 +129,12 @@ ISSUE_FILTER_SOURCES: frozenset[tuple[str, str]] = frozenset(
 # against, so a later catalog version cannot change what a saved filter means.
 HOGQL_FILTER_KEY = "hogql_filter"
 
+# ── Source filters ──────────────────────────────────────────────────────────────
+# `SignalSourceConfig.config` key holding `{"properties": [...]}`: property filters over the fields the
+# source's emitter reads and the columns of its warehouse table. A record must pass all of them to
+# become a signal. A source with both this key and `hogql_filter` applies both.
+SOURCE_FILTERS_KEY = "filters"
+
 
 class ContractModel(BaseModel):
     # Emitted payloads are validated against these models at the emit boundary; unknown fields are

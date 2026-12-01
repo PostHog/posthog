@@ -11,7 +11,10 @@ from posthog.hogql import ast
 from posthog.hogql.functions.mapping import find_hogql_aggregation, find_hogql_function, find_hogql_posthog_function
 from posthog.hogql.visitor import TraversingVisitor
 
-from products.signals.backend.emission.fetchers.data_warehouse import data_warehouse_record_fetcher
+from products.signals.backend.emission.fetchers.data_warehouse import (
+    applies_filters_in_query,
+    data_warehouse_record_fetcher,
+)
 from products.signals.backend.emission.google_search_console_opportunities import google_search_console_record_fetcher
 from products.signals.backend.emission.registry import (
     _SIGNAL_TABLE_CONFIGS,
@@ -301,3 +304,61 @@ class TestRegisteredConfigsBuildValidHogQL:
             for key, config in configs
         }
         assert {key: names for key, names in not_snake_case.items() if names} == {}
+
+
+# Filterable emitters that select no `id` column and declare no `cursor_id_field`. A capped, filtered batch
+# of one of these can skip rows that share the timestamp of its last row. Give a new emitter a cursor
+# rather than adding it here.
+_FILTERABLE_WITHOUT_CURSOR = frozenset(
+    {
+        "Asana/tasks",
+        "Asknicely/responses",
+        "AwsGuardduty/findings",
+        "AwsInspector/findings",
+        "AwsSecurityHub/findings",
+        "Cronitor/issues",
+        "Cursor/bugbot_reviews",
+        "Decagon/conversations",
+        "Dynamics365/Cases",
+        "Dynatrace/problems",
+        "Dynatrace/security_problems",
+        "Etsy/reviews",
+        "Frill/ideas",
+        "GainsightPx/survey_responses",
+        "Github/code_scanning_alerts",
+        "Github/dependabot_alerts",
+        "Github/secret_scanning_alerts",
+        "GrafanaIRM/incidents",
+        "Hubspot/tickets",
+        "Lacework/alerts",
+        "MicrosoftDefenderCloudApps/alerts",
+        "MonteCarlo/alerts",
+        "Okendo/reviews",
+        "Qualtrics/survey_responses",
+        "Raygun/error_groups",
+        "ServiceNow/incidents",
+        "Sleekplan/Posts",
+        "SonarCloud/issues",
+        "Sonarqube/issues",
+        "SplunkObservabilityCloud/incidents",
+        "Sprig/Responses",
+        "Survicate/responses",
+        "TenableVulnerabilityManagement/vulnerabilities",
+        "TriggerDev/errors",
+        "Typeform/responses",
+        "Usersnap/feedbacks",
+        "Veracode/findings",
+        "Zenduty/incidents",
+    }
+)
+
+
+class TestFilterableEmitters:
+    def test_emitters_without_a_cursor_are_the_listed_ones(self) -> None:
+        without_cursor = {
+            f"{source_type}/{schema_name}"
+            for (source_type, schema_name), config in _SIGNAL_TABLE_CONFIGS.items()
+            if applies_filters_in_query(config) and config.cursor_id is None
+        }
+
+        assert without_cursor == _FILTERABLE_WITHOUT_CURSOR

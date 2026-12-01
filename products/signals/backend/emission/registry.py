@@ -128,6 +128,17 @@ class SignalSourceTableConfig(BaseModel):
         return self
 
     @property
+    def cursor_id(self) -> str | None:
+        """The column that breaks timestamp ties when a filtered fetch pages through a window.
+
+        Falls back to the record's `id` column, so a source that selects it resumes after the exact last
+        row without declaring `cursor_id_field`.
+        """
+        if self.cursor_id_field is not None:
+            return self.cursor_id_field
+        return "id" if "id" in self.fields else None
+
+    @property
     def partition_expression(self) -> str:
         """HogQL for the record time that bounds a fetch window."""
         # toString() keeps the parse valid when the warehouse stored the column as a native timestamp.
@@ -171,6 +182,15 @@ def warehouse_source_types_for(source_product: str, source_type: str) -> set[str
         for (warehouse_source_type, _), config in _SIGNAL_TABLE_CONFIGS.items()
         if (config.source_product, config.source_type) == (source_product, source_type)
     }
+
+
+def signal_configs_for(source_product: str, source_type: str) -> list[SignalSourceTableConfig]:
+    """Every registered config that emits this signal source. One identity can cover several schemas."""
+    return [
+        config
+        for config in _SIGNAL_TABLE_CONFIGS.values()
+        if (config.source_product, config.source_type) == (source_product, source_type)
+    ]
 
 
 def get_signal_source_identity(source_type: str, schema_name: str) -> tuple[str, str] | None:

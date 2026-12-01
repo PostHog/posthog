@@ -9,7 +9,6 @@ import structlog
 from posthog.dataclasses import frozen
 from posthog.models import Team
 
-from products.signals.backend.contracts import HOGQL_FILTER_KEY
 from products.signals.backend.emission.fetchers.data_warehouse import (
     DRAIN_WINDOW_KEY,
     MALFORMED_COUNT_KEY,
@@ -24,7 +23,7 @@ from products.signals.backend.source_filters import (
     pending_window,
     record_fetch_failure,
     record_window_processed,
-    saved_filter_fingerprint,
+    source_config_filter_fingerprint,
 )
 
 logger = structlog.get_logger(__name__)
@@ -67,12 +66,8 @@ def fetch_records(
     raw_last_synced_at: str | None = context.get("last_synced_at")
     last_synced_at = datetime.fromisoformat(raw_last_synced_at) if raw_last_synced_at else None
     source_config = context.get("source_config")
-    filtered = isinstance(source_config, dict) and HOGQL_FILTER_KEY in source_config
-    filter_fingerprint = (
-        saved_filter_fingerprint(source_config[HOGQL_FILTER_KEY])
-        if isinstance(source_config, dict) and filtered
-        else ""
-    )
+    filter_fingerprint = source_config_filter_fingerprint(source_config) or ""
+    filtered = bool(filter_fingerprint)
     stored = pending_window(key)
     pending = stored.start if stored is not None else None
     tracked = filtered or pending is not None

@@ -15,8 +15,15 @@ from posthog.clickhouse.client.connection import ClickHouseUser
 from posthog.clickhouse.workload import Workload
 from posthog.models import Team
 
-from products.signals.backend.contracts import HOGQL_FILTER_KEY, scope_ids_problem
+from products.signals.backend.contracts import HOGQL_FILTER_KEY, SOURCE_FILTERS_KEY, scope_ids_problem
 from products.signals.backend.emission.registry import SignalSourceTableConfig
+from products.signals.backend.source_filter_guard import (
+    SavedSourceFilters,
+    SourceFilterFields,
+    bind_source_filters,
+    emitter_fields,
+    physical_columns,
+)
 from products.signals.backend.source_filters import SavedSourceFilter, saved_filter_predicate
 
 logger = structlog.get_logger(__name__)
@@ -86,7 +93,7 @@ def data_warehouse_record_fetcher(
     where_parts: list[str] = []
     placeholders: dict[str, Any] = {}
     partition_expr = config.partition_expression
-    cursor_id_expr = f"toString({config.cursor_id_field})" if config.cursor_id_field else None
+    cursor_id_expr = f"toString({config.cursor_id})" if config.cursor_id else None
     resume_after_id = context.get(RESUME_AFTER_ID_KEY)
     # Continuous sync — filter records since last sync
     if last_synced_at is not None and resume_after_id and cursor_id_expr:
@@ -111,7 +118,9 @@ def data_warehouse_record_fetcher(
     where_sql = " AND ".join(where_parts)
     fields_sql = ", ".join(config.fields)
     saved_filter = saved_filter_from_source_config(context.get("source_config"))
-    alias_sql = f" AS {FILTER_SOURCE_ALIAS}" if saved_filter is not None else ""
+    source_filters = source_filters_from_source_config(context.get("source_config"))
+    filtered = (saved_filter, source_filters) != (None, None)
+    alias_sql = f" AS {FILTER_SOURCE_ALIAS}" if filtered else ""
     drain = bool(context.get(DRAIN_WINDOW_KEY))
     # Limiting can cause a data loss, as the missed records won't be picked in the next sync, but it's acceptable for the current use case
     order_sql = f"ORDER BY {config.order_by}" if config.order_by else ""
@@ -148,9 +157,9 @@ def data_warehouse_record_fetcher(
         # Internal data-import signal fetcher (no user); bypass warehouse HogQL access control so it
         # can read the source warehouse table.
         filter_context = None
-        if saved_filter is not None:
+        if filtered:
             assert isinstance(parsed, ast.SelectQuery)
-            filter_context = _apply_saved_filter(team, config, table_name, parsed, saved_filter)
+            filter_context = _apply_saved_filters(team, config, table_name, parsed, saved_filter, source_filters)
         if filter_context is None:
             result = execute_hogql_query(
                 query=parsed,
@@ -185,7 +194,7 @@ def data_warehouse_record_fetcher(
         context[WINDOW_CAPPED_KEY] = len(records) >= config.max_records
     if filter_context is None:
         return records
-    passing = [record for record in records if not record.pop(MALFORMED_COLUMN)]
+    passing = [record for record in records if not record.pop(MALFORMED_COLUMN, False)]
     context[MALFORMED_COUNT_KEY] = len(records) - len(passing)
     if len(passing) < len(records):
         logger.warning(
@@ -206,32 +215,55 @@ def saved_filter_from_source_config(source_config: Any) -> SavedSourceFilter | N
     return SavedSourceFilter.from_config(source_config[HOGQL_FILTER_KEY])
 
 
-def _apply_saved_filter(
+def source_filters_from_source_config(source_config: Any) -> SavedSourceFilters | None:
+    """The source's saved property filters. A malformed stored value raises, like a malformed `hogql_filter`."""
+    if not isinstance(source_config, dict) or SOURCE_FILTERS_KEY not in source_config:
+        return None
+    return SavedSourceFilters.from_config(source_config[SOURCE_FILTERS_KEY])
+
+
+def applies_filters_in_query(config: SignalSourceTableConfig) -> bool:
+    """Whether the source's fetcher ANDs saved filters into its query. Other fetchers ignore them."""
+    return config.record_fetcher is data_warehouse_record_fetcher
+
+
+def _apply_saved_filters(
     team: Team,
     config: SignalSourceTableConfig,
     table_name: str,
     parsed: ast.SelectQuery,
-    saved_filter: SavedSourceFilter,
+    saved_filter: SavedSourceFilter | None,
+    source_filters: SavedSourceFilters | None,
 ) -> HogQLContext | None:
-    """AND the saved filter into the parsed query, before its LIMIT, and select a malformed-row marker.
+    """AND the saved filters into the parsed query, before its LIMIT.
 
-    Returns a context that carries the database built here, so the executor does not build a second one,
-    or None when the saved expression is blank and the query is unchanged.
+    A `hogql_filter` also selects a malformed-row marker. Returns a context that carries the database
+    built here, so the executor does not build a second one, or None when the query is unchanged.
     """
     database = Database.create_for(team=team, bypass_warehouse_access_control=True)
-    columns = {
-        name: field for name, field in database.get_table(table_name).fields.items() if isinstance(field, DatabaseField)
-    }
-    predicate = saved_filter_predicate(
-        source_product=config.source_product,
-        source_type=config.source_type,
-        saved=saved_filter,
-        columns=columns,
-        source_alias=FILTER_SOURCE_ALIAS,
-    )
-    if predicate is None:
+    table_fields = database.get_table(table_name).fields
+    predicates: list[ast.Expr] = []
+    if saved_filter is not None:
+        predicate = saved_filter_predicate(
+            source_product=config.source_product,
+            source_type=config.source_type,
+            saved=saved_filter,
+            columns={name: field for name, field in table_fields.items() if isinstance(field, DatabaseField)},
+            source_alias=FILTER_SOURCE_ALIAS,
+        )
+        if predicate is not None:
+            predicates.append(ast.Or(exprs=[predicate.matches, predicate.malformed]))
+            parsed.select = [*parsed.select, ast.Alias(alias=MALFORMED_COLUMN, expr=predicate.malformed)]
+    if source_filters is not None:
+        bound = bind_source_filters(
+            source_filters,
+            SourceFilterFields(emitter_fields=emitter_fields(config.fields), columns=physical_columns(table_fields)),
+            team=team,
+            source_alias=FILTER_SOURCE_ALIAS,
+        )
+        predicates.append(bound.matches)
+    if not predicates:
         return None
-    filtered = ast.Or(exprs=[predicate.matches, predicate.malformed])
-    parsed.where = ast.And(exprs=[parsed.where, filtered]) if parsed.where is not None else filtered
-    parsed.select = [*parsed.select, ast.Alias(alias=MALFORMED_COLUMN, expr=predicate.malformed)]
+    conditions = [parsed.where, *predicates] if parsed.where is not None else predicates
+    parsed.where = conditions[0] if len(conditions) == 1 else ast.And(exprs=conditions)
     return HogQLContext(team_id=team.pk, database=database, bypass_warehouse_access_control=True)

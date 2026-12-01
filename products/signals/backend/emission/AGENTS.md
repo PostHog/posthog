@@ -67,12 +67,16 @@ Each source defines how to fetch records via its `record_fetcher` on the config:
   Declare the key per source in `contracts.SCOPE_CONFIG_KEYS` and read it from there, as `linear_issues.py` does for Linear team ids: the table stays out of `emission/` so the API serializer validates the same key without importing the emitters.
   A saved `hogql_filter` (`contracts.HOGQL_FILTER_KEY`) is bound to the filter catalog version it was saved against and ANDed into the same query before the limit (`source_filters.py`).
   A row with a malformed value in a field the filter uses never passes: the fetcher drops it and logs the count.
+  Saved `filters` (`contracts.SOURCE_FILTERS_KEY`) are property filters over the names in the config's `fields` and the columns the table stores.
+  `source_filter_guard.py` checks them against an allowlist and binds each name to the source table, and the fetcher ANDs the result into the same query before the limit.
+  This query reads with warehouse access control bypassed, so a function or node type goes on that allowlist only when it reads nothing but its own record.
   Unlike a malformed scope list, a saved filter that cannot be read or bound raises, so emission stops rather than reading unfiltered rows.
   The emit activity calls the fetcher through `fetch_window.fetch_records`, which keeps that failed window per warehouse schema: a filtered source's failed fetch stores its window start on `SignalSourceFilterState`, and the next fetch reads from there instead of `last_synced_at`.
   The activity calls `complete_fetch` only after the pipeline succeeds, and it clears the stored window only when the processed window covered it.
   Each failure and success also stores a fingerprint of the saved filter that produced it, so the API's `filter_status` ignores results from a filter since replaced.
   A tracked fetch reads oldest first, so a batch capped at `max_records` moves the stored window to its last row instead of clearing it, and the next fetch continues from there.
-  A config that sets `cursor_id_field` (Linear sets `id`) breaks timestamp ties with that column, so the next fetch resumes after the exact last row; without it, rows that share the last row's timestamp past the cap can be skipped.
+  A tracked fetch breaks timestamp ties with the config's `cursor_id`: its `cursor_id_field`, or its `id` column when it selects one.
+  The next fetch then resumes after the exact last row; without a cursor, rows that share the last row's timestamp past the cap can be skipped.
 - **Grouped warehouse fetcher** (`fetchers/grouped_warehouse.py`) — for high-volume tables that store one row per occurrence (Datadog error spans and logs).
   The generic fetcher has no `GROUP BY`, so it would emit one signal per row.
   The grouped fetcher reads a fixed trailing window of event time (`GROUPED_WINDOW_DAYS`) and ignores `last_synced_at`.

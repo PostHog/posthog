@@ -20,6 +20,8 @@ EARLY = datetime(2026, 1, 1, tzinfo=UTC)
 MIDDLE = datetime(2026, 1, 2, tzinfo=UTC)
 LATE = datetime(2026, 1, 3, tzinfo=UTC)
 FILTERED: dict[str, object] = {"hogql_filter": {}}
+NEW_HOGQL_FILTER = {"expression": "priority = 1", "catalog_version": 1}
+PROPERTY_FILTERS = {"properties": [{"type": "hogql", "key": "priority = 1"}]}
 
 
 class TestReplayWindowStart(SimpleTestCase):
@@ -175,9 +177,17 @@ class TestFetchRecords(BaseTest):
         state = self.state(schema_id)
         assert (state.pending_window_start, state.last_error_code, state.last_malformed_count) == (None, "", 1)
 
-    def test_failure_under_a_new_filter_clears_the_old_filters_success(self) -> None:
+    @parameterized.expand(
+        [
+            ("new_hogql_filter", {"hogql_filter": NEW_HOGQL_FILTER}),
+            ("property_filters_alone", {"filters": PROPERTY_FILTERS}),
+            ("property_filters_added", {**FILTERED, "filters": PROPERTY_FILTERS}),
+        ]
+    )
+    def test_failure_under_a_new_filter_clears_the_old_filters_success(
+        self, _name: str, new_filter: dict[str, object]
+    ) -> None:
         schema_id = uuid4()
-        new_filter = {"hogql_filter": {"expression": "priority = 1", "catalog_version": 1}}
         self.outcomes = [2, RuntimeError("query failed")]
 
         complete_fetch(self.fetch(schema_id, MIDDLE))
@@ -185,11 +195,9 @@ class TestFetchRecords(BaseTest):
             self.fetch(schema_id, LATE, source_config=new_filter)
 
         state = self.state(schema_id)
-        assert (state.last_success_at, state.last_malformed_count, state.filter_fingerprint) == (
-            None,
-            0,
-            saved_filter_fingerprint(new_filter["hogql_filter"]),
-        )
+        assert (state.last_success_at, state.last_malformed_count, state.pending_window_start) == (None, 0, LATE)
+        if set(new_filter) == {"hogql_filter"}:
+            assert state.filter_fingerprint == saved_filter_fingerprint(NEW_HOGQL_FILTER)
 
     def test_completion_keeps_an_earlier_window_stored_after_its_fetch(self) -> None:
         schema_id = uuid4()

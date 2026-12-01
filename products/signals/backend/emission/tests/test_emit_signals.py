@@ -21,7 +21,7 @@ from temporalio.testing import WorkflowEnvironment
 from temporalio.worker import Worker
 
 from posthog.hogql import ast
-from posthog.hogql.database.models import StringDatabaseField
+from posthog.hogql.database.models import LazyJoin, StringDatabaseField
 
 from posthog.exceptions import QuotaLimitExceeded
 from posthog.models import Team
@@ -371,7 +371,17 @@ class TestQueryNewRecords:
 
 
 @pytest.mark.django_db
-def test_saved_filter_applies_before_the_limit_and_drops_malformed_rows() -> None:
+@pytest.mark.parametrize(
+    "source_filters, expected_predicates",
+    [
+        ({}, 1),
+        ({"filters": {"properties": [{"type": "hogql", "key": "id != '3'"}]}}, 2),
+    ],
+    ids=["hogql_filter_alone", "with_property_filters"],
+)
+def test_saved_filter_applies_before_the_limit_and_drops_malformed_rows(
+    source_filters: dict[str, object], expected_predicates: int
+) -> None:
     source = SignalFilterSourceDefinition.objects.create(
         source_product="test_product", source_type="test", adapter_kind="warehouse"
     )
@@ -417,24 +427,89 @@ def test_saved_filter_applies_before_the_limit_and_drops_malformed_rows() -> Non
             context={
                 "table_name": "issues",
                 "extra": {"source_type": "Linear", "schema_name": "issues"},
-                "source_config": {"hogql_filter": saved},
+                "source_config": {"hogql_filter": saved, **source_filters},
             },
         )
 
     assert records == [{"id": 1, "description": "kept"}]
     query = mock_execute.call_args.kwargs["query"]
     assert isinstance(query.limit, ast.Constant) and query.limit.value == 10
-    assert isinstance(query.where.exprs[-1], ast.Or)
+    predicates = query.where.exprs[-expected_predicates:]
+    assert isinstance(predicates[0], ast.Or)
+    assert [predicate.to_hogql() for predicate in predicates[1:]] == [
+        "ifNull(notEquals(signal_filter_source.id, '3'), 0)"
+    ][: expected_predicates - 1]
     assert query.select[-1].alias == "__signal_filter_malformed"
     assert mock_execute.call_args.kwargs["context"].database is database
 
 
-def test_unreadable_saved_filter_stops_the_fetch() -> None:
-    with patch(f"{FETCHER_MODULE_PATH}.execute_hogql_query") as mock_execute, pytest.raises(FilterValidationError):
+def test_source_filters_read_emitter_fields_and_columns_before_the_limit() -> None:
+    database = MagicMock()
+    database.get_table.return_value = MagicMock(
+        fields={"id": StringDatabaseField(name="id"), "body": StringDatabaseField(name="body")}
+    )
+    mock_result = MagicMock()
+    mock_result.columns = ["id", "summary"]
+    mock_result.results = [(1, "kept")]
+
+    with (
+        patch(f"{FETCHER_MODULE_PATH}.Database.create_for", return_value=database),
+        patch(f"{FETCHER_MODULE_PATH}.execute_hogql_query", return_value=mock_result) as mock_execute,
+    ):
+        records = data_warehouse_record_fetcher(
+            team=MagicMock(pk=1),
+            config=_make_config(max_records=10, fields=("id", "JSONExtractString(body, 'summary') AS summary")),
+            context={
+                "table_name": "issues",
+                "extra": {},
+                "source_config": {
+                    "filters": {
+                        "properties": [
+                            {"type": "data_warehouse", "key": "summary", "operator": "is_set"},
+                            {"type": "hogql", "key": "id != '3'"},
+                        ]
+                    }
+                },
+            },
+        )
+
+    assert records == [{"id": 1, "summary": "kept"}]
+    query = mock_execute.call_args.kwargs["query"]
+    assert isinstance(query.limit, ast.Constant) and query.limit.value == 10
+    assert query.where.exprs[-1].to_hogql() == (
+        "ifNull(and(notEquals(JSONExtractString(signal_filter_source.body, 'summary'), NULL), "
+        "notEquals(signal_filter_source.id, '3')), 0)"
+    )
+    assert mock_execute.call_args.kwargs["context"].database is database
+
+
+@pytest.mark.parametrize(
+    "source_config",
+    [
+        {"hogql_filter": "true"},
+        {"filters": "true"},
+        {"filters": {"properties": [{"type": "hogql", "key": "missing_column = 1"}]}},
+        {"filters": {"properties": [{"type": "hogql", "key": "joined.id = 1"}]}},
+    ],
+    ids=["hogql_filter_shape", "filters_shape", "column_the_table_lacks", "join_on_the_table"],
+)
+def test_unreadable_saved_filter_stops_the_fetch(source_config: dict[str, object]) -> None:
+    database = MagicMock()
+    database.get_table.return_value = MagicMock(
+        fields={
+            "id": StringDatabaseField(name="id"),
+            "joined": LazyJoin(resolver="persons", join_table="persons", from_field=["id"]),
+        }
+    )
+    with (
+        patch(f"{FETCHER_MODULE_PATH}.Database.create_for", return_value=database),
+        patch(f"{FETCHER_MODULE_PATH}.execute_hogql_query") as mock_execute,
+        pytest.raises(FilterValidationError),
+    ):
         data_warehouse_record_fetcher(
             team=MagicMock(pk=1),
             config=_make_config(),
-            context={"table_name": "issues", "extra": {}, "source_config": {"hogql_filter": "true"}},
+            context={"table_name": "issues", "extra": {}, "source_config": source_config},
         )
     mock_execute.assert_not_called()
 

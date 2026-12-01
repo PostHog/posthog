@@ -18,6 +18,7 @@ from posthog.dataclasses import frozen
 from posthog.models.scoping.manager import resolve_effective_team_id
 from posthog.ph_client import feature_enabled_or_false
 
+from products.signals.backend.contracts import HOGQL_FILTER_KEY, SOURCE_FILTERS_KEY
 from products.signals.backend.filter_catalog_schema import CatalogBundle
 from products.signals.backend.filter_expression import FilterExpression, FilterValidationError
 from products.signals.backend.filter_recipes import FilterPredicate, WarehouseFilterBindings
@@ -74,7 +75,7 @@ def writes_open(
     return rollout_state == SignalFilterSourceDefinition.RolloutState.INTERNAL and internal_flag_enabled
 
 
-def _internal_flag_enabled(organization_id: str) -> bool:
+def source_filters_flag_enabled(organization_id: str) -> bool:
     try:
         return feature_enabled_or_false(
             SOURCE_FILTERS_FLAG,
@@ -114,7 +115,7 @@ def writable_sources(
         definitions = definitions.filter(source_product=source_product, source_type=source_type)
     sources = list(definitions)
     needs_flag = any(source.rollout_state == SignalFilterSourceDefinition.RolloutState.INTERNAL for source in sources)
-    internal_flag_enabled = needs_flag and _internal_flag_enabled(organization_id)
+    internal_flag_enabled = needs_flag and source_filters_flag_enabled(organization_id)
     writable: list[WritableSource] = []
     for source in sources:
         catalog_version = source.active_catalog_version
@@ -243,6 +244,20 @@ def saved_filter_fingerprint(raw: object) -> str:
     """A stable hash of the saved `hogql_filter` value, expression and catalog version included."""
     encoded = json.dumps(raw, sort_keys=True, separators=(",", ":"), default=str)
     return hashlib.sha256(encoded.encode()).hexdigest()
+
+
+def source_config_filter_fingerprint(source_config: object) -> str | None:
+    """A stable hash of the filters a source config saves, or None when it saves none."""
+    if not isinstance(source_config, dict):
+        return None
+    saved = {key: source_config[key] for key in (HOGQL_FILTER_KEY, SOURCE_FILTERS_KEY) if key in source_config}
+    if not saved:
+        return None
+    # A lone `hogql_filter` keeps the hash of its value alone, which is what the state rows written
+    # before `filters` existed hold.
+    if set(saved) == {HOGQL_FILTER_KEY}:
+        return saved_filter_fingerprint(saved[HOGQL_FILTER_KEY])
+    return saved_filter_fingerprint(saved)
 
 
 def record_fetch_failure(
