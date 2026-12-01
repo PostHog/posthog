@@ -20,6 +20,7 @@ export function useDashboardActions(): MenuAction[] {
         disabledReasonFor,
         onEdit,
         downloadImage,
+        downloadAllTabsImage,
         copyImage,
         downloadingImage,
         dashboardActions,
@@ -53,6 +54,7 @@ export function useDashboardActions(): MenuAction[] {
                 making: downloadingImage,
                 download: (format) => downloadImage(format),
                 copy: () => copyImage(),
+                downloadAll: gridTabs(dashboard).length > 1 ? downloadAllTabsImage : undefined,
             })
         )
         const appearance = showAction(
@@ -82,6 +84,7 @@ export function useDashboardActions(): MenuAction[] {
         downloadLabel,
         copyLabel,
         downloadImage,
+        downloadAllTabsImage,
         copyImage,
         downloadingImage,
         dashboardActions,
