@@ -381,6 +381,22 @@ class TestMirrorIntegrationRowTask(BaseTest):
         )
         assert _metric("integrations_mirror_lag_seconds_count") == lag_before + (1 if sent else 0)
 
+    def test_a_row_delete_is_sent_with_the_flag_off(self) -> None:
+        legacy_id = self._gone_id()
+        self.kinds = frozenset()
+
+        self._run(legacy_id, deleted=True)
+
+        assert self._sent_rows() == [{"legacy_id": legacy_id, "deleted": True, "kind": "slack", "tombstone": True}]
+
+    def test_the_flag_gates_the_current_kind_of_the_row_not_the_queued_one(self) -> None:
+        row = self._row(kind="github")
+        self.kinds = frozenset({"slack"})
+
+        self._run(row.id)
+
+        assert self.stub.mirror_bodies == []
+
     def test_a_delete_for_a_gone_team_is_sent_with_the_flag_off(self) -> None:
         legacy_id = self._gone_id()
         self.kinds = frozenset()

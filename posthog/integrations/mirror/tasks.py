@@ -16,7 +16,6 @@ from celery.utils.time import get_exponential_backoff_interval
 from posthog.celery_queues import CeleryQueue
 from posthog.integrations.backend.service_transport import IntegrationServiceUnavailable
 from posthog.integrations.mirror.client import CONCURRENT_WRITE, MirrorClient, MirrorOrigin, MirrorOutcome, MirrorResult
-from posthog.integrations.mirror.gate import mirror_allowed
 from posthog.integrations.mirror.metrics import (
     FAILED,
     MIRROR_LAG,
@@ -25,6 +24,7 @@ from posthog.integrations.mirror.metrics import (
     MIRROR_TASK_RETRIES,
 )
 from posthog.integrations.mirror.snapshot import MirrorRow, MirrorUpsert, RefusedRow, read_snapshot
+from posthog.integrations.rollout import dual_write_enabled
 from posthog.scoping_audit import skip_team_scope_audit
 
 logger = structlog.get_logger(__name__)
@@ -58,13 +58,14 @@ def mirror_row(
 
     When the service loses a race on that row, the result is the holder's retryable result.
     Raises `RefusedRow` for a row that the task must not send. Returns a `dual_write_off` result, and sends
-    nothing, when the rollout flag is off for the team and kind.
+    nothing, for an upsert of a kind that the rollout flag does not cover for the team. A delete is always sent.
     """
-    if not mirror_allowed(team_id, kind):
-        MIRROR_ROWS.labels(kind=kind, outcome=MirrorOutcome.DUAL_WRITE_OFF.value).inc()
+    row = read_snapshot(team_id=team_id, kind=kind, legacy_id=legacy_id)
+    # The current kind of the row, not the queued one: the kind can change before the task runs.
+    if isinstance(row, MirrorUpsert) and not dual_write_enabled(team_id, row.kind):
+        MIRROR_ROWS.labels(kind=row.kind, outcome=MirrorOutcome.DUAL_WRITE_OFF.value).inc()
         return MirrorResult(legacy_id=legacy_id, outcome=MirrorOutcome.DUAL_WRITE_OFF)
     client = client or MirrorClient()
-    row = read_snapshot(team_id=team_id, kind=kind, legacy_id=legacy_id)
     result = _send(client, team_id, row, origin)
     if (
         isinstance(row, MirrorUpsert)

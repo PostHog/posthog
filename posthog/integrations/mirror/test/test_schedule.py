@@ -1,3 +1,4 @@
+from contextlib import nullcontext
 from typing import Any
 
 from posthog.test.base import BaseTest
@@ -11,6 +12,7 @@ from parameterized import parameterized
 from prometheus_client import REGISTRY
 
 from posthog.integrations import IntegrationManager, IntegrationPatch, rollout
+from posthog.integrations.mirror.schedule import _enqueue
 from posthog.integrations.mirror.tasks import mirror_integration_row
 from posthog.models import Team
 from posthog.models.integration import Integration
@@ -112,6 +114,21 @@ class TestScheduleMirror(BaseTest):
         assert count == 2
         assert sorted(self._sent()) == sorted((row.team_id, "github", row.id, False) for row in changed)
 
+    def test_update_by_external_id_looks_up_the_flag_once_for_all_teams(self) -> None:
+        teams = [Team.objects.create(organization=self.organization, name=f"Team {index}") for index in range(3)]
+        for team in teams:
+            self._create(team=team, kind="github", integration_id="gh-1", config={"a": 0})
+
+        with self.captureOnCommitCallbacks() as callbacks:
+            IntegrationManager.github.oauth.update_by_external_id("gh-1", IntegrationPatch(config_patch={"a": 1}))
+        mirror_callbacks = [callback for callback in callbacks if getattr(callback, "func", None) is _enqueue]
+        with self.assertNumQueries(1):
+            for callback in mirror_callbacks:
+                callback()
+
+        assert len(mirror_callbacks) == 1
+        assert len(self.enqueued) == 3
+
     @parameterized.expand(
         [
             ("flag_off", frozenset(), False),
@@ -129,6 +146,22 @@ class TestScheduleMirror(BaseTest):
             row = Integration.objects.create(team=self.team, kind="slack")
 
         assert self._sent() == ([(self.team.id, "slack", row.id, False)] if enqueued else [])
+
+    @parameterized.expand([("flag_off",), ("flag_lookup_fails",)])
+    def test_delete_enqueues_whatever_the_flag_says(self, name: str) -> None:
+        row = self._create()
+        legacy_id = row.id
+        self.kinds = frozenset()
+
+        with (
+            patch.object(rollout, "_load_teams", side_effect=OperationalError("connection lost"))
+            if name == "flag_lookup_fails"
+            else nullcontext(),
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            row.delete()
+
+        assert self._sent() == [(self.team.id, "slack", legacy_id, True)]
 
     def test_rollback_enqueues_nothing(self) -> None:
         with self.captureOnCommitCallbacks(execute=True) as callbacks:
