@@ -203,14 +203,16 @@ def record_last_slack_message_at(*, team_id: int, account_id: str | UUID, timest
     Raises `InvalidCustomPropertyValue` when the team already has a property under the canonical
     name with a non-datetime type.
     """
-    definition, _ = CustomPropertyDefinition.objects.for_team(team_id).get_or_create(
-        team_id=team_id,
-        name=CANONICAL_LAST_SLACK_MESSAGE_AT,
-        defaults={
-            "display_type": DisplayType.DATETIME,
-            "key": lambda: get_available_custom_property_key(team_id, CANONICAL_LAST_SLACK_MESSAGE_AT),
-        },
-    )
+    definition = CustomPropertyDefinition.objects.for_team(team_id).filter(name=CANONICAL_LAST_SLACK_MESSAGE_AT).first()
+    if definition is None:
+        definition, _ = CustomPropertyDefinition.objects.for_team(team_id).get_or_create(
+            team_id=team_id,
+            name=CANONICAL_LAST_SLACK_MESSAGE_AT,
+            defaults={
+                "display_type": DisplayType.DATETIME,
+                "key": get_available_custom_property_key(team_id, CANONICAL_LAST_SLACK_MESSAGE_AT),
+            },
+        )
     for _attempt in range(_LAST_SLACK_MESSAGE_WRITE_ATTEMPTS):
         try:
             with _guard_value(team_id=team_id, account_id=account_id, definition_id=definition.id) as using:
