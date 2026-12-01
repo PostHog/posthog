@@ -2295,7 +2295,7 @@ class TestTracingQueryStatusRetrieval(APIBaseTest):
         self, _name: str, reader_restricted: bool, submitter_restricted: bool, recorded: bool, expected: int
     ):
         self.organization.available_product_features = [
-            *self.organization.available_product_features,
+            *(self.organization.available_product_features or []),
             {"key": AvailableFeature.PROPERTY_ACCESS_CONTROL, "name": AvailableFeature.PROPERTY_ACCESS_CONTROL},
         ]
         self.organization.save()
