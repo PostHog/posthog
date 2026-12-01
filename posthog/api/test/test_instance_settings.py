@@ -163,7 +163,7 @@ class TestInstanceSettings(APIBaseTest):
 
         # Check an editable attribute
         for item in json_response["results"]:
-            if item["key"] == "AUTO_START_ASYNC_MIGRATIONS":
+            if item["key"] == "GROWTH_SIGNUP_ENRICHMENT_ENABLED":
                 self.assertEqual(item["editable"], True)
 
             if item["key"] == "EMAIL_HOST_PASSWORD":
@@ -171,15 +171,15 @@ class TestInstanceSettings(APIBaseTest):
                 self.assertEqual(item["value"], "")
 
     def test_can_retrieve_setting(self):
-        response = self.client.get(f"/api/instance_settings/AUTO_START_ASYNC_MIGRATIONS")
+        response = self.client.get(f"/api/instance_settings/GROWTH_SIGNUP_ENRICHMENT_ENABLED")
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         json_response = response.json()
 
-        self.assertEqual(json_response["key"], "AUTO_START_ASYNC_MIGRATIONS")
+        self.assertEqual(json_response["key"], "GROWTH_SIGNUP_ENRICHMENT_ENABLED")
         self.assertEqual(json_response["value"], False)
         self.assertEqual(
             json_response["description"],
-            "Whether the earliest unapplied async migration should be triggered automatically on server startup.",
+            "Kill switch for signup enrichment (products/growth/backend/enrichment): dispatch at signup, the daily re-enrichment sweep, and the recovery backfill. Every pod reads this row, so it is the one per-region toggle.",
         )
         self.assertEqual(json_response["value_type"], "bool")
         self.assertEqual(json_response["editable"], True)
@@ -215,7 +215,7 @@ class TestInstanceSettings(APIBaseTest):
             self.permission_denied_response("You are not a staff user, contact your instance admin."),
         )
 
-        response = self.client.get(f"/api/instance_settings/AUTO_START_ASYNC_MIGRATIONS")
+        response = self.client.get(f"/api/instance_settings/GROWTH_SIGNUP_ENRICHMENT_ENABLED")
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
         self.assertEqual(
             response.json(),
@@ -224,7 +224,7 @@ class TestInstanceSettings(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("AUTO_START_ASYNC_MIGRATIONS", False, True),
+            ("GROWTH_SIGNUP_ENRICHMENT_ENABLED", False, True),
             ("CLICKHOUSE_HOGQL_USE_NEW_EVENTS_SCHEMA_TEAMS", "", "2"),
         ]
     )
@@ -320,7 +320,7 @@ class TestInstanceSettings(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("AUTO_START_ASYNC_MIGRATIONS", False, True),
+            ("GROWTH_SIGNUP_ENRICHMENT_ENABLED", False, True),
             ("CLICKHOUSE_HOGQL_USE_NEW_EVENTS_SCHEMA_TEAMS", "", "2"),
         ]
     )
@@ -340,7 +340,7 @@ class TestInstanceSettings(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("bool", "AUTO_START_ASYNC_MIGRATIONS", False, True),
+            ("bool", "GROWTH_SIGNUP_ENRICHMENT_ENABLED", False, True),
             ("int", "GROWTH_ICP_REENRICH_DAILY_CAP", 500, 600),
             ("string", "GITHUB_APP_SLUG", "", "posthog-app"),
         ]
@@ -462,7 +462,7 @@ class TestInstanceSettings(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("bool", "AUTO_START_ASYNC_MIGRATIONS", True),
+            ("bool", "GROWTH_SIGNUP_ENRICHMENT_ENABLED", True),
             ("int", "GROWTH_ICP_REENRICH_DAILY_CAP", 500),
             ("string", "GITHUB_APP_SLUG", "posthog-app"),
         ]
@@ -486,7 +486,7 @@ class TestInstanceSettings(APIBaseTest):
 
     @patch("posthog.api.instance_settings.is_impersonated", return_value=True)
     def test_update_logs_impersonation(self, _mock_is_impersonated):
-        response = self.client.patch(f"/api/instance_settings/AUTO_START_ASYNC_MIGRATIONS", {"value": True})
+        response = self.client.patch(f"/api/instance_settings/GROWTH_SIGNUP_ENRICHMENT_ENABLED", {"value": True})
         self.assertEqual(response.status_code, status.HTTP_200_OK)
 
         log = self._instance_setting_logs().order_by("-created_at").first()
@@ -500,7 +500,7 @@ class TestInstanceSettings(APIBaseTest):
         self._clear_user_org()
         initial_count = self._instance_setting_logs().count()
 
-        response = self.client.patch(f"/api/instance_settings/AUTO_START_ASYNC_MIGRATIONS", {"value": True})
+        response = self.client.patch(f"/api/instance_settings/GROWTH_SIGNUP_ENRICHMENT_ENABLED", {"value": True})
         self.assertEqual(response.status_code, status.HTTP_200_OK)
 
         logs = self._instance_setting_logs()
@@ -515,9 +515,9 @@ class TestInstanceSettings(APIBaseTest):
         self.user.organization_memberships.all().delete()
         initial_count = self._instance_setting_logs().count()
 
-        response = self.client.patch(f"/api/instance_settings/AUTO_START_ASYNC_MIGRATIONS", {"value": True})
+        response = self.client.patch(f"/api/instance_settings/GROWTH_SIGNUP_ENRICHMENT_ENABLED", {"value": True})
         self.assertEqual(response.status_code, status.HTTP_200_OK)
 
         # The setting itself must still be persisted; only the audit row is skipped.
-        self.assertEqual(get_instance_setting("AUTO_START_ASYNC_MIGRATIONS"), True)
+        self.assertEqual(get_instance_setting("GROWTH_SIGNUP_ENRICHMENT_ENABLED"), True)
         self.assertEqual(self._instance_setting_logs().count(), initial_count)

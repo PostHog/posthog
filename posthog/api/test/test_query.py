@@ -39,6 +39,11 @@ from posthog.schema import (
 )
 
 from posthog.hogql.constants import LimitContext
+from posthog.hogql.database.database import (
+    NO_PRODUCT_ACCESS_LABEL_VALUE,
+    PRODUCT_ACCESS_QUERY_STATUS_LABEL_PREFIX,
+    SHARED_LINK_QUERY_STATUS_LABEL_PREFIX,
+)
 
 from posthog.api.query import (
     CONCURRENCY_LIMIT_RETRY_AFTER_SECONDS,
@@ -65,6 +70,8 @@ from posthog.query_scan.flag import QueryScanFlag, QueryScanMode
 from posthog.query_scan.test.slots import stored_slot
 
 from products.access_control.backend.models.access_control import AccessControl
+from products.dashboards.backend.models.dashboard import Dashboard
+from products.dashboards.backend.models.dashboard_tile import DashboardTile
 from products.event_definitions.backend.models.property_definition import PropertyDefinition, PropertyType
 from products.experiments.backend.facade.warehouse_native_access import WAREHOUSE_NATIVE_QUERY_STATUS_LABEL_PREFIX
 from products.managed_warehouse.backend.facade.query_labels import (
@@ -1215,7 +1222,10 @@ class TestQuery(ClickhouseTestMixin, APIBaseTest):
                         "insight_id": mock.ANY,
                         "dashboard_id": mock.ANY,
                         "query_progress": None,
-                        "labels": None,
+                        "labels": [
+                            f"{PRODUCT_ACCESS_QUERY_STATUS_LABEL_PREFIX}{resource}"
+                            for resource in ("logs", "metrics", "tracing")
+                        ],
                         "cache_key": None,
                         "query_scan": None,
                     }
@@ -2147,7 +2157,7 @@ class TestTracingQueryStatusRetrieval(APIBaseTest):
         self.organization_membership.level = OrganizationMembership.Level.MEMBER
         self.organization_membership.save()
 
-    def _retrieve(self, headers: dict[str, str] | None = None, params: str = ""):
+    def _retrieve_a_userless_span_run(self, headers: dict[str, str] | None = None, params: str = ""):
         # A plain HogQL read carries no tracing label when enqueued. The worker runs it userless, the way
         # it runs a project secret key's query, so only what the run read can gate the result.
         QueryStatusManager("q1", self.team.id).store_query_status(QueryStatus(id="q1", team_id=self.team.id))
@@ -2156,16 +2166,35 @@ class TestTracingQueryStatusRetrieval(APIBaseTest):
             execute_process_query(self.team.id, None, "q1", query_json, LimitContext.QUERY_ASYNC)
         return self.client.get(f"/api/projects/{self.team.id}/query/q1/{params}", headers=headers or {})
 
+    def _retrieve(
+        self,
+        headers: dict[str, str] | None = None,
+        params: str = "",
+        labels: list[str] | None = None,
+        insight_id: int | None = None,
+    ):
+        query_status = QueryStatus(
+            id="q1",
+            team_id=self.team.id,
+            complete=True,
+            labels=labels if labels is not None else ["tracing-spans"],
+            insight_id=insight_id,
+        )
+        with patch("posthog.api.query.get_query_status", return_value=query_status):
+            return self.client.get(f"/api/projects/{self.team.id}/query/q1/{params}", headers=headers or {})
+
     def test_a_span_result_is_not_readable_through_a_share_link(self):
         AccessControl.objects.create(resource="tracing", team=self.team, access_level="viewer")
         share = SharingConfiguration.objects.create(team=self.team, enabled=True)
         self.client.logout()
-        assert self._retrieve(params=f"?sharing_access_token={share.access_token}").status_code == 403
+        assert (
+            self._retrieve_a_userless_span_run(params=f"?sharing_access_token={share.access_token}").status_code == 403
+        )
 
     @parameterized.expand([("none", 403), ("viewer", 200)])
     def test_a_span_result_is_readable_only_with_tracing_access(self, access_level: str, expected: int):
         AccessControl.objects.create(resource="tracing", team=self.team, access_level=access_level)
-        assert self._retrieve().status_code == expected
+        assert self._retrieve_a_userless_span_run().status_code == expected
 
     def test_a_scoped_key_needs_the_tracing_scope_to_read_spans_through_an_insight(self):
         AccessControl.objects.create(resource="tracing", team=self.team, access_level="viewer")
@@ -2237,8 +2266,90 @@ class TestTracingQueryStatusRetrieval(APIBaseTest):
         if not allowed:
             assert "posthog.trace_spans" in (query_status.error_message or "")
 
+    @parameterized.expand(
+        [
+            ("logs", "none", 403),
+            ("logs", "viewer", 200),
+            ("tracing", "none", 403),
+            ("metrics", "none", 403),
+        ]
+    )
+    def test_a_sql_result_over_product_tables_needs_product_access(
+        self, resource: str, access_level: str, expected: int
+    ):
+        AccessControl.objects.create(resource=resource, team=self.team, access_level=access_level)
+        response = self._retrieve(labels=[f"{PRODUCT_ACCESS_QUERY_STATUS_LABEL_PREFIX}{resource}"])
+        assert response.status_code == expected
+
+    @parameterized.expand(
+        [
+            # A member's run of the shared insight isn't the share's own result.
+            ("product_result_of_the_shared_insight", "product", True, 403),
+            ("own_share_result_of_the_shared_insight", "own_share", True, 200),
+            ("product_result_of_another_insight", "product", False, 403),
+            ("unlabelled_result_of_another_share", "none", False, 403),
+            ("result_this_share_computed", "own_share", False, 200),
+        ]
+    )
+    def test_a_share_link_reads_only_its_own_results(
+        self, _name: str, labels_kind: str, same_insight: bool, expected: int
+    ):
+        insight = Insight.objects.create(team=self.team)
+        share = SharingConfiguration.objects.create(team=self.team, insight=insight, enabled=True)
+        labels = {
+            "product": [f"{PRODUCT_ACCESS_QUERY_STATUS_LABEL_PREFIX}logs"],
+            "none": [],
+            "own_share": [f"{SHARED_LINK_QUERY_STATUS_LABEL_PREFIX}{share.pk}"],
+        }[labels_kind]
+        self.client.logout()
+        response = self._retrieve(
+            params=f"?sharing_access_token={share.access_token}",
+            labels=labels,
+            insight_id=insight.pk if same_insight else None,
+        )
+        assert response.status_code == expected
+
+    @parameterized.expand(
+        [("insight_still_on_the_dashboard", True, 200), ("insight_removed_from_the_dashboard", False, 403)]
+    )
+    def test_a_dashboard_share_reads_its_result_only_while_the_insight_is_on_it(
+        self, _name: str, keep_tile: bool, expected: int
+    ):
+        dashboard = Dashboard.objects.create(team=self.team)
+        insight = Insight.objects.create(team=self.team)
+        tile = DashboardTile.objects.create(dashboard=dashboard, insight=insight)
+        share = SharingConfiguration.objects.create(team=self.team, dashboard=dashboard, enabled=True)
+        if not keep_tile:
+            tile.delete()
+        self.client.logout()
+        response = self._retrieve(
+            params=f"?sharing_access_token={share.access_token}",
+            labels=[f"{SHARED_LINK_QUERY_STATUS_LABEL_PREFIX}{share.pk}"],
+            insight_id=insight.pk,
+        )
+        assert response.status_code == expected
+
+    def test_a_member_cannot_read_a_result_a_share_link_computed(self):
+        share = SharingConfiguration.objects.create(team=self.team, enabled=True)
+        labels = [
+            f"{SHARED_LINK_QUERY_STATUS_LABEL_PREFIX}{share.pk}",
+            *(f"{PRODUCT_ACCESS_QUERY_STATUS_LABEL_PREFIX}{resource}" for resource in ("logs", "metrics", "tracing")),
+        ]
+        assert self._retrieve(labels=labels).status_code == 403
+
+    def test_a_member_with_no_product_access_reads_their_own_result(self):
+        for resource in ("logs", "tracing", "metrics"):
+            AccessControl.objects.create(resource=resource, team=self.team, access_level="none")
+        labels = [f"{PRODUCT_ACCESS_QUERY_STATUS_LABEL_PREFIX}{NO_PRODUCT_ACCESS_LABEL_VALUE}"]
+        assert self._retrieve(labels=labels).status_code == 200
+
+    @parameterized.expand([("none", 403), ("viewer", 200)])
+    def test_a_result_without_product_labels_needs_every_product(self, access_level: str, expected: int):
+        AccessControl.objects.create(resource="logs", team=self.team, access_level=access_level)
+        assert self._retrieve(labels=[]).status_code == expected
+
     @parameterized.expand([(["query:read"], 403), (["query:read", "tracing:read"], 200)])
     def test_a_span_result_needs_the_tracing_scope(self, scopes: list[str], expected: int):
         value = generate_random_token_personal()
         PersonalAPIKey.objects.create(label="spans", user=self.user, secure_value=hash_key_value(value), scopes=scopes)
-        assert self._retrieve({"Authorization": f"Bearer {value}"}).status_code == expected
+        assert self._retrieve_a_userless_span_run({"Authorization": f"Bearer {value}"}).status_code == expected

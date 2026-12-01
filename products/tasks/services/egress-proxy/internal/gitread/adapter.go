@@ -24,7 +24,7 @@ var (
 	repositoryName    = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,100}$`)
 )
 
-const maxRequestBytes = 1 << 20
+const maxRequestBytes = 4 << 20
 
 type LookupRequest struct {
 	Identity   identity.Registration

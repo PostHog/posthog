@@ -8,7 +8,7 @@ from urllib.parse import urlencode
 import requests
 from structlog.types import FilteringBoundLogger
 
-from products.warehouse_sources.sources.render.settings import RENDER_ENDPOINTS, RenderEndpointConfig
+from products.warehouse_sources.sources.render.settings import RENDER_ENDPOINTS, ParentExclusion, RenderEndpointConfig
 from products.warehouse_sources.sources.sdk import (
     ResumableSourceManager,
     RetryableHTTPError,
@@ -156,8 +156,13 @@ def _fetch_page(
     data = response.json()
     if response_list_key and isinstance(data, dict):
         data = data.get(response_list_key) or []
+    if data is None:
+        # Unverified: Render's spec documents an array, and `/workflows` has answered a 200 with
+        # some other shape. We assume a JSON `null` means an empty listing, as an empty Go slice
+        # serializes to `null`. Any other shape still raises below with its type in the message.
+        return []
     if not isinstance(data, list):
-        raise ValueError(f"Render API returned a non-list response for url={url}")
+        raise ValueError(f"Render API returned a non-list response ({type(data).__name__}) for url={url}")
     return data
 
 
@@ -327,6 +332,12 @@ def _iter_parent_rows(
         yield from rows
 
 
+def _excludes_parent(row: dict[str, Any], exclude_parent_when: ParentExclusion | None) -> bool:
+    if exclude_parent_when is None:
+        return False
+    return row.get(exclude_parent_when.field) == exclude_parent_when.value
+
+
 def _get_top_level_rows(
     session: requests.Session,
     headers: dict[str, str],
@@ -366,7 +377,9 @@ def _get_fan_out_rows(
     assert config.parent is not None
     parent_config = RENDER_ENDPOINTS[config.parent]
     parents = [
-        (row["id"], row) for row in _iter_parent_rows(session, headers, logger, parent_config, owner_id) if "id" in row
+        (row["id"], row)
+        for row in _iter_parent_rows(session, headers, logger, parent_config, owner_id)
+        if "id" in row and not _excludes_parent(row, config.exclude_parent_when)
     ]
 
     # Resolve the saved parent-ID bookmark to the slice of parents still to process. If the
