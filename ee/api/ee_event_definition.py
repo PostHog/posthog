@@ -91,10 +91,10 @@ class DefinitionMetadataFieldsSerializer(serializers.Serializer):
 class EnterpriseEventDefinitionSerializer(
     QueryUsageFieldMixin, TaggedItemSerializerMixin, DefinitionMetadataFieldsSerializer, serializers.ModelSerializer
 ):
-    owner = serializers.PrimaryKeyRelatedField(
-        queryset=User.objects.all(),
+    owner = serializers.IntegerField(
         allow_null=True,
         required=False,
+        write_only=True,
         help_text="ID of the user responsible for the event. Null removes the owner.",
     )
     created_by = UserBasicSerializer(read_only=True)
@@ -173,16 +173,21 @@ class EnterpriseEventDefinitionSerializer(
 
         return extra_kwargs
 
-    def validate_owner(self, value):
+    def validate_owner(self, value: int | None) -> User | None:
         if value is None:
-            return value
+            return None
         view = self.context.get("view")
         organization_id = getattr(view, "organization_id", None) if view else None
         if organization_id is None:
             raise serializers.ValidationError("Cannot assign owner without organization context")
-        if not OrganizationMembership.objects.filter(organization_id=organization_id, user=value).exists():
+        membership = (
+            OrganizationMembership.objects.filter(organization_id=organization_id, user_id=value)
+            .select_related("user")
+            .first()
+        )
+        if membership is None:
             raise serializers.ValidationError("Owner must be a member of this organization")
-        return value
+        return membership.user
 
     def validate_name(self, value):
         # For creation, check if event definition with this name already exists
