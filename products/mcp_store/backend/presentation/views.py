@@ -77,6 +77,7 @@ from ..oauth import (
     exchange_oauth_token,
     generate_pkce,
     oauth_resource,
+    oauth_response_issuer_problem,
     provider_authorize_params,
     register_dcr_client,
     requested_oauth_scopes,
@@ -158,6 +159,8 @@ def _create_oauth_state(
     pkce_verifier: str = "",
     template: MCPServerTemplate | None = None,
     web_return_path: str = "",
+    *,
+    metadata: dict,
 ) -> MCPOAuthState:
     # Ties the state to the initiating user. Only that user can consume it; prevents OAuth CSRF/session fixation.
     return MCPOAuthState.objects.create(
@@ -169,6 +172,9 @@ def _create_oauth_state(
         posthog_code_callback_url=posthog_code_callback_url,
         web_return_path=web_return_path,
         pkce_verifier=pkce_verifier,
+        expected_oauth_issuer=metadata.get("issuer") or "",
+        oauth_response_issuer_required=metadata.get("authorization_response_iss_parameter_supported") is True,
+        expected_token_endpoint=metadata.get("token_endpoint") or "",
         expires_at=timezone.now() + timedelta(seconds=OAUTH_STATE_MAX_AGE_SECONDS),
         created_by=cast(User, request.user),
     )
@@ -1603,6 +1609,7 @@ class MCPServerInstallationViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet
             pkce_verifier=pkce.code_verifier,
             template=template,
             web_return_path=data.get("return_path", ""),
+            metadata=metadata,
         )
 
         try:
@@ -1881,6 +1888,7 @@ class MCPServerInstallationViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet
             pkce_verifier=pkce.code_verifier,
             template=None,
             web_return_path=(gateway_options or {}).get("return_path", ""),
+            metadata=metadata,
         )
 
         try:
@@ -2028,6 +2036,7 @@ class MCPServerInstallationViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet
             pkce_verifier=pkce.code_verifier,
             template=template,
             web_return_path=web_return_path,
+            metadata=metadata,
         )
         try:
             authorize_url = self._build_authorize_url_from_metadata(
@@ -2119,6 +2128,7 @@ class MCPServerInstallationViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet
             pkce_verifier=pkce.code_verifier,
             template=None,
             web_return_path=web_return_path,
+            metadata=metadata,
         )
         try:
             authorize_url = self._build_authorize_url_from_metadata(
@@ -2377,6 +2387,29 @@ class MCPOAuthRedirectViewSet(viewsets.ViewSet):
         server_name = template.name if template else _installation_name(installation)
         server_identifier = str(template.id) if template else str(installation.id)
 
+        enforce_issuer = settings.MCP_STORE_ENFORCE_OAUTH_RESPONSE_ISSUER
+        issuer_problem = oauth_response_issuer_problem(
+            oauth_state.expected_oauth_issuer,
+            oauth_state.oauth_response_issuer_required,
+            request.query_params.getlist("iss"),
+        )
+        if issuer_problem:
+            logger.warning(
+                "mcp_oauth_response_issuer_invalid",
+                reason=issuer_problem,
+                enforced=enforce_issuer,
+                installation_id=installation.id,
+                template_id=template.id if template else None,
+            )
+            if enforce_issuer:
+                return self._build_oauth_redirect(
+                    install_source,
+                    installation,
+                    error="Could not verify the OAuth response. Reconnect the server and try again.",
+                    posthog_code_callback_url=posthog_code_callback_url,
+                    web_return_path=web_return_path,
+                )
+
         error = request.query_params.get("error")
         if error:
             logger.warning("OAuth redirect: provider error", error=error)
@@ -2418,7 +2451,12 @@ class MCPOAuthRedirectViewSet(viewsets.ViewSet):
             )
 
         try:
-            self._exchange_and_store_tokens(installation, code, oauth_state.pkce_verifier)
+            self._exchange_and_store_tokens(
+                installation,
+                code,
+                oauth_state.pkce_verifier,
+                expected_token_endpoint=oauth_state.expected_token_endpoint if enforce_issuer else "",
+            )
         except OAuthTokenExchangeError:
             logger.exception(
                 "OAuth redirect: token exchange failed",
@@ -2538,6 +2576,8 @@ class MCPOAuthRedirectViewSet(viewsets.ViewSet):
         installation: MCPServerInstallation,
         code: str,
         pkce_verifier: str,
+        *,
+        expected_token_endpoint: str = "",
     ) -> None:
         redirect_uri = _get_oauth_redirect_uri()
         token_data = exchange_oauth_token(
@@ -2546,6 +2586,7 @@ class MCPOAuthRedirectViewSet(viewsets.ViewSet):
             pkce_verifier=pkce_verifier,
             redirect_uri=redirect_uri,
             is_https=_is_https,
+            expected_token_endpoint=expected_token_endpoint,
         )
 
         access_token = token_data.get("access_token")

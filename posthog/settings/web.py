@@ -1571,6 +1571,10 @@ try:
 except ValueError:
     MCP_STORE_INTERNAL_ALLOWED_URLS_BY_TEAM = {}
 
+MCP_STORE_ENFORCE_OAUTH_RESPONSE_ISSUER = get_from_env(
+    "MCP_STORE_ENFORCE_OAUTH_RESPONSE_ISSUER", False, type_cast=str_to_bool
+)
+
 # The catalog sync probes every catalog server over the network, so CI jobs that start a
 # Celery worker turn it off to keep test runs from reaching third-party hosts.
 MCP_CATALOG_SYNC_ON_WORKER_READY: bool = get_from_env("MCP_CATALOG_SYNC_ON_WORKER_READY", True, type_cast=str_to_bool)

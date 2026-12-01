@@ -17,9 +17,10 @@ from django.test import SimpleTestCase, TestCase, override_settings
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
-from parameterized import parameterized
+from parameterized import param, parameterized
 from rest_framework import serializers, status
 from rest_framework.test import APIClient
+from structlog.testing import capture_logs
 
 from posthog.models import Organization, Team, User
 from posthog.models.oauth import OAuthAccessToken, OAuthApplication
@@ -3825,6 +3826,99 @@ class TestOAuthCallback(ClickhouseTestMixin, APIBaseTest, QueryMatchingTest):
 
 
 class TestOAuthIssuerSpoofingProtection(ClickhouseTestMixin, APIBaseTest, QueryMatchingTest):
+    @parameterized.expand(
+        [
+            param("matching_issuer", ["https://auth.example.com"]),
+            param("legacy_issuer_omitted", [], supports_issuer=False),
+            param("required_issuer_omitted", [], exchange_expected=False),
+            param(
+                "legacy_issuer_mismatch", ["https://other.example.com"], supports_issuer=False, exchange_expected=False
+            ),
+            param("duplicate_issuer", ["https://auth.example.com"] * 2, exchange_expected=False),
+            param("observe_mismatch", ["https://other.example.com"], enforce=False),
+            param("reconnect_matching_issuer", ["https://auth.example.com"], reconnect=True),
+            param(
+                "token_endpoint_changed",
+                ["https://auth.example.com"],
+                change_token_endpoint=True,
+                exchange_expected=False,
+            ),
+        ]
+    )
+    @ALLOW_URL
+    @patch("products.mcp_store.backend.oauth.is_url_allowed", return_value=(True, None))
+    @patch("products.mcp_store.backend.oauth.httpx.Client.post")
+    @patch("products.mcp_store.backend.presentation.views.discover_oauth_metadata")
+    def test_oauth_callback_checks_the_issuer_before_token_exchange(
+        self,
+        _name: str,
+        response_issuers: list[str],
+        discover: MagicMock,
+        post: MagicMock,
+        _allow_oauth: MagicMock,
+        _allow_url: MagicMock,
+        *,
+        supports_issuer: bool = True,
+        enforce: bool = True,
+        reconnect: bool = False,
+        change_token_endpoint: bool = False,
+        exchange_expected: bool = True,
+    ) -> None:
+        url = "https://mcp.example.com/mcp"
+        token_endpoint = "https://auth.example.com/token"
+        discover.return_value = {
+            "issuer": "https://auth.example.com",
+            "authorization_endpoint": "https://auth.example.com/authorize",
+            "token_endpoint": token_endpoint,
+            "code_challenge_methods_supported": ["S256"],
+            "authorization_response_iss_parameter_supported": supports_issuer,
+        }
+        post.return_value.status_code = 200
+        post.return_value.json.return_value = {"access_token": "example-token"}
+        installation_path = f"/api/environments/{self.team.id}/mcp_server_installations"
+
+        install = self.client.post(
+            f"{installation_path}/install_custom/",
+            {"name": "Example", "url": url, "auth_type": "oauth", "client_id": "example-client"},
+            format="json",
+        )
+        assert install.status_code == status.HTTP_200_OK
+        authorize_url = install.json()["redirect_url"]
+        installation = MCPServerInstallation.objects.get(url=url, user=self.user)
+        if reconnect:
+            authorize = self.client.get(f"{installation_path}/authorize/", {"installation_id": str(installation.id)})
+            assert authorize.status_code == status.HTTP_302_FOUND
+            authorize_url = authorize["Location"]
+        if change_token_endpoint:
+            installation.oauth_metadata = {**installation.oauth_metadata, "token_endpoint": f"{token_endpoint}/new"}
+            installation.save(update_fields=["oauth_metadata"])
+
+        with override_settings(MCP_STORE_ENFORCE_OAUTH_RESPONSE_ISSUER=enforce), capture_logs() as logs:
+            callback = self.client.get(
+                "/api/mcp_store/oauth_redirect/",
+                {
+                    "state": parse_qs(urlparse(authorize_url).query)["state"][0],
+                    "code": "example-code",
+                    "iss": response_issuers,
+                },
+            )
+
+        assert callback.status_code == status.HTTP_302_FOUND
+        if exchange_expected:
+            assert "oauth_complete=true" in callback["Location"]
+            post.assert_called_once()
+            assert post.call_args.args[0] == token_endpoint
+        else:
+            assert "oauth_error=true" in callback["Location"]
+            post.assert_not_called()
+        if not enforce:
+            assert any(
+                entry["event"] == "mcp_oauth_response_issuer_invalid"
+                and entry["reason"] == "issuer_mismatch"
+                and entry["enforced"] is False
+                for entry in logs
+            )
+
     def _create_template(self, **overrides) -> MCPServerTemplate:
         # Use a unique URL per call to avoid collisions with seeded curated templates
         import uuid as _uuid
