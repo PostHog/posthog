@@ -86,12 +86,24 @@ const MAX_CANVAS_SIDE = 16384
 const MAX_CANVAS_AREA = 16777216
 const TAB_TITLE_FONT = '600 32px system-ui, sans-serif'
 
+/** An image's size, read without decoding its pixels. */
+function imageSize(image: Blob): Promise<{ width: number; height: number }> {
+    const url = URL.createObjectURL(image)
+    const element = new Image()
+    return new Promise<{ width: number; height: number }>((resolve, reject) => {
+        element.onload = () => resolve({ width: element.naturalWidth, height: element.naturalHeight })
+        element.onerror = () => reject(new Error('The browser could not read the image.'))
+        element.src = url
+    }).finally(() => URL.revokeObjectURL(url))
+}
+
 /** Stacks one image per tab into one, each under its tab's title. */
 async function stackTabImages(tabs: { title: string; image: Blob }[], type: `image/${ImageFormat}`): Promise<Blob> {
-    const bitmaps = await Promise.all(tabs.map(({ image }) => createImageBitmap(image)))
+    // Sizes are read first and each tab decoded only while it's drawn, so a large board never holds every tab at once.
+    const sizes = await Promise.all(tabs.map(({ image }) => imageSize(image)))
     const canvas = document.createElement('canvas')
-    const width = Math.max(...bitmaps.map((bitmap) => bitmap.width))
-    const height = bitmaps.reduce((sum, bitmap) => sum + TAB_TITLE_HEIGHT + bitmap.height, 0)
+    const width = Math.max(...sizes.map((size) => size.width))
+    const height = sizes.reduce((sum, size) => sum + TAB_TITLE_HEIGHT + size.height, 0)
     const scale = Math.min(
         1,
         MAX_CANVAS_SIDE / width,
@@ -111,14 +123,15 @@ async function stackTabImages(tabs: { title: string; image: Blob }[], type: `ima
     context.font = TAB_TITLE_FONT
     context.textBaseline = 'middle'
     let top = 0
-    bitmaps.forEach((bitmap, index) => {
+    for (const { title, image } of tabs) {
         context.fillStyle = style.color || '#000'
-        context.fillText(tabs[index].title, 32, top + TAB_TITLE_HEIGHT / 2)
+        context.fillText(title, 32, top + TAB_TITLE_HEIGHT / 2)
         top += TAB_TITLE_HEIGHT
+        const bitmap = await createImageBitmap(image)
         context.drawImage(bitmap, 0, top)
         top += bitmap.height
         bitmap.close()
-    })
+    }
     return new Promise((resolve, reject) =>
         canvas.toBlob(
             (blob) => (blob ? resolve(blob) : reject(new Error('The browser could not draw the image.'))),

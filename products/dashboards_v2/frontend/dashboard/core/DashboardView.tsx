@@ -273,8 +273,9 @@ function DashboardViewContent({ header, surface, timezone, ...props }: Dashboard
         () => ({
             filters: filtersOn ? filters : undefined,
             saved: filtersOn ? savedFilters : undefined,
+            canChangeLocked: canLockFilters,
         }),
-        [filtersOn, filters, savedFilters]
+        [filtersOn, filters, savedFilters, canLockFilters]
     )
     const activeFilters = useMemo<ActiveFilters>(() => ({ time, filters: applied }), [time, applied])
     const tiles = useMemo(
@@ -359,7 +360,7 @@ function DashboardViewContent({ header, surface, timezone, ...props }: Dashboard
                                             </div>
                                         )}
 
-                                        <DashboardTabs />
+                                        <DashboardTabs locked={downloadingImage} />
                                         <div
                                             ref={containerRef as RefObject<HTMLDivElement>}
                                             className="DashboardView__canvas"
