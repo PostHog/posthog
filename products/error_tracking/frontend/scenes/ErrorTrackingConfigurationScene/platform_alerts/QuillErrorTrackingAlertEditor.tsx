@@ -4,7 +4,7 @@ import { useActions, useValues } from 'kea'
 import { Form } from 'kea-forms'
 import { useId, useState } from 'react'
 
-import { IconChevronDown } from '@posthog/icons'
+import { IconChevronDown, IconPlusSmall } from '@posthog/icons'
 import {
     Button,
     Dialog,
@@ -57,7 +57,7 @@ export function QuillErrorTrackingAlertEditor({ onClose, ...props }: ErrorTracki
     const { alertForm, alertFormAllErrors, showAlertFormErrors, alertFormChanged, saving, createdAlertId, saveError } =
         useValues(logic)
     const { setAlertFormValue, setTrigger } = useActions(logic)
-    const { destinations, pendingDestinations, savingDestinations, deletingDestinationIds } = useValues(
+    const { pendingDestinations, savingDestinations, deletingDestinationIds } = useValues(
         platformAlertDestinationsLogic({ alertId: alert?.id, sourceKind: ERROR_TRACKING_SOURCE })
     )
     const formId = useId()
@@ -65,8 +65,19 @@ export function QuillErrorTrackingAlertEditor({ onClose, ...props }: ErrorTracki
     const busyReason = busy ? 'Wait for the current changes to finish' : undefined
     const [page, setPage] = useState<AlertEditorView>('overview')
     const view = createdAlertId ? 'destinations' : page
-    const title = view === 'overview' ? (alert ? 'Edit alert' : 'New alert') : ALERT_EDITOR_PAGE_TITLES[view]
+    const title = createdAlertId
+        ? 'Destinations'
+        : view === 'overview'
+          ? alert
+              ? 'Edit alert'
+              : 'New alert'
+          : ALERT_EDITOR_PAGE_TITLES[view]
     const cooldownMinutes = alertForm.cooldownMinutes ?? 0
+    const notificationProps = {
+        alertId: alert?.id,
+        sourceKind: ERROR_TRACKING_SOURCE,
+        typeOptions: ERROR_TRACKING_DESTINATION_TYPES,
+    }
     const canSubmit = view === 'overview' || !!createdAlertId
     const saveDisabledReason = busyReason ?? (alert && !alertFormChanged ? 'No changes to save' : undefined)
     const errors = showAlertFormErrors ? alertFormAllErrors : {}
@@ -174,35 +185,48 @@ export function QuillErrorTrackingAlertEditor({ onClose, ...props }: ErrorTracki
                                     </Button>
                                     <FieldError>{errors.properties}</FieldError>
                                 </Field>
-                                <Field>
-                                    <FieldLabel htmlFor={`${formId}-destinations`}>Destinations</FieldLabel>
-                                    <Button
-                                        id={`${formId}-destinations`}
-                                        variant="outline"
-                                        className="w-full justify-between"
-                                        onClick={() => setPage('destinations')}
-                                    >
-                                        <span>{`Manage destinations (${destinations.length + pendingDestinations.length})`}</span>
-                                        <IconChevronDown className="size-3.5 -rotate-90 text-muted-foreground" />
-                                    </Button>
-                                </Field>
-                                <Field data-invalid={!!errors.cooldownMinutes}>
-                                    <Button
-                                        variant="outline"
-                                        className="w-full justify-between"
-                                        onClick={() => setPage('advanced')}
-                                        data-attr="error-tracking-platform-alert-advanced-options"
-                                    >
-                                        <span className="flex-1 text-left">Advanced options</span>
-                                        {cooldownMinutes > 0 && (
-                                            <Text size="xs" variant="muted" render={<span />}>
-                                                {`Cooldown: ${cooldownMinutes} min`}
-                                            </Text>
-                                        )}
-                                        <IconChevronDown className="size-3.5 -rotate-90 text-muted-foreground" />
-                                    </Button>
-                                    <FieldError>{errors.cooldownMinutes}</FieldError>
-                                </Field>
+                                <section
+                                    aria-label="Destinations"
+                                    className="space-y-2"
+                                    {...(saving ? { inert: '' } : {})}
+                                >
+                                    <Text size="sm" weight="semibold" render={<h3 className="mb-0" />}>
+                                        Destinations
+                                    </Text>
+                                    <PlatformAlertNotifications {...notificationProps} section="list" />
+                                    <div className="flex flex-wrap items-start justify-between gap-2">
+                                        <Button
+                                            variant="outline"
+                                            size="sm"
+                                            onClick={() => setPage('destinations')}
+                                            disabledReason={busyReason}
+                                            data-attr="error-tracking-platform-alert-add-destination"
+                                        >
+                                            <IconPlusSmall />
+                                            <span>Add destination</span>
+                                        </Button>
+                                        <Field
+                                            data-invalid={!!errors.cooldownMinutes}
+                                            className="ml-auto w-auto items-end"
+                                        >
+                                            <Button
+                                                variant="default"
+                                                size="sm"
+                                                onClick={() => setPage('advanced')}
+                                                data-attr="error-tracking-platform-alert-advanced-options"
+                                            >
+                                                <span>Advanced options</span>
+                                                {cooldownMinutes > 0 && (
+                                                    <Text size="xs" variant="muted" render={<span />}>
+                                                        {`Cooldown: ${cooldownMinutes} min`}
+                                                    </Text>
+                                                )}
+                                                <IconChevronDown className="size-3.5 -rotate-90 text-muted-foreground" />
+                                            </Button>
+                                            <FieldError>{errors.cooldownMinutes}</FieldError>
+                                        </Field>
+                                    </div>
+                                </section>
                             </FieldSet>
                         )}
                         {view === 'advanced' && (
@@ -248,10 +272,10 @@ export function QuillErrorTrackingAlertEditor({ onClose, ...props }: ErrorTracki
                                 {...(saving ? { inert: '' } : {})}
                             >
                                 <PlatformAlertNotifications
-                                    alertId={alert?.id}
-                                    sourceKind={ERROR_TRACKING_SOURCE}
-                                    typeOptions={ERROR_TRACKING_DESTINATION_TYPES}
+                                    {...notificationProps}
                                     description={ALERT_DESTINATION_DESCRIPTION}
+                                    section={createdAlertId ? undefined : 'add'}
+                                    onDestinationQueued={() => setPage('overview')}
                                 />
                             </section>
                         )}

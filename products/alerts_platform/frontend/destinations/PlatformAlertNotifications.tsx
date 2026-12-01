@@ -2,7 +2,7 @@ import { useActions, useValues } from 'kea'
 import { useEffect } from 'react'
 
 import { LemonBanner } from '@posthog/lemon-ui'
-import { Button, Item, ItemActions, ItemContent, ItemDescription } from '@posthog/quill'
+import { Button, Item, ItemActions, ItemContent, ItemDescription, Text } from '@posthog/quill'
 
 import { slackIntegrationLogic } from 'lib/integrations/slackIntegrationLogic'
 import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
@@ -31,6 +31,8 @@ import { PlatformAlertDestinationsLogicProps, platformAlertDestinationsLogic } f
 import { QuillAlertRecipientInput } from './QuillAlertRecipientInput'
 
 export interface PlatformAlertNotificationsProps extends PlatformAlertDestinationsLogicProps {
+    section?: AlertNotificationDestinationEditorProps<string>['section']
+    onDestinationQueued?: () => void
     description?: string
     /** The destination types the product sends to, when it does not send to every type. */
     typeOptions?: typeof DESTINATION_TYPE_OPTIONS
@@ -64,6 +66,8 @@ export function PlatformAlertNotifications({
     description = 'Each destination gets a notification when the alert fires, resolves, errors, or breaks. PagerDuty gets an incident that opens when the alert fires and resolves when it resolves.',
     destinationView,
     messageCustomization = false,
+    section,
+    onDestinationQueued,
 }: PlatformAlertNotificationsProps): JSX.Element {
     const logic = platformAlertDestinationsLogic({ alertId, sourceKind, api })
     const quillSurface = useQuillSurface()
@@ -71,6 +75,7 @@ export function PlatformAlertNotifications({
         destinations,
         destinationsLoading,
         destinationsLoadFailed,
+        savingDestinations,
         deletingDestinationIds,
         changingMessageDestinationIds,
         pendingDestinations,
@@ -183,7 +188,10 @@ export function PlatformAlertNotifications({
         )
     }
 
+    const empty =
+        section === 'list' && !destinationsLoading && !destinationsLoadFailed && !existing.length && !pending.length
     const editorProps: AlertNotificationDestinationEditorProps<PlatformAlertDestinationTypeEnumApi> = {
+        section,
         description,
         destinations: {
             showExisting: !!alertId,
@@ -191,7 +199,9 @@ export function PlatformAlertNotifications({
             existing,
             pending,
             pendingTooltip: alertId
-                ? 'Could not be added. Remove it and add it again.'
+                ? savingDestinations
+                    ? 'Adding destination'
+                    : 'Could not be added. Remove it and add it again.'
                 : 'Added when you create the alert',
         },
         notificationType: {
@@ -225,7 +235,15 @@ export function PlatformAlertNotifications({
                   }
                 : undefined,
         recipientInput,
-        add: { onClick: addSelectedDestination, disabledReason: addDisabledReason },
+        add: {
+            onClick: () => {
+                if (!addDisabledReason) {
+                    addSelectedDestination()
+                    onDestinationQueued?.()
+                }
+            },
+            disabledReason: addDisabledReason,
+        },
     }
 
     if (quillSurface) {
@@ -245,7 +263,13 @@ export function PlatformAlertNotifications({
                         </ItemActions>
                     </Item>
                 ) : null}
-                <QuillAlertNotificationDestinationEditor {...editorProps} />
+                {empty ? (
+                    <Text size="sm" variant="muted" render={<p className="m-0" />}>
+                        No destinations added yet.
+                    </Text>
+                ) : (
+                    <QuillAlertNotificationDestinationEditor {...editorProps} />
+                )}
             </div>
         )
     }
@@ -257,7 +281,11 @@ export function PlatformAlertNotifications({
                     Could not load this alert's destinations. Retry before you add or remove any.
                 </LemonBanner>
             ) : null}
-            <AlertNotificationDestinationEditor {...editorProps} />
+            {empty ? (
+                <p className="text-sm text-muted m-0">No destinations added yet.</p>
+            ) : (
+                <AlertNotificationDestinationEditor {...editorProps} />
+            )}
         </div>
     )
 }

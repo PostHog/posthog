@@ -64,7 +64,8 @@ In-app destinations name up to 20 project members in `in_app_user_ids`; recipien
 In-app delivery uses the existing notification inbox, including its `real-time-notifications` flag and member notification preferences.
 The Alerts list shows the types of enabled destinations configured directly on each alert.
 The alert editor puts the enabled switch beside the save controls.
-**Filters**, **Destinations**, and **Advanced options** open separate views within the editor. Configure the notification cooldown in **Advanced options**.
+The editor overview lists the alert's saved and pending destinations. **Add destination** opens a separate view, then returns to the overview after you add one.
+**Filters** and **Advanced options** also open separate views. Configure the notification cooldown under **Advanced options**.
 Issue filters read the change snapshot, and exception filters read the triggering event. All configured filters must match.
 Source registration and configuration APIs alone do not evaluate alerts.
 An enabled configuration without its evaluation binding stays due and contributes to the overdue inventory.

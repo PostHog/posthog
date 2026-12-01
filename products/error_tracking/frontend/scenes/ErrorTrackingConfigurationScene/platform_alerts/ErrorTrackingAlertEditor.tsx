@@ -4,7 +4,7 @@ import { useActions, useValues } from 'kea'
 import { Form } from 'kea-forms'
 import { useId, useState } from 'react'
 
-import { IconChevronDown } from '@posthog/icons'
+import { IconChevronDown, IconPlusSmall } from '@posthog/icons'
 import {
     LemonBanner,
     LemonButton,
@@ -43,7 +43,7 @@ export function ErrorTrackingAlertEditor({ onClose, ...props }: ErrorTrackingAle
     const logic = errorTrackingAlertEditorLogic(props)
     const { alertForm, alertFormChanged, saving, createdAlertId, saveError } = useValues(logic)
     const { setAlertFormValue, setTrigger } = useActions(logic)
-    const { destinations, pendingDestinations, savingDestinations, deletingDestinationIds } = useValues(
+    const { pendingDestinations, savingDestinations, deletingDestinationIds } = useValues(
         platformAlertDestinationsLogic({ alertId: alert?.id, sourceKind: ERROR_TRACKING_SOURCE })
     )
     const formId = useId()
@@ -51,8 +51,19 @@ export function ErrorTrackingAlertEditor({ onClose, ...props }: ErrorTrackingAle
     const busyReason = busy ? 'Wait for the current changes to finish' : undefined
     const [page, setPage] = useState<AlertEditorView>('overview')
     const view = createdAlertId ? 'destinations' : page
-    const title = view === 'overview' ? (alert ? 'Edit alert' : 'New alert') : ALERT_EDITOR_PAGE_TITLES[view]
+    const title = createdAlertId
+        ? 'Destinations'
+        : view === 'overview'
+          ? alert
+              ? 'Edit alert'
+              : 'New alert'
+          : ALERT_EDITOR_PAGE_TITLES[view]
     const cooldownMinutes = alertForm.cooldownMinutes ?? 0
+    const notificationProps = {
+        alertId: alert?.id,
+        sourceKind: ERROR_TRACKING_SOURCE,
+        typeOptions: ERROR_TRACKING_DESTINATION_TYPES,
+    }
     const canSubmit = view === 'overview' || !!createdAlertId
     const saveDisabledReason = busyReason ?? (alert && !alertFormChanged ? 'No changes to save' : undefined)
 
@@ -160,37 +171,42 @@ export function ErrorTrackingAlertEditor({ onClose, ...props }: ErrorTrackingAle
                                 </LemonButton>
                             )}
                         </LemonField>
-                        <LemonField.Pure label="Destinations" htmlFor={`${formId}-destinations`}>
-                            <LemonButton
-                                id={`${formId}-destinations`}
-                                type="secondary"
-                                fullWidth
-                                sideIcon={<IconChevronDown className="-rotate-90" />}
-                                onClick={() => setPage('destinations')}
-                            >
-                                {`Manage destinations (${destinations.length + pendingDestinations.length})`}
-                            </LemonButton>
-                        </LemonField.Pure>
-                        <LemonField name="cooldownMinutes">
-                            {() => (
+                        <section aria-label="Destinations" className="space-y-2" {...(saving ? { inert: '' } : {})}>
+                            <h3 className="text-sm font-semibold mb-0">Destinations</h3>
+                            <PlatformAlertNotifications {...notificationProps} section="list" />
+                            <div className="flex flex-wrap items-start justify-between gap-2">
                                 <LemonButton
                                     type="secondary"
-                                    fullWidth
-                                    sideIcon={<IconChevronDown className="-rotate-90" />}
-                                    onClick={() => setPage('advanced')}
-                                    data-attr="error-tracking-platform-alert-advanced-options"
+                                    size="small"
+                                    icon={<IconPlusSmall />}
+                                    onClick={() => setPage('destinations')}
+                                    disabledReason={busyReason}
+                                    data-attr="error-tracking-platform-alert-add-destination"
                                 >
-                                    <span className="flex items-center justify-between gap-2 w-full">
-                                        <span>Advanced options</span>
-                                        {cooldownMinutes > 0 && (
-                                            <span className="text-xs font-normal text-muted">
-                                                {`Cooldown: ${cooldownMinutes} min`}
-                                            </span>
-                                        )}
-                                    </span>
+                                    Add destination
                                 </LemonButton>
-                            )}
-                        </LemonField>
+                                <LemonField name="cooldownMinutes" className="ml-auto items-end gap-1">
+                                    {() => (
+                                        <LemonButton
+                                            type="tertiary"
+                                            size="small"
+                                            sideIcon={<IconChevronDown className="-rotate-90" />}
+                                            onClick={() => setPage('advanced')}
+                                            data-attr="error-tracking-platform-alert-advanced-options"
+                                        >
+                                            <span className="flex items-center gap-2">
+                                                <span>Advanced options</span>
+                                                {cooldownMinutes > 0 && (
+                                                    <span className="text-xs font-normal text-muted">
+                                                        {`Cooldown: ${cooldownMinutes} min`}
+                                                    </span>
+                                                )}
+                                            </span>
+                                        </LemonButton>
+                                    )}
+                                </LemonField>
+                            </div>
+                        </section>
                     </fieldset>
                 )}
                 {view === 'advanced' && (
@@ -221,10 +237,10 @@ export function ErrorTrackingAlertEditor({ onClose, ...props }: ErrorTrackingAle
                         {...(saving ? { inert: '' } : {})}
                     >
                         <PlatformAlertNotifications
-                            alertId={alert?.id}
-                            sourceKind={ERROR_TRACKING_SOURCE}
-                            typeOptions={ERROR_TRACKING_DESTINATION_TYPES}
+                            {...notificationProps}
                             description={ALERT_DESTINATION_DESCRIPTION}
+                            section={createdAlertId ? undefined : 'add'}
+                            onDestinationQueued={() => setPage('overview')}
                         />
                     </section>
                 )}

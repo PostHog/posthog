@@ -230,7 +230,25 @@ export function QuillAlertNotificationDestinationEditor<NotificationType extends
     pagerduty,
     recipientInput,
     add,
+    section,
 }: AlertNotificationDestinationEditorProps<NotificationType>): JSX.Element {
+    const destinationList = (
+        <>
+            {destinations.showExisting &&
+                (section === 'list' && destinations.existingLoading ? (
+                    <Text size="sm" variant="muted" render={<p className="m-0" role="status" />}>
+                        Loading destinations…
+                    </Text>
+                ) : (
+                    <ExistingDestinations loading={destinations.existingLoading} destinations={destinations.existing} />
+                ))}
+            <PendingDestinations destinations={destinations.pending} tooltip={destinations.pendingTooltip} />
+        </>
+    )
+    if (section === 'list') {
+        return <div className="flex flex-col gap-2">{destinationList}</div>
+    }
+
     const typeOptions = leafOptions(notificationType.options)
 
     const addDestinationButton = (
@@ -321,13 +339,8 @@ export function QuillAlertNotificationDestinationEditor<NotificationType extends
                 </Text>
             ) : null}
 
-            {destinations.showExisting ? (
-                <ExistingDestinations loading={destinations.existingLoading} destinations={destinations.existing} />
-            ) : null}
-
-            <PendingDestinations destinations={destinations.pending} tooltip={destinations.pendingTooltip} />
-
-            {hasDestinations ? <Separator /> : null}
+            {section !== 'add' && destinationList}
+            {section !== 'add' && hasDestinations && <Separator />}
 
             <div className="flex max-w-xl flex-col gap-3">
                 <Select

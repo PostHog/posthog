@@ -46,7 +46,7 @@ export const MAX_ALERT_COOLDOWN = 2147483647
 
 export const ALERT_EDITOR_PAGE_TITLES = {
     filters: 'Filters',
-    destinations: 'Destinations',
+    destinations: 'Add destination',
     advanced: 'Advanced options',
 }
 export type AlertEditorView = 'overview' | keyof typeof ALERT_EDITOR_PAGE_TITLES

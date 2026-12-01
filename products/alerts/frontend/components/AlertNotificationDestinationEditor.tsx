@@ -120,6 +120,7 @@ export interface AlertNotificationPagerDutyInput {
 }
 
 export interface AlertNotificationDestinationEditorProps<NotificationType extends string> {
+    section?: 'list' | 'add'
     description?: ReactNode
     destinations: {
         showExisting: boolean
@@ -329,7 +330,25 @@ export function AlertNotificationDestinationEditor<NotificationType extends stri
     pagerduty,
     recipientInput,
     add,
+    section,
 }: AlertNotificationDestinationEditorProps<NotificationType>): JSX.Element {
+    const destinationList = (
+        <>
+            {destinations.showExisting &&
+                (section === 'list' && destinations.existingLoading ? (
+                    <p className="text-sm text-muted m-0" role="status">
+                        Loading destinations…
+                    </p>
+                ) : (
+                    <ExistingDestinations loading={destinations.existingLoading} destinations={destinations.existing} />
+                ))}
+            <PendingDestinations destinations={destinations.pending} tooltip={destinations.pendingTooltip} />
+        </>
+    )
+    if (section === 'list') {
+        return <div className="flex flex-col gap-2">{destinationList}</div>
+    }
+
     const addDestinationButton = (
         <LemonButton
             type="primary"
@@ -413,13 +432,8 @@ export function AlertNotificationDestinationEditor<NotificationType extends stri
         <div className="flex flex-col gap-4" data-prevent-wizard-submit>
             {description ? <p className="text-xs text-muted-alt m-0">{description}</p> : null}
 
-            {destinations.showExisting ? (
-                <ExistingDestinations loading={destinations.existingLoading} destinations={destinations.existing} />
-            ) : null}
-
-            <PendingDestinations destinations={destinations.pending} tooltip={destinations.pendingTooltip} />
-
-            {hasDestinations ? <hr className="border-border m-0" /> : null}
+            {section !== 'add' && destinationList}
+            {section !== 'add' && hasDestinations && <hr className="border-border m-0" />}
 
             <div className="space-y-3 max-w-xl">
                 <LemonSelect
