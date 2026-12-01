@@ -233,9 +233,7 @@ export const MembersListQueryParams = () => zod.object({
     include_service_accounts: zod
         .boolean()
         .default(membersListQueryIncludeServiceAccountsDefault)
-        .describe(
-            'Include active service accounts in the member list. Does not enable member detail or write actions for service accounts.'
-        ),
+        .describe('Include active service accounts in the member list.'),
     levels: zod
         .string()
         .optional()

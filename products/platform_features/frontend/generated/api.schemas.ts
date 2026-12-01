@@ -1582,7 +1582,7 @@ export type MembersListParams = {
      */
     email_domain?: string
     /**
-     * Include active service accounts in the member list. Does not enable member detail or write actions for service accounts.
+     * Include active service accounts in the member list.
      */
     include_service_accounts?: boolean
     /**
