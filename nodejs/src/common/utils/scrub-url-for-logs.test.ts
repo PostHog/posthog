@@ -344,6 +344,21 @@ describe('scrubUrlForLogs', () => {
             'see (https://example.com/wiki/Foo_(bar)?token=[REDACTED]) done',
         ],
         [
+            'apostrophe_in_bracketed_url_then_fields_kept',
+            "see (https://example.com/O'Brien?token=fake),status=failed",
+            "see (https://example.com/O'Brien?token=[REDACTED]),status=failed",
+        ],
+        [
+            'user_info_host_then_email_field_kept',
+            'url=https://u:p@api.example.com,owner=someone@example.org done',
+            'url=https://api.example.com,owner=someone@example.org done',
+        ],
+        [
+            'bearer_search_of_many_words_kept',
+            'GET https://example.com/search?q=bearer+bond+market+prices+2026 done',
+            'GET https://example.com/search?q=bearer+bond+market+prices+2026 done',
+        ],
+        [
             'bearer_search_term_with_a_year_kept',
             'GET https://example.com/search?q=bearer+bond+2026 done',
             'GET https://example.com/search?q=bearer+bond+2026 done',

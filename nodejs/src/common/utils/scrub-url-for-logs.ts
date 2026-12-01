@@ -244,13 +244,13 @@ const scrubUrl = (value: unknown, inText: boolean): string => {
 export const scrubUrlForLogs = (value: unknown): string => scrubUrl(value, false)
 
 const URL_SCHEME = String.raw`\b[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2}`
-// A host, with an optional port, that a comma and a field name follow, as in
+// A host, with optional user info and port, that a comma and a field name follow, as in
 // `url=https://a.example.com,owner=x@y`, ends the URL at the comma, so the `@` of a later field is not read
 // as the end of user info.
-const HOST_BEFORE_FIELD = String.raw`(?:\[[0-9A-Fa-f:.]*\]|[^\s'"<>\x60/\\?#@:,]*)(?::[0-9]*)?(?=,[A-Za-z_][\w.-]*=)`
+const HOST_BEFORE_FIELD = String.raw`(?:[^\s'"<>\x60/\\?#@,]*@)?(?:\[[0-9A-Fa-f:.]*\]|[^\s'"<>\x60/\\?#@:,]*)(?::[0-9]*)?(?=,[A-Za-z_][\w.-]*=)`
 const USER_INFO = String.raw`(?:[^\s'"<>\x60/\\?#@:]*:(?![0-9]*')[^\s"<>\x60/\\?#@]*@)?`
-// A URL that a bracket opens before ends at the matching bracket when a separator or the end of the text
-// follows it, so `(url#token=x),status=401` keeps its fields. One regex finds both kinds, so the scan never
+// A URL that a bracket opens before ends at the first closing bracket that a separator or the end of the
+// text follows, so `(url#token=x),status=401` keeps its fields. One regex finds both kinds, so the scan never
 // goes back over text it read.
 const urlUntil = (closer?: string): string => {
     const rest = closer ? `(?:[^\\s'"<>\\x60\\${closer}]|\\${closer}(?![\\s,;]|$))+` : String.raw`[^\s'"<>\x60]+`
@@ -271,6 +271,8 @@ const URL_IN_TEXT = new RegExp(
 const AUTHORITY_ENDED = /^[^:]*:[/\\]{2}[^/\\?#]*[/\\?#]/
 
 const QUOTED_URL_END = /[\s"<>`]/
+const ENDS_BRACKETED_URL = /^(?:[\s,;]|$)/
+const CLOSERS: Record<string, string> = { '(': ')', '[': ']', '{': '}' }
 const CLOSES_QUOTE = /[\s"<>`,;:)\]}]/
 const SCHEME_AHEAD = /[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2}/y
 
@@ -284,7 +286,7 @@ const startsUrl = (text: string, at: number): boolean => {
 // quote, a quote that is followed by a field separator, a closing bracket or the end of the text ends the
 // URL instead, so the fields after it are not read as parameters, and a credential value, which has no end
 // marker, does not take them.
-const endOfQuotedUrl = (text: string, start: number): number => {
+const endOfQuotedUrl = (text: string, start: number, closer: string | undefined): number => {
     let nameStart = start
     let sawEquals = false
     let inCredential = false
@@ -292,7 +294,7 @@ const endOfQuotedUrl = (text: string, start: number): number => {
     const quoted = text[start - 1] === "'"
     for (let i = start; i < text.length; i++) {
         const char = text[i]
-        if (QUOTED_URL_END.test(char)) {
+        if (QUOTED_URL_END.test(char) || (char === closer && ENDS_BRACKETED_URL.test(text.slice(i + 1, i + 2)))) {
             return i
         }
         if (
@@ -329,6 +331,9 @@ const escapingBackslash = (text: string, start: number, end: number): number => 
     return text[end] === '"' && backslashes % 2 === 1 ? 1 : 0
 }
 
+// Text between URLs gets the prose rules only, so a URL keeps the result of the URL rules.
+const redactOutsideUrls = (text: string): string => redactSecretShapes(text, BEARER_TOKEN, looksLikeToken)
+
 const scrubUrlsInText = (text: string): string => {
     let output = ''
     let last = 0
@@ -337,15 +342,14 @@ const scrubUrlsInText = (text: string): string => {
         let end = match.index + match[0].length
         // An apostrophe often closes a quoted URL, but a path or a credential value can also hold one.
         if (text[end] === "'" && AUTHORITY_ENDED.test(match[0])) {
-            end = endOfQuotedUrl(text, match.index)
+            end = endOfQuotedUrl(text, match.index, CLOSERS[text[match.index - 1]])
         }
         end -= escapingBackslash(text, match.index, end)
-        output += text.slice(last, match.index) + scrubUrl(text.slice(match.index, end), true)
+        output += redactOutsideUrls(text.slice(last, match.index)) + scrubUrl(text.slice(match.index, end), true)
         last = end
         URL_IN_TEXT.lastIndex = end
     }
-    return output + text.slice(last)
+    return output + redactOutsideUrls(text.slice(last))
 }
 
-export const scrubLogText = (text: string): string =>
-    typeof text === 'string' ? redactSecretShapes(scrubUrlsInText(text), BEARER_TOKEN, looksLikeToken) : text
+export const scrubLogText = (text: string): string => (typeof text === 'string' ? scrubUrlsInText(text) : text)

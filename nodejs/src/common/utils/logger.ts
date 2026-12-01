@@ -30,6 +30,17 @@ function activeTraceContext(): { trace_id: string; span_id: string } | undefined
     return { trace_id: spanContext.traceId, span_id: spanContext.spanId }
 }
 
+// The lookup reads property descriptors only, so a `toJSON` getter is not called before Pino calls it.
+const hasDefaultUrlToJSON = (value: URL): boolean => {
+    for (let target: object | null = value; target; target = Object.getPrototypeOf(target)) {
+        const descriptor = Object.getOwnPropertyDescriptor(target, 'toJSON')
+        if (descriptor) {
+            return target === URL.prototype && descriptor.value === URL.prototype.toJSON
+        }
+    }
+    return false
+}
+
 const scrubLogValue = (value: unknown, depth: number): unknown => {
     if (typeof value === 'string') {
         return scrubLogText(value)
@@ -40,7 +51,7 @@ const scrubLogValue = (value: unknown, depth: number): unknown => {
     // A nested getter that throws is left to Pino, which catches serializer errors and logs a placeholder.
     try {
         if (value instanceof URL) {
-            return value.toJSON === URL.prototype.toJSON ? scrubLogText(value.href) : value
+            return hasDefaultUrlToJSON(value) ? scrubLogText(value.href) : value
         }
         // Pino serializes a value through its own toJSON, which can leave out fields, so a copy would expose them.
         // The `in` check reads no getter, so it cannot change what Pino later reads.
