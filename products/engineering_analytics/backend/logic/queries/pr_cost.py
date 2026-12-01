@@ -270,7 +270,7 @@ def query_workflow_window_costs(
         "job_created_floor": run_windowed_job_created_floor_constant(date_from),
     }
     date_to_clause = date_to_filter_clause(date_to, placeholders, column="c.run_started_at")
-    branch_clause = branch_filter_clause(branch, placeholders, column="c.run_head_branch")
+    branch_clause = branch_filter_clause(branch, placeholders, column="c.run_head_branch", event_column="c.run_event")
     run_scope_clause = cost_run_scope_filter_clause(run_scope)
     sql = (
         _WINDOW_COST_SELECT.replace("__COST_SOURCE__", cost_source)
@@ -563,7 +563,7 @@ def query_workflow_runner_costs(
         "job_created_floor": run_windowed_job_created_floor_constant(date_from),
     }
     date_to_clause = date_to_filter_clause(date_to, placeholders, column="c.run_started_at")
-    branch_clause = branch_filter_clause(branch, placeholders, column="c.run_head_branch")
+    branch_clause = branch_filter_clause(branch, placeholders, column="c.run_head_branch", event_column="c.run_event")
     run_scope_clause = cost_run_scope_filter_clause(run_scope)
     sql = (
         _RUNNER_COST_SELECT.replace("__COST_SOURCE__", cost_source)

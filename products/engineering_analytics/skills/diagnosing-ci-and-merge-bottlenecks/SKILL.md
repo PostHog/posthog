@@ -57,6 +57,7 @@ Passing only `source_id` reads the source's default repo, not the one you picked
 - `p50_seconds` and `p95_seconds` cover successful runs only, because failed and cancelled runs end early.
 - Each of these three fields is null when the window has no qualifying runs. Check for null before you compare two windows.
 - `run_scope=pull_request` leaves out fork PRs, because their runs carry no PR attribution.
+- `run_scope=default_branch`, `branch=master` and `branch=main` leave out runs that a pull request event started, so a fork PR whose branch is named `master` never counts as default-branch CI. A run with no recorded event still counts.
 
 ### `pr-lifecycle`
 

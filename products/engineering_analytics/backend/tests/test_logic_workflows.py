@@ -1601,6 +1601,7 @@ class TestWorkflowEndpointsWarehouse(_EndpointsWarehouseMixin, BaseTest):
             PULL_REQUESTS_COLUMNS,
             [_pr_row(20, "alice", "open", 0, _ago(1), head_sha="sha20")],
         )
+        fork_at, _ = _ago_offset_with_duration(1, 3600, 0)
         self._create_table(
             "github_workflow_runs",
             WORKFLOW_RUNS_COLUMNS,
@@ -1608,22 +1609,29 @@ class TestWorkflowEndpointsWarehouse(_EndpointsWarehouseMixin, BaseTest):
                 _run_row(5001, "CI", "sha-m1", "completed", "success", _ago(2), _ago(2), head_branch="main"),
                 _run_row(5002, "CI", "sha-m2", "completed", "failure", _ago(1), _ago(1), head_branch="main"),
                 _run_row(5003, "CI", "sha-f1", "completed", "success", _ago(1), _ago(1), head_branch="feature/x"),
+                _run_row(5004, "CI", "sha-m3", "completed", "success", _ago(3), _ago(3), event="push"),
+                _run_row(5005, "CI", "sha-m4", "completed", "success", _ago(4), _ago(4), event="schedule"),
+                # Fork pull requests whose head branch is named like the default branch, newer than every
+                # default-branch run.
+                _run_row(5006, "CI", "sha-k1", "completed", "action_required", fork_at, fork_at, event="pull_request"),
+                _run_row(5007, "CI", "sha-k2", "completed", "success", fork_at, fork_at, event="pull_request_target"),
             ],
         )
         assert (
             next(
                 i for i in api.list_workflow_health(team=self.team, date_from="-30d") if i.workflow_name == "CI"
             ).run_count
-            == 3
+            == 7
         )
 
-        main_only = next(
-            i
-            for i in api.list_workflow_health(team=self.team, date_from="-30d", branch="main")
-            if i.workflow_name == "CI"
-        )
-        assert main_only.run_count == 2
-        assert main_only.success_rate == 0.5
+        for run_scope, branch in (("all", "main"), ("default_branch", None)):
+            main_only = next(
+                i
+                for i in api.list_workflow_health(team=self.team, date_from="-30d", branch=branch, run_scope=run_scope)
+                if i.workflow_name == "CI"
+            )
+            assert (main_only.run_count, main_only.success_rate) == (4, 0.75)
+            assert (main_only.latest_run_id, main_only.latest_run_conclusion) == (5002, "failure")
 
         # A blank branch means no filter, not a literal match on ''.
         assert (
@@ -1632,7 +1640,7 @@ class TestWorkflowEndpointsWarehouse(_EndpointsWarehouseMixin, BaseTest):
                 for i in api.list_workflow_health(team=self.team, date_from="-30d", branch="  ")
                 if i.workflow_name == "CI"
             ).run_count
-            == 3
+            == 7
         )
 
         assert api.list_workflow_health(team=self.team, date_from="-30d", branch="nope") == []

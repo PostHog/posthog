@@ -1,10 +1,9 @@
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from posthog.test.base import BaseTest, ClickhouseTestMixin
 from unittest import mock
 
 from parameterized import parameterized
@@ -21,6 +20,13 @@ from products.engineering_analytics.backend.logic.queries.broken_tests import (
     query_broken_tests,
 )
 from products.engineering_analytics.backend.logic.sources import GitHubTables
+from products.engineering_analytics.backend.logic.views.source_schema import (
+    PULL_REQUESTS_COLUMNS,
+    WORKFLOW_JOBS_COLUMNS,
+    WORKFLOW_RUNS_COLUMNS,
+)
+from products.engineering_analytics.backend.tests._github_fixtures import _pr_row, _run_row, create_github_source
+from products.engineering_analytics.backend.tests._logic_helpers import _ago, _job_row, _WarehouseMixin
 
 
 # Ages are seconds before now, so a smaller age is more recent. last_master_hit_age is the newest trunk
@@ -142,6 +148,7 @@ def _run_query(*, fingerprint_rows, hourly_rows, master_rows, jobs_synced=True, 
     curated = mock.Mock()
     curated.repository = "PostHog/posthog"
     curated.jobs_source.return_value = "(jobs)" if jobs_synced else None
+    curated.run_source.return_value = "(runs)"
 
     def run_side_effect(_sql, *, query_type, **_kwargs):
         if "fingerprints" in query_type:
@@ -255,7 +262,7 @@ def test_build_query_embeds_the_failures_view():
     assert "engineering_analytics_ci_failures" not in module._FINGERPRINTS_SELECT
 
 
-class TestBrokenTestsQueryOverClickHouse(ClickhouseTestMixin, BaseTest):
+class TestBrokenTestsQueryOverClickHouse(_WarehouseMixin):
     def _insert_logs(self, rows: list[dict[str, Any]]) -> None:
         payload = "".join(json.dumps({"team_id": self.team.id, **row}) + "\n" for row in rows)
         sync_execute(f"INSERT INTO logs FORMAT JSONEachRow\n{payload}")
@@ -303,6 +310,50 @@ class TestBrokenTestsQueryOverClickHouse(ClickhouseTestMixin, BaseTest):
         # lower(repo) in WHERE must bind to the column and not to the any(repo) alias.
         assert [row.test_id for row in result.rows] == ["posthog/api/test_foo.py::test_bar"]
         assert result.rows[0].repo == "PostHog/posthog"
+
+    def test_breaking_master_jobs_skip_pull_request_runs_on_a_branch_named_master(self) -> None:
+        self._github_source = create_github_source(self.team, repository="PostHog/posthog")
+        self._create_table("github_pull_requests", PULL_REQUESTS_COLUMNS, [_pr_row(1, "alice", "open", 0, _ago(1))])
+        self._create_table(
+            "github_workflow_runs",
+            WORKFLOW_RUNS_COLUMNS,
+            [
+                _run_row(
+                    7001, "CI", "sha-push", "completed", "failure", _ago(1), _ago(1), head_branch="master", event="push"
+                ),
+                # A fork pull request whose head branch is named master.
+                _run_row(
+                    7002,
+                    "CI",
+                    "sha-fork",
+                    "completed",
+                    "failure",
+                    _ago(1),
+                    _ago(1),
+                    head_branch="master",
+                    event="pull_request",
+                ),
+            ],
+        )
+        self._create_table(
+            "github_workflow_jobs",
+            WORKFLOW_JOBS_COLUMNS,
+            [
+                _job_row(70010, 7001, "push-job", "failure", head_branch="master", head_sha="sha-push"),
+                _job_row(70020, 7002, "fork-job", "failure", head_branch="master", head_sha="sha-fork"),
+            ],
+        )
+        date_from = datetime.now(UTC) - timedelta(days=2)
+
+        result = query_broken_tests(
+            curated=CuratedGitHubSource.for_team(self.team),
+            date_from=date_from,
+            hourly_from=date_from,
+            window_days=2,
+            limit=200,
+        )
+
+        assert result.breaking_master_jobs == ["push-job"]
 
     @parameterized.expand(
         [
