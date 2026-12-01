@@ -52,6 +52,7 @@ from products.warehouse_sources.sources.amazon_kinesis.settings import (
     SEQUENCE_NUMBER_COLUMN,
     SHARD_ID_COLUMN,
     SHARD_QUEUE_POLL_SECONDS,
+    SHARD_READ_BYTES_PER_SECOND,
     SHARD_READ_WORKERS,
     STREAM_NOT_FOUND_MESSAGE,
     THROTTLING_ERROR_CODES,
@@ -125,7 +126,6 @@ def _aws_partitions() -> list[dict[str, Any]]:
     return Loader().load_data("partitions")["partitions"]
 
 
-# Not cached: the region comes from the setup form, so a cache keyed on it would grow without bound.
 def aws_dns_suffix(region: str) -> str | None:
     if not _REGION_ALPHABET.fullmatch(region):
         return None
@@ -153,8 +153,6 @@ def error_from(parsed: dict[str, Any], status_code: int) -> AmazonKinesisError:
     return AmazonKinesisError(code, message)
 
 
-# Set on the threads that read shards. Their rows have not reached the pipeline yet, so they never
-# reach a safe point.
 _on_shard_worker: ContextVar[bool] = ContextVar("kinesis_shard_worker", default=False)
 
 
@@ -315,12 +313,6 @@ def _hashed_payload_column_name(name: str, normalized: str) -> str:
 
 
 def _payload_columns(payload: dict[str, Any]) -> dict[str, Any]:
-    """Map JSON keys to snake_case columns, renaming only keys that would clash.
-
-    A key is hashed into an opaque `_kinesis_payload_*` column only when its normalized name is reserved,
-    uses the `_kinesis_` prefix, or collides with another key of the same record (e.g. `userId` and `user_id`;
-    the key already in snake_case keeps the plain name).
-    """
     normalized_keys = {key: _normalize_payload_key(key) for key in payload}
     owners: dict[str, str] = {}
     for key, normalized in normalized_keys.items():
@@ -374,8 +366,6 @@ def _raise_if_shard_expired(
 ) -> None:
     if error.code != "ResourceNotFoundException":
         return
-    # Kinesis answers the same way for a shard that retention removed and for a deleted stream. A
-    # deleted stream fails here and keeps its error, so only a missing shard is skipped.
     client.call("DescribeStreamSummary", {"StreamName": stream_name})
     logger.warning("Kinesis retention removed a shard while this table was reading the stream", shard_id=shard_id)
     raise _ShardExpiredError(shard_id) from error
@@ -458,11 +448,8 @@ class _ShardPage:
     shard_id: str
     rows: list[dict[str, Any]] = dataclasses.field(default_factory=list)
     last_sequence: str | None = None
-    # The shard is closed and every record of it has been read.
     finished: bool = False
-    # Retention removed the shard, so its position no longer means anything.
     expired: bool = False
-    # The worker reads no more pages of this shard in this run.
     done: bool = False
     aggregated: int = 0
     error: BaseException | None = None
@@ -477,18 +464,16 @@ def _fetch_shard(
     stop: threading.Event,
     logger: FilteringBoundLogger,
 ) -> Iterator[_ShardPage]:
-    """Read the pages of one shard on a pool thread, up to the start of the run."""
     position = after
     try:
         iterator = _shard_iterator(client, stream_name, shard_id, position, logger)
-        last_request: float | None = None
+        next_read_at: float | None = None
         while iterator is not None and not stop.is_set():
-            if last_request is not None:
-                # No safe point here: the rows of this thread have not reached the pipeline yet.
-                interruptible_wait(max(0.0, GET_RECORDS_INTERVAL_SECONDS - (time.monotonic() - last_request)))
+            if next_read_at is not None:
+                interruptible_wait(max(0.0, next_read_at - time.monotonic()))
                 if stop.is_set():
                     return
-            last_request = time.monotonic()
+            next_read_at = time.monotonic() + GET_RECORDS_INTERVAL_SECONDS
             try:
                 page = client.call("GetRecords", {"ShardIterator": iterator, "Limit": GET_RECORDS_LIMIT})
             except AmazonKinesisError as error:
@@ -498,7 +483,10 @@ def _fetch_shard(
                 iterator = _shard_iterator(client, stream_name, shard_id, position, logger)
                 continue
 
-            read = _rows_before(page.get("Records") or [], shard_id, started_at)
+            records = page.get("Records") or []
+            page_bytes = sum(len(record["Data"]) for record in records)
+            next_read_at = max(next_read_at, time.monotonic() + page_bytes / SHARD_READ_BYTES_PER_SECOND)
+            read = _rows_before(records, shard_id, started_at)
             if read.last_sequence is not None:
                 position = read.last_sequence
             iterator = page.get("NextShardIterator")
@@ -528,8 +516,6 @@ def _next_page(
                 error = task.exception() if task.done() else None
                 if error is not None:
                     raise error
-            # Every row the staged state covers has been yielded, and the rows the workers hold are
-            # past it, so the run can stop here and resume from the staged state.
             resumable_source_manager.safe_point()
 
 
@@ -583,7 +569,6 @@ def read_stream(
             while pending and len(active) < SHARD_READ_WORKERS:
                 shard_id = pending.pop(0)
                 active.add(shard_id)
-                # A copy of the context keeps the job's log, request tracking and shutdown signal in the worker.
                 tasks.append(
                     executor.submit(contextvars.copy_context().run, read, shard_id, progress.positions.get(shard_id))
                 )
@@ -640,8 +625,6 @@ def amazon_kinesis_source(
         recreated = False
     else:
         if resume is not None:
-            # The saved state belongs to the deleted stream. Left in place, the pipeline would treat
-            # this run as a resume and keep the rows of the old stream.
             resumable_source_manager.clear_state()
             recreated = True
         if recreated:
@@ -662,6 +645,5 @@ def amazon_kinesis_source(
         partition_keys=[ARRIVAL_TIMESTAMP_COLUMN],
         sort_mode=None,
         destination_reset_required=recreated,
-        # Clear the checkpoint only once the pipeline has written every batch, so a crash before then resumes.
         on_complete=resumable_source_manager.clear_state,
     )

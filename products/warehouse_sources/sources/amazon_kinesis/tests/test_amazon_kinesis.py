@@ -4,6 +4,7 @@ from collections.abc import Callable
 from typing import Any
 
 import time_machine
+from unittest import mock
 
 from parameterized import parameterized
 
@@ -126,7 +127,6 @@ def _kinesis_by_shard(
     iterators: dict[str, list[ScriptedResponse]],
     records: dict[str, list[ScriptedResponse]],
 ) -> Callable[[RecordedRequest], ScriptedResponse]:
-    """Answer GetShardIterator by shard and GetRecords by iterator, because shards are read at the same time."""
     queues = {operation: list(responses) for operation, responses in answers.items()}
     by_shard = {shard_id: list(responses) for shard_id, responses in iterators.items()}
     by_iterator = {iterator: list(responses) for iterator, responses in records.items()}
@@ -396,6 +396,48 @@ def test_retries_a_throttled_read_and_replaces_an_expired_iterator() -> None:
         "it-0b",
         "it-0-renewed",
     ]
+
+
+@parameterized.expand(
+    [
+        ("small_page_keeps_the_base_interval", b'{"page": "/pricing"}', 0.0, 0.5),
+        ("large_page_waits_for_the_shard_read_rate", b"x" * (4 * 1024 * 1024), 1.0, 2.0),
+    ]
+)
+@time_machine.travel(RUN_START, tick=False)
+def test_paces_the_next_read_of_a_shard_by_the_bytes_of_the_previous_page(
+    _name: str, data: bytes, shortest_pause: float, longest_pause: float
+) -> None:
+    pauses: list[float] = []
+
+    def record_pause(seconds: float) -> bool:
+        pauses.append(seconds)
+        return False
+
+    with mock.patch(
+        "products.warehouse_sources.sources.amazon_kinesis.amazon_kinesis.interruptible_wait", side_effect=record_pause
+    ):
+        result = _driver().run(
+            "clicks",
+            _kinesis(
+                {
+                    "DescribeStreamSummary": [_summary()],
+                    "ListShards": [_shards(SHARD_0)],
+                    "GetShardIterator": [_iterator("it-0")],
+                    "GetRecords": [
+                        _records([_record("100", BEFORE_RUN, data)], next_iterator="it-0b", behind=4000),
+                        _records([_record("101", BEFORE_RUN)], next_iterator="it-0c", behind=0),
+                    ],
+                }
+            ),
+            incremental_field=ARRIVAL_TIMESTAMP_COLUMN,
+            source_cursor=_cursor(),
+        )
+
+    assert result.raised is None
+    assert [row[SEQUENCE_NUMBER_COLUMN] for row in result.rows] == ["100", "101"]
+    assert len(pauses) == 1
+    assert shortest_pause < pauses[0] <= longest_pause
 
 
 class TestRecordToRow:
