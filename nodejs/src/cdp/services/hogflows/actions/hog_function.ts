@@ -2,7 +2,6 @@ import { DateTime, Duration } from 'luxon'
 import { Counter, Histogram } from 'prom-client'
 
 import { HogFlowAction } from '~/cdp/schema/hogflow'
-import { template as emailTemplate } from '~/cdp/templates/_destinations/email/email.template'
 import {
     buildWorkflowStepDispatchKey,
     workflowStepDispatchKeyFromInvocation,
@@ -239,9 +238,10 @@ export class HogFunctionHandler implements ActionHandler {
 
         if (
             isFirstActionInDequeue === false &&
-            (action.type === 'function_email' || action.config.template_id === emailTemplate.id) &&
             isEmailQueue(invocation.queue) &&
-            !invocation.state.currentAction?.hogFunctionState
+            !invocation.state.currentAction?.hogFunctionState &&
+            (action.type === 'function_email' ||
+                (await this.hogFlowFunctionsService.templateSendsEmail(action.config.template_id)))
         ) {
             result.invocation.queuePriority = getEmailQueuePriority(action.config as HogFunctionType['metadata'])
             result.invocation.state.currentAction!.routingOnlyReschedule = true

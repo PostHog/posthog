@@ -21,6 +21,11 @@ export class HogFlowFunctionsService {
         private hogFunctionExecutor: HogExecutorAsyncService
     ) {}
 
+    async templateSendsEmail(templateId: string): Promise<boolean> {
+        const bytecode = (await this.hogFunctionTemplateManager.getHogFunctionTemplate(templateId))?.bytecode
+        return JSON.stringify(bytecode ?? []).includes('"sendEmail"')
+    }
+
     async buildHogFunction(
         hogFlow: HogFlow,
         configuration: Action['config'],
