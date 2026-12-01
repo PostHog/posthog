@@ -43,10 +43,6 @@ RowShape = Literal["time_series", "dimensions", "drop_off"]
 # breakdowns, and scalar keys are ignored, so an additive field does not break the table.
 FORM_ANALYTICS_DIMENSIONS = ("source", "browser", "os", "device", "country", "city", "language")
 
-# A shape error from the analytics row shapers starts with this text. It is listed as non-retryable,
-# because every retry gets the same body.
-SHAPE_ERROR_MARKER = "response did not have the expected shape"
-
 
 @dataclass(frozen=False)
 class TallyEndpointConfig:

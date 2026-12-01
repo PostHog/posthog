@@ -121,7 +121,10 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
                 "Value within the breakdown, such as a browser name or a country. For language, a form "
                 "language code such as `nl` or `pt-BR`."
             ),
-            "visits": "Number of visits with this value.",
+            "visits": (
+                "Count Tally reports for this value. Tally calls the breakdowns visitor breakdowns, but "
+                "describes the language breakdown as visits, so this can differ from total_visits."
+            ),
         },
     },
     "form_analytics_drop_off": {

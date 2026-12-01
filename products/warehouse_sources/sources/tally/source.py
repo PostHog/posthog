@@ -25,7 +25,6 @@ from products.warehouse_sources.sources.tally.settings import (
     ENDPOINTS,
     INCREMENTAL_FIELDS,
     OFF_BY_DEFAULT,
-    SHAPE_ERROR_MARKER,
     SUBMISSION_FILTER_ALL,
     SUBMISSION_FILTER_COMPLETED,
     TALLY_API_VERSION_2025_02_01,
@@ -116,7 +115,6 @@ Submissions are fetched one form at a time and Tally allows 100 requests per min
         return {
             "401 Client Error: Unauthorized for url: https://api.tally.so": "Your Tally API key is invalid or has been revoked. Create a new key in your Tally settings, then reconnect.",
             "403 Client Error: Forbidden for url: https://api.tally.so": "Your Tally API key does not have access to this data. Reconnect with a key from an account that can see these forms.",
-            SHAPE_ERROR_MARKER: "Tally changed the format of its form analytics data, so this table can't sync. Turn off this table until it supports the new format.",
         }
 
     def get_schemas(

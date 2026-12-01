@@ -12,7 +12,6 @@ from products.warehouse_sources.sources.sdk.testing import (
     SourceDriver,
     UnexpectedRequest,
     always,
-    error_message_matches,
     scripted_network,
 )
 from products.warehouse_sources.sources.tally._config import TallySourceConfig
@@ -278,6 +277,13 @@ class TestFormAnalytics:
                 "dimensions",
                 {"browser": [{"value": "Chrome", "visits": 5}]},
             ),
+            ("dimensions_without_known_breakdown", "form_analytics_dimensions", "dimensions", {"message": "error"}),
+            (
+                "dimensions_wrapped_in_data",
+                "form_analytics_dimensions",
+                "dimensions",
+                {"data": {"browser": {"Chrome": 5}}},
+            ),
             ("drop_off_without_data", "form_analytics_drop_off", "drop-off", {"questions": []}),
         ]
     )
@@ -287,8 +293,6 @@ class TestFormAnalytics:
         assert isinstance(result.raised, ValueError)
         assert endpoint in str(result.raised)
         assert result.rows == []
-        # Every retry gets the same body, so the error must be classified as non-retryable.
-        assert error_message_matches(str(result.raised), TallySource().get_non_retryable_errors())
 
 
 class TestWebhookSecrets:
