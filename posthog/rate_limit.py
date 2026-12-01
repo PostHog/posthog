@@ -572,6 +572,12 @@ class PostHogAIAccessRequestIPThrottle(IPThrottle):
     rate = "1/day"
 
 
+# Each estimate compiles HogQL and runs a Trino EXPLAIN. Unlike the default throttles, this one also counts browser sessions.
+class ManagedWarehouseEstimateThrottle(UserRateThrottle):
+    scope = "managed_warehouse_estimate"
+    rate = "30/minute"
+
+
 class CodexConnectUserThrottle(UserRateThrottle):
     scope = "codex_connect_user"
     rate = "10/hour"
