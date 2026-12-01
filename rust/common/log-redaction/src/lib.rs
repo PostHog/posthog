@@ -49,7 +49,7 @@ const UNDERSCORE: &str = "(?:_|%5[Ff])";
 const HYPHEN: &str = "(?:-|%2[Dd])";
 // A percent-encoded byte or a JSON escape such as `\n` hides the word boundary before a key, so
 // the match may start after one and keeps it.
-const ESCAPE: &str = r"%[0-9A-Fa-f]{2}|\\[nrt]";
+const ESCAPE: &str = r"%[0-9A-Fa-f]{2}|\\[bfnrt]|\\u[0-9A-Fa-f]{4}";
 
 static CREDENTIAL_NAME_SUFFIX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"[_.-](?:secret|token|password|passwd|signature|credential|api[_-]?key)$")
@@ -277,7 +277,7 @@ fn strip_nested_user_info(text: &str) -> Cow<'_, str> {
 }
 
 // A parameter value can hold another URL, such as a redirect target, and a hash router puts a
-// query inside the fragment. So a `?name=` inside a value starts another parameter. Nested user
+// query inside the fragment. So a `?name=` or `#name=` inside a value starts another parameter. Nested user
 // info is removed per parameter, so an `@` in a later value cannot end it.
 fn redact_credential_params(params: &str) -> String {
     params
@@ -293,7 +293,7 @@ fn redact_param(param: &str) -> String {
     let mut rest = param;
     let mut nested = false;
     while let Some((name_part, value)) = rest.split_once('=') {
-        let name = match name_part.rfind('?') {
+        let name = match name_part.rfind(['?', '#']) {
             Some(question) => Some(&name_part[question + 1..]),
             None if nested => None,
             None => Some(name_part),
@@ -476,6 +476,8 @@ mod tests {
             ("comma_separated_urls", "urls=https://example.com/a,https://u:pw@example.org/b done", "urls=https://example.com/a,https://example.org/b done"),
             ("json_escape_before_key", r#"{"message":"line one\nphx_fakeSecret123"}"#, r#"{"message":"line one\n[REDACTED]"}"#),
             ("json_escape_before_bearer", r#"{"message":"auth\tBearer fake0token0value0x"}"#, r#"{"message":"auth\t[REDACTED]"}"#),
+            ("json_unicode_escape_before_key", r#"{"message":"bell\u0007phx_fakeSecret123"}"#, r#"{"message":"bell\u0007[REDACTED]"}"#),
+            ("fragment_in_nested_redirect", "open https://example.com/#/cb?next=https://example.org/cb#access_token=fake&step=2 now", "open https://example.com/#/cb?next=https://example.org/cb#access_token=[REDACTED]&step=2 now"),
             ("text_without_urls", "Function completed in 3ms.", "Function completed in 3ms."),
             ("completion_line", "Function completed in 12ms. Event: 'https://us.posthog.com/project/1/events/0190a1b2-c3d4/2026-12-01T12:00:00.000Z'", "Function completed in 12ms. Event: 'https://us.posthog.com/project/1/events/0190a1b2-c3d4/2026-12-01T12:00:00.000Z'"),
             ("flag_call_link", "Event: 'https://us.posthog.com/project/1/events/0190a1b2/2026-12-01T12:00:00Z?event=%24feature_flag_called'", "Event: 'https://us.posthog.com/project/1/events/0190a1b2/2026-12-01T12:00:00Z?event=%24feature_flag_called'"),
