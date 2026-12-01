@@ -19,7 +19,7 @@ import { lazyLoaders, loaders } from 'kea-loaders'
 import { subscriptions } from 'kea-subscriptions'
 import posthog from 'posthog-js'
 
-import api, { ApiMethodOptions } from 'lib/api'
+import api from 'lib/api'
 import { ApiRequestTiming } from 'lib/apiRequestTiming'
 import { dayjs } from 'lib/dayjs'
 import { ConcurrencyController } from 'lib/utils/concurrencyController'
@@ -33,6 +33,7 @@ import { teamLogic } from 'scenes/teamLogic'
 import { userLogic } from 'scenes/userLogic'
 
 import { DataNodeCollectionProps, dataNodeCollectionLogic } from '~/queries/nodes/DataNode/dataNodeCollectionLogic'
+import type { CollectionNodeLoadMeta } from '~/queries/nodes/DataNode/dataNodeCollectionLogic'
 import { getRegexFilterPatterns, hasInvalidRegexPattern } from '~/queries/nodes/DataNode/hasInvalidRegexFilter'
 import { QueryScanPollResult, QueryScanState, resolveQueryScan } from '~/queries/nodes/DataNode/queryScan'
 import { getSingleRequestServerMs } from '~/queries/nodes/DataNode/queryTimeBreakdown'
@@ -42,7 +43,7 @@ import {
     haveVariablesOrFiltersChanged,
     validateQuery,
 } from '~/queries/nodes/InsightViz/queryUtils'
-import { performQuery } from '~/queries/query'
+import { performQuery, type QueryRequestOptions } from '~/queries/query'
 import {
     isActorsQuery,
     isDataVisualizationNode,
@@ -135,6 +136,7 @@ import {
 } from './responseCache'
 
 export interface DataNodeLogicProps {
+    captureQueryTelemetry?: boolean
     loadQueue?: TaskQueue
     key: string
     query: DataNode
@@ -169,6 +171,7 @@ export interface DataNodeLogicProps {
     maxPaginationRows?: number
     /** Limit context sent to the /query endpoint */
     limitContext?: 'posthog_ai'
+    queryTeamId?: number
 }
 
 export const AUTOLOAD_INTERVAL = 30000
@@ -237,7 +240,7 @@ function getConcurrencyController(query: DataNode, currentTeam: TeamType): Concu
         return marketingAnalyticsConcurrencyController
     }
 
-    if (activeScene === Scene.SavedInsights || activeScene === Scene.AnalyticsProductHome) {
+    if (activeScene === Scene.SavedInsights) {
         return productAnalyticsHomeConcurrencyController
     }
 
@@ -408,10 +411,10 @@ export interface dataNodeLogicActions {
     } // dataNodeCollectionLogic
     collectionNodeLoadDataSuccess: (
         id: string,
-        meta?: import('~/queries/nodes/DataNode/dataNodeCollectionLogic').CollectionNodeLoadMeta | undefined
+        meta?: CollectionNodeLoadMeta | undefined
     ) => {
         id: string
-        meta: import('~/queries/nodes/DataNode/dataNodeCollectionLogic').CollectionNodeLoadMeta | undefined
+        meta: CollectionNodeLoadMeta | undefined
     } // dataNodeCollectionLogic
     mountDataNode: (
         id: string,
@@ -1025,15 +1028,17 @@ export const dataNodeLogic = kea<dataNodeLogicType>([
         if (oldProps.query?.kind && props.query.kind !== oldProps.query.kind) {
             actions.clearResponse()
         }
-        const hasQueryChanged = !compareDataNodeQuery(props.query, oldProps.query, {
-            ignoreVisualizationOnlyChanges: true,
-        })
+        const hasQueryChanged =
+            props.queryTeamId !== oldProps.queryTeamId ||
+            !compareDataNodeQuery(props.query, oldProps.query, {
+                ignoreVisualizationOnlyChanges: true,
+            })
         const queryVarsHaveChanged = haveVariablesOrFiltersChanged(props.query, oldProps.query)
 
         // Insight logics can mount this node before the component supplies its query.
         const retainedResponse =
             (hasQueryChanged || props.retainResponseOnUnmount !== oldProps.retainResponseOnUnmount) &&
-            getRetainedResponse(responseCacheKey(props, values.user?.id, values.currentTeamId))
+            getRetainedResponse(responseCacheKey(props, values.user?.id, props.queryTeamId ?? values.currentTeamId))
         if (retainedResponse) {
             actions.loadData()
             return
@@ -1077,7 +1082,10 @@ export const dataNodeLogic = kea<dataNodeLogicType>([
         ) {
             // Use cached results if available, otherwise this logic will load the data again
             if (props.cachedResults !== oldProps.cachedResults) {
-                retainResponse(responseCacheKey(props, values.user?.id, values.currentTeamId), props.cachedResults)
+                retainResponse(
+                    responseCacheKey(props, values.user?.id, props.queryTeamId ?? values.currentTeamId),
+                    props.cachedResults
+                )
             }
             actions.setResponse(props.cachedResults)
         }
@@ -1127,7 +1135,7 @@ export const dataNodeLogic = kea<dataNodeLogicType>([
                     const key = responseCacheKey(
                         overrideQuery ? { ...props, query: overrideQuery } : props,
                         values.user?.id,
-                        values.currentTeamId
+                        props.queryTeamId ?? values.currentTeamId
                     )
                     const retainedResponse = !pollOnly && !refreshArg?.startsWith('force_') && getRetainedResponse(key)
                     // Do not extend the retained response's lifetime when displaying it again.
@@ -1204,7 +1212,8 @@ export const dataNodeLogic = kea<dataNodeLogicType>([
                         }
                     }
 
-                    if (!values.currentTeamId) {
+                    const queryTeamId = props.queryTeamId ?? values.currentTeamId
+                    if (!queryTeamId) {
                         // if shared/exported, the team is not loaded
                         return null
                     }
@@ -1233,9 +1242,11 @@ export const dataNodeLogic = kea<dataNodeLogicType>([
                         })
                     }
                     const requestTimings: ApiRequestTiming[] = []
-                    const methodOptions: ApiMethodOptions = {
+                    const methodOptions: QueryRequestOptions = {
+                        captureQueryTelemetry: props.captureQueryTelemetry,
                         signal: abortController.signal,
                         onRequestTiming: (timing) => requestTimings.push(timing),
+                        ...(props.queryTeamId != null ? { teamId: props.queryTeamId } : {}),
                     }
                     try {
                         // For shared contexts, create a minimal team object if needed
@@ -1291,7 +1302,7 @@ export const dataNodeLogic = kea<dataNodeLogicType>([
                                   fn: runQuery,
                               })
                         if (key && keepRunningOnUnmount) {
-                            const teamId = values.currentTeamId
+                            const teamId = queryTeamId
                             // The in-flight entry retains the result, so `loadDataSuccess` skips its copy.
                             cache.responseCacheKey = null
                             cache.inflightQuery = trackInflightResponse(
@@ -1336,7 +1347,7 @@ export const dataNodeLogic = kea<dataNodeLogicType>([
                         const newResponse =
                             (await performQuery(
                                 addModifiers(values.newQuery, props.modifiers),
-                                undefined,
+                                { captureQueryTelemetry: props.captureQueryTelemetry },
                                 props.refresh,
                                 undefined,
                                 undefined,
@@ -1387,7 +1398,7 @@ export const dataNodeLogic = kea<dataNodeLogicType>([
                         const newResponse =
                             (await performQuery(
                                 addModifiers(values.nextQuery, props.modifiers),
-                                undefined,
+                                { captureQueryTelemetry: props.captureQueryTelemetry },
                                 props.refresh,
                                 undefined,
                                 undefined,
@@ -1431,7 +1442,7 @@ export const dataNodeLogic = kea<dataNodeLogicType>([
                         const newResponse =
                             (await performQuery(
                                 addModifiers(values.nextQuery, props.modifiers),
-                                undefined,
+                                { captureQueryTelemetry: props.captureQueryTelemetry },
                                 props.refresh,
                                 undefined,
                                 undefined,
@@ -1659,7 +1670,7 @@ export const dataNodeLogic = kea<dataNodeLogicType>([
         ],
         shouldCalculateCount: [false, { loadTotalCount: () => true, loadFilteredCount: () => true }],
     })),
-    lazyLoaders(({ values }) => ({
+    lazyLoaders(({ values, props }) => ({
         totalCount: [
             null as number | null,
             {
@@ -1670,11 +1681,15 @@ export const dataNodeLogic = kea<dataNodeLogicType>([
                     }
 
                     try {
-                        const response = await performQuery(query)
+                        const response = await performQuery(query, {
+                            captureQueryTelemetry: props.captureQueryTelemetry,
+                        })
                         // Extract count from first row, first column
                         return response?.results?.[0]?.[0] || 0
                     } catch (error) {
-                        posthog.captureException(error, { action: 'load total count in dataNodeLogic' })
+                        if (props.captureQueryTelemetry !== false) {
+                            posthog.captureException(error, { action: 'load total count in dataNodeLogic' })
+                        }
                         return null
                     }
                 },
@@ -1691,14 +1706,18 @@ export const dataNodeLogic = kea<dataNodeLogicType>([
                     }
 
                     try {
-                        const response = await performQuery(query)
+                        const response = await performQuery(query, {
+                            captureQueryTelemetry: props.captureQueryTelemetry,
+                        })
                         breakpoint()
                         return response?.results?.[0]?.[0] || 0
                     } catch (error: any) {
                         if (isBreakpoint(error)) {
                             throw error
                         }
-                        posthog.captureException(error, { action: 'load filtered count in dataNodeLogic' })
+                        if (props.captureQueryTelemetry !== false) {
+                            posthog.captureException(error, { action: 'load filtered count in dataNodeLogic' })
+                        }
                         return null
                     }
                 },
@@ -2320,7 +2339,7 @@ export const dataNodeLogic = kea<dataNodeLogicType>([
             cache.inflightQuery = null
         },
         abortQuery: async ({ queryId }) => {
-            await cancelQueryOnServer(values.currentTeamId, queryId)
+            await cancelQueryOnServer(props.queryTeamId ?? values.currentTeamId, queryId)
         },
         cancelQuery: () => {
             actions.abortAnyRunningQuery()
@@ -2437,14 +2456,19 @@ export const dataNodeLogic = kea<dataNodeLogicType>([
             cancelQuery: actions.cancelQuery,
         })
 
-        const retainedResponse = getRetainedResponse(responseCacheKey(props, values.user?.id, values.currentTeamId))
+        const retainedResponse = getRetainedResponse(
+            responseCacheKey(props, values.user?.id, props.queryTeamId ?? values.currentTeamId)
+        )
         if (retainedResponse) {
             actions.loadData()
         } else if (props.cachedResults) {
             // Use cached results if available, otherwise this logic will load the data again.
             // We need to set them here, as the propsChanged listener will not trigger on mount
             // and if we never change the props, the cached results will never be used.
-            retainResponse(responseCacheKey(props, values.user?.id, values.currentTeamId), props.cachedResults)
+            retainResponse(
+                responseCacheKey(props, values.user?.id, props.queryTeamId ?? values.currentTeamId),
+                props.cachedResults
+            )
             actions.setResponse(props.cachedResults)
         } else if (props.autoLoad && Object.keys(props.query || {}).length > 0) {
             // Initial load should use non-force variant

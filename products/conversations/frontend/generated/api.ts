@@ -13,6 +13,7 @@ import type {
     AIReplyPlaybookApi,
     AiFeedbackRequestApi,
     AiHumanOutcomeRequestApi,
+    AiRerunResponseApi,
     BulkUpdateStatusRequestApi,
     BulkUpdateStatusResponseApi,
     BulkUpdateTagsUUIDRequestApi,
@@ -36,6 +37,7 @@ import type {
     PatchedTicketViewApi,
     PylonImportJobApi,
     PylonImportStartApi,
+    SetupTestTicketApi,
     SigningSecretApi,
     TicketApi,
     TicketAttachmentApi,
@@ -469,6 +471,24 @@ export const conversationsTicketsAiHumanOutcomeCreate = async (
     })
 }
 
+export const getConversationsTicketsAiRerunCreateUrl = (projectId: string, id: string) => {
+    return `/api/projects/${projectId}/conversations/tickets/${id}/ai_rerun/`
+}
+
+/**
+ * Start a new Support AI run on this ticket. Its output is a private note and is never sent to the customer.
+ */
+export const conversationsTicketsAiRerunCreate = async (
+    projectId: string,
+    id: string,
+    options?: RequestInit
+): Promise<AiRerunResponseApi> => {
+    return apiMutator<AiRerunResponseApi>(getConversationsTicketsAiRerunCreateUrl(projectId, id), {
+        ...options,
+        method: 'POST',
+    })
+}
+
 export const getConversationsTicketsAttachmentsCreateUrl = (projectId: string, id: string) => {
     return `/api/projects/${projectId}/conversations/tickets/${id}/attachments/`
 }
@@ -741,6 +761,28 @@ export const conversationsTicketsComposeCreate = async (
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...options?.headers },
         body: JSON.stringify(composeTicketApi),
+    })
+}
+
+export const getConversationsTicketsSendTestCreateUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/conversations/tickets/send_test/`
+}
+
+/**
+ * Create a test ticket from the requesting team member, so a new team can see a ticket before a customer writes in.
+ *
+ * The ticket arrives on the widget channel with the tag "test". A reply to it is stored and is not delivered anywhere.
+ */
+export const conversationsTicketsSendTestCreate = async (
+    projectId: string,
+    setupTestTicketApi?: SetupTestTicketApi,
+    options?: RequestInit
+): Promise<ComposeTicketResponseApi> => {
+    return apiMutator<ComposeTicketResponseApi>(getConversationsTicketsSendTestCreateUrl(projectId), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(setupTestTicketApi),
     })
 }
 

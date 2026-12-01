@@ -32,6 +32,8 @@ from posthog.personhog_client.proto import (
     DeleteCohortMemberResponse,
     DeleteCohortMembersBulkRequest,
     DeleteCohortMembersBulkResponse,
+    DeleteCohortMembersByPersonIdsRequest,
+    DeleteCohortMembersByPersonIdsResponse,
     DeleteGroupsBatchForTeamRequest,
     DeleteGroupsBatchForTeamResponse,
     DeleteGroupTypeMappingRequest,
@@ -101,8 +103,6 @@ from posthog.personhog_client.proto import (
     RestorePersonsResponse,
     SetPersonDistinctIdVersionFloorRequest,
     SetPersonDistinctIdVersionFloorResponse,
-    SetPersonVersionFloorRequest,
-    SetPersonVersionFloorResponse,
     SplitPersonRequest,
     SplitPersonResponse,
     UpdateGroupRequest,
@@ -337,11 +337,6 @@ class PersonHogClient:
     ) -> SetPersonDistinctIdVersionFloorResponse:
         return self._stub.SetPersonDistinctIdVersionFloor(request, timeout=timeout or self._timeout)
 
-    def set_person_version_floor(
-        self, request: SetPersonVersionFloorRequest, timeout: float | None = None
-    ) -> SetPersonVersionFloorResponse:
-        return self._stub.SetPersonVersionFloor(request, timeout=timeout or self._timeout)
-
     # -- Version floors --
 
     def ensure_person_version_floors(
@@ -435,6 +430,11 @@ class PersonHogClient:
         self, request: DeleteCohortMembersBulkRequest, timeout: float | None = None
     ) -> DeleteCohortMembersBulkResponse:
         return self._stub.DeleteCohortMembersBulk(request, timeout=timeout or self._timeout)
+
+    def delete_cohort_members_by_person_ids(
+        self, request: DeleteCohortMembersByPersonIdsRequest, timeout: float | None = None
+    ) -> DeleteCohortMembersByPersonIdsResponse:
+        return self._stub.DeleteCohortMembersByPersonIds(request, timeout=timeout or self._timeout)
 
     def insert_cohort_members(
         self, request: InsertCohortMembersRequest, timeout: float | None = None

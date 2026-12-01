@@ -1,5 +1,7 @@
-from uuid import UUID
+from datetime import UTC, datetime, timedelta
+from uuid import UUID, uuid4
 
+import time_machine
 from posthog.test.base import APIBaseTest
 from unittest.mock import MagicMock, patch
 
@@ -20,7 +22,10 @@ from products.business_knowledge.backend.models import (
     KnowledgeLibrary,
     KnowledgeLibraryRepository,
     KnowledgeLibrarySource,
+    KnowledgeRunCitation,
     KnowledgeSource,
+    KnowledgeUsageKey,
+    KnowledgeUsageRecord,
     SafetyVerdict,
     SourceStatus,
     SourceType,
@@ -496,6 +501,60 @@ class TestKnowledgeSourceAPI(APIBaseTest):
     def _libraries_url(self) -> str:
         return f"/api/projects/{self.team.id}/business_knowledge/libraries/"
 
+    def test_add_sources_keeps_the_sources_already_in_the_library(self, _ff) -> None:
+        kept, added = (
+            self.client.post(self.url, {"name": name, "text": "Pricing is public."}, format="json").json()["id"]
+            for name in ("Kept", "Added")
+        )
+        library_id = self.client.post(self._libraries_url(), {"name": "Docs"}, format="json").json()["id"]
+        self.client.patch(f"{self.url}{kept}/", {"library_ids": [library_id]}, format="json")
+
+        response = self.client.post(
+            f"{self._libraries_url()}{library_id}/add_sources/", {"source_ids": [kept, added]}, format="json"
+        )
+
+        assert response.status_code == status.HTTP_200_OK, response.content
+        assert response.json()["source_count"] == 2
+        assert set(
+            KnowledgeLibrarySource.objects.unscoped().filter(library_id=library_id).values_list("source_id", flat=True)
+        ) == {UUID(kept), UUID(added)}
+
+    def test_add_sources_with_an_unknown_source_adds_none(self, _ff) -> None:
+        source_id = self.client.post(self.url, {"name": "Docs", "text": "Pricing is public."}, format="json").json()[
+            "id"
+        ]
+        library_id = self.client.post(self._libraries_url(), {"name": "Docs"}, format="json").json()["id"]
+
+        response = self.client.post(
+            f"{self._libraries_url()}{library_id}/add_sources/",
+            {"source_ids": [source_id, "11111111-1111-1111-1111-111111111111"]},
+            format="json",
+        )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.content
+        assert response.json()["attr"] == "source_ids"
+        assert not KnowledgeLibrarySource.objects.unscoped().filter(library_id=library_id).exists()
+
+    def test_several_libraries_can_receive_learned_sources_but_not_none(self, _ff) -> None:
+        learned = self.client.post(self._libraries_url(), {"name": "Learned"}, format="json").json()["id"]
+        support = self.client.post(self._libraries_url(), {"name": "Support"}, format="json").json()["id"]
+
+        for library_id in (learned, support):
+            added = self.client.patch(f"{self._libraries_url()}{library_id}/", {"is_default": True}, format="json")
+            assert added.status_code == status.HTTP_200_OK, added.content
+            assert added.json()["is_default"] is True
+
+        removed = self.client.patch(f"{self._libraries_url()}{learned}/", {"is_default": False}, format="json")
+        assert removed.status_code == status.HTTP_200_OK, removed.content
+        last = self.client.patch(f"{self._libraries_url()}{support}/", {"is_default": False}, format="json")
+
+        assert last.status_code == status.HTTP_400_BAD_REQUEST
+        assert last.json()["attr"] == "is_default"
+        receiving = {
+            library["name"] for library in self.client.get(self._libraries_url()).json() if library["is_default"]
+        }
+        assert receiving == {"Support"}
+
     def test_lists_live_indexed_urls(self, _ff) -> None:
         from posthog.models.team import Team
 
@@ -870,7 +929,7 @@ class TestKnowledgeDocumentSearchAPI(APIBaseTest):
         self.organization.save()
         gateway = MagicMock()
 
-        with patch("products.business_knowledge.backend.logic.build_ai_gateway_anthropic_client", return_value=gateway):
+        with patch("products.business_knowledge.backend.logic.build_anthropic_client", return_value=gateway):
             response = self.client.get(self.url, {"query": "lorem", "rerank": "true"})
 
         assert response.status_code == status.HTTP_200_OK, response.content
@@ -1051,3 +1110,96 @@ class TestCrawlSourceAutoScope(APIBaseTest):
         assert response.status_code == status.HTTP_200_OK, response.content
         call_kwargs = mock_update.call_args.kwargs
         assert call_kwargs["crawl_config"]["include_globs"] == ["/docs/new", "/docs/new/*"]
+
+
+@patch("posthoganalytics.feature_enabled", return_value=True)
+class TestKnowledgeUsageAPI(APIBaseTest):
+    def _source(self, name: str, *, learned: bool = False) -> KnowledgeSource:
+        source = logic.create_text_source(team_id=self.team.id, created_by_id=self.user.id, name=name, text=name)
+        if learned:
+            KnowledgeSource.objects.unscoped().filter(id=source.id).update(is_generated=True)
+        return source
+
+    def _cite(self, run_id: str, source_id: UUID, cited_at: datetime) -> None:
+        KnowledgeRunCitation.objects.for_team(self.team.id).create(
+            team=self.team,
+            run_id=run_id,
+            ticket_id=uuid4(),
+            chunk_id=uuid4(),
+            document_id=uuid4(),
+            source_id=source_id,
+            created_at=cited_at,
+        )
+
+    def _meter(self, usage_key: KnowledgeUsageKey, quantity: int, surface: str, at: datetime, team_id: int = 0) -> None:
+        record = KnowledgeUsageRecord.objects.unscoped().create(
+            team_id=team_id or self.team.id, usage_key=usage_key, quantity=quantity, surface=surface
+        )
+        KnowledgeUsageRecord.objects.unscoped().filter(id=record.id).update(created_at=at)
+
+    def test_usage_counts_runs_in_the_period_for_sources_that_still_exist(self, _ff) -> None:
+        now = datetime(2026, 5, 20, 12, 0, tzinfo=UTC)
+        yesterday = now - timedelta(days=1)
+        docs = self._source("Docs")
+        learned = self._source("Learned answer", learned=True)
+        self._source("Unused")
+        self._cite("run-1", docs.id, now)
+        # One run that cites two chunks of a source is still one run for that source.
+        self._cite("run-1", docs.id, now)
+        self._cite("run-2", docs.id, yesterday)
+        self._cite("run-2", learned.id, yesterday)
+        self._cite("run-old", docs.id, now - timedelta(days=3))
+        self._cite("run-deleted-source", uuid4(), now)
+        # The sources above metered their own chunks at the real time, outside the frozen period.
+        KnowledgeUsageRecord.objects.unscoped().all().delete()
+        self._meter(KnowledgeUsageKey.CHUNKS, 5, "url", now)
+        self._meter(KnowledgeUsageKey.CHUNKS, 4, "url", yesterday)
+        self._meter(KnowledgeUsageKey.CHUNKS, 2, "text", yesterday)
+        self._meter(KnowledgeUsageKey.CHUNKS, 9, "url", now - timedelta(days=3))
+        self._meter(KnowledgeUsageKey.QUERIES, 1, "support", now)
+        self._meter(KnowledgeUsageKey.QUERIES, 1, "api", now)
+        self._meter(KnowledgeUsageKey.QUERIES, 1, "api", yesterday)
+        self._meter(KnowledgeUsageKey.QUERIES, 1, "api", now, team_id=self.team.id + 1000)
+
+        with time_machine.travel(now, tick=False):
+            usage = self.client.get(f"/api/projects/{self.team.id}/business_knowledge/sources/usage/?days=2")
+            sources = self.client.get(f"/api/projects/{self.team.id}/business_knowledge/sources/")
+
+        assert usage.status_code == status.HTTP_200_OK, usage.content
+        assert usage.json() == {
+            "days": 2,
+            "cited_run_count": 2,
+            "learned_cited_run_count": 1,
+            "source_count": 3,
+            "cited_source_count": 2,
+            "chunks_ingested": 11,
+            "query_count": 3,
+            "chunks_by_surface": [{"surface": "url", "total": 9}, {"surface": "text", "total": 2}],
+            "queries_by_surface": [{"surface": "api", "total": 2}, {"surface": "support", "total": 1}],
+            "daily": [
+                {"date": "2026-05-19", "cited_run_count": 1, "chunks_ingested": 6, "query_count": 1},
+                {"date": "2026-05-20", "cited_run_count": 1, "chunks_ingested": 5, "query_count": 2},
+            ],
+            "top_sources": [
+                {
+                    "source_id": str(docs.id),
+                    "name": "Docs",
+                    "is_generated": False,
+                    "cited_run_count": 2,
+                    "last_cited_at": "2026-05-20T12:00:00Z",
+                },
+                {
+                    "source_id": str(learned.id),
+                    "name": "Learned answer",
+                    "is_generated": True,
+                    "cited_run_count": 1,
+                    "last_cited_at": "2026-05-19T12:00:00Z",
+                },
+            ],
+        }
+        # The list counts every run, whatever the period.
+        assert {row["name"]: (row["cited_run_count"], row["last_cited_at"]) for row in sources.json()["results"]} == {
+            "Docs": (3, "2026-05-20T12:00:00Z"),
+            "Learned answer": (1, "2026-05-19T12:00:00Z"),
+            "Unused": (0, None),
+        }

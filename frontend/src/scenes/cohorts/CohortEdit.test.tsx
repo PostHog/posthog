@@ -6,6 +6,7 @@ import { expectLogic, partial } from 'kea-test-utils'
 
 import { recentTaxonomicFiltersLogic } from 'lib/components/TaxonomicFilter/recentTaxonomicFiltersLogic'
 import { TaxonomicFilterGroupType } from 'lib/components/TaxonomicFilter/types'
+import { lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
 import { cohortEditLogic } from 'scenes/cohorts/cohortEditLogic'
 import { NEW_COHORT, NEW_CRITERIA_GROUP } from 'scenes/cohorts/CohortFilters/constants'
 import { BehavioralFilterKey } from 'scenes/cohorts/CohortFilters/types'
@@ -14,7 +15,9 @@ import { urls } from 'scenes/urls'
 import { sceneLayoutLogic } from '~/layout/scenes/sceneLayoutLogic'
 import { toPaginatedResponse } from '~/mocks/handlers'
 import { useMocks } from '~/mocks/jest'
+import { Mocks } from '~/mocks/utils'
 import { propertyDefinitionsModel } from '~/models/propertyDefinitionsModel'
+import { DataTableNode } from '~/queries/schema/schema-general'
 import { initKeaTests } from '~/test/init'
 import { mockCohort } from '~/test/mocks'
 import {
@@ -27,6 +30,7 @@ import {
     PropertyFilterValue,
     PropertyOperator,
     PropertyType,
+    TimeUnitType,
 } from '~/types'
 
 import { CohortCsvUploadModal } from './CohortCsvUploadModal'
@@ -197,6 +201,8 @@ describe('cohortEditLogic', () => {
 
             const mockElement = {
                 scrollIntoView: scrollIntoViewSpy,
+                querySelector: () => null,
+                getClientRects: () => [{}],
             }
             querySelectorSpy.mockReturnValue(mockElement as unknown as Element)
         })
@@ -232,9 +238,11 @@ describe('cohortEditLogic', () => {
             logic = cohortEditLogic({ id: 'new' })
             logic.mount()
 
-            querySelectorSpy
-                .mockReturnValueOnce(null)
-                .mockReturnValueOnce({ scrollIntoView: scrollIntoViewSpy } as unknown as Element)
+            querySelectorSpy.mockReturnValueOnce(null).mockReturnValueOnce({
+                scrollIntoView: scrollIntoViewSpy,
+                querySelector: () => null,
+                getClientRects: () => [{}],
+            } as unknown as Element)
 
             await expectLogic(logic, () => {
                 logic.actions.setCohort({
@@ -270,9 +278,59 @@ describe('cohortEditLogic', () => {
                 logic.actions.submitCohort()
             }).toDispatchActions(['setCohort', 'submitCohort', 'submitCohortFailure'])
 
-            await new Promise((resolve) => setTimeout(resolve, 10))
+            await new Promise((resolve) => requestAnimationFrame(resolve))
 
             expect(scrollIntoViewSpy).not.toHaveBeenCalled()
+        })
+    })
+
+    describe('scroll to a rendered error', () => {
+        afterEach(() => {
+            cleanup()
+            jest.restoreAllMocks()
+        })
+
+        it('scrolls to the group error of a lone negated criterion instead of showing a toast', async () => {
+            const scrollIntoView = jest.spyOn(Element.prototype, 'scrollIntoView')
+            jest.spyOn(Element.prototype, 'getClientRects').mockReturnValue([{}] as unknown as DOMRectList)
+            const toastError = jest.spyOn(lemonToast, 'error')
+
+            logic = cohortEditLogic({ id: 'new' })
+            logic.mount()
+            logic.actions.setCohort({
+                ...NEW_COHORT,
+                name: 'Never signed up',
+                filters: {
+                    properties: {
+                        id: 'outer',
+                        type: FilterLogicalOperator.Or,
+                        values: [
+                            {
+                                id: 'group',
+                                type: FilterLogicalOperator.And,
+                                values: [
+                                    {
+                                        type: BehavioralFilterKey.Behavioral,
+                                        value: BehavioralEventType.PerformEvent,
+                                        event_type: TaxonomicFilterGroupType.Events,
+                                        key: 'signed up',
+                                        time_value: 30,
+                                        time_interval: TimeUnitType.Day,
+                                        negation: true,
+                                    },
+                                ],
+                            },
+                        ],
+                    },
+                },
+            })
+            render(<CohortEdit id="new" />)
+
+            await userEvent.click(document.querySelector('[data-attr="save-cohort"]') as HTMLElement)
+
+            await waitFor(() => expect(scrollIntoView).toHaveBeenCalled())
+            expect(scrollIntoView.mock.contexts[0]).toHaveClass('CohortCriteriaGroups__matching-group__error')
+            expect(toastError).not.toHaveBeenCalled()
         })
     })
 
@@ -797,6 +855,82 @@ describe('cohortEditLogic', () => {
                 expect(dropzone).not.toBeInTheDocument()
                 expect(addUsersMenu).toBeInTheDocument()
             }
+        })
+    })
+
+    describe('remove person from a static cohort', () => {
+        const personId = '0190f2a4-5c03-0000-0000-000000000001'
+
+        afterEach(() => {
+            cleanup()
+        })
+
+        function staticCohortMocks(cohortId: number, select: string[], row: unknown[]): Mocks {
+            return {
+                get: {
+                    [`/api/projects/:team_id/cohorts/${cohortId}/`]: {
+                        ...mockCohort,
+                        id: cohortId,
+                        is_static: true,
+                        filters: { properties: { type: 'OR', values: [] } },
+                        count: 1,
+                    },
+                },
+                post: {
+                    '/api/environments/:team_id/query/:query_kind/': {
+                        columns: select,
+                        results: [row],
+                        hasMore: false,
+                    },
+                },
+            }
+        }
+
+        async function renderStaticCohortWithColumns(cohortId: number, select: string[]): Promise<HTMLElement> {
+            render(<CohortEdit id={cohortId} />)
+            const logic = cohortEditLogic({ id: cohortId })
+            act(() => {
+                logic.actions.setQuery({
+                    ...logic.values.query,
+                    source: { ...logic.values.query.source, select },
+                } as DataTableNode)
+            })
+
+            await waitFor(() =>
+                expect(document.querySelector('[data-attr="remove-person-from-cohort"]')).toBeInTheDocument()
+            )
+            return document.querySelector('[data-attr="remove-person-from-cohort"]') as HTMLElement
+        }
+
+        it('removes the person when the ID column comes first', async () => {
+            const select = ['id', 'person_display_name -- Person', 'created_at', 'person.$delete']
+            const row = [personId, { display_name: 'someone@example.com', id: personId }, '2024-01-01T00:00:00Z', null]
+            let removedPersonId: string | undefined
+            useMocks({
+                ...staticCohortMocks(31, select, row),
+                patch: {
+                    '/api/projects/:team_id/cohorts/:id/remove_person_from_static_cohort/': async ({ request }) => {
+                        removedPersonId = ((await request.json()) as { person_id: string }).person_id
+                        return { success: true }
+                    },
+                },
+            })
+            const removeButton = await renderStaticCohortWithColumns(31, select)
+
+            await userEvent.click(removeButton)
+            const dialog = await screen.findByRole('dialog')
+            expect(within(dialog).getByText(/Are you sure you want to remove/)).toHaveTextContent('someone@example.com')
+            await userEvent.click(within(dialog).getByText('Remove'))
+
+            await waitFor(() => expect(removedPersonId).toEqual(personId))
+        })
+
+        it('disables Remove when no column identifies the person', async () => {
+            const select = ['created_at', 'person.$delete']
+            useMocks(staticCohortMocks(32, select, ['2024-01-01T00:00:00Z', null]))
+            const removeButton = await renderStaticCohortWithColumns(32, select)
+
+            expect(removeButton).toHaveAttribute('aria-disabled', 'true')
         })
     })
 

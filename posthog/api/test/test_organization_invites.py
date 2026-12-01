@@ -25,6 +25,7 @@ from posthog.models.organization_domain import OrganizationDomain
 from posthog.models.organization_invite import OrganizationInvite
 from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.team.team import Team
+from posthog.models.user import UserType
 from posthog.models.utils import generate_random_token_personal, hash_key_value
 from posthog.products import Products
 from posthog.schema_enums import ProductItemCategory
@@ -458,14 +459,19 @@ class TestOrganizationInvitesAPI(APIBaseTest):
 
     @parameterized.expand(
         [
-            (subject, most_specific, bulk)
+            (subject, most_specific, bulk, False)
             for subject in ["default", "default_role", "member"]
             for most_specific in [False, True]
             for bulk in [False, True]
         ]
+        + [
+            (subject, most_specific, False, True)
+            for subject in ["default_role", "member"]
+            for most_specific in [False, True]
+        ]
     )
     def test_invite_fails_if_inviter_does_not_have_access_to_team(
-        self, subject: str, most_specific: bool, bulk: bool
+        self, subject: str, most_specific: bool, bulk: bool, under_member_default: bool
     ) -> None:
         email = "invitee@example.com"
         count = OrganizationInvite.objects.count()
@@ -492,6 +498,10 @@ class TestOrganizationInvitesAPI(APIBaseTest):
             role=role,
             organization_member=self.organization_membership if subject == "member" else None,
         )
+        if under_member_default:
+            AccessControl.objects.create(
+                team=private_team, access_level="member", resource="project", resource_id=str(private_team.id)
+            )
         denied_response = self.client.get(f"/api/projects/{private_team.id}/")
         self.assertEqual(denied_response.status_code, status.HTTP_404_NOT_FOUND)
         payload = {
@@ -562,10 +572,15 @@ class TestOrganizationInvitesAPI(APIBaseTest):
         self.assertEqual(OrganizationInvite.objects.count(), count)
 
     @parameterized.expand(
-        [(subject, most_specific) for subject in ["default", "role", "member"] for most_specific in [False, True]]
+        [
+            (subject, most_specific, False)
+            for subject in ["default", "role", "member"]
+            for most_specific in [False, True]
+        ]
+        + [(subject, most_specific, True) for subject in ["role", "member"] for most_specific in [False, True]]
     )
     def test_invite_fails_if_inviter_level_is_lower_than_requested_level_on_member_restricted_project(
-        self, subject: str, most_specific: bool
+        self, subject: str, most_specific: bool, under_admin_default: bool
     ) -> None:
         email = "invitee@example.com"
         count = OrganizationInvite.objects.count()
@@ -592,6 +607,10 @@ class TestOrganizationInvitesAPI(APIBaseTest):
             role=role,
             organization_member=organization_membership if subject == "member" else None,
         )
+        if under_admin_default:
+            AccessControl.objects.create(
+                team=restricted_team, access_level="admin", resource="project", resource_id=str(restricted_team.id)
+            )
         response = self.client.post(
             "/api/organizations/@current/invites/",
             {
@@ -1580,6 +1599,16 @@ class TestOrganizationInvitesAPI(APIBaseTest):
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertEqual(response.json()["code"], "existing_member")
         self.assertEqual(response.json()["attr"], "target_email")
+        self.assertEqual(OrganizationInvite.objects.count(), 0)
+
+    def test_cannot_invite_a_service_account_address(self):
+        other_organization = Organization.objects.create(name="Other")
+        User.objects.create_and_join(other_organization, "Deploys@Example.com", None, type=UserType.SERVICE_ACCOUNT)
+
+        response = self.client.post("/api/organizations/@current/invites/", {"target_email": "deploys@example.com"})
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(response.json()["code"], "not_human")
         self.assertEqual(OrganizationInvite.objects.count(), 0)
 
     def test_user_join_with_default_role(self):

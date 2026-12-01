@@ -390,6 +390,10 @@ pub struct Config {
     #[envconfig(default = "8388608")] // 8MiB
     pub ai_max_event_bytes: u64,
 
+    /// CSV list of `token=bytes` pairs raising `ai_max_event_bytes` for those
+    /// tokens, each value one of `AI_MAX_EVENT_BYTES_OVERRIDES`.
+    pub ai_max_event_bytes_overrides_csv: Option<String>,
+
     // HMAC-SHA256 key shared with the AI gateway. When set, $ai_generation events
     // carrying a valid PostHog-Ai-Gateway-* signature are stamped verified and
     // exempted from the llm_events quota limiter. Unset disables verification
@@ -426,10 +430,6 @@ pub struct Config {
     /// Batch size threshold for parallel scatter-gather serialization; 0 disables fanout.
     #[envconfig(default = "8")]
     pub capture_v1_scatter_gather_min_batch: usize,
-
-    /// Turn off only where every consumer of the capture topics applies the outbound `options`.
-    #[envconfig(default = "true")]
-    pub capture_v1_legacy_property_splice: bool,
 
     // --- Ingestion warnings emitter (fire-and-forget, best-effort) ---
     // Warnings go out as `$$client_ingestion_warning` events through a
