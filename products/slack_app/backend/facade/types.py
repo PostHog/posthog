@@ -141,6 +141,8 @@ class SlackChannelSettings:
     untagged_question_mode: str | None
     updated_by_name: str | None
     updated_at: datetime | None
+    approved_at: datetime | None
+    approved_by_name: str | None
 
 
 @frozen
