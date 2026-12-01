@@ -28,7 +28,6 @@ export const AiVisibilityEnginesTable = ({
     loading,
     frequencyOptions,
     frequencyTooltip,
-    noSearchNote,
     disabledReason,
     onChange,
 }: {
@@ -36,7 +35,6 @@ export const AiVisibilityEnginesTable = ({
     loading: boolean
     frequencyOptions: { value: CheckFrequencyEnumApi; label: string }[]
     frequencyTooltip: string
-    noSearchNote: string
     disabledReason: (setting: AEOEngineSettingApi) => string | undefined
     onChange: (engine: string, update: Partial<Pick<AEOEngineSettingApi, 'enabled' | 'frequency'>>) => void
 }): JSX.Element => (
@@ -70,16 +68,9 @@ export const AiVisibilityEnginesTable = ({
                 : engines.map((setting) => (
                       <TableRow key={setting.engine}>
                           <TableCell>
-                              <div className="flex flex-col">
-                                  <Text size="xs" render={<span className="font-semibold" />}>
-                                      {engineLabel(setting.engine)}
-                                  </Text>
-                                  {setting.mode === 'no_search' ? (
-                                      <Text size="xs" variant="muted" render={<span />}>
-                                          {noSearchNote}
-                                      </Text>
-                                  ) : null}
-                              </div>
+                              <Text size="xs" render={<span className="font-semibold" />}>
+                                  {engineLabel(setting.engine)}
+                              </Text>
                           </TableCell>
                           <TableCell>
                               <Switch
