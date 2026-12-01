@@ -345,7 +345,6 @@ def _build_signals() -> list[SignalData]:
         (SignalReport.Status.SUPPRESSED, None, "wrong_repo", None),
         # Dismissed without a verdict on the issue: research hears why, but not that it was fixed.
         (SignalReport.Status.SUPPRESSED, None, "analysis_wrong", "dismissed"),
-        (SignalReport.Status.SUPPRESSED, None, "stale_cleanup", "dismissed"),
         # Archived because nobody wants to see it, not because it was fixed: there is no prior fix
         # to reason about, so the research agent is told nothing.
         (SignalReport.Status.SUPPRESSED, None, "wontfix_intentional", None),

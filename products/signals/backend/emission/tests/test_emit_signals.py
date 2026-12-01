@@ -1356,7 +1356,7 @@ class TestExistingSourceOnlyOutputs:
         )
 
         open_dismissals = {}
-        for reason in ("stale_cleanup", "wontfix_intentional"):
+        for reason in ("other", "wontfix_intentional"):
             open_dismissals[reason] = SignalReport.objects.create(team=team, status=SignalReport.Status.SUPPRESSED)
             SignalReportArtefact.objects.create(
                 team=team,
@@ -1410,7 +1410,7 @@ class TestExistingSourceOnlyOutputs:
         assert closed == {
             str(resolved.id),
             str(fixed_dismissal.id),
-            str(open_dismissals["stale_cleanup"].id),
+            str(open_dismissals["other"].id),
             str(failed.id),
         }
 

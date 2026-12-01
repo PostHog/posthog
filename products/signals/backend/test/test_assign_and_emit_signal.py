@@ -751,7 +751,6 @@ async def _suppressed_report(team, reason: str) -> SignalReport:
         ("wrong_assignee", True),
         ("no_action_needed", True),
         ("verified_manually", True),
-        ("stale_cleanup", True),
         ("other", True),
         # Only these say the issue is unwanted.
         ("wontfix_intentional", False),
@@ -881,7 +880,7 @@ async def test_latest_dismissal_decides_whether_a_suppressed_report_forks(ateam,
 
 @pytest.mark.asyncio
 @pytest.mark.django_db
-@pytest.mark.parametrize("reason", ["already_fixed", "wrong_repo", "stale_cleanup"])
+@pytest.mark.parametrize("reason", ["already_fixed", "wrong_repo", "other"])
 @pytest.mark.parametrize("repeat_feedback", [False, True])
 @pytest.mark.parametrize("restore_parent", [False, True])
 async def test_second_recurrence_signal_joins_the_open_fork(ateam, reason, repeat_feedback, restore_parent):

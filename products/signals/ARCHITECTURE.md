@@ -423,9 +423,9 @@ potential → candidate → in_progress → ready
 # reason that claims the issue is fixed (already_fixed, fixed_outside_posthog, pr_merged) makes the
 # same claim, so it forks the same way. A dismissal that rejects the report rather than the issue
 # (wrong_repo, wrong_assignee, report_unclear, analysis_wrong, no_action_needed, verified_manually,
-# stale_cleanup, other) also forks, so the issue can surface again; wrong_repo also lets repository
-# selection run again. Only wontfix_intentional and wontfix_irrelevant, which say the issue is unwanted,
-# and server-written or unknown codes absorb later signals silently
+# other) also forks, so the issue can surface again; wrong_repo also lets repository selection run
+# again. Only wontfix_intentional and wontfix_irrelevant, which say the issue is unwanted, and
+# server-written or unknown codes absorb later signals silently
 # (recurrence.py). The pipeline records each successor with a typed recurrence_of link. Generic related_to
 # links do not control signal assignment. Matching follows this successor chain, including
 # preference-dismissed reports that must keep absorbing signals. Repeated feedback does not break

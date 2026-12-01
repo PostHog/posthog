@@ -32,10 +32,10 @@ inbox-reports-set-state
   into the pipeline. When snoozing, `snooze_for: <N>` holds it until it accumulates N more signals.
 - `dismissal_reason` must be one of the server-validated canonical codes — `already_fixed`,
   `report_unclear`, `analysis_wrong`, `wrong_assignee`, `wrong_repo`, `wontfix_intentional`,
-  `wontfix_irrelevant`, `fixed_outside_posthog`, `verified_manually`, `no_action_needed`, `pr_merged`, `stale_cleanup`,
-  `other` — an unlisted value returns `400`. Use `stale_cleanup` when clearing reports by age or in bulk.
-  Only the two `wontfix_*` codes keep a dismissed report absorbing later matching signals; with any other code the
-  next matching signal starts a fresh report linked to this one. Reach for `other` plus a
+  `wontfix_irrelevant`, `fixed_outside_posthog`, `verified_manually`, `no_action_needed`, `pr_merged`, `other` — an
+  unlisted value returns `400`. Only the two `wontfix_*` codes keep a dismissed report absorbing later
+  matching signals; with any other code the next matching signal starts a fresh report linked to this
+  one. Reach for `other` plus a
   `dismissal_note` for anything that doesn't fit a specific code. `dismissal_note` is free-form
   (≤ 4000 chars). Both persist as a DISMISSAL
   artefact, so the rationale survives later transitions — **always include them**, on a resolve too,

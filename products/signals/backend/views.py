@@ -1134,15 +1134,14 @@ SIGNAL_REPORT_DISMISSAL_REASON_CHOICES = [
     ("verified_manually", "Verified manually"),
     ("no_action_needed", "No action needed"),
     ("pr_merged", "PR was merged"),
-    ("stale_cleanup", "Clearing out old reports"),
     ("other", "Something else…"),
 ]
 
 _DISMISSAL_REASON_HELP_TEXT = (
     "Optional canonical reason code recorded with the transition. Must be one of: already_fixed, "
     "report_unclear, analysis_wrong, wrong_assignee, wrong_repo, wontfix_intentional, wontfix_irrelevant, "
-    "fixed_outside_posthog, verified_manually, no_action_needed, pr_merged, stale_cleanup, other — these match "
-    "the inbox UI so the rationale renders as a labelled chip rather than a raw code. When the work this report asked for is done, the honest "
+    "fixed_outside_posthog, verified_manually, no_action_needed, pr_merged, other — these match the inbox UI so the rationale renders as a "
+    "labelled chip rather than a raw code. When the work this report asked for is done, the honest "
     "transition is state='resolved' with 'fixed_outside_posthog' (the fix landed without a pull request), "
     "'pr_merged' (a pull request with the fix was merged but did not resolve the report on its own), "
     "or 'already_fixed' (it was fixed before the report was filed). Use 'no_action_needed' with "
@@ -1153,8 +1152,7 @@ _DISMISSAL_REASON_HELP_TEXT = (
     "The dismissal codes go with state='suppressed'. Only 'wontfix_intentional' and 'wontfix_irrelevant' say "
     "the issue itself is unwanted, so later matching signals join the dismissed report silently. Every other "
     "code leaves the issue open: the next matching signal starts a fresh report linked to this one, and "
-    "further signals join that report. Use 'stale_cleanup' when clearing reports by age or in bulk without "
-    "a verdict on each one. "
+    "further signals join that report. "
     "'wrong_assignee' is accepted from older clients, but a report sent to the wrong person still holds "
     "work: remove the person from the report's reviewers with a removal_reason instead of suppressing it. "
     "'wrong_repo' when the agent picked the wrong repository for this report, ideally with "

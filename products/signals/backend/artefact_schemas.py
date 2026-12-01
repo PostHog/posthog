@@ -561,8 +561,6 @@ class RankingScore(BaseModel):
 DISMISSAL_REASON_WRONG_ASSIGNEE = "wrong_assignee"
 # Shared by the dismissal writer and repository-corrections reader so they cannot drift apart.
 DISMISSAL_REASON_WRONG_REPO = "wrong_repo"
-# Clears a report by age or in bulk, and says nothing about the issue it describes.
-DISMISSAL_REASON_STALE_CLEANUP = "stale_cleanup"
 # Reason codes that claim the issue is fixed, rather than stating a preference about the report.
 # A later matching signal contradicts the claim, so the grouping stage treats these dismissals the
 # way it treats a resolved report: the recurrence gets a fresh report (see `recurrence.py`). Only
@@ -575,7 +573,6 @@ REOPENABLE_DISMISSAL_REASONS = frozenset(
     {
         DISMISSAL_REASON_WRONG_REPO,
         DISMISSAL_REASON_WRONG_ASSIGNEE,
-        DISMISSAL_REASON_STALE_CLEANUP,
         "report_unclear",
         "analysis_wrong",
         "no_action_needed",
