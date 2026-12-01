@@ -134,4 +134,70 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "createdAt": "Time at which the node's instance was created.",
         },
     },
+    "ocean_virtual_node_groups": {
+        "description": (
+            "A Virtual Node Group (launch specification) of an Ocean AWS cluster: the instance types, "
+            "labels, taints, scaling and launch settings Ocean uses for one group of worker nodes."
+        ),
+        "docs_url": "https://docs.spot.io/api/?version=v3#operation/OceanAWSLaunchSpecList",
+        "columns": {
+            "id": "Unique identifier of the Virtual Node Group.",
+            "oceanId": "Identifier of the Ocean cluster the Virtual Node Group belongs to.",
+            "name": "Name of the Virtual Node Group.",
+            "imageId": "Identifier of the image the group's instances launch from.",
+            "instanceTypes": "Instance types allowed for pods pending on the Virtual Node Group.",
+            "labels": "Custom labels added to the group's nodes.",
+            "taints": "Taints added to the group's nodes.",
+            "subnetIds": "Subnets the group's instances launch in.",
+            "autoScale": "Automatic scaling settings of the Virtual Node Group.",
+            "resourceLimits": "Limits on the number of instances in the Virtual Node Group.",
+            "strategy": "Spot and on-demand strategy that applies to the Virtual Node Group only.",
+            "tags": "Key-value tags added to the group's instances.",
+            "createdAt": "Time at which the Virtual Node Group was created.",
+            "updatedAt": "Time at which the Virtual Node Group was last updated.",
+        },
+    },
+    "ocean_insights_clusters": {
+        "description": "An Ocean Insights cluster: a Kubernetes cluster that reports to Ocean Insights.",
+        "docs_url": "https://docs.spot.io/api/?version=v3#operation/OceanInsightsClusterList",
+        "columns": {
+            "id": "Unique identifier of the Ocean Insights cluster.",
+            "name": "Name of the Ocean Insights cluster.",
+            "controllerClusterId": "Reporting identifier of the Ocean controller.",
+            "createdAt": "Time at which the Ocean Insights cluster was created.",
+            "updatedAt": "Time at which the Ocean Insights cluster was last updated.",
+        },
+    },
+    "stateful_node_costs": {
+        "description": (
+            "Running hours, savings and costs of one AWS stateful node over the trailing 30-day window "
+            "that each sync reads."
+        ),
+        "docs_url": "https://docs.spot.io/api/?version=v3#operation/AWSManagedInstanceCostsPerManagedInstance",
+        "columns": {
+            "stateful_node_id": "Identifier of the stateful node.",
+            "stateful_node_name": "Name of the stateful node.",
+            "running": "Time the stateful node ran in the window, as a value and a unit.",
+            "savings": "Savings of the stateful node in the window, as a value and a unit.",
+            "costs": "Actual cost of the stateful node in the window, and the potential cost without Spot.",
+        },
+    },
+    "elastigroup_deployments": {
+        "description": "A deployment (blue/green roll) of an AWS Elastigroup, with its status and progress.",
+        "docs_url": "https://docs.spot.io/api/?version=v3#operation/elastigroupAwsDeploymentsStatus",
+        "columns": {
+            "id": "Unique identifier of the deployment.",
+            "elastigroup_id": "Identifier of the Elastigroup that the deployment rolls.",
+            "elastigroup_name": "Name of the Elastigroup that the deployment rolls.",
+            "status": "Status of the deployment, for example starting, stopped or finished.",
+            "progress": "Progress of the deployment, as a value and a unit.",
+            "currentBatch": "Batch that the deployment currently replaces.",
+            "numOfBatches": "Number of batches in the deployment.",
+            "gracePeriod": "Grace period in seconds before an instance must be healthy.",
+            "blueInstances": "Number of existing (blue) instances in the deployment.",
+            "greenInstances": "Number of new (green) instances in the deployment.",
+            "createdAt": "Time at which the deployment started.",
+            "updatedAt": "Time at which the deployment was last updated.",
+        },
+    },
 }
