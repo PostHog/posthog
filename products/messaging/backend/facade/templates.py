@@ -146,6 +146,13 @@ def get_transactional_template_tracking(team_id: int, hog_flow_id: UUID) -> Tran
     return TransactionalTemplateTracking(sensitive=bool(row[0]), click_tracking_enabled=row[1])
 
 
+def drop_stale_email_document(email: dict[str, object], previous_email: dict[str, object] | None) -> None:
+    """Updates the email in place, as `without_stale_email_document` in the templates service describes."""
+    cleaned = dict(templates_service.without_stale_email_document(email, previous_email))
+    email.clear()
+    email.update(cleaned)
+
+
 def team_category_id(team_id: int, category_id: Any) -> UUID:
     """The id of the team's category with that pk, deleted or not.
 

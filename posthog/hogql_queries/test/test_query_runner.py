@@ -61,7 +61,7 @@ from posthog.schema import (
 from posthog.hogql import ast
 from posthog.hogql.constants import LimitContext
 from posthog.hogql.context import HogQLContext
-from posthog.hogql.database.database import Database, read_posthog_table_scopes
+from posthog.hogql.database.database import Database, credential_denied_scopes, read_posthog_table_scopes
 from posthog.hogql.errors import QueryError, ResolutionError, TableAccessDeniedError
 from posthog.hogql.parser import parse_select
 from posthog.hogql.query_stats import get_active, notify_query_started, record
@@ -1977,6 +1977,25 @@ class TestSharedInsightsExecutionMode(BaseTest):
         expected = sharing_configuration.pk if is_shared_viewer else None
         assert mock_enqueue.call_args.kwargs["sharing_configuration_id"] == expected
 
+    @parameterized.expand([("shared_link_viewer", True), ("member", False)])
+    @mock.patch("posthog.hogql_queries.query_runner.get_query_status")
+    @mock.patch("posthog.hogql_queries.query_runner.enqueue_process_query_task")
+    def test_a_shared_link_viewer_enqueues_and_polls_its_own_run(
+        self, _name: str, is_shared_viewer: bool, mock_enqueue: mock.MagicMock, mock_get_status: mock.MagicMock
+    ) -> None:
+        sharing_configuration = SharingConfiguration.objects.create(team=self.team, enabled=True)
+        user = SharedLinkUser(sharing_configuration) if is_shared_viewer else self.user
+        runner = setup_test_query_runner_class()(query={"some_attr": "bla"}, team=self.team)
+        cache_manager = mock.MagicMock(cache_key="the_cache_key")
+
+        runner.enqueue_async_calculation(cache_manager=cache_manager, user=user)
+        runner.get_async_query_status(cache_key="the_cache_key", user=user)
+
+        expected = f"the_cache_key-shared-link:{sharing_configuration.pk}" if is_shared_viewer else "the_cache_key"
+        # The run it starts and the run it looks up are the same one, never a member's run of the query.
+        assert mock_enqueue.call_args.kwargs["query_id"] == expected
+        assert mock_get_status.call_args.kwargs["query_id"] == expected
+
     @mock.patch("posthog.hogql_queries.query_runner.enqueue_process_query_task")
     def test_async_payload_pins_the_resolved_events_table(self, mock_enqueue: mock.MagicMock) -> None:
         with override_settings(CLICKHOUSE_HOGQL_USE_NEW_EVENTS_SCHEMA=True):
@@ -2213,7 +2232,9 @@ class TestQueryRunnerAccessControlFingerprint(BaseTest):
             elif kind == "share_link":
                 principal = SharedLinkUser(SharingConfiguration.objects.create(team=self.team, enabled=True))
             runner = get_query_runner(query, self.team, user=principal)
-            assert runner.get_cache_key() == warm.get_cache_key()
+            # A member without tracing gets their own key from the product partition, so only the others share it.
+            if kind != "tracing_none_member":
+                assert runner.get_cache_key() == warm.get_cache_key()
 
             if kind == "tracing_viewer":
                 response = runner.run(ExecutionMode.RECENT_CACHE_CALCULATE_BLOCKING_IF_STALE)
@@ -2268,10 +2289,10 @@ class TestQueryRunnerAccessControlFingerprint(BaseTest):
         with mock.patch("posthog.hogql.query.sync_execute", return_value=([[0]], [("count()", "UInt64")])):
             get_query_runner(query, self.team, user=self.user).run(ExecutionMode.CALCULATE_BLOCKING_ALWAYS)
 
-            self._ac(resource="tracing", access_level="none")
-            response = get_query_runner(query, self.team, user=self.user).run(
-                ExecutionMode.RECENT_CACHE_CALCULATE_BLOCKING_IF_STALE
-            )
+            with credential_denied_scopes(["tracing"]):
+                response = get_query_runner(query, self.team, user=self.user).run(
+                    ExecutionMode.RECENT_CACHE_CALCULATE_BLOCKING_IF_STALE
+                )
 
         assert isinstance(response, CachedHogQLQueryResponse) and response.is_cached
 
@@ -2306,15 +2327,15 @@ class TestQueryRunnerAccessControlFingerprint(BaseTest):
         shared_key = self._runner(self.user, base, queried_resources=set()).get_cache_key()
         assert self._runner(None, base, queried_resources=set()).get_cache_key() == shared_key
 
-    def test_no_access_controlled_tables_skips_the_preload(self):
-        # The point of the branch: a query that reads no access-controlled table must not even
-        # load access control
+    def test_no_access_controlled_tables_reads_access_control_once(self):
+        # A query that reads no access-controlled table skips the object preload. It still reads the rules
+        # once, because a member's missing product access (logs, tracing, metrics) is always in the key.
         self._ac(resource="notebook", access_level="none")
         runner = self._runner(self.user, AnalyticsQueryRunner, queried_resources=set())
         with CaptureQueriesContext(connection) as ctx:
             runner.get_cache_key()
         ac_queries = [q["sql"] for q in ctx.captured_queries if "ee_accesscontrol" in q["sql"]]
-        assert ac_queries == [], ac_queries
+        assert len(ac_queries) == 1, ac_queries
 
     @parameterized.expand(
         [
