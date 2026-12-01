@@ -487,6 +487,18 @@ class TestEngineeringAnalyticsViews(ClickhouseTestMixin, BaseTest):
                         ("g7h8j9k0l2", "g1h2j3k4l6", "ci-backend.yml:turbo-tests:matrix-38"),
                     )
                 ),
+                attempt(
+                    "p2c4v6x8z0",
+                    1,
+                    "finished",
+                    "2026-09-24T14:52:00.000Z",
+                    "2026-09-24T14:53:00.000Z",
+                    job_id="p9c8v7x6z5",
+                    run_id="ps_8h2kq0wz4c",
+                    workflow_id="9999999999",
+                    ref="refs/heads/master",
+                    head_sha="psh123",
+                ),
                 # This attempt belongs to another repository, so no read of PostHog/posthog keeps it.
                 attempt(
                     "k3w9v2rq8b",
@@ -528,6 +540,7 @@ class TestEngineeringAnalyticsViews(ClickhouseTestMixin, BaseTest):
                 "PostHog",
                 1,
             ),
+            (183255517241379, "Backend CI on Depot", "success", 0, "master", 600, "PostHog", 1),
             (223978965517241, "Monitor", "success", 0, "master", 600, "PostHog", 1),
             (244340689655172, "Timing", "failure", 0, "master", 600, "PostHog", 1),
         ]
@@ -544,6 +557,7 @@ class TestEngineeringAnalyticsViews(ClickhouseTestMixin, BaseTest):
             (80213453736890,),
             (101808620689656,),
             (142532068965517,),
+            (183255517241379,),
             (223978965517241,),
             (244340689655172,),
         ]

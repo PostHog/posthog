@@ -302,8 +302,7 @@ def _query_depot_attempt_branches(source: ExternalDataSource, rows: list[dict[st
 def _depot_attempt_inputs(
     source: ExternalDataSource, row: dict[str, Any], branch: str
 ) -> FetchDepotJobLogInputs | None:
-    # The logs join the runs view on this run id. A push run's id carries a prefix outside the Depot
-    # id alphabet, so it has no integer run id and its attempts are skipped.
+    # The logs join the runs view on this run id.
     run_id = depot_github_run_id(row["run_id"] or "", row["workflow_id"] or "", row["run_workflow_count"] or 0)
     job_id = depot_id_to_int(row["attempt_id"] or "")
     if run_id is None or job_id is None:
