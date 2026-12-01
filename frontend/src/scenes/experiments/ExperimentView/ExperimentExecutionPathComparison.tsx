@@ -25,8 +25,9 @@ import {
     NodeKind,
 } from '~/queries/schema/schema-general'
 
+import { getExperimentRefreshMode } from 'products/experiments/frontend/metricQueryUtils'
+
 import { experimentLogic } from '../experimentLogic'
-import { getExperimentRefreshMode } from '../metricQueryUtils'
 import { formatMetricValue, getDefaultMetricTitle } from '../MetricsView/shared/utils'
 import { type ExperimentSavedMetric, sharedMetricsToExperimentMetrics } from '../utils'
 

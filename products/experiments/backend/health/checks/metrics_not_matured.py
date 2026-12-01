@@ -14,7 +14,7 @@ from products.experiments.backend.facade.contracts import (
     ExperimentHealthFindingSeverity,
     ExperimentHealthValueKey,
 )
-from products.experiments.backend.health.context import HealthContext, MetricWindow
+from products.experiments.backend.health.context import HealthContext
 from products.experiments.backend.health.skips import (
     NEEDS_PRIMARY_METRIC,
     NOT_AFTER_END,
@@ -41,7 +41,7 @@ def metrics_not_matured_values(ctx: HealthContext) -> CheckValues:
     if windows is not None and hours_since_launch is not None:
         values[ExperimentHealthValueKey.PRIMARY_METRIC_COUNT] = len(windows)
         values[ExperimentHealthValueKey.WAITING_METRIC_COUNT] = sum(
-            1 for window in windows if _holds_back_every_user(window, hours_since_launch)
+            1 for window in windows if window_open_for_first_users(window.window_seconds, hours_since_launch)
         )
     return values
 
@@ -64,7 +64,7 @@ def metrics_not_matured(ctx: HealthContext) -> CheckOutcome:
     hours_since_launch = ctx.hours_since_launch
     if windows is None or hours_since_launch is None:
         return not_checked("Couldn't check because the primary metric windows couldn't be read")
-    if not all(_holds_back_every_user(window, hours_since_launch) for window in windows):
+    if not all(window_open_for_first_users(window.window_seconds, hours_since_launch) for window in windows):
         return None
     first_users = " and ".join(
         f'for "{window.name}" on {format_change_time(window.first_users_count_at, ctx.team_timezone)}'
@@ -95,7 +95,8 @@ def metrics_not_matured(ctx: HealthContext) -> CheckOutcome:
     )
 
 
-def _holds_back_every_user(window: MetricWindow, hours_since_launch: float) -> bool:
+def window_open_for_first_users(window_seconds: int, hours_since_launch: float) -> bool:
+    """Whether no user has had the whole window yet, so the metric counts no complete window."""
     # `MaturityGate` counts a user at `anchor + window <= now`, so a user exposed at launch counts at the exact age of
     # the window.
-    return window.window_seconds > 0 and hours_since_launch * _SECONDS_PER_HOUR < window.window_seconds
+    return window_seconds > 0 and hours_since_launch * _SECONDS_PER_HOUR < window_seconds
