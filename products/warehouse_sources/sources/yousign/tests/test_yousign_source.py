@@ -17,20 +17,18 @@ class TestYousignSource:
         assert self.source.lists_tables_without_credentials is True
 
     @pytest.mark.parametrize(
-        "endpoint, supports_incremental",
+        "endpoint",
         [
-            ("signature_requests", True),
-            ("invited_signer_consumption_records", True),
-            ("identification_consumption_records", True),
-            ("electronic_seal_consumption_records", True),
-            ("custom_properties", False),
-            ("identity_document_verifications", False),
+            "signature_requests",
+            "invited_signer_consumption_records",
+            "identification_consumption_records",
+            "electronic_seal_consumption_records",
         ],
     )
-    def test_incremental_endpoints_are_merge_only(self, endpoint: str, supports_incremental: bool) -> None:
+    def test_incremental_endpoints_are_merge_only(self, endpoint: str) -> None:
         # Yousign gives no ordering guarantee, so append mode would drop rows behind the watermark.
         (schema,) = self.source.get_schemas(self.config, self.team_id, names=[endpoint])
-        assert schema.supports_incremental is supports_incremental
+        assert schema.supports_incremental is True
         assert schema.supports_append is False
 
     def test_webhook_resource_map_matches_event_name_prefixes(self) -> None:

@@ -192,10 +192,9 @@ def _make_source_response(
         name=config.name,
         items=items_fn,
         primary_keys=config.primary_key if isinstance(config.primary_key, list) else [config.primary_key],
-        # Yousign exposes no sort param and pages arrive newest-first (observed, undocumented),
-        # so never declare "asc" — the pipeline would checkpoint the incremental watermark at
-        # ≈now after the first batch.
-        sort_mode="desc",
+        # Yousign exposes no sort param, so never declare "asc" — the pipeline would checkpoint
+        # the incremental watermark at ≈now after the first batch.
+        sort_mode=config.sort_mode,
         partition_count=1 if config.partition_key else None,
         partition_size=1 if config.partition_key else None,
         partition_mode="datetime" if config.partition_key else None,

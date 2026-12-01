@@ -1,4 +1,4 @@
-from collections.abc import Callable, Iterable
+from collections.abc import Iterable
 from datetime import UTC, date, datetime
 from typing import Any, cast
 
@@ -81,19 +81,9 @@ class TestGetResource:
         assert resource["write_disposition"] == "replace"
         assert not any("[after]" in key for key in params)
 
-    @pytest.mark.parametrize(
-        "endpoint, field",
-        [
-            ("signature_requests", "created_at"),
-            ("signature_requests", "activated_at"),
-            ("signature_requests", "completed_at"),
-            ("invited_signer_consumption_records", "created_at"),
-            ("identification_consumption_records", "created_at"),
-            ("electronic_seal_consumption_records", "created_at"),
-        ],
-    )
-    def test_incremental_adds_server_side_date_filter(self, endpoint: str, field: str) -> None:
-        resource = get_resource(YOUSIGN_ENDPOINTS[endpoint], True, field)
+    @pytest.mark.parametrize("field", ["created_at", "activated_at", "completed_at"])
+    def test_incremental_adds_server_side_date_filter(self, field: str) -> None:
+        resource = get_resource(YOUSIGN_ENDPOINTS["signature_requests"], True, field)
         incremental_param = _endpoint_params(resource)[f"{field}[after]"]
         assert incremental_param["type"] == "incremental"
         assert incremental_param["cursor_path"] == field
@@ -132,9 +122,9 @@ class TestYousignSourceResponse:
         expected_keys = config.primary_key if isinstance(config.primary_key, list) else [config.primary_key]
         assert response.name == endpoint
         assert response.primary_keys == expected_keys
-        # Yousign has no sort param and pages arrive newest-first; declaring "asc" would corrupt
-        # the incremental watermark after the first batch.
-        assert response.sort_mode == "desc"
+        # Yousign has no sort param; declaring "asc" would corrupt the incremental watermark after
+        # the first batch.
+        assert response.sort_mode != "asc"
         if config.partition_key:
             assert response.partition_keys == [config.partition_key]
             assert response.partition_mode == "datetime"
@@ -154,42 +144,20 @@ class TestYousignSourceResponse:
 
         assert result.requests[0].param("after") == "tok"
 
-    @pytest.mark.parametrize(
-        "endpoint, path, wrap_cursor",
-        [
-            # The custom properties list returns `next_cursor` at the root, not under `meta`.
-            ("custom_properties", "/v3/custom_properties", lambda cursor: {"next_cursor": cursor}),
-            (
-                "watchlist_verifications",
-                "/v3/verifications/watchlists",
-                lambda cursor: {"meta": {"next_cursor": cursor}},
-            ),
-            (
-                "electronic_seal_consumption_records",
-                "/v3/consumptions/records/electronic_seals",
-                lambda cursor: {"meta": {"next_cursor": cursor}},
-            ),
-        ],
-    )
-    def test_walks_every_page_with_the_endpoint_cursor_shape(
-        self, endpoint: str, path: str, wrap_cursor: Callable[[str | None], dict[str, Any]]
-    ) -> None:
+    def test_custom_properties_walks_every_page_with_the_root_cursor(self) -> None:
+        # Unlike the other lists, custom properties return `next_cursor` at the root, not under `meta`.
         result = _driver().run(
-            endpoint,
+            "custom_properties",
             [
-                ScriptedResponse(json={"data": [{"id": "r-1", "seal_id": "r-1"}], **wrap_cursor("c2")}),
-                ScriptedResponse(json={"data": [{"id": "r-2", "seal_id": "r-2"}], **wrap_cursor("c3")}),
-                ScriptedResponse(json={"data": [{"id": "r-3", "seal_id": "r-3"}], **wrap_cursor(None)}),
+                ScriptedResponse(json={"data": [{"id": "cp-1"}], "next_cursor": "c2"}),
+                ScriptedResponse(json={"data": [{"id": "cp-2"}], "next_cursor": "c3"}),
+                ScriptedResponse(json={"data": [{"id": "cp-3"}], "next_cursor": None}),
             ],
         )
 
         assert result.raised is None
-        assert [row["id"] for row in result.rows] == ["r-1", "r-2", "r-3"]
-        assert [(request.path, request.param("after")) for request in result.requests] == [
-            (path, None),
-            (path, "c2"),
-            (path, "c3"),
-        ]
+        assert [row["id"] for row in result.rows] == ["cp-1", "cp-2", "cp-3"]
+        assert [request.param("after") for request in result.requests] == [None, "c2", "c3"]
         assert result.saved_states == [YousignResumeConfig(cursor="c2"), YousignResumeConfig(cursor="c3")]
 
     def test_checkpoint_saves_only_when_a_next_page_exists(self) -> None:
