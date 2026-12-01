@@ -63,6 +63,21 @@ function defaultOrganizationName(firstName: string): string {
     return Array.from(`${firstName}'s Organization`).slice(0, ORGANIZATION_NAME_MAX_LENGTH).join('')
 }
 
+function socialSignupRequest(formValues: ConfirmOrganizationFormValues): Record<string, unknown> {
+    // An answer typed into a follow-up that a later referral source edit hid again must not be sent
+    const followUp = getReferralFollowUp(formValues.referral_source ?? '')
+    // Trim rather than reject: surrounding whitespace is still a good signup
+    const firstName = formValues.first_name?.trim() ?? ''
+    return {
+        ...formValues,
+        first_name: firstName,
+        organization_name: formValues.organization_name?.trim() || defaultOrganizationName(firstName),
+        referral_source_ai_prompt: followUp === 'ai' ? formValues.referral_source_ai_prompt : '',
+        referral_source_influencer: followUp === 'influencer' ? formValues.referral_source_influencer : '',
+        ...initialReferrerSignupFields(),
+    }
+}
+
 // pinned: analytics property names on the create organization events
 function createOrganizationProperties(isShortStep: boolean): Record<string, unknown> {
     return { short_step: isShortStep, ...pendingOAuthConnectionProperties() }
@@ -230,22 +245,10 @@ export const confirmOrganizationLogic = kea<confirmOrganizationLogicType>([
             },
 
             submit: async (formValues) => {
-                // An answer typed into a follow-up that a later referral source edit hid again must not be sent
-                const followUp = getReferralFollowUp(formValues.referral_source ?? '')
-                // Trim rather than reject: surrounding whitespace is still a good signup
-                const firstName = formValues.first_name?.trim() ?? ''
                 let continueUrl: string | null = null
                 try {
                     // nosemgrep: prefer-codegen-api -- Legacy raw API call with a hand-written URL and an unchecked response type. No generated function covers this endpoint yet. Find out why the generated client skips it (no schema, no product tag, or excluded from the spec) and fix that first.
-                    const response = await api.create('api/social_signup/', {
-                        ...formValues,
-                        first_name: firstName,
-                        organization_name: formValues.organization_name?.trim() || defaultOrganizationName(firstName),
-                        referral_source_ai_prompt: followUp === 'ai' ? formValues.referral_source_ai_prompt : '',
-                        referral_source_influencer:
-                            followUp === 'influencer' ? formValues.referral_source_influencer : '',
-                        ...initialReferrerSignupFields(),
-                    })
+                    const response = await api.create('api/social_signup/', socialSignupRequest(formValues))
                     continueUrl = typeof response?.continue_url === 'string' ? response.continue_url : null
                 } catch (error: any) {
                     const attr = error.attr as keyof ConfirmOrganizationFormValues | undefined
