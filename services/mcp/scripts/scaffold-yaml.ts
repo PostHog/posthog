@@ -26,7 +26,7 @@ import * as path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml'
 
-import { discoverDefinitions } from './lib/definitions.mjs'
+import { discoverDefinitions, isQueryWrappersConfig } from './lib/definitions.mjs'
 import { type CategoryConfig, CategoryConfigSchema } from './yaml-config-schema'
 
 const MCP_ROOT = path.resolve(__dirname, '..')
@@ -496,6 +496,11 @@ function defaultProductFile(product: string): string | undefined {
  * merges them with `mergeWithExisting`. Idempotent, and never adds entries.
  * Runs oxfmt on written files so output matches what lint-staged produces.
  */
+/** Query wrapper files map to schema.json, not OpenAPI operations, so there is nothing to sync. */
+function isQueryWrappersFile(filePath: string): boolean {
+    return isQueryWrappersConfig(parseYaml(fs.readFileSync(filePath, 'utf-8')))
+}
+
 function syncAll(spec: OpenApiSpec): void {
     interface SyncTarget {
         product: string
@@ -512,10 +517,8 @@ function syncAll(spec: OpenApiSpec): void {
             if (!file.endsWith('.yaml') && !file.endsWith('.yml')) {
                 continue
             }
-            // Skip query wrapper configs — they don't map to OpenAPI operations
             const filePath = path.join(DEFINITIONS_DIR, file)
-            const parsed = parseYaml(fs.readFileSync(filePath, 'utf-8'))
-            if (typeof parsed === 'object' && parsed !== null && 'wrappers' in parsed && !('tools' in parsed)) {
+            if (isQueryWrappersFile(filePath)) {
                 continue
             }
             targets.push({
@@ -542,8 +545,12 @@ function syncAll(spec: OpenApiSpec): void {
                 if (!file.endsWith('.yaml') && !file.endsWith('.yml')) {
                     continue
                 }
+                const filePath = path.join(mcpDir, file)
+                if (isQueryWrappersFile(filePath)) {
+                    continue
+                }
                 const subset = file !== 'tools.yaml' && file !== 'tools.yml'
-                targets.push({ product: entry.name, filePath: path.join(mcpDir, file), subset })
+                targets.push({ product: entry.name, filePath, subset })
             }
         }
     }
