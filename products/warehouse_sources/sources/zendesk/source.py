@@ -164,15 +164,6 @@ class ZendeskSource(ResumableSource[ZendeskSourceConfig, ZendeskResumeConfig]):
             "401 Client Error": "Zendesk authentication failed. Please check your API token and subdomain.",
         }
 
-    def resume_covers_run(
-        self,
-        *,
-        incremental_or_append: bool,
-        schema_name: str | None = None,
-    ) -> bool:
-        endpoint = ZENDESK_ENDPOINTS.get(schema_name or "")
-        return endpoint is None or endpoint.fanout is None
-
     def get_required_parent_schemas(self, schema_name: str) -> list[str]:
         return required_parents_from_endpoint_configs(ZENDESK_ENDPOINTS, schema_name)
 

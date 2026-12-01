@@ -28,6 +28,7 @@ from products.warehouse_sources.sources.sdk import (
     parent_snapshot_covers_through,
     parse_datetime_value,
     rest_api_resource,
+    try_resolve_parent_table,
 )
 from products.warehouse_sources.sources.zendesk.settings import (
     FANOUT_PARENTS,
@@ -617,7 +618,8 @@ class ZendeskFanoutPlan:
 
     @property
     def checkpoints(self) -> bool:
-        # Only the ticket listing can checkpoint. Its pages give a resume a place to start, so the
+        # The walk reads the parent this returns, so the two cannot disagree. Only the ticket
+        # listing can checkpoint. Its pages give a resume a place to start, so the
         # checkpoint stays the size of two pages. That walk is the long one: a first sync, or one
         # too far behind for the warehouse scan, visits every ticket and outlasts a worker. The
         # warehouse scan is bounded to the tickets changed since the last run.
@@ -633,6 +635,8 @@ def plan_zendesk_fanout(
 ) -> ZendeskFanoutPlan:
     assert config.fanout is not None
     fanout = _bounded_fanout(config.fanout, db_incremental_field_last_value)
+    if fanout.parent_source != "warehouse":
+        return ZendeskFanoutPlan(fanout=fanout)
 
     # How far the tickets snapshot is guaranteed complete. The comments fanned out below are
     # fetched live, so emitting one past this point would carry this schema's watermark over
@@ -641,12 +645,30 @@ def plan_zendesk_fanout(
     # `build_dependent_resource` pins the table, never after — see the helper's docstring. Without
     # a completed parent sync there is no cap, so the run takes the API path, whose listing is
     # live and needs none.
-    snapshot_at: datetime | None = None
-    if fanout.parent_source == "warehouse" and use_warehouse_parent:
-        snapshot_at = parent_snapshot_covers_through(team_id, source_id or "", fanout.parent_name)
-        if snapshot_at is None:
-            fanout = dataclasses.replace(fanout, parent_source="api")
+    snapshot_at = (
+        parent_snapshot_covers_through(team_id, source_id or "", fanout.parent_name) if use_warehouse_parent else None
+    )
+    # `build_dependent_resource` also drops to the API listing when it cannot read the tickets
+    # table. Checking that here keeps the plan on the parent the walk really reads.
+    if snapshot_at is None or not _warehouse_parent_readable(config, fanout, team_id, source_id):
+        return ZendeskFanoutPlan(fanout=dataclasses.replace(fanout, parent_source="api"))
     return ZendeskFanoutPlan(fanout=fanout, snapshot_at=snapshot_at)
+
+
+def _warehouse_parent_readable(
+    config: ZendeskEndpointConfig, fanout: DependentEndpointConfig, team_id: int, source_id: str | None
+) -> bool:
+    return (
+        try_resolve_parent_table(
+            team_id=team_id,
+            source_id=source_id or "",
+            parent_name=fanout.parent_name,
+            required_columns=list(dict.fromkeys([fanout.resolve_field, *fanout.include_from_parent])),
+            schema_name=config.name,
+            row_filter=fanout.parent_row_filter,
+        )
+        is not None
+    )
 
 
 def zendesk_fanout_source(
@@ -659,18 +681,12 @@ def zendesk_fanout_source(
     should_use_incremental_field: bool = False,
     incremental_field_name: str | None = None,
     source_id: str | None = None,
-    use_warehouse_parent: bool = False,
     resumable_source_manager: ResumableSourceManager[ZendeskResumeConfig] | None = None,
 ) -> Resource:
     """Fan out over a parent list endpoint, then page the child endpoint per parent row."""
     fanout = plan.fanout
     manager = resumable_source_manager if plan.checkpoints else None
     initial_state = _initial_fanout_state(manager)
-
-    def save_fanout_state(state: dict[str, Any] | None) -> None:
-        # None means the fan-out has ended, so there is nothing further to resume from.
-        if manager is not None and state:
-            manager.save_state(ZendeskResumeConfig(fanout_state=state))
 
     parent = FANOUT_PARENTS[fanout.parent_name]
     resource = cast(
@@ -697,9 +713,9 @@ def zendesk_fanout_source(
                 "data_selector": config.data_selector,
             },
             source_id=source_id,
-            use_warehouse_parent=use_warehouse_parent,
+            use_warehouse_parent=not plan.checkpoints,
             parent_snapshot_at=plan.snapshot_at,
-            resume_hook=save_fanout_state if manager is not None else None,
+            resume_hook=_fanout_resume_hook(manager) if manager is not None else None,
             initial_paginator_state=initial_state,
             resume_parent_pagination=True,
         ),
@@ -707,6 +723,15 @@ def zendesk_fanout_source(
     if initial_state is None or manager is None:
         return resource
     return _clear_rejected_resume_cursor(resource, manager)
+
+
+def _fanout_resume_hook(
+    resumable_source_manager: ResumableSourceManager[ZendeskResumeConfig],
+) -> Callable[[dict[str, Any] | None], None]:
+    def save_fanout_state(state: dict[str, Any] | None) -> None:
+        resumable_source_manager.save_state(ZendeskResumeConfig(fanout_state=state))
+
+    return save_fanout_state
 
 
 def _initial_fanout_state(
@@ -794,7 +819,6 @@ def zendesk_source(
             should_use_incremental_field,
             incremental_field_name,
             source_id=source_id,
-            use_warehouse_parent=use_warehouse_parent,
             resumable_source_manager=resumable_source_manager,
         )
 
