@@ -27,7 +27,9 @@ from posthog.rate_limit import (
     AEOBrandDetailBurstRateThrottle,
     AEOKeywordReportBurstRateThrottle,
     AEOLastRunBurstRateThrottle,
+    AEORankingsBurstRateThrottle,
     AEOSearchDetailBurstRateThrottle,
+    AEOTopicBrandPromptsBurstRateThrottle,
     AEOTopicRelabelBurstRateThrottle,
 )
 
@@ -35,6 +37,7 @@ from products.aeo.backend import brand, catalog, run_stats
 from products.aeo.backend.check_brands import enrich_check_brands
 from products.aeo.backend.engine_settings import engine_schedule
 from products.aeo.backend.engines import top_domains
+from products.aeo.backend.facade import api as facade_api
 from products.aeo.backend.facade.api import (
     RECOMPUTE_DEBOUNCE_SECONDS,
     _window,
@@ -53,7 +56,7 @@ from products.aeo.backend.models import (
     AEOPromptVersion,
     AEORun,
 )
-from products.aeo.backend.stored_results import bump_data_version_on_commit, stored_result
+from products.aeo.backend.stored_results import bump_data_version, bump_data_version_on_commit, stored_result
 from products.aeo.backend.suggestions import SUGGESTION_CACHE_ALIAS
 from products.aeo.backend.test.factories import create_citation_check, create_own_brand, store_what_the_runner_stores
 
@@ -1518,6 +1521,233 @@ class TestAEOPromptAPI(APIBaseTest):
 
         assert rankings["competitors_confirmed"] is False
         assert [row["domain"] for row in rankings["brands"]] == ["third.io", "example.com"]
+
+    def _record_topic_matrix_checks(self) -> dict[str, str]:
+        ids = self._import_prompts(
+            [
+                {"prompt": "pricing?", "topic": "Pricing"},
+                {"prompt": "cheapest?", "topic": "pricing"},
+                {"prompt": "replay?", "topic": "Replay"},
+                {"prompt": "is example good at replay?", "topic": "Replay"},
+            ]
+        )
+        with team_scope(self.team.pk):
+            AEOBrand.objects.create(
+                team=self.team, name="Acme", domain="acme.io", kind="competitor", status="confirmed", source="manual"
+            )
+        create_own_brand(self.team, "example.com")
+        self._record_check(ids["pricing?"], "claude-web-search", minutes_ago=10, answer_text="Acme beats Example.")
+        self._record_check(ids["pricing?"], "claude-web-search", minutes_ago=20, answer_text="Example only.")
+        # Cited past the hosts the check keeps, so the own brand is visible here without a place in the text.
+        self._record_check(ids["cheapest?"], "claude-web-search", minutes_ago=10, answer_text="Nothing.", cited=True)
+        self._record_check(ids["replay?"], "exa-answer", minutes_ago=10, answer_text="Acme is good.")
+        self._record_check(
+            ids["is example good at replay?"], "exa-answer", minutes_ago=10, answer_text="Yes, Example, then Acme."
+        )
+
+        other_team = Team.objects.create(organization=self.organization, name="Other")
+        with team_scope(other_team.pk):
+            other_prompt = AEOPrompt.objects.create(
+                team=other_team,
+                prompt="pricing?",
+                prompt_hash="other",
+                prompt_source=AEOPrompt.Source.MANUAL,
+                topic="Pricing",
+            )
+        self._record_check(
+            str(other_prompt.id), "claude-web-search", minutes_ago=10, answer_text="Acme.", team=other_team
+        )
+        return ids
+
+    @parameterized.expand(
+        [
+            (
+                "every_check",
+                {},
+                [
+                    ("Pricing", "example.com", 3, 3, 1.0, 2, 1.5),
+                    ("Pricing", "acme.io", 3, 1, 1 / 3, 1, 1.0),
+                    ("Replay", "example.com", 2, 1, 0.5, 1, 1.0),
+                    ("Replay", "acme.io", 2, 2, 1.0, 2, 1.5),
+                ],
+            ),
+            (
+                "one_engine",
+                {"engine": "exa-answer"},
+                [
+                    ("Replay", "example.com", 2, 1, 0.5, 1, 1.0),
+                    ("Replay", "acme.io", 2, 2, 1.0, 2, 1.5),
+                ],
+            ),
+            (
+                "non_branded",
+                {"branded": "non_branded"},
+                [
+                    ("Pricing", "example.com", 3, 3, 1.0, 2, 1.5),
+                    ("Pricing", "acme.io", 3, 1, 1 / 3, 1, 1.0),
+                    ("Replay", "example.com", 1, 0, 0.0, 0, None),
+                    ("Replay", "acme.io", 1, 1, 1.0, 1, 1.0),
+                ],
+            ),
+            (
+                "one_topic",
+                {"topic": "replay"},
+                [("Replay", "example.com", 2, 1, 0.5, 1, 1.0), ("Replay", "acme.io", 2, 2, 1.0, 2, 1.5)],
+            ),
+        ]
+    )
+    @time_machine.travel("2026-10-20T12:00:00Z", tick=False)
+    def test_rankings_topic_matrix_counts_each_brand_per_topic(
+        self, _name: str, query: dict[str, str], expected: list[tuple[str, str, int, int, float, int, float | None]]
+    ) -> None:
+        self._record_topic_matrix_checks()
+
+        rankings = self.client.get(f"{self.url}rankings/", query).json()
+
+        assert [
+            (
+                cell["topic"],
+                cell["domain"],
+                cell["answers"],
+                cell["answers_mentioning"],
+                cell["visibility"],
+                cell["answers_placed"],
+                cell["average_place"],
+            )
+            for cell in rankings["topic_brands"]
+        ] == expected
+
+    @time_machine.travel("2026-10-20T12:00:00Z", tick=False)
+    def test_topic_brand_prompts_compare_the_brand_with_one_ranked_brand(self) -> None:
+        ids = self._record_topic_matrix_checks()
+
+        response = self.client.get(f"{self.url}topic_brand_prompts/", {"brand": "acme.io", "brand_topic": "pricing"})
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        body = response.json()
+        assert (body["topic"], body["domain"], body["name"], body["is_target"]) == ("pricing", "acme.io", "Acme", False)
+        assert [
+            (
+                row["prompt_id"],
+                row["prompt"],
+                row["answers"],
+                row["target_visibility"],
+                row["target_average_place"],
+                row["brand_visibility"],
+                row["brand_average_place"],
+            )
+            for row in body["prompts"]
+        ] == [
+            (ids["pricing?"], "pricing?", 2, 1.0, 1.5, 0.5, 1.0),
+            (ids["cheapest?"], "cheapest?", 1, 1.0, None, 0.0, None),
+        ]
+
+        filtered = self.client.get(
+            f"{self.url}topic_brand_prompts/",
+            {"brand": "acme.io", "brand_topic": "Replay", "branded": "non_branded", "engine": "exa-answer"},
+        ).json()
+        assert [(row["prompt"], row["answers"], row["brand_visibility"]) for row in filtered["prompts"]] == [
+            ("replay?", 1, 1.0)
+        ]
+
+        unranked = self.client.get(f"{self.url}topic_brand_prompts/", {"brand": "rival.io", "brand_topic": "Pricing"})
+        assert unranked.status_code == status.HTTP_404_NOT_FOUND
+
+    @parameterized.expand(
+        [
+            ("every_prompt", {}, ["pricing?", "cheapest?"]),
+            ("current_prompts", {"current_prompts": "true"}, ["pricing?"]),
+        ]
+    )
+    @time_machine.travel("2026-10-20T12:00:00Z", tick=False)
+    def test_topic_brand_prompts_keep_the_rankings_current_prompts_filter(
+        self, _name: str, query: dict[str, str], expected: list[str]
+    ) -> None:
+        ids = self._record_topic_matrix_checks()
+        with team_scope(self.team.pk):
+            AEOPrompt.objects.filter(id=ids["cheapest?"]).update(archived_at=timezone.now())
+
+        body = self.client.get(
+            f"{self.url}topic_brand_prompts/", {"brand": "acme.io", "brand_topic": "pricing", **query}
+        ).json()
+
+        assert [row["prompt"] for row in body["prompts"]] == expected
+
+    @time_machine.travel("2026-10-20T12:00:00Z", tick=False)
+    def test_topic_brand_prompts_never_store_brands_read_before_a_version_bump(self) -> None:
+        self._record_topic_matrix_checks()
+        cache.clear()
+        self.addCleanup(cache.clear)
+        read_rankings = facade_api.get_prompt_set_rankings
+
+        def rankings_then_a_brand_edit(*args: Any, **kwargs: Any) -> Any:
+            ranked = read_rankings(*args, **kwargs)
+            with team_scope(self.team.pk):
+                AEOBrand.objects.filter(domain="acme.io").update(name="Acme Labs")
+            bump_data_version(self.team.id)
+            return ranked
+
+        query = {"brand": "acme.io", "brand_topic": "pricing"}
+        with patch.object(facade_api, "get_prompt_set_rankings", side_effect=rankings_then_a_brand_edit):
+            self.client.get(f"{self.url}topic_brand_prompts/", query)
+
+        assert self.client.get(f"{self.url}topic_brand_prompts/", query).json()["name"] == "Acme Labs"
+
+    @patch("posthog.rate_limit.is_rate_limit_enabled", return_value=True)
+    def test_rankings_are_throttled_for_the_session_authenticated_ui(self, _rate_limit_enabled: MagicMock) -> None:
+        cache.clear()
+        self.addCleanup(cache.clear)
+
+        with patch.object(AEORankingsBurstRateThrottle, "rate", "2/minute"):
+            statuses = [
+                self.client.get(f"{self.url}rankings/", {"topic": f"nonce {index}"}).status_code for index in range(3)
+            ]
+
+        assert statuses == [status.HTTP_200_OK, status.HTTP_200_OK, status.HTTP_429_TOO_MANY_REQUESTS]
+
+    @patch("posthog.rate_limit.is_rate_limit_enabled", return_value=True)
+    @time_machine.travel("2026-10-20T12:00:00Z", tick=False)
+    def test_topic_brand_prompts_are_throttled_for_the_session_authenticated_ui(
+        self, _rate_limit_enabled: MagicMock
+    ) -> None:
+        self._record_topic_matrix_checks()
+        cache.clear()
+        self.addCleanup(cache.clear)
+
+        with patch.object(AEOTopicBrandPromptsBurstRateThrottle, "rate", "2/minute"):
+            statuses = [
+                self.client.get(
+                    f"{self.url}topic_brand_prompts/", {"brand": "acme.io", "brand_topic": f"nonce {index}"}
+                ).status_code
+                for index in range(3)
+            ]
+
+        assert statuses == [status.HTTP_200_OK, status.HTTP_200_OK, status.HTTP_429_TOO_MANY_REQUESTS]
+
+    @parameterized.expand(
+        [
+            ("read_scope", ["web_analytics:read"], status.HTTP_200_OK),
+            ("other_scope", ["insight:read"], status.HTTP_403_FORBIDDEN),
+        ]
+    )
+    @time_machine.travel("2026-10-20T12:00:00Z", tick=False)
+    def test_topic_brand_prompts_reads_with_a_personal_api_key(
+        self, _name: str, scopes: list[str], expected: int
+    ) -> None:
+        self._record_topic_matrix_checks()
+        value = generate_random_token_personal()
+        PersonalAPIKey.objects.create(
+            user=self.user, label="aeo read", secure_value=hash_key_value(value), scopes=scopes
+        )
+        self.client.logout()
+
+        response = self.client.get(
+            f"{self.url}topic_brand_prompts/",
+            {"brand": "acme.io", "brand_topic": "pricing"},
+            headers={"authorization": f"Bearer {value}"},
+        )
+
+        assert response.status_code == expected, response.json()
 
     @time_machine.travel("2026-10-20T12:00:00Z", tick=False)
     def test_rankings_compare_the_brand_with_competitors_from_cited_domains(self) -> None:
