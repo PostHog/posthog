@@ -50,9 +50,9 @@ const MOCK_QUERY_USAGE = {
     tracked_since: null,
 }
 
-/** Answers the event retrieve, adding query usage when the request asks for it. */
 type MockHandler = ({ request }: { request: Request }) => [number, Record<string, unknown>]
 
+/** Answers the event retrieve, adding query usage when the request asks for it. */
 function eventDefinitionResponse(definition: Record<string, unknown>): MockHandler {
     return ({ request }) => [
         200,
