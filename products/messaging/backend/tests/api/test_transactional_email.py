@@ -56,9 +56,7 @@ from products.messaging.backend.presentation.views import message_templates
 from products.messaging.backend.presentation.views.message_templates import (
     CODE_SEND_CATEGORIES_FLAG,
     CODE_SEND_FIELDS,
-    EMAIL_FROM_CODE_FLAG,
     EMAIL_SCHEDULED_SENDS_FLAG,
-    TRANSACTIONAL_EMAIL_API_FLAG,
 )
 from products.messaging.backend.services import transactional_email
 from products.messaging.backend.services.code_email_source import SOURCE_DETECTION_FLAG
@@ -250,9 +248,11 @@ class TestTransactionalEmail(APIBaseTest):
         assert response.status_code == status.HTTP_202_ACCEPTED, response.json()
         assert _sandbox_fallbacks("sandbox") == fallbacks_before
         stages_after = _stage_counts()
-        assert {stage: stages_after[stage] - stages_before[stage] for stage in stages_after} == dict.fromkeys(
-            stages_after, 1
-        )
+        # The template route has no flag or scheduling check, so it never enters the feature_flag stage.
+        assert {stage: stages_after[stage] - stages_before[stage] for stage in stages_after} == {
+            **dict.fromkeys(stages_after, 1),
+            **({"feature_flag": 0} if route == "template" else {}),
+        }
         assert response.json() == {"message_id": "invocation-1", "replayed": False}
         assert capture.call_args.kwargs["properties"]["route"] == route.removesuffix("_nested")
         assert mock_post.call_args.args[0].endswith(
@@ -693,25 +693,6 @@ class TestTransactionalEmail(APIBaseTest):
         setup_url = f"{settings.SITE_URL}/project/{self.team.id}/workflows/channels/email/new"
         assert (setup_url in response.json()["detail"]) == pipeline_code.startswith("sandbox_")
         assert ("PostHog test sender" in response.json()["detail"]) == pipeline_code.startswith("sandbox_")
-
-    @parameterized.expand(
-        [
-            ("send", "messaging_templates/{template_id}/send/"),
-            ("make_transactional", "messaging_templates/{template_id}/make_transactional/"),
-            ("send_email", "messaging/send/email/"),
-        ]
-    )
-    def test_is_hidden_while_the_flag_is_off(self, mock_post, flag, _capture, _name, path):
-        flag.return_value = False
-
-        response = self.client.post(
-            f"/api/projects/{self.team.id}/{path.format(template_id=self.template.id)}",
-            self._flat(self.body),
-            format="json",
-        )
-
-        assert response.status_code == status.HTTP_404_NOT_FOUND
-        mock_post.assert_not_called()
 
     @parameterized.expand(
         [
@@ -1360,7 +1341,6 @@ class TestTransactionalEmail(APIBaseTest):
             ("an_empty_string", "", (), set()),
             ("a_time_without_a_recipient", "2026-11-20T09:00:00Z", ("to",), set()),
             ("a_time_while_scheduled_sends_are_off", "2026-11-20T09:00:00Z", (), {EMAIL_SCHEDULED_SENDS_FLAG}),
-            ("a_time_while_the_send_api_is_off", "2026-11-20T09:00:00Z", (), {TRANSACTIONAL_EMAIL_API_FLAG}),
         ]
     )
     def test_the_template_route_refuses_a_scheduled_at_for_good(
@@ -2583,68 +2563,19 @@ class TestTransactionalEmail(APIBaseTest):
 
     @parameterized.expand(
         [
+            ("code_send", "code", {}, (202, None, None, ["user@example.com"])),
             (
-                "code_send_with_only_its_flag",
-                "code",
-                {EMAIL_FROM_CODE_FLAG},
-                {},
-                (202, None, None, ["user@example.com"]),
-            ),
-            (
-                "code_send_without_its_flag",
-                "code",
-                {TRANSACTIONAL_EMAIL_API_FLAG},
-                {},
-                (404, "invalid_request", None, []),
-            ),
-            (
-                "code_send_with_a_null_time_without_its_flag",
-                "code",
-                {TRANSACTIONAL_EMAIL_API_FLAG},
-                {"scheduled_at": None},
-                (404, "invalid_request", None, []),
-            ),
-            (
-                "template_send_without_its_flag",
-                "template",
-                {EMAIL_FROM_CODE_FLAG},
-                {},
-                (404, "invalid_request", None, []),
-            ),
-            (
-                "code_send_with_a_time_without_its_flag",
-                "code",
-                {TRANSACTIONAL_EMAIL_API_FLAG},
-                {"scheduled_at": "2026-11-20T09:00:00Z"},
-                (404, "invalid_request", None, []),
-            ),
-            (
-                "template_send_with_a_time_without_its_flag",
-                "template",
-                {EMAIL_FROM_CODE_FLAG},
-                {"scheduled_at": "2026-11-20T09:00:00Z"},
-                (404, "invalid_request", None, []),
-            ),
-            (
-                "template_route_without_its_flag",
+                "template_route_with_a_time",
                 "template_route",
-                {EMAIL_FROM_CODE_FLAG},
-                {},
-                (404, "invalid_request", None, []),
-            ),
-            (
-                "template_route_with_a_time_without_its_flag",
-                "template_route",
-                {EMAIL_FROM_CODE_FLAG},
                 {"scheduled_at": "2026-11-20T09:00:00Z"},
                 (400, "validation_error", "scheduled_at", []),
             ),
         ]
     )
-    def test_each_form_of_a_send_answers_only_while_its_flag_is_on(
-        self, mock_post, flag, _capture, _name, form, enabled_flags, extra, expected
+    def test_each_form_of_a_send_answers_without_a_rollout_flag(
+        self, mock_post, flag, _capture, _name, form, extra, expected
     ):
-        flag.side_effect = lambda key, *_args, **_kwargs: key in enabled_flags
+        flag.return_value = False
         with FakeCdpApi().serving(mock_post) as cdp:
             if form == "template_route":
                 response = self._send(self.client, "template", {**self.body, **extra})
@@ -3007,22 +2938,19 @@ class TestTransactionalEmail(APIBaseTest):
                 "a_replay",
                 "key_creator",
                 MagicMock(status_code=202, json=lambda: {"invocation_id": "a", "replayed": True}),
-                True,
                 202,
             ),
-            ("a_key_nobody_made", "key_without_creator", None, True, 202),
-            ("a_personal_api_key", "personal_api_key", None, True, 202),
-            ("a_send_the_pipeline_refuses", "key_creator", MagicMock(status_code=429), True, 503),
-            ("the_flag_off", "key_creator", None, False, 404),
+            ("a_key_nobody_made", "key_without_creator", None, 202),
+            ("a_personal_api_key", "personal_api_key", None, 202),
+            ("a_send_the_pipeline_refuses", "key_creator", MagicMock(status_code=429), 503),
         ]
     )
     def test_reports_no_first_code_send_for(
-        self, mock_post, flag, capture, _name, sender, pipeline_answer, flag_on, expected_status
+        self, mock_post, _flag, capture, _name, sender, pipeline_answer, expected_status
     ):
         self._cdp_accepts(mock_post)
         if pipeline_answer is not None:
             mock_post.return_value = pipeline_answer
-        flag.return_value = flag_on
 
         with self.captureOnCommitCallbacks(execute=True):
             response = self._sender_client(sender).post(self.send_email_url, self._code_send(), format="json")
@@ -3052,18 +2980,11 @@ class TestTransactionalEmail(APIBaseTest):
         assert (failed.status_code, later.status_code) == (status.HTTP_202_ACCEPTED, status.HTTP_202_ACCEPTED)
         assert [sent.properties["addressed_by"] for sent in self._first_code_sends(capture)] == ["template_key"]
 
-    @parameterized.expand(
-        [
-            ("the_template_route", "send", {EMAIL_FROM_CODE_FLAG, TRANSACTIONAL_EMAIL_API_FLAG}),
-            ("send_email_without_the_code_flag", "send_email", {TRANSACTIONAL_EMAIL_API_FLAG}),
-        ]
-    )
-    def test_a_template_send_by_id_reports_no_first_code_send_on(self, mock_post, flag, capture, _name, route, flags):
+    def test_a_send_on_the_template_route_reports_no_first_code_send(self, mock_post, _flag, capture):
         self._cdp_accepts(mock_post)
-        flag.side_effect = lambda name, *args, **kwargs: name in flags
 
         with self.captureOnCommitCallbacks(execute=True):
-            response = self._send(self._sender_client("key_creator"), route, self.body)
+            response = self._send(self._sender_client("key_creator"), "send", self.body)
 
         assert response.status_code == status.HTTP_202_ACCEPTED, response.json()
         assert self._first_code_sends(capture) == []
