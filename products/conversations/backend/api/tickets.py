@@ -2373,11 +2373,9 @@ class TicketViewSet(TaggedItemViewSetMixin, TeamAndOrgViewSetMixin, AccessContro
             with personhog_caller_tag("conversations/ticket-recipient-lookup"):
                 person = get_person_by_distinct_id(team.id, distinct_id, distinct_id_limit=0)
 
-        if person is None:
-            person = _get_persons_by_email(team, [recipient_email]).get(recipient_email.lower())
-            if person is not None and person.distinct_ids:
-                distinct_id = person.distinct_ids[0]
-
+        # Without an explicit recipient the ticket stays keyed by the address, like an inbound email
+        # ticket. A person found through properties.email would let anyone who sets that property on
+        # their own person become the ticket's widget owner.
         if data.get("recipient_distinct_id") and person is not None:
             person_email = (person.properties or {}).get("email", "")
             if person_email and person_email.lower() != recipient_email.lower():

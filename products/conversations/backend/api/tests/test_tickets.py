@@ -2411,9 +2411,15 @@ class TestComposeTicketAPI(APIBaseTest):
             assert response.status_code == status.HTTP_400_BAD_REQUEST
             assert not Ticket.objects.filter(team=self.team).exists()
 
-    def test_composed_ticket_is_not_born_verified(self, mock_on_commit):
+    def test_composed_ticket_is_unverified_and_keyed_by_the_recipient_address(self, mock_on_commit):
         # The team typed the recipient address; the recipient never proved they control it,
         # so an outbound ticket must start with unknown identity (None) — never verified.
+        _create_person(
+            team=self.team,
+            distinct_ids=["someone-else"],
+            properties={"email": "someone@test.com"},
+            immediate=True,
+        )
         response = self._compose(
             {
                 "recipient_email": "someone@test.com",
@@ -2424,6 +2430,7 @@ class TestComposeTicketAPI(APIBaseTest):
         assert response.status_code == status.HTTP_201_CREATED
         ticket = Ticket.objects.get(team=self.team)
         assert ticket.identity_verified is None
+        assert ticket.distinct_id == "someone@test.com"
 
     def test_composed_ticket_stores_recipient_email_in_traits(self, mock_on_commit):
         response = self._compose(
