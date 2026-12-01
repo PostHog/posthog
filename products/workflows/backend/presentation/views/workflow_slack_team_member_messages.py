@@ -114,7 +114,9 @@ class WorkflowSlackTeamMemberMessageViewSet(viewsets.GenericViewSet):
         data = serializer.validated_data
 
         try:
-            with structlog.contextvars.bound_contextvars(hog_flow_id=str(request.auth)):
+            with structlog.contextvars.bound_contextvars(
+                hog_flow_id=str(request.auth), step_dispatch_key=data["idempotency_key"]
+            ):
                 result = send_team_member_slack_dm(
                     team_id=team_id,
                     integration_id=data["integration_id"],

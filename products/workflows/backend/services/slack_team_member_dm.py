@@ -60,6 +60,7 @@ class _SendRefused(Exception):
 
 _REFUSED_SEND_ERRORS = frozenset(
     {
+        "access_denied",
         "account_inactive",
         "cannot_dm_bot",
         "channel_not_found",
@@ -171,7 +172,7 @@ def _post(slack: SlackIntegration, team: Team, slack_user_id: str, text: str) ->
         )
     except SlackApiError as exc:
         code = _slack_error_code(exc)
-        if code not in _REFUSED_SEND_ERRORS:
+        if code not in _REFUSED_SEND_ERRORS and not _is_rate_limited(exc):
             logger.warning("slack_dm_team_member_outcome_unknown", team_id=team.id, error=code)
             raise TeamMemberSlackDmUndeliverable(_UNCONFIRMED_DETAIL) from exc
         logger.warning("slack_dm_team_member_failed", team_id=team.id, error=code)
@@ -300,6 +301,12 @@ def _slack_error_code(exc: SlackApiError) -> str | None:
     return exc.response.get("error") if exc.response else None
 
 
+def _is_rate_limited(exc: SlackApiError) -> bool:
+    return (
+        _slack_error_code(exc) in ("rate_limited", "ratelimited") or getattr(exc.response, "status_code", None) == 429
+    )
+
+
 def _raise_if_rate_limited(exc: SlackApiError) -> None:
     detail = _rate_limit_detail(exc)
     if detail:
@@ -307,7 +314,7 @@ def _raise_if_rate_limited(exc: SlackApiError) -> None:
 
 
 def _rate_limit_detail(exc: SlackApiError) -> str | None:
-    if _slack_error_code(exc) not in ("rate_limited", "ratelimited"):
+    if not _is_rate_limited(exc):
         return None
     retry_after = exc.response.headers.get("Retry-After", "a few")
     return f"Slack is rate limiting PostHog in this workspace. Run the step again in {retry_after} seconds."
