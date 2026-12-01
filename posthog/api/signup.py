@@ -977,7 +977,11 @@ class SocialSignupSerializer(serializers.Serializer):
     Pre-processes information not obtained from SSO provider to create organization.
     """
 
-    organization_name: serializers.Field = serializers.CharField(max_length=64)
+    organization_name: serializers.Field = serializers.CharField(
+        max_length=64,
+        required=False,
+        help_text="The new organization's name. Leave it out to get the name an email signup gets, which is based on first_name.",
+    )
     first_name: serializers.Field = serializers.CharField(max_length=128)
     role_at_organization: serializers.Field = serializers.CharField(
         max_length=123, required=False, allow_blank=True, default=""
@@ -1033,26 +1037,29 @@ class SocialSignupSerializer(serializers.Serializer):
         ):
             raise serializers.ValidationError("Please log in again to verify your email.")
 
-        organization_name = validated_data["organization_name"]
+        organization_name = validated_data.get("organization_name")
         role_at_organization = validated_data["role_at_organization"]
         referral_source = validated_data.get("referral_source", "")
         referral_source_ai_prompt = validated_data.get("referral_source_ai_prompt", "")
         referral_source_influencer = validated_data.get("referral_source_influencer", "")
         first_name = validated_data["first_name"]
 
+        signup_data: dict[str, str | None] = {
+            "first_name": first_name,
+            "email": email,
+            "password": None,
+            "role_at_organization": role_at_organization,
+            "referral_source": referral_source,
+            "referral_source_ai_prompt": referral_source_ai_prompt,
+            "referral_source_influencer": referral_source_influencer,
+            "initial_referring_domain": validated_data.get("initial_referring_domain", ""),
+            "initial_utm_source": validated_data.get("initial_utm_source", ""),
+        }
+        if organization_name is not None:
+            signup_data["organization_name"] = organization_name
+
         serializer = SignupSerializer(
-            data={
-                "organization_name": organization_name,
-                "first_name": first_name,
-                "email": email,
-                "password": None,
-                "role_at_organization": role_at_organization,
-                "referral_source": referral_source,
-                "referral_source_ai_prompt": referral_source_ai_prompt,
-                "referral_source_influencer": referral_source_influencer,
-                "initial_referring_domain": validated_data.get("initial_referring_domain", ""),
-                "initial_utm_source": validated_data.get("initial_utm_source", ""),
-            },
+            data=signup_data,
             context={"request": request, "social_backend": partial.backend},
         )
         serializer.is_social_signup = True

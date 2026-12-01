@@ -56,7 +56,9 @@ export function ConfirmOrganization(): JSX.Element {
     )
 
     return (
-        <AuthScene notes={AUTH_NOTES.confirmOrganization.default}>
+        <AuthScene
+            notes={isShortStep ? AUTH_NOTES.confirmOrganization.shortStep : AUTH_NOTES.confirmOrganization.default}
+        >
             <AuthSceneCard footer={footer} showPendingConnection>
                 <AuthCardTitle title="Create a new organization" sub="Your own corner of PostHog." />
                 <Form
@@ -80,18 +82,16 @@ export function ConfirmOrganization(): JSX.Element {
                     </LemonField>
 
                     {!isShortStep && (
-                        <>
-                            <LemonField
-                                name="organization_name"
-                                label="Organization name"
-                                help="You can always rename your organization later"
-                            >
-                                <LemonInput className="ph-ignore-input" fullWidth />
-                            </LemonField>
-
-                            <SignupRoleSelect />
-                        </>
+                        <LemonField
+                            name="organization_name"
+                            label="Organization name"
+                            help="You can always rename your organization later"
+                        >
+                            <LemonInput className="ph-ignore-input" fullWidth />
+                        </LemonField>
                     )}
+
+                    <SignupRoleSelect />
                     <SignupReferralSource disabled={isConfirmOrganizationSubmitting} />
 
                     <LemonButton

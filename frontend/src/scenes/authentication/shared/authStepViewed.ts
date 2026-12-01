@@ -27,8 +27,9 @@ export function pendingOAuthConnectionProperties(): { oauth_client_name?: string
 export function captureAuthStepViewed(
     step: AuthStep,
     entry: AuthEntry | null,
-    properties: Record<string, unknown> = {}
+    // pinned: analytics property names
+    properties: { short_step?: boolean } = {}
 ): void {
     // pinned: analytics event name
-    posthog.capture('auth step viewed', { step, entry, ...pendingOAuthConnectionProperties(), ...properties })
+    posthog.capture('auth step viewed', { ...properties, step, entry, ...pendingOAuthConnectionProperties() })
 }

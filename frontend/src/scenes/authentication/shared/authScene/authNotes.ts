@@ -83,6 +83,7 @@ export const AUTH_NOTES = {
     },
     confirmOrganization: {
         default: ['almost there', 'name your organization'],
+        shortStep: ['almost there', 'your name and role'],
     },
     unsubscribe: {
         loading: ['one moment', 'tidying your inbox'],
