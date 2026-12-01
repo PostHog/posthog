@@ -1167,19 +1167,6 @@ export interface AEOHeadToHeadPromptApi {
     own_first_share: number
 }
 
-/**
- * * `all` - All
- * * `branded` - Branded
- * * `non_branded` - Non-branded
- */
-export type BrandedSegmentEnumApi = (typeof BrandedSegmentEnumApi)[keyof typeof BrandedSegmentEnumApi]
-
-export const BrandedSegmentEnumApi = {
-    All: 'all',
-    Branded: 'branded',
-    NonBranded: 'non_branded',
-} as const
-
 export interface AEOPromptSetHeadToHeadPromptsApi {
     /** Every prompt of the topic with a shared answer, the ones with the most first. */
     prompts: AEOHeadToHeadPromptApi[]
