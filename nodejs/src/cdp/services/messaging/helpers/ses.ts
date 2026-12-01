@@ -818,7 +818,13 @@ export class SesWebhookHandler extends SnsEnvelopeVerifier {
             const suppressionAllowed = teamId && codeIsTrusted && !isTest
 
             const messageTag = rec.mail.tags?.[SES_MESSAGE_ID_TAG]?.[0]
-            if (suppressionAllowed && messageTag && SENT_MESSAGE_EVENT_TYPES.has(rec.eventType)) {
+            if (
+                suppressionAllowed &&
+                fromTrustedTopic &&
+                messageTag &&
+                (actionId || isTransactionalMail(rec.mail)) &&
+                SENT_MESSAGE_EVENT_TYPES.has(rec.eventType)
+            ) {
                 sentMessages.push({ teamId, functionId, actionId, messageTag, sesMessageId: rec.mail.messageId })
             }
 

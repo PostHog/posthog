@@ -22,29 +22,20 @@ export const emailRepeatSendsCounter = new Counter({
     labelNames: ['outcome'],
 })
 
-const providerMessagesSoFar = async (redis: RedisV2, message: SesSentMessage): Promise<number | null> => {
-    let timer: NodeJS.Timeout | undefined
-    const count = await Promise.race([
-        redis
-            .useClient(
-                { name: 'email-repeat-sends', failOpen: true },
-                (client) =>
-                    client.eval(
-                        SENT_MESSAGES_SCRIPT,
-                        1,
-                        `@posthog/email-sent-messages/{${message.teamId}:${message.messageTag}}`,
-                        message.sesMessageId,
-                        SENT_MESSAGES_TTL_SECONDS
-                    ) as Promise<number>
-            )
-            .catch(() => null),
-        new Promise<null>((resolve) => {
-            timer = setTimeout(() => resolve(null), SENT_MESSAGES_TIMEOUT_MS)
-        }),
-    ])
-    clearTimeout(timer)
-    return count
-}
+const providerMessagesSoFar = async (redis: RedisV2, message: SesSentMessage): Promise<number | null> =>
+    await redis
+        .useClient(
+            { name: 'email-repeat-sends', failOpen: true, deadlineMs: SENT_MESSAGES_TIMEOUT_MS },
+            (client) =>
+                client.eval(
+                    SENT_MESSAGES_SCRIPT,
+                    1,
+                    `@posthog/email-sent-messages/{${message.teamId}:${message.messageTag}}`,
+                    message.sesMessageId,
+                    SENT_MESSAGES_TTL_SECONDS
+                ) as Promise<number>
+        )
+        .catch(() => null)
 
 export const countRepeatSends = async (redis: RedisV2 | null, messages: SesSentMessage[]): Promise<void> => {
     if (!redis) {
