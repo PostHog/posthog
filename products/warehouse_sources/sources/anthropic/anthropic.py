@@ -1098,18 +1098,28 @@ def _saved_usage_report_position(resume: Optional[AnthropicResumeConfig]) -> Opt
     )
 
 
-def _usage_report_fallback(rejected: UsageReportPosition, rows_out: bool) -> Optional[UsageReportPosition]:
+def _usage_report_fallback(
+    rejected: UsageReportPosition, rows_out: bool, start_page_buckets: int
+) -> Optional[UsageReportPosition]:
     """The query to read a rejected page with next, or None when no smaller query is left.
 
     A smaller page comes first, because it keeps the grain and so the ids of the rows. A narrower
     `group_by` changes the grain, so it is used only while this run has yielded no rows: after that,
     one run would hold rows of two grains.
+
+    A narrower `group_by` goes back to the page size the walk started with. The 400 may have been
+    about the breakdown rather than the page, and a history walk left on the small page spends about
+    four times the rate-limited requests, so it can run out of attempts before it reaches today.
     """
     if rejected.page_buckets > USAGE_REPORT_PAGE_BUCKETS:
         return replace(rejected, page_buckets=USAGE_REPORT_PAGE_BUCKETS)
     if rows_out or rejected.group_by_step + 1 >= len(USAGE_GROUP_BY_FALLBACKS):
         return None
-    return replace(rejected, group_by_step=rejected.group_by_step + 1)
+    return replace(
+        rejected,
+        group_by_step=rejected.group_by_step + 1,
+        page_buckets=max(start_page_buckets, USAGE_REPORT_PAGE_BUCKETS),
+    )
 
 
 class UsageReportWalk:
@@ -1137,6 +1147,7 @@ class UsageReportWalk:
     ) -> None:
         self._build_resource = build_resource
         self._position = start
+        self._start_page_buckets = start.page_buckets
         self._start_cursor_state = start_cursor_state
         self._manager = resumable_source_manager
 
@@ -1170,7 +1181,7 @@ class UsageReportWalk:
             except HTTPError as exc:
                 if not _is_bad_request(exc):
                     raise
-                fallback = _usage_report_fallback(self._position, rows_out)
+                fallback = _usage_report_fallback(self._position, rows_out, self._start_page_buckets)
                 if fallback is None:
                     raise
             self._position = fallback
