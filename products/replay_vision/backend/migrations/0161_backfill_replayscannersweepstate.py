@@ -80,7 +80,7 @@ def _copy_batch(schema_editor, alias, ids):
 
 
 class Migration(migrations.Migration):
-    # Batches commit independently, and a re-run copies the same values again.
+    # Batches commit independently, and a re-run copies every scanner's current values again.
     atomic = False
 
     dependencies = [("replay_vision", "0160_replayscannersweepstate")]
