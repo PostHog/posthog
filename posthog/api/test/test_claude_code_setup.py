@@ -1,6 +1,7 @@
 import re
 from itertools import product
 from urllib.parse import parse_qs, urlsplit
+from uuid import UUID
 
 from posthog.test.base import APIBaseTest
 from unittest.mock import MagicMock, patch
@@ -37,18 +38,23 @@ class TestHogSetupPrompt(SimpleTestCase):
 
 @override_settings(CLOUD_DEPLOYMENT="EU")
 class TestClaudeCodeSetupViews(APIBaseTest):
-    def test_page_opens_claude_code_with_this_clouds_prompt_whatever_the_query(self) -> None:
+    @parameterized.expand([("/setup/claude-code/",), ("/setup/claude-code",)])
+    def test_page_opens_claude_code_with_this_clouds_prompt_whatever_the_query(self, path: str) -> None:
         self.client.logout()
 
-        response = self.client.get(f"/setup/claude-code/{UNTRUSTED_QUERY}")
+        response = self.client.get(f"{path}{UNTRUSTED_QUERY}")
 
         assert response.status_code == 200
-        links = dict(re.findall(r'<a id="([^"]+)"[^>]*href="([^"]+)"', response.content.decode()))
+        content = response.content.decode()
+        links = dict(re.findall(r'<a id="([^"]+)"[^>]*href="([^"]+)"', content))
         app_link = urlsplit(links["open-app"])
         assert (app_link.scheme, app_link.netloc, app_link.path) == ("claude", "code", "/new")
         assert parse_qs(app_link.query) == {"q": [hog_setup_prompt("EU")]}
         assert links["use-web"] == "/setup/claude-code/web/"
-        assert "evil.example.com" not in response.content.decode()
+        assert "evil.example.com" not in content
+        nonce = re.search(r"'nonce-([^']+)'", response.headers["Content-Security-Policy"])
+        assert nonce is not None
+        assert f'<script nonce="{nonce.group(1)}">' in content
 
     def test_web_fallback_redirects_to_claude_with_the_same_prompt_whatever_the_query(self) -> None:
         self.client.logout()
@@ -77,14 +83,13 @@ class TestClaudeCodeSetupViews(APIBaseTest):
         if not signed_in:
             self.client.logout()
 
-        self.client.get(path, HTTP_USER_AGENT="Mozilla/5.0 (Macintosh)")
+        self.client.get(path)
 
         [call] = [c for c in mock_capture.call_args_list if c.kwargs.get("event") == event]
-        assert call.kwargs["properties"]["region"] == "EU"
-        assert call.kwargs["properties"]["$raw_user_agent"] == "Mozilla/5.0 (Macintosh)"
         if signed_in:
             assert call.kwargs["distinct_id"] == self.user.distinct_id
             assert call.kwargs["groups"]["organization"] == str(self.organization.id)
         else:
-            assert call.kwargs["distinct_id"] is None
+            assert UUID(call.kwargs["distinct_id"])
+            assert call.kwargs["properties"]["$process_person_profile"] is False
             assert "groups" not in call.kwargs

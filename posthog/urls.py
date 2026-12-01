@@ -345,8 +345,8 @@ urlpatterns = [
     re_path(r"^api.+", api_not_found),
     path("authorize_and_redirect/", login_required(authorize_and_redirect)),
     path("integrations/connect/<str:kind>/", login_required(integration_connect_redirect)),
-    path("setup/claude-code/", claude_code_setup, name="claude_code_setup"),
     path("setup/claude-code/web/", claude_code_setup_web, name="claude_code_setup_web"),
+    opt_slash_path("setup/claude-code", claude_code_setup, name="claude_code_setup"),
     path(
         "shared_dashboard/<str:access_token>",
         sharing.SharingViewerPageViewSet.as_view({"get": "retrieve", "post": "retrieve"}),

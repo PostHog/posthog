@@ -163,13 +163,7 @@ class TestCSPMiddleware(APIBaseTest):
         assert response["Content-Security-Policy"] == "default-src 'none'"
         assert "Content-Security-Policy-Report-Only" not in response
 
-    @parameterized.expand(
-        [
-            ("swagger", "/api/schema/swagger-ui/"),
-            ("redoc", "/api/schema/redoc/"),
-            ("claude_code_setup", "/setup/claude-code/"),
-        ]
-    )
+    @parameterized.expand([("swagger", "/api/schema/swagger-ui/"), ("redoc", "/api/schema/redoc/")])
     @override_settings(
         TEST=False,
         DEBUG=False,
@@ -177,7 +171,7 @@ class TestCSPMiddleware(APIBaseTest):
         SITE_URL="https://us.posthog.com",
         JS_URL="https://app-static-prod.posthog.com",
     )
-    def test_django_rendered_pages_load_only_what_the_app_policy_admits(self, _name: str, path: str) -> None:
+    def test_api_doc_pages_load_only_what_the_app_policy_admits(self, _name: str, path: str) -> None:
         # drf-spectacular defaults to a public CDN and to an inline init script with no nonce. The
         # enforced app policy refuses both, and the page renders blank with no error shown.
         response = self.client.get(path)

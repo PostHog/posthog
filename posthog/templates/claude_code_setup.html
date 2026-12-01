@@ -61,25 +61,37 @@
         <script nonce="{{ request.csp_nonce }}">
             const appLink = document.getElementById('open-app').getAttribute('href')
             const webLink = document.getElementById('use-web').getAttribute('href')
+            let started = false
             let leftPage = false
             const noteLeftPage = () => {
                 leftPage = true
             }
-            window.addEventListener('blur', noteLeftPage)
-            window.addEventListener('pagehide', noteLeftPage)
+            // A tab opened in the background waits until the visitor looks at it. Otherwise it falls back to
+            // Claude on the web before they see it, because a hidden page never loses focus.
+            const openAppWhenSeen = () => {
+                if (started || document.visibilityState !== 'visible' || !document.hasFocus()) {
+                    return
+                }
+                started = true
+                window.addEventListener('blur', noteLeftPage)
+                window.addEventListener('pagehide', noteLeftPage)
+                window.location.href = appLink
+                // A browser reports no error when no app handles claude:// links. Opening the app, or the browser's
+                // prompt to open it, takes focus from this page, so a page that keeps focus falls back to Claude on the web.
+                setTimeout(() => {
+                    if (!leftPage) {
+                        window.location.replace(webLink)
+                    }
+                }, 3000)
+            }
             document.addEventListener('visibilitychange', () => {
-                if (document.visibilityState === 'hidden') {
+                if (started && document.visibilityState === 'hidden') {
                     noteLeftPage()
                 }
+                openAppWhenSeen()
             })
-            window.location.href = appLink
-            // A browser reports no error when no app handles claude:// links. Opening the app, or the browser's
-            // prompt to open it, takes focus from this page, so a page that keeps focus falls back to Claude on the web.
-            setTimeout(() => {
-                if (!leftPage) {
-                    window.location.replace(webLink)
-                }
-            }, 3000)
+            window.addEventListener('focus', openAppWhenSeen)
+            openAppWhenSeen()
         </script>
     </body>
 </html>
