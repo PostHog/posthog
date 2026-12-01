@@ -8,7 +8,7 @@ from collections.abc import Mapping
 from dataclasses import field
 from typing import Any
 
-from django.db import DEFAULT_DB_ALIAS
+from django.db import DEFAULT_DB_ALIAS, connections
 
 from posthog.dataclasses import frozen
 from posthog.integrations.contracts import SOURCE_MARKER_CONFIG_KEY
@@ -16,6 +16,7 @@ from posthog.integrations.mirror.canonical import canonical_json
 from posthog.integrations.secret_reads import looks_encrypted
 from posthog.models.integration.auth_types import effective_auth_type
 from posthog.models.integration.model import Integration
+from posthog.models.team.team import Team
 
 # The marker for a `sensitive_config` that is not a JSON object, so no key of it is readable.
 ALL_KEYS_UNREADABLE = "__all__"
@@ -90,12 +91,32 @@ class MirrorDelete:
 MirrorRow = MirrorUpsert | MirrorDelete
 
 
-class TeamMismatch(Exception):
+class RefusedRow(Exception):
+    """The task must not send this row. `outcome` is the metric label of the refusal."""
+
+    outcome = "refused"
+
+    def __init__(self, legacy_id: int, reason: str) -> None:
+        super().__init__(f"Integration {legacy_id}: {reason}")
+        self.legacy_id = legacy_id
+
+
+class TeamMismatch(RefusedRow):
     """The row with this legacy id belongs to another team."""
 
+    outcome = "team_mismatch"
 
-class UnmirrorableRow(Exception):
-    """The row holds a value that the service cannot store exactly, such as an integer above 2**53."""
+
+class LossyNumber(RefusedRow):
+    """The row holds an integer that a JSON number cannot carry exactly (above 2**53)."""
+
+    outcome = "lossy_number"
+
+
+class UnallocatedLegacyId(RefusedRow):
+    """No row ever had this legacy id. A tombstone for it would refuse the row that gets it later."""
+
+    outcome = "unallocated_id"
 
 
 def _has_unreadable_leaf(value: object) -> bool:
@@ -131,7 +152,7 @@ def snapshot_of(row: Integration) -> MirrorUpsert:
         # The service parses JSON numbers as doubles, so it would round such an integer without an error.
         canonical_json({"config": config, "sensitive_config": sensitive_config})
     except ValueError as error:
-        raise UnmirrorableRow(f"Integration {row.id} holds a value that JSON numbers cannot carry exactly") from error
+        raise LossyNumber(row.id, "holds a value that JSON numbers cannot carry exactly") from error
     return MirrorUpsert(
         legacy_id=row.id,
         kind=row.kind,
@@ -148,12 +169,29 @@ def snapshot_of(row: Integration) -> MirrorUpsert:
     )
 
 
+def _was_allocated(legacy_id: int) -> bool:
+    """True when the id sequence of `posthog_integration` already gave out this id. Postgres never gives it out again."""
+    table, column = Integration._meta.db_table, Integration._meta.pk.column
+    with connections[DEFAULT_DB_ALIAS].cursor() as cursor:
+        cursor.execute("SELECT pg_sequence_last_value(pg_get_serial_sequence(%s, %s))", [table, column])
+        [last_value] = cursor.fetchone()
+    return last_value is not None and legacy_id <= last_value
+
+
 def read_snapshot(*, team_id: int, kind: str, legacy_id: int) -> MirrorRow:
-    """The current state of the row in the primary database: an upsert, or a delete when the row is gone."""
+    """The current state of the row in the primary database: an upsert, or a delete when the row is gone.
+
+    The task arguments are not proof, so the delete checks the database: it keeps no tombstone when the team is gone,
+    and it refuses an id that no row ever had.
+    """
     row = Integration._base_manager.using(DEFAULT_DB_ALIAS).only(*_MIRRORED_FIELDS).filter(id=legacy_id).first()
-    if row is None:
-        return MirrorDelete(legacy_id=legacy_id, kind=kind)
-    if row.team_id != team_id:
-        # A delete here would leave a tombstone that refuses the real team's copy of the row.
-        raise TeamMismatch(f"Integration {legacy_id} does not belong to team {team_id}")
-    return snapshot_of(row)
+    if row is not None:
+        if row.team_id != team_id:
+            raise TeamMismatch(legacy_id, f"does not belong to team {team_id}")
+        return snapshot_of(row)
+    if not Team.objects.using(DEFAULT_DB_ALIAS).filter(id=team_id).exists():
+        # The team's rows go with it, so no later upsert can come back for this id.
+        return MirrorDelete(legacy_id=legacy_id, kind=kind, tombstone=False)
+    if not _was_allocated(legacy_id):
+        raise UnallocatedLegacyId(legacy_id, "was never given out")
+    return MirrorDelete(legacy_id=legacy_id, kind=kind)

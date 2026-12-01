@@ -5,11 +5,19 @@ from typing import Any
 
 from django.test import SimpleTestCase, override_settings
 
+import structlog
 from parameterized import parameterized
 
 from posthog.integrations.backend.fake_backend import FakeBackend
 from posthog.integrations.backend.service_transport import IntegrationServiceError, ServiceTransport
-from posthog.integrations.mirror.client import MAX_BODY_BYTES, MirrorClient, MirrorOrigin, MirrorOutcome, MirrorResult
+from posthog.integrations.mirror.client import (
+    MAX_BODY_BYTES,
+    SERVICE_BODY_LIMIT_BYTES,
+    MirrorClient,
+    MirrorOrigin,
+    MirrorOutcome,
+    MirrorResult,
+)
 from posthog.integrations.mirror.snapshot import MirrorDelete, MirrorRow, MirrorUpsert
 from posthog.integrations.test.credentials_service_stub import CredentialsServiceStub, write_signing_key
 
@@ -102,6 +110,34 @@ class TestMirrorClient(SimpleTestCase):
         assert all(len(json.dumps(body)) <= MAX_BODY_BYTES * 1.1 for body in self.stub.mirror_bodies)
         assert [result.legacy_id for result in results] == list(range(1, row_count + 1))
         assert {result.outcome for result in results} == {MirrorOutcome.CREATED}
+
+    @parameterized.expand(
+        [
+            ("at_the_service_limit", 0, MirrorOutcome.CREATED),
+            ("one_byte_over_the_service_limit", 1, MirrorOutcome.OVERSIZED),
+        ]
+    )
+    def test_a_row_over_the_service_limit_is_not_sent(
+        self, _name: str, extra_bytes: int, outcome: MirrorOutcome
+    ) -> None:
+        unpadded = {"origin": "write", "force": False, "rows": [_upsert(2, config={"padding": ""}).to_body()]}
+        padding = "x" * (SERVICE_BODY_LIMIT_BYTES - len(json.dumps(unpadded)) + extra_bytes)
+        rows = [_upsert(1), _upsert(2, config={"padding": padding}), _upsert(3)]
+
+        with structlog.testing.capture_logs() as logs:
+            results = self.mirror_client.mirror(TEAM, rows, origin=MirrorOrigin.WRITE)
+
+        assert [(result.legacy_id, result.outcome) for result in results] == [
+            (1, MirrorOutcome.CREATED),
+            (2, outcome),
+            (3, MirrorOutcome.CREATED),
+        ]
+        sent = [row["legacy_id"] for body in self.stub.mirror_bodies for row in body["rows"]]
+        assert sent == ([1, 3] if outcome == MirrorOutcome.OVERSIZED else [1, 2, 3])
+        assert "fake-token" not in json.dumps(logs)
+        assert [log["size_bytes"] for log in logs if log["event"] == "integration_mirror_oversized"] == (
+            [SERVICE_BODY_LIMIT_BYTES + 1] if outcome == MirrorOutcome.OVERSIZED else []
+        )
 
     @parameterized.expand(
         [

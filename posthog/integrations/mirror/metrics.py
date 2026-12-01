@@ -17,8 +17,8 @@ MIRROR_TASK_RETRIES = Counter(
 )
 MIRROR_TASK_GIVE_UPS = Counter(
     "integrations_mirror_task_give_ups_total",
-    "Number of rows that the mirror task stopped retrying, by reason.",
-    labelnames=["reason"],
+    "Number of rows that the mirror task stopped retrying, by reason, kind and operation (upsert or delete).",
+    labelnames=["reason", "kind", "operation"],
 )
 MIRROR_LAG = Histogram(
     "integrations_mirror_lag_seconds",

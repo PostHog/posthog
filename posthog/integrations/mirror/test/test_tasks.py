@@ -19,6 +19,7 @@ from posthog.integrations.backend.fake_backend import FakeBackend
 from posthog.integrations.mirror.snapshot import read_snapshot
 from posthog.integrations.mirror.tasks import MAX_RETRIES, mirror_integration_row
 from posthog.integrations.test.credentials_service_stub import CredentialsServiceStub, StubError, write_signing_key
+from posthog.models import Organization, Project, Team
 from posthog.models.integration import Integration
 
 URL = "http://credentials-service.test"
@@ -28,6 +29,10 @@ LOST_RACE = {"outcome": "conflict", "code": "concurrent_write"}
 
 def _metric(name: str, **labels: str) -> float:
     return REGISTRY.get_sample_value(name, labels) or 0.0
+
+
+def _give_ups(reason: str, operation: str) -> float:
+    return _metric("integrations_mirror_task_give_ups_total", reason=reason, kind="slack", operation=operation)
 
 
 class TestMirrorIntegrationRowTask(BaseTest):
@@ -55,13 +60,18 @@ class TestMirrorIntegrationRowTask(BaseTest):
             team=self.team, **{"kind": "slack", "sensitive_config": {"access_token": SECRET}, **fields}
         )
 
-    def _run(self, legacy_id: int, *, retries: int = 0, team_gone: bool = False, deleted: bool = False) -> None:
+    def _gone_id(self) -> int:
+        row = self._row()
+        legacy_id = row.id
+        row.delete()
+        return legacy_id
+
+    def _run(self, legacy_id: int, *, retries: int = 0, team_id: int | None = None, deleted: bool = False) -> None:
         kwargs = {
-            "team_id": self.team.id,
+            "team_id": self.team.id if team_id is None else team_id,
             "kind": "slack",
             "legacy_id": legacy_id,
             "deleted": deleted,
-            "team_gone": team_gone,
             "committed_at": "2026-01-01T00:00:00+00:00",
         }
         result = mirror_integration_row.apply(kwargs=kwargs, retries=retries, throw=False)
@@ -93,13 +103,45 @@ class TestMirrorIntegrationRowTask(BaseTest):
     def test_delete_sends_a_tombstone_unless_the_team_is_gone(
         self, _name: str, team_gone: bool, tombstone: bool
     ) -> None:
-        row = self._row()
-        legacy_id = row.id
-        row.delete()
+        legacy_id = self._gone_id()
 
-        self._run(legacy_id, team_gone=team_gone, deleted=True)
+        self._run(legacy_id, team_id=self.team.id + 10**6 if team_gone else None, deleted=True)
 
         assert self._sent_rows() == [{"legacy_id": legacy_id, "deleted": True, "kind": "slack", "tombstone": tombstone}]
+
+    def test_a_delete_claim_for_a_live_row_mirrors_the_row(self) -> None:
+        row = self._row()
+
+        self._run(row.id, deleted=True)
+
+        assert [sent["deleted"] for sent in self._sent_rows()] == [False]
+        assert self.stub.mirrored[row.id]["deleted"] is False
+
+    @parameterized.expand(
+        [
+            ("row_of_another_team", "team_mismatch"),
+            ("integer_above_2_53", "lossy_number"),
+            ("id_no_row_ever_had", "unallocated_id"),
+        ]
+    )
+    def test_refused_row_is_counted_and_not_sent(self, name: str, outcome: str) -> None:
+        if name == "row_of_another_team":
+            organization = Organization.objects.create(name="Other")
+            project = Project.objects.create(id=Team.objects.increment_id_sequence(), organization=organization)
+            other_team = Team.objects.create(id=project.id, project=project, organization=organization)
+            legacy_id = Integration.objects.create(team=other_team, kind="slack", sensitive_config={}).id
+        elif name == "integer_above_2_53":
+            legacy_id = self._row(config={"account_id": 2**53 + 1}).id
+        else:
+            legacy_id = self._row().id + 1
+        refused_before = _metric("integrations_mirror_rows_total", kind="slack", outcome=outcome)
+
+        with structlog.testing.capture_logs() as logs:
+            self._run(legacy_id, deleted=name == "id_no_row_ever_had")
+
+        assert self.stub.mirror_bodies == []
+        assert _metric("integrations_mirror_rows_total", kind="slack", outcome=outcome) == refused_before + 1
+        assert [(log["event"], log["outcome"]) for log in logs] == [("integration_mirror_refused", outcome)]
 
     def test_does_nothing_without_a_service_url(self) -> None:
         row = self._row()
@@ -143,50 +185,56 @@ class TestMirrorIntegrationRowTask(BaseTest):
 
     @parameterized.expand(
         [
-            ("unavailable", lambda stub, legacy_id: setattr(stub, "failures", [requests.Timeout()]), "unavailable"),
+            (
+                "unavailable",
+                lambda stub, legacy_id, gone_id: setattr(stub, "failures", [requests.Timeout()]),
+                "unavailable",
+            ),
             (
                 "lost_race",
-                lambda stub, legacy_id: stub.mirror_answers.update({legacy_id: [LOST_RACE]}),
+                lambda stub, legacy_id, gone_id: stub.mirror_answers.update({legacy_id: [LOST_RACE]}),
                 "concurrent_write",
             ),
             (
                 "rejected",
-                lambda stub, legacy_id: stub.mirror_answers.update(
+                lambda stub, legacy_id, gone_id: stub.mirror_answers.update(
                     {legacy_id: [{"outcome": "rejected", "code": "forbidden_kind"}]}
                 ),
                 None,
             ),
             (
                 "key_held_outside_the_mirror",
-                lambda stub, legacy_id: stub.mirror_answers.update(
+                lambda stub, legacy_id, gone_id: stub.mirror_answers.update(
                     {legacy_id: [{"outcome": "conflict", "conflicting_legacy_id": None}]}
                 ),
                 None,
             ),
             (
                 "key_held_by_a_mirrored_row",
-                lambda stub, legacy_id: stub.mirror_answers.update(
-                    {legacy_id: [{"outcome": "conflict", "conflicting_legacy_id": legacy_id + 1000}] * 2}
+                lambda stub, legacy_id, gone_id: stub.mirror_answers.update(
+                    {legacy_id: [{"outcome": "conflict", "conflicting_legacy_id": gone_id}] * 2}
                 ),
                 "key_conflict",
             ),
             (
                 "undocumented_answer",
-                lambda stub, legacy_id: stub.mirror_answers.update({legacy_id: [{"outcome": "merged"}]}),
+                lambda stub, legacy_id, gone_id: stub.mirror_answers.update({legacy_id: [{"outcome": "merged"}]}),
                 None,
             ),
-            ("service_refused_the_request", lambda stub, legacy_id: setattr(stub, "_authorize", _refuse), None),
+            (
+                "service_refused_the_request",
+                lambda stub, legacy_id, gone_id: setattr(stub, "_authorize", _refuse),
+                None,
+            ),
         ]
     )
     def test_retries_only_an_unavailable_service_and_a_lost_race(
         self, _name: str, fail: Any, retry_reason: str | None
     ) -> None:
         row = self._row()
-        fail(self.stub, row.id)
+        fail(self.stub, row.id, self._gone_id())
         reasons = ("unavailable", "concurrent_write", "key_conflict")
-        give_ups_before = {
-            reason: _metric("integrations_mirror_task_give_ups_total", reason=reason) for reason in reasons
-        }
+        give_ups_before = {reason: _give_ups(reason, "upsert") for reason in reasons}
         retries_before = {
             reason: _metric("integrations_mirror_task_retries_total", reason=reason) for reason in reasons
         }
@@ -195,10 +243,20 @@ class TestMirrorIntegrationRowTask(BaseTest):
         self._run(row.id, retries=MAX_RETRIES)
 
         for reason in reasons:
-            assert _metric("integrations_mirror_task_give_ups_total", reason=reason) == give_ups_before[reason] + (
-                1 if reason == retry_reason else 0
-            )
+            assert _give_ups(reason, "upsert") == give_ups_before[reason] + (1 if reason == retry_reason else 0)
             assert _metric("integrations_mirror_task_retries_total", reason=reason) == retries_before[reason]
+
+    def test_a_delete_that_runs_out_of_retries_counts_a_delete_give_up(self) -> None:
+        legacy_id = self._gone_id()
+        self.stub.failures = [requests.Timeout()]
+        before = {operation: _give_ups("unavailable", operation) for operation in ("delete", "upsert")}
+
+        self._run(legacy_id, deleted=True, retries=MAX_RETRIES)
+
+        assert {operation: _give_ups("unavailable", operation) for operation in ("delete", "upsert")} == {
+            "delete": before["delete"] + 1,
+            "upsert": before["upsert"],
+        }
 
     @parameterized.expand(
         [
@@ -225,7 +283,7 @@ class TestMirrorIntegrationRowTask(BaseTest):
 
     def test_key_conflict_left_after_the_repair_retries_the_task(self) -> None:
         row = self._row(integration_id="T1")
-        missing_holder = row.id + 1000
+        missing_holder = self._gone_id()
         conflict = {"outcome": "conflict", "conflicting_legacy_id": missing_holder}
         self.stub.mirror_answers[row.id] = [conflict, conflict]
         retries_before = _metric("integrations_mirror_task_retries_total", reason="key_conflict")
@@ -246,7 +304,7 @@ class TestMirrorIntegrationRowTask(BaseTest):
         Integration.objects.filter(pk=second.pk).update(integration_id="Z")
         Integration.objects.filter(pk=first.pk).update(integration_id="Y")
         third = self._row(integration_id="X")
-        kwargs = {"team_id": self.team.id, "kind": "slack", "deleted": False, "team_gone": False}
+        kwargs = {"team_id": self.team.id, "kind": "slack", "deleted": False}
 
         # The repair of `first` conflicts with the stale copy of `second`, so this attempt asks for a retry.
         with patch.object(mirror_integration_row, "retry", side_effect=Retry()):

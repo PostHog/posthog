@@ -23,7 +23,7 @@ from posthog.integrations.mirror.metrics import (
     MIRROR_TASK_GIVE_UPS,
     MIRROR_TASK_RETRIES,
 )
-from posthog.integrations.mirror.snapshot import MirrorDelete, MirrorRow, MirrorUpsert, read_snapshot
+from posthog.integrations.mirror.snapshot import MirrorRow, MirrorUpsert, RefusedRow, read_snapshot
 from posthog.scoping_audit import skip_team_scope_audit
 
 logger = structlog.get_logger(__name__)
@@ -50,21 +50,16 @@ def mirror_row(
     team_id: int,
     kind: str,
     legacy_id: int,
-    team_gone: bool,
     origin: MirrorOrigin,
     client: MirrorClient | None = None,
 ) -> MirrorResult:
     """Mirrors the current state of one row. On a key conflict with another mirrored row, mirrors that row first.
 
     When the service loses a race on that row, the result is the holder's retryable result.
+    Raises `RefusedRow` for a row that the task must not send.
     """
     client = client or MirrorClient()
-    row: MirrorRow = (
-        # The team's rows go with it, so no later upsert can come back for this id.
-        MirrorDelete(legacy_id=legacy_id, kind=kind, tombstone=False)
-        if team_gone
-        else read_snapshot(team_id=team_id, kind=kind, legacy_id=legacy_id)
-    )
+    row = read_snapshot(team_id=team_id, kind=kind, legacy_id=legacy_id)
     result = _send(client, team_id, row, origin)
     if (
         isinstance(row, MirrorUpsert)
@@ -101,7 +96,6 @@ def mirror_integration_row(
     kind: str,
     legacy_id: int,
     deleted: bool,
-    team_gone: bool,
     committed_at: str | None = None,
 ) -> None:
     if not settings.CREDENTIALS_SERVICE_URL:
@@ -114,7 +108,6 @@ def mirror_integration_row(
             team_id=team_id,
             kind=kind,
             legacy_id=legacy_id,
-            team_gone=team_gone,
             origin=MirrorOrigin.RETRY if attempt else MirrorOrigin.WRITE,
         )
     except IntegrationServiceUnavailable as error:
@@ -123,6 +116,11 @@ def mirror_integration_row(
     except (OperationalError, InterfaceError) as error:
         MIRROR_ROWS.labels(kind=kind, outcome=DATABASE).inc()
         reason, code = DATABASE, type(error).__name__
+    except RefusedRow as error:
+        # A retry reads the same row, so it would be refused again.
+        MIRROR_ROWS.labels(kind=kind, outcome=error.outcome).inc()
+        logger.warning("integration_mirror_refused", **ids, outcome=error.outcome, refused_legacy_id=error.legacy_id)
+        return
     except Exception as error:
         # The type and the service code only: a message could quote row content.
         MIRROR_ROWS.labels(kind=kind, outcome=FAILED).inc()
@@ -140,6 +138,7 @@ def mirror_integration_row(
         elif result.outcome == MirrorOutcome.CONFLICT and result.conflicting_legacy_id is not None:
             reason, code = KEY_CONFLICT, None
         else:
+            # An oversized row is counted and logged by the client. A retry sends the same row, so it does not retry.
             if result.outcome in (MirrorOutcome.CONFLICT, MirrorOutcome.OWNER_MISMATCH, MirrorOutcome.REJECTED):
                 logger.warning(
                     "integration_mirror_refused",
@@ -151,7 +150,8 @@ def mirror_integration_row(
             return
 
     if attempt >= self.max_retries:
-        MIRROR_TASK_GIVE_UPS.labels(reason=reason).inc()
+        # A lost delete does not come back with a later write, so an alert watches `operation="delete"`.
+        MIRROR_TASK_GIVE_UPS.labels(reason=reason, kind=kind, operation="delete" if deleted else "upsert").inc()
         logger.warning("integration_mirror_gave_up", **ids, reason=reason, code=code)
         return
     MIRROR_TASK_RETRIES.labels(reason=reason).inc()

@@ -9,14 +9,20 @@ from collections.abc import Iterator, Mapping, Sequence
 from enum import StrEnum
 from typing import Any
 
+import structlog
+
 from posthog.dataclasses import frozen
 from posthog.integrations.backend.service_transport import IntegrationServiceError, ServiceTransport
 from posthog.integrations.mirror.snapshot import MirrorRow
 
+logger = structlog.get_logger(__name__)
+
 MIRROR_PATH = "/mirror"
 MAX_ROWS_PER_REQUEST = 100
-# Half of the 1 MB body limit of the service. A row larger than this goes alone.
-MAX_BODY_BYTES = 512 * 1024
+# The body limit of the service. It answers a larger request with a 413.
+SERVICE_BODY_LIMIT_BYTES = 1024 * 1024
+# Half of the service limit. A row larger than this goes alone.
+MAX_BODY_BYTES = SERVICE_BODY_LIMIT_BYTES // 2
 # The `code` of a `conflict` that lost a race twice inside the service. A later retry can succeed.
 CONCURRENT_WRITE = "concurrent_write"
 
@@ -38,6 +44,8 @@ class MirrorOutcome(StrEnum):
     CONFLICT = "conflict"
     OWNER_MISMATCH = "owner_mismatch"
     REJECTED = "rejected"
+    # Not a service outcome: the row alone is larger than the service body limit, so the client did not send it.
+    OVERSIZED = "oversized"
 
 
 @frozen
@@ -59,9 +67,13 @@ def _encoded_size(value: Any) -> int:
     return len(json.dumps(value))
 
 
+def _envelope_size(origin: MirrorOrigin, force: bool) -> int:
+    return _encoded_size({"origin": origin.value, "force": force, "rows": []})
+
+
 def batches(bodies: Sequence[Mapping[str, Any]], *, origin: MirrorOrigin, force: bool) -> Iterator[list[Any]]:
     """Splits row bodies into requests of at most `MAX_ROWS_PER_REQUEST` rows and about `MAX_BODY_BYTES`."""
-    envelope = _encoded_size({"origin": origin.value, "force": force, "rows": []})
+    envelope = _envelope_size(origin, force)
     batch: list[Any] = []
     size = envelope
     for body in bodies:
@@ -98,9 +110,33 @@ class MirrorClient:
     def mirror(
         self, team_id: int, rows: Sequence[MirrorRow], *, origin: MirrorOrigin, force: bool = False
     ) -> list[MirrorResult]:
-        """Mirrors rows of one team. Raises `IntegrationServiceUnavailable` when the service fails or is unreachable."""
-        results: list[MirrorResult] = []
-        for batch in batches([row.to_body() for row in rows], origin=origin, force=force):
+        """Mirrors rows of one team, with one result per row in the same order.
+
+        A row larger than the service body limit is not sent and gets an `oversized` result.
+        Raises `IntegrationServiceUnavailable` when the service fails or is unreachable.
+        """
+        results: list[MirrorResult | None] = [None] * len(rows)
+        sendable: list[tuple[int, dict[str, Any]]] = []
+        envelope = _envelope_size(origin, force)
+        for index, row in enumerate(rows):
+            body = row.to_body()
+            size = envelope + _encoded_size(body)
+            if size > SERVICE_BODY_LIMIT_BYTES:
+                # Ids and the size only: the body holds secrets.
+                logger.warning(
+                    "integration_mirror_oversized",
+                    team_id=team_id,
+                    kind=row.kind,
+                    legacy_id=row.legacy_id,
+                    size_bytes=size,
+                    limit_bytes=SERVICE_BODY_LIMIT_BYTES,
+                )
+                results[index] = MirrorResult(legacy_id=row.legacy_id, outcome=MirrorOutcome.OVERSIZED)
+            else:
+                sendable.append((index, body))
+
+        positions = iter(index for index, _ in sendable)
+        for batch in batches([body for _, body in sendable], origin=origin, force=force):
             token = self._transport.token("mirror", team_id=team_id, kinds={row["kind"] for row in batch})
             answer = self._transport.json(
                 "PUT", MIRROR_PATH, token, body={"origin": origin.value, "force": force, "rows": batch}
@@ -108,5 +144,6 @@ class MirrorClient:
             answered = answer.get("results") if isinstance(answer, dict) else None
             if not isinstance(answered, list) or len(answered) != len(batch):
                 raise IntegrationServiceError("bad_response", "the mirror route did not answer one result per row")
-            results.extend(_parse_result(result) for result in answered)
-        return results
+            for result in answered:
+                results[next(positions)] = _parse_result(result)
+        return [result for result in results if result is not None]

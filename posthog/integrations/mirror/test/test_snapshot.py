@@ -9,10 +9,11 @@ from parameterized import parameterized
 
 from posthog.integrations.mirror.snapshot import (
     ALL_KEYS_UNREADABLE,
+    LossyNumber,
     MirrorDelete,
     MirrorUpsert,
     TeamMismatch,
-    UnmirrorableRow,
+    UnallocatedLegacyId,
     read_snapshot,
     split_unreadable,
 )
@@ -126,7 +127,7 @@ class TestReadSnapshot(BaseTest):
         # Secret leaves load as strings, so only `config` can hold such an integer.
         row = self._create(config=config)
 
-        with self.assertRaises(UnmirrorableRow):
+        with self.assertRaises(LossyNumber):
             read_snapshot(team_id=self.team.id, kind="slack", legacy_id=row.id)
 
     def test_integer_a_double_holds_exactly_is_mirrored(self) -> None:
@@ -137,14 +138,30 @@ class TestReadSnapshot(BaseTest):
         assert isinstance(snapshot, MirrorUpsert)
         assert snapshot.config == {"account_id": 2**60, "small": 2**53 - 1}
 
-    def test_deleted_row_is_a_tombstone_delete(self) -> None:
+    @parameterized.expand(
+        [
+            ("row_gone", False),
+            ("team_gone", True),
+        ]
+    )
+    def test_deleted_row_is_a_delete_with_a_tombstone_unless_the_team_is_gone(
+        self, _name: str, team_gone: bool
+    ) -> None:
         row = self._create()
         legacy_id = row.id
         row.delete()
+        team_id = self.team.id + 10**6 if team_gone else self.team.id
 
-        assert read_snapshot(team_id=self.team.id, kind="slack", legacy_id=legacy_id) == MirrorDelete(
-            legacy_id=legacy_id, kind="slack", tombstone=True
+        assert read_snapshot(team_id=team_id, kind="slack", legacy_id=legacy_id) == MirrorDelete(
+            legacy_id=legacy_id, kind="slack", tombstone=not team_gone
         )
+
+    def test_id_that_no_row_ever_had_is_refused(self) -> None:
+        # A tombstone for a future id would refuse the real row that gets it later.
+        future_id = self._create().id + 1
+
+        with self.assertRaises(UnallocatedLegacyId):
+            read_snapshot(team_id=self.team.id, kind="slack", legacy_id=future_id)
 
     def test_row_of_another_team_is_refused(self) -> None:
         organization = Organization.objects.create(name="Other")
