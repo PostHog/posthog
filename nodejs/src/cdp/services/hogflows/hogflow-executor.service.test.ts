@@ -879,6 +879,27 @@ describe('Hogflow Executor', () => {
             `)
         })
 
+        it('pauses a workflow until the Retry-After of a rate-limited fetch passes', async () => {
+            mockFetch.mockResolvedValueOnce({
+                status: 429,
+                headers: { 'retry-after': '60' },
+                text: () => Promise.resolve(''),
+                dump: () => Promise.resolve(),
+            } as any)
+            const random = jest.spyOn(Math, 'random').mockReturnValue(0.5)
+            const invocation = createExampleHogFlowInvocation(hogFlow, {
+                event: { ...createHogExecutionGlobals().event, properties: { name: 'John Doe' } },
+            })
+
+            const result = await executor.execute(invocation).finally(() => random.mockRestore())
+
+            expect(result.finished).toEqual(false)
+            expect(result.invocation.queueScheduledAt?.toISO()).toBe('2025-01-01T00:01:00.500Z')
+            expect(result.logs.map((log) => log.message)).toContain(
+                'Workflow will pause until 2025-01-01T00:01:00.500Z'
+            )
+        })
+
         describe('action filtering', () => {
             beforeEach(() => {
                 const action = hogFlow.actions.find((action) => action.id === 'function_id_1')!

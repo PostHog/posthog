@@ -53,6 +53,8 @@ const config: SignalScoutConfigApi = {
     max_report_actions_per_day: 3,
     max_messages_per_day: null,
     message_cap: 5,
+    message_cap_default: 5,
+    message_cap_ceiling: 24,
     allowed_mcp_tools: null,
     tool_preset: null,
 }

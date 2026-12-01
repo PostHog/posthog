@@ -52,8 +52,14 @@ from products.security.backend.facade.api import access_refused as security_acce
 from products.security.backend.facade.contracts import SubjectInput as SecuritySubject
 from products.security.backend.facade.enums import Surface as SecuritySurface
 from products.slack_app.backend import inbox_channel
-from products.slack_app.backend.analytics import capture_slack_event, slack_session_id
+from products.slack_app.backend.analytics import (
+    capture_setting_changed,
+    capture_slack_event,
+    is_internal_install,
+    slack_session_id,
+)
 from products.slack_app.backend.discussion_replies import try_ingest_discussion_reply
+from products.slack_app.backend.error_context import tag_slack_error_context
 from products.slack_app.backend.feature_flags import (
     ASSISTANT_REQUIRED_SCOPES,
     is_slack_app_assistant_enabled,
@@ -2378,6 +2384,13 @@ def _route_assistant_event(
     ):
         return ROUTE_HANDLED_LOCALLY
     if not (fields.slack_user_id and fields.dm_channel_id and fields.thread_ts):
+        logger.info(
+            "slack_app_assistant_event_ignored",
+            reason="missing_fields",
+            event_type=event_type,
+            slack_team_id=slack_team_id,
+            event_id=event_id,
+        )
         return ROUTE_HANDLED_LOCALLY
 
     result = load_integrations(
@@ -2418,6 +2431,15 @@ def _route_assistant_event(
         slack_user_id=fields.slack_user_id,
         event_id=event_id,
     )
+    if event_type == "assistant_thread_started":
+        # Captured before the membership check, so the event counts every time Slack opens the agent container,
+        # including for a person who is not linked to a PostHog user yet.
+        capture_slack_event(
+            probe,
+            "slack app assistant thread started",
+            slack_user_id=fields.slack_user_id,
+            posthog_user=resolution.user,
+        )
     if resolution.user is None:
         # The Slack user isn't a resolvable org member — tell them why (DMs only).
         if event_type == "message":
@@ -2426,9 +2448,6 @@ def _route_assistant_event(
     posthog_user = resolution.user
 
     if event_type == "assistant_thread_started":
-        capture_slack_event(
-            probe, "slack app assistant thread started", slack_user_id=fields.slack_user_id, posthog_user=posthog_user
-        )
         return _handle_assistant_thread_started(SlackIntegration(probe), fields.dm_channel_id, fields.thread_ts)
     if event_type == "assistant_thread_context_changed":
         _store_assistant_channel_context(probe.id, fields.dm_channel_id, fields.thread_ts, fields.viewed_channel_id)
@@ -2584,6 +2603,8 @@ def _handle_app_uninstalled(request: HttpRequest, slack_team_id: str) -> str:
             "slack app uninstalled",
             was_proxied=was_proxied(request),
             linked_project_count=len(linked_integrations),
+            # A reinstall reuses the rows, so the oldest one dates the first connection, not the current install.
+            days_since_first_connected=(timezone.now() - min(row.created_at for row in linked_integrations)).days,
         )
     if not was_proxied(request) and cross_region_routing_enabled():
         _proxy_event_to_region(request, other_region_domain(request.get_host()))
@@ -4341,6 +4362,14 @@ def _handle_untagged_question_turn_off(payload: dict) -> HttpResponse:
     cache.delete(_picker_context_cache_key(context_token))
     set_untagged_question_mode(integration.integration_id, slack_user_id, UntaggedFollowupMode.NEVER)
     capture_slack_event(integration, "slack app unprompted answers turned off", slack_user_id=slack_user_id)
+    capture_setting_changed(
+        integration,
+        slack_user_id=slack_user_id,
+        scope="personal",
+        setting="untagged_questions",
+        source="unprompted_offer",
+        value=UntaggedFollowupMode.NEVER.value,
+    )
     inbox_interactivity.post_response_url(
         response_url,
         {
@@ -4369,12 +4398,14 @@ def post_thread_join_prompt(
     joiner_slack_user_id: str,
     opens_thread: bool,
     plan_name: str | None = None,
+    turns_off_chatgpt_apps: bool = False,
 ) -> None:
     """Ask the thread creator whether someone else may join their thread.
 
     ``opens_thread`` says that approving lets anyone join the thread, not only this person.
     ``plan_name`` names the creator's plan when the thread's task runs on it, so the creator
-    knows that people who join spend it.
+    knows that people who join spend it. ``turns_off_chatgpt_apps`` says that the creator's
+    setting turns off their ChatGPT apps for the thread once someone joins.
 
     The whole event is stashed behind a one-off token, so letting them join sends the original
     message rather than a reconstruction of it. The person who asked hears that the creator was
@@ -4384,6 +4415,8 @@ def post_thread_join_prompt(
     plan_note = (
         f"This task runs on your {plan_name}, so messages from people who join use it too. " if plan_name else ""
     )
+    if turns_off_chatgpt_apps:
+        plan_note += "Letting them join turns off your ChatGPT apps for the rest of this thread. "
     pending_key = _thread_join_pending_key(integration.id, channel, thread_ts, joiner_slack_user_id)
     if not cache.add(pending_key, True, timeout=THREAD_JOIN_PROMPT_MAX_AGE_SECONDS):
         return
@@ -5209,6 +5242,7 @@ def _report_slack_mention_received(
             # "im" marks an assistant DM; channel mentions carry "channel"/"group" or no type at all.
             "slack_channel_type": event.get("channel_type"),
             "posthog_user_identified": identified_distinct_id is not None,
+            "is_internal": is_internal_install(integration),
             **_slack_attachment_props(event),
         }
         if posthog_user is not None and identified_distinct_id is not None:
@@ -5280,6 +5314,7 @@ def _report_slack_mention_dropped(
         if integration is not None:
             properties["integration_id"] = integration.id
             properties["team_id"] = integration.team_id
+            properties["is_internal"] = is_internal_install(integration)
 
         posthoganalytics.capture(
             distinct_id=(posthog_user.distinct_id if posthog_user else None)
@@ -5351,6 +5386,7 @@ def _start_mention_workflow(
     for the same reason, and makes the workflow ask its classifier first.
     Reply suggestions skip these side effects because their clicks have their own analytics event.
     """
+    tag_slack_error_context(slack_team_id, integration)
     is_fork = bool(fork_source_channel and fork_source_thread_ts)
     if not untagged_followup and not untagged_question and not is_fork and not is_reply_suggestion:
         _report_slack_mention_received(
@@ -5475,6 +5511,7 @@ def posthog_code_event_handler(request: HttpRequest) -> HttpResponse:
         event = data.get("event", {})
         slack_team_id = data.get("team_id", "")
         event_id = data.get("event_id")
+        tag_slack_error_context(slack_team_id)
 
         if event.get("type") in HANDLED_EVENT_TYPES:
             # ``is_ext_shared_channel`` lives on the event envelope (Slack adds it for
@@ -6487,7 +6524,7 @@ def _handle_insight_alert_snooze(payload: dict) -> HttpResponse:
 
     Only Slack-side concerns live here (parsing, workspace-integration match, org membership) —
     alert-side authorization and the mutation itself belong to products.alerts and are reached
-    through its facade, never a direct cross-product model import (hoglint's `public-surface`).
+    through its facade, never a direct cross-product model import (Hoglint's `public-surface`).
     """
     action = _insight_alert_snooze_action(payload)
     slack_team_id = payload.get("team", {}).get("id")
@@ -6756,6 +6793,7 @@ def posthog_code_interactivity_handler(request: HttpRequest) -> HttpResponse:
     )
     requesting_user = payload.get("user", {}).get("id", "")
     slack_team_id = payload.get("team", {}).get("id")
+    tag_slack_error_context(slack_team_id)
 
     local = False
     ctx_integration_id = context.get("integration_id") if context else None
@@ -6774,7 +6812,7 @@ def posthog_code_interactivity_handler(request: HttpRequest) -> HttpResponse:
         # existence check alone settles region ownership — no need to consult Integration here.
         # Authorization (workspace-integration match + org-member gate) is enforced in
         # _handle_insight_alert_snooze. Routed through the alerts facade rather than the model
-        # directly, so products.slack_app stays off products.alerts's internals (hoglint's `public-surface`).
+        # directly, so products.slack_app stays off products.alerts's internals (Hoglint's `public-surface`).
         from products.alerts.backend.facade.api import (  # noqa: PLC0415 — cross-product lookup kept off the slack import path
             get_alert_team_id,
         )

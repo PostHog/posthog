@@ -10,6 +10,7 @@ import * as retryImportModule from 'lib/utils/retryImport'
 import { urls } from 'scenes/urls'
 
 import { MAX_SIDE_PANEL_ID, SIDE_PANEL_PANEL_ID } from '~/layout/ai/aiPanelIds'
+import { aiPromptLogic } from '~/layout/ai/aiPromptLogic'
 import { aiShellLogic } from '~/layout/ai/aiShellLogic'
 import { attachedContextLogic } from '~/layout/ai/attachedContextLogic'
 import { runnerPanelLogic } from '~/layout/ai/runnerPanelLogic'
@@ -153,6 +154,43 @@ describe('useMaxTool', () => {
             unmountContextStore()
         }
     )
+
+    it('drops an auto-run prompt when the tool unmounts while the handoff chunk loads', async () => {
+        aiPromptLogic.mount()
+        sidePanelStateLogic.mount()
+        const realRetryImport = retryImportModule.retryImport
+        let releaseChunk = (): void => {}
+        const chunkLoaded = new Promise<void>((resolve) => {
+            releaseChunk = resolve
+        })
+        jest.spyOn(retryImportModule, 'retryImport').mockImplementation(async (factory, ...rest) => {
+            if (String(factory).includes('openInAppAiPrompt')) {
+                await chunkLoaded
+            }
+            return realRetryImport(factory, ...rest)
+        })
+        let openMax: UseMaxToolReturn['openMax'] = null
+        const view = render(
+            <TestMaxTool
+                context={{ query: 'select 1' }}
+                initialMaxPrompt="!Why did signups drop?"
+                onRender={(result) => (openMax = result.openMax)}
+            />
+        )
+
+        let opening: Promise<void> | undefined
+        act(() => {
+            opening = openMax?.()
+        })
+        view.unmount()
+        releaseChunk()
+        await act(async () => {
+            await opening
+        })
+
+        expect(aiPromptLogic.values.pendingPrompts.sidepanel).toBeNull()
+        expect(sidePanelStateLogic.values.sidePanelOpen).toBe(false)
+    })
 
     it('tells the person to reload when the Max chunk fails to load', async () => {
         jest.spyOn(retryImportModule, 'retryImport').mockRejectedValue(

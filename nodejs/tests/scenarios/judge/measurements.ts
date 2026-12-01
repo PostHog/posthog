@@ -13,8 +13,9 @@ import type { VacuumRead, VacuumSettingsRead } from '../probe/vacuum-probe'
 import type { WriterSample } from '../probe/writer-probe'
 import type { ValveTimelineEntry } from '../valves/valves'
 import { CounterReading, counterDrift } from './drift'
-import { deliveryKey } from './invariants'
+import { deliveryKey, unjudgedNoLossOf } from './invariants'
 import type { JudgeEvidence } from './invariants'
+import type { IntakeAnswer, JournalEntry } from './judge'
 import { SCRAPE_GAP_MS, WORKER_OF } from './pickups'
 
 export type MetricSample = {
@@ -85,6 +86,8 @@ export type MeasureEvidence = Omit<JudgeEvidence, 'janitorResets' | 'boundary'> 
         converged?: boolean
         unsettled?: string
         feedbackInFlight?: number
+        unobserved: readonly string[]
+        interrupted?: true
     }
 
 export type MeasurementDefinition = Definition & {
@@ -441,6 +444,105 @@ export const resentInvocations: MeasurementDefinition = {
     params: z.object({}).strict(),
     unit: 'invocations',
     measure: () => [{ key: 'total', ...unmeasured('not measured: a run-scoped resend count is a follow-up') }],
+}
+
+const steppedWebhook = (entry: JournalEntry): entry is JournalEntry & { kind: 'webhook'; step: number } =>
+    entry.kind === 'webhook' && entry.step !== undefined
+
+function webhookTriggersByStep({ journal, steps }: MeasureEvidence): [Step, JournalEntry[]][] {
+    const byStep = Map.groupBy(journal.filter(steppedWebhook), ({ step }) => step)
+    return steps.map((step, index) => [step, byStep.get(index) ?? []])
+}
+
+const untimedAttempt = ({ answer }: JournalEntry): boolean =>
+    (answer.retries ?? 0) + 1 > (answer.attemptsMs?.length ?? 0)
+
+export const webhookTriggerAnswerMs: MeasurementDefinition = {
+    name: 'webhook_trigger_answer_ms',
+    params: z.object({}).strict(),
+    unit: 'ms',
+    measure: (evidence) =>
+        webhookTriggersByStep(evidence).flatMap(([{ scale }, triggers]) => {
+            const answered = triggers.flatMap(({ answer }) => answer.attemptsMs ?? []).sort((a, b) => a - b)
+            const incompleteness =
+                evidence.interrupted || triggers.some(untimedAttempt) ? { incomplete: true as const } : {}
+            return (
+                [
+                    ['p50', 0.5],
+                    ['p99', 0.99],
+                ] as const
+            ).map(([percentile, share]) => ({
+                key: `${percentile}_${scale}x`,
+                ...incompleteness,
+                ...(answered.length === 0
+                    ? { value: null, censored: true as const, unmeasured: 'cdp-api answered no trigger in this step' }
+                    : { value: nearestRank(answered, share) }),
+            }))
+        }),
+}
+
+function unjudgedLossOf(evidence: MeasureEvidence): string | undefined {
+    if (evidence.horizonSeq === undefined) {
+        const noHorizon = 'the run reached no recovery horizon'
+        return evidence.unread === undefined ? noHorizon : `${noHorizon}; ${evidence.unread}`
+    }
+    return unjudgedNoLossOf(evidence.journal, evidence.truth, evidence)
+}
+
+const failedWith = (answer: IntakeAnswer, failed: (status: number) => boolean): boolean =>
+    !answer.accepted && ('transportError' in answer ? failed(0) : failed(answer.status))
+
+export const webhookTriggerOutcomes: MeasurementDefinition = {
+    name: 'webhook_trigger_outcomes',
+    params: z.object({}).strict(),
+    unit: 'triggers',
+    measure: (evidence) => {
+        const { horizonSeq } = evidence
+        const delivered = new Set(
+            evidence.truth.flatMap(({ seq, unitId, actionId, status }) =>
+                unitId !== undefined &&
+                actionId !== undefined &&
+                status >= 200 &&
+                status < 300 &&
+                horizonSeq !== undefined &&
+                seq <= horizonSeq
+                    ? [deliveryKey(unitId, actionId)]
+                    : []
+            )
+        )
+        const unjudged = unjudgedLossOf(evidence)
+        const incompleteness = evidence.interrupted ? { incomplete: true as const } : {}
+        return webhookTriggersByStep(evidence).flatMap(([{ scale }, triggers]) => {
+            const accepted = triggers.filter(({ answer }) => answer.accepted)
+            const rows: Measured[] = [
+                { key: `offered_${scale}x`, value: triggers.length },
+                { key: `accepted_${scale}x`, value: accepted.length },
+                {
+                    key: `rejected_${scale}x`,
+                    value: triggers.filter(({ answer }) =>
+                        failedWith(answer, (status) => status >= 400 && status < 500)
+                    ).length,
+                },
+                {
+                    key: `errors_${scale}x`,
+                    value: triggers.filter(({ answer }) =>
+                        failedWith(answer, (status) => status === 0 || status >= 500)
+                    ).length,
+                },
+                {
+                    key: `lost_${scale}x`,
+                    ...(unjudged !== undefined
+                        ? { value: null, censored: true as const, unmeasured: unjudged }
+                        : {
+                              value: accepted.filter(({ unitId, expect }) =>
+                                  expect.deliveries.some((actionId) => !delivered.has(deliveryKey(unitId, actionId)))
+                              ).length,
+                          }),
+                },
+            ]
+            return rows.map((row) => ({ ...row, ...incompleteness }))
+        })
+    },
 }
 
 export type Phase = { from: number; to: number }
@@ -817,6 +919,21 @@ const perWriterStep =
             }))
         )
 
+const deadTuplesPeak: MeasurementDefinition['measure'] = ({ vacuum = [], drive, steps }) =>
+    stepPhasesOf(drive, steps).map(({ scale, step }) => {
+        const taken = inside(vacuum, step)
+        const read = taken.flatMap((each) => ('error' in each ? [] : [each.deadTuples]))
+        const failed = taken.find((each) => 'error' in each)
+        if (read.length > 0) {
+            return { key: `${scale}x`, ...measuredOf(maxOf(read), failed !== undefined) }
+        }
+        const unmeasured =
+            failed !== undefined && 'error' in failed
+                ? `every vacuum read in the step failed: ${failed.error}`
+                : 'no vacuum read landed in the step'
+        return { key: `${scale}x`, value: null, censored: true, unmeasured }
+    })
+
 export type Baseline = {
     seconds: number
     scrapedSeconds: number
@@ -1176,6 +1293,12 @@ export const RECOVERY_MEASUREMENTS: MeasurementDefinition[] = [
         measure: perWriterStep(({ state, wait }) => (state === 'active' ? wait : undefined)),
     },
     {
+        name: 'step_dead_tuples_peak',
+        params: z.object({}).strict(),
+        unit: 'tuples',
+        measure: deadTuplesPeak,
+    },
+    {
         name: 'step_host_busy_percent',
         params: z.object({}).strict(),
         unit: '%',
@@ -1231,6 +1354,8 @@ export const MEASUREMENTS: MeasurementDefinition[] = [
     roleExitMs,
     leaseReclaimMs,
     resentInvocations,
+    webhookTriggerAnswerMs,
+    webhookTriggerOutcomes,
     counterDrift,
     ...RECOVERY_MEASUREMENTS,
 ]

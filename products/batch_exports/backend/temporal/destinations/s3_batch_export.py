@@ -105,6 +105,8 @@ S3_WRITE_NON_RETRYABLE_ERROR_TYPES = (
     "InvalidKeyError",
     # Invalid S3 endpoint URL
     "InvalidS3EndpointError",
+    # Invalid response from the S3 API received. Likely a S3 compatible server that's not fully compatible.
+    "InvalidS3ResponseError",
     # Invalid file_format input
     "UnsupportedFileFormatError",
     # Invalid compression input
@@ -281,6 +283,13 @@ class InvalidS3EndpointError(Exception):
 
     def __init__(self, message: str = "Endpoint URL is invalid."):
         super().__init__(message)
+
+
+class InvalidS3ResponseError(Exception):
+    def __init__(self) -> None:
+        super().__init__(
+            "The S3 API returned an invalid response. Is the configured destination compatible with AWS S3?"
+        )
 
 
 class InvalidCredentialsError(Exception):
@@ -704,6 +713,8 @@ async def s3_client(
         if "Invalid endpoint" in str(err):
             raise InvalidS3EndpointError(str(err)) from err
         raise
+    except botocore.exceptions.EndpointResolutionError as err:
+        raise InvalidS3EndpointError from err
 
 
 async def _resolve_credentials_from_integration(inputs: S3InsertInputs) -> ResolvedS3Credentials:
@@ -1326,7 +1337,10 @@ class ConcurrentS3Consumer(Consumer):
                 Key=current_key,
                 **optional_kwargs,  # type: ignore
             )
-        self.upload_id = response["UploadId"]
+        try:
+            self.upload_id = response["UploadId"]
+        except KeyError as err:
+            raise InvalidS3ResponseError() from err
         self.logger.debug("Initialized multipart upload for key %s with upload id %s", current_key, self.upload_id)
 
     async def finalize(self):

@@ -25,7 +25,7 @@ from posthog.models.utils import uuid7
 
 from products.replay_vision.backend.consent import is_ai_data_processing_approved
 from products.replay_vision.backend.distinct_ids import replay_vision_distinct_id
-from products.replay_vision.backend.gemini_client import AI_PRODUCT, replay_gemini_client
+from products.replay_vision.backend.gemini_client import AI_PRODUCT, FAST_TEXT_MODEL, replay_gemini_client
 from products.replay_vision.backend.models.replay_observation import ReplayObservation
 from products.replay_vision.backend.models.replay_observation_rank import ReplayObservationRank
 from products.replay_vision.backend.models.replay_scanner import PromptValence, ReplayScanner, ScannerType
@@ -64,7 +64,6 @@ SUGGESTION_MAX_SIMILARITY = 0.92
 THEME_NAME_SAMPLES = 8
 THEME_NAMING_DAILY_CAP = 100
 MAX_THEME_LABEL_WORDS = 10
-_THEME_MODEL = "gemini-3.5-flash-lite"
 # A label is a few words, so a request that runs this long is stuck rather than slow.
 _NAMING_REQUEST_TIMEOUT_MS = 20_000
 _SAMPLE_CHARS = 400
@@ -280,7 +279,7 @@ async def name_theme(team_id: int, theme_id: uuid.UUID, now: datetime) -> str | 
         client = replay_gemini_client(properties={"ai_product": AI_PRODUCT, "feature": "name_search_theme"})
         try:
             response = await client.models.generate_content(
-                model=_THEME_MODEL,
+                model=FAST_TEXT_MODEL,
                 contents=_NAMING_PROMPT.format(
                     scanner_name=neutralize_markup(scanner.name),
                     scanner_prompt=neutralize_markup((prompt or "")[:600]),

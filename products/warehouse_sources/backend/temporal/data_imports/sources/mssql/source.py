@@ -41,6 +41,8 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.mssql.mssq
     MSSQL_METADATA_TIMEOUT_ERROR,
     MSSQL_ROW_READ_TIMEOUT_ERROR,
     MSSQL_SCHEMA_DISCOVERY_DEADLINE_SECONDS,
+    MSSQL_SERVER_CONNECTION_FAILED_ERRORS,
+    MSSQL_SERVER_UNREACHABLE_ERRORS,
     MSSQLImplementation,
     MSSQLMetadataTimeoutError,
     MSSQLResumeState,
@@ -48,6 +50,11 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.mssql.mssq
     run_metadata_with_deadline,
 )
 from products.warehouse_sources.backend.types import ExternalDataSourceType
+
+_SERVER_UNREACHABLE_SYNC_ERROR = (
+    "PostHog couldn't reach your SQL Server. Check that it's running and that PostHog's IP addresses "
+    "are allowed through your firewall, then re-enable the sync."
+)
 
 _FIREWALL_BLOCKED_ERROR = (
     "Your SQL Server's firewall is blocking PostHog. Add a firewall rule allowing PostHog's IP "
@@ -102,7 +109,7 @@ MSSQLErrors = {
     # disabled), not a problem with the database field. Surface the same wording the sibling SQL
     # sources use and match the stable prefix, not the volatile "'<username>'." that follows it.
     "Login failed for user": "Invalid user or password",
-    "Adaptive Server is unavailable or does not exist": _SERVER_UNREACHABLE_VALIDATION_ERROR,
+    **dict.fromkeys(MSSQL_SERVER_UNREACHABLE_ERRORS, _SERVER_UNREACHABLE_VALIDATION_ERROR),
     # Azure SQL error 40615 — the server-level firewall rejected the connecting client IP. The full
     # message echoes the server name and client IP, so match the stable, distinctive phrase instead.
     "is not allowed to access the server": _FIREWALL_BLOCKED_ERROR,
@@ -110,10 +117,10 @@ MSSQLErrors = {
     # DB-Lib error 20002, the generic connect-time failure `get_non_retryable_errors` below also
     # matches (and leaves unmapped there since the cause varies). Map it here too so a credential
     # check that hits it names the likely causes instead of falling through to `capture_exception`.
-    "Adaptive Server connection failed": _CONNECTION_DROPPED_ERROR,
+    **dict.fromkeys(MSSQL_SERVER_CONNECTION_FAILED_ERRORS, _CONNECTION_DROPPED_ERROR),
     # pymssql raises this as an `InterfaceError`, not an `OperationalError`, when the login itself
     # succeeded but the driver's post-connect `SET` batch then fails outright (`db_sqlexec` returns
-    # FAIL in `_mssql.pyx`) — the same mid-handshake drop class as "Adaptive Server connection
+    # FAIL in `_mssql.pyx`) — the same mid-handshake drop class as the DB-Lib 20002 "connection
     # failed" above, just surfacing one step later. Unlike that entry, a sync hitting this is kept
     # retryable (see `get_retryable_errors` below) rather than disabled outright.
     "Could not set connection properties": _CONNECTION_DROPPED_ERROR,
@@ -219,19 +226,16 @@ class MSSQLSource(
     def get_non_retryable_errors(self) -> dict[str, str | None]:
         return {
             # Azure SQL error 40615 — the server-level firewall rejected PostHog's client IP. This
-            # also surfaces "Adaptive Server connection failed" below, but that generic entry has no
+            # also surfaces the DB-Lib 20002 "connection failed" below, but that generic entry has no
             # message; keep this first so the actionable firewall guidance wins. Match the stable
             # phrase, not the volatile server name / client IP the rest of the message echoes.
             "is not allowed to access the server": _FIREWALL_BLOCKED_ERROR,
-            "Adaptive Server connection failed": None,
+            **dict.fromkeys(MSSQL_SERVER_CONNECTION_FAILED_ERRORS, None),
             # pymssql DB-Lib error 20009 — the server host can't be reached for the whole
             # connection attempt. On a managed instance this is a persistent connectivity issue
             # (security group doesn't allow PostHog's IPs, the instance is stopped, or the
             # hostname is wrong), not a momentary blip, so retrying the job won't recover it.
-            "Adaptive Server is unavailable or does not exist": (
-                "PostHog couldn't reach your SQL Server. Check that it's running and that PostHog's IP addresses "
-                "are allowed through your firewall, then re-enable the sync."
-            ),
+            **dict.fromkeys(MSSQL_SERVER_UNREACHABLE_ERRORS, _SERVER_UNREACHABLE_SYNC_ERROR),
             # SQL Server error 18456 — the login was rejected (wrong username/password, or the login
             # is disabled). Deterministic until the customer fixes the credentials, so retrying just
             # replays the same rejection; surface the same actionable wording as the validation path

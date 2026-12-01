@@ -7,6 +7,7 @@ import { lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { urls } from 'scenes/urls'
 
+import { aiPromptLogic } from '~/layout/ai/aiPromptLogic'
 import { sidePanelStateLogic } from '~/layout/navigation-3000/sidepanel/sidePanelStateLogic'
 import { initKeaTests } from '~/test/init'
 import { expectLogic } from '~/test/keaTestUtils'
@@ -497,7 +498,7 @@ describe('dataCatalogMetricSceneLogic', () => {
 
         expect(dataCatalogMetricsRunCreate).toHaveBeenCalledWith('1', 'weekly_active_users', {})
         expect(sidePanelStateLogic.values.selectedTab).toEqual(SidePanelTab.Max)
-        expect(sidePanelStateLogic.values.selectedTabOptions).toContain('weekly_active_users')
+        expect(aiPromptLogic.values.pendingPrompts.sidepanel?.prompt).toContain('weekly_active_users')
     })
 
     it.each([
