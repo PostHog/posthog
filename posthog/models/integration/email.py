@@ -590,7 +590,8 @@ def cleanup_ses_identity_of_integration(row: IntegrationRecord) -> None:
         delete_ses_identity_if_unused,  # noqa: PLC0415 - breaks circular import with the tasks module
     )
 
-    transaction.on_commit(lambda: delete_ses_identity_if_unused.delay(domain, row.team_id))
+    # Robust, so a failed publish does not skip the later commit callbacks of a cascade, such as the mirror deletes.
+    transaction.on_commit(lambda: delete_ses_identity_if_unused.delay(domain, row.team_id), robust=True)
 
 
 register_delete_hook(clear_default_email_sender_of_integration)

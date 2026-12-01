@@ -2,7 +2,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join } from 'node:path'
 
 import { canonical } from '@/core/paths'
-import type { Env } from '@/core/runtime'
+import type { Env, Runtime } from '@/core/runtime'
 
 // A port of posthog-cli's `utils/git.rs`. The repo name and commit become the default release name
 // and version, and those decide the release's hash id, so they must come out exactly as in Rust.
@@ -373,13 +373,16 @@ function commitSha(paths: RepositoryPaths, branch: string): string {
 }
 
 // Git info from CI variables (GitHub Actions, Vercel), else from the repository that contains
-// `start`. Undefined when there is neither. Throws a GitError when the repository can't be read.
-export function gitInfo(env: Env, start: string): GitInfo | undefined {
-    const fromEnv = fromGitHub(env) ?? fromVercel(env)
+// `start`, else from the one that contains hog's working folder. Some builds write their output
+// outside the repository, as Xcode does under DerivedData, and run hog from the project, so the
+// working folder still finds the commit the build came from. posthog-cli has no such fallback.
+// Undefined when no repository is found. Throws a GitError when the repository can't be read.
+export function gitInfo(runtime: Pick<Runtime, 'env' | 'cwd'>, start: string): GitInfo | undefined {
+    const fromEnv = fromGitHub(runtime.env) ?? fromVercel(runtime.env)
     if (fromEnv) {
         return fromEnv
     }
-    const paths = findRepository(start)
+    const paths = findRepository(start) ?? findRepository(runtime.cwd())
     if (!paths) {
         return undefined
     }

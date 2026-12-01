@@ -5,6 +5,7 @@ import { InstructionsBuilder } from '@/hono/instructions'
 import type { ResolvedState } from '@/hono/request-state-resolver'
 import { ToolCatalog } from '@/hono/tool-catalog'
 import { ToolExecutor } from '@/hono/tool-executor'
+import { PRODUCT_SERVED_SKILLS } from '@/skills/served-skills'
 import { makeSkillFile, SkillCatalog } from '@/skills/skill-catalog'
 
 import { makeToolExecutorState } from '../shared/test-utils'
@@ -43,7 +44,10 @@ describe('ToolExecutor served skills', () => {
         }))
     )
     const skillExecutor = (): ToolExecutor =>
-        new ToolExecutor(catalog, new InstructionsBuilder(''), { getCatalog: () => skills } as any)
+        new ToolExecutor(catalog, new InstructionsBuilder(''), {
+            getCatalog: () => skills,
+            getServedSkills: () => PRODUCT_SERVED_SKILLS,
+        } as any)
     const learn = async (
         command: string,
         state: ResolvedState

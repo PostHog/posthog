@@ -108,8 +108,12 @@ def test_load_enabled_scanner_schedule_states_includes_only_scanners_that_should
     make_scanner(team, name="disabled", enabled=False)
     pause_over = make_scanner(team, name="pause-over")
     paused = make_scanner(team, name="paused")
-    ReplayScanner.objects.filter(pk=pause_over.pk).update(sweep_paused_until=now - dt.timedelta(minutes=1))
-    ReplayScanner.objects.filter(pk=paused.pk).update(sweep_paused_until=now + dt.timedelta(hours=1))
+    ReplayScannerSweepState.objects.unscoped().filter(pk=pause_over.pk).update(
+        sweep_paused_until=now - dt.timedelta(minutes=1)
+    )
+    ReplayScannerSweepState.objects.unscoped().filter(pk=paused.pk).update(
+        sweep_paused_until=now + dt.timedelta(hours=1)
+    )
 
     assert set(load_enabled_scanner_schedule_states().keys()) == {enabled.id, pause_over.id}
     assert load_enabled_scanner_schedule_states()[enabled.id].team_id == team.id
@@ -133,7 +137,9 @@ def test_load_enabled_scanner_schedule_states_fingerprint_changes_with_config_an
         scanner.scanner_config = {"prompt": "b"}
         scanner.save(update_fields=["scanner_config"])
     else:
-        ReplayScanner.objects.filter(pk=scanner.pk).update(last_found_candidates_at=dt.datetime.now(dt.UTC))
+        ReplayScannerSweepState.objects.unscoped().filter(pk=scanner.pk).update(
+            last_found_candidates_at=dt.datetime.now(dt.UTC)
+        )
     after = load_enabled_scanner_schedule_states()[scanner.id]
     assert before.fingerprint != after.fingerprint
     if change == "cadence":

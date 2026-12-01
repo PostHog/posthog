@@ -135,7 +135,7 @@ def test_find_repo_root_walks_to_repository_markers(tmp_path: Path) -> None:
     [
         "",
         # a decorator's site-packages path (see normalize_pytest_file)
-        "../../../../../opt/hostedtoolcache/Python/3.14.7/x64/lib/python3.14/unittest/mock.py",
+        "../../../../../opt/hostedtoolcache/Python/3.14.10/x64/lib/python3.14/unittest/mock.py",
     ],
 )
 def test_test_identity_infers_existing_pytest_file_when_junit_is_unusable(
@@ -446,7 +446,7 @@ def test_normalize_jest_file(junit_file: str, expected: str) -> None:
     assert report_test_timings.normalize_jest_file(junit_file) == expected
 
 
-# ---------- rerun classification (posthog.reruns testcase property) ----------
+# ---------- testcase classification (posthog.reruns and posthog.quarantined properties) ----------
 
 
 @pytest.mark.parametrize(
@@ -473,9 +473,25 @@ def test_normalize_jest_file(junit_file: str, expected: str) -> None:
         # that failed before the final successful retry.
         ('<testcase name="t"><flakyFailure message="x"/></testcase>', ("rerun_passed", 2)),
         ('<testcase name="t"><flakyError message="x"/></testcase>', ("rerun_passed", 2)),
+        # Only an xfail that the quarantine adapter marked is a quarantined failure, whatever its reason.
+        (
+            '<testcase name="t"><properties><property name="posthog.quarantined" value="true"/></properties>'
+            '<skipped type="pytest.xfail" message="Known gap in the widget parser"/></testcase>',
+            ("xfailed", 1),
+        ),
+        (
+            '<testcase name="t"><skipped type="pytest.xfail" message="Known gap in the widget parser"/></testcase>',
+            ("skipped", 1),
+        ),
+        # A test quarantined with mode skip never ran, so it is no evidence of a failure.
+        (
+            '<testcase name="t"><properties><property name="posthog.quarantined" value="true"/></properties>'
+            '<skipped type="pytest.skip" message="quarantined until 2026-03-15"/></testcase>',
+            ("skipped", 1),
+        ),
     ],
 )
-def test_classify_testcase_reads_retry_attempts(testcase_xml: str, expected: tuple[str, int]) -> None:
+def test_classify_testcase(testcase_xml: str, expected: tuple[str, int]) -> None:
     assert report_test_timings.classify_testcase(ElementTree.fromstring(testcase_xml)) == expected
 
 

@@ -122,7 +122,12 @@ class QueryBatchPropertySerializer(serializers.Serializer):
 class QueryBatchQuerySerializer(serializers.Serializer):
     target = QueryBatchTargetSerializer(help_text="What to run.")
     time = QueryBatchTimeSerializer(
-        help_text="The panel's time range. Relative expressions keep the cache key the same across reloads."
+        required=False,
+        allow_null=True,
+        help_text=(
+            "The panel's time range. Relative expressions keep the cache key the same across reloads. Left out, a "
+            "query node runs over its own saved range, SQL has no date filter, and PromQL or LogQL covers the last hour."
+        ),
     )
     variables = _JSONObjectField(
         required=False,
@@ -273,8 +278,8 @@ class DashboardV2ViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
                     format=QueryBatchTargetFormat(item["target"]["format"]) if "format" in item["target"] else None,
                     engine=QueryBatchEngine(item["target"]["engine"]) if "engine" in item["target"] else None,
                 ),
-                date_from=item["time"]["from"],
-                date_to=item["time"]["to"],
+                date_from=item["time"]["from"] if item.get("time") else None,
+                date_to=item["time"]["to"] if item.get("time") else None,
                 variables=item.get("variables"),
                 interval=item.get("interval"),
                 swr=item["swr"],
