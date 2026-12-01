@@ -611,17 +611,25 @@ export class CyclotronV2Janitor {
     }
 
     private async queryWithLockTimeout(lockTimeoutMs: number, query: QueryConfig): Promise<QueryResult> {
+        const timeoutMs = Math.max(1, Math.floor(lockTimeoutMs))
+        const deadline = Date.now() + 2 * timeoutMs
+        const bounded = (config: QueryConfig): QueryConfig => {
+            const timed = { ...config, query_timeout: Math.max(1, deadline - Date.now()) }
+            return timed
+        }
         const client = await this.pool.connect()
         let broken: Error | undefined
         try {
-            await client.query(`BEGIN; SET LOCAL lock_timeout = ${Math.max(1, Math.floor(lockTimeoutMs))}`)
-            const result = await client.query(query)
-            await client.query('COMMIT')
+            await client.query(
+                bounded({
+                    text: `BEGIN; SET LOCAL lock_timeout = ${timeoutMs}; SET LOCAL statement_timeout = ${timeoutMs}`,
+                })
+            )
+            const result = await client.query(bounded(query))
+            await client.query(bounded({ text: 'COMMIT' }))
             return result
         } catch (err) {
-            await client.query('ROLLBACK').catch((rollbackError: Error) => {
-                broken = rollbackError
-            })
+            broken = err instanceof Error ? err : new Error(String(err))
             throw err
         } finally {
             client.release(broken)

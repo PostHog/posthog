@@ -229,7 +229,10 @@ export class CyclotronJobQueuePostgresV2 implements IdempotentJobQueue {
         this.stopDeadline = deadline
         const drained = await settleBefore(
             deadline,
-            worker.stopConsuming().then(() => this.drainWrites())
+            worker
+                .stopConsuming()
+                .then(() => this.drainWrites())
+                .then(() => this.emailDelivery?.drain())
         )
         if (!drained) {
             logger.warn('CyclotronV2 stop deadline passed with work still running; the janitor resets its jobs', {

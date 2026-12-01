@@ -5088,22 +5088,51 @@ describe('Cyclotron V2', () => {
             await holder.query('LOCK TABLE cyclotron_email_deliveries IN ACCESS EXCLUSIVE MODE')
             const janitor = createJanitor()
 
-            let giveUp: NodeJS.Timeout | undefined
             try {
-                const run = await Promise.race([
-                    janitor.runOnce(),
-                    new Promise<'still waiting'>(
-                        (resolve) => (giveUp = setTimeout(() => resolve('still waiting'), 2_500))
-                    ),
-                ])
-                expect(run).toMatchObject({ stalled: 0 })
+                expect(await janitor.runOnce()).toMatchObject({ stalled: 0 })
             } finally {
-                clearTimeout(giveUp)
                 await holder.query('ROLLBACK')
                 holder.release()
                 await janitor.stop()
             }
         })
+
+        it('finishes its run when the email delivery sweep never hears back from its commit', async () => {
+            await assertPool.query(
+                `INSERT INTO cyclotron_email_deliveries
+                 (message_id, team_id, job_id, attempt_token, state, attempts, attempt_started_at, deadline_at, expires_at)
+                 VALUES ($1, 1, $2, $3, 'sent', 1, NOW(), NOW(), NOW() - INTERVAL '1 minute')`,
+                [uuidv7(), uuidv7(), uuidv7()]
+            )
+            const janitor = createJanitor()
+            const janitorPool = (janitor as unknown as { pool: Pool }).pool
+            const connect = janitorPool.connect.bind(janitorPool) as (callback?: unknown) => Promise<PoolClient>
+            const stallCommitOfSweep = (client: PoolClient): PoolClient => {
+                const query = client.query.bind(client) as (...args: unknown[]) => Promise<unknown>
+                let sweeping = false
+                client.query = ((config: { text?: string } | string, ...rest: unknown[]) => {
+                    const text = typeof config === 'string' ? config : (config.text ?? '')
+                    sweeping ||= text.includes('cyclotron_email_deliveries')
+                    if (sweeping && text === 'COMMIT' && typeof config !== 'string') {
+                        return query({ ...config, text: 'SET LOCAL statement_timeout = 0; SELECT pg_sleep(60)' })
+                    }
+                    return query(config, ...rest)
+                }) as typeof client.query
+                return client
+            }
+            Object.assign(janitorPool, {
+                connect: (callback?: unknown) => (callback ? connect(callback) : connect().then(stallCommitOfSweep)),
+            })
+
+            try {
+                expect(await janitor.runOnce()).toMatchObject({ stalled: 0 })
+            } finally {
+                await assertPool.query(
+                    `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE query LIKE '%pg_sleep(60)%' AND pid <> pg_backend_pid()`
+                )
+                await janitor.stop()
+            }
+        }, 10_000)
     })
 
     describe('dropped Postgres connections', () => {
