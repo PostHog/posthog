@@ -20,6 +20,76 @@ and [`backend/temporal/data_imports/sources/AGENTS.md`](backend/temporal/data_im
 | [`warehouse_sources_queue/backend/README.md`](../warehouse_sources_queue/backend/README.md)                                           | Change how load batches are queued, claimed, retried or kept                                                 |
 | [`posthog/temporal/AGENTS.md`](../../posthog/temporal/AGENTS.md) and [`posthog/temporal/README.md`](../../posthog/temporal/README.md) | Change any workflow or activity, or its tests                                                                |
 
+## The pipeline: extractor, queue, loader
+
+The import pipeline has two sides, the extractor and the loader.
+Each side has one job, and the split between them is strict.
+Paths in this section are under `backend/temporal/data_imports/`, and `pipeline_v3/` is `pipelines/pipeline_v3/`.
+
+```text
+source ──> extractor ──> S3 stage (parquet) ──> queue row ──> loader ──> Delta Lake and other destinations
+```
+
+- **The extractor gets data out of a source.** `PipelineV3` (`pipeline_v3/pipeline.py`) runs in a Temporal activity under the schema's sync lock. It reads the source, writes each batch as a parquet file under `data_pipelines_extract/<date>/<team>/<schema>/<run>/` (`pipeline_v3/s3/`), and then inserts one queue row for each batch (`pipeline_v3/postgres_queue/producer.py`).
+- **The loader writes staged data out.** It runs in its own deployment (`run_warehouse_sources_load`), not in the workflow. It claims queue rows, reads their parquet files, writes Delta Lake through `core/delta/` and other destinations through `destinations_load/`, then finalizes the job. The code is in `pipeline_v3/load/` and `pipeline_v3/postgres_queue/consumer.py`.
+- **Data passes from one side to the other only through the S3 files and the queue row.** The queue row is an `ExportSignalMessage` (`pipeline_v3/messages.py`). The extractor does not call the loader, and the loader does not call the source. The extractor can finish its run before the loader starts.
+
+### What each side owns
+
+| The extractor owns                                                                 | The loader owns                                                                |
+| ---------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
+| Connecting to the source, credentials, pagination and retries against the source   | Reading the staged parquet files                                               |
+| Cursors, resume state and incremental bookkeeping                                  | Merge, append and overwrite writes, schema evolution and partitioning in Delta |
+| The row shape and the schema of each batch                                         | Batch idempotency, so a redelivered batch does not write twice                 |
+| The write instructions: sync type, primary keys, partition settings, replace scope | Delivery of each batch to every destination                                    |
+| How a CDC or webhook source becomes ordered batches                                | The job status, the promotion of the staged cursor, and the start of post-load |
+
+### The loader does not know what it loads
+
+The loader writes the batches it gets.
+It does not care which source or which schema made them.
+It reads only the write instructions in the `ExportSignalMessage`: sync type, primary keys, partition settings, replace scope, write mode and destinations.
+
+- **A new load behavior is a generic write instruction that the extractor sets.** The loader never branches on a source type, a vendor or a schema name. `replace_scope` is the model: the extractor decides which rows a run replaces, and the loader only deletes and appends.
+- **Source concerns stay in the extractor, CDC included.** The order of changes, delete handling and position tracking are source concerns.
+- **Existing exceptions are debt.** `load/processor.py` imports from `cdc/` for delete enrichment, position resolution, SCD2 history and CDC metrics. It also deletes consumed webhook files. Do not add to these. When you change one, move the source part to the extractor, or turn it into a generic write instruction.
+
+### Complex sources read from an S3 stage
+
+A source that pushes data, or that streams it, never writes to the queue or to Delta itself.
+Its data lands in an S3 stage first, and an ordinary scheduled extraction run reads that stage as its source.
+So the extractor stays the only producer of load batches, and the loader sees the same batches for every source.
+
+- **CDC:** the `cdc-extraction` workflow tails the source's change log and writes change files to the S3 change buffer (`cdc/buffer.py`). The table's scheduled sync reads the buffer as its source (`cdc/source_manager.py`).
+- **Webhooks:** deliveries are buffered to S3, and the next scheduled sync drains them as source rows.
+- **A new push-based or streaming source** follows the same pattern: a stage in S3, read by an extraction run.
+
+### The queue
+
+The queue is a Postgres queue in its own database, owned by the `warehouse_sources_queue` product.
+It is the only path between the extractor and the loader.
+Read [its README](../warehouse_sources_queue/backend/README.md) before you change a queue query, a table or a sweep.
+
+What it gives the pipeline:
+
+- **One row for each staged batch.** `sourcebatch` holds the batches. `sourcebatchstatus` is an append-only status log. Each status write also copies the latest state onto the batch row, in the same statement.
+- **One batch at a time for each schema.** A lease on `(team_id, schema_id)` (300 s TTL) lets one loader own a schema. The batches of a run load in order, and a run with a failed batch stops.
+- **Fairness across teams.** A claim reads a bounded window of teams in round-robin order, so one team's backlog does not block the others.
+- **Retries and recovery.** A batch retries up to its maximum attempts. A shutdown for a deploy does not use an attempt. Sweeps take back batches from dead loaders, fail the jobs of failed runs, and fail runs that stalled or aged out.
+- **Fixed retention.** Daily partitions are kept for 7 days. A batch is claimable for 6.5 days, and S3 expires the staged files after 8 days. A loader that falls behind longer than that must extract the data again.
+- **Generic jobs for later work.** `queuejob` adds job kinds, lanes, follow-up jobs, deduplication and an overlap policy. The shadow scheduler uses it. No load runs on it yet.
+
+How it stays fast:
+
+- **Every query on the queue tables scales with the size of its answer, never with retained history.** `[review]` Failure history is largest when the fleet is least healthy. Earlier stalls came from queries that sorted or probed the whole backlog.
+- **Hot paths read the copied state on the batch row through partial indexes.** `[review]` The claim and the sweeps do not scan the status log.
+- **Each query bounds `created_at`, so Postgres prunes dropped partitions.** `[review]`
+- **Retention drops whole partitions.** `[review]` Do not delete rows from the batch tables.
+- **A new `sourcebatch` index is built per partition.** `[review]` Create the parent index `ON ONLY`, build each partition index `CONCURRENTLY`, then attach it. Migration `0008_sourcebatch_superseded` is the reference.
+- **Plan-shape tests pin the hot queries.** `[review]` A change to the claim or a sweep updates `test_jobs_db.py` with the new plan shape.
+- **All queue SQL lives in `warehouse_sources_queue/backend/core/jobs_db.py`.** `[review]` New SQL against the queue tables goes there, not in this product. Prefer the queue's `sdk/` to its `core/` modules.
+- **The health signal is `warehouse_pg_queue_oldest_unclaimed_batch_seconds`.** It rises when loading stalls, for any reason.
+
 ## Where logic goes
 
 | Concern                                                                                                       | Place                                                                                                                                   |
@@ -32,7 +102,9 @@ and [`backend/temporal/data_imports/sources/AGENTS.md`](backend/temporal/data_im
 | Shared source building blocks (base classes, `SourceResponse`, `rest_source/`, `sql/`, tracked HTTP and gRPC) | `backend/temporal/data_imports/sources/common/`                                                                                         |
 | How one vendor behaves                                                                                        | The vendor's source class, never the API, the pipeline or the workflow                                                                  |
 | The import workflow and its activities                                                                        | `external_data_job.py` and `workflow_activities/`                                                                                       |
-| Extract and load mechanics                                                                                    | `pipelines/`: the kernel in `core/` and `common/`, the v3 pipeline in `pipeline_v3/`                                                    |
+| Reading a source and staging its batches (the extractor)                                                      | `pipeline_v3/pipeline.py`, `pipeline_v3/s3/`, `pipeline_v3/postgres_queue/producer.py`, plus the source class                           |
+| Writing staged batches out (the loader)                                                                       | `pipeline_v3/load/`, `pipeline_v3/postgres_queue/consumer.py`, `pipeline_v3/destinations_load/`                                         |
+| Shared pipeline code that neither side owns                                                                   | `pipelines/core/` and `pipelines/common/`                                                                                               |
 | Delta Lake reads, writes and maintenance                                                                      | `pipelines/core/delta/`, one concern per module                                                                                         |
 | Queue SQL and the claim, retry and recovery engine                                                            | `products/warehouse_sources_queue/backend/core/`. The producer and the Delta consumer adapter stay in `pipeline_v3/postgres_queue/`     |
 | A step that reads the loaded table (signals, statistics, size, enrichment)                                    | An entry in `POST_IMPORT_STEPS` (`post_import_job.py`), with its gate in the resolve activity                                           |
@@ -75,7 +147,6 @@ and [`backend/temporal/data_imports/sources/AGENTS.md`](backend/temporal/data_im
 ### Pipeline
 
 - **`pipelines/core/` imports from no pipeline.** `[review]` `pipeline_v3/` imports from `core/` and `common/`. Some `core/` modules still import write metrics from `pipeline_v3/load/metrics.py`. Do not add more.
-- **All queue SQL lives in `warehouse_sources_queue/backend/core/jobs_db.py`.** `[review]` New SQL against the queue tables goes there, not in this product. Prefer the queue's `sdk/` to its `core/` modules.
 - **A watermark moves only when its batches are safe in every destination.** `[review]` Read the append, incremental and destination sections of [`pipelines/README.md`](backend/temporal/data_imports/pipelines/README.md) before you change when a cursor, `sync_type_config` or a job status changes.
 
 ### Errors
