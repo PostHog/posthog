@@ -5524,6 +5524,12 @@ describe('Cyclotron V2', () => {
                     1,
                 ],
                 [
+                    'the statement was canceled on a live connection, for a team on the retry-until-limit list',
+                    'pg_cancel_backend' as const,
+                    { releaseWriteRetry: true, releaseWriteRetryUntilLimitTeams: '1' },
+                    1,
+                ],
+                [
                     'the write outlived the heartbeat limit',
                     'pg_terminate_backend' as const,
                     { releaseWriteRetry: true, releaseWriteHeartbeatLimitMs: -1 },
@@ -5620,7 +5626,7 @@ describe('Cyclotron V2', () => {
 
                 proxy.demote(1)
 
-                await expect(job.ack()).rejects.toThrow()
+                await expect(job.ack()).rejects.toMatchObject({ code: '25006' })
                 expect((await queryJob(id)).status).toBe('running')
             })
 

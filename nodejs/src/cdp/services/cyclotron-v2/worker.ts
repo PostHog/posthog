@@ -96,7 +96,6 @@ const NODE_PG_CONNECTION_LOST_MESSAGE = /^Connection terminated|is not queryable
 
 const RELEASE_RETRY_FIRST_BACKOFF_MS = 250
 const RELEASE_RETRY_MAX_BACKOFF_MS = 2_000
-const RELEASE_RETRY_MIN_WINDOW_MS = 50
 const READ_ONLY_SQL_TRANSACTION = '25006'
 
 type ReleaseDb = SqlRunner
@@ -674,7 +673,7 @@ export class CyclotronV2Worker {
                         return result
                     } catch (retryError) {
                         const msLeft = deadline - Date.now()
-                        if (!retriesUntilLimit || !isRetriable(retryError) || msLeft < RELEASE_RETRY_MIN_WINDOW_MS) {
+                        if (!retriesUntilLimit || !isRetriable(retryError) || msLeft <= 0) {
                             giveUp(retryError)
                         }
                         await delay(Math.min(backoffMs, msLeft / 2) * (0.5 + Math.random() / 2))
