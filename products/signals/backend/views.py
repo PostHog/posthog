@@ -197,6 +197,7 @@ from products.signals.backend.ranking.served_outcomes import served_outcomes
 from products.signals.backend.ranking.staleness import EDIT_ARTEFACT_TYPES
 from products.signals.backend.receivers import capture_verdict_reason_added_analytics
 from products.signals.backend.repo_corrections import sanitized_repository
+from products.signals.backend.report_access import DEFAULT_INBOX_REPORT_STATUSES, INBOX_FILTERABLE_REPORT_STATUSES
 from products.signals.backend.report_actionability_update import ActionabilityRequired, update_report_actionability
 from products.signals.backend.report_assignments import InvalidPullRequestUrl, ReportClaimConflict, claim_report
 from products.signals.backend.report_check_authoring import (
@@ -2651,13 +2652,6 @@ class SignalReportViewSet(
         )
         return queryset.annotate(channel_id=channel_id_subquery)
 
-    # Deleted reports are terminal, so `deleted` never reaches any endpoint (detail, list,
-    # actions) and is never a valid filter target either.
-    _FILTERABLE_STATUSES = frozenset(SignalReport.Status.values) - {
-        SignalReport.Status.DELETED,
-        SignalReport.Status.MONITORING,
-    }
-
     # Actions that work on many reports at once, so per-row annotations are wasted work there.
     _MULTI_REPORT_ACTIONS = frozenset({"list", "bulk_state", "bulk_claim", "section_counts"})
 
@@ -2734,7 +2728,7 @@ class SignalReportViewSet(
         return queryset.filter(status__in=sorted(statuses))
 
     def _visible_statuses(self) -> frozenset[str]:
-        filterable_statuses = self._FILTERABLE_STATUSES | {SignalReport.Status.MONITORING}
+        filterable_statuses = INBOX_FILTERABLE_REPORT_STATUSES
         status_filter = self.request.query_params.get("status")
         if status_filter:
             statuses = [s.strip() for s in status_filter.split(",") if s.strip()]
@@ -2765,7 +2759,7 @@ class SignalReportViewSet(
             or self.request.query_params.get("view") in {"dismissed", "held_back", "all"}
         ):
             return filterable_statuses
-        return filterable_statuses - {SignalReport.Status.SUPPRESSED}
+        return DEFAULT_INBOX_REPORT_STATUSES
 
     def _include_all_statuses_requested(self) -> bool:
         # List-only: the flag widens the *list* for full-inbox-state scans (agent dedup). By-ID

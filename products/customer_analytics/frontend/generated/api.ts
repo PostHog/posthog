@@ -23,6 +23,7 @@ import type {
     AccountRelationshipDefinitionApi,
     AccountRelationshipDefinitionsListParams,
     AccountRelationshipWriteApi,
+    AccountScoutReportsResponseApi,
     AccountTrackRulePreviewApi,
     AccountTrackRuleRunRequestApi,
     AccountTrackRuleRunViewApi,
@@ -42,6 +43,7 @@ import type {
     AccountsNotebooksListParams,
     AccountsPersonsRetrieveParams,
     AccountsRelationshipsListParams,
+    AccountsScoutReportsListParams,
     AccountsSummariesListParams,
     AccountsSupportTicketMessagesListParams,
     AccountsTableQueryRequestApi,
@@ -1152,6 +1154,41 @@ export const accountsPresenceCreate = async (
     return apiMutator<AccountPresenceViewerApi[]>(getAccountsPresenceCreateUrl(projectId, id), {
         ...options,
         method: 'POST',
+    })
+}
+
+export const getAccountsScoutReportsListUrl = (
+    projectId: string,
+    id: string,
+    params?: AccountsScoutReportsListParams
+) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/accounts/${id}/scout_reports/?${stringifiedParams}`
+        : `/api/projects/${projectId}/accounts/${id}/scout_reports/`
+}
+
+/**
+ * @summary List Scout reports linked to an account
+ */
+export const accountsScoutReportsList = async (
+    projectId: string,
+    id: string,
+    params?: AccountsScoutReportsListParams,
+    options?: RequestInit
+): Promise<AccountScoutReportsResponseApi> => {
+    return apiMutator<AccountScoutReportsResponseApi>(getAccountsScoutReportsListUrl(projectId, id, params), {
+        ...options,
+        method: 'GET',
     })
 }
 

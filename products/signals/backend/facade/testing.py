@@ -9,10 +9,14 @@ from django.test import override_settings
 
 from posthog.models import Team
 
-from products.signals.backend.models import SignalSpend
+from products.signals.backend.models import SignalReport, SignalSpend
 from products.signals.backend.trial.policy import TrialPolicy
 
-__all__ = ["claim_trial", "report_task_run_limits_payload", "trial_incomplete_sources"]
+__all__ = ["claim_trial", "create_scout_report_for_test", "report_task_run_limits_payload", "trial_incomplete_sources"]
+
+
+def create_scout_report_for_test(*, team_id: int, title: str, status: str = "ready") -> UUID:
+    return SignalReport.objects.create(team_id=team_id, title=title, status=status).id
 
 
 def claim_trial(*, team: Team, user_id: int) -> UUID:

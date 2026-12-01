@@ -50,6 +50,7 @@ from posthog.git import extract_linked_repo
 from posthog.llm.gateway_client import private_scout_gateway
 from posthog.models import Team
 from posthog.models.github_integration_base import GitHubIntegrationBase
+from posthog.scout_report_extensions import ReportPublicationContext
 from posthog.sync import database_sync_to_async
 
 from products.signals.backend.artefact_schemas import (
@@ -2367,6 +2368,7 @@ async def emit_report(
     idempotency_key: str | None = None,
     tags: list[str] | None = None,
     source_issues: list[str] | None = None,
+    publication_context: ReportPublicationContext | None = None,
 ) -> EmitReportResult:
     """Author a full report: judge for safety, then persist at the judged status. Async entry (used by
     the in-Temporal runner); routes the sync DB work through `database_sync_to_async`.
@@ -2577,6 +2579,7 @@ async def emit_report(
                 created_by_id=author.user_id,
                 proposed_reviewer_count=len(suggested_reviewers or []),
                 reviewer_outcome=_emit_reviewer_outcome(suggested_reviewers),
+                publication_context=publication_context,
             )
         except ScoutReportAlreadyEmittedError as already_emitted:
             # The retry arrived while this call was still judging, so both reached the insert. The winner's
@@ -2624,6 +2627,7 @@ def emit_report_sync(
     idempotency_key: str | None = None,
     tags: list[str] | None = None,
     source_issues: list[str] | None = None,
+    publication_context: ReportPublicationContext | None = None,
 ) -> EmitReportResult:
     """Sync entry used by the DRF view path. Mirrors `emit_report` but keeps the sync DB work on the
     calling thread/connection (gates, persist) — only the safety-judge LLM call and the autostart
@@ -2796,6 +2800,7 @@ def emit_report_sync(
                 created_by_id=author.user_id,
                 proposed_reviewer_count=len(suggested_reviewers or []),
                 reviewer_outcome=_emit_reviewer_outcome(suggested_reviewers),
+                publication_context=publication_context,
             )
         except ScoutReportAlreadyEmittedError as already_emitted:
             # As in `emit_report`: a concurrent retry won the insert, so hand back its report.

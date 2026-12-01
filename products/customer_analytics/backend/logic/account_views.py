@@ -41,6 +41,7 @@ ACCOUNT_VIEW_COMPONENT_LABELS = {
     "Opportunities": "Opportunities",
     "Conversations": "Conversations",
     "Meetings": "Meetings",
+    "ScoutReports": "Scout reports",
     "SessionReplays": "Session replays",
     "DotMatrix": "Dot matrix",
     "SqlQuery": "SQL query",

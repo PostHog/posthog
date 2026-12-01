@@ -76,6 +76,9 @@ from posthog.queryset_paging import select_page
 from posthog.tag_management import delete_unused_tags
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl, UserAccessControlError
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource, Subject
+from products.authorization.backend.facade.enums import Action, ResourceType
 from products.conversations.backend.facade.api import (
     AccountEmailThreadMessage as AccountEmailThreadMessage,
     AccountEmailThreadSummary as AccountEmailThreadSummary,
@@ -130,6 +133,7 @@ from products.customer_analytics.backend.logic import (
     key_metrics as _key_metrics_logic,
     ownership as _ownership,
     relationships as _relationships_logic,
+    scout_reports as _scout_reports_logic,
     user_customer_analytics_config as _user_customer_analytics_config_logic,
 )
 from products.customer_analytics.backend.logic.account_activity_access import get_account_activity_account
@@ -5045,6 +5049,28 @@ def trigger_google_account_backfill(
     except WorkflowAlreadyStartedError:
         return "already_running"
     return "started"
+
+
+def list_account_scout_reports(
+    team: Team,
+    account_id: str,
+    user_access_control: UserAccessControl,
+    *,
+    limit: int,
+    before: tuple[datetime, UUID] | None,
+) -> contracts.AccountScoutReportPage | None:
+    accessible_account_id = get_accessible_account_id(team.id, account_id, user_access_control)
+    if accessible_account_id is None:
+        return None
+    if not authorization.check(
+        resource=Resource(type=ResourceType.INBOX, project_id=team.id),
+        action=Action.VIEW,
+        subject=Subject(user_id=user_access_control.user.pk),
+    ):
+        raise ResourceForbiddenError()
+    return _scout_reports_logic.get_account_scout_report_page(
+        team.id, accessible_account_id, limit=limit, before=before
+    )
 
 
 def list_account_meetings(

@@ -4878,6 +4878,10 @@ export const signalsScoutEmitReportBodyTagsMax = 10
 
 export const signalsScoutEmitReportBodyIdempotencyKeyMax = 200
 
+export const signalsScoutEmitReportBodyPublicationContextOneKindMax = 80
+
+export const signalsScoutEmitReportBodyPublicationContextOneKindRegExp = new RegExp('^[a-z][a-z0-9_.]\*$')
+
 export const SignalsScoutEmitReportBody = () => zod
     .object({
         title: zod
@@ -5199,6 +5203,16 @@ export const SignalsScoutEmitReportBody = () => zod
             .describe(
                 "Optional name for this emission, unique within a scout's run or within a person's own reports. Reuse it verbatim to retry a call whose outcome you don't know (a timeout, a dropped connection): the retry returns the report the first call authored, with `idempotent_replay` true, instead of a second report. Omit it and the report's own content is the key, which covers a retry of the identical call — pass one when a retry might reword the report."
             ),
+        publication_context: zod
+            .object({
+                kind: zod
+                    .string()
+                    .max(signalsScoutEmitReportBodyPublicationContextOneKindMax)
+                    .regex(signalsScoutEmitReportBodyPublicationContextOneKindRegExp),
+                data: zod.record(zod.string(), zod.unknown()),
+            })
+            .optional()
+            .describe('Optional context for a registered publication handler. Leave it out unless the scout needs it.'),
     })
     .describe(
         'Request body for the scout `emit-report` action and the inbox report `create` action. A scout run is\ntaken from the URL path; a person is the authenticated caller.'

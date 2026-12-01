@@ -56,6 +56,7 @@ from products.customer_analytics.backend.facade.contracts import (
     AccountPresenceViewer,
     AccountRelationship,
     AccountRelationshipDefinition,
+    AccountScoutReport,
     AccountTableField,
     AccountTrackRuleFieldKind,
     AccountTrackRulePreview,
@@ -1691,6 +1692,27 @@ class MeetingParticipantSerializer(DataclassSerializer):
         dataclass = MeetingParticipantView
         ref_name = "MeetingParticipant"
         fields = ["email", "display_name", "response_status", "is_organizer", "person_id"]
+
+
+class AccountScoutReportSerializer(DataclassSerializer):
+    class Meta:
+        dataclass = AccountScoutReport
+
+
+class AccountScoutReportsQuerySerializer(serializers.Serializer):
+    limit = serializers.IntegerField(min_value=1, max_value=100, default=20)
+    before = serializers.DateTimeField(required=False)
+    before_id = serializers.UUIDField(required=False)
+
+    def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
+        if ("before" in attrs) != ("before_id" in attrs):
+            raise serializers.ValidationError("Provide both before and before_id to read the next page.")
+        return attrs
+
+
+class AccountScoutReportsResponseSerializer(serializers.Serializer):
+    next = serializers.URLField(allow_null=True)
+    results = AccountScoutReportSerializer(many=True)
 
 
 class MeetingSerializer(DataclassSerializer):

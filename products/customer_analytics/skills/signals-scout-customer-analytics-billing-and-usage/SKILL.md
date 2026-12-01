@@ -60,6 +60,8 @@ The bar is high: file only a confirmed, seasonality-checked, context-swept per-p
 A shift the inbox already tracks that is still moving is an **edit**, not a new report.
 The generic report mechanics live in the harness prompt; this body carries only the product-mix framing.
 
+For a new report about an account, read the subject’s `id` from `system.accounts`. Pass `publication_context: {"kind": "customer_analytics.account_links", "data": {"account_ids": ["<account UUID>"]}}` to `scout-emit-report`. Include only accounts the report is about. Use `external_id` for warehouse joins, not for report links. Leave out the context for project-wide findings and edits.
+
 ## Quick close-out: is there anything to score?
 
 Close out empty (after one scratchpad entry) if any of these hold:

@@ -40,6 +40,17 @@ The endpoint requires account, workflow, person, and event read scopes.
 It checks account access and returns only workflows the caller can read.
 The widget offers no controls to change a workflow run.
 
+## Scout reports
+
+Add the Scout reports widget to a saved account view to see reports linked to that account.
+Use **Refresh Scout reports** to fetch new reports without reloading the view.
+Open a report to read it in the Inbox. **Back** returns to the account view.
+
+The Scout links a new report at publication by passing the UUIDs of up to ten accounts in the same project.
+The Customer analytics Scout skills look up those UUIDs in `system.accounts`.
+An account name in the report text does not create a link. Existing reports are not backfilled.
+The widget requires both account and Inbox access.
+
 ## Default pinned account properties
 
 Project admins choose an ordered set of default pinned properties under Customer analytics > Accounts settings.

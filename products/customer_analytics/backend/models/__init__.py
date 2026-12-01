@@ -1,5 +1,6 @@
 from .account import Account
 from .account_channel_summary import AccountChannelSummary, SlackSummaryCadence
+from .account_scout_report_link import AccountScoutReportLink
 from .account_track_rule_run import AccountTrackRuleRun, AccountTrackRuleRunStatus, AccountTrackRuleRunTrigger
 from .account_view import AccountView
 from .announcement import Announcement
@@ -45,6 +46,7 @@ __all__ = [
     "Account",
     "AccountView",
     "AccountChannelSummary",
+    "AccountScoutReportLink",
     "AccountTrackRuleRun",
     "AccountTrackRuleRunStatus",
     "AccountTrackRuleRunTrigger",

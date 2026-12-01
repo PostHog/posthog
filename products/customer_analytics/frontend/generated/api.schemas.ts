@@ -2470,6 +2470,20 @@ export interface AccountPresenceViewerApi {
     readonly display_name: string
 }
 
+export interface AccountScoutReportApi {
+    id: string
+    /** @nullable */
+    title: string | null
+    scout_name: string
+    created_at: string
+}
+
+export interface AccountScoutReportsResponseApi {
+    /** @nullable */
+    next: string | null
+    results: AccountScoutReportApi[]
+}
+
 /**
  * Metadata for one message a channel summary covered — never the message text.
  */
@@ -5621,6 +5635,16 @@ export type AccountsMeetingsListParams = {
      * Filter meetings by title or attendee email/name.
      */
     search?: string
+}
+
+export type AccountsScoutReportsListParams = {
+    before?: string
+    before_id?: string
+    /**
+     * @minimum 1
+     * @maximum 100
+     */
+    limit?: number
 }
 
 export type AccountsSummariesListParams = {

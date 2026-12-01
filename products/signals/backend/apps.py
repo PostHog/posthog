@@ -3,6 +3,8 @@ from uuid import UUID
 
 from django.apps import AppConfig
 
+from posthog.scout_report_extensions import register_visible_report_card_reader
+
 if TYPE_CHECKING:
     from posthog.models.team.team import Team
     from posthog.models.user import User
@@ -32,6 +34,7 @@ class SignalsConfig(AppConfig):
         self._register_signal_emission_gate()
         self._register_scout_skill_archive_guard()
         self._register_scout_skill_rename_hook()
+        register_visible_report_card_reader("products.signals.backend.facade.reports.list_visible_report_cards")
 
     def _register_task_spend_updates(self) -> None:
         from products.tasks.backend.facade.task_run_signals import connect_task_run_cost_updated

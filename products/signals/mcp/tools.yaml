@@ -1433,7 +1433,8 @@ tools:
             the response carries `skipped_reason` `source_issue_already_reported` and that report's `report_id`. Add
             your findings to that report with `scout-edit-report`. A separate report about the same issue is accepted
             only with a `follow_up_of`, `part_of`, `depends_on` or `recurrence_of` link to that report. Opt-in: only
-            available to scouts that list `emit_report` in their skill's `allowed_tools`.
+            available to scouts that list `emit_report` in their skill's `allowed_tools`. Use optional
+            `publication_context` only when your skill supplies a registered kind and its data contract.
         required_when_set:
             priority:
                 - priority_explanation

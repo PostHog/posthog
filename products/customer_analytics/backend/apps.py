@@ -1,4 +1,8 @@
+from pathlib import Path
+
 from django.apps import AppConfig
+
+from posthog.scout_report_extensions import register_canonical_scout_directory, register_report_publication_handler
 
 
 class CustomerAnalyticsConfig(AppConfig):
@@ -13,6 +17,14 @@ class CustomerAnalyticsConfig(AppConfig):
         self._register_person_property_hooks()
         self._register_account_property_hooks()
         self._register_workflows_account_audience()
+        self._register_scout_reports()
+
+    def _register_scout_reports(self) -> None:
+        register_canonical_scout_directory(Path(__file__).resolve().parents[1] / "skills")
+        register_report_publication_handler(
+            "customer_analytics.account_links",
+            "products.customer_analytics.backend.logic.scout_reports.create_account_scout_report_links",
+        )
 
     def _register_workflows_account_audience(self) -> None:
         """Give the workflows batch trigger its account-audience implementation without

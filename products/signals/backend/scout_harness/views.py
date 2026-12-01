@@ -148,7 +148,6 @@ from products.signals.backend.scout_harness.serializers import (
     EditReportResponseSerializer,
     EmitFindingRequestSerializer,
     EmitFindingResponseSerializer,
-    EmitReportRequestSerializer,
     EmitReportResponseSerializer,
     EvidenceEntrySerializer,
     FleetFindingsSummaryQuerySerializer,
@@ -170,6 +169,7 @@ from products.signals.backend.scout_harness.serializers import (
     RememberRequestSerializer,
     ScoutCheckSummarySerializer,
     ScoutEmissionReportLinkSerializer,
+    ScoutEmitReportRequestSerializer,
     ScoutFleetSyncQuerySerializer,
     ScoutMemberSerializer,
     ScoutMembersQuerySerializer,
@@ -659,6 +659,7 @@ def emit_report_from_validated_data(*, team: Team, author: ReportAuthor, data: d
             idempotency_key=data.get("idempotency_key"),
             tags=data.get("tags"),
             source_issues=_to_source_issue_urls(data.get("source_issues")),
+            publication_context=data.get("publication_context"),
         )
     except InvalidScoutReportError as exc:
         raise exceptions.ValidationError({"detail": str(exc)})
@@ -1383,7 +1384,7 @@ class SignalScoutRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             )
 
     @validated_request(
-        request_serializer=EmitReportRequestSerializer,
+        request_serializer=ScoutEmitReportRequestSerializer,
         parameters=[_RUN_ID_PATH_PARAMETER],
         responses={
             200: OpenApiResponse(

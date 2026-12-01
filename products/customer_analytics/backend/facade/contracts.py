@@ -75,6 +75,20 @@ class AccountPersonsPage:
 
 
 @frozen
+class AccountScoutReport:
+    id: UUID
+    title: str | None
+    scout_name: str
+    created_at: datetime
+
+
+@frozen
+class AccountScoutReportPage:
+    results: list[AccountScoutReport]
+    next_before: tuple[datetime, UUID] | None
+
+
+@frozen
 class AccountAutomation:
     workflow_id: str
     workflow_name: str

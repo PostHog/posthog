@@ -626,6 +626,7 @@ jobs:
                         # filter matches only the .py files in a skill and nothing under services/mcp/.
                         # The same test fails when a file it reads has no match in this filter.
                         - 'products/signals/skills/**'
+                        - 'products/*/skills/signals-scout-*/**'
                         - 'services/mcp/schema/tool-definitions.json'
                         - 'services/mcp/schema/generated-tool-definitions.json'
                         # _EXTERNAL_COMPANION_SKILL_DIRS in products/signals/backend/scout_harness/lazy_seed.py

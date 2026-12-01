@@ -15,6 +15,7 @@ from django.utils import timezone
 import yaml
 
 from posthog.models.team.team import Team
+from posthog.scout_report_extensions import canonical_scout_directories
 
 from products.signals.backend.models import SignalScoutConfig
 from products.signals.backend.scout_harness.deprecation import (
@@ -526,8 +527,7 @@ def _parse_canonical_skill(skill_dir: Path, *, is_scout: bool = True) -> Canonic
 
 
 def discover_canonical_skills(skills_dir: Path | None = None) -> tuple[CanonicalSkill, ...]:
-    """Walk `products/signals/skills/` and return the parsed manifest: every
-    `signals-scout-*` directory plus the `_COMPANION_SKILL_DIRS` allowlist.
+    """Read canonical scouts from Signals and registered product directories, plus companion skills.
 
     Skipping a malformed canonical entry would mask author errors; instead we let
     `CanonicalSkillParseError` propagate so the harness fails loud and the canonical source
@@ -552,6 +552,11 @@ def discover_canonical_skills(skills_dir: Path | None = None) -> tuple[Canonical
         is_scout = entry.name.startswith(SIGNALS_SCOUT_SKILL_PREFIX)
         if is_scout or entry.name in _COMPANION_SKILL_DIRS:
             candidates.append((entry, is_scout))
+    if skills_dir is None:
+        for directory in canonical_scout_directories():
+            candidates.extend(
+                (entry, True) for entry in sorted(directory.glob(f"{SIGNALS_SCOUT_SKILL_PREFIX}*")) if entry.is_dir()
+            )
     for entry in external:
         if not (entry / "SKILL.md").is_file():
             # Warn rather than raise: `canonical_skill_names` turns a parse error into an empty

@@ -604,7 +604,9 @@ jobs:
                       selfDriving:
                         - 'products/signals/backend/**'
                         - 'products/signals/skills/**'
+                        - 'products/*/skills/signals-scout-*/**'
                         - 'products/autoresearch/backend/**'
+                        - 'posthog/scout_report_extensions.py'
                         - 'posthog/settings/temporal.py'
                         - 'posthog/temporal/common/**'
                         - 'posthog/management/commands/start_temporal_worker.py'

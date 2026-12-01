@@ -2273,6 +2273,18 @@ class EmitReportRequestSerializer(serializers.Serializer):
         return attrs
 
 
+class ReportPublicationContextSerializer(serializers.Serializer):
+    kind = serializers.RegexField(r"\A[a-z][a-z0-9_.]*\Z", max_length=80)
+    data = serializers.DictField(child=serializers.JSONField())
+
+
+class ScoutEmitReportRequestSerializer(EmitReportRequestSerializer):
+    publication_context = ReportPublicationContextSerializer(
+        required=False,
+        help_text="Optional context for a registered publication handler. Leave it out unless the scout needs it.",
+    )
+
+
 class ReportQualityHintSerializer(serializers.Serializer):
     check_id = serializers.CharField(help_text="Stable id of the quality check, e.g. `literal_newline_escapes`.")
     severity = serializers.ChoiceField(

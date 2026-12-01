@@ -80,6 +80,7 @@ import type {
     ScoutChatTaskCreateApi,
     ScoutCheckSummaryApi,
     ScoutEmissionReportLinkApi,
+    ScoutEmitReportRequestApi,
     ScoutMemberApi,
     ScoutMessageApi,
     ScoutMetadataApi,
@@ -3181,14 +3182,14 @@ export const getSignalsScoutEmitReportUrl = (projectId: string, runId: string) =
 export const signalsScoutEmitReport = async (
     projectId: string,
     runId: string,
-    emitReportRequestApi: EmitReportRequestApi,
+    scoutEmitReportRequestApi: ScoutEmitReportRequestApi,
     options?: RequestInit
 ): Promise<EmitReportResponseApi> => {
     return apiMutator<EmitReportResponseApi>(getSignalsScoutEmitReportUrl(projectId, runId), {
         ...options,
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...options?.headers },
-        body: JSON.stringify(emitReportRequestApi),
+        body: JSON.stringify(scoutEmitReportRequestApi),
     })
 }
 

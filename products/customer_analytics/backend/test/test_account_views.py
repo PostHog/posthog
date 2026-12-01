@@ -112,6 +112,7 @@ class TestAccountViewContentValidation(SimpleTestCase):
             ('<Automations nodeId="automations-one" span={6} />', "Automations"),
             ('<Context nodeId="context-one" span={12} />', "Context"),
             ('<DotMatrix nodeId="matrix-one" span={6} />', "Dot matrix"),
+            ('<ScoutReports nodeId="scout-reports-one" span={6} />', "Scout reports"),
         ]
     )
     def test_accepts_account_widget(self, component: str, expected_text: str) -> None:

@@ -22,6 +22,7 @@ import { AccountNotesExpansion } from './AccountNotesExpansion'
 import { AccountOpportunitiesExpansion } from './AccountOpportunitiesExpansion'
 import { AccountRelatedUsersExpansion } from './AccountRelatedUsersExpansion'
 import { AccountRelationshipsExpansion } from './AccountRelationshipsExpansion'
+import { AccountScoutReports } from './AccountScoutReports'
 import { AccountSessionReplays } from './AccountSessionReplays'
 import { getAccountSqlQuery, getAccountSqlQueryConfigError } from './accountSqlQuery'
 import { AccountSqlQueryTile } from './AccountSqlQueryTile'
@@ -55,6 +56,7 @@ export type AccountViewComponentKind =
     | 'session_replays'
     | 'dot_matrix'
     | 'sql_query'
+    | 'scout_reports'
 interface AccountViewComponentBase {
     tagName: string
     label: string
@@ -79,7 +81,7 @@ export interface AccountSystemTabDefinition extends AccountViewComponentBase {
 export type AccountViewComponentDefinition =
     | AccountSystemTabDefinition
     | (AccountViewComponentBase & {
-          kind: 'properties' | 'session_replays' | 'dot_matrix' | 'sql_query'
+          kind: 'properties' | 'session_replays' | 'dot_matrix' | 'sql_query' | 'scout_reports'
           systemTabId?: never
       })
 
@@ -325,6 +327,14 @@ export const ACCOUNT_VIEW_COMPONENTS: AccountViewComponentDefinition[] = [
                 embedded={props.embedded}
                 {...getTileLogicProps(props)}
             />
+        ),
+    },
+    {
+        kind: 'scout_reports',
+        tagName: 'ScoutReports',
+        label: 'Scout reports',
+        Component: ({ accountId, instanceId, projectId, embedded }) => (
+            <AccountScoutReports {...{ accountId, instanceId, projectId, embedded }} />
         ),
     },
     {

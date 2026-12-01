@@ -1,6 +1,10 @@
 from posthog.models import Team, User
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
+from products.signals.backend.models import SignalReport
+
+INBOX_FILTERABLE_REPORT_STATUSES = frozenset(SignalReport.Status.values) - {SignalReport.Status.DELETED}
+DEFAULT_INBOX_REPORT_STATUSES = INBOX_FILTERABLE_REPORT_STATUSES - {SignalReport.Status.SUPPRESSED}
 
 
 def may_read_reports(*, user: User, team: Team) -> bool:

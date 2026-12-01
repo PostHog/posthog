@@ -68,6 +68,8 @@ rules:
       owners: team-analytics-platform
     - match: '/rbac/'
       owners: team-platform-features
+    - match: '/scout_report_extensions.py'
+      owners: [team-self-driving, team-analytics]
     - match:
           - '/request_log_signal_handlers.py'
           - '/test/test_request_log_signal_handlers.py'

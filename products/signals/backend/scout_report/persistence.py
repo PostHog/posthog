@@ -47,6 +47,11 @@ from posthog.api.embedding_worker import emit_embedding_request
 from posthog.dataclasses import frozen
 from posthog.models.github_integration_base import GitHubIntegrationBase
 from posthog.models.team.team import Team
+from posthog.scout_report_extensions import (
+    InvalidReportPublicationContext,
+    ReportPublicationContext,
+    get_report_publication_handler,
+)
 
 from products.signals.backend.artefact_schemas import (
     SIGNALS_PRODUCT,
@@ -223,6 +228,7 @@ def create_scout_report(
     proposed_reviewer_count: int | None = None,
     reviewer_outcome: str | None = None,
     funded_report_id: uuid.UUID | None = None,
+    publication_context: ReportPublicationContext | None = None,
 ) -> PersistedScoutReport:
     """Author a `SignalReport` directly plus its backing signal rows, in one report-owning transaction.
 
@@ -341,6 +347,12 @@ def create_scout_report(
                 report._known_source_products = [source_product]  # type: ignore[attr-defined]
             report.save(force_insert=True)
             report_id = str(report.id)
+            if publication_context is not None:
+                if run is None or created_by_id is not None:
+                    raise InvalidReportPublicationContext("Report publication context requires a scout run.")
+                handler = get_report_publication_handler(publication_context)
+                if emit_signals:
+                    handler(team_id, uuid.UUID(report_id), report.created_at, publication_context["data"])
             _apply_report_tags(report, tags)
             # Provenance: every authored report carries a note marking it scout-authored, attributed to
             # the scout's task. This keeps an agentic report auditable as NOT pipeline-generated (a
@@ -437,6 +449,8 @@ def create_scout_report(
             # tally, so a report must never commit without it, and a failed Kafka emit must not skip it.
             if run is not None:
                 _record_report_emit(team_id=team_id, run_id=run.id, report_id=report_id)
+    except InvalidReportPublicationContext as error:
+        raise InvalidScoutReportError(str(error)) from error
     except IntegrityError:
         # A concurrent emit of the same emission won the race, so this transaction rolled back. Hand
         # its report back: the loser is a retry, and it wants the twin it just avoided creating.

@@ -38,7 +38,7 @@ from rest_framework.throttling import UserRateThrottle
 
 from posthog.api.cdp_permissions import CDPPropertyAccessPermission
 from posthog.api.mixins import ValidatedRequest, validated_request
-from posthog.api.pagination import FacadeLimitOffsetPagination, facade_page_response
+from posthog.api.pagination import FacadeLimitOffsetPagination, facade_page_response, page_link_with_params
 from posthog.api.routing import PathParameter, TeamAndOrgViewSetMixin
 from posthog.api.tagged_item import TaggedItemViewSetMixin
 from posthog.auth import SessionAuthentication, is_mcp_request
@@ -98,6 +98,8 @@ from products.customer_analytics.backend.presentation.views.serializers import (
     AccountRelationshipDefinitionSerializer,
     AccountRelationshipSerializer,
     AccountRelationshipWriteSerializer,
+    AccountScoutReportsQuerySerializer,
+    AccountScoutReportsResponseSerializer,
     AccountSerializer,
     AccountTrackRulePreviewSerializer,
     AccountTrackRuleRunRequestSerializer,
@@ -2274,6 +2276,40 @@ class AccountViewSet(
             return result
 
         return facade_page_response(self, fetch, serializer_class=MeetingSerializer)
+
+    @validated_request(
+        query_serializer=AccountScoutReportsQuerySerializer,
+        responses={200: AccountScoutReportsResponseSerializer},
+        operation_id="accounts_scout_reports_list",
+        summary="List Scout reports linked to an account",
+    )
+    @action(methods=["GET"], detail=True, required_scopes=["account:read", "inbox:read"], pagination_class=None)
+    def scout_reports(self, request: ValidatedRequest, *args: object, **kwargs: object) -> Response:
+        scopes = get_authenticator_scopes(request.successful_authenticator) or []
+        if "scout_experiment_internal:read" in scopes:
+            raise PermissionDenied()
+
+        query = request.validated_query_data
+        before = (query["before"], query["before_id"]) if "before" in query else None
+        try:
+            page = api.list_account_scout_reports(
+                self.team,
+                self.kwargs["pk"],
+                self.user_access_control,
+                limit=query["limit"],
+                before=before,
+            )
+        except api.ResourceForbiddenError as error:
+            raise PermissionDenied() from error
+        if page is None:
+            raise NotFound()
+
+        next_params = None
+        if page.next_before is not None:
+            created_at, report_id = page.next_before
+            next_params = {"before": created_at.isoformat(), "before_id": str(report_id)}
+        payload = {"next": page_link_with_params(request, next_params), "results": page.results}
+        return Response(AccountScoutReportsResponseSerializer(instance=payload).data)
 
     @extend_schema(responses={200: AccountAutomationSerializer(many=True)})
     @action(
