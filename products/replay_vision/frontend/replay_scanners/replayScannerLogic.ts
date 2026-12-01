@@ -19,10 +19,8 @@ import { CombinedLocation } from 'kea-router/lib/utils'
 import posthog from 'posthog-js'
 
 import api from 'lib/api'
-import { FEATURE_FLAGS } from 'lib/constants'
 import { scrollToFormError } from 'lib/forms/scrollToFormError'
 import { lemonToast } from 'lib/lemon-ui/LemonToast'
-import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { removeProjectIdIfPresent } from 'lib/utils/kea-router'
 import { objectsEqual } from 'lib/utils/objects'
 import { recordingsQueryToUniversalFilters } from 'scenes/session-recordings/filters/recordingsQueryConversions'
@@ -38,13 +36,14 @@ import {
     visionScannersPartialUpdate,
     visionScannersRetrieve,
 } from '../generated/api'
-import type { ReplayScannerApi, ScannerTypeEnumApi } from '../generated/api.schemas'
+import type { ReplayScannerApi, ScannerExperimentScopeApi, ScannerTypeEnumApi } from '../generated/api.schemas'
 import { refreshVisionQuota } from '../logics/visionQuotaLogic'
 import { draftChanges, scannerModelChoice } from './draftChanges'
 import { clampDurationFilter, durationFilterError } from './durationBounds'
 import {
     ExperimentScannerContext,
     buildExperimentScope,
+    scannerScopeEnabled,
     buildExperimentTargeting,
     experimentScannerConfig,
     scannerExperimentScope,
@@ -103,10 +102,6 @@ function defaultConfigForType(scannerType: ScannerType): ScannerConfig {
     return { prompt: '' }
 }
 
-function scannerScopeEnabled(): boolean {
-    return !!featureFlagLogic.values.featureFlags[FEATURE_FLAGS.VISION_SCANNER_SCOPE]
-}
-
 /**
  * Sends a scope only when the person edited one.
  *
@@ -125,7 +120,13 @@ function withExperimentScope(
         const { scope: _scope, ...rest } = scanner
         return rest as ScannerFormValues
     }
-    if (!draft || draft.kind !== 'experiment' || !scannerScopeEnabled()) {
+    if (!scannerScopeEnabled()) {
+        return withoutScope()
+    }
+    if (!draft) {
+        return withoutScope()
+    }
+    if (draft.kind !== 'experiment') {
         return withoutScope()
     }
     // Retiring this type's store drops the `experiment_id` it needs to build.
@@ -484,7 +485,26 @@ export const replayScannerLogic: LogicWrapper<replayScannerLogicType> = kea<repl
                         configErrors.scale = 'Scale max must be greater than min'
                     }
                 }
+                // "All variants" is expanded from the loaded experiment, so with none loaded there
+                // is nothing to expand and the API refuses a scope naming none. Blocking the save
+                // beats dropping the scope, which would sweep every session the filters match.
+                // Only a changed scope: an unchanged one is left out of the payload anyway.
+                const scopeDraft = scanner.scope
+                const scopeChanged = !objectsEqual(scopeDraft ?? null, values.originalScanner?.scope ?? null)
+                const scopeNeedsVariants =
+                    scannerScopeEnabled() &&
+                    scopeChanged &&
+                    scopeDraft?.kind === 'experiment' &&
+                    !!scopeDraft.experiment_id &&
+                    !scopeDraft.variants?.length &&
+                    !values.experimentContext
+
                 return {
+                    // kea-forms types an array field's error as the array, so the nested shape it
+                    // accepts at runtime needs the cast.
+                    scope: (scopeNeedsVariants
+                        ? { variants: 'Pick the variants to watch, or wait for the experiment to load' }
+                        : undefined) as DeepPartialMap<ScannerExperimentScopeApi, ValidationErrorType> | undefined,
                     sampling_rate:
                         scanner.sampling_rate > 0 && scanner.sampling_rate <= 1
                             ? undefined
@@ -943,6 +963,11 @@ export const replayScannerLogic: LogicWrapper<replayScannerLogicType> = kea<repl
             detachExperimentContext: () => {
                 if (values.scanner?.experiment_targeting) {
                     actions.setScannerValue('experiment_targeting', null)
+                    // Leaving the mirror of the store just cleared would keep the filter card and
+                    // the estimate scoped to an experiment this scanner no longer targets.
+                    if (values.scanner?.scope) {
+                        actions.setScannerValue('scope', null)
+                    }
                 }
             },
 

@@ -1,7 +1,7 @@
 import { useActions, useValues } from 'kea'
 import { useMemo } from 'react'
 
-import { LemonBanner, LemonSwitch } from '@posthog/lemon-ui'
+import { LemonSwitch } from '@posthog/lemon-ui'
 
 import { LemonField } from 'lib/lemon-ui/LemonField'
 import { LemonInputSelect, type LemonInputSelectOption } from 'lib/lemon-ui/LemonInputSelect/LemonInputSelect'
@@ -91,11 +91,6 @@ export function ScannerScopeField({ scannerId }: ScannerScopeFieldProps): JSX.El
                     />
                 )}
             </LemonField>
-            {experiment && !experiment.start_date && (
-                <LemonBanner type="info">
-                    This experiment hasn't launched. The scanner stays off and turns on when the experiment launches.
-                </LemonBanner>
-            )}
             {experimentId ? (
                 <>
                     <LemonField

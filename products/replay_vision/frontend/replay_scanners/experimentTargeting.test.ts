@@ -85,9 +85,21 @@ describe('buildExperimentScope', () => {
     })
 
     it('leaves variants off when the experiment has not loaded, rather than claiming an empty set', () => {
+        // The form blocks this save, so the shape never reaches the API. Dropping the experiment
+        // here instead would create a scanner that sweeps every session its filters match.
         expect(buildExperimentScope({ experimentId: 7, variants: null }, null)).toEqual({
             kind: 'experiment',
             experiment_id: 7,
+        })
+    })
+
+    it('keeps an explicit pick when the experiment has not loaded', () => {
+        // A pick that cannot be compared against the full set reads as a subset.
+        expect(buildExperimentScope({ experimentId: 7, variants: ['control'] }, null)).toEqual({
+            kind: 'experiment',
+            experiment_id: 7,
+            variants: ['control'],
+            variants_source: 'user',
         })
     })
 })
@@ -254,8 +266,8 @@ describe('experimentTargeting', () => {
             { experimentId: 7, variants: ['control'] },
         ],
         [
-            // The form carries an in-progress edit in the older store while the column still holds
-            // what was saved, so the older store wins and the estimate previews what was typed.
+            // With the scope flag off the older store still wins: the form holds an in-progress
+            // edit there while the column holds what was saved.
             'a legacy store ahead of the scope column when they disagree',
             {
                 scope: { kind: 'experiment', experiment_id: 7, variants: ['control'] },
@@ -267,6 +279,20 @@ describe('experimentTargeting', () => {
         const scanner = { scanner_type: 'monitor', scanner_config: { prompt: 'p' }, ...fields } as ReplayScanner
 
         expect(scannerExperimentScope(scanner)).toEqual(expected)
+    })
+
+    it('reads the scope ahead of the legacy column when the scope field owns targeting', () => {
+        // Mid-edit the picker has written the new variant to the scope while the column still
+        // holds what was saved.
+        const scanner = {
+            scanner_type: 'monitor',
+            scanner_config: { prompt: 'p' },
+            scope: { kind: 'experiment', experiment_id: 7, variants: ['test'] },
+            experiment_targeting: { experiment_id: 7, variant: 'control' },
+        } as unknown as ReplayScanner
+
+        expect(scannerExperimentScope(scanner, true)).toEqual({ experimentId: 7, variants: ['test'] })
+        expect(scannerExperimentScope(scanner, false)).toEqual({ experimentId: 7, variants: ['control'] })
     })
 
     it('watchesAnExperiment follows the scope, not the type', () => {

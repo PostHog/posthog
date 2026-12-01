@@ -205,6 +205,55 @@ describe('replayScannerLogic', () => {
         })
     })
 
+    describe('the scope the create request carries', () => {
+        const captureCreate = (): (() => Record<string, any>) => {
+            let body: Record<string, any> = {}
+            createSpy.mockImplementation(async ({ request }: { request: Request }) => {
+                body = await request.json()
+                return [201, { id: 'created-scanner' }]
+            })
+            return () => body
+        }
+
+        const submitFromBudget = async (values: Record<string, any>): Promise<void> => {
+            router.actions.push('/replay-vision/new/budget')
+            scannerEditorSceneLogic.actions.setStep('budget')
+            logic.actions.setScannerValues({ name: 'Test scanner', scanner_config: { prompt: 'Q?' }, ...values })
+            await expectLogic(logic, () => logic.actions.submitScanner()).toFinishAllListeners()
+        }
+
+        beforeEach(() => {
+            featureFlagLogic.actions.setFeatureFlags([], { [FEATURE_FLAGS.VISION_SCANNER_SCOPE]: true })
+        })
+
+        afterEach(() => {
+            featureFlagLogic.actions.setFeatureFlags([], {})
+        })
+
+        it('creates with the scope the editor holds, so a deep-linked scanner watches its experiment', async () => {
+            const body = captureCreate()
+            await submitFromBudget({ scope: { kind: 'experiment', experiment_id: 42, variants: ['control'] } })
+            // Otherwise the scanner saves scope-less and sweeps every session its filters match.
+            expect(body().scope).toMatchObject({ kind: 'experiment', experiment_id: 42, variants: ['control'] })
+        })
+
+        it('blocks the save when no pick and no loaded experiment can name the variants', async () => {
+            const body = captureCreate()
+            // An empty picker with no experiment loaded: nothing can expand "all variants", so
+            // saving would either 400 or silently drop the experiment.
+            await submitFromBudget({ scope: { kind: 'experiment', experiment_id: 42, variants: null } })
+            expect(createSpy).not.toHaveBeenCalled()
+            expect(body().scope).toBeUndefined()
+        })
+
+        it('sends no scope with the flag off', async () => {
+            featureFlagLogic.actions.setFeatureFlags([], {})
+            const body = captureCreate()
+            await submitFromBudget({ scope: { kind: 'experiment', experiment_id: 42, variants: ['control'] } })
+            expect(body().scope).toBeUndefined()
+        })
+    })
+
     describe('submit intent in the recordings-first arm', () => {
         beforeEach(() => {
             featureFlagLogic.actions.setFeatureFlags([], {

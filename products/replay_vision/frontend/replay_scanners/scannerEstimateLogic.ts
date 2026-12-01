@@ -21,7 +21,7 @@ import { urls } from 'scenes/urls'
 
 import { visionScannersEstimateCreate } from '../generated/api'
 import type { DraftScannerResponseApi, EstimateResponseApi } from '../generated/api.schemas'
-import { type ExperimentScannerContext, scannerExperimentScope } from './experimentTargeting'
+import { type ExperimentScannerContext, scannerExperimentScope, scannerScopeEnabled } from './experimentTargeting'
 import { ReplayScannerLogicProps, replayScannerLogic } from './replayScannerLogic'
 import { type GoalDraftRequest, scannerWizardLogic } from './scannerWizardLogic'
 import { MAX_CREDIT_LIMIT, OBSERVATION_CREDITS_BY_MODEL, ScannerFormValues } from './types'
@@ -290,7 +290,8 @@ export const scannerEstimateLogic: LogicWrapper<scannerEstimateLogicType> = kea<
             }
             const version = values.estimateRequestVersion
             try {
-                const scope = scannerExperimentScope(scanner)
+                // Under the flag the scope holds the live edit, not the older column.
+                const scope = scannerExperimentScope(scanner, scannerScopeEnabled())
                 const isExperimentType = scanner.scanner_type === 'experiment'
                 const context = values.experimentContext
                 const waitsForLaunch = context?.experiment.id === scope?.experimentId && !context?.experiment.start_date

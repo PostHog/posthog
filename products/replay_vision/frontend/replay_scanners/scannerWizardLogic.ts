@@ -46,6 +46,7 @@ import {
     prefillScannerForExperiment,
     ScannerExperimentScope,
     reconcileVariantKey,
+    scannerScopeEnabled,
 } from './experimentTargeting'
 import { newScanner } from './newScanner'
 import { ReplayScannerLogicProps, omitStamps, replayScannerLogic } from './replayScannerLogic'
@@ -97,10 +98,6 @@ function prefillQueryFromUrl(): RecordingsQuery | null {
 /** Until experiment scanners ship, the experiment entry points keep creating legacy targeting. */
 function experimentScannersEnabled(): boolean {
     return !!featureFlagLogic.values.featureFlags[FEATURE_FLAGS.VISION_EXPERIMENT_SCANNER]
-}
-
-function scannerScopeEnabled(): boolean {
-    return !!featureFlagLogic.values.featureFlags[FEATURE_FLAGS.VISION_SCANNER_SCOPE]
 }
 
 /** Scope wins when both flags are on: the experiment type is retired under it, so naming that type would build a payload the API refuses. */

@@ -1,3 +1,6 @@
+import { FEATURE_FLAGS } from 'lib/constants'
+import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
+
 import { NodeKind, type RecordingsQuery } from '~/queries/schema/schema-general'
 import { Experiment } from '~/types'
 
@@ -9,6 +12,11 @@ import type {
 } from 'products/replay_vision/frontend/generated/api.schemas'
 
 import type { ExperimentScannerConfig, ReplayScanner } from './types'
+
+/** Under this flag the scope field is the only editor of a scanner's experiment targeting. */
+export function scannerScopeEnabled(): boolean {
+    return !!featureFlagLogic.values.featureFlags[FEATURE_FLAGS.VISION_SCANNER_SCOPE]
+}
 
 /**
  * Experiment context a scanner is being created or edited against. Held by replayScannerLogic so
@@ -61,27 +69,34 @@ export interface ScannerExperimentScope {
 
 /**
  * The experiment a scanner watches, from whichever store holds it: the experiment type's
- * `scanner_config`, then the legacy `experiment_targeting` column, then `scope`.
+ * `scanner_config`, then an edited `scope`, then the legacy `experiment_targeting` column, then a
+ * mirrored `scope`.
  */
-export function scannerExperimentScope(scanner: ReplayScanner | null | undefined): ScannerExperimentScope | null {
+export function scannerExperimentScope(
+    scanner: ReplayScanner | null | undefined,
+    scopeOwnsTargeting: boolean = false
+): ScannerExperimentScope | null {
     if (!scanner) {
         return null
     }
-    // The older stores come first here, the reverse of the backend's order, because this reads a
-    // form as often as a saved row. While both stores hold the experiment the mirror keeps them in
-    // step, so the answer is the same either way — except mid-edit, where only the older store
-    // carries what the person has just typed and the column still holds what was saved.
+    // The type's own store comes first, the reverse of the backend's order, because this reads a
+    // form as often as a saved row and only that store carries what the person has just typed.
     if (scanner.scanner_type === 'experiment') {
         const { experiment_id, variants } = scanner.scanner_config
         return experiment_id ? { experimentId: experiment_id, variants: variants ?? null } : null
+    }
+    const scope = scanner.scope
+    // Under the flag the scope field is the only editor, so the scope carries what the person has
+    // just typed and the column is the mirror of what was saved. Reading the column first there
+    // would answer with the old variant all through an edit.
+    if (scopeOwnsTargeting && scope?.kind === 'experiment' && scope.experiment_id) {
+        return { experimentId: scope.experiment_id, variants: scope.variants ?? null }
     }
     const targeting = scanner.experiment_targeting
     if (targeting?.experiment_id) {
         return { experimentId: targeting.experiment_id, variants: targeting.variant ? [targeting.variant] : null }
     }
-    // Last, so a row that has only the column answers: nothing the editor writes today produces
-    // this shape, and nothing else holds its experiment.
-    const scope = scanner.scope
+    // Last, so a row that has only the column answers.
     if (scope?.kind === 'experiment' && scope.experiment_id) {
         return { experimentId: scope.experiment_id, variants: scope.variants ?? null }
     }
