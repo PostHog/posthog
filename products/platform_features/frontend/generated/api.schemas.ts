@@ -1687,6 +1687,8 @@ export type ActivityLogListParams = {
      * * `LLMPromptLabel` - LLMPromptLabel
      * * `LLMSkill` - LLMSkill
      * * `LLMTrace` - LLMTrace
+     * * `TraceReview` - TraceReview
+     * * `ScoreDefinition` - ScoreDefinition
      * * `AIGatewayCredit` - AIGatewayCredit
      * * `WebAnalyticsFilterPreset` - WebAnalyticsFilterPreset
      * * `CustomerProfileConfig` - CustomerProfileConfig
@@ -1721,6 +1723,7 @@ export type ActivityLogListParams = {
      * * `SandboxEnvironment` - SandboxEnvironment
      * * `SandboxCustomImage` - SandboxCustomImage
      * * `StamphogRepoConfig` - StamphogRepoConfig
+     * * `StamphogProjectSettings` - StamphogProjectSettings
      * * `ReviewRepository` - ReviewRepository
      * * `ReviewProjectSettings` - ReviewProjectSettings
      * * `ReviewInstallationClaim` - ReviewInstallationClaim
@@ -1812,6 +1815,8 @@ export const ActivityLogListScope = {
     LLMPromptLabel: 'LLMPromptLabel',
     LLMSkill: 'LLMSkill',
     LLMTrace: 'LLMTrace',
+    TraceReview: 'TraceReview',
+    ScoreDefinition: 'ScoreDefinition',
     AIGatewayCredit: 'AIGatewayCredit',
     WebAnalyticsFilterPreset: 'WebAnalyticsFilterPreset',
     CustomerProfileConfig: 'CustomerProfileConfig',
@@ -1846,6 +1851,7 @@ export const ActivityLogListScope = {
     SandboxEnvironment: 'SandboxEnvironment',
     SandboxCustomImage: 'SandboxCustomImage',
     StamphogRepoConfig: 'StamphogRepoConfig',
+    StamphogProjectSettings: 'StamphogProjectSettings',
     ReviewRepository: 'ReviewRepository',
     ReviewProjectSettings: 'ReviewProjectSettings',
     ReviewInstallationClaim: 'ReviewInstallationClaim',
@@ -1924,6 +1930,8 @@ export const ActivityLogListScope = {
  * * `LLMPromptLabel` - LLMPromptLabel
  * * `LLMSkill` - LLMSkill
  * * `LLMTrace` - LLMTrace
+ * * `TraceReview` - TraceReview
+ * * `ScoreDefinition` - ScoreDefinition
  * * `AIGatewayCredit` - AIGatewayCredit
  * * `WebAnalyticsFilterPreset` - WebAnalyticsFilterPreset
  * * `CustomerProfileConfig` - CustomerProfileConfig
@@ -1958,6 +1966,7 @@ export const ActivityLogListScope = {
  * * `SandboxEnvironment` - SandboxEnvironment
  * * `SandboxCustomImage` - SandboxCustomImage
  * * `StamphogRepoConfig` - StamphogRepoConfig
+ * * `StamphogProjectSettings` - StamphogProjectSettings
  * * `ReviewRepository` - ReviewRepository
  * * `ReviewProjectSettings` - ReviewProjectSettings
  * * `ReviewInstallationClaim` - ReviewInstallationClaim
@@ -2037,6 +2046,8 @@ export const ActivityLogListScopesItem = {
     LLMPromptLabel: 'LLMPromptLabel',
     LLMSkill: 'LLMSkill',
     LLMTrace: 'LLMTrace',
+    TraceReview: 'TraceReview',
+    ScoreDefinition: 'ScoreDefinition',
     AIGatewayCredit: 'AIGatewayCredit',
     WebAnalyticsFilterPreset: 'WebAnalyticsFilterPreset',
     CustomerProfileConfig: 'CustomerProfileConfig',
@@ -2071,6 +2082,7 @@ export const ActivityLogListScopesItem = {
     SandboxEnvironment: 'SandboxEnvironment',
     SandboxCustomImage: 'SandboxCustomImage',
     StamphogRepoConfig: 'StamphogRepoConfig',
+    StamphogProjectSettings: 'StamphogProjectSettings',
     ReviewRepository: 'ReviewRepository',
     ReviewProjectSettings: 'ReviewProjectSettings',
     ReviewInstallationClaim: 'ReviewInstallationClaim',
