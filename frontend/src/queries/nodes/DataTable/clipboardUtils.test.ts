@@ -27,6 +27,7 @@ jest.mock('@posthog/lemon-ui', () => ({
 jest.mock('papaparse', () => {
     const actualPapa = jest.requireActual('papaparse')
     return {
+        ...actualPapa,
         unparse: jest.fn((data: unknown[][], options: Record<string, unknown> = {}) =>
             actualPapa.unparse(data, { ...options, newline: '\n' })
         ),
@@ -314,15 +315,42 @@ describe('clipboardUtils', () => {
             expect(mockCopyToClipboard).toHaveBeenNthCalledWith(2, 'pageview', 'table')
         })
 
-        it.each([
-            ['CSV', copyTableToCsv, `event,count\n"'=1+1","'-2"`],
-            ['TSV', copyTableToExcel, `event\tcount\n"'=1+1"\t"'-2"`],
-        ])('prefixes %s cells starting with a formula character', (_format, copyTable, expected) => {
-            const query = createMockQuery(NodeKind.HogQLQuery, { query: 'SELECT * FROM events' })
+        describe.each([
+            ['CSV', copyTableToCsv, ','],
+            ['TSV', copyTableToExcel, '\t'],
+        ] as const)('%s formula prefixes', (_format, copyTable, delimiter) => {
+            it.each([NodeKind.HogQLQuery, NodeKind.EventsQuery] as const)('copies %s cells as text', (sourceKind) => {
+                const query = createMockQuery(sourceKind)
+                const values = [
+                    '=1+1',
+                    '+2',
+                    '-2',
+                    '@name',
+                    '\tvalue',
+                    '\rvalue',
+                    '=1+1\n',
+                    '=1+1\r',
+                    '=1+1\u2028',
+                    '=1+1\u2029',
+                ]
+                const rows: DataTableRow[] = values.flatMap((value) => [
+                    { result: [value] },
+                    { result: [[value]] },
+                    { result: [[[value], 'other']] },
+                ])
+                rows.push({ result: [['plain', 'text']] }, { result: [-2] }, { result: [null] })
 
-            copyTable([{ result: ['=1+1', '-2'] }], ['event', 'count'], query)
+                copyTable(rows, ['=column\nname'], query)
 
-            expect(mockCopyToClipboard).toHaveBeenCalledWith(expected, 'table')
+                const copied = mockCopyToClipboard.mock.calls[0][0] as string
+                expect(Papa.parse(copied, { delimiter }).data).toEqual([
+                    ["'=column\nname"],
+                    ...values.flatMap((value) => [[`'${value}`], [`'${value}`], [`'${value},other`]]),
+                    ['plain,text'],
+                    ['-2'],
+                    [''],
+                ])
+            })
         })
 
         it('shows error on copy failure', () => {
