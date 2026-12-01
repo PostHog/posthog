@@ -31,8 +31,7 @@ PROPERTY_INCLUDE_PARAMETER = OpenApiParameter(
 )
 
 # property_values_distributed routes to the aggregated table on the aux cluster. Grouping drops the duplicate rows
-# that unmerged parts still hold, and the order makes the three values stable between requests. Each shard can apply
-# LIMIT BY on its own, so the caller still dedupes and cuts the merged rows.
+# that unmerged parts still hold, and the order makes the three values stable between requests.
 SELECT_EXAMPLE_VALUES_SQL = """
 SELECT property_key, property_value
 FROM property_values_distributed
@@ -63,12 +62,11 @@ def fetch_example_values(team: "Team", keys: Sequence[str]) -> dict[str, list[st
         )
     except (ClickHouseQueryTimeOut, ClickHouseAtCapacity):
         return None
-    values_by_key: dict[str, set[str]] = {key: set() for key in unique_keys}
+    examples: dict[str, list[str]] = {key: [] for key in unique_keys}
     for key, value in rows or []:
-        if key in values_by_key:
-            values_by_key[key].add(value)
-    # The first values across every shard are among the first values of some shard, so this cut is exact.
-    return {key: sorted(values)[:EXAMPLE_VALUES_PER_PROPERTY] for key, values in values_by_key.items()}
+        if key in examples:
+            examples[key].append(value)
+    return examples
 
 
 class ExampleValuesFieldMixin(serializers.Serializer):
