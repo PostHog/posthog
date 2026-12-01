@@ -1127,9 +1127,9 @@ def denied_table_name(scopes: Collection[str]) -> str:
     if names:
         return names[0]
     # The root product tables carry no access scope, so name one of the product's own tables instead.
-    for resource in sorted(scopes):
-        if resource in PRODUCT_RESOURCE_TABLES:
-            return PRODUCT_RESOURCE_TABLES[resource][0]
+    for resource, table_names in sorted(PRODUCT_RESOURCE_TABLES.items()):
+        if resource in scopes:
+            return table_names[0]
     return min(scopes)
 
 
