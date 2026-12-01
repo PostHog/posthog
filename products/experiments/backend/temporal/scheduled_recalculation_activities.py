@@ -23,6 +23,7 @@ from temporalio.service import RPCError, RPCStatusCode
 
 from posthog.dataclasses import frozen
 from posthog.event_usage import groups
+from posthog.models.scoping import team_scope
 from posthog.sync import database_sync_to_async_pool
 from posthog.temporal.common.client import async_connect
 from posthog.temporal.common.heartbeat import Heartbeater
@@ -286,6 +287,31 @@ def _active_run_sync(experiment_id: int) -> _ActiveRun | None:
 
 
 @database_sync_to_async_pool
+def _own_run_sync(experiment_id: int, since: datetime) -> str | None:
+    """The latest scheduled run of the experiment created since this activity was first scheduled.
+
+    Finished runs count too. A retry that starts after its own run finished, and after the run left the
+    recent-run window, must still find that run and not start a second one.
+    """
+    close_old_connections()
+    experiment = Experiment.objects.filter(id=experiment_id).first()
+    if experiment is None:
+        return None
+    with team_scope(experiment.team_id, canonical=True):
+        own_run = (
+            ExperimentMetricsRecalculation.objects.filter(
+                team_id=experiment.team_id,
+                experiment=experiment,
+                trigger=ExperimentMetricsRecalculation.Trigger.SCHEDULED,
+                created_at__gte=since,
+            )
+            .order_by("-created_at")
+            .first()
+        )
+    return str(own_run.id) if own_run is not None else None
+
+
+@database_sync_to_async_pool
 def _fail_never_dispatched_run_sync(recalculation_id: str) -> None:
     close_old_connections()
     run_state._fail_pending_run(recalculation_id)
@@ -334,6 +360,25 @@ async def _wait_until_closed(recalculation_id: str, experiment_id: int) -> _RunW
                 return _RunWaitEnd.INACTIVE
 
 
+async def _wait_for_an_earlier_attempts_run(experiment_id: int) -> str | None:
+    """Hold the slot until the run that an earlier attempt started closes, and return its id.
+
+    Return None when no earlier attempt started a run, so that this attempt starts one. A run whose
+    workflow Temporal does not know never started, so it does not count.
+    """
+    active = await _active_run_sync(experiment_id)
+    if active is not None:
+        waited = await _wait_until_closed(active.recalculation_id, experiment_id)
+        if waited != _RunWaitEnd.NOT_FOUND or not _lost_by_an_earlier_attempt(active):
+            return active.recalculation_id
+        await _fail_never_dispatched_run_sync(active.recalculation_id)
+        return None
+    own_run_id = await _own_run_sync(experiment_id, temporalio.activity.info().scheduled_time)
+    if own_run_id is None or await _wait_until_closed(own_run_id, experiment_id) == _RunWaitEnd.NOT_FOUND:
+        return None
+    return own_run_id
+
+
 def _run_not_started_error(experiment_id: int, result: ScheduledRecalculationStartResult) -> ApplicationError:
     return ApplicationError(
         f"scheduled recalculation for experiment {experiment_id} did not start ({result.skip_reason})",
@@ -346,24 +391,21 @@ async def run_scheduled_recalculation(inputs: ScheduledRecalculationRunInputs) -
     """Start one scheduled run and hold this worker slot until that run closes.
 
     The worker's slot count caps how many scheduled runs are in flight. A retry cannot know
-    whether an earlier attempt started a run, so it waits on the experiment's active run instead
-    of starting one. A start that fails raises, so that Temporal retries it and every experiment
-    gets its run.
+    whether an earlier attempt started a run, so it waits on the experiment's active run, or on
+    its own finished run, instead of starting one. A start that fails raises, so that Temporal
+    retries it and every experiment gets its run.
     """
     experiment_id = inputs.experiment_id
     async with Heartbeater(factor=4):
         if temporalio.activity.info().attempt > 1:
-            active = await _active_run_sync(experiment_id)
-            if active is not None:
-                waited = await _wait_until_closed(active.recalculation_id, experiment_id)
-                if waited != _RunWaitEnd.NOT_FOUND or not _lost_by_an_earlier_attempt(active):
-                    return ScheduledRecalculationStartResult(
-                        experiment_id=experiment_id,
-                        started=False,
-                        recalculation_id=active.recalculation_id,
-                        skip_reason=SKIP_ACTIVE_RUN,
-                    )
-                await _fail_never_dispatched_run_sync(active.recalculation_id)
+            earlier_run_id = await _wait_for_an_earlier_attempts_run(experiment_id)
+            if earlier_run_id is not None:
+                return ScheduledRecalculationStartResult(
+                    experiment_id=experiment_id,
+                    started=False,
+                    recalculation_id=earlier_run_id,
+                    skip_reason=SKIP_ACTIVE_RUN,
+                )
 
         result = await _start_scheduled_recalculation_sync(experiment_id, inputs.hour)
         if result.skip_reason == SKIP_START_FAILED:

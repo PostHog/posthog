@@ -39,6 +39,7 @@ from products.experiments.backend.temporal.scheduled_recalculation_activities im
     _ActiveRun,
     _check_experiment_exposures_sync,
     _discover_scheduled_recalculation_candidates_sync,
+    _own_run_sync,
     _start_scheduled_recalculation_sync,
     run_scheduled_recalculation,
 )
@@ -66,6 +67,7 @@ DISPATCH = "products.experiments.backend.recalculation.admission.start_metrics_r
 _check_exposures_raw = _check_experiment_exposures_sync.func  # type: ignore[attr-defined]
 _start_recalculation_raw = _start_scheduled_recalculation_sync.func  # type: ignore[attr-defined]
 _discover_raw = _discover_scheduled_recalculation_candidates_sync.func  # type: ignore[attr-defined]
+_own_run_raw = _own_run_sync.func  # type: ignore[attr-defined]
 
 
 def _check_exposures(experiment_id: int, hour: int) -> bool:
@@ -285,6 +287,26 @@ class TestScheduledRecalculationActivities(BaseTest):
             organization_id=str(self.team.organization_id),
         )
 
+    def test_own_run_is_the_latest_scheduled_run_since_the_first_attempt_finished_runs_included(self):
+        since = timezone.now()
+        runs = {}
+        for name, trigger, created_at in [
+            ("earlier_scheduled", ExperimentMetricsRecalculation.Trigger.SCHEDULED, since - timedelta(hours=1)),
+            ("own_finished", ExperimentMetricsRecalculation.Trigger.SCHEDULED, since + timedelta(minutes=1)),
+            ("later_manual", ExperimentMetricsRecalculation.Trigger.MANUAL, since + timedelta(minutes=2)),
+        ]:
+            with team_scope(self.team.id, canonical=True):
+                run = ExperimentMetricsRecalculation.objects.create(
+                    team=self.team,
+                    experiment=self.experiment,
+                    trigger=trigger,
+                    status=ExperimentMetricsRecalculation.Status.COMPLETED,
+                )
+                ExperimentMetricsRecalculation.objects.filter(id=run.id).update(created_at=created_at)
+            runs[name] = str(run.id)
+        with patch(f"{MODULE}.close_old_connections"):
+            assert _own_run_raw(self.experiment.id, since) == runs["own_finished"]
+
     def test_start_skips_when_a_run_is_active(self):
         with team_scope(self.team.id, canonical=True):
             ExperimentMetricsRecalculation.objects.create(
@@ -390,6 +412,7 @@ def _workflow(recalculation_id: str) -> str:
     return metrics_recalculation_workflow_id(recalculation_id)
 
 
+_FIRST_SCHEDULED_AT = datetime(2026, 12, 1, 5, 0, tzinfo=UTC)
 _ATTEMPT_SCHEDULED_AT = datetime(2026, 12, 1, 6, 30, tzinfo=UTC)
 _IN_BUDGET = timedelta(minutes=30)
 
@@ -412,12 +435,15 @@ def _waited_on(recalculation_id: str) -> ScheduledRecalculationStartResult:
 
 
 @pytest.mark.parametrize(
-    "attempt, active_runs, start_result, outcomes, wait_budget, expected, polled, failed_orphans",
+    "attempt, active_runs, own_run, start_result, outcomes, wait_budget, expected, polled, failed_orphans",
     [
-        pytest.param(1, [], _STARTED, ["closed"], _IN_BUDGET, _STARTED, ["started-run"], [], id="started_then_closed"),
+        pytest.param(
+            1, [], None, _STARTED, ["closed"], _IN_BUDGET, _STARTED, ["started-run"], [], id="started_then_closed"
+        ),
         pytest.param(
             1,
             [],
+            None,
             _DISPATCH_UNCERTAIN,
             ["closed"],
             _IN_BUDGET,
@@ -429,6 +455,7 @@ def _waited_on(recalculation_id: str) -> ScheduledRecalculationStartResult:
         pytest.param(
             1,
             [],
+            None,
             _DISPATCH_UNCERTAIN,
             ["not_found"],
             _IN_BUDGET,
@@ -437,10 +464,11 @@ def _waited_on(recalculation_id: str) -> ScheduledRecalculationStartResult:
             [],
             id="dispatch_uncertain_never_started_retries",
         ),
-        pytest.param(1, [], _START_FAILED, [], _IN_BUDGET, ApplicationError, [], [], id="start_failed_retries"),
+        pytest.param(1, [], None, _START_FAILED, [], _IN_BUDGET, ApplicationError, [], [], id="start_failed_retries"),
         pytest.param(
             2,
             [_active("active-run")],
+            None,
             None,
             ["closed"],
             _IN_BUDGET,
@@ -452,6 +480,7 @@ def _waited_on(recalculation_id: str) -> ScheduledRecalculationStartResult:
         pytest.param(
             2,
             [None],
+            None,
             _STARTED,
             ["closed"],
             _IN_BUDGET,
@@ -463,6 +492,7 @@ def _waited_on(recalculation_id: str) -> ScheduledRecalculationStartResult:
         pytest.param(
             1,
             [],
+            None,
             _STARTED,
             ["unavailable", "unavailable", "closed"],
             _IN_BUDGET,
@@ -474,6 +504,7 @@ def _waited_on(recalculation_id: str) -> ScheduledRecalculationStartResult:
         pytest.param(
             2,
             [_active("orphan-run")],
+            None,
             _STARTED,
             ["not_found", "closed"],
             _IN_BUDGET,
@@ -486,6 +517,7 @@ def _waited_on(recalculation_id: str) -> ScheduledRecalculationStartResult:
             2,
             [_active("manual-run", trigger="manual")],
             None,
+            None,
             ["not_found"],
             _IN_BUDGET,
             _waited_on("manual-run"),
@@ -497,6 +529,7 @@ def _waited_on(recalculation_id: str) -> ScheduledRecalculationStartResult:
             2,
             [_active("fresh-run", created_before_attempt=False)],
             None,
+            None,
             ["not_found"],
             _IN_BUDGET,
             _waited_on("fresh-run"),
@@ -507,6 +540,7 @@ def _waited_on(recalculation_id: str) -> ScheduledRecalculationStartResult:
         pytest.param(
             1,
             [_active("started-run"), _active("started-run"), None],
+            None,
             _STARTED,
             ["running", "running", "running"],
             timedelta(0),
@@ -515,11 +549,36 @@ def _waited_on(recalculation_id: str) -> ScheduledRecalculationStartResult:
             [],
             id="run_still_active_past_the_budget_keeps_waiting",
         ),
+        pytest.param(
+            2,
+            [None],
+            "own-run",
+            None,
+            ["closed"],
+            _IN_BUDGET,
+            _waited_on("own-run"),
+            ["own-run"],
+            [],
+            id="retry_after_own_run_finished_starts_nothing",
+        ),
+        pytest.param(
+            2,
+            [None],
+            "rolled-back-run",
+            _STARTED,
+            ["not_found", "closed"],
+            _IN_BUDGET,
+            _STARTED,
+            ["rolled-back-run", "started-run"],
+            [],
+            id="retry_after_own_run_never_started_starts_one",
+        ),
     ],
 )
 async def test_run_scheduled_recalculation_holds_the_slot_until_the_run_closes(
     attempt: int,
     active_runs: list[_ActiveRun | None],
+    own_run: str | None,
     start_result: ScheduledRecalculationStartResult | None,
     outcomes: list[str],
     wait_budget: timedelta,
@@ -529,12 +588,19 @@ async def test_run_scheduled_recalculation_holds_the_slot_until_the_run_closes(
 ) -> None:
     temporal = _FakeTemporal(outcomes)
     env = ActivityEnvironment()
-    env.info = dataclasses.replace(env.info, attempt=attempt, current_attempt_scheduled_time=_ATTEMPT_SCHEDULED_AT)
+    env.info = dataclasses.replace(
+        env.info,
+        attempt=attempt,
+        scheduled_time=_FIRST_SCHEDULED_AT,
+        current_attempt_scheduled_time=_ATTEMPT_SCHEDULED_AT,
+    )
+    own_run_lookup = AsyncMock(return_value=own_run)
     start = AsyncMock(return_value=start_result)
     fail_orphan = AsyncMock()
     with (
         patch(f"{MODULE}.async_connect", AsyncMock(return_value=temporal)),
         patch(f"{MODULE}._active_run_sync", AsyncMock(side_effect=active_runs)),
+        patch(f"{MODULE}._own_run_sync", own_run_lookup),
         patch(f"{MODULE}._start_scheduled_recalculation_sync", start),
         patch(f"{MODULE}._fail_never_dispatched_run_sync", fail_orphan),
         patch(f"{MODULE}.RUN_WAIT_BUDGET", wait_budget),
@@ -555,3 +621,4 @@ async def test_run_scheduled_recalculation_holds_the_slot_until_the_run_closes(
     else:
         start.assert_awaited_once_with(1, 12)
     assert [call.args[0] for call in fail_orphan.await_args_list] == failed_orphans
+    assert all(call.args == (1, _FIRST_SCHEDULED_AT) for call in own_run_lookup.await_args_list)
