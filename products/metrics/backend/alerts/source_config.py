@@ -26,7 +26,6 @@ CHECK_INTERVAL_MINUTES: Final = 1
 # divides an hour keeps every gap between checks the same length.
 CHECK_INTERVALS: Final = (1, 2, 3, 4, 5, 6, 10, 12, 15, 20, 30, 60)
 MAX_ALERTS_PER_TEAM: Final = 20
-# Lets a project hold more alerts, to load test metrics alert evaluation at higher alert counts.
 RAISED_CAP_FLAG: Final = "platform-alerts-source-metrics-raised-cap"
 RAISED_MAX_ALERTS_PER_TEAM: Final = 500
 MAX_QUERY_LENGTH: Final = 10_000

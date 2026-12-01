@@ -149,7 +149,6 @@ def _admit(
         return
     cap = spec.native.max_per_team if spec.native is not None and current is None else None
     if callable(cap):
-        # Before the lock, so a slow lookup in the source does not hold up the team's other creates.
         cap = cap(team_id)
     if spec.admit is None and cap is None:
         return
