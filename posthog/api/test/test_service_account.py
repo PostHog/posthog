@@ -249,6 +249,8 @@ class TestServiceAccountAPI(APIBaseTest):
             "id",
             "label",
             "mask_value",
+            "description",
+            "last_rolled_at",
             "scopes",
             "scoped_teams",
             "scoped_organizations",
@@ -365,9 +367,15 @@ class TestServiceAccountAPI(APIBaseTest):
         assert response.status_code == 400, response.json()
         assert PersonalAPIKey.objects.count() == count
 
-    @parameterized.expand(["ip", "two_factor", "impersonation"])
+    @parameterized.expand(
+        [
+            (policy, action)
+            for policy in ("ip", "two_factor", "impersonation")
+            for action in ("create", "patch", "delete", "roll")
+        ]
+    )
     @override_settings(IS_BEHIND_PROXY=False, TRUST_ALL_PROXIES=False)
-    def test_create_api_key_enforces_admin_session_policies(self, policy: str) -> None:
+    def test_api_key_writes_enforce_admin_session_policies(self, policy: str, action: str) -> None:
         other, _, team = Organization.objects.bootstrap(self.user, name="Current organization")
         self.user.current_organization = other
         self.user.current_team = team
@@ -383,9 +391,13 @@ class TestServiceAccountAPI(APIBaseTest):
             session = self.client.session
             session["loginas_from_user"] = str(self.user.id)
             session.save()
+        key = PersonalAPIKey.objects.create(user=self.account, label="Original", scopes=["insight:read"])
+        url = f"{self.url}{self.account.uuid}/api_keys/"
+        if action != "create":
+            url += f"{key.id}/" + ("roll/" if action == "roll" else "")
         count = PersonalAPIKey.objects.count()
-        response = self.client.post(
-            f"{self.url}{self.account.uuid}/api_keys/",
+        response = getattr(self.client, "post" if action in ("create", "roll") else action)(
+            url,
             {
                 "label": "Terraform",
                 "scopes": ["insight:read"],
@@ -395,3 +407,157 @@ class TestServiceAccountAPI(APIBaseTest):
         )
         assert response.status_code == 403, response.json()
         assert PersonalAPIKey.objects.count() == count
+
+    def test_edit_roll_and_delete_api_key(self) -> None:
+        url = f"{self.url}{self.account.uuid}/api_keys/"
+        created = self.client.post(
+            url,
+            {"label": "Terraform", "scopes": ["insight:read"], "description": "Production deployment"},
+            format="json",
+        ).json()
+        key_url = f"{url}{created['id']}/"
+        edited = self.client.patch(
+            key_url,
+            {"label": "Production", "description": "", "scopes": ["feature_flag:read"], "scoped_teams": [self.team.id]},
+            format="json",
+        )
+        assert edited.status_code == 200, edited.json()
+        assert edited.json()["label"] == "Production"
+        assert edited.json()["description"] is None
+        assert edited.json()["scopes"] == ["feature_flag:read"]
+        assert edited.json()["scoped_teams"] == [self.team.id]
+        assert "value" not in edited.json()
+        key = PersonalAPIKey.objects.get(pk=created["id"])
+        assert key.secure_value == hash_key_value(created["value"])
+        expiry = timezone.now() + timedelta(days=30)
+        rolled = self.client.post(key_url + "roll/", {"expires_at": expiry.isoformat()}, format="json")
+        assert rolled.status_code == 200, rolled.json()
+        key.refresh_from_db()
+        assert key.secure_value == hash_key_value(rolled.json()["value"])
+        assert key.secure_value != hash_key_value(created["value"])
+        assert key.last_rolled_at is not None
+        assert key.expires_at == expiry
+        assert key.user_id == self.account.id
+        assert key.scoped_organizations == [str(self.organization.id)]
+        assert self.client.get(url).json() == [{k: v for k, v in rolled.json().items() if k != "value"}]
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {created['value']}")
+        assert self.client.get("/api/personal_api_keys/@current/").status_code == 401
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {rolled.json()['value']}")
+        assert self.client.get(f"/api/projects/{self.team.id}/feature_flags/").status_code == 200
+        self.client.credentials()
+        assert self.client.delete(key_url).status_code == 204
+        assert not PersonalAPIKey.objects.filter(pk=created["id"]).exists()
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {rolled.json()['value']}")
+        assert self.client.get("/api/personal_api_keys/@current/").status_code == 401
+
+    @parameterized.expand(
+        [
+            (method, actor)
+            for method in ("patch", "delete", "roll")
+            for actor in ("member", "token", "impersonation", "other_account", "other_org", "human")
+        ]
+    )
+    def test_key_writes_are_scoped_to_admin_session_and_selected_account(self, method: str, actor: str) -> None:
+        key = PersonalAPIKey.objects.create(
+            user=self.account,
+            label="Original",
+            scopes=["insight:read"],
+            secure_value=hash_key_value(generate_random_token_personal()),
+        )
+        target = self.account
+        expected = 403
+        if actor == "member":
+            self.organization.memberships.filter(user=self.user).update(level=OrganizationMembership.Level.MEMBER)
+        elif actor == "token":
+            token = generate_random_token_personal()
+            PersonalAPIKey.objects.create(
+                user=self.user, label="Admin", scopes=["*"], secure_value=hash_key_value(token)
+            )
+            self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
+        elif actor == "impersonation":
+            session = self.client.session
+            session["loginas_from_user"] = str(self.user.id)
+            session.save()
+        elif actor == "human":
+            target = self.user
+            expected = 404
+        else:
+            organization = self.organization if actor == "other_account" else Organization.objects.create(name="Other")
+            target = User.objects.create_and_join(
+                organization, "other-service@example.com", None, type=UserType.SERVICE_ACCOUNT
+            )
+            expected = 404
+        url = f"{self.url}{target.uuid}/api_keys/{key.id}/" + ("roll/" if method == "roll" else "")
+        response = getattr(self.client, "post" if method == "roll" else method)(
+            url, {"label": "Changed"} if method == "patch" else {}, format="json"
+        )
+        assert response.status_code == expected, response.content
+        key.refresh_from_db()
+        assert key.label == "Original"
+        assert key.last_rolled_at is None
+
+    @parameterized.expand([("patch", 200), ("delete", 204), ("roll", 400)])
+    def test_disabled_accounts_allow_key_cleanup_but_not_rotation(self, method: str, expected: int) -> None:
+        self.account.is_active = False
+        self.account.save(update_fields=["is_active"])
+        key = PersonalAPIKey.objects.create(user=self.account, label="Original", scopes=["insight:read"])
+        url = f"{self.url}{self.account.uuid}/api_keys/{key.id}/" + ("roll/" if method == "roll" else "")
+        response = getattr(self.client, "post" if method == "roll" else method)(
+            url, {"label": "Renamed"} if method == "patch" else {}, format="json"
+        )
+        assert response.status_code == expected, response.content
+
+    @parameterized.expand(
+        [
+            ("empty_scopes", {"scopes": []}),
+            ("invalid_scopes", {"scopes": ["invented:write"]}),
+            ("owner", {"user_id": 0}),
+            ("organization", {"scoped_organizations": []}),
+            ("expired", {"expires_at": "2000-01-01T00:00:00Z"}),
+            ("description", {"description": "a" * 1001}),
+        ]
+    )
+    def test_key_edits_reject_invalid_fields(self, _name: str, data: dict[str, object]) -> None:
+        key = PersonalAPIKey.objects.create(user=self.account, label="Original", scopes=["insight:read"])
+        response = self.client.patch(f"{self.url}{self.account.uuid}/api_keys/{key.id}/", data, format="json")
+        assert response.status_code == 400, response.content
+        key.refresh_from_db()
+        assert key.scopes == ["insight:read"]
+        assert key.expires_at is None
+        assert key.user_id == self.account.id
+
+    @parameterized.expand(["other_org", "private", "missing"])
+    def test_key_edits_reject_inaccessible_projects(self, target: str) -> None:
+        key = PersonalAPIKey.objects.create(user=self.account, label="Original", scopes=["insight:read"])
+        if target == "other_org":
+            _, _, team = Organization.objects.bootstrap(self.user, name="Other")
+            team_id = team.id
+        elif target == "private":
+            self.organization.available_product_features = [
+                {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+            ]
+            self.organization.save(update_fields=["available_product_features"])
+            team = Team.objects.create(organization=self.organization, name="Private")
+            AccessControl.objects.create(team=team, resource="project", resource_id=str(team.id), access_level="none")
+            team_id = team.id
+        else:
+            team_id = 999999
+        response = self.client.patch(
+            f"{self.url}{self.account.uuid}/api_keys/{key.id}/", {"scoped_teams": [team_id]}, format="json"
+        )
+        assert response.status_code == 400, response.content
+        key.refresh_from_db()
+        assert not key.scoped_teams
+
+    def test_roll_preserves_expiry_by_default_and_can_remove_it(self) -> None:
+        expiry = timezone.now() + timedelta(days=7)
+        key = PersonalAPIKey.objects.create(
+            user=self.account, label="Original", scopes=["insight:read"], expires_at=expiry
+        )
+        url = f"{self.url}{self.account.uuid}/api_keys/{key.id}/roll/"
+        assert self.client.post(url, {}, format="json").status_code == 200
+        key.refresh_from_db()
+        assert key.expires_at == expiry
+        assert self.client.post(url, {"expires_at": None}, format="json").status_code == 200
+        key.refresh_from_db()
+        assert key.expires_at is None

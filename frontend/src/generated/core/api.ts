@@ -98,9 +98,11 @@ import type {
     PatchedProductIntroSeenApi,
     PatchedProjectBackwardCompatApi,
     PatchedProjectSecretAPIKeyApi,
+    PatchedServiceAccountAPIKeyWriteApi,
     PatchedServiceAccountWriteApi,
     PatchedUserApi,
     PatchedWorkloadTrustPolicyApi,
+    PersonalAPIKeyRollApi,
     ProductEnablementApi,
     ProductEnablementResultApi,
     ProjectApi,
@@ -1642,6 +1644,60 @@ export const serviceAccountsApiKeysCreate = async (
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...options?.headers },
         body: JSON.stringify(serviceAccountAPIKeyCreateApi),
+    })
+}
+
+export const getServiceAccountsApiKeysPartialUpdateUrl = (organizationId: string, id: string, keyId: string) => {
+    return `/api/organizations/${organizationId}/service_accounts/${id}/api_keys/${keyId}/`
+}
+
+export const serviceAccountsApiKeysPartialUpdate = async (
+    organizationId: string,
+    id: string,
+    keyId: string,
+    patchedServiceAccountAPIKeyWriteApi?: PatchedServiceAccountAPIKeyWriteApi,
+    options?: RequestInit
+): Promise<ServiceAccountAPIKeyApi> => {
+    return apiMutator<ServiceAccountAPIKeyApi>(getServiceAccountsApiKeysPartialUpdateUrl(organizationId, id, keyId), {
+        ...options,
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(patchedServiceAccountAPIKeyWriteApi),
+    })
+}
+
+export const getServiceAccountsApiKeysDestroyUrl = (organizationId: string, id: string, keyId: string) => {
+    return `/api/organizations/${organizationId}/service_accounts/${id}/api_keys/${keyId}/`
+}
+
+export const serviceAccountsApiKeysDestroy = async (
+    organizationId: string,
+    id: string,
+    keyId: string,
+    options?: RequestInit
+): Promise<void> => {
+    return apiMutator<void>(getServiceAccountsApiKeysDestroyUrl(organizationId, id, keyId), {
+        ...options,
+        method: 'DELETE',
+    })
+}
+
+export const getServiceAccountsApiKeysRollUrl = (organizationId: string, id: string, keyId: string) => {
+    return `/api/organizations/${organizationId}/service_accounts/${id}/api_keys/${keyId}/roll/`
+}
+
+export const serviceAccountsApiKeysRoll = async (
+    organizationId: string,
+    id: string,
+    keyId: string,
+    personalAPIKeyRollApi?: PersonalAPIKeyRollApi,
+    options?: RequestInit
+): Promise<ServiceAccountAPIKeyCreatedApi> => {
+    return apiMutator<ServiceAccountAPIKeyCreatedApi>(getServiceAccountsApiKeysRollUrl(organizationId, id, keyId), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(personalAPIKeyRollApi),
     })
 }
 

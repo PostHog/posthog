@@ -720,8 +720,15 @@ export const ServiceAccountsPartialUpdateBody = /* @__PURE__ */ zod.object({
 
 export const serviceAccountsApiKeysCreateBodyLabelMax = 40
 
+export const serviceAccountsApiKeysCreateBodyDescriptionMax = 1000
+
 export const ServiceAccountsApiKeysCreateBody = /* @__PURE__ */ zod.object({
     label: zod.string().max(serviceAccountsApiKeysCreateBodyLabelMax).describe('Name given to the API key.'),
+    description: zod
+        .string()
+        .max(serviceAccountsApiKeysCreateBodyDescriptionMax)
+        .nullish()
+        .describe('What the key is used for.'),
     scopes: zod.array(zod.string()).describe("API scopes granted to the key. Use '\*' for all scopes."),
     scoped_teams: zod
         .array(zod.number())
@@ -733,6 +740,43 @@ export const ServiceAccountsApiKeysCreateBody = /* @__PURE__ */ zod.object({
         .datetime({ offset: true })
         .nullish()
         .describe('When the key stops working. Null means the key never expires.'),
+})
+
+export const serviceAccountsApiKeysPartialUpdateBodyLabelMax = 40
+
+export const serviceAccountsApiKeysPartialUpdateBodyDescriptionMax = 1000
+
+export const ServiceAccountsApiKeysPartialUpdateBody = /* @__PURE__ */ zod.object({
+    label: zod
+        .string()
+        .max(serviceAccountsApiKeysPartialUpdateBodyLabelMax)
+        .optional()
+        .describe('Name given to the API key.'),
+    description: zod
+        .string()
+        .max(serviceAccountsApiKeysPartialUpdateBodyDescriptionMax)
+        .nullish()
+        .describe('What the key is used for.'),
+    scopes: zod.array(zod.string()).optional().describe("API scopes granted to the key. Use '\*' for all scopes."),
+    scoped_teams: zod
+        .array(zod.number())
+        .optional()
+        .describe(
+            'Project IDs to restrict the key to within this organization. Empty means all projects the account can access.'
+        ),
+    expires_at: zod.iso
+        .datetime({ offset: true })
+        .nullish()
+        .describe('When the key stops working. Null means the key never expires.'),
+})
+
+export const ServiceAccountsApiKeysRollBody = /* @__PURE__ */ zod.object({
+    expires_at: zod.iso
+        .datetime({ offset: true })
+        .nullish()
+        .describe(
+            "When the rolled key stops working. Null means the key never expires. Omit it to keep the key's current expiry."
+        ),
 })
 
 /**
