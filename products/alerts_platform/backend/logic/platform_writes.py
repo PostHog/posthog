@@ -148,6 +148,8 @@ def _admit(
     if spec is None:
         return
     cap = spec.native.max_per_team if spec.native is not None and current is None else None
+    if callable(cap):
+        cap = cap(team_id)
     if spec.admit is None and cap is None:
         return
     hold_cap_lock(team_id, source_kind)

@@ -52,7 +52,11 @@ from products.metrics.backend.alerts.freshness import (
     fetch_partition_checkpoint,
     freshness_workload,
 )
-from products.metrics.backend.alerts.source_config import MetricsPlatformAlertConfig
+from products.metrics.backend.alerts.source_config import (
+    RAISED_CAP_FLAG,
+    MetricsPlatformAlertConfig,
+    max_alerts_per_team,
+)
 from products.metrics.backend.tests._seeder import seed_metric, truncate_metrics_tables
 from products.product_analytics.backend.facade.models import Insight
 
@@ -143,6 +147,21 @@ class TestMetricsAlertCreate(APIBaseTest):
         )
 
         assert response.status_code == expected, response.json()
+
+    @parameterized.expand([("flag_on", True, 500), ("flag_off", False, 20), ("flag_lookup_failed", RuntimeError, 20)])
+    def test_the_raised_cap_flag_decides_how_many_alerts_a_project_can_have(
+        self, _name: str, raised: bool | type[Exception], expected: int
+    ) -> None:
+        def feature_enabled(key: str, *_args: object, **_kwargs: object) -> bool:
+            if key != RAISED_CAP_FLAG:
+                return True
+            if isinstance(raised, bool):
+                return raised
+            raise raised
+
+        self.enterContext(patch("posthoganalytics.feature_enabled", side_effect=feature_enabled))
+
+        assert max_alerts_per_team(self.team.id) == expected
 
     def test_a_project_without_the_metrics_rollout_flag_cannot_create_one(self) -> None:
         self.enterContext(
