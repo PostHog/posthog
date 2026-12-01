@@ -11,7 +11,7 @@ import posthog.uuidt
 class Migration(migrations.Migration):
     dependencies = [
         ("posthog", "1435_ema_issuer_management"),
-        ("warehouse_sources", "0207_externaldataschema_last_checked_at"),
+        ("warehouse_sources", "0209_warehousecolumnstatistics_checked_at"),
         migrations.swappable_dependency(settings.AUTH_USER_MODEL),
     ]
 
