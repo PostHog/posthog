@@ -101,7 +101,7 @@ A warning log names the team, at most once a minute for each team.
 | `CYMBAL_TEAM_DB_SLOTS` | `8` | The limit for each team on each pod. It must be at least 1. |
 | `CYMBAL_TEAM_DB_SLOTS_OVERRIDES` | empty | Comma-separated `team_id:limit` pairs that replace the limit for those teams. A malformed or duplicate entry stops startup. |
 | `CYMBAL_TEAM_HOT_WINDOW_SECS` | `10` | How long a team stays hot after it goes over its limit. |
-| `CYMBAL_TEAM_DB_SLOTS_OVERFLOW_WAIT_MS` | `30000` | How long after its batch starts an overflow-lane call can wait for a slot. Keep it below the consumer's Cymbal timeout, so a waiting request returns before the consumer resends its events one at a time. It must be at least 1. |
+| `CYMBAL_TEAM_DB_SLOTS_OVERFLOW_WAIT_MS` | `10000` | How long after its batch starts an overflow-lane call can wait for a slot. Keep it below the consumer's Cymbal timeout, so a waiting request returns before the consumer resends its events one at a time. It must be at least 1. |
 
 | Metric | Records |
 | --- | --- |
