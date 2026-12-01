@@ -66,7 +66,7 @@ class SeasonalItemRule(LabeledStrEnum):
     SCOUT = "scout", "Can set up the Inbox with AI on; done when the Inbox is watching"
     FLAGS_ROLLOUT = "flags_rollout", "Has a partly rolled out flag; done when each one has a scheduled change"
     RUNNING_EXPERIMENTS = "running_experiments", "Has a running experiment of their own"
-    CHAT_CONNECTOR = "chat_connector", "Everyone; done when the Claude or ChatGPT app is connected"
+    CHAT_CONNECTOR = "chat_connector", "Everyone; done when the Claude app is connected"
 
 
 class SeasonalItemIcon(LabeledStrEnum):

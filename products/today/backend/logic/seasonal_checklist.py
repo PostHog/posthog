@@ -18,7 +18,7 @@ from products.authorization.backend.facade.enums import Action, ResourceType
 from ..facade.contracts import SeasonalAction, SeasonalChecklist, SeasonalChecklistItem
 from ..facade.enums import HogAccessory, SeasonalActionKind, SeasonalItemIcon
 from ..models import SeasonalCampaign, SeasonalCampaignItem
-from .seasonal_rules import Facts, RuleResult, evaluate, select
+from .seasonal_rules import Facts, Rule, RuleResult, evaluate, select
 
 logger = structlog.get_logger(__name__)
 
@@ -116,12 +116,15 @@ def _item(item: SeasonalCampaignItem, result: RuleResult) -> SeasonalChecklistIt
     )
 
 
-def _allowed(team: Team, user: User, scopes: frozenset[str] | None, required: tuple[str, ...]) -> bool:
+def _allowed(team: Team, user: User, scopes: frozenset[str] | None, project_owner_access: bool, rule: Rule) -> bool:
+    if rule.reads_project_owner and not project_owner_access:
+        return False
+    required = rule.scopes
     if scopes is not None and "*" not in scopes and scopes_not_covered(scopes, required):
         return False
     return all(
         authorization.check(
-            resource=Resource(type=ResourceType(scope.split(":")[0]), project_id=team.pk),
+            resource=Resource(type=ResourceType(scope.split(":")[0]), project_id=team.parent_team_id or team.pk),
             action=Action.VIEW,
             subject=Subject(user_id=user.pk),
         )
@@ -129,26 +132,31 @@ def _allowed(team: Team, user: User, scopes: frozenset[str] | None, required: tu
     )
 
 
-def _rule_results(team: Team, user: User, rules: set[str], scopes: frozenset[str] | None) -> dict[str, RuleResult]:
+def _rule_results(
+    team: Team, user: User, rules: set[str], scopes: frozenset[str] | None, project_owner_access: bool
+) -> dict[str, RuleResult]:
     granted = "session" if scopes is None else ",".join(sorted(scopes))
-    key = f"today:seasonal_rules:{team.id}:{user.id}:{granted}:{','.join(sorted(rules))}"
+    key = f"today:seasonal_rules:{team.id}:{user.id}:{granted}:{int(project_owner_access)}:{','.join(sorted(rules))}"
     cached = cache.get(key)
     if isinstance(cached, dict):
         return {rule: RuleResult(*value) for rule, value in cached.items()}
     facts = Facts(team, user)
-    results = {rule: evaluate(rule, facts, lambda required: _allowed(team, user, scopes, required)) for rule in rules}
+    results = {
+        rule: evaluate(rule, facts, lambda found: _allowed(team, user, scopes, project_owner_access, found))
+        for rule in rules
+    }
     cache.set(key, {rule: (result.shown, result.done) for rule, result in results.items()}, RULE_RESULTS_CACHE_SECONDS)
     return results
 
 
 def seasonal_checklist(
-    team: Team, user: User, now: datetime, scopes: frozenset[str] | None = None
+    team: Team, user: User, now: datetime, scopes: frozenset[str] | None = None, project_owner_access: bool = True
 ) -> SeasonalChecklist | None:
     campaign = active_campaign(now)
     if campaign is None:
         return None
     campaign_items = list(campaign.items.all())
-    results = _rule_results(team, user, {item.rule for item in campaign_items}, scopes)
+    results = _rule_results(team, user, {item.rule for item in campaign_items}, scopes, project_owner_access)
     candidates = [
         (found, found.done)
         for item in campaign_items

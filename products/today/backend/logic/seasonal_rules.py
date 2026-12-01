@@ -8,7 +8,7 @@ from typing import TypeVar
 from django.utils import timezone
 
 from posthog.models import Team, User
-from posthog.models.oauth import has_live_chat_connector_oauth_access
+from posthog.models.oauth import has_live_claude_app_oauth_access
 from posthog.products import load_product_modules
 
 from products.alerts.backend.facade.api import enabled_alerts_created_by
@@ -92,7 +92,7 @@ class Facts:
 
     @cached_property
     def has_chat_connector(self) -> bool:
-        return has_live_chat_connector_oauth_access(self.user)
+        return has_live_claude_app_oauth_access(self.user)
 
 
 @dataclass(frozen=True)
@@ -106,6 +106,7 @@ HIDDEN = RuleResult(shown=False)
 
 class Rule(ABC):
     scopes: tuple[str, ...] = ()
+    reads_project_owner: bool = False
 
     @abstractmethod
     def evaluate(self, facts: Facts) -> RuleResult: ...
@@ -136,6 +137,7 @@ class _MetricAlert(Rule):
 
 class _Scout(Rule):
     scopes = ("inbox:read",)
+    reads_project_owner = True
 
     def evaluate(self, facts: Facts) -> RuleResult:
         if facts.inbox.setup_state == InboxSetupState.ACTIVE:
@@ -177,11 +179,11 @@ RULES: dict[SeasonalItemRule, Rule] = {
 }
 
 
-def evaluate(rule: str, facts: Facts, allowed: Callable[[tuple[str, ...]], bool] = lambda scopes: True) -> RuleResult:
+def evaluate(rule: str, facts: Facts, allowed: Callable[[Rule], bool] = lambda rule: True) -> RuleResult:
     if rule not in SeasonalItemRule.values:
         return HIDDEN
     found = RULES[SeasonalItemRule(rule)]
-    return found.evaluate(facts) if allowed(found.scopes) else HIDDEN
+    return found.evaluate(facts) if allowed(found) else HIDDEN
 
 
 T = TypeVar("T")

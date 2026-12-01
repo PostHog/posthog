@@ -11,9 +11,10 @@ from django.utils import timezone
 from parameterized import parameterized
 from rest_framework import status
 
-from posthog.models import PersonalAPIKey
+from posthog.models import PersonalAPIKey, Team, User
 from posthog.models.personal_api_key import hash_key_value
 
+from products.access_control.backend.facade.testing import create_access_control
 from products.signals.backend.facade.inbox_status import InboxSetupState
 from products.today.backend.admin import SeasonalCampaignItemForm
 from products.today.backend.logic.seasonal_checklist import InvalidActionSettings, parse_action_settings
@@ -114,6 +115,65 @@ class TestSeasonalChecklistAPI(APIBaseTest):
             response = self.client.get(f"/api/projects/{self.team.id}/today/seasonal_checklist/", **headers)
 
         assert [item["key"] for item in response.json()["items"]] == expected
+
+    def _environment(self) -> Team:
+        return Team.objects.create(organization=self.organization, project=self.project, parent_team=self.team)
+
+    def _get_items(self, team: Team, facts: dict[str, object], **headers: Any) -> list[str]:
+        with (
+            patch(
+                "products.today.backend.feature_flags.feature_enabled_or_false",
+                side_effect=lambda flag, *args, **kwargs: flag in BOTH_FLAGS,
+            ),
+            patch("products.today.backend.logic.seasonal_rules.declared_facts", return_value=facts),
+            patch(
+                "products.today.backend.logic.seasonal_rules.get_inbox_status",
+                return_value=SimpleNamespace(setup_state=InboxSetupState.NOT_STARTED, can_configure=True),
+            ),
+        ):
+            response = self.client.get(f"/api/projects/{team.id}/today/seasonal_checklist/", **headers)
+        return [item["key"] for item in response.json()["items"]]
+
+    def test_a_project_denial_hides_the_item_in_an_environment(self) -> None:
+        campaign = make_campaign()
+        add_item(campaign, "errors", 0, {"prompt": "Alert on new errors"}, rule="error_alerts")
+        add_item(campaign, "first", 1, {"prompt": "Connect Slack"})
+        add_item(campaign, "second", 2, {"prompt": "Set up an alert"})
+        self.organization.available_product_features = [{"key": "access_control", "name": "Access control"}]
+        self.organization.save()
+        create_access_control(team_id=self.team.id, resource="error_tracking", access_level="none")
+        member = User.objects.create_and_join(self.organization, "today-member@example.com", "password")
+        self.client.force_login(member)
+
+        items = self._get_items(self._environment(), {"error_tracking.has_issues": lambda team, user: True})
+
+        assert items == ["first", "second"]
+
+    @parameterized.expand(
+        [
+            ("key scoped to the project", True, ["scout", "first", "second"]),
+            ("key scoped only to the environment", False, ["first", "second"]),
+        ]
+    )
+    def test_the_scout_item_needs_access_to_the_owning_project(
+        self, _name: str, include_project: bool, expected: list[str]
+    ) -> None:
+        campaign = make_campaign()
+        add_item(campaign, "scout", 0, {"prompt": "Turn on a scout"}, rule="scout")
+        add_item(campaign, "first", 1, {"prompt": "Connect Slack"})
+        add_item(campaign, "second", 2, {"prompt": "Set up an alert"})
+        environment = self._environment()
+        raw_key = "today_scout_key"
+        PersonalAPIKey.objects.create(
+            user=self.user,
+            label="Today",
+            secure_value=hash_key_value(raw_key),
+            scopes=["today:read", "inbox:read"],
+            scoped_teams=[environment.id, self.team.id] if include_project else [environment.id],
+        )
+        self.client.logout()
+
+        assert self._get_items(environment, {}, HTTP_AUTHORIZATION=f"Bearer {raw_key}") == expected
 
     @parameterized.expand(
         [

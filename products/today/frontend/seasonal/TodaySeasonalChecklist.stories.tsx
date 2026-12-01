@@ -47,9 +47,9 @@ const checklist: SeasonalChecklistApi = {
         {
             key: 'mcp',
             title: 'Ask PostHog from your phone',
-            description: 'Connect the PostHog MCP to Claude or ChatGPT.',
+            description: 'Connect PostHog to the Claude app.',
             icon: 'plug',
-            action: { kind: 'ask_ai', prompt: 'Help me connect PostHog to the Claude app or ChatGPT.' },
+            action: { kind: 'ask_ai', prompt: 'Help me connect PostHog to the Claude app.' },
             done: true,
         },
     ],
