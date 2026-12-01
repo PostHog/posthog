@@ -249,7 +249,7 @@ Idempotent. It recomputes each report from its artefacts and writes only the row
 Run it only after all API processes and workers use the cache writers.
 Keep `inbox-sort-cache` off until the backfill completes for every team in the organization.
 The command can run again after an interruption.
-See [Inbox ranking rollout](../../../../../docs/internal/inbox-ranking-training.md#cached-inbox-ordering) for the rollout and rollback steps.
+See [Inbox ranking rollout](../../../../docs/internal/inbox-ranking-training.md#cached-inbox-ordering) for the rollout and rollback steps.
 
 ## Filling the cached implementation PR flags
 
