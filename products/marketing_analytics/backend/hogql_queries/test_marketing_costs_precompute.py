@@ -122,7 +122,7 @@ class TestMarketingCostsPrecompute(ClickhouseTestMixin, BaseTest):
         return columns.index(name)
 
     def _read_table(
-        self, now: datetime, *, warmer: bool, compare: bool = False
+        self, now: datetime, *, warmer: bool, compare: bool = False, execution_mode: str | None = None
     ) -> MarketingAnalyticsTableQueryResponse:
         with time_machine.travel(now, tick=False):
             runner = MarketingAnalyticsTableQueryRunner(
@@ -136,10 +136,12 @@ class TestMarketingCostsPrecompute(ClickhouseTestMixin, BaseTest):
                 team=self.team,
             )
             runner.config.costs_precomputation_enabled = True
+            self._runner = runner
             with (
                 patch.object(MarketingSourceFactory, "create_adapters", lambda _self: [self._adapter()]),
                 patch.object(MarketingSourceFactory, "get_valid_adapters", lambda _self, adapters: adapters),
                 tags_context(feature=Feature.CACHE_WARMUP) if warmer else nullcontext(),
+                tags_context(execution_mode=execution_mode) if execution_mode else nullcontext(),
             ):
                 return runner.calculate()
 
@@ -479,6 +481,25 @@ class TestMarketingCostsPrecompute(ClickhouseTestMixin, BaseTest):
         response = self._read_table(rewarmed_at, warmer=True)
 
         assert response.latestDayComputedAt == (rewarmed_at if rebuilt else warmed_at).isoformat()
+
+    @parameterized.expand(
+        [
+            ("plain_read_serves_the_young_window", None, False, True),
+            ("forced_refresh_skips_the_young_window", "force_blocking", False, False),
+            ("async_forced_refresh_skips_the_young_window", "force_async", False, False),
+            ("forced_warmer_keeps_the_refresher_path", "force_blocking", True, True),
+        ]
+    )
+    def test_forced_refresh_does_not_serve_a_young_cost_window_from_the_precompute(
+        self, _name, execution_mode, warmer, served_from_precompute
+    ):
+        warmed_at = datetime(2024, 3, 20, 12, tzinfo=UTC)
+
+        self._read_table(warmed_at, warmer=True)
+        response = self._read_table(warmed_at + timedelta(hours=1), warmer=warmer, execution_mode=execution_mode)
+
+        assert response.latestDayComputedAt == (warmed_at.isoformat() if served_from_precompute else None)
+        assert self._runner._costs_precompute_outcome == ("used" if served_from_precompute else "fallback_no_jobs")
 
     @parameterized.expand([("user_read", None, True), ("on_demand_revalidation", REVALIDATION_TRIGGER, False)])
     def test_on_demand_revalidation_never_builds_costs(self, _name, trigger, expect_costs_build):

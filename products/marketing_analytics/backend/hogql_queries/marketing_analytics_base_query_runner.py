@@ -1,9 +1,11 @@
 import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from functools import cached_property
 from typing import Generic, Optional, Protocol, TypeVar, cast
+
+from django.utils import timezone as django_timezone
 
 import structlog
 import posthoganalytics
@@ -40,7 +42,10 @@ from products.analytics_platform.backend.lazy_computation.lazy_computation_execu
     TtlSchedule,
     parse_ttl_schedule,
 )
-from products.analytics_platform.backend.lazy_computation.stale_policy import is_background_warming_request
+from products.analytics_platform.backend.lazy_computation.stale_policy import (
+    is_background_warming_request,
+    is_forced_refresh_request,
+)
 from products.marketing_analytics.backend.hogql_queries.constants import (
     CAC_COLUMN_SUFFIX,
     CHANNEL_SESSIONS_CTE_NAME,
@@ -457,6 +462,10 @@ class MarketingAnalyticsBaseQueryRunner(
         # Only a refresher takes the sync time. A user read cannot rebuild costs, and the revalidation
         # a stale read enqueues does not build them either, so there a sync would only spend that budget.
         is_refresher = is_background_warming_request(BACKGROUND_WARMING_TRIGGERS)
+        # A forced refresh takes no stale grace and treats the sources as synced a second ago, so recent
+        # windows (stale, or empty because a sync was still running) are a miss and that source reads the live
+        # union. The second keeps the sync time strictly behind the clock the freshness check compares it to.
+        is_forced_refresh = is_forced_refresh_request() and not is_refresher
         # Per source: read the native table when it materializes, otherwise keep that one source on the
         # live S3 union. A single unmaterializable/syncing source must not force every source back to S3.
         materialized_source_ids: list = []
@@ -480,7 +489,12 @@ class MarketingAnalyticsBaseQueryRunner(
                     insert_query=insert_query,
                     time_range_start=date_range.date_from(),
                     time_range_end=date_range.date_to(),
-                    ttl_seconds=costs_precompute_ttl_schedule(adapter.cost_data_synced_at() if is_refresher else None),
+                    ttl_seconds=costs_precompute_ttl_schedule(
+                        django_timezone.now() - timedelta(seconds=1)
+                        if is_forced_refresh
+                        else (adapter.cost_data_synced_at() if is_refresher else None)
+                    ),
+                    **({"stale_while_revalidate_seconds": None} if is_forced_refresh else {}),
                     table=LazyComputationTable.MARKETING_COSTS_PREAGGREGATED,
                 )
             if result.stale:
