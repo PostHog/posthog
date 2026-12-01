@@ -354,8 +354,10 @@ jobs:
                   fi
                   echo "json=${props}}" >> "$GITHUB_OUTPUT"
 
+            # A Slack alert for missed deploys reads this event. A build that does not push
+            # deploys nothing, so it does not send the event.
             - name: Report failure
-              if: failure() && github.event_name != 'pull_request'
+              if: failure() && github.event_name != 'pull_request' && inputs.push
               uses: PostHog/posthog-github-action@58dea254b598fb5d469c0699c98af8288a7f7650 # v1.2.0
               with:
                   posthog-token: ${{ secrets.POSTHOG_API_TOKEN }}
