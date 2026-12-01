@@ -27,6 +27,7 @@ from posthog.constants import AvailableFeature
 from posthog.models import User
 from posthog.models.organization import OrganizationMembership
 from posthog.models.utils import uuid7
+from posthog.test.persons import create_person
 
 from products.access_control.backend.facade.user_access_control import UserAccessControlError
 from products.access_control.backend.models.access_control import AccessControl
@@ -1086,6 +1087,92 @@ class TestMarketingAnalyticsRecommendationsQueryRunner(ClickhouseTestMixin, Base
                 ],
             ),
         ]
+
+    def test_existing_customers_counts_ad_visits_from_people_who_already_converted_to_customer(self) -> None:
+        self.team.marketing_analytics_config.conversion_goals = [
+            {
+                "kind": "EventsNode",
+                "event": "paid",
+                "name": "paid",
+                "conversion_goal_id": "customers",
+                "conversion_goal_name": "Customers",
+                "counts_as_customer": True,
+                "schema_map": {"utm_campaign_name": "utm_campaign", "utm_source_name": "utm_source"},
+            }
+        ]
+        self.team.marketing_analytics_config.save()
+        source = self._google_ads_source(
+            "1,Exact,SEARCH,100000000,150000000\n2,Broad,SEARCH,100000000,150000000\n",
+            "1,Exact,2026-01-15,1000000000,100,1000,10,0,USD\n2,Broad,2026-01-15,3000000000,100,1000,30,0,USD\n",
+        )
+
+        people = [*(f"customer-{index}" for index in range(30)), "converted-later", "prospect", "organic", "no-session"]
+        for person in people:
+            create_person(team=self.team, distinct_ids=[person])
+
+        def visit(person: str, gclid: bool = True, session: bool = True) -> None:
+            _create_event(
+                team=self.team,
+                event="$pageview",
+                distinct_id=person,
+                timestamp="2026-01-15",
+                properties={
+                    "utm_campaign": "Exact",
+                    **({"$session_id": str(uuid7("2026-01-15"))} if session else {}),
+                    **({"gclid": "abc"} if gclid else {}),
+                },
+            )
+
+        for index in range(30):
+            _create_event(team=self.team, event="paid", distinct_id=f"customer-{index}", timestamp="2025-06-01")
+            visit(f"customer-{index}")
+        # Became a customer after the click, so the click reached a prospect.
+        visit("converted-later")
+        _create_event(team=self.team, event="paid", distinct_id="converted-later", timestamp="2026-01-16")
+        visit("prospect")
+        # A visit without a gclid did not come from an ad.
+        _create_event(team=self.team, event="paid", distinct_id="organic", timestamp="2025-06-01")
+        visit("organic", gclid=False)
+        # Without a session there is no visit to count.
+        _create_event(team=self.team, event="paid", distinct_id="no-session", timestamp="2025-06-01")
+        visit("no-session", session=False)
+        flush_persons_and_events()
+
+        response = MarketingAnalyticsRecommendationsQueryRunner(
+            query=MarketingAnalyticsRecommendationsQuery(
+                dateRange=DateRange(date_from="2026-01-01", date_to="2026-01-30"), sources=[source]
+            ),
+            team=self.team,
+            user=self.user,
+        ).calculate()
+
+        assert [rec.reason.split(". ")[0] for rec in response.results if rec.rule == "existing_customers"] == [
+            "94% of Google Ads visits in the selected dates came from people who were already customers (30 of 32)"
+        ]
+
+    def test_marking_a_goal_as_customer_changes_the_cache_key(self) -> None:
+        def cache_key() -> str:
+            return MarketingAnalyticsRecommendationsQueryRunner(
+                query=MarketingAnalyticsRecommendationsQuery(dateRange=DateRange(date_from="2026-01-01")),
+                team=self.team,
+                user=self.user,
+            ).get_cache_key()
+
+        goal = {
+            "kind": "EventsNode",
+            "event": "paid",
+            "name": "paid",
+            "conversion_goal_id": "customers",
+            "conversion_goal_name": "Customers",
+            "schema_map": {"utm_campaign_name": "utm_campaign", "utm_source_name": "utm_source"},
+        }
+        self.team.marketing_analytics_config.conversion_goals = [goal]
+        self.team.marketing_analytics_config.save()
+        before = cache_key()
+        self.team.marketing_analytics_config.conversion_goals = [{**goal, "counts_as_customer": True}]
+        self.team.marketing_analytics_config.save()
+
+        assert cache_key() != before
 
     def _signups(self, utm_campaign: str, count: int, utm_source: str = "google") -> None:
         for index in range(count):

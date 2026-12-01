@@ -2309,6 +2309,7 @@ class MarketingAnalyticsRecommendationRule(StrEnum):
     AD_ASSETS = "ad_assets"
     REVIEW_AD_GROUP = "review_ad_group"
     BLOCKED_KEYWORDS = "blocked_keywords"
+    EXISTING_CUSTOMERS = "existing_customers"
 
 
 class MarketingAnalyticsRecommendationsConversionSourceKind(StrEnum):

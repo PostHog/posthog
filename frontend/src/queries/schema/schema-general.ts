@@ -9400,6 +9400,7 @@ export type MarketingAnalyticsRecommendationRule =
     | 'ad_assets'
     | 'review_ad_group'
     | 'blocked_keywords'
+    | 'existing_customers'
 
 export type MarketingAnalyticsRecommendationLevel = 'account' | 'campaign' | 'search_term' | 'ad_group'
 
