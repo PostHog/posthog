@@ -170,7 +170,7 @@ export const BillingTeamIdsSchema = z
 
 const billingUsageTypesDescription = BillingUsageRetrieveQueryParams().shape.usage_types.description!
 // The Django help text is the only source of the valid values, so read the enum from it.
-const BILLING_USAGE_TYPES = billingUsageTypesDescription.match(/Valid values: ([^.]+)\./)![1].split(', ') as [
+const BILLING_USAGE_TYPES = billingUsageTypesDescription.match(/Valid values: ([^.]+)\./)![1]!.split(', ') as [
     string,
     ...string[],
 ]
