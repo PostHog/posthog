@@ -1,3 +1,4 @@
+use crate::token::loggable_token;
 use common_cache::NegativeCache;
 use common_hypercache::{HyperCacheError, HyperCacheReader, KeyType, HYPER_CACHE_EMPTY_VALUE};
 use common_metrics::inc;
@@ -60,7 +61,7 @@ pub async fn get_cached_data(
             return None;
         }
         Err(e) => {
-            tracing::warn!(key = %key, error = ?e, "HyperCache read failed");
+            tracing::warn!(key = %loggable_token(key), error = ?e, "HyperCache read failed");
             return None;
         }
     };

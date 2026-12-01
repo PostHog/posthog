@@ -29,13 +29,19 @@ fn parse_token(raw: &str) -> Result<Token, Response> {
     Token::parse(raw).map_err(|e| {
         let status = match e {
             TokenError::Empty => StatusCode::UNAUTHORIZED,
-            TokenError::TooLong | TokenError::InvalidCharacters => StatusCode::BAD_REQUEST,
+            TokenError::TooLong | TokenError::InvalidCharacters | TokenError::SecretKey => {
+                StatusCode::BAD_REQUEST
+            }
+        };
+        let result = match e {
+            TokenError::SecretKey => "secret_key",
+            _ => "invalid_token",
         };
         inc(
             REMOTE_CONFIG_COUNTER,
             &[
                 ("endpoint".to_string(), "config".to_string()),
-                ("result".to_string(), "invalid_token".to_string()),
+                ("result".to_string(), result.to_string()),
             ],
             1,
         );
@@ -285,6 +291,22 @@ mod tests {
 
         let (status, _) = get(&router, "/array/token.with.dots/config").await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn test_config_secret_key_returns_400() {
+        let surveys = mock_reader("surveys", "surveys.json", MockRedisClient::new());
+        let config = mock_reader("array", "config.json", MockRedisClient::new());
+        let router = test_router(surveys, config);
+
+        for path in [
+            "/array/phx_testonlynotarealkey0001/config",
+            "/array/phx_testonlynotarealkey0001/config.js",
+        ] {
+            let (status, body) = get(&router, path).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{path}");
+            assert!(body.contains("project token"), "{path}: {body}");
+        }
     }
 
     #[tokio::test]

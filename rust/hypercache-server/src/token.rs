@@ -6,6 +6,7 @@ use std::fmt;
 /// Can only be constructed via [`Token::parse`], which enforces:
 /// - Non-empty, max 200 characters
 /// - Only ASCII alphanumeric, underscore, and hyphen
+/// - No secret-key prefix (see [`SECRET_KEY_PREFIXES`])
 ///
 /// This character class (`[a-zA-Z0-9_-]`) is safe to interpolate into
 /// single-quoted JS strings — it provably cannot break out of the quote.
@@ -18,7 +19,12 @@ pub enum TokenError {
     Empty,
     TooLong,
     InvalidCharacters,
+    SecretKey,
 }
+
+/// Secret keys are rejected before any cache lookup, so they never reach the
+/// cache-key strings that Redis and S3 error paths log.
+const SECRET_KEY_PREFIXES: [&str; 7] = ["phx_", "phs_", "pha_", "phr_", "phh_", "phe_", "phvt_"];
 
 impl fmt::Display for TokenError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -26,6 +32,10 @@ impl fmt::Display for TokenError {
             TokenError::Empty => write!(f, "Token not provided"),
             TokenError::TooLong => write!(f, "Token too long"),
             TokenError::InvalidCharacters => write!(f, "Invalid token format"),
+            TokenError::SecretKey => write!(
+                f,
+                "This is a secret key, not a project token. Use your project token, which starts with phc_, and rotate this key because it is visible in your site's code."
+            ),
         }
     }
 }
@@ -46,6 +56,12 @@ impl Token {
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
         {
             return Err(TokenError::InvalidCharacters);
+        }
+        if SECRET_KEY_PREFIXES
+            .iter()
+            .any(|prefix| raw.starts_with(prefix))
+        {
+            return Err(TokenError::SecretKey);
         }
         Ok(Token(raw.to_owned()))
     }
@@ -114,6 +130,20 @@ mod tests {
                 "Expected InvalidCharacters for {input:?}"
             );
         }
+    }
+
+    #[test]
+    fn test_secret_key_prefixes_rejected() {
+        for prefix in SECRET_KEY_PREFIXES {
+            let input = format!("{prefix}testonlynotarealkey0001");
+            assert_eq!(
+                Token::parse(&input),
+                Err(TokenError::SecretKey),
+                "Expected SecretKey for {input:?}"
+            );
+        }
+        assert!(Token::parse("phc_testonlyprojecttoken").is_ok());
+        assert!(Token::parse("legacy_phx_lookalike").is_ok());
     }
 
     #[test]

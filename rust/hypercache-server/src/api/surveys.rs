@@ -137,7 +137,9 @@ fn extract_token(
 fn token_error_response(e: TokenError) -> Response {
     let status = match e {
         TokenError::Empty => StatusCode::UNAUTHORIZED,
-        TokenError::TooLong | TokenError::InvalidCharacters => StatusCode::BAD_REQUEST,
+        TokenError::TooLong | TokenError::InvalidCharacters | TokenError::SecretKey => {
+            StatusCode::BAD_REQUEST
+        }
     };
     (status, e.to_string()).into_response()
 }
