@@ -90,7 +90,7 @@ const CREDENTIAL_URLS = [
     'https://user:hunter2@example.com/a',
     'https://example.com/cb?code=fake&state=s',
     'https://example.com/?personal_api_key=phx_fakeSecret123&event=signup',
-    'redis://:fake@example.com:6379/0',
+    'rediss://:fake@example.com:6379/0',
 ] as const
 
 const LONG_UNICODE_URL = `https://example.com/${'日本語-ünïcödé/'.repeat(200)}?q=caf%C3%A9&lang=日本`
@@ -107,9 +107,9 @@ describe('scrubUrlForLogs', () => {
         ['backslash_user_info', 'https:\\\\user:pw@example.com\\a', 'https:\\\\example.com\\a'],
         ['backslash_at_in_path_kept', 'https://example.com\\@me', 'https://example.com\\@me'],
         ['slash_in_password', 'postgres://u:ab/cd@example.com/db', 'postgres://example.com/db'],
-        ['question_mark_in_password', 'redis://:pa?ss@example.com', 'redis://example.com'],
-        ['hash_in_password', 'redis://:pa#ss@example.com/0', 'redis://example.com/0'],
-        ['empty_port_before_delimiter', 'redis://:?fake@example.com/0', 'redis://example.com/0'],
+        ['question_mark_in_password', 'rediss://:pa?ss@example.com', 'rediss://example.com'],
+        ['hash_in_password', 'rediss://:pa#ss@example.com/0', 'rediss://example.com/0'],
+        ['empty_port_before_delimiter', 'rediss://:?fake@example.com/0', 'rediss://example.com/0'],
         ['file_path_at_kept', 'file:///build@cache/report.log', 'file:///build@cache/report.log'],
         ['tab_in_scheme_user_info', 'ht\ttps://user:pw@example.com/a', 'https://example.com/a'],
         ['mailto_kept', 'mailto:someone@example.com', 'mailto:someone@example.com'],
@@ -305,7 +305,7 @@ describe('scrubUrlForLogs', () => {
         ['secret_like_substrings', 'task-0123456789abcdef0123 risk-assessment-weekly ghost_user phase_2 xoxo'],
         [
             'urls_without_credentials',
-            'postgres://localhost:5432/posthog and redis://example.com:6379/0 and http://[::1]:8000/x',
+            'postgres://localhost:5432/posthog and rediss://example.com:6379/0 and http://[::1]:8000/x',
         ],
         ['url_then_punctuation', 'Read the docs (see https://posthog.com/docs/cdp).'],
         ['fragment_then_fields', 'Read (https://example.com/help#setup),status=failed'],
