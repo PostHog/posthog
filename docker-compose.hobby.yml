@@ -183,6 +183,8 @@ services:
             ENCRYPTION_SALT_KEYS: $ENCRYPTION_SALT_KEYS
             POSTHOG_SKIP_MIGRATION_CHECKS: '1'
             PERSONHOG_ADDR: 'personhog-router:50052'
+            PERSONHOG_WRITE_PATH: 'leader'
+            PERSONHOG_LIFECYCLE_ADDR: 'personhog-router-leader:50054'
             PERSONHOG_ENABLED: 'true'
             BROWSERLESS_CDP_URL: 'ws://browserless:3000'
             BROWSERLESS_TOKEN: ${BROWSERLESS_SECRET:-$POSTHOG_SECRET}
@@ -276,6 +278,8 @@ services:
             CSP_REPORT_ENDPOINT: ${CSP_REPORT_ENDPOINT:-}
             DEPLOYMENT: 'hobby'
             PERSONHOG_ADDR: 'personhog-router:50052'
+            PERSONHOG_WRITE_PATH: 'leader'
+            PERSONHOG_LIFECYCLE_ADDR: 'personhog-router-leader:50054'
             PERSONHOG_ENABLED: 'true'
             <<: [*single-temporal-queue, *batch-exports, *instance-config]
             # Point Django at the Rust feature-flags container; the setting
@@ -564,6 +568,9 @@ services:
             AI_BLOB_S3_SECRET_ACCESS_KEY: ${OBJECT_STORAGE_SECRET_ACCESS_KEY:?}
             PERSONHOG_ADDR: 'personhog-router:50052'
             PERSONHOG_ENABLED: 'true'
+        # The GeoIP transformation reads the MMDB that deploy-hobby downloads to ./share.
+        volumes:
+            - ./share:/share:ro
         depends_on:
             db:
                 condition: service_started
@@ -876,6 +883,8 @@ services:
             OBJECT_STORAGE_ACCESS_KEY_ID: ${OBJECT_STORAGE_ACCESS_KEY_ID:?}
             OBJECT_STORAGE_SECRET_ACCESS_KEY: ${OBJECT_STORAGE_SECRET_ACCESS_KEY:?}
             PERSONHOG_ADDR: 'personhog-router:50052'
+            PERSONHOG_WRITE_PATH: 'leader'
+            PERSONHOG_LIFECYCLE_ADDR: 'personhog-router-leader:50054'
             PERSONHOG_ENABLED: 'true'
             <<: [*single-temporal-queue, *batch-exports, *instance-config]
             # The worker imports only the data warehouse sources that this install has, because

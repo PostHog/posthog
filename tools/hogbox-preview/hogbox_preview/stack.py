@@ -584,6 +584,8 @@ class PostHogPreviewStack:
             # configured" without it — #65968). Same addr the dev/hobby composes
             # use; the router service is defined below. See write_override's note.
             "      - PERSONHOG_ADDR=personhog-router:50052",
+            "      - PERSONHOG_WRITE_PATH=leader",
+            "      - PERSONHOG_LIFECYCLE_ADDR=personhog-router-leader:50054",
             # A preview runs DEBUG=0, and posthog otherwise derives
             # USE_LOCAL_SETUP from TEST/DEBUG — so every data-warehouse path that
             # branches on it (delta write creds, HogQL S3 read creds, the
@@ -748,6 +750,8 @@ class PostHogPreviewStack:
             # Same hard requirement as web — the worker imports the same Django
             # app, and require_personhog_client() raises without it.
             "      - PERSONHOG_ADDR=personhog-router:50052",
+            "      - PERSONHOG_WRITE_PATH=leader",
+            "      - PERSONHOG_LIFECYCLE_ADDR=personhog-router-leader:50054",
             # Same story as web's, and the worker is the side that actually
             # writes the delta files to MinIO.
             "      - USE_LOCAL_SETUP=1",
@@ -789,6 +793,8 @@ class PostHogPreviewStack:
             f"      - SECRET_KEY={self.secret_key}",
             f"      - OIDC_RSA_PRIVATE_KEY={self.oidc_private_key}",
             "      - PERSONHOG_ADDR=personhog-router:50052",
+            "      - PERSONHOG_WRITE_PATH=leader",
+            "      - PERSONHOG_LIFECYCLE_ADDR=personhog-router-leader:50054",
             "      - USE_LOCAL_SETUP=1",
             "      - SELF_CAPTURE=1",
             "      - SELF_CAPTURE_HOST=http://static-proxy:8000",

@@ -1,5 +1,7 @@
 #!/bin/bash
 set -e
+# Each background job gets its own process group, which bin/start-rust-service needs to stop its children.
+set -m
 
 # this kills all processes when the last one terminates
 trap 'kill $(jobs -p)' EXIT
@@ -11,13 +13,19 @@ trap 'kill $(jobs -p)' EXIT
 # re-export them here.
 source ./bin/celery-queues.env
 
+if [[ "$PLUGIN_SERVER_IDLE" != "1" && "$PLUGIN_SERVER_IDLE" != "true" ]]; then
+  # Ingestion writes persons through the PersonHog leader, so person deletes must go through it too.
+  export PERSONHOG_WRITE_PATH=leader
+  export PERSONHOG_LIFECYCLE_ADDR=127.0.0.1:50054
+fi
+
 # start celery worker with heartbeat (-B)
 python manage.py run_autoreload_celery --type=worker &
 python manage.py run_autoreload_celery --type=beat &
 
 if [[ "$PLUGIN_SERVER_IDLE" != "1" && "$PLUGIN_SERVER_IDLE" != "true" ]]; then
   # Ingestion writes persons through PersonHog, so its services start with it.
-  docker exec posthog-etcd-1 etcdctl put /personhog/config/changelog '{"topic":"personhog_updates","partitions":1,"epoch":1,"writer_group":"personhog-writer","retire_groups":["personhog-changelog-relay"],"draining":[]}'
+  docker compose -p "${COMPOSE_PROJECT_NAME:-posthog}" -f docker-compose.dev.yml exec -T etcd etcdctl put /personhog/config/changelog '{"topic":"personhog_updates","partitions":1,"epoch":1,"writer_group":"personhog-writer","retire_groups":["personhog-changelog-relay"],"draining":[]}'
   for personhog_service in personhog-replica personhog-router personhog-router-leader personhog-leader personhog-writer \
     personhog-identity personhog-publisher personhog-changelog-relay; do
     ./bin/start-rust-service "$personhog_service" &

@@ -68,7 +68,7 @@ HOBBY_REQUIRED_SERVICES = (
     "ingestion-error-tracking",
     "cymbal",
 )
-HOBBY_GEOIP_SERVICES = ("plugins", "ingestion-analytics-processor", "ingestion-error-tracking")
+HOBBY_GEOIP_SERVICES = ("plugins", "ingestion-analytics-processor", "ingestion-ai", "ingestion-error-tracking")
 # GeoIPService resolves the default '../share' path from the image's /code working directory.
 HOBBY_MMDB_CHECK_SCRIPT = (
     "const {Reader} = require(require.resolve('@maxmind/geoip2-node', {paths: ['/code/nodejs']}));"

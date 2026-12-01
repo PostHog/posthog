@@ -62,6 +62,8 @@ env:
     # this is a fake key so this workflow can run for external contributors as they do not have access to secrets (that we don't need here)
     OIDC_RSA_PRIVATE_KEY: ${{ vars.OIDC_RSA_FAKE_PRIVATE_KEY }}
     PERSONHOG_ADDR: 'localhost:50052'
+    PERSONHOG_WRITE_PATH: leader
+    PERSONHOG_LIFECYCLE_ADDR: 'localhost:50054'
     # Internal API auth needs a non-empty INTERNAL_API_SECRET when DEBUG/TEST are off. The dev value
     # matches the Node plugins container's non-prod default, so Django<->Node internal calls authenticate.
     INTERNAL_API_SECRET: posthog123

@@ -1142,6 +1142,12 @@ class TestPersonhogEnvInjection:
             else:
                 assert "PERSONHOG_ADDR" not in shell, f"PERSONHOG_ADDR should not be in {proc_name} shell"
 
+        if "backend" in config.procs:
+            assert ("PERSONHOG_WRITE_PATH='leader'" in config.procs["backend"]["shell"]) == should_inject
+            assert ("PERSONHOG_LIFECYCLE_ADDR='127.0.0.1:50054'" in config.procs["backend"]["shell"]) == should_inject
+        if "nodejs" in config.procs:
+            assert "PERSONHOG_WRITE_PATH" not in config.procs["nodejs"]["shell"]
+
 
 class TestParseExcludeInput:
     """The 'Units to exclude' prompt accepts numbers and/or names."""

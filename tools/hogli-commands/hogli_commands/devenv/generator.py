@@ -300,6 +300,8 @@ class MprocsGenerator(ConfigGenerator):
                 proc_config = self._add_personhog_env(proc_config, resolved)
             if name == "nodejs":
                 proc_config = self._add_personhog_env(proc_config, resolved)
+            if name in ("backend", "celery-worker", "temporal-worker"):
+                proc_config = self._add_personhog_leader_write_env(proc_config, resolved)
 
             # Special handling for temporal-worker - install uv groups when capabilities require them
             if name == "temporal-worker":
@@ -477,6 +479,24 @@ printf '  {gray}Run {reset}{blue}hogli dev:setup{reset}{gray} to tailor this to 
         original_shell = proc_config.get("shell", "")
         if original_shell:
             env_exports = "export PERSONHOG_ADDR='127.0.0.1:50052'"
+            proc_config["shell"] = f"{env_exports} && {original_shell}"
+
+        return proc_config
+
+    def _add_personhog_leader_write_env(
+        self, proc_config: dict[str, Any], resolved: ResolvedEnvironment
+    ) -> dict[str, Any]:
+        """Send Django's person deletes through the leader when the personhog capability is active.
+
+        Ingestion writes persons through the leader then, and a delete that skips the leader is undone by the
+        leader's next write.
+        """
+        if "personhog" not in resolved.capabilities:
+            return proc_config
+
+        original_shell = proc_config.get("shell", "")
+        if original_shell:
+            env_exports = "export PERSONHOG_WRITE_PATH='leader' PERSONHOG_LIFECYCLE_ADDR='127.0.0.1:50054'"
             proc_config["shell"] = f"{env_exports} && {original_shell}"
 
         return proc_config
