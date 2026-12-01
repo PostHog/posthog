@@ -354,6 +354,8 @@ export interface DataWarehouseAccessControlModalProps {
     name: string
 }
 
+export type UnsavedChangesDiffEntryPoint = 'edited_tag' | 'discard_button'
+
 export interface SuggestionPayload {
     suggestedValue?: string
     originalValue?: string
@@ -361,7 +363,7 @@ export interface SuggestionPayload {
     rejectText?: string
     diffShowRunButton?: boolean
     readOnly?: boolean
-    source?: 'max_ai' | 'hogql_fixer' | 'query_history'
+    source?: 'max_ai' | 'hogql_fixer' | 'query_history' | 'unsaved_changes'
     onAccept: (
         shouldRunQuery: boolean,
         actions: sqlEditorLogicType['actions'],
@@ -750,7 +752,7 @@ export interface sqlEditorLogicValues {
     sourceQuery: DataVisualizationNode
     splitQueryRanges: QueryRange[]
     suggestedQueryInput: string
-    suggestedSource: 'hogql_fixer' | 'max_ai' | 'query_history' | null
+    suggestedSource: 'hogql_fixer' | 'max_ai' | 'query_history' | 'unsaved_changes' | null
     suggestionPayload: SuggestionPayload | null
     upstream: {
         edges: DataModelingEdge[]
@@ -944,6 +946,9 @@ export interface sqlEditorLogicActions {
     closeEditingObject: () => {
         value: true
     }
+    confirmDiscardChanges: () => {
+        value: true
+    }
     closeMaterializationModal: () => {
         value: true
     }
@@ -1070,8 +1075,8 @@ export interface sqlEditorLogicActions {
     reviewEditingViewUpdate: () => {
         value: true
     }
-    reviewEditorChanges: () => {
-        value: true
+    reviewEditorChanges: (entryPoint: UnsavedChangesDiffEntryPoint) => {
+        entryPoint: UnsavedChangesDiffEntryPoint
     }
     reviewQuerySave: (save: (candidates?: SaveCandidates) => void) => {
         save: (candidates?: SaveCandidates) => void
@@ -1284,7 +1289,7 @@ export interface sqlEditorLogicActions {
         suggestedQueryInput: string,
         source?: SuggestionPayload['source']
     ) => {
-        source: 'hogql_fixer' | 'max_ai' | 'query_history' | undefined
+        source: 'hogql_fixer' | 'max_ai' | 'query_history' | 'unsaved_changes' | undefined
         suggestedQueryInput: string
     }
     setUpstreamViewMode: (mode: 'graph' | 'table') => {
@@ -1340,7 +1345,7 @@ export interface sqlEditorLogicMeta {
         placeholderValues: (placeholders: SQLEditorPlaceholder[]) => Record<string, string> | null
         suggestedSource: (
             suggestionPayload: SuggestionPayload | null
-        ) => 'hogql_fixer' | 'max_ai' | 'query_history' | null
+        ) => 'hogql_fixer' | 'max_ai' | 'query_history' | 'unsaved_changes' | null
         diffShowRunButton: (suggestionPayload: SuggestionPayload | null) => boolean | undefined
         acceptText: (suggestionPayload: SuggestionPayload | null) => string
         rejectText: (suggestionPayload: SuggestionPayload | null) => string
@@ -1569,6 +1574,7 @@ export const sqlEditorLogic = kea<sqlEditorLogicType>([
         setEditingInsightName: (name: string) => ({ name }),
         setEditingInsightDescription: (description: string) => ({ description }),
         closeEditingObject: true,
+        confirmDiscardChanges: true,
         setFinishedLoading: (loading: boolean) => ({ loading }),
         setError: (error: string | null) => ({ error }),
         setDataError: (error: string | null) => ({ error }),
@@ -1629,7 +1635,7 @@ export const sqlEditorLogic = kea<sqlEditorLogicType>([
         deleteInProgressDraftEdit: (draftId: string) => ({ draftId }),
         updateEditingView: (review: boolean = false) => ({ review }),
         reviewEditingViewUpdate: true,
-        reviewEditorChanges: true,
+        reviewEditorChanges: (entryPoint: UnsavedChangesDiffEntryPoint) => ({ entryPoint }),
         reviewViewUpdate: (view: UpdateViewPayload, draftId?: string) => ({ view, draftId }),
         reviewQuerySave: (save: (candidates?: SaveCandidates) => void) => ({ save }),
         updateView: (view: UpdateViewPayload, draftId?: string) => ({
@@ -2244,6 +2250,7 @@ export const sqlEditorLogic = kea<sqlEditorLogicType>([
                 }
             },
             onAcceptSuggestedQueryInput: ({ shouldRunQuery }) => {
+                const source = values.suggestedSource
                 values.suggestionPayload?.onAccept(!!shouldRunQuery, actions, values, props)
 
                 // Write the accepted query onto the tab's persistent model as one undoable
@@ -2252,9 +2259,7 @@ export const sqlEditorLogic = kea<sqlEditorLogicType>([
                 // query to the pre-AI query and the rest of the edit history.
                 applyUndoableModelEdit(props.monaco, values.activeTab?.uri, values.queryInput ?? '')
 
-                posthog.capture('sql-editor-accepted-suggestion', {
-                    source: values.suggestedSource,
-                })
+                posthog.capture('sql-editor-accepted-suggestion', { source })
                 actions._setSuggestionPayload(null)
             },
             onRejectSuggestedQueryInput: () => {
@@ -3646,11 +3651,18 @@ export const sqlEditorLogic = kea<sqlEditorLogicType>([
                     readOnly: true,
                 })
             },
-            reviewEditorChanges: () => {
+            confirmDiscardChanges: () => {
+                if (values.suggestionPayload || values.queryInput === values.savedQueryInput) {
+                    actions.discardChanges()
+                    return
+                }
+                actions.reviewEditorChanges('discard_button')
+            },
+            reviewEditorChanges: ({ entryPoint }) => {
                 if (values.suggestionPayload) {
                     return
                 }
-                posthog.capture('sql-editor-unsaved-changes-diff-opened')
+                posthog.capture('sql-editor-unsaved-changes-diff-opened', { entry_point: entryPoint })
                 actions._setSuggestionPayload({
                     suggestedValue: values.queryInput ?? '',
                     originalValue: values.savedQueryInput,
@@ -3660,6 +3672,7 @@ export const sqlEditorLogic = kea<sqlEditorLogicType>([
                     onAccept: (_, actions) => actions.discardChanges(),
                     onReject: () => {},
                     readOnly: true,
+                    source: 'unsaved_changes',
                 })
             },
             updateView: async ({ view, draftId }) => {

@@ -580,7 +580,7 @@ function SQLEditorSceneTitle(): JSX.Element | null {
         reportAIQueryPromptOpen,
         setEditingInsightName,
         setEditingInsightDescription,
-        discardChanges,
+        confirmDiscardChanges,
         reviewEditorChanges,
     } = useActions(sqlEditorLogic)
     const { editingMetricName, metricUpdating, viewUpdateInProgress } = useValues(sqlEditorLogic)
@@ -814,7 +814,7 @@ function SQLEditorSceneTitle(): JSX.Element | null {
         <LemonButton
             type="secondary"
             size="small"
-            onClick={() => discardChanges()}
+            onClick={() => confirmDiscardChanges()}
             disabledReason={
                 insightLoading || viewUpdateInProgress || updatingDataWarehouseSavedQuery
                     ? 'Wait for the current operation to finish'
@@ -833,7 +833,7 @@ function SQLEditorSceneTitle(): JSX.Element | null {
             <button
                 type="button"
                 className="cursor-pointer"
-                onClick={() => reviewEditorChanges()}
+                onClick={() => reviewEditorChanges('edited_tag')}
                 data-attr="sql-editor-edited-tag"
             >
                 <LemonTag type="warning">Edited</LemonTag>
