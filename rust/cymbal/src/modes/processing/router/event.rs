@@ -407,7 +407,13 @@ async fn run_pipeline(
             )
             .increment(1);
 
-            if let Some((_, first_error)) = failure {
+            // A `retry` is handed back to the caller on purpose, such as an event shed in a flood,
+            // so only a `fail` is reported as an error.
+            let first_fail = batch.inner_ref().iter().find_map(|outcome| match outcome {
+                ProcessOutcome::Failed { message, .. } => Some(message.clone()),
+                _ => None,
+            });
+            if let Some(first_error) = first_fail {
                 error!(
                     request_id = %request_id,
                     error = %first_error,
