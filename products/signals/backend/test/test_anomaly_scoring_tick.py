@@ -64,7 +64,6 @@ from products.signals.backend.anomaly_scores.config import (
     resolve_profile,
 )
 from products.signals.backend.anomaly_scores.due_list import (
-    TrainBacklog,
     count_train_backlog,
     record_scored,
     refresh_due_list,
@@ -101,6 +100,7 @@ from products.signals.backend.anomaly_scores.queue import (
     too_expensive_counts,
     within_budget,
 )
+from products.signals.backend.anomaly_scores.refresh import run_refresh
 from products.signals.backend.anomaly_scores.scoring import (
     FetchedSeries,
     InsightScores,
@@ -1708,7 +1708,6 @@ class TestDueList(ClickhouseTestMixin, BaseTest):
         today = NOW.replace(hour=0)
         current = interval_scoring(DEFAULT_PROFILE, IntervalType.DAY)
         older = dataclasses.replace(current, detector={**current.detector, "threshold": 0.9})
-        # name: (scoring the model was fit with, stored detector version, days since train, days since scored bucket)
         models: dict[str, tuple[IntervalScoring, str | None, int, int]] = {
             "fresh": (current, None, 1, 2),
             "past_train_every": (current, None, 10, 2),
@@ -1742,14 +1741,34 @@ class TestDueList(ClickhouseTestMixin, BaseTest):
 
         with self.assertNumQueries(2):
             count_train_backlog([self.team.id], config, NOW)
-        with patch("products.signals.backend.anomaly_scores.queue.list_limited_team_attributes", return_value=[]):
-            refresh = refresh_due_list(config, NOW, deadline=0.0)
+        capture = MagicMock()
+        with (
+            patch("products.signals.backend.anomaly_scores.queue.list_limited_team_attributes", return_value=[]),
+            patch("products.signals.backend.anomaly_scores.refresh.read_config", return_value=config),
+            patch("products.signals.backend.anomaly_scores.refresh.ph_background_capture", return_value=capture),
+        ):
+            result = run_refresh(NOW)
 
-        assert refresh.teams_refreshed == 0
-        assert refresh.train_backlog is not None
-        assert dataclasses.replace(refresh.train_backlog, duration_ms=0) == TrainBacklog(
-            rows=7, models=6, older_detector_version=2, hard=3, soft=3, duration_ms=0
-        )
+        assert result.teams_refreshed == 0
+        [event] = [
+            call.kwargs for call in capture.call_args_list if call.kwargs["event"] == "anomaly scoring due list refresh"
+        ]
+        assert {
+            key: event["properties"][key]
+            for key in (
+                "due_list_rows",
+                "stored_models",
+                "older_detector_version_models",
+                "train_backlog_hard",
+                "train_backlog_soft",
+            )
+        } == {
+            "due_list_rows": 7,
+            "stored_models": 6,
+            "older_detector_version_models": 2,
+            "train_backlog_hard": 3,
+            "train_backlog_soft": 3,
+        }
 
     @parameterized.expand([("per_project_cap", 10, [1, 2], [0, 1]), ("fleet_cap", 2, [2], [0])])
     @time_machine.travel(NOW, tick=False)

@@ -56,18 +56,21 @@ class TeamRefresh:
 
 @frozen
 class TrainBacklog:
-    """The rows of the whole due list by the train work that they wait for. The read caps of the tick do not cut it."""
+    """The rows of the whole due list by the train work that they wait for. The read caps of the tick do not cut it.
+
+    `models` counts the rows with a stored model, and `older_detector_version` the rows whose stored models all have
+    an older detector version. After a detector change, `older_detector_version` starts near `models` and falls to
+    zero as the train steps refit them.
+
+    `hard` counts the rows with no model that a score step can read: never trained, an older version that cannot
+    read, or past `max_model_age_buckets`. `soft` counts the rows whose model still scores, but is past
+    `train_every_buckets`, on an older detector version, or behind by more buckets than one visit scores.
+    """
 
     rows: int
-    # Rows with a stored model, and the rows whose stored models all have an older detector version. After a detector
-    # change, `older_detector_version` starts near `models` and falls to zero as the train steps refit them.
     models: int
     older_detector_version: int
-    # Rows with no model that a score step can read: none stored, an older version that cannot read, or past
-    # `max_model_age_buckets`. Rows that never scored are here too.
     hard: int
-    # Rows whose model still scores, but is past `train_every_buckets`, on an older detector version, or behind by
-    # more buckets than one visit scores.
     soft: int
     duration_ms: int
 
@@ -85,7 +88,6 @@ class DueListRefresh:
     active: int = 0
     active_reasons: dict[str, int] | None = None
     census: list[TeamCensus] | None = None
-    # None when the count failed.
     train_backlog: TrainBacklog | None = None
 
 

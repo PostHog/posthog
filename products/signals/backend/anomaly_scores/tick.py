@@ -221,8 +221,7 @@ class AnomalyScoringTickResult:
     picked_score: int = 0
     picked_train: int = 0
     # Planned score pass picks with a model due for a soft retrain, the stale models that the score pass could take,
-    # and the due train candidates left unpicked. The unpicked counts stop near the read cap of the plan. The due list
-    # refresh event has the train backlog of the whole list.
+    # and the due train candidates left unpicked.
     scored_stale_model: int = 0
     stale_candidates: int = 0
     unpicked_train_soft: int = 0

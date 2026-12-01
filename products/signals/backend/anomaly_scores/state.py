@@ -330,9 +330,10 @@ def no_retrain_trigger(config: AnomalyScoringConfig, now: datetime.datetime) -> 
 
     A bucket here is the fixed period of the interval, so a month or a daylight saving change can move a row by
     one bucket. Use it on `score_ready_rows`, which checks the hard triggers.
+
+    More buckets are due than one visit scores when `max_backfill_buckets + 1` complete buckets follow the bucket
+    that starts at `scored_through`.
     """
-    # More buckets are due than one visit scores when `max_backfill_buckets + 1` complete buckets follow the bucket
-    # that starts at `scored_through`.
     behind = config.limits.max_backfill_buckets + 2
     young = reduce(
         operator.or_,
