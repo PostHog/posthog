@@ -20,6 +20,7 @@ from posthog.models.file_system.file_system_view_log import (
     get_recent_file_system_items,
     log_file_system_view,
 )
+from posthog.tasks.file_system import refresh_agent_history_task
 
 from products.dashboards.backend.models.dashboard import Dashboard
 from products.product_analytics.backend.facade.models import Insight
@@ -34,6 +35,7 @@ class TestAgentHistory(ClickhouseTestMixin, BaseTest):
         self.team.save()
         moment = datetime(2026, 11, 15, 12, tzinfo=UTC)
         child = Team.objects.create(organization=self.organization, name="Child", parent_team=self.team)
+        analytics_team = Team.objects.create(organization=self.organization, name="Analytics")
         assert self.user.distinct_id is not None
         defaults = {
             "$mcp_project_id": self.team.id,
@@ -104,7 +106,7 @@ class TestAgentHistory(ClickhouseTestMixin, BaseTest):
         payloads = []
         for properties, timestamp, distinct_id in cases:
             payload = {
-                "team": self.team,
+                "team": analytics_team,
                 "event": "$ai_span",
                 "distinct_id": distinct_id,
                 "timestamp": timestamp,
@@ -115,8 +117,9 @@ class TestAgentHistory(ClickhouseTestMixin, BaseTest):
             _create_event(**payload)
         bulk_create_ai_events(payloads)
         flush_persons_and_events()
-        with override_settings(LLM_ANALYTICS_INTERNAL_TEAM_ID=self.team.id), time_machine.travel(moment, tick=False):
-            history = refresh_agent_history(self.team, self.user)
+        with override_settings(LLM_ANALYTICS_INTERNAL_TEAM_ID=analytics_team.id), time_machine.travel(moment, tick=False):
+            refresh_agent_history_task.apply(args=(self.team.id, self.user.id), throw=True)
+            history = get_agent_history(self.team, self.user)
         self.assertEqual(
             {(access.type, access.ref) for access in history.accesses},
             {
@@ -145,7 +148,7 @@ class TestAgentHistory(ClickhouseTestMixin, BaseTest):
             self.assertEqual(get_agent_history(self.team, self.user), history)
             self.assertEqual(enqueue.call_count, 1)
             with (
-                override_settings(LLM_ANALYTICS_INTERNAL_TEAM_ID=self.team.id),
+                override_settings(LLM_ANALYTICS_INTERNAL_TEAM_ID=analytics_team.id),
                 patch("posthog.hogql.query.execute_hogql_query", side_effect=RuntimeError("Source unavailable")),
             ):
                 self.assertEqual(refresh_agent_history(self.team, self.user), history)
