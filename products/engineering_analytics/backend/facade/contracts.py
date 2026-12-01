@@ -159,16 +159,16 @@ class BrokenTestState(LabeledStrEnum):
     from the failure fingerprints and the latest default-branch job status; see
     ``logic/queries/broken_tests.py`` for the thresholds.
 
-    - ``breaking_master``: has failed on the default branch and that job's latest completed run
-      is still red — trunk is broken by this right now.
+    - ``breaking_master``: has failed on the default branch, that job's latest completed run is
+      still red, and no newer run of its workflow passed. Trunk is broken by this right now.
     - ``blocking_merge_queue``: failed on a merge-queue gate branch and never on the default
       branch — it stopped a merge on a commit that had already passed the PR's own CI, which is
       the semantic-conflict class a merge queue exists to catch. Trunk is still green, so this
       ranks below ``breaking_master``, but it is holding up landings right now.
     - ``novel_burst``: first seen within the last day and already spreading across several PR
       branches, not on the default branch yet — a new failure catching on.
-    - ``potentially_resolved``: hit the default branch but that job's latest run is green again —
-      probably already fixed.
+    - ``potentially_resolved``: hit the default branch, but that job's latest run or a newer run of
+      its workflow is green. It is probably already fixed.
     - ``flaky``: sporadic across two or more branches over more than a day, never on the default
       branch — a recurring flake, not a trunk break.
     - ``pr_only``: confined to a single branch — one PR's own problem, the lowest signal.
