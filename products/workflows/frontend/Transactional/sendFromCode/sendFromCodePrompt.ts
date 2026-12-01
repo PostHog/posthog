@@ -37,7 +37,7 @@ export function sendFromCodePrompt({
         "   - the recipient's address as to, and their PostHog distinct ID",
         '   - a subject and the html body',
         '   - an idempotency key that is new for each email, such as the sign-up id plus the template key',
-        '4. Do not wrap the send in your own retry loop. Once PostHog accepts a send, it retries delivery itself. When the call gets no answer, or an error that says to retry, send it once more within 24 hours with the same idempotency key.',
+        '4. Do not wrap the send in your own retry loop. Once PostHog accepts a send, it retries delivery itself. When the call gets no answer, or an error that says to retry, send it once more within 7 days with the same idempotency key.',
         '5. Handle the error the send returns. Do not let a failed send break the request that triggered it.',
         '6. Show me the diff and tell me how to trigger the send once, so I can see it arrive in PostHog.',
     ].join('\n')

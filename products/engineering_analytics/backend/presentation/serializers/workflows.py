@@ -645,7 +645,8 @@ class RevertShareBucketSerializer(DataclassSerializer):
             },
             "merged_pr_count": {"help_text": "PRs merged in this bucket, all authors and bots included."},
             "reverting_pr_count": {
-                "help_text": "Of those, PRs whose title names a revert: GitHub's 'Revert \"...\"' or a "
+                "help_text": "Of those, PRs whose title names a revert: GitHub's 'Revert \"...\"', the same wording "
+                "after a conventional-commit type such as 'fix(scope): revert \"...\"', or a "
                 "conventional-commit 'revert: ...' / 'revert(scope): ...' title."
             },
             "revert_share": {
@@ -782,7 +783,8 @@ class RepoOverviewSerializer(DataclassSerializer):
             },
             "merged_pr_count_prev": {"help_text": "Merged-PR count over the previous window."},
             "reverting_pr_count": {
-                "help_text": "PRs merged in the window whose title names a revert: GitHub's 'Revert \"...\"' or a "
+                "help_text": "PRs merged in the window whose title names a revert: GitHub's 'Revert \"...\"', the "
+                "same wording after a conventional-commit type such as 'fix(scope): revert \"...\"', or a "
                 "conventional-commit 'revert: ...' / 'revert(scope): ...' title. Counts the revert when it merges, "
                 "not the change it undid, which may have merged in an earlier window. Same population as "
                 "merged_pr_count."
