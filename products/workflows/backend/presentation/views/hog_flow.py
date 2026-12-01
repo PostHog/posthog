@@ -7920,7 +7920,7 @@ class HogFlowViewSet(
 
     @extend_schema(request=ApplyUtmDefaultsRequestSerializer, responses=ApplyUtmDefaultsResponseSerializer)
     @action(methods=["POST"], detail=False)
-    def apply_utm_defaults(self, request: Request, **kwargs):
+    def apply_utm_defaults(self, request: Request, **kwargs: object) -> Response:
         # Rewrites every workflow in the project, so object-level access to one workflow is not enough.
         if not authorization.check(
             resource=Resource(type=ResourceType.HOG_FLOW, project_id=self.team_id), action=Action.EDIT
@@ -8123,7 +8123,7 @@ class HogFlowViewSet(
 
     @extend_schema(request=BlastRadiusRequestSerializer, responses=BlastRadiusSerializer, extensions=_BROADCAST_DOCS)
     @action(methods=["POST"], detail=False)
-    def user_blast_radius(self, request: Request, **kwargs):
+    def user_blast_radius(self, request: Request, **kwargs: object) -> Response:
         # detail=False, so there's no workflow object for AccessControlPermission to check — it falls back to
         # "has access to any one workflow" (has_any_specific_access_for_resource). That's too weak for a
         # project-wide person/group count: require resource-level workflow access so an object-level grant on
@@ -8394,7 +8394,7 @@ class HogFlowViewSet(
         responses=WorkflowStatsRowSerializer(many=True),
     )
     @action(detail=False, methods=["GET"], pagination_class=None, filter_backends=[], url_path="metrics/global")
-    def metrics_global(self, request: Request, *args, **kwargs):
+    def metrics_global(self, request: Request, *args: object, **kwargs: object) -> Response:
         param_serializer = WorkflowGlobalStatsRequestSerializer(data=request.query_params)
         param_serializer.is_valid(raise_exception=True)
         params = param_serializer.validated_data
@@ -8436,7 +8436,7 @@ class HogFlowViewSet(
         return Response(WorkflowStatsRowSerializer(rows, many=True).data)
 
     @action(methods=["POST"], detail=False)
-    def bulk_delete(self, request: Request, **kwargs):
+    def bulk_delete(self, request: Request, **kwargs: object) -> Response:
         ids = request.data.get("ids", [])
         if not ids or not isinstance(ids, list):
             return Response({"error": "A non-empty list of 'ids' is required"}, status=400)
