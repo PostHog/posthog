@@ -1,8 +1,6 @@
 import { chunk } from 'lodash'
 import { DatabaseError } from 'pg'
 
-import { delay } from '~/common/utils/utils'
-
 import { CyclotronEnqueueRefusedError } from '../services/cyclotron-v2/manager'
 import { CyclotronJobInvocation } from '../types'
 
@@ -58,11 +56,13 @@ async function queueInOrder(
     const outcomes: ChunkOutcome[] = []
     for (const invocationChunk of chunks) {
         const previous = outcomes[outcomes.length - 1]
-        outcomes.push(
-            previous && previous.status !== 'queued'
-                ? { status: 'refused' }
-                : await queueChunk(invocationChunk, queue, deadline, fence)
-        )
+        if (previous && previous.status !== 'queued') {
+            outcomes.push({ status: 'refused' })
+        } else if (fence.aborted) {
+            outcomes.push({ status: 'refused', error: fence.reason })
+        } else {
+            outcomes.push(await queueChunk(invocationChunk, queue, deadline, fence))
+        }
     }
     return outcomes
 }
@@ -83,12 +83,28 @@ async function queueChunk(
                 return { status: 'queued' }
             }
             mayHaveCommitted ||= !isRefused(error)
+            const outcome: ChunkOutcome = mayHaveCommitted ? { status: 'unknown', error } : { status: 'refused', error }
             if (fence.aborted || Date.now() + retryDelayMs >= deadline) {
-                return mayHaveCommitted ? { status: 'unknown', error } : { status: 'refused', error }
+                return outcome
             }
-            await delay(retryDelayMs)
+            await delayUnlessAborted(retryDelayMs, fence)
+            if (fence.aborted) {
+                return outcome
+            }
         }
     }
+}
+
+function delayUnlessAborted(ms: number, fence: AbortSignal): Promise<void> {
+    return new Promise((resolve) => {
+        const done = (): void => {
+            clearTimeout(timer)
+            fence.removeEventListener('abort', done)
+            resolve()
+        }
+        const timer = setTimeout(done, ms)
+        fence.addEventListener('abort', done)
+    })
 }
 
 function isJobIdTaken(error: unknown): boolean {

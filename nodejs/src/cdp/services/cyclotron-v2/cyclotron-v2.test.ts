@@ -460,6 +460,58 @@ describe('Cyclotron V2', () => {
                 expect(await totalJobCount()).toBe(0)
             })
 
+            it('refuses an insert whose depth check cannot finish before its deadline', async () => {
+                const blocker = await assertPool.connect()
+                await blocker.query('BEGIN')
+                await blocker.query('LOCK TABLE cyclotron_jobs IN ACCESS EXCLUSIVE MODE')
+                try {
+                    await expect(
+                        manager.bulkCreateJobs([{ teamId: 1, queueName: QUEUE }], { deadline: Date.now() + 200 })
+                    ).rejects.toBeInstanceOf(CyclotronEnqueueRefusedError)
+                } finally {
+                    await blocker.query('ROLLBACK')
+                    blocker.release()
+                }
+
+                expect(await totalJobCount()).toBe(0)
+            })
+
+            it('refuses an insert whose connection dropped before it sent COMMIT', async () => {
+                const blocker = await assertPool.connect()
+                await blocker.query('BEGIN')
+                await blocker.query('LOCK TABLE cyclotron_jobs IN EXCLUSIVE MODE')
+                try {
+                    const insert = manager.bulkCreateJobs([{ teamId: 1, queueName: QUEUE }], {
+                        deadline: Date.now() + 10_000,
+                    })
+                    await waitForExpect(async () => expect(await backendsWaitingOnLocks()).toBe(1), 2000, 10)
+                    await assertPool.query(
+                        `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`
+                    )
+
+                    await expect(insert).rejects.toBeInstanceOf(CyclotronEnqueueRefusedError)
+                } finally {
+                    await blocker.query('ROLLBACK')
+                    blocker.release()
+                }
+
+                expect(await totalJobCount()).toBe(0)
+            })
+
+            it('refuses an insert that cannot reach Postgres', async () => {
+                const unreachable = createManager({
+                    pool: { dbUrl: 'postgres://posthog:posthog@127.0.0.1:1/test_cyclotron_node' },
+                })
+
+                try {
+                    await expect(
+                        unreachable.bulkCreateJobs([{ teamId: 1, queueName: QUEUE }], { deadline: Date.now() + 2_000 })
+                    ).rejects.toBeInstanceOf(CyclotronEnqueueRefusedError)
+                } finally {
+                    await unreachable.disconnect()
+                }
+            })
+
             it('refuses an insert whose deadline passed before it reached Postgres', async () => {
                 await expect(
                     manager.bulkCreateJobs([{ teamId: 1, queueName: QUEUE }], { deadline: Date.now() - 1 })

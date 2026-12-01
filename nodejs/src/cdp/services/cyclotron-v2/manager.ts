@@ -1,5 +1,5 @@
 import { DateTime } from 'luxon'
-import { Pool, PoolClient, QueryResult, QueryResultRow } from 'pg'
+import { DatabaseError, Pool, PoolClient, QueryResult, QueryResultRow } from 'pg'
 import { Counter, Histogram } from 'prom-client'
 import { v7 as uuidv7 } from 'uuid'
 
@@ -283,11 +283,15 @@ export const isLockTimeout = (error: unknown): boolean =>
     typeof error === 'object' && error !== null && 'code' in error && error.code === '55P03'
 
 export class CyclotronEnqueueRefusedError extends Error {
-    constructor(message: string) {
-        super(message)
+    constructor(message: string, options?: ErrorOptions) {
+        super(message, options)
         this.name = 'CyclotronEnqueueRefusedError'
     }
 }
+
+const isDefiniteDatabaseAnswer = (error: unknown): boolean =>
+    error instanceof CyclotronEnqueueRefusedError ||
+    (error instanceof DatabaseError && !/^(08|57P)/.test(error.code ?? '08'))
 
 // The operation keeps running past the deadline, so its late result goes to `onLate`.
 function beforeDeadline<T>(
@@ -467,7 +471,9 @@ export class CyclotronV2Manager {
         const jobs = inputs.map((input) => CyclotronV2JobInitSchema.parse(input))
         const overwriteExisting = jobs.some((j) => j.overwriteExisting)
 
-        await this.insertGuard()
+        if (deadline === undefined) {
+            await this.insertGuard()
+        }
 
         const ids = jobs.map((job) => job.id ?? uuidv7())
 
@@ -738,28 +744,42 @@ export class CyclotronV2Manager {
         dequeueSeqs: (string | null)[],
         conflictClause: string
     ): Promise<{ rows: { id: string }[] }> {
-        const refused = (): CyclotronEnqueueRefusedError =>
-            new CyclotronEnqueueRefusedError('Cyclotron V2 enqueue deadline passed before the insert reached Postgres')
-        const client = await beforeDeadline(this.pool.connect(), deadline, (late) => late.release(), refused)
+        const notCommitted = (cause?: unknown): CyclotronEnqueueRefusedError =>
+            new CyclotronEnqueueRefusedError('Cyclotron V2 enqueue did not commit before its deadline', { cause })
+        await beforeDeadline(this.insertGuard(), deadline, () => {}, notCommitted)
+        const client = await beforeDeadline(
+            this.pool.connect(),
+            deadline,
+            (late) => late.release(),
+            notCommitted
+        ).catch((error: unknown) => {
+            throw error instanceof CyclotronEnqueueRefusedError ? error : notCommitted(error)
+        })
+        let commitSent = false
         let finished = false
         try {
             const remainingMs = Math.floor(deadline - Date.now())
             if (remainingMs <= 0) {
-                throw refused()
+                throw notCommitted()
             }
             await client.query(`BEGIN; SET LOCAL statement_timeout = ${remainingMs}`)
-            try {
-                const result = await this.insertJobRows(client, jobs, ids, dequeueSeqs, conflictClause)
-                await client.query('COMMIT')
-                finished = true
-                return result
-            } catch (error) {
-                finished = await client.query('ROLLBACK').then(
-                    () => true,
-                    () => false
-                )
+            const result = await this.insertJobRows(client, jobs, ids, dequeueSeqs, conflictClause)
+            if (Date.now() >= deadline) {
+                throw notCommitted()
+            }
+            commitSent = true
+            await client.query('COMMIT')
+            finished = true
+            return result
+        } catch (error) {
+            if (commitSent) {
                 throw error
             }
+            finished = await client.query('ROLLBACK').then(
+                () => true,
+                () => false
+            )
+            throw isDefiniteDatabaseAnswer(error) ? error : notCommitted(error)
         } finally {
             client.release(!finished)
         }

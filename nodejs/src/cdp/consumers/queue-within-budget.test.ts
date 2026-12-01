@@ -40,7 +40,9 @@ const run = async (
 ) => {
     const { queue, attempts } = enqueueAnswering(answer)
     const started = Date.now()
-    const result = queueWithinBudget(invocations, { queue, chunkSize, parallel, budgetMs: BUDGET_MS, fence })
+    const result = queueWithinBudget(invocations, { queue, chunkSize, parallel, budgetMs: BUDGET_MS, fence }).then(
+        (outcome) => ({ ...outcome, settledAfterMs: Date.now() - started })
+    )
     await jest.runAllTimersAsync()
     return { ...(await result), attempts, deadline: started + BUDGET_MS }
 }
@@ -99,19 +101,39 @@ describe('queueWithinBudget', () => {
         expect(result.provenNotQueued).toEqual([])
     })
 
-    it('stops retrying once the fence closes', async () => {
+    it.each([
+        { name: 'with the failed attempt', closeAfterMs: 0 },
+        { name: 'during the backoff', closeAfterMs: 50 },
+    ])('stops retrying once the fence closes $name', async ({ closeAfterMs }) => {
         const fence = new AbortController()
         const result = await run(
             invocationsOf(1),
             () => {
-                fence.abort()
+                setTimeout(() => fence.abort(), closeAfterMs)
                 return refusedTable()
             },
             { fence: fence.signal }
         )
 
         expect(result.attempts).toHaveLength(1)
+        expect(result.settledAfterMs).toBe(closeAfterMs)
         expect(result.provenNotQueued.map((invocation) => invocation.id)).toEqual(['run-0'])
+    })
+
+    it('never attempts a chunk in order after the fence closes', async () => {
+        const fence = new AbortController()
+        const result = await run(
+            invocationsOf(3),
+            () => {
+                fence.abort()
+                return undefined
+            },
+            { parallel: false, chunkSize: 1, fence: fence.signal }
+        )
+
+        expect(result.failure).toBeDefined()
+        expect(result.attempts.map(({ ids }) => ids[0])).toEqual(['run-0'])
+        expect(result.provenNotQueued.map((invocation) => invocation.id)).toEqual(['run-1', 'run-2'])
     })
 
     it('queues chunks in order and never attempts the chunks after one that failed', async () => {

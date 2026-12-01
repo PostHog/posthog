@@ -7,14 +7,15 @@ import { Pool } from 'pg'
 import { HogFlow } from '~/cdp/schema/hogflow'
 import { defaultConfig } from '~/common/config/config'
 import { closeHub, createHub } from '~/common/utils/db/hub'
+import { waitForExpect } from '~/tests/helpers/expectations'
 
 import { createCdpConsumerDeps } from '../../../tests/helpers/cdp'
 import { createTestTeamFixture, updateOrganizationAvailableFeatures } from '../../../tests/helpers/sql'
 import { PgFaults, PgProxy, startPgProxy } from '../../../tests/scenarios/provider-edge/postgres'
 import { Hub, RawClickHouseEvent, Team } from '../../types'
 import { FixtureHogFlowBuilder } from '../_tests/builders/hogflow.builder'
-import { HOG_FILTERS_EXAMPLES, HOG_FLOW_MASK_EXAMPLES } from '../_tests/examples'
-import { createIncomingEvent, createKafkaMessage } from '../_tests/fixtures'
+import { HOG_EXAMPLES, HOG_FILTERS_EXAMPLES, HOG_FLOW_MASK_EXAMPLES, HOG_INPUTS_EXAMPLES } from '../_tests/examples'
+import { createIncomingEvent, createKafkaMessage, insertHogFunction } from '../_tests/fixtures'
 import { insertHogFlow } from '../_tests/fixtures-hogflows'
 import { CyclotronJobQueuePostgresV2 } from '../services/job-queue/job-queue-postgres-v2'
 import { CdpEventsConsumer } from './cdp-events.consumer'
@@ -192,10 +193,22 @@ describe('CdpEventsConsumer when Cyclotron refuses an enqueue', () => {
         expect(await queuedJobIds()).toEqual([])
     })
 
-    it('stops retrying an enqueue once another background task of the batch fails', async () => {
+    it('stops retrying an enqueue once a destination enqueue of the batch fails during its backoff', async () => {
         await insertEventFlow()
+        await insertHogFunction(hub.postgres, team.id, {
+            ...HOG_EXAMPLES.simple_fetch,
+            ...HOG_INPUTS_EXAMPLES.simple_fetch,
+            ...HOG_FILTERS_EXAMPLES.no_filters,
+            type: 'destination',
+        })
         const hogQueue = createMockJobQueue()
-        hogQueue.queueInvocations.mockRejectedValue(new Error('hog queue down'))
+        hogQueue.queueInvocations.mockImplementation(async (invocations) => {
+            if (invocations.length === 0) {
+                return
+            }
+            await waitForExpect(() => expect(enqueuesRefused).toBe(1), 2_000, 5)
+            throw new Error('hog queue down')
+        })
         const consumer = await startConsumer({ chunkSize: 100, retryBudgetMs: 5_000, hogQueue })
         plan = { refuses: () => true, lostCommitReplies: 0 }
 
@@ -231,7 +244,7 @@ describe('CdpEventsConsumer when Cyclotron refuses an enqueue', () => {
         'lets a replay run the masked runs that were never queued, and only those, after $name',
         async ({ lostCommitReplies }) => {
             await insertEventFlow(HOG_FLOW_MASK_EXAMPLES.oncePerTimePeriod.trigger_masking)
-            const consumer = await startConsumer({ chunkSize: 1, retryBudgetMs: 300 })
+            const consumer = await startConsumer({ chunkSize: 1, retryBudgetMs: 2_000 })
             plan = { refuses: (enqueue) => enqueue > 0, lostCommitReplies }
             const events = eventsOfDistinctPeople(2)
 
