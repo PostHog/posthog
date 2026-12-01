@@ -12846,10 +12846,10 @@ Diffed against: <https://developer.safetyculture.com/reference/thepubservice_fee
 - [x] `feed/action_timeline_items` — state-transition history for actions, the basis of cycle-time analysis (high)
 - [x] `feed/training_course_progress` — training completion per user, a headline compliance metric (high)
 - [x] `feed/issue_timeline_items` — state-transition history for issues (medium)
-- [ ] `feed/activity_log_events` — org-wide audit event stream for usage and adoption analysis (medium)
-- [ ] `feed/investigations (plus investigation fields and relationships)` — incident investigation records linked to the issues and actions we sync (medium)
-- [ ] `feed/assets_maintenance, feed/maintenance_plans, feed/maintenance_programs` — maintenance schedule and status for the assets we already sync (medium)
-- [ ] `feed/contractor_companies and feed/contractor_company_user_memberships` — contractor org lookup plus its membership join (medium)
+- [x] `feed/activity_log_events` — org-wide audit event stream for usage and adoption analysis (medium)
+- [x] `feed/investigations (plus investigation fields and relationships)` — incident investigation records linked to the issues and actions we sync (medium)
+- [x] `feed/assets_maintenance, feed/maintenance_plans, feed/maintenance_programs` — maintenance schedule and status for the assets we already sync (medium)
+- [x] `feed/contractor_companies and feed/contractor_company_user_memberships` — contractor org lookup plus its membership join (medium)
 - [x] `POST /structures/v1/structures/search` — organization hierarchy nodes (sites and groups) with their custom field values, from the Structures API (medium)
 
 Note: SafetyCulture's warehouse-oriented surface is the /feed/\* family, and roughly 30 feed endpoints exist; the connector covers 10 of them (actions, assets, groups, inspection_items, inspections, issues, schedules, sites, templates, users) and none of the assignee, membership, or timeline joins. Also uncovered: feed/schedule_assignees, feed/action_fields, feed/document_types, feed/user_documents, feed/credentials, feed/credential_types, and the separate training-analytics service (lesson attempts, course statistics, survey answers). Static endpoint catalog, no dynamic discovery. feed/template_permissions was excluded as access-control plumbing.
@@ -14142,18 +14142,18 @@ Note: The dev.splunk.com reference is a client-rendered SPA; the full API index 
 
 ## SpotIo — gaps
 
-Today (7): `accounts`, `elastigroup_costs`, `elastigroup_events`, `elastigroups`, `ocean_cluster_nodes`, `ocean_clusters`, `stateful_nodes`
+Today (11): `accounts`, `elastigroup_costs`, `elastigroup_deployments`, `elastigroup_events`, `elastigroups`, `ocean_cluster_nodes`, `ocean_clusters`, `ocean_insights_clusters`, `ocean_virtual_node_groups`, `stateful_node_costs`, `stateful_nodes`
 
 Diffed against: <https://docs.spot.io/api/?version=v3>
 
 - [x] `GET /setup/account (List Accounts)` — lookup table resolving the accountId carried by every elastigroup, ocean cluster and cost row (high). Added as `accounts` (full refresh; listing every account needs an Organization Admin token).
 - [x] `GET /ocean/aws/k8s/cluster/{oceanClusterId}/nodes (also gcp/k8s and azure/np variants)` — the per-node fact table under the ocean_clusters we already sync (high). Added as `ocean_cluster_nodes` (fan-out over `ocean_clusters`; full refresh). The GKE and AKS variants are left out: the source syncs only Ocean AWS clusters, so it has no parent for them.
-- [ ] `GET /ocean/aws/k8s/launchSpec (Virtual Node Groups)` — lookup resolving the launchSpec/VNG id attached to Ocean nodes (high)
+- [x] `GET /ocean/aws/k8s/launchSpec (Virtual Node Groups)` — lookup resolving the launchSpec/VNG id attached to Ocean nodes (high). Added as `ocean_virtual_node_groups` (full refresh; lists the groups of every Ocean AWS cluster in the account).
 - [x] `GET /aws/ec2/group/{groupId}/events (Activity Events)` — scale-up/down and spot-interruption state transition history for groups we already sync (high). Added as `elastigroup_events` (fan-out over `elastigroups`; incremental on `createdAt` through `fromDate`).
-- [ ] `GET /ocean/insights/k8s/cluster (Ocean Insights)` — Spot's headline cluster efficiency/waste metric (high)
+- [x] `GET /ocean/insights/k8s/cluster (Ocean Insights)` — Spot's headline cluster efficiency/waste metric (high). Added as `ocean_insights_clusters` (full refresh). The endpoint returns the Ocean Insights cluster configurations (id, name, controller id, timestamps), not efficiency or waste metrics.
 - [ ] `GET /ocean/{oceanId}/rightSizing/namespaces/{ns}/{type}/{name}/recommendation-history` — rightsizing recommendations over time - the savings number customers report on (high). Skipped: it takes one request per workload, and only a `POST /rightSizing/recommendations` call lists the workloads. It also requires a `containerNames` list, and its items carry no container name, so a row has no stable key.
-- [ ] `GET /aws/ec2/managedInstance/{MI_ID}/costs` — stateful_nodes are synced but their cost series is not, unlike elastigroups (medium)
-- [ ] `GET /aws/ec2/group/{groupId}/roll and /roll/{rollId}/status` — deployment (roll) history per elastigroup (medium)
+- [x] `GET /aws/ec2/managedInstance/{MI_ID}/costs` — stateful_nodes are synced but their cost series is not, unlike elastigroups (medium). Added as `stateful_node_costs` (fan-out over `stateful_nodes`; full refresh of the same trailing 30-day window as `elastigroup_costs`).
+- [x] `GET /aws/ec2/group/{groupId}/roll and /roll/{rollId}/status` — deployment (roll) history per elastigroup (medium). Added the roll list as `elastigroup_deployments` (fan-out over `elastigroups`; full refresh). The per-roll `/status` call is left out: it needs a second fan-out level, and the roll list already carries each roll's status and progress.
 - [ ] `GET /mcs/ecs/cluster/{clusterName}/costs` — Ocean ECS cluster cost breakdown, the ECS analogue of elastigroup_costs (medium)
 - [ ] `GET /aws/ec2/group/{groupId}/status and /instanceHealthiness` — current instance membership and health per group (medium)
 - [ ] `GET /azure/compute/statefulNode/cost/daily` — daily aggregated Azure stateful node cost series (medium)
@@ -15345,18 +15345,18 @@ Note: Compared all GET operations in the official OpenAPI specification with the
 
 ## TVMaze — gaps
 
-Today (7): `cast`, `episodes`, `people`, `person_updates`, `seasons`, `show_updates`, `shows`
+Today (9): `cast`, `crew`, `episodes`, `people`, `person_updates`, `schedule`, `seasons`, `show_updates`, `shows`
 
 Diffed against: <https://www.tvmaze.com/api>
 
 - [x] `GET /shows/{id}/episodes` — Episodes are the primary child object of every synced show and the grain most analysis needs (high). Added as `episodes` (fan-out over `shows`, with `specials=1` so specials are included).
 - [x] `GET /shows/{id}/cast` — Cast membership joining the shows and people tables we already sync, including character records (high). Added as `cast` (fan-out over `shows`, keyed on show, person and character).
 - [x] `GET /shows/{id}/seasons` — Lookup table resolving the season IDs that episodes reference (high). Added as `seasons` (fan-out over `shows`). Episodes carry the season number, not the season ID, so join on `show_id` and `number`.
-- [ ] `GET /shows/{id}/crew` — Crew membership with role type, the production-side counterpart of cast (medium)
-- [ ] `GET /people/{id}/castcredits and /people/{id}/crewcredits` — Person-to-show credit history, the reverse of the cast/crew join and the natural entry point when starting from people (medium)
-- [ ] `GET /schedule, /schedule/web, /schedule/full` — Airing schedule by date and country - the time-series view of what is broadcasting (medium)
+- [x] `GET /shows/{id}/crew` — Crew membership with role type, the production-side counterpart of cast (medium). Added as `crew` (fan-out over `shows`, keyed on show, person and role type).
+- [ ] `GET /people/{id}/castcredits and /people/{id}/crewcredits` — Person-to-show credit history, the reverse of the cast/crew join and the natural entry point when starting from people (medium). Skipped: one request per person over the whole people index, and the rows hold only links to the same show relationships that `cast` and `crew` sync.
+- [x] `GET /schedule, /schedule/web, /schedule/full` — Airing schedule by date and country - the time-series view of what is broadcasting (medium). Added as `schedule` from `/schedule/full` (all future episodes for every country and web channel, one request). `/schedule` and `/schedule/web` return one date and country of the same rows; past air dates are in `episodes`.
 - ~~`GET /seasons/{id}/episodes` — Episode listing keyed by season, cheaper than per-show fan-out when seasons are already synced (medium)~~ — skipped: it returns the same rows as `episodes` (`/shows/{id}/episodes?specials=1`) and needs one request per season instead of one per show, so it is not cheaper
-- [ ] `GET /episodes/{id}/guestcast and /episodes/{id}/guestcrew` — Per-episode guest appearance membership not covered by show-level cast (low)
+- [ ] `GET /episodes/{id}/guestcast and /episodes/{id}/guestcrew` — Per-episode guest appearance membership not covered by show-level cast (low). Skipped: needs one request per episode (a two-level fan-out over shows and episodes), and the episode list cannot embed guest cast or crew.
 - [ ] `GET /shows/{id}/akas` — Alternative show titles per country, a lookup for cross-region matching (low)
 - [ ] `GET /shows/{id}/images` — Artwork records with type and resolution metadata (low)
 - [ ] `GET /shows/{id}/alternatelists and /alternatelists/{id}/alternateepisodes` — Alternate episode orderings (DVD, streaming) for shows whose broadcast order differs (low)
