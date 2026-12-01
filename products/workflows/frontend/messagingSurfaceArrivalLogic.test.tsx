@@ -8,6 +8,7 @@ import posthog from 'posthog-js'
 import { Suspense } from 'react'
 
 import { FEATURE_FLAGS } from 'lib/constants'
+import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { sceneLogic } from 'scenes/sceneLogic'
 import { Scene } from 'scenes/sceneTypes'
@@ -38,8 +39,9 @@ function WorkflowsScene(): JSX.Element {
 }
 
 function TransactionalScene(): JSX.Element {
-    useMessagingSurfaceArrival(Scene.Transactional)
-    return <h1>Transactional</h1>
+    const showTransactional = useFeatureFlag('WORKFLOWS_TRANSACTIONAL_EMAIL_API')
+    useMessagingSurfaceArrival(Scene.Transactional, showTransactional)
+    return showTransactional ? <h1>Transactional</h1> : <h1>Not found</h1>
 }
 
 function DashboardsScene(): JSX.Element {
@@ -321,27 +323,29 @@ describe('messagingSurfaceArrivalLogic', () => {
         expect(arrivals()).toEqual([arrival])
     })
 
-    it('keeps the surface when flags change while the next scene loads', async () => {
-        setFlags([])
-        await navigate({ push: urls.workflows('calendar') })
-        let finishLoading = (): void => {}
-        insightsLoads = new Promise((resolve) => {
-            finishLoading = resolve
-        })
-        jest.useFakeTimers()
+    it.each([urls.workflows('calendar'), urls.broadcasts('calendar')])(
+        'keeps the surface when flags change while the next scene loads, from %s',
+        async (calendarUrl) => {
+            setFlags([])
+            await navigate({ push: calendarUrl })
+            let finishLoading = (): void => {}
+            insightsLoads = new Promise((resolve) => {
+                finishLoading = resolve
+            })
+            jest.useFakeTimers()
 
-        act(() => router.actions.push(urls.savedInsights()))
-        setFlags([])
-        act(() => router.actions.push(urls.workflows('calendar')))
-        jest.useRealTimers()
+            act(() => router.actions.push(urls.savedInsights()))
+            setFlags([])
+            act(() => router.actions.push(calendarUrl))
+            jest.useRealTimers()
 
-        await act(async () => {
-            finishLoading()
-            await expectLogic(sceneLogic).toFinishAllListeners()
-        })
-        expect(screen.getByText('Workflows')).toBeInTheDocument()
-        expect(arrivedSurfaces()).toEqual(['calendar'])
-    })
+            await act(async () => {
+                finishLoading()
+                await expectLogic(sceneLogic).toFinishAllListeners()
+            })
+            expect(arrivedSurfaces()).toEqual(['calendar'])
+        }
+    )
 
     it('records transactional once its flag arrives after the scene opened', async () => {
         setFlags([])
@@ -349,6 +353,23 @@ describe('messagingSurfaceArrivalLogic', () => {
 
         setFlags([FEATURE_FLAGS.WORKFLOWS_TRANSACTIONAL_EMAIL_API])
 
+        expect(screen.getByText('Transactional')).toBeInTheDocument()
         expect(arrivals()).toEqual([{ surface: 'transactional', via: 'legacy', flag_enabled: false }])
+    })
+
+    it('records no transactional arrival when its flag arrives as the person leaves', async () => {
+        setFlags([])
+        await navigate({ push: urls.transactional() })
+
+        await act(async () => {
+            featureFlagLogic.actions.setFeatureFlags([FEATURE_FLAGS.WORKFLOWS_TRANSACTIONAL_EMAIL_API], {
+                [FEATURE_FLAGS.WORKFLOWS_TRANSACTIONAL_EMAIL_API]: true,
+            })
+            router.actions.push(urls.dashboards())
+            await expectLogic(sceneLogic).toFinishAllListeners()
+        })
+
+        expect(screen.getByText('Dashboards')).toBeInTheDocument()
+        expect(arrivals()).toEqual([])
     })
 })
