@@ -39,9 +39,9 @@ FIELDS: dict[str, FieldOrTable] = {
     "ci_engine": StringDatabaseField(name="ci_engine", nullable=True),
 }
 
-# ``__SERVICE_NAME__`` is filled in with ``str.replace``, because the ``{8,}`` regex quantifier would
-# collide with f-string braces. Long hex runs and digit runs collapse to ``N`` so that the same
-# failure shares one signature across runs.
+# ``__SERVICE_NAME__`` and ``__FAILED_TEST_PATTERN__`` are filled in with ``str.replace``, because the
+# ``{8,}`` regex quantifier would collide with f-string braces. Long hex runs and digit runs collapse
+# to ``N`` so that the same failure shares one signature across runs.
 _SELECT = """
     SELECT
         `timestamp`,

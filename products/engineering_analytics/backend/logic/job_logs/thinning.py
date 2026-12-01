@@ -9,7 +9,7 @@ import dataclasses
 
 from products.engineering_analytics.backend.logic.job_logs.constants import PYTEST_FAILED_TEST_PATTERN
 
-_PYTEST_FAILED_LINE = re.compile(PYTEST_FAILED_TEST_PATTERN)
+_PYTEST_FAILED_LINE = re.compile(PYTEST_FAILED_TEST_PATTERN, re.ASCII)
 
 # Exact, case-sensitive substrings. Bare ``error`` and ``failed`` are not markers, because logs
 # are full of them (``errortracking`` migrations, ``0 failed`` summaries) and nothing would be thinned.
@@ -52,19 +52,6 @@ def _matches_marker(line: str, markers: tuple[str, ...]) -> bool:
     return any(marker in line for marker in markers)
 
 
-def _cap_selection(selected: list[int], lines: list[str], max_lines: int) -> tuple[list[int], int]:
-    """Cut ``selected`` to ``max_lines`` and return the kept indices with the number of pytest FAILED
-    lines cut. Context lines are cut first, because each FAILED line is one row of the ci_failures view."""
-    failed: list[int] = []
-    context: list[int] = []
-    for index in selected:
-        (failed if _PYTEST_FAILED_LINE.search(lines[index]) else context).append(index)
-    # Keep the end, because the final summary matters more than the first of many failures.
-    kept_failed = failed[-max_lines:]
-    kept_context = context[len(context) - (max_lines - len(kept_failed)) :]
-    return sorted(kept_failed + kept_context), len(failed) - len(kept_failed)
-
-
 def thin_log_lines(text: str, config: ThinningConfig = FAILURE_THINNING) -> list[ThinnedLine]:
     lines = text.splitlines()
     total = len(lines)
@@ -82,7 +69,17 @@ def thin_log_lines(text: str, config: ThinningConfig = FAILURE_THINNING) -> list
     selected = sorted(keep)
     out: list[ThinnedLine] = []
     if len(selected) > config.max_lines:
-        selected, omitted_failed = _cap_selection(selected, lines, config.max_lines)
+        # Each pytest FAILED line is one row of the ci_failures view, so the cap cuts context lines
+        # first, and it never cuts the tail.
+        failed: list[int] = []
+        context: list[int] = []
+        for index in selected:
+            (failed if _PYTEST_FAILED_LINE.search(lines[index]) else context).append(index)
+        # Keep the end, because the final summary matters more than the first of many failures.
+        kept_failed = failed[-(config.max_lines - config.tail_lines) :]
+        context_budget = config.max_lines - len(kept_failed)
+        selected = sorted(kept_failed + context[len(context) - context_budget :])
+        omitted_failed = len(failed) - len(kept_failed)
         if omitted_failed:
             out.append(ThinnedLine(f"... {omitted_failed} of the omitted lines are pytest FAILED lines ...", None))
 
@@ -94,8 +91,6 @@ def thin_log_lines(text: str, config: ThinningConfig = FAILURE_THINNING) -> list
             out.append(ThinnedLine(f"... {index - previous - 1} lines omitted ...", None))
         out.append(ThinnedLine(lines[index], index + 1))
         previous = index
-    if previous is not None and previous < total - 1:
-        out.append(ThinnedLine(f"... {total - previous - 1} lines omitted ...", None))
     return out
 
 
