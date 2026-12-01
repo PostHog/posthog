@@ -321,8 +321,8 @@ class TestMirrorIntegrationRowsBatch(_StubTest):
 
     @parameterized.expand(
         [
-            ("flag_off", None, URL, "not_enrolled"),
-            ("other_kind", ["github"], URL, "not_enrolled"),
+            ("flag_off", None, URL, "dual_write_off"),
+            ("other_kind", ["github"], URL, "dual_write_off"),
             ("no_service_url", ["slack"], "", None),
         ]
     )

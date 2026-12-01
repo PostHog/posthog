@@ -176,9 +176,6 @@ def mirror_integration_row(
     raise self.retry(countdown=delay)
 
 
-NOT_ENROLLED = "not_enrolled"
-
-
 def mirror_rows(
     *,
     team_id: int,
@@ -228,7 +225,7 @@ def mirror_integration_rows_batch(self: Task, team_id: int, kind: str, legacy_id
     if not settings.CREDENTIALS_SERVICE_URL or not legacy_ids:
         return
     if not dual_write_enabled(team_id, kind):
-        MIRROR_ROWS.labels(kind=kind, outcome=NOT_ENROLLED).inc(len(legacy_ids))
+        MIRROR_ROWS.labels(kind=kind, outcome=MirrorOutcome.DUAL_WRITE_OFF.value).inc(len(legacy_ids))
         return
     attempt = self.request.retries
     ids = {"team_id": team_id, "kind": kind, "rows": len(legacy_ids), "attempt": attempt}
