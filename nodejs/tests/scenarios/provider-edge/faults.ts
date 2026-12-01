@@ -102,7 +102,7 @@ export type WebhookAnswer =
     | { kind: 'webhook-ambiguous'; accepted: boolean }
 
 // Postgres itself refuses the insert, so its error, the transaction it fails and the rest of the client's pipeline
-// are the server's own. A writer that is down closes the connection before Postgres reads anything.
+// are the server's own.
 export type PgAnswer = { kind: 'pg-refuse' } | { kind: 'pg-commit-reply-lost' } | { kind: 'pg-writer-down' }
 
 type Answer = SesAnswer | WebhookAnswer | PgAnswer

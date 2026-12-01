@@ -254,6 +254,7 @@ export const pgWriterDown: ValveDefinition = {
     target: z.literal('cyclotron'),
     strandsRunningJobs: false,
     roleExitGraceMs: 5000,
+    restarts: CdpRole.exclude(['cdp-ses-webhooks']).options,
     cyclotronThroughEdge: true,
     apply: ({ environment }) => environment.actuate({ kind: 'edge.fault', rule: ruleOf({ name: 'pg.writer_down' }) }),
 }
