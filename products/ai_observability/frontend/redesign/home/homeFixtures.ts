@@ -1,15 +1,18 @@
 import {
     AIObservabilityInstrumentationCheckEnumApi,
     InstrumentationCheckStatusEnumApi,
+    LatestClusterRunStatusApi,
     TraceMetricBucketSizeApi,
     TraceMetricChangeToneApi,
     TraceMetricChangeUnitApi,
     TraceMetricKeyApi,
     TraceMetricStatusApi,
+    type ClusterRunSummaryApi,
     type EvaluationResultApi,
     type EvaluationsOverviewApi,
     type InstrumentationCheckApi,
     type InstrumentationChecklistApi,
+    type LatestClusterRunApi,
     type TraceMetricsApi,
     type TraceListApi,
     type TraceMetricTileApi,
@@ -340,3 +343,33 @@ export const EVALS_OVERVIEW: EvaluationsOverviewApi = makeEvalsOverview([
     }),
     makeEvalResult({ id: 'eval-paused', name: 'Cites a source', enabled: false, urgencyRank: 5 }),
 ])
+
+export const CLUSTER_RUN: ClusterRunSummaryApi = {
+    id: 'run-2026-11-30',
+    jobName: 'Default - traces',
+    ranAt: '2026-11-30T03:12:00Z',
+    windowStart: '2026-11-23T03:00:00Z',
+    windowEnd: '2026-11-30T03:00:00Z',
+    windowDays: 7,
+    itemsAnalysed: 4000,
+    clusters: [
+        { id: 3, title: 'Refund and billing questions', size: 1120, share: 0.28 },
+        { id: 0, title: 'Password reset help', size: 760, share: 0.19 },
+        { id: 5, title: 'Generating SQL from a question', size: 480, share: 0.12 },
+        { id: 1, title: 'Summarizing long documents', size: 200, share: 0.05 },
+    ],
+}
+
+export const LATEST_CLUSTER_RUN: LatestClusterRunApi = { status: LatestClusterRunStatusApi.Ok, run: CLUSTER_RUN }
+
+export const LATEST_CLUSTER_RUN_NO_TOPICS: LatestClusterRunApi = {
+    status: LatestClusterRunStatusApi.Ok,
+    run: { ...CLUSTER_RUN, clusters: [] },
+}
+
+export const LATEST_CLUSTER_RUN_NOT_SET_UP: LatestClusterRunApi = {
+    status: LatestClusterRunStatusApi.NotSetUp,
+    run: null,
+}
+
+export const LATEST_CLUSTER_RUN_NONE: LatestClusterRunApi = { status: LatestClusterRunStatusApi.NoRun, run: null }
