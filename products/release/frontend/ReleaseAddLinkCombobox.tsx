@@ -66,9 +66,18 @@ export function ReleaseAddLinkCombobox({ row }: { row: ReleaseRow }): JSX.Elemen
     const linkSearchResults = linkSearchFailed ? [] : loadedResults
     const linked = linkedKeys(row, related)
     const candidates = new Map<string, Option>()
+    const suggestedKeys = new Set(linkSuggestions.map((candidate) => candidate.key))
     for (const candidate of [...linkSuggestions, ...linkSearchResults]) {
         if (!linked.has(candidate.key)) {
-            candidates.set(candidate.key, { ...candidate, add: () => addLink(row.id, candidate) })
+            candidates.set(candidate.key, {
+                ...candidate,
+                add: () =>
+                    addLink(
+                        row.id,
+                        candidate,
+                        suggestedKeys.has(candidate.key) ? { group: 'maybe', surface: 'combobox' } : undefined
+                    ),
+            })
         }
     }
     for (const survey of relatedSearch.surveys) {
