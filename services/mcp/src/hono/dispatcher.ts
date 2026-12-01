@@ -56,9 +56,9 @@ import { InstructionsBuilder } from './instructions'
 import { InterviewRecruitment, InterviewRequestError } from './interview-recruitment'
 import { carriesContextHandle } from './mcp-context'
 import { initDurationSeconds, initStepDurationSeconds, initTotal } from './metrics'
+import { servedSkillFilter, type SkillPredicate } from './request-skill-filter'
 import { RequestStateResolver, type ResolvedState } from './request-state-resolver'
 import { ResourceCatalog } from './resource-catalog'
-import { servedSkillFilter, type SkillPredicate } from './served-skill-catalog'
 import { SkillCatalogService } from './skill-catalog-service'
 import {
     getSkill,

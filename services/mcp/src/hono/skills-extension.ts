@@ -3,7 +3,7 @@ import type { ReadResourceResult } from '@modelcontextprotocol/sdk/types.js'
 import { parseFrontmatterFields, type SkillCatalog } from '@/skills/skill-catalog'
 
 import { hashBytes } from './cache/SharedBlobCache'
-import type { SkillPredicate } from './served-skill-catalog'
+import type { SkillPredicate } from './request-skill-filter'
 
 export const SKILLS_EXTENSION_ID = 'io.modelcontextprotocol/skills'
 

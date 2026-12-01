@@ -97,8 +97,8 @@ import {
     resolveSessionKey,
 } from './mcp-context'
 import { toolCallDurationSeconds, toolCallsTotal, toolErrorsTotal, toolResponsesShortenedTotal } from './metrics'
+import { servedSkillCatalog } from './request-skill-filter'
 import type { ResolvedState } from './request-state-resolver'
-import { servedSkillCatalog } from './served-skill-catalog'
 import type { SkillCatalogService } from './skill-catalog-service'
 import type { ToolCatalog } from './tool-catalog'
 
