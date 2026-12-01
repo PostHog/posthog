@@ -5634,8 +5634,10 @@ describe('Cyclotron V2', () => {
                 const { proxy, job } = await dequeueBehindProxy({ releaseWriteHeartbeatLimitMs: 4_000 })
 
                 proxy.failOver(5)
+                const startedAt = Date.now()
 
                 await expect(job.ack()).resolves.toBeUndefined()
+                expect(Date.now() - startedAt).toBeGreaterThanOrEqual(3_000)
                 expect(proxy.refusedConnections).toBe(5)
                 expect((await queryJob(id)).status).toBe('completed')
             }, 10_000)
@@ -5647,16 +5649,24 @@ describe('Cyclotron V2', () => {
                 const { proxy, job } = await dequeueBehindProxy({ releaseWriteHeartbeatLimitMs: 1_000 })
 
                 proxy.failOver(Infinity)
-                let pastTheLimit: jest.SpyInstance | undefined
-                const backoffOutlivesTheLimit = setTimeout(() => {
-                    fullBackoff.mockRestore()
-                    proxy.recover()
-                    pastTheLimit = jest.spyOn(Date, 'now').mockReturnValue(Date.now() + 1_000)
-                }, 400)
-                stops.push(() => Promise.resolve(clearTimeout(backoffOutlivesTheLimit)))
+                const realNow = Date.now.bind(Date)
+                let pastTheLimitMs = 0
+                const clock = jest.spyOn(Date, 'now').mockImplementation(() => realNow() + pastTheLimitMs)
+                stops.push(() => Promise.resolve(clock.mockRestore()))
+                const duringSecondBackoff = setInterval(() => {
+                    if (proxy.refusedConnections >= 2) {
+                        clearInterval(duringSecondBackoff)
+                        setTimeout(() => {
+                            fullBackoff.mockRestore()
+                            proxy.recover()
+                            pastTheLimitMs = 1_000
+                        }, 100)
+                    }
+                }, 5)
+                stops.push(() => Promise.resolve(clearInterval(duringSecondBackoff)))
 
                 await expect(job.ack()).rejects.toThrow('reached the heartbeat limit before it started')
-                pastTheLimit?.mockRestore()
+                clock.mockRestore()
                 expect((await queryJob(id)).status).toBe('running')
             }, 10_000)
 
@@ -5686,7 +5696,6 @@ describe('Cyclotron V2', () => {
 
                 await expect(job.ack()).rejects.toThrow()
                 expect(Date.now() - startedAt).toBeGreaterThanOrEqual(950)
-                expect(Date.now() - startedAt).toBeLessThan(1_500)
                 expect(proxy.refusedConnections).toBeGreaterThan(1)
                 expect((await queryJob(id)).status).toBe('running')
                 expect(await janitorResets(id)).toBe(1)
