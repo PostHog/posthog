@@ -20,6 +20,7 @@ import structlog
 
 from posthog.models.user import User
 from posthog.models.user_integration import slack_link_fits, slack_link_for
+from posthog.organization_offboarding_types import OffboardingResource
 
 from products.mcp_store.backend.agents import (
     BuiltInAgentKey,
@@ -64,6 +65,7 @@ from products.mcp_store.backend.models import (
     MCPServiceAccount,
     MCPServiceAccountServerAccess,
 )
+from products.mcp_store.backend.organization_offboarding import member_mcp_offboarding_resources
 from products.mcp_store.backend.policy import (
     GatewayCaller,
     PolicyContext,
@@ -1158,3 +1160,8 @@ def member_server_hosts(team_id: int, user_id: int) -> list[str]:
             and (host := _installation_host(installation.url))
         }
     )
+
+
+def list_member_offboarding_resources(organization_id: str, user_id: int) -> list[OffboardingResource]:
+    """The member's MCP connections that teammates or agents lose when the member is removed."""
+    return member_mcp_offboarding_resources(organization_id, user_id)

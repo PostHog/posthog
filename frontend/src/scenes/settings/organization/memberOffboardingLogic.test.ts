@@ -325,6 +325,31 @@ describe('memberOffboardingLogic', () => {
         await expectLogic(logic, () => logic.actions.remove()).toDispatchActions(['removeSuccess'])
     })
 
+    it.each([
+        { mcp: false, keys: false, label: null },
+        { mcp: true, keys: false, label: 'I understand the MCP connections above will stop working.' },
+        { mcp: false, keys: true, label: 'I understand the API keys above will stop working.' },
+        { mcp: true, keys: true, label: 'I understand the MCP connections and API keys above will stop working.' },
+    ])('asks to confirm lost access when mcp=$mcp and keys=$keys', async ({ mcp, keys, label }) => {
+        const connection = { ...resources[0], id: 'mcp_shared_connection:1', kind: 'mcp_shared_connection' }
+        useMocks({
+            get: {
+                '/api/organizations/:organization/members/:user/offboarding_preview/': mcp ? [connection] : [],
+                '/api/organizations/:organization/members/:user/scoped_api_keys/': {
+                    has_keys: keys,
+                    has_keys_active_last_week: false,
+                    keys: keys ? [{ name: 'Nightly export', last_used_at: null }] : [],
+                },
+            },
+        })
+        await expectLogic(logic, () => logic.actions.open(MOCK_SECOND_ORGANIZATION_MEMBER)).toFinishAllListeners()
+        await expectLogic(membersLogic).toFinishAllListeners()
+        expect(logic.values.acknowledgementLabel).toEqual(label)
+        logic.actions.setAcknowledged(true)
+        logic.actions.open(MOCK_SECOND_ORGANIZATION_MEMBER)
+        expect(logic.values.acknowledged).toBe(false)
+    })
+
     it('skips the resource review when leaving the organization yourself', async () => {
         useMocks({ get: { '/api/organizations/:organization/members/:user/offboarding_preview/': [] } })
         await expectLogic(logic, () => logic.actions.open(MOCK_DEFAULT_ORGANIZATION_MEMBER)).toFinishAllListeners()

@@ -8,6 +8,7 @@ import {
     DialogFooter,
     DialogHeader,
     DialogTitle,
+    Heading,
     Item,
     ItemActions,
     ItemContent,
@@ -23,10 +24,12 @@ import {
 } from '@posthog/quill'
 
 import { TZLabel } from 'lib/components/TZLabel'
+import { QuillSettingCheckbox } from 'scenes/settings/environment/QuillSettingCheckbox'
 
 import { membersLogic } from '~/models/membersLogic'
 
 import { memberOffboardingLogic } from './memberOffboardingLogic'
+import { QuillMemberOffboardingMcpSection } from './QuillMemberOffboardingMcpSection'
 import { QuillMemberOffboardingResourceSection } from './QuillMemberOffboardingResourceSection'
 import { QuillMemberOffboardingTransferModal } from './QuillMemberOffboardingTransferModal'
 
@@ -41,9 +44,18 @@ export function QuillMemberOffboardingModal({
     disabledReason: string | undefined
     hasResources: boolean
 }): JSX.Element {
-    const { member, resourcesLoading, loadError, removedLoading, publicResources, subscriptions } =
-        useValues(memberOffboardingLogic)
-    const { close, loadResources, remove } = useActions(memberOffboardingLogic)
+    const {
+        member,
+        resourcesLoading,
+        loadError,
+        removedLoading,
+        publicResources,
+        subscriptions,
+        mcpConnections,
+        acknowledged,
+        acknowledgementLabel,
+    } = useValues(memberOffboardingLogic)
+    const { close, loadResources, remove, setAcknowledged } = useActions(memberOffboardingLogic)
     const { scopedApiKeys, scopedApiKeysLoading } = useValues(membersLogic)
 
     return (
@@ -100,20 +112,21 @@ export function QuillMemberOffboardingModal({
                                         disabledReason={disabledReason}
                                     />
                                 )}
+                                {mcpConnections.length > 0 && (
+                                    <QuillMemberOffboardingMcpSection resources={mcpConnections} />
+                                )}
                             </div>
                         ) : null}
                         <QuillMemberOffboardingTransferModal />
                         {!scopedApiKeysLoading && !!scopedApiKeys?.keys.length && (
-                            <div className="flex flex-col gap-2">
-                                <Item tone="warning" size="sm">
-                                    <ItemContent>
-                                        <ItemDescription>
-                                            The following personal API keys will lose access to this organization and
-                                            will stop working immediately. Check any services that depend on them before
-                                            continuing.
-                                        </ItemDescription>
-                                    </ItemContent>
-                                </Item>
+                            <section className="flex flex-col gap-2">
+                                <Heading size="sm" render={<h3 className="m-0" />}>
+                                    Personal API keys
+                                </Heading>
+                                <Text size="xs" render={<p className="m-0 text-warning-foreground" />}>
+                                    These keys will lose access to this organization and stop working immediately. Check
+                                    any services that depend on them before continuing.
+                                </Text>
                                 <Table>
                                     <TableHeader>
                                         <TableRow>
@@ -132,6 +145,15 @@ export function QuillMemberOffboardingModal({
                                         ))}
                                     </TableBody>
                                 </Table>
+                            </section>
+                        )}
+                        {acknowledgementLabel && (
+                            <div className="rounded-md border p-3">
+                                <QuillSettingCheckbox
+                                    label={acknowledgementLabel}
+                                    checked={acknowledged}
+                                    onCheckedChange={setAcknowledged}
+                                />
                             </div>
                         )}
                     </div>
@@ -145,6 +167,9 @@ export function QuillMemberOffboardingModal({
                         loading={removedLoading}
                         disabledReason={
                             disabledReason ||
+                            (acknowledgementLabel && !acknowledged
+                                ? 'Confirm you understand what will stop working'
+                                : undefined) ||
                             (resourcesLoading ? 'Checking shared resources and subscriptions…' : undefined)
                         }
                         onClick={remove}

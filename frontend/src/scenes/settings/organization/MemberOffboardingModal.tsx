@@ -1,6 +1,6 @@
 import { useActions, useValues } from 'kea'
 
-import { LemonBanner, LemonButton, LemonSkeleton, LemonTable } from '@posthog/lemon-ui'
+import { LemonBanner, LemonButton, LemonCheckbox, LemonSkeleton, LemonTable } from '@posthog/lemon-ui'
 
 import { TZLabel } from 'lib/components/TZLabel'
 import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
@@ -11,6 +11,7 @@ import { userLogic } from 'scenes/userLogic'
 import { membersLogic } from '~/models/membersLogic'
 
 import { memberOffboardingLogic } from './memberOffboardingLogic'
+import { MemberOffboardingMcpSection } from './MemberOffboardingMcpSection'
 import { MemberOffboardingResourceSection } from './MemberOffboardingResourceSection'
 import { MemberOffboardingTransferModal } from './MemberOffboardingTransferModal'
 import { QuillMemberOffboardingModal } from './QuillMemberOffboardingModal'
@@ -25,8 +26,11 @@ export function MemberOffboardingModal(): JSX.Element {
         savingResourcesLoading,
         publicResources,
         subscriptions,
+        mcpConnections,
+        acknowledged,
+        acknowledgementLabel,
     } = useValues(memberOffboardingLogic)
-    const { close, loadResources, remove } = useActions(memberOffboardingLogic)
+    const { close, loadResources, remove, setAcknowledged } = useActions(memberOffboardingLogic)
     const { scopedApiKeys, scopedApiKeysLoading } = useValues(membersLogic)
     const { user } = useValues(userLogic)
     const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
@@ -65,6 +69,9 @@ export function MemberOffboardingModal(): JSX.Element {
                         loading={removedLoading}
                         disabledReason={
                             disabledReason ||
+                            (acknowledgementLabel && !acknowledged
+                                ? 'Confirm you understand what will stop working'
+                                : undefined) ||
                             (resourcesLoading ? 'Checking shared resources and subscriptions…' : undefined)
                         }
                         onClick={remove}
@@ -75,7 +82,7 @@ export function MemberOffboardingModal(): JSX.Element {
                 </>
             }
         >
-            <p>
+            <p className="last:mb-0">
                 {isSelf
                     ? 'Are you sure you want to leave this organization? This cannot be undone. If you leave, you will no longer have access to this organization.'
                     : 'The user will no longer have access to this organization.'}
@@ -95,15 +102,17 @@ export function MemberOffboardingModal(): JSX.Element {
                     {subscriptions.length > 0 && (
                         <MemberOffboardingResourceSection resources={subscriptions} kind="subscriptions" />
                     )}
+                    {mcpConnections.length > 0 && <MemberOffboardingMcpSection resources={mcpConnections} />}
                 </div>
             ) : null}
             <MemberOffboardingTransferModal />
             {!scopedApiKeysLoading && !!scopedApiKeys?.keys.length && (
-                <div className="mt-4">
-                    <LemonBanner type="warning" className="mb-2">
-                        The following personal API keys will lose access to this organization and will stop working
-                        immediately. Check any services that depend on them before continuing.
-                    </LemonBanner>
+                <section className="mt-6 space-y-3">
+                    <h3>Personal API keys</h3>
+                    <p className="text-warning">
+                        These keys will lose access to this organization and stop working immediately. Check any
+                        services that depend on them before continuing.
+                    </p>
                     <LemonTable
                         dataSource={scopedApiKeys.keys}
                         columns={[
@@ -116,7 +125,18 @@ export function MemberOffboardingModal(): JSX.Element {
                             },
                         ]}
                     />
-                </div>
+                </section>
+            )}
+            {acknowledgementLabel && (
+                <LemonCheckbox
+                    className="mt-6"
+                    bordered
+                    fullWidth
+                    checked={acknowledged}
+                    onChange={setAcknowledged}
+                    label={acknowledgementLabel}
+                    data-attr="org-member-offboarding-acknowledge"
+                />
             )}
         </LemonModal>
     )

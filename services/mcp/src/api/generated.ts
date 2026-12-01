@@ -75216,6 +75216,8 @@ export namespace Schemas {
      * * `recording` - Session recording
      * * `subscription` - Subscription
      * * `alert` - Alert
+     * * `mcp_shared_connection` - Shared MCP connection
+     * * `mcp_agent_grant` - MCP connection shared with an agent
      */
     export type MemberOffboardingResourceKindEnum = typeof MemberOffboardingResourceKindEnum[keyof typeof MemberOffboardingResourceKindEnum];
 
@@ -75227,6 +75229,8 @@ export namespace Schemas {
       Recording: 'recording',
       Subscription: 'subscription',
       Alert: 'alert',
+      McpSharedConnection: 'mcp_shared_connection',
+      McpAgentGrant: 'mcp_agent_grant',
     } as const;
 
     export interface MemberOffboardingResource {
@@ -75234,14 +75238,16 @@ export namespace Schemas {
       id: string;
       /** Identifier accepted by the resource’s own API. */
       resource_id: string;
-      /** The kind of public object or automated delivery.
+      /** The kind of public object, automated delivery, or MCP connection others rely on.
        *
        * * `dashboard` - Dashboard
        * * `insight` - Insight
        * * `notebook` - Notebook
        * * `recording` - Session recording
        * * `subscription` - Subscription
-       * * `alert` - Alert */
+       * * `alert` - Alert
+       * * `mcp_shared_connection` - Shared MCP connection
+       * * `mcp_agent_grant` - MCP connection shared with an agent */
       kind: MemberOffboardingResourceKindEnum;
       /** The resource's display name. */
       name: string;
@@ -75264,6 +75270,21 @@ export namespace Schemas {
          * @nullable
          */
       destination?: string | null;
+      /**
+         * Name of the agent that uses this MCP connection. Set only for MCP agent grants.
+         * @nullable
+         */
+      agent_name?: string | null;
+      /**
+         * URL of the MCP server. Set only for MCP connections.
+         * @nullable
+         */
+      server_url?: string | null;
+      /**
+         * Brand domain for the MCP server's logo. Empty for custom servers. Set only for MCP connections.
+         * @nullable
+         */
+      icon_domain?: string | null;
       /** Whether all active public links require a password. */
       password_protected: boolean;
       /**

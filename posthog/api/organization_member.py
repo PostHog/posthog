@@ -160,6 +160,8 @@ class MemberOffboardingResourceKind(TextChoices):
     RECORDING = "recording", "Session recording"
     SUBSCRIPTION = "subscription", "Subscription"
     ALERT = "alert", "Alert"
+    MCP_SHARED_CONNECTION = "mcp_shared_connection", "Shared MCP connection"
+    MCP_AGENT_GRANT = "mcp_agent_grant", "MCP connection shared with an agent"
 
 
 class MemberOffboardingResourceSerializer(serializers.Serializer):
@@ -167,7 +169,7 @@ class MemberOffboardingResourceSerializer(serializers.Serializer):
     resource_id = serializers.CharField(help_text="Identifier accepted by the resource’s own API.")
     kind = serializers.ChoiceField(
         choices=MemberOffboardingResourceKind.choices,
-        help_text="The kind of public object or automated delivery.",
+        help_text="The kind of public object, automated delivery, or MCP connection others rely on.",
     )
     name = serializers.CharField(help_text="The resource's display name.")
     team_id = serializers.IntegerField(help_text="Project containing the resource.")
@@ -180,6 +182,21 @@ class MemberOffboardingResourceSerializer(serializers.Serializer):
     )
     destination = serializers.CharField(
         required=False, allow_null=True, help_text="Subscription recipients, Slack channels, or safe webhook host."
+    )
+    agent_name = serializers.CharField(
+        required=False,
+        allow_null=True,
+        help_text="Name of the agent that uses this MCP connection. Set only for MCP agent grants.",
+    )
+    server_url = serializers.CharField(
+        required=False,
+        allow_null=True,
+        help_text="URL of the MCP server. Set only for MCP connections.",
+    )
+    icon_domain = serializers.CharField(
+        required=False,
+        allow_null=True,
+        help_text="Brand domain for the MCP server's logo. Empty for custom servers. Set only for MCP connections.",
     )
     password_protected = serializers.BooleanField(help_text="Whether all active public links require a password.")
     url = serializers.CharField(allow_null=True, help_text="Project-scoped path to open the resource in PostHog.")

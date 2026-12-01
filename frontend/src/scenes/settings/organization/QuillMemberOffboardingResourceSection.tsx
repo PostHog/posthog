@@ -2,7 +2,16 @@ import type { ColumnDef, RowSelectionState } from '@tanstack/react-table'
 import { useActions, useValues } from 'kea'
 import { useState } from 'react'
 
-import { IconBell, IconDashboard, IconGraph, IconLetter, IconLock, IconNotebook, IconRewindPlay } from '@posthog/icons'
+import {
+    IconBell,
+    IconDashboard,
+    IconGraph,
+    IconLetter,
+    IconLock,
+    IconNotebook,
+    IconPlug,
+    IconRewindPlay,
+} from '@posthog/icons'
 import {
     Button,
     DataTable,
@@ -39,6 +48,8 @@ const RESOURCE_ICONS = {
     recording: <IconRewindPlay />,
     subscription: <IconBell />,
     alert: <IconBell />,
+    mcp_shared_connection: <IconPlug />,
+    mcp_agent_grant: <IconPlug />,
 }
 
 function ResourceKindIcon({ resource }: { resource: MemberOffboardingResourceApi }): JSX.Element {

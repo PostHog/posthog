@@ -1,7 +1,16 @@
 import { useActions, useValues } from 'kea'
 import { useState } from 'react'
 
-import { IconDashboard, IconGraph, IconLock, IconNotebook, IconRewindPlay, IconBell, IconLetter } from '@posthog/icons'
+import {
+    IconDashboard,
+    IconGraph,
+    IconLock,
+    IconNotebook,
+    IconRewindPlay,
+    IconBell,
+    IconLetter,
+    IconPlug,
+} from '@posthog/icons'
 import { LemonButton, LemonSwitch, LemonTable } from '@posthog/lemon-ui'
 
 import { TZLabel } from 'lib/components/TZLabel'
@@ -28,6 +37,8 @@ const RESOURCE_ICONS = {
     recording: <IconRewindPlay />,
     subscription: <IconBell />,
     alert: <IconBell />,
+    mcp_shared_connection: <IconPlug />,
+    mcp_agent_grant: <IconPlug />,
 }
 
 export function MemberOffboardingResourceSection({
