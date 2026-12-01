@@ -90,18 +90,12 @@ ON CONFLICT (message_id) DO UPDATE
    SET state = 'attempt_started', attempt_token = EXCLUDED.attempt_token, unknown_by = NULL, failed_reason = NULL,
        job_id = EXCLUDED.job_id, attempt_started_at = EXCLUDED.attempt_started_at,
        deadline_at = EXCLUDED.deadline_at, settled_at = NULL,
-       attempts = CASE WHEN d.expires_at <= NOW()
-                            OR (d.job_id = EXCLUDED.job_id AND d.attempt_started_at < (SELECT created FROM job))
-                       THEN 1 ELSE LEAST(d.attempts + 1, 32767) END,
-       provider_message_id = CASE WHEN d.expires_at <= NOW()
-                            OR (d.job_id = EXCLUDED.job_id AND d.attempt_started_at < (SELECT created FROM job))
-                                  THEN NULL ELSE d.provider_message_id END,
+       attempts = CASE WHEN d.expires_at <= NOW() THEN 1 ELSE LEAST(d.attempts + 1, 32767) END,
+       provider_message_id = CASE WHEN d.expires_at <= NOW() THEN NULL ELSE d.provider_message_id END,
        expires_at = GREATEST(d.expires_at, EXCLUDED.expires_at)
  WHERE d.state = 'not_sent'
-    OR (d.expires_at <= NOW() AND d.job_id <> EXCLUDED.job_id)
-    OR (d.job_id = EXCLUDED.job_id
-        AND d.attempt_started_at < (SELECT created FROM job)
-        AND (d.expires_at <= NOW() OR d.state <> 'attempt_started'))
+    OR (d.expires_at <= NOW()
+        AND (d.job_id <> EXCLUDED.job_id OR d.attempt_started_at < (SELECT created FROM job)))
     OR (d.state = 'attempt_started' AND d.attempt_token = ANY($7::uuid[]))
 RETURNING message_id`
 
@@ -119,8 +113,8 @@ SELECT state, attempt_token, provider_message_id, failed_reason,
        deadline_at + make_interval(secs => $2::float8 / 1000) <= NOW() AS observable
   FROM cyclotron_email_deliveries
  WHERE message_id = $1
-   AND ((job_id = $3 AND attempt_started_at >= (SELECT created FROM cyclotron_jobs WHERE id = $3))
-        OR (expires_at > NOW() AND (job_id <> $3 OR state = 'attempt_started')))`
+   AND (expires_at > NOW()
+        OR (job_id = $3 AND attempt_started_at >= (SELECT created FROM cyclotron_jobs WHERE id = $3)))`
 
 const OBSERVER_UNKNOWN_SQL = `
 UPDATE cyclotron_email_deliveries
