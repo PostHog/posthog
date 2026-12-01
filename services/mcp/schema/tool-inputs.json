@@ -3444,7 +3444,7 @@
                     "type": "boolean"
                 }
             },
-            "description": "Full release-condition object. It replaces the stored filters, so read the flag first and send every condition you want to keep. The tool description covers condition_id and group targeting."
+            "description": "Full release-condition object. It replaces the stored filters, so read the flag first and send every condition you want to keep. The tool description covers condition_id and group targeting. If a save is refused because a cohort has an event-based condition, has realtime off or isn't ready, follow `cohorts-set-realtime`."
         },
         "UsageMetricFiltersSchema": {
             "anyOf": [

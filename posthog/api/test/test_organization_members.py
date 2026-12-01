@@ -34,8 +34,8 @@ class TestOrganizationMembersAPI(APIBaseTest, QueryMatchingTest):
         self.assertEqual(response_data[0]["user"]["uuid"], str(instance.user.uuid))
         self.assertEqual(response_data[0]["user"]["first_name"], instance.user.first_name)
         self.assertEqual(
-            {item["user"]["uuid"] for item in response_data},
-            {str(self.user.uuid), str(member.uuid)},
+            {item["user"]["uuid"]: item["user"]["type"] for item in response_data},
+            {str(self.user.uuid): UserType.HUMAN, str(member.uuid): UserType.HUMAN},
         )
 
     # def test_list_organization_members_is_not_nplus1(self):
@@ -473,6 +473,7 @@ class TestOrganizationMembersAPI(APIBaseTest, QueryMatchingTest):
                     "id": user.id,
                     "uuid": str(user.uuid),
                     "distinct_id": str(user.distinct_id),
+                    "type": UserType.HUMAN,
                     "first_name": user.first_name,
                     "last_name": user.last_name,
                     "email": user.email,
