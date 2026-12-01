@@ -9,6 +9,10 @@ pub const DEFAULT_QUERY_OFFSET: i64 = 0;
 pub const SEARCH_TRIGGER_WORD: &str = "latest";
 pub const SEARCH_SCREEN_WORD: &str = "initial";
 
+// The columns a caller may name in `search_fields`. Each one is written into the query as a column,
+// so a name outside this list is dropped rather than trusted.
+pub const SEARCHABLE_FIELDS: [&str; 2] = ["name", "property_type"];
+
 pub const PROP_DEFS_METADATA_TABLE: &str = "event_definitions_propertydefinitionmetadata";
 pub const PROPERTY_DEFS_TABLE: &str = "posthog_propertydefinition";
 pub const EVENT_PROPERTY_TABLE: &str = "posthog_eventproperty";
