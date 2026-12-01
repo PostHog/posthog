@@ -394,7 +394,7 @@ export class HogFlowExecutorService {
 
             // Here we could be continuing the hog function side of things?
             result = await this.executeCurrentAction(nextInvocation, {
-                hogExecutorOptions: { startsDequeue: result === null },
+                hogExecutorOptions: { isFirstActionInDequeue: result === null },
             })
 
             if (result.finished) {
