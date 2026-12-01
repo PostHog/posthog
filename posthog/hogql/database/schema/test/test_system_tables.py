@@ -1,3 +1,4 @@
+import re
 import json
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -1832,6 +1833,21 @@ class TestSystemTablesReplayScannersSweepState(NonAtomicBaseTest):
 
         assert joined.results == ([(scanner.pk, 11, swept_at)] if created_by_user else [])
         assert direct.results == ([(scanner.pk, 11)] if created_by_user else [])
+
+    @parameterized.expand([("main_environment", False), ("child_environment", True)])
+    def test_the_sweep_state_read_is_bounded_to_the_project_in_postgres(self, _name, from_child):
+        # The scanner predicate runs in ClickHouse, so an unbounded read would fetch every project's rows first.
+        team = self.child_team if from_child else self.team
+
+        response = execute_hogql_query("SELECT last_swept_at FROM system.replay_scanners", team=team, user=self.user)
+
+        assert response.clickhouse is not None
+        read = re.search(
+            r"WHERE team_id = (\d+)\) AS system___replay_scanner_sweep_states",
+            response.clickhouse,
+        )
+        assert read is not None, response.clickhouse
+        assert int(read.group(1)) == self.team.pk
 
     def test_sweep_state_table_returns_only_the_queried_team_rows(self):
         main = self._scanner_with_sweep_state(self.team, "main", 11, datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC))

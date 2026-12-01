@@ -1924,6 +1924,16 @@ session_recordings: PostgresTable = PostgresTable(
 )
 
 
+def _main_environment_id(context: HogQLContext) -> int:
+    """The team id that project-level rows are stored under: the parent's for a child environment, else the team's own."""
+    if context.team is not None:
+        return int(context.team.parent_team_id or context.team.pk)
+    from posthog.models.scoping.manager import resolve_effective_team_id  # noqa: PLC0415
+
+    assert context.team_id is not None
+    return resolve_effective_team_id(context.team_id)
+
+
 class _ReplayScannerScopedPostgresTable(PostgresTable, DANGEROUS_NoTeamIdCheckTable):
     """The sweep-state row carries the project's main environment as `team_id`, not the scanner's own team.
 
@@ -1933,6 +1943,13 @@ class _ReplayScannerScopedPostgresTable(PostgresTable, DANGEROUS_NoTeamIdCheckTa
     """
 
     predicates: list[Expr] = [parse_expr("scanner_id IN (SELECT id FROM system.replay_scanners)")]
+
+    def to_printed_clickhouse(self, context: HogQLContext) -> str:
+        table = super().to_printed_clickhouse(context)
+        if context.team_id is None:
+            return table
+        # The predicate above runs in ClickHouse, so without this the Postgres read fetches every project's rows.
+        return f"(SELECT * FROM {table} WHERE team_id = {_main_environment_id(context)})"
 
     def creator_owned_object_ids(
         self, user_access_control: "UserAccessControl", team_id: Optional[int], candidate_ids: Optional[frozenset[str]]
