@@ -18,8 +18,21 @@ describe('Error tracking alert creation', () => {
     it('retries only failed destinations without creating another alert', async () => {
         const payloads: ErrorTrackingPlatformAlertConfigurationCreateApi[] = []
         const destinationRequests: string[] = []
+        let hasSavedDestination = false
         useMocks({
-            get: { '/api/projects/:team_id/platform_alerts/': { count: 0, next: null, previous: null, results: [] } },
+            get: {
+                '/api/projects/:team_id/platform_alerts/': () => [
+                    200,
+                    {
+                        count: payloads.length,
+                        next: null,
+                        previous: null,
+                        results: payloads.length
+                            ? [{ ...ISSUE_ALERT, destination_types: hasSavedDestination ? ['webhook'] : [] }]
+                            : [],
+                    },
+                ],
+            },
             post: {
                 '/api/projects/:team_id/platform_alerts/': async ({ request }) => {
                     payloads.push((await request.json()) as ErrorTrackingPlatformAlertConfigurationCreateApi)
@@ -28,7 +41,11 @@ describe('Error tracking alert creation', () => {
                 '/api/projects/:team_id/platform_alerts/:alert_id/destinations/': async ({ params, request }) => {
                     const { webhook_url } = (await request.json()) as { webhook_url: string }
                     destinationRequests.push(`${params.alert_id}:${webhook_url}`)
-                    return destinationRequests.length === 2 ? [400, { detail: 'Could not connect' }] : [201, {}]
+                    if (destinationRequests.length === 2) {
+                        return [400, { detail: 'Could not connect' }]
+                    }
+                    hasSavedDestination = true
+                    return [201, {}]
                 },
             },
         })
@@ -73,7 +90,10 @@ describe('Error tracking alert creation', () => {
             })
 
             await expectLogic(editor, () => editor.actions.submitAlertForm()).toFinishAllListeners()
-            expect(list.values.alerts?.map(({ id }) => id)).toEqual([ISSUE_ALERT.id])
+            await expectLogic(list).toFinishAllListeners()
+            expect(list.values.alerts?.map(({ id, destination_types }) => ({ id, destination_types }))).toEqual([
+                { id: ISSUE_ALERT.id, destination_types: ['webhook'] },
+            ])
             expect(editor.values.saveError).toContain('some destinations were not added')
             expect(list.values.modal).toEqual({ kind: 'editor', alert: null })
 

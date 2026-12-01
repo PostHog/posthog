@@ -21,6 +21,7 @@ import {
 import { LinkPrimitive } from 'lib/lemon-ui/Link'
 import { urls } from 'scenes/urls'
 
+import { PlatformAlertDestinationIcons } from 'products/alerts_platform/frontend/PlatformAlertDestinationIcons'
 import { configurationStatus } from 'products/alerts_platform/frontend/platformAlertFormat'
 import { PlatformAlertStateLabel } from 'products/alerts_platform/frontend/PlatformAlertStateLabel'
 
@@ -89,6 +90,10 @@ export function QuillErrorTrackingAlertsList({
                                     </ItemDescription>
                                 </ItemContent>
                                 <ItemActions className="flex-wrap">
+                                    <PlatformAlertDestinationIcons
+                                        types={alert.destination_types}
+                                        enabled={alert.enabled}
+                                    />
                                     <PlatformAlertStateLabel status={configurationStatus(alert)} />
                                     <Switch
                                         checked={alert.enabled}

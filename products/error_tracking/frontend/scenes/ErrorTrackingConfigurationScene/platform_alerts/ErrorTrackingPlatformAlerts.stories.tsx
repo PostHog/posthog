@@ -26,7 +26,7 @@ const enabledAndDisabled = {
     next: null,
     previous: null,
     results: [
-        ISSUE_ALERT,
+        { ...ISSUE_ALERT, destination_types: ['slack', 'webhook', 'email', 'in_app'] },
         { ...ISSUE_ALERT, id: '0192a5b0-0000-7000-8000-000000000002', name: 'API issues', enabled: false },
     ],
 }
