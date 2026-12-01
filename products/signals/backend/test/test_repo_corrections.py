@@ -9,6 +9,8 @@ from django.utils import timezone
 from asgiref.sync import async_to_sync
 from parameterized import parameterized
 
+from posthog.models.integration import Integration
+
 from products.signals.backend.agent_runtime import DEFAULT_RUNTIME
 from products.signals.backend.artefact_schemas import Dismissal
 from products.signals.backend.models import ArtefactAttribution, SignalReport, SignalReportArtefact
@@ -112,6 +114,39 @@ class TestRepoCorrections(BaseTest):
 
 
 class TestSelectRepositoryPassesCorrections(BaseTest):
+    def test_large_private_discovery_grant_keeps_its_source_and_excludes_public_targets(self) -> None:
+        private = [f"example/repo-{index:03d}" for index in range(501)]
+        source = private[-1]
+        Integration.objects.create(
+            team=self.team,
+            kind="github",
+            integration_id="321",
+            config={"installation_id": 321},
+            repository_cache=[
+                {"id": index, "full_name": repo, "name": repo.split("/")[1], "private": repo != "example/public"}
+                for index, repo in enumerate(["example/public", *private], start=1)
+            ],
+            repository_cache_updated_at=timezone.now(),
+        )
+        report = SignalReport.objects.create(team=self.team)
+        scope = select_repo.repository_discovery_scope(self.team.id, str(report.pk), [], source)
+        allowed = select_repo.discovery_candidates(self.team.id, scope)
+        assert scope.require_private_destination
+        assert len(allowed) == 500
+        assert source in allowed
+        assert "example/public" not in allowed
+
+    def test_implementation_selector_retries_transient_sandbox_failure(self) -> None:
+        error = SandboxRunFailed("Temporarily unavailable", error_type="ProcessTaskTransientError")
+        with (
+            patch.object(select_repo, "resolve_team_github_integration"),
+            patch.object(select_repo, "select_repository", new=AsyncMock(side_effect=error)),
+            self.assertRaises(SandboxRunFailed),
+        ):
+            async_to_sync(select_repo.select_repository_for_team)(
+                self.team.id, self.user.id, "context", candidates=["example/app"]
+            )
+
     @parameterized.expand(
         [
             ("invalid_output", ValueError("Invalid selection output")),
