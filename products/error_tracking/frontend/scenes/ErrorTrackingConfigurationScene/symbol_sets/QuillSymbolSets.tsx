@@ -74,6 +74,7 @@ export function QuillSymbolSets(): JSX.Element {
             id: 'ref',
             header: 'Reference',
             enableSorting: false,
+            meta: { expand: true },
             cell: ({ row }) => (
                 <div className="max-w-50 truncate rtl" title={row.original.ref} translate="no">
                     {row.original.ref}
@@ -162,7 +163,7 @@ export function QuillSymbolSets(): JSX.Element {
     ]
 
     return (
-        <div className="flex flex-col gap-2">
+        <div data-quill className="@container flex flex-col gap-2">
             <Text size="xs" render={<p className="m-0" />}>
                 Source maps are required to demangle any minified code in your exception stack traces. PostHog
                 automatically retrieves source maps where possible.
@@ -254,6 +255,8 @@ export function QuillSymbolSets(): JSX.Element {
                         columns={columns}
                         data={symbolSets}
                         fullWidth
+                        size="sm"
+                        className="[&_td[data-expand]]:max-w-0 @max-2xl:[&_:is(th,td)]:px-1.5"
                         selectable
                         getRowId={(symbolSet) => symbolSet.id}
                         rowSelection={Object.fromEntries(selectedSymbolSetIds.map((id: string) => [id, true]))}

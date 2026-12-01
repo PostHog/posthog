@@ -53,6 +53,7 @@ const COLUMNS: DataTableProps<ErrorTrackingRelease, unknown>['columns'] = [
     {
         id: 'version',
         header: 'Version',
+        meta: { expand: true },
         cell: ({ row }) => (
             <div className="max-w-50 truncate" title={row.original.version} translate="no">
                 {row.original.version}
@@ -123,7 +124,7 @@ export function QuillReleases(): JSX.Element {
     const initialLoading = releaseResponseLoading && releases.length === 0
 
     return (
-        <div className="flex flex-col gap-2">
+        <div data-quill className="flex flex-col gap-2">
             <Text size="xs" render={<p className="m-0" />}>
                 Releases are versions of your application that have been deployed. They are automatically created when
                 you upload sourcemaps to PostHog.
@@ -147,6 +148,9 @@ export function QuillReleases(): JSX.Element {
                         columns={COLUMNS}
                         data={releases}
                         fullWidth
+                        size="sm"
+                        getRowId={(release) => release.id}
+                        className="[&_td[data-expand]]:max-w-0"
                         empty={
                             <Empty>
                                 <EmptyHeader>
