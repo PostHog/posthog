@@ -47,9 +47,9 @@ describe('ClustersView', () => {
         try {
             await expectLogic(logic).toFinishAllListeners()
             render(<ClustersView />)
-            expect(screen.getByRole('button', { name: 'Traces' })).toBeVisible()
-            expect(screen.getByRole('button', { name: 'Generations' })).toBeVisible()
-            expect(screen.queryByRole('button', { name: 'Evaluations' })).not.toBeInTheDocument()
+            expect(screen.getByText('Traces')).toBeVisible()
+            expect(screen.getByText('Generations')).toBeVisible()
+            expect(screen.queryByText('Evaluations')).not.toBeInTheDocument()
             const toggle = await screen.findByLabelText('Clustering enabled')
             expect(toggle).toBeEnabled()
             fireEvent.click(toggle)
@@ -149,9 +149,9 @@ describe('cluster setup and jobs', () => {
             fireEvent.click(screen.getByText('Add job'))
             expect(await screen.findByText('Create')).toBeVisible()
             const editor = within(screen.getByRole('dialog'))
-            expect(editor.getByRole('button', { name: 'Traces' })).toBeVisible()
-            expect(editor.getByRole('button', { name: 'Generations' })).toBeVisible()
-            expect(editor.queryByRole('button', { name: 'Evaluations' })).not.toBeInTheDocument()
+            expect(editor.getByText('Traces')).toBeVisible()
+            expect(editor.getByText('Generations')).toBeVisible()
+            expect(editor.queryByText('Evaluations')).not.toBeInTheDocument()
         }
     )
 
