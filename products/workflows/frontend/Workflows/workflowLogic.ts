@@ -550,6 +550,7 @@ export interface workflowLogicValues {
     hasUnsavedChanges: boolean
     hogFunctionTemplatesById: Record<string, HogFunctionTemplateType>
     hogFunctionTemplatesByIdLoading: boolean
+    hogFunctionTemplatesByIdSource: Record<string, HogFunctionTemplateType>
     isAutoSave: boolean
     isAutoSavePending: boolean
     isRowScopedTrigger: boolean
@@ -698,14 +699,10 @@ export interface workflowLogicActions {
         errorObject?: any
     }
     loadMissingHogFunctionTemplatesSuccess: (
-        hogFunctionTemplatesById: {
-            [x: string]: HogFunctionTemplateType
-        },
+        hogFunctionTemplatesById: Record<string, HogFunctionTemplateType>,
         payload?: string[]
     ) => {
-        hogFunctionTemplatesById: {
-            [x: string]: HogFunctionTemplateType
-        }
+        hogFunctionTemplatesById: Record<string, HogFunctionTemplateType>
         payload?: string[]
     }
     loadWorkflow: () => any
@@ -4207,7 +4204,7 @@ export const workflowLogic = kea<workflowLogicType>([
             },
         ],
     })),
-    lazyLoaders(({ values }) => ({
+    lazyLoaders(() => ({
         hogFunctionTemplatesById: [
             {} as Record<string, HogFunctionTemplateType>,
             {
@@ -4224,7 +4221,7 @@ export const workflowLogic = kea<workflowLogicType>([
                         {} as Record<string, HogFunctionTemplateType>
                     )
 
-                    return { ...values.hogFunctionTemplatesById, ...allTemplatesById }
+                    return allTemplatesById
                 },
                 // The list stops at one page, so a step whose template sorts past it would read as "Template not found".
                 loadMissingHogFunctionTemplates: async (templateIds: string[]) => {
@@ -4239,7 +4236,7 @@ export const workflowLogic = kea<workflowLogicType>([
                             })
                         )
                     )
-                    const added = { ...values.hogFunctionTemplatesById }
+                    const added: Record<string, HogFunctionTemplateType> = {}
                     for (const template of fetched) {
                         if (template) {
                             added[template.id] = template
@@ -4303,6 +4300,19 @@ export const workflowLogic = kea<workflowLogicType>([
         },
     })),
     reducers({
+        hogFunctionTemplatesByIdSource: [
+            {} as Record<string, HogFunctionTemplateType>,
+            {
+                loadHogFunctionTemplatesByIdSuccess: (state, { hogFunctionTemplatesById }) => ({
+                    ...state,
+                    ...hogFunctionTemplatesById,
+                }),
+                loadMissingHogFunctionTemplatesSuccess: (state, { hogFunctionTemplatesById }) => ({
+                    ...state,
+                    ...hogFunctionTemplatesById,
+                }),
+            },
+        ],
         aiEmailDraftApplied: [
             false,
             {
@@ -5301,8 +5311,8 @@ export const workflowLogic = kea<workflowLogicType>([
                     )
                 ),
             ]
-            if (missing.length) {
-                actions.loadMissingHogFunctionTemplates(missing)
+            for (const templateId of missing) {
+                actions.loadMissingHogFunctionTemplates([templateId])
             }
         },
         loadWorkflowSuccess: async ({ originalWorkflow }, _, __, previousState) => {
@@ -5314,8 +5324,8 @@ export const workflowLogic = kea<workflowLogicType>([
                     )
                 ),
             ]
-            if (missingTemplates.length) {
-                actions.loadMissingHogFunctionTemplates(missingTemplates)
+            for (const templateId of missingTemplates) {
+                actions.loadMissingHogFunctionTemplates([templateId])
             }
             const previousSaveBaseline =
                 (cache.lastSavedWorkflow as HogFlow | undefined) ?? selectors.originalWorkflow(previousState)

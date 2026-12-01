@@ -181,7 +181,7 @@ const slackStepMocks = (): Parameters<typeof useMocks>[0] => ({
     },
 })
 
-async function renderSlackStep(): Promise<ReturnType<typeof render>> {
+function renderSlackStep(): ReturnType<typeof render> {
     initKeaTests()
     featureFlagLogic.mount()
     featureFlagLogic.actions.setFeatureFlags([FEATURE_FLAGS.WORKFLOW_SLACK_DM_TEAM_MEMBER_ACTION], {
@@ -190,7 +190,6 @@ async function renderSlackStep(): Promise<ReturnType<typeof render>> {
     const props = { id: SLACK_WORKFLOW_ID }
     logic = workflowLogic(props)
     logic.mount()
-    await expectLogic(logic).toDispatchActions(['loadWorkflowSuccess'])
     const editorLogic = hogFlowEditorLogic(props)
     editorLogic.mount()
     editorLogic.actions.setSelectedNodeId(SLACK_NODE_ID)
@@ -254,7 +253,7 @@ describe('HogFlowEditorPanelBuildDetail', () => {
 
     it('switching a Slack step to a team member shows the recipient field and drops the channel step output rows', async () => {
         useMocks(slackStepMocks())
-        await renderSlackStep()
+        renderSlackStep()
         await screen.findByText(/Channel to post to/, {}, { timeout: 5000 })
         fireEvent.click(screen.getByText('Output variables'))
         expect(screen.getByText('slack_ts')).toBeInTheDocument()

@@ -1,8 +1,12 @@
+import { waitFor } from '@testing-library/react'
 import { expectLogic } from 'kea-test-utils'
 import posthog from 'posthog-js'
 
+import api from 'lib/api'
+
 import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
+import { HogFunctionTemplateType } from '~/types'
 
 import { workflowLogic } from './workflowLogic'
 
@@ -14,7 +18,7 @@ describe('workflowLogic load errors', () => {
     })
 
     afterEach(() => {
-        captureException.mockRestore()
+        jest.restoreAllMocks()
     })
 
     it.each([
@@ -72,6 +76,15 @@ describe('workflowLogic load errors', () => {
         ])
     })
 
+    const templateIds = (logic: ReturnType<typeof workflowLogic.build>): string[] =>
+        Object.keys(logic.values.hogFunctionTemplatesById).sort()
+
+    const functionStep = (id: string, templateId: string): Record<string, unknown> => ({
+        id,
+        type: 'function',
+        config: { template_id: templateId, inputs: {} },
+    })
+
     it('keeps the template a step switched to when the template list answers after it', async () => {
         let answerList: () => void = () => {}
         const listAnswered = new Promise<void>((resolve) => (answerList = resolve))
@@ -81,13 +94,7 @@ describe('workflowLogic load errors', () => {
                 '/api/environments/:team_id/hog_flows/:id/': {
                     id: 'slack-workflow',
                     name: 'Slack',
-                    actions: [
-                        {
-                            id: 'slack',
-                            type: 'function',
-                            config: { template_id: 'template-slack', inputs: {} },
-                        },
-                    ],
+                    actions: [functionStep('slack', 'template-slack')],
                 },
                 '/api/projects/:team_id/hog_function_templates/': async () => {
                     await listAnswered
@@ -107,37 +114,75 @@ describe('workflowLogic load errors', () => {
         initKeaTests()
         const logic = workflowLogic({ id: 'slack-workflow' })
         logic.mount()
-        await expectLogic(logic).toDispatchActions(['loadWorkflowSuccess'])
+        await waitFor(() => expect(logic.values.workflow.actions).toHaveLength(1))
 
-        const slackStep = logic.values.workflow.actions.find((action) => action.id === 'slack')!
+        const slackStep = logic.values.workflow.actions[0]
         logic.actions.setWorkflowAction('slack', {
             ...slackStep,
             config: { template_id: 'template-posthog-slack-dm-team-member', inputs: {} },
         } as typeof slackStep)
-        await expectLogic(logic).toDispatchActions(['loadMissingHogFunctionTemplatesSuccess'])
+        await waitFor(() => expect(templateIds(logic)).toEqual(['template-posthog-slack-dm-team-member']))
         answerList()
 
-        await expectLogic(logic)
-            .toDispatchActions(['loadHogFunctionTemplatesByIdSuccess'])
-            .toMatchValues({
-                hogFunctionTemplatesById: expect.objectContaining({
-                    'template-slack': expect.objectContaining({ name: 'Slack' }),
-                    'template-posthog-slack-dm-team-member': expect.objectContaining({
-                        name: 'Message team member on Slack',
-                    }),
-                }),
-            })
+        await waitFor(() =>
+            expect(templateIds(logic)).toEqual(['template-posthog-slack-dm-team-member', 'template-slack'])
+        )
+    })
+
+    it('keeps both templates when two steps switch to templates the list leaves out', async () => {
+        const answers: Record<string, (template: HogFunctionTemplateType) => void> = {}
+        jest.spyOn(api.hogFunctions, 'getTemplate').mockImplementation(
+            (id: string) => new Promise((resolve) => (answers[id] = resolve))
+        )
+        useMocks({
+            get: {
+                '/api/environments/:team_id/hog_flows/:id/': {
+                    id: 'two-step-workflow',
+                    name: 'Two steps',
+                    actions: [functionStep('first', 'template-slack'), functionStep('second', 'template-slack')],
+                },
+                '/api/projects/:team_id/hog_function_templates/': {
+                    results: [{ id: 'template-slack', name: 'Slack' }],
+                    count: 3,
+                },
+            },
+            patch: {
+                '/api/environments/:team_id/hog_flows/:id/': () => new Promise(() => {}),
+            },
+        })
+        initKeaTests()
+        const logic = workflowLogic({ id: 'two-step-workflow' })
+        logic.mount()
+        await waitFor(() => expect(templateIds(logic)).toEqual(['template-slack']))
+        await waitFor(() => expect(logic.values.workflow.actions).toHaveLength(2))
+
+        const [first, second] = logic.values.workflow.actions
+        logic.actions.setWorkflowAction('first', {
+            ...first,
+            config: { template_id: 'template-posthog-slack-dm-team-member', inputs: {} },
+        } as typeof first)
+        logic.actions.setWorkflowAction('second', {
+            ...second,
+            config: { template_id: 'template-native-push', inputs: {} },
+        } as typeof second)
+        await waitFor(() => expect(Object.keys(answers)).toHaveLength(2))
+        for (const [id, answer] of Object.entries(answers)) {
+            answer({ id, name: id } as HogFunctionTemplateType)
+        }
+
+        await waitFor(() =>
+            expect(templateIds(logic)).toEqual([
+                'template-native-push',
+                'template-posthog-slack-dm-team-member',
+                'template-slack',
+            ])
+        )
     })
 
     it('loads the template of a staged draft step when the template list answers first', async () => {
         let answerWorkflow: () => void = () => {}
         const workflowAnswered = new Promise<void>((resolve) => (answerWorkflow = resolve))
         let catalogRequests = 0
-        const slackStep = (templateId: string): Record<string, unknown> => ({
-            id: 'slack',
-            type: 'function',
-            config: { template_id: templateId, inputs: {} },
-        })
         useMocks({
             get: {
                 '/api/environments/:team_id/hog_flows/:id/': async () => {
@@ -148,8 +193,8 @@ describe('workflowLogic load errors', () => {
                             id: 'active-slack-workflow',
                             name: 'Slack',
                             status: 'active',
-                            actions: [slackStep('template-slack')],
-                            draft: { actions: [slackStep('template-posthog-slack-dm-team-member')] },
+                            actions: [functionStep('slack', 'template-slack')],
+                            draft: { actions: [functionStep('slack', 'template-posthog-slack-dm-team-member')] },
                         },
                     ]
                 },
@@ -168,17 +213,63 @@ describe('workflowLogic load errors', () => {
         initKeaTests()
         const logic = workflowLogic({ id: 'active-slack-workflow' })
         logic.mount()
-        await expectLogic(logic).toDispatchActions(['loadHogFunctionTemplatesByIdSuccess'])
+        await waitFor(() => expect(templateIds(logic)).toEqual(['template-slack']))
         answerWorkflow()
 
-        await expectLogic(logic)
-            .toDispatchActions(['loadWorkflowSuccess', 'loadMissingHogFunctionTemplatesSuccess'])
-            .toMatchValues({
-                hogFunctionTemplatesById: expect.objectContaining({
-                    'template-posthog-slack-dm-team-member': expect.objectContaining({
-                        name: 'Message team member on Slack',
-                    }),
-                }),
-            })
+        await waitFor(() =>
+            expect(templateIds(logic)).toEqual(['template-posthog-slack-dm-team-member', 'template-slack'])
+        )
+    })
+
+    it('keeps a step template that loaded when another step template fails to load', async () => {
+        let answerWorkflow: () => void = () => {}
+        const workflowAnswered = new Promise<void>((resolve) => (answerWorkflow = resolve))
+        let catalogRequests = 0
+        useMocks({
+            get: {
+                '/api/environments/:team_id/hog_flows/:id/': async () => {
+                    await workflowAnswered
+                    return [
+                        200,
+                        {
+                            id: 'active-workflow',
+                            name: 'Push and Slack',
+                            status: 'active',
+                            actions: [
+                                functionStep('push', 'template-native-push'),
+                                functionStep('slack', 'template-slack'),
+                            ],
+                            draft: {
+                                actions: [
+                                    functionStep('push', 'template-native-push'),
+                                    functionStep('slack', 'template-posthog-slack-dm-team-member'),
+                                ],
+                            },
+                        },
+                    ]
+                },
+                '/api/projects/:team_id/hog_function_templates/': () => {
+                    catalogRequests += 1
+                    return catalogRequests === 1
+                        ? [200, { results: [{ id: 'template-slack', name: 'Slack' }], count: 3 }]
+                        : new Promise(() => {})
+                },
+                '/api/projects/:team_id/hog_function_templates/template-native-push/': {
+                    id: 'template-native-push',
+                    name: 'Push notification',
+                },
+                '/api/projects/:team_id/hog_function_templates/template-posthog-slack-dm-team-member/': () => [
+                    503,
+                    { detail: 'Service unavailable' },
+                ],
+            },
+        })
+        initKeaTests()
+        const logic = workflowLogic({ id: 'active-workflow' })
+        logic.mount()
+        await waitFor(() => expect(templateIds(logic)).toEqual(['template-slack']))
+        answerWorkflow()
+
+        await waitFor(() => expect(templateIds(logic)).toEqual(['template-native-push', 'template-slack']))
     })
 })
