@@ -11,7 +11,7 @@ from products.tasks.backend.facade import api as tasks_facade
 
 from ..settings import WriterSettings
 from .pull_requests import routed_page_keys
-from .records import PULL_REQUEST_FAILURE_STATE_KEY, PULL_REQUEST_STATE_KEY
+from .records import HEAD_BRANCH_STATE_KEY, PULL_REQUEST_FAILURE_STATE_KEY, PULL_REQUEST_STATE_KEY
 
 logger = structlog.get_logger(__name__)
 
@@ -49,6 +49,13 @@ def in_flight_task_ids(writer: WriterSettings) -> set[UUID]:
 
 def in_flight_routed_page_keys(writer: WriterSettings, task_ids: set[UUID]) -> frozenset[str]:
     return frozenset(page_key for task_id in task_ids for page_key in routed_page_keys(task_id, writer.team_id))
+
+
+def in_flight_head_branches(writer: WriterSettings, task_ids: set[UUID]) -> frozenset[str]:
+    head_branches = (
+        tasks_facade.read_task_state_entry(task_id, writer.team_id, HEAD_BRANCH_STATE_KEY) for task_id in task_ids
+    )
+    return frozenset(head_branch for head_branch in head_branches if isinstance(head_branch, str))
 
 
 def publishing_task_ids(writer: WriterSettings) -> set[UUID]:

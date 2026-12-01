@@ -63,6 +63,7 @@ from ...logic.pull_requests import (
 )
 from ...logic.records import (
     HEAD_BRANCH_STATE_KEY,
+    JOINED_PULL_REQUEST_STATE_KEY,
     PULL_REQUEST_FAILURE_STATE_KEY,
     PULL_REQUEST_STATE_KEY,
     ROUTED_PAGE_KEYS_STATE_KEY,
@@ -506,8 +507,8 @@ def run_from_merge(
     task = tasks_facade.get_task_by_origin_key(team.id, dedupe_id, include_latest_run=False)
     if finished.status != "started" or task is None:
         return MergeRun(commit_sha=commit_sha, finished=finished, page_keys=(), opened=None)
-    head_branch = tasks_facade.read_task_state_entry(task.id, team.id, HEAD_BRANCH_STATE_KEY)
-    if isinstance(head_branch, str):
+    head_branch = issued_head_branch(task.id, team.id)
+    if head_branch is not None:
         branches.append(head_branch)
     page_keys = tasks_facade.read_task_state_entry(task.id, team.id, ROUTED_PAGE_KEYS_STATE_KEY)
     deadline = time.monotonic() + timeout_minutes * 60
@@ -757,10 +758,17 @@ def run_agent_request(
         )
     if outcome.task_id is None or outcome.status != "started":
         raise CommandError(f"Intake answered {outcome.status} for {source_url}")
-    head_branch = tasks_facade.read_task_state_entry(outcome.task_id, team.id, HEAD_BRANCH_STATE_KEY)
-    if isinstance(head_branch, str):
+    head_branch = issued_head_branch(outcome.task_id, team.id)
+    if head_branch is not None:
         branches.append(head_branch)
     return wait_for_pull_request(outcome.task_id, team.id, deadline, announce)
+
+
+def issued_head_branch(task_id: UUID, team_id: int) -> str | None:
+    if tasks_facade.read_task_state_entry(task_id, team_id, JOINED_PULL_REQUEST_STATE_KEY) is not None:
+        return None
+    head_branch = tasks_facade.read_task_state_entry(task_id, team_id, HEAD_BRANCH_STATE_KEY)
+    return head_branch if isinstance(head_branch, str) else None
 
 
 def wait_for_pull_request(

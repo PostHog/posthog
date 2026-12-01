@@ -58,6 +58,7 @@ from products.knowledge_writer.backend.logic.pull_requests import (
     LINK_BACK_START,
     OPEN_PULL_REQUESTS_OFF,
     WriterPullRequestFailed,
+    link_back_block,
     open_pull_request_for_run,
     settle_publication,
     source_github,
@@ -66,6 +67,7 @@ from products.knowledge_writer.backend.logic.records import (
     BASE_SHA_STATE_KEY,
     DOCS_CONTENT_ROOT_STATE_KEY,
     HEAD_BRANCH_STATE_KEY,
+    JOINED_PULL_REQUEST_STATE_KEY,
     PULL_REQUEST_FAILURE_STATE_KEY,
     PULL_REQUEST_STATE_KEY,
     REQUEST_STATE_KEY,
@@ -144,6 +146,7 @@ START_PUBLISH = "products.knowledge_writer.backend.temporal.client.start_publish
 CAPTURE_DRAFT = "products.knowledge_writer.backend.logic.pull_requests.ph_scoped_capture"
 GROUNDING_GATEWAY = "products.knowledge_writer.backend.logic.grounding.build_anthropic_client"
 SHARING_PAGE_PATH = "contents/docs/session-replay/sharing.mdx"
+SHARING_PAGE = "https://posthog.com/docs/session-replay/sharing"
 NEW_PAGE_HEADING = "# Retention presets"
 NEW_PAGE_LINE = "Pick a preset to keep recordings for 90 days."
 SOURCE_DIFF = (
@@ -287,6 +290,8 @@ class DocsGitHub:
         releases: list[dict] | None = None,
         changed_paths_by_number: Mapping[int, tuple[str, ...]] | None = None,
         renamed_from_by_path: Mapping[str, str] | None = None,
+        head_sha: str = BASE_SHA,
+        approving_associations: tuple[str, ...] = (),
     ) -> None:
         self.listed: list[dict] = [
             {
@@ -294,10 +299,15 @@ class DocsGitHub:
                 "html_url": f"https://github.com/PostHog/posthog.com/pull/{number}",
                 "body": body,
                 "user": {"login": author_login},
-                "head": {"ref": "docs/retention", "repo": {"full_name": "PostHog/posthog.com"}},
+                "head": {"ref": "docs/retention", "sha": head_sha, "repo": {"full_name": "PostHog/posthog.com"}},
             }
             for number, body in bodies_by_number
         ]
+        self.approving_associations = approving_associations
+        self.pull_request_state = "open"
+        self.body_status_code = 200
+        self.updated_refs: list[dict] = []
+        self.updated_bodies: list[str] = []
         self.published_page_paths = published_page_paths
         self.lookup_error = lookup_error
         self.base_files = base_files
@@ -342,6 +352,22 @@ class DocsGitHub:
                 text="Reviews may only be requested from collaborators.",
                 json=MagicMock(return_value={"requested_reviewers": requested}),
             )
+        if method == "PATCH" and "/git/refs/heads/" in path:
+            self.updated_refs.append(kwargs["json_body"])
+            self.branch_tip = kwargs["json_body"]["sha"]
+            return MagicMock(status_code=200)
+        if method == "PATCH" and path.endswith(f"/pulls/{OPENED_PULL_REQUEST_NUMBER}") and self.body_status_code != 200:
+            return MagicMock(status_code=self.body_status_code, text="unavailable")
+        if method == "PATCH" and path.endswith(f"/pulls/{OPENED_PULL_REQUEST_NUMBER}"):
+            self.updated_bodies.append(kwargs["json_body"]["body"])
+            return _replied({"number": OPENED_PULL_REQUEST_NUMBER})
+        if path.endswith(f"/pulls/{OPENED_PULL_REQUEST_NUMBER}/reviews"):
+            return _replied(
+                [
+                    {"state": "APPROVED", "submitted_at": "2026-11-30T00:00:00Z", "author_association": association}
+                    for association in self.approving_associations
+                ]
+            )
         if "/git/blobs/" in path:
             text = next(text for file_path, text in self.base_files.items() if _blob_oid(file_path) in path)
             return _replied({"content": base64.encodebytes(text.encode()).decode(), "encoding": "base64"})
@@ -375,7 +401,15 @@ class DocsGitHub:
             return _replied(self.listed_files(int(path.rsplit("/", 2)[1])))
         if path.endswith(f"/pulls/{OPENED_PULL_REQUEST_NUMBER}"):
             return _replied(
-                {"number": OPENED_PULL_REQUEST_NUMBER, "requested_reviewers": self.requested_logins_payload()}
+                {
+                    "number": OPENED_PULL_REQUEST_NUMBER,
+                    "state": self.pull_request_state,
+                    "body": next(
+                        (listed["body"] for listed in self.listed if listed["number"] == OPENED_PULL_REQUEST_NUMBER),
+                        "",
+                    ),
+                    "requested_reviewers": self.requested_logins_payload(),
+                }
             )
         if self.listing_status_code != 200:
             return MagicMock(status_code=self.listing_status_code)
@@ -450,6 +484,7 @@ class DocsGitHub:
             "url": listed["html_url"],
             "body": listed["body"],
             "headRefName": listed["head"]["ref"],
+            "headRefOid": listed["head"]["sha"],
             "author": {
                 "__typename": "Bot" if login.endswith("[bot]") else "User",
                 "login": login.removesuffix("[bot]"),
@@ -461,6 +496,7 @@ class DocsGitHub:
                     for changed_path in changed_paths
                 ]
             },
+            "reviews": {"nodes": [{"authorAssociation": association} for association in self.approving_associations]},
         }
 
     def change_type(self, changed_path: str) -> str:
@@ -1681,6 +1717,141 @@ def test_a_request_waits_while_an_open_docs_pull_request_changes_its_page(
         outcome = intake.submit(_verdict(suggested_page_urls=(RETENTION_PAGE,)), team_id=team.id, can_wait=can_wait)
 
     assert outcome.status == expected_status
+
+
+JOINED_HEAD_SHA = "c" * 40
+EARLIER_SOURCE_URL = f"https://github.com/PostHog/posthog/commit/{'d' * 40}"
+
+
+@pytest.mark.parametrize(
+    "can_wait, pull_request_state_at_publish, body_status_code, expected_outcome, expected_failure",
+    [
+        pytest.param(True, "open", 200, "joined", None, id="publishes_onto_the_open_pull_request"),
+        pytest.param(False, "open", 200, "joined", None, id="on_the_final_attempt_too"),
+        pytest.param(
+            True, "closed", 200, "refused", "joined_pull_request_closed", id="refuses_once_that_pull_request_closed"
+        ),
+        pytest.param(
+            True, "open", 502, "failed", "publish_failed", id="leaves_its_branch_alone_when_the_source_link_fails"
+        ),
+    ],
+)
+@pytest.mark.django_db
+def test_a_request_for_a_page_one_open_writer_pull_request_changes_joins_that_pull_request(
+    team,
+    writer_env,
+    django_capture_on_commit_callbacks,
+    monkeypatch,
+    can_wait: bool,
+    pull_request_state_at_publish: str,
+    body_status_code: int,
+    expected_outcome: str,
+    expected_failure: str | None,
+) -> None:
+    monkeypatch.setattr(KNOWLEDGE_WRITER_ENABLED, lambda team_id: True)
+    monkeypatch.setattr(START_PUBLISH, _run_publish_workflow_inline)
+    monkeypatch.setenv("KNOWLEDGE_WRITER_DOCS_PATHS", "contents/docs")
+    docs_github = DocsGitHub(
+        (OPENED_PULL_REQUEST_NUMBER, f"Earlier change.\n\n{link_back_block([EARLIER_SOURCE_URL])}"),
+        author_login=WRITER_APP_LOGIN,
+        changed_paths_by_number={OPENED_PULL_REQUEST_NUMBER: (DOCS_PAGE_PATH,)},
+        head_sha=JOINED_HEAD_SHA,
+    )
+    with patch(FLAG_CHECK, return_value=True), patch(GITHUB_REQUEST, side_effect=docs_github), patch(START_WORKFLOW):
+        started = intake.submit(
+            _verdict(suggested_page_urls=(RETENTION_PAGE,), author_login="octo-person"),
+            team_id=team.id,
+            can_wait=can_wait,
+        )
+    assert started.status == "started"
+    assert started.task_id is not None
+    assert tasks_facade.read_task_state_entry(started.task_id, team.id, BASE_SHA_STATE_KEY) == JOINED_HEAD_SHA
+    docs_github.pull_request_state = pull_request_state_at_publish
+    docs_github.body_status_code = body_status_code
+    with patch(CREATE_PULL_REQUEST) as create_pull_request, patch(CAPTURE_DRAFT) as scoped_capture:
+        _finish_run(started.task_id, django_capture_on_commit_callbacks, github=docs_github)
+
+    is_joined = expected_outcome == "joined"
+    create_pull_request.assert_not_called()
+    assert docs_github.created_branches == []
+    assert docs_github.commits[0]["parents"] == [JOINED_HEAD_SHA]
+    assert docs_github.updated_refs == ([{"sha": docs_github.commit_shas[0], "force": False}] if is_joined else [])
+    linked_sections = [body.split(LINK_BACK_START, 1)[1] for body in docs_github.updated_bodies]
+    assert [(EARLIER_SOURCE_URL in linked, COMMIT_URL in linked) for linked in linked_sections] == (
+        [(True, True)] if is_joined else []
+    )
+    assert [GROUNDING_DID_NOT_RUN in body for body in docs_github.updated_bodies] == ([True] if is_joined else [])
+    stored = tasks_facade.read_task_state_entry(started.task_id, team.id, PULL_REQUEST_STATE_KEY)
+    assert (stored.get("number") if isinstance(stored, dict) else None) == (
+        OPENED_PULL_REQUEST_NUMBER if is_joined else None
+    )
+    assert docs_github.review_requests == ([{"reviewers": ["octo-person"]}] if is_joined else [])
+    assert tasks_facade.read_task_state_entry(started.task_id, team.id, PULL_REQUEST_FAILURE_STATE_KEY) == (
+        expected_failure
+    )
+    [draft_properties] = _captured_drafts(scoped_capture)
+    assert draft_properties["outcome"] == expected_outcome
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "writer_pull_request_numbers, approving_associations, earlier_request_page_urls, can_wait, expected_status",
+    [
+        pytest.param(
+            (OPENED_PULL_REQUEST_NUMBER,),
+            ("MEMBER",),
+            (),
+            True,
+            "waiting",
+            id="waits_on_an_approved_writer_pull_request",
+        ),
+        pytest.param((OPENED_PULL_REQUEST_NUMBER, 10), (), (), True, "waiting", id="waits_on_two_writer_pull_requests"),
+        pytest.param(
+            (OPENED_PULL_REQUEST_NUMBER,),
+            (),
+            (SHARING_PAGE,),
+            True,
+            "waiting",
+            id="waits_while_a_run_for_its_other_page_is_still_writing",
+        ),
+        pytest.param(
+            (OPENED_PULL_REQUEST_NUMBER,),
+            (),
+            (SHARING_PAGE,),
+            False,
+            "started",
+            id="opens_its_own_on_the_final_attempt_while_that_run_writes",
+        ),
+    ],
+)
+def test_a_request_never_joins_a_writer_pull_request_it_cannot_take(
+    team,
+    writer_env,
+    writer_pull_request_numbers: tuple[int, ...],
+    approving_associations: tuple[str, ...],
+    earlier_request_page_urls: tuple[str, ...],
+    can_wait: bool,
+    expected_status: str,
+) -> None:
+    docs_github = DocsGitHub(
+        *((number, link_back_block([EARLIER_SOURCE_URL])) for number in writer_pull_request_numbers),
+        author_login=WRITER_APP_LOGIN,
+        changed_paths_by_number=dict.fromkeys(writer_pull_request_numbers, (DOCS_PAGE_PATH, SHARING_PAGE_PATH)),
+        approving_associations=approving_associations,
+    )
+    with patch(FLAG_CHECK, return_value=True), patch(GITHUB_REQUEST, side_effect=docs_github), patch(START_WORKFLOW):
+        earlier_statuses = [
+            intake.submit(_verdict(456, (page_url,), commit_sha="e" * 40), team_id=team.id, can_wait=True).status
+            for page_url in earlier_request_page_urls
+        ]
+        outcome = intake.submit(_verdict(suggested_page_urls=(RETENTION_PAGE,)), team_id=team.id, can_wait=can_wait)
+
+    is_joined = (
+        outcome.task_id is not None
+        and tasks_facade.read_task_state_entry(outcome.task_id, team.id, JOINED_PULL_REQUEST_STATE_KEY) is not None
+    )
+    assert earlier_statuses == ["started"] * len(earlier_request_page_urls)
+    assert (outcome.status, is_joined) == (expected_status, False)
 
 
 PARTIAL_OPEN_PULL_REQUEST_LISTING = {

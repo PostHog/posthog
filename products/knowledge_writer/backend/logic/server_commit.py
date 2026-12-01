@@ -207,29 +207,59 @@ def tree_entries(change: WriterChange) -> list[dict[str, str | None]]:
     return sorted([*written, *deleted], key=lambda entry: str(entry["path"]))
 
 
-def publish_ref(github: GitHubIntegration, docs_repository: str, head_branch: str, commit: DocsCommit) -> bool:
-    created = github.api_request(
-        "POST",
-        f"/repos/{docs_repository}/git/refs",
-        endpoint="/repos/{owner}/{repo}/git/refs",
-        json_body={"ref": f"refs/heads/{head_branch}", "sha": commit.sha},
+def publish_ref(
+    github: GitHubIntegration,
+    docs_repository: str,
+    head_branch: str,
+    commit: DocsCommit,
+    *,
+    is_existing_branch: bool = False,
+) -> bool:
+    published = (
+        github.api_request(
+            "PATCH",
+            f"/repos/{docs_repository}/git/refs/heads/{quote(head_branch, safe='/')}",
+            endpoint="/repos/{owner}/{repo}/git/refs/heads/{branch}",
+            json_body={"sha": commit.sha, "force": False},
+        )
+        if is_existing_branch
+        else github.api_request(
+            "POST",
+            f"/repos/{docs_repository}/git/refs",
+            endpoint="/repos/{owner}/{repo}/git/refs",
+            json_body={"ref": f"refs/heads/{head_branch}", "sha": commit.sha},
+        )
     )
-    if created.status_code == 201:
+    if published.status_code == (200 if is_existing_branch else 201):
         return True
-    if created.status_code != 422:
-        raise DocsCommitFailed(f"knowledge writer could not create its docs branch: {created.status_code}")
+    if published.status_code != 422:
+        raise DocsCommitFailed(f"knowledge writer could not publish its docs branch: {published.status_code}")
+    branch_tip = read_branch_tip(github, docs_repository, head_branch)
+    if branch_tip is None and is_existing_branch:
+        return False
+    if branch_tip is None:
+        raise DocsCommitFailed(
+            f"knowledge writer could not create its docs branch: 422 {published.text[:MAX_REFUSAL_CHARACTERS]}"
+        )
+    return holds_commit_content(github, docs_repository, branch_tip, commit)
+
+
+def branch_holds_commit(github: GitHubIntegration, docs_repository: str, head_branch: str, commit: DocsCommit) -> bool:
+    branch_tip = read_branch_tip(github, docs_repository, head_branch)
+    return branch_tip is not None and holds_commit_content(github, docs_repository, branch_tip, commit)
+
+
+def read_branch_tip(github: GitHubIntegration, docs_repository: str, head_branch: str) -> str | None:
     existing = github.api_request(
         "GET",
         f"/repos/{docs_repository}/git/ref/heads/{quote(head_branch, safe='/')}",
         endpoint="/repos/{owner}/{repo}/git/ref/heads/{branch}",
     )
     if existing.status_code == 404:
-        raise DocsCommitFailed(
-            f"knowledge writer could not create its docs branch: 422 {created.text[:MAX_REFUSAL_CHARACTERS]}"
-        )
+        return None
     if existing.status_code != 200:
         raise DocsCommitFailed(f"knowledge writer could not read its docs branch: {existing.status_code}")
-    return holds_commit_content(github, docs_repository, existing.json()["object"]["sha"], commit)
+    return existing.json()["object"]["sha"]
 
 
 def holds_commit_content(github: GitHubIntegration, docs_repository: str, branch_sha: str, commit: DocsCommit) -> bool:

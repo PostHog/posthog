@@ -24,19 +24,22 @@ from .caps import (
     WriterCapReached,
     alert_cap_reached,
     daily_run_cap_reached,
+    in_flight_head_branches,
     in_flight_routed_page_keys,
     in_flight_task_ids,
 )
 from .grounding import UNREAD_PULL_REQUEST_NUMBER, read_source_diff
 from .launch import docs_url_path_of, routed_page_keys_of, rules_file_paths, start_writer
 from .pull_requests import (
+    BUSY_PAGES,
     GITHUB_READ_ERRORS,
     OpenDocsPullRequest,
     OpenPullRequestsUnavailable,
+    PageClaim,
     capture_writer_event,
     docs_github,
-    is_any_page_in_open_pull_request,
     open_docs_pull_requests,
+    open_pull_request_page_claim,
     source_github,
     source_repository_github,
 )
@@ -159,11 +162,13 @@ def launch_request(
         return IntakeOutcome(status="capped")
     routed_page_keys = routed_page_keys_of(routing, docs_url_path_of(writer))
     docs_folders = docs_folders_of(writer, request.docs_content_root)
-    if can_wait and is_page_busy(writer, routed_page_keys, open_pull_requests, docs_folders):
+    claim = claim_pages(writer, routed_page_keys, open_pull_requests, docs_folders)
+    if can_wait and claim.is_busy:
         logger.info("knowledge_writer_page_busy", dedupe_id=request.dedupe_id, team_id=team_id)
         return IntakeOutcome(status="waiting")
+    writer_base_sha = claim.joined.head_sha if claim.joined is not None else base_sha
     try:
-        rules_text_by_path = docs_rules_texts(writer, base_sha, rules_file_paths(request, routing, writer))
+        rules_text_by_path = docs_rules_texts(writer, writer_base_sha, rules_file_paths(request, routing, writer))
     except DOCS_READ_ERRORS as error:
         raise WriterLaunchDeferred("the docs repository could not be read") from error
     listed_open_count = sum(1 for listed in open_pull_requests if listed.writer_pull_request is not None)
@@ -175,13 +180,19 @@ def launch_request(
             routing,
             team=team,
             writer=writer,
-            base_sha=base_sha,
+            base_sha=writer_base_sha,
             source_diff=read_source_diff(source_github(team_id, source_change, writer.docs_repository), source_change),
             rules_text_by_path=rules_text_by_path,
             shipped_releases=ship.releases if ship else (),
             before_task_create=lambda: admit_launch(
-                writer, listed_open_count, request, replacing_task_id, waiting_page_keys
+                writer,
+                listed_open_count,
+                request,
+                replacing_task_id,
+                waiting_page_keys,
+                joined_head_branch=claim.joined.pull_request.head_branch if claim.joined is not None else None,
             ),
+            joined_pull_request=claim.joined.pull_request if claim.joined is not None else None,
         )
     except PageBusy:
         logger.info("knowledge_writer_page_busy", dedupe_id=request.dedupe_id, team_id=team_id)
@@ -194,15 +205,19 @@ def launch_request(
     return IntakeOutcome(status="started", task_id=task_id)
 
 
-def is_page_busy(
+def claim_pages(
     writer: WriterSettings,
     routed_page_keys: frozenset[str],
     open_pull_requests: list[OpenDocsPullRequest],
     docs_folders: tuple[str, ...],
-) -> bool:
-    if is_any_page_in_open_pull_request(routed_page_keys, open_pull_requests, docs_folders):
-        return True
-    return bool(routed_page_keys & in_flight_routed_page_keys(writer, in_flight_task_ids(writer)))
+) -> PageClaim:
+    task_ids = in_flight_task_ids(writer)
+    if routed_page_keys & in_flight_routed_page_keys(writer, task_ids):
+        return BUSY_PAGES
+    claim = open_pull_request_page_claim(routed_page_keys, open_pull_requests, docs_folders)
+    if claim.joined is not None and claim.joined.pull_request.head_branch in in_flight_head_branches(writer, task_ids):
+        return BUSY_PAGES
+    return claim
 
 
 def read_ship_state(request: DocsRequest, writer: WriterSettings, *, team_id: int) -> ShipState | None:
@@ -306,6 +321,8 @@ def admit_launch(
     request: DocsRequest,
     replacing_task_id: UUID | None,
     waiting_page_keys: frozenset[str],
+    *,
+    joined_head_branch: str | None = None,
 ) -> None:
     with connection.cursor() as cursor:
         cursor.execute(
@@ -315,7 +332,9 @@ def admit_launch(
     task_ids = in_flight_task_ids(writer)
     if waiting_page_keys & in_flight_routed_page_keys(writer, task_ids):
         raise PageBusy("a writer run that has not published holds a routed page")
-    if open_pull_request_count + len(task_ids) >= OPEN_PULL_REQUEST_CAP:
+    if joined_head_branch is not None and joined_head_branch in in_flight_head_branches(writer, task_ids):
+        raise PageBusy("a writer run that has not published holds the joined pull request")
+    if joined_head_branch is None and open_pull_request_count + len(task_ids) >= OPEN_PULL_REQUEST_CAP:
         raise WriterCapReached("open_pull_request")
     if replacing_task_id is not None:
         tasks_facade.release_task_origin_key(writer.team_id, request.dedupe_id)
