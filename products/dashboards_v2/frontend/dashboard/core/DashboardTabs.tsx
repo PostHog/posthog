@@ -43,7 +43,8 @@ type TabInsert = {
     side: 'before' | 'after'
 }
 
-export function DashboardTabs(): JSX.Element | null {
+/** `locked` holds the shown tab while an export steps through the tabs itself. */
+export function DashboardTabs({ locked = false }: { locked?: boolean }): JSX.Element | null {
     const { dashboard, activeTab, disabledReasonFor, can, onActiveTabChange, onEdit } = useDashboard()
     const { dropTarget } = useGridDrag()
     const [draft, setDraft] = useState<TabDraft | null>(null)
@@ -200,7 +201,7 @@ export function DashboardTabs(): JSX.Element | null {
                         : undefined
                 }
                 value={activeTab.id}
-                onValueChange={(value) => onActiveTabChange(String(value))}
+                onValueChange={(value) => !locked && onActiveTabChange(String(value))}
             >
                 <TabsList variant="line" data-attr="dashboard-v2-tabs">
                     {dashboard.tabs.map((tab, position) => {
