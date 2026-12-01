@@ -788,15 +788,10 @@ class ClickHousePrinter(BasePrinter):
         table_type = field_type.table_type
         while isinstance(table_type, (ast.TableAliasType, ast.ColumnAliasedTableType, ast.VirtualTableType)):
             table_type = table_type.table_type
-        # The resolver expands `persons` and `groups` into a subquery over the raw table before the printer runs.
-        # The read therefore reaches the printer on the raw table with a plain table type.
         return isinstance(table_type, ast.TableType) and isinstance(table_type.table, (RawPersonsTable, RawGroupsTable))
 
     def _unescaped_json_read(self, field_sql: str, args: list[str]) -> str:
         raw = f"JSONExtractRaw({field_sql}, {', '.join(args)})"
-        # ClickHouse's JSON parser decodes every escape sequence in the raw value. The `nullIf` chain makes a
-        # missing key and a JSON null read as NULL, and an empty string stays an empty string, matching the
-        # `json_extract_trim_quotes` contract without changing it.
         return f"JSONExtractString(nullIf(nullIf({raw}, ''), 'null'))"
 
     def _unmasked_key_read_type(self, document: ast.Expr, first_key: object) -> ast.FieldType | None:
@@ -1576,8 +1571,6 @@ class ClickHousePrinter(BasePrinter):
         if type.joined_subquery is not None and type.joined_subquery_field_name is not None:
             return super().visit_property_type(type)
 
-        # A lazy table's property read reaches the printer as a `PropertyType` on the export column, while a direct
-        # `properties.name` read arrives as a `PropertyAccess`; both print the same JSON extract, so both decode.
         if self._is_lazy_string_json(type.field_type):
             return self._unescaped_json_read(self.visit(type.field_type), self._json_property_args(type.chain))
 
