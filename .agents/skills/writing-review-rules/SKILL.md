@@ -52,7 +52,7 @@ Each line also has the reply count and the first reply, which usually says wheth
 
 ```sh
 threads=$(mktemp -d)/threads.jsonl
-python3 .agents/skills/writing-review-rules/scripts/collect_review_threads.py 2026-06-01 products/<name> rust/<service> > "$threads"
+uv run .agents/skills/writing-review-rules/scripts/collect_review_threads.py 2026-06-01 products/<name> rust/<service> > "$threads"
 ```
 
 It makes one GitHub API call per PR, so a busy product with about 1,000 PRs takes a few minutes.

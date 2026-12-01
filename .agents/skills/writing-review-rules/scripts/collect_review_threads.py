@@ -1,4 +1,7 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.12"
+# ///
 # ruff: noqa: T201 allow print statements
 """
 Print one JSON line per review thread on merged PRs that touched the given directories.
@@ -6,7 +9,7 @@ Print one JSON line per review thread on merged PRs that touched the given direc
 Keeps threads that a person opened, and PostHog Review findings, with their reactions and first reply.
 
 Usage:
-    python3 collect_review_threads.py 2026-06-01 products/workflows rust/cymbal > threads.jsonl
+    uv run collect_review_threads.py 2026-06-01 products/workflows rust/cymbal > threads.jsonl
 """
 
 import re
