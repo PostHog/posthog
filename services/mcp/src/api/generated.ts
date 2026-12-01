@@ -19326,6 +19326,11 @@ export namespace Schemas {
          */
       readonly next_research_at: string | null;
       /**
+         * How many research runs in a row failed, when they push next_research_at back. From the second failed run, each failure doubles the gap to the next scheduled run, up to 28 days. A completed run ends the backoff. Null when the schedule is not backing off.
+         * @nullable
+         */
+      readonly research_backoff_failed_runs: number | null;
+      /**
          * Why the best model of the newest completed training run did not go live, for example a failed fit or a failed scorability check. Set only while the pipeline is bootstrapping with no champion.
          * @nullable
          */
@@ -25121,10 +25126,10 @@ export namespace Schemas {
     } as const;
 
     /**
-     * * `pending` - Waiting for Stamphog
+     * * `pending` - Waiting for auto-approval
      * * `open` - Waiting for a person
      * * `approved` - Approved by a person
-     * * `stamphog_approved` - Approved by Stamphog
+     * * `stamphog_approved` - Auto-approved
      * * `merged` - Merged
      * * `closed` - Closed
      */
@@ -30942,10 +30947,10 @@ export namespace Schemas {
       readonly id: string;
       /** 'pending' while auto-approval reviews the head, so nothing is posted yet. 'open' when auto-approval did not approve and the request waits for a person. 'approved' when a person approved the current head; a new push sets 'open' again. 'stamphog_approved' when auto-approval approved, so no person needs to look. 'merged' or 'closed' when the pull request merged or closed. Only 'pending', 'open' and 'approved' are active, and a pull request has at most one active request.
        *
-       * * `pending` - Waiting for Stamphog
+       * * `pending` - Waiting for auto-approval
        * * `open` - Waiting for a person
        * * `approved` - Approved by a person
-       * * `stamphog_approved` - Approved by Stamphog
+       * * `stamphog_approved` - Auto-approved
        * * `merged` - Merged
        * * `closed` - Closed */
       readonly status: BroadcastRequestStatusEnum;
@@ -31398,7 +31403,7 @@ export namespace Schemas {
          * @nullable
          */
       summary?: string | null;
-      /** Whether a standing stamphog approval (posted at the head, or kept there because the diff did not change) covers the head this routing run decided on. That is the head routing last decided on with latest_per_pr, which is usually but not always the merged head. */
+      /** Whether a standing auto-approval (posted at the head, or kept there because the diff did not change) covers the head this routing run decided on. That is the head routing last decided on with latest_per_pr, which is usually but not always the merged head. */
       auto_approved?: boolean;
     }
 
@@ -46210,7 +46215,8 @@ export namespace Schemas {
       tags?: unknown[];
       /** @nullable */
       readonly created_at: string | null;
-      readonly updated_at: string;
+      /** @nullable */
+      readonly updated_at: string | null;
       readonly updated_by: UserBasic;
       /** @nullable */
       readonly last_seen_at: string | null;
@@ -46257,7 +46263,8 @@ export namespace Schemas {
       tags?: unknown[];
       /** @nullable */
       readonly created_at: string | null;
-      readonly updated_at: string;
+      /** @nullable */
+      readonly updated_at: string | null;
       readonly updated_by: UserBasic;
       /** @nullable */
       readonly last_seen_at: string | null;
@@ -46325,7 +46332,8 @@ export namespace Schemas {
       description?: string | null;
       tags?: unknown[];
       readonly is_numerical: boolean;
-      readonly updated_at: string;
+      /** @nullable */
+      readonly updated_at: string | null;
       readonly updated_by: UserBasic;
       /** @nullable */
       readonly is_seen_on_filtered_events: boolean | null;
@@ -47152,6 +47160,18 @@ export namespace Schemas {
       Suppressed: 'suppressed',
     } as const;
 
+    /**
+     * * `next_occurrence` - Next occurrence
+     * * `new_release` - New release
+     */
+    export type ResolvedUntilEnum = typeof ResolvedUntilEnum[keyof typeof ResolvedUntilEnum];
+
+
+    export const ResolvedUntilEnum = {
+      NextOccurrence: 'next_occurrence',
+      NewRelease: 'new_release',
+    } as const;
+
     export interface ErrorTrackingIssueBulkRequest {
       /** Which mutation to apply to every listed issue.
        *
@@ -47168,6 +47188,11 @@ export namespace Schemas {
       status?: ErrorTrackingIssueWritableStatusEnum;
       /** Assignment target. Required when action is assign; null unassigns. */
       assignee?: ErrorTrackingIssueAssigneeWrite | null;
+      /** What reopens the issues while they are resolved, as on a single issue update. Only valid when action is set_status and status is resolved. When omitted or null, issues that become resolved get next_occurrence, and issues that are already resolved keep their value.
+       *
+       * * `next_occurrence` - Next occurrence
+       * * `new_release` - New release */
+      resolved_until?: ResolvedUntilEnum | null;
     }
 
     export interface ErrorTrackingIssueCohortRead {
@@ -47710,6 +47735,17 @@ export namespace Schemas {
       source: string;
     }
 
+    export interface ErrorTrackingIssueReleaseRead {
+      /** ID of the release. */
+      id: string;
+      /** Version of the release, as the build reported it. */
+      version: string;
+      /** Project the release belongs to. */
+      project: string;
+      /** When the release was created. Releases are ordered by it. */
+      created_at: string;
+    }
+
     /**
      * Read-only serializer for issue contract types returned by the facade.
      */
@@ -47729,6 +47765,18 @@ export namespace Schemas {
       cohort: ErrorTrackingIssueCohortRead | null;
       /** The enabled tags that are applied to the issue. Only issue detail returns it, and only while the project has an enabled tag. */
       tags?: ErrorTrackingIssueTagRead[];
+      /**
+         * When the issue was resolved. Null unless the status is resolved, and for issues resolved before this was recorded.
+         * @nullable
+         */
+      resolved_at: string | null;
+      /** What reopens the issue while it is resolved. next_occurrence: any new exception. new_release: only an exception from a release newer than latest_release, or an exception without a release. Null unless the status is resolved. A resolved issue with null reopens on the next exception.
+       *
+       * * `next_occurrence` - Next occurrence
+       * * `new_release` - New release */
+      resolved_until: ResolvedUntilEnum | null;
+      /** The newest release, by creation time, that an exception of this issue came from. An issue resolved until a new release stays resolved for exceptions from this release or older ones. Null when no exception of the issue had a release. */
+      latest_release: ErrorTrackingIssueReleaseRead | null;
     }
 
     export interface ErrorTrackingIssueRedirectResponse {
@@ -48103,6 +48151,11 @@ export namespace Schemas {
          * @nullable
          */
       description?: string | null;
+      /** What reopens the issue while it is resolved. next_occurrence reopens it on any new exception. new_release reopens it only on an exception from a newer release than any it was seen in, or on an exception without a release. Send it together with status resolved. When omitted or null, an issue that becomes resolved gets next_occurrence, and an issue that is already resolved keeps its value.
+       *
+       * * `next_occurrence` - Next occurrence
+       * * `new_release` - New release */
+      resolved_until?: ResolvedUntilEnum | null;
     }
 
     export interface ErrorTrackingIssuesListQueryRequest {
@@ -72809,34 +72862,31 @@ export namespace Schemas {
     }
 
     /**
-     * * `personal_api_key` - personal_api_key
-     * * `project_secret_api_key` - project_secret_api_key
-     * * `team_secret_token` - team_secret_token
-     * * `oauth_access_token` - oauth_access_token
-     * * `oauth_refresh_token` - oauth_refresh_token
+     * * `personal_api_key` - Personal Api Key
+     * * `project_secret_api_key` - Project Secret Api Key
+     * * `oauth_access_token` - Oauth Access Token
+     * * `oauth_refresh_token` - Oauth Refresh Token
      */
-    export type LeakedKeyReportResponseTypeEnum = typeof LeakedKeyReportResponseTypeEnum[keyof typeof LeakedKeyReportResponseTypeEnum];
+    export type LeakedKeyTypeEnum = typeof LeakedKeyTypeEnum[keyof typeof LeakedKeyTypeEnum];
 
 
-    export const LeakedKeyReportResponseTypeEnum = {
+    export const LeakedKeyTypeEnum = {
       PersonalApiKey: 'personal_api_key',
       ProjectSecretApiKey: 'project_secret_api_key',
-      TeamSecretToken: 'team_secret_token',
       OauthAccessToken: 'oauth_access_token',
       OauthRefreshToken: 'oauth_refresh_token',
     } as const;
 
     export interface LeakedKeyReportResponse {
-      /** Whether a matching PostHog key or token was found. It was revoked, or, for team_secret_token, its project admins were told to rotate it. */
+      /** Whether a matching PostHog key or token was found and revoked. */
       found: boolean;
-      /** The type of key that was found and revoked, or null if no match was found. team_secret_token means the string is a legacy feature flags secure API key: its migrated project secret API key row was removed, but the legacy key itself cannot be auto-rotated, so project admins are emailed to rotate it.
+      /** The type of key that was found and revoked, or null if no match was found. A legacy feature flags secure API key matches as project_secret_api_key through its migrated row (#63111).
        *
-       * * `personal_api_key` - personal_api_key
-       * * `project_secret_api_key` - project_secret_api_key
-       * * `team_secret_token` - team_secret_token
-       * * `oauth_access_token` - oauth_access_token
-       * * `oauth_refresh_token` - oauth_refresh_token */
-      type: LeakedKeyReportResponseTypeEnum | null;
+       * * `personal_api_key` - Personal Api Key
+       * * `project_secret_api_key` - Project Secret Api Key
+       * * `oauth_access_token` - Oauth Access Token
+       * * `oauth_refresh_token` - Oauth Refresh Token */
+      type: LeakedKeyTypeEnum | null;
     }
 
     export interface LegacyDesktopAccessResponse {
@@ -80303,6 +80353,8 @@ export namespace Schemas {
     /**
      * * `auto` - Automatic
      * * `select` - Dropdown
+     * * `query_select` - Query dropdown
+     * * `date_range` - Date range
      * * `slider` - Slider
      * * `table` - Editable table
      */
@@ -80312,6 +80364,8 @@ export namespace Schemas {
     export const NotebookAppInputKindEnum = {
       Auto: 'auto',
       Select: 'select',
+      QuerySelect: 'query_select',
+      DateRange: 'date_range',
       Slider: 'slider',
       Table: 'table',
     } as const;
@@ -80405,10 +80459,17 @@ export namespace Schemas {
          * @maxLength 80
          */
       variable?: string;
+      /**
+         * End date variable for a date range.
+         * @maxLength 80
+         */
+      end_variable?: string;
       /** Control used for an input.
        *
        * * `auto` - Automatic
        * * `select` - Dropdown
+       * * `query_select` - Query dropdown
+       * * `date_range` - Date range
        * * `slider` - Slider
        * * `table` - Editable table */
       input_kind?: NotebookAppInputKindEnum;
@@ -80418,6 +80479,11 @@ export namespace Schemas {
          * @items.maxLength 80
          */
       table_columns?: string[];
+      /**
+         * Column supplying choices for a query dropdown.
+         * @maxLength 256
+         */
+      option_column?: string;
       /**
          * Allowed values for a dropdown.
          * @maxItems 100
@@ -80521,6 +80587,29 @@ export namespace Schemas {
       node_id: string;
       dataframe: string;
       upstream: string[];
+    }
+
+    export interface NotebookAppComputeRequest {
+      /** @minimum 0 */
+      revision: number;
+      variables: NotebookVariable[];
+      /** @maxLength 200 */
+      node_id: string;
+    }
+
+    export interface NotebookAppComputeResult {
+      text?: string;
+      columns?: string[];
+      rows?: unknown[][];
+    }
+
+    export interface NotebookAppDraftComputeRequest {
+      /** @minimum 0 */
+      revision: number;
+      variables: NotebookVariable[];
+      /** @maxLength 200 */
+      node_id: string;
+      layout: NotebookAppLayout;
     }
 
     export interface NotebookAppDraftQueryRequest {
@@ -87483,6 +87572,28 @@ export namespace Schemas {
       /** @nullable */
       previous?: string | null;
       results: ScoreDefinition[];
+    }
+
+    export interface ServiceAccount {
+      /** Stable identifier of the service account. */
+      readonly id: string;
+      /** Display name of the service account. */
+      readonly name: string;
+      /** User identity used for permissions and object attribution. */
+      readonly user: UserBasic;
+      /** Whether credentials can authenticate as this account. */
+      readonly is_active: boolean;
+      /** When the service account was created. */
+      readonly created_at: string;
+    }
+
+    export interface PaginatedServiceAccountList {
+      count: number;
+      /** @nullable */
+      next?: string | null;
+      /** @nullable */
+      previous?: string | null;
+      results: ServiceAccount[];
     }
 
     /**
@@ -95762,7 +95873,8 @@ export namespace Schemas {
       tags?: unknown[];
       /** @nullable */
       readonly created_at?: string | null;
-      readonly updated_at?: string;
+      /** @nullable */
+      readonly updated_at?: string | null;
       readonly updated_by?: UserBasic;
       /** @nullable */
       readonly last_seen_at?: string | null;
@@ -95802,7 +95914,8 @@ export namespace Schemas {
       description?: string | null;
       tags?: unknown[];
       readonly is_numerical?: boolean;
-      readonly updated_at?: string;
+      /** @nullable */
+      readonly updated_at?: string | null;
       readonly updated_by?: UserBasic;
       /** @nullable */
       readonly is_seen_on_filtered_events?: boolean | null;
@@ -95977,6 +96090,11 @@ export namespace Schemas {
          * @nullable
          */
       description?: string | null;
+      /** What reopens the issue while it is resolved. next_occurrence reopens it on any new exception. new_release reopens it only on an exception from a newer release than any it was seen in, or on an exception without a release. Send it together with status resolved. When omitted or null, an issue that becomes resolved gets next_occurrence, and an issue that is already resolved keeps its value.
+       *
+       * * `next_occurrence` - Next occurrence
+       * * `new_release` - New release */
+      resolved_until?: ResolvedUntilEnum | null;
     }
 
     /**
@@ -101833,6 +101951,14 @@ export namespace Schemas {
       description?: string | null;
       /** Whether the scorer is archived. */
       archived?: boolean;
+    }
+
+    export interface PatchedServiceAccountWrite {
+      /**
+         * Display name of the service account.
+         * @maxLength 150
+         */
+      name?: string;
     }
 
     export type PatchedSessionRecordingExternalReferencesItem = { [key: string]: unknown };
@@ -110786,6 +110912,42 @@ export namespace Schemas {
     } as const;
 
     /**
+     * * `event` - Event
+     * * `person` - Person
+     */
+    export type QueryBatchPropertyTypeEnum = typeof QueryBatchPropertyTypeEnum[keyof typeof QueryBatchPropertyTypeEnum];
+
+
+    export const QueryBatchPropertyTypeEnum = {
+      Event: 'event',
+      Person: 'person',
+    } as const;
+
+    export interface QueryBatchProperty {
+      /**
+         * The property's name, such as `$browser`.
+         * @maxLength 400
+         */
+      key: string;
+      /** Whether `key` is an event or a person property.
+       *
+       * * `event` - Event
+       * * `person` - Person */
+      type: QueryBatchPropertyTypeEnum;
+      /**
+         * A PostHog property operator, such as `exact`, `is_not` or `icontains`.
+         * @maxLength 40
+         */
+      operator: string;
+      /**
+         * The values the operator compares against. Left out for `is_set` and `is_not_set`.
+         * @maxItems 100
+         * @items.maxLength 1000
+         */
+      value?: string[];
+    }
+
+    /**
      * SQL variable values by variable ID, as `/query` takes in `variables_override`.
      * @nullable
      */
@@ -110882,6 +111044,11 @@ export namespace Schemas {
          * @maxLength 64
          */
       tile?: string;
+      /**
+         * Property filters around the panel, such as a dashboard's. They apply to query targets as dashboard filters do, and to hogql targets through `{filters}`. Ignored by promql and logql targets.
+         * @maxItems 50
+         */
+      properties?: QueryBatchProperty[];
     }
 
     export interface QueryBatchRequest {
@@ -122834,6 +123001,7 @@ export namespace Schemas {
     /**
      * * `ask_ai` - Do it with PostHog AI
      * * `open_page` - Open a page in PostHog
+     * * `open_url` - Open a PostHog guide in a new tab
      */
     export type SeasonalActionKindEnum = typeof SeasonalActionKindEnum[keyof typeof SeasonalActionKindEnum];
 
@@ -122841,13 +123009,15 @@ export namespace Schemas {
     export const SeasonalActionKindEnum = {
       AskAi: 'ask_ai',
       OpenPage: 'open_page',
+      OpenUrl: 'open_url',
     } as const;
 
     export interface SeasonalAction {
-      /** What the item's button does. ask_ai starts PostHog AI with the prompt. open_page opens a page in PostHog.
+      /** What the item's button does. ask_ai starts PostHog AI with the prompt. open_page opens a page in PostHog. open_url opens a PostHog guide in a new tab.
        *
        * * `ask_ai` - Do it with PostHog AI
-       * * `open_page` - Open a page in PostHog */
+       * * `open_page` - Open a page in PostHog
+       * * `open_url` - Open a PostHog guide in a new tab */
       kind: SeasonalActionKindEnum;
       /**
          * For ask_ai, the prompt PostHog AI starts with. Null for other actions.
@@ -122860,10 +123030,15 @@ export namespace Schemas {
          */
       path?: string | null;
       /**
-         * For open_page, the button text. Null for other actions.
+         * For open_page and open_url, the button text. Null for other actions.
          * @nullable
          */
       button_text?: string | null;
+      /**
+         * For open_url, the posthog.com page to open in a new tab. Null for other actions.
+         * @nullable
+         */
+      url?: string | null;
     }
 
     /**
@@ -122904,6 +123079,21 @@ export namespace Schemas {
       Warning: 'warning',
     } as const;
 
+    export interface SeasonalChoice {
+      /** Stable key of the choice within its item, such as insight:abc123. */
+      key: string;
+      /** Name of the thing to act on, such as an insight or a flag. */
+      title: string;
+      /** Short note on why it is listed or its state, such as Pinned. */
+      detail: string;
+      /** The path inside the project to open for this choice. */
+      path: string;
+      /** The button text, or the state to show when the choice is done. */
+      button_text: string;
+      /** Whether this choice is already done, such as an insight with an alert. */
+      done: boolean;
+    }
+
     export interface SeasonalChecklistItem {
       /** Stable key of the item within its campaign. Progress is stored by this key. */
       key: string;
@@ -122936,6 +123126,13 @@ export namespace Schemas {
          * @nullable
          */
       done: boolean | null;
+      /** Up to three specific things the item applies to, such as the person's key insights, each with its own page. Empty when the item has one action. */
+      choices: SeasonalChoice[];
+      /**
+         * Label for the collapsed list of choices, such as Your key insights. Null when the item has no choices.
+         * @nullable
+         */
+      choices_title: string | null;
     }
 
     export interface SeasonalChecklist {
@@ -123576,6 +123773,14 @@ export namespace Schemas {
          * @maxItems 1000
          */
       policies?: ToolPolicyEntry[];
+    }
+
+    export interface ServiceAccountWrite {
+      /**
+         * Display name of the service account.
+         * @maxLength 150
+         */
+      name: string;
     }
 
     export interface ServiceEdge {
@@ -142338,6 +142543,17 @@ export namespace Schemas {
     };
 
     export type RolesRoleMembershipsListParams = {
+    /**
+     * Number of results to return per page.
+     */
+    limit?: number;
+    /**
+     * The initial index from which to return the results.
+     */
+    offset?: number;
+    };
+
+    export type ServiceAccountsListParams = {
     /**
      * Number of results to return per page.
      */

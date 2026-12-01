@@ -31,6 +31,8 @@ const checklist: SeasonalChecklistApi = {
             icon: 'bell',
             action: { kind: 'ask_ai', prompt: 'Add an alert to my most viewed insight.' },
             done: null,
+            choices: [],
+            choices_title: null,
         },
     ],
 }
@@ -58,6 +60,22 @@ describe('todaySeasonalChecklistLogic', () => {
         expect(removeProjectIdIfPresent(router.values.location.pathname) + router.values.location.search).toBe(
             urls.ai()
         )
+        logic.unmount()
+    })
+
+    it('keeps one list of choices open at a time and closes it with the checklist', () => {
+        const logic = todaySeasonalChecklistLogic({ checklist })
+        logic.mount()
+
+        logic.actions.toggleChoices('alerts')
+        logic.actions.toggleChoices('flags')
+        const afterSwitch = logic.values.openChoicesKey
+        logic.actions.toggleChoices('flags')
+        const afterSecondClick = logic.values.openChoicesKey
+        logic.actions.toggleChoices('alerts')
+        logic.actions.closeChecklist()
+
+        expect([afterSwitch, afterSecondClick, logic.values.openChoicesKey]).toEqual(['flags', null, null])
         logic.unmount()
     })
 })

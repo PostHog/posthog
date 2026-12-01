@@ -90,6 +90,11 @@ from products.slack_app.backend.logic.inbox_report_actions import (
     SIGNALS_REPORT_STATE_ACTION_IDS,
     SIGNALS_RESOLVE_REPORT_ACTION_ID,
 )
+from products.slack_app.backend.logic.missing_scopes_notice import (
+    MISSING_SCOPES_NOTICE_THROTTLED,
+    notify_missing_scopes,
+    queue_missing_scopes_admin_notice,
+)
 from products.slack_app.backend.logic.onboarding import interactivity as onboarding_interactivity
 from products.slack_app.backend.logic.onboarding.actions import (
     WORK_FOCUS_START_ACTION_ID,
@@ -1799,44 +1804,6 @@ def _untagged_followups_switched_off(
     return True
 
 
-def _notify_missing_slack_scopes(
-    slack: SlackIntegration,
-    event: dict,
-    missing: frozenset[str],
-) -> bool:
-    """Tell the user the install is missing scopes and how to fix it.
-
-    `chat:write` has been part of the base Slack scope set since the integration existed,
-    so the feedback post itself is safe to attempt even when other scopes are absent.
-
-    Returns whether the notice was posted, so callers can record whether the user was
-    left with an explanation or with silence.
-    """
-    channel = event.get("channel", "")
-    thread_ts = event.get("thread_ts") or event.get("ts", "")
-    slack_user_id = event.get("user", "")
-    integration = slack.integration
-
-    logger.warning(
-        "slack_app_slack_missing_scopes",
-        integration_id=integration.id,
-        team_id=integration.team_id,
-        missing=sorted(missing),
-    )
-
-    if not channel or not thread_ts or not slack_user_id:
-        return False
-
-    settings_url = f"{settings.SITE_URL}/integrations/slack"
-    text = (
-        ":warning: PostHog can't reply because the Slack integration is missing required "
-        f"permissions: `{', '.join(sorted(missing))}`.\n"
-        f"A project admin needs to reconnect Slack from project settings: {settings_url}"
-    )
-
-    return _post_slack_user_feedback(slack, channel, slack_user_id, thread_ts, text, prefer_thread_message=True)
-
-
 def get_slack_email_for_user(probe_integration: WorkspaceIntegration, slack_user_id: str) -> str | None:
     """Best-effort lookup of the Slack user's email via ``users.info``, cache-first then
     a fresh hit on miss. Returns ``None`` when Slack doesn't expose an email for the
@@ -2353,7 +2320,7 @@ def _handle_assistant_dm_message(
     slack = SlackIntegration(integration)
     missing = slack.missing_scopes(ASSISTANT_REQUIRED_SCOPES)
     if missing:
-        _notify_missing_slack_scopes(slack, event, missing)
+        notify_missing_scopes(slack, event, missing)
         return ROUTE_HANDLED_LOCALLY
 
     # Carry the channel the user was viewing (from assistant_thread_context_changed) so the agent
@@ -2791,22 +2758,26 @@ def _dispatch_mention_to_target(
     slack = SlackIntegration(mention_target)
     missing = slack.missing_scopes(REQUIRED_SLACK_SCOPES)
     if missing:
+        reply_surface: str | None = None
+        admin_notice_queued = False
         if untagged_followup_mapping is not None:
             logger.info(
                 "slack_app_thread_message_missing_scopes",
                 slack_team_id=slack_team_id,
                 integration_id=mention_target.id,
             )
-            replied = False
         else:
-            replied = _notify_missing_slack_scopes(slack, event, missing)
+            reply_surface = notify_missing_scopes(slack, event, missing)
+            admin_notice_queued = queue_missing_scopes_admin_notice(slack, event, missing)
         _report_slack_mention_dropped(
             event,
             slack_team_id,
             reason="missing_scopes",
-            replied=replied,
+            replied=reply_surface not in (None, MISSING_SCOPES_NOTICE_THROTTLED),
             integration=mention_target,
             posthog_user=posthog_user,
+            reply_surface=reply_surface,
+            admin_notice_queued=admin_notice_queued,
         )
         return ROUTE_HANDLED_LOCALLY
 

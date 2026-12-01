@@ -32,6 +32,7 @@ from products.replay_vision.backend.models.replay_scanner import (
     ScannerProvider,
     ScannerType,
 )
+from products.replay_vision.backend.models.replay_scanner_sweep_state import ReplayScannerSweepState
 from products.replay_vision.backend.queries.scanner_candidate_query import SETTLE_INTERVAL
 from products.replay_vision.backend.scanner_access import recording_viewer_access
 from products.replay_vision.backend.tests.helpers import (
@@ -253,6 +254,19 @@ class TestReplayScannerViewSet(_VisionAPITestCase):
 
         self.assertEqual(patch_resp.status_code, 200, patch_resp.json())
         self.assertEqual(ReplayScanner.objects.get(id=scanner_id).goal, "find where people give up in billing")
+
+    def test_list_survives_a_scanner_without_sweep_state(self) -> None:
+        # One broken row must not turn the team's whole scanner list into a 500.
+        healthy = self._create_scanner(name="healthy")
+        broken = self._create_scanner(name="broken")
+        ReplayScannerSweepState.objects.for_team(self.team.id).filter(pk=broken.pk).delete()
+
+        resp = self.client.get(self.scanners_url)
+
+        self.assertEqual(resp.status_code, 200, resp.content)
+        by_id = {row["id"]: row for row in resp.json()["results"]}
+        self.assertEqual(set(by_id), {str(healthy.id), str(broken.id)})
+        self.assertIsNone(by_id[str(broken.id)]["estimated_monthly_observations"])
 
     def test_list_returns_only_team_scanners(self) -> None:
         self._create_scanner(name="ours")

@@ -869,7 +869,7 @@ class TestGetExperimentTeamId(BaseTest):
 class TestExperimentFlagIds(BaseTest):
     @parameterized.expand(
         [
-            ("with_deleted", True, {"live", "archived", "deleted", "deleted_null", "listed_team"}),
+            ("with_deleted", True, {"live", "archived", "deleted", "listed_team"}),
             ("without_deleted", False, {"live", "archived", "listed_team"}),
         ]
     )
@@ -883,7 +883,6 @@ class TestExperimentFlagIds(BaseTest):
             ("live", self.team, False, False),
             ("archived", self.team, False, True),
             ("deleted", self.team, True, False),
-            ("deleted_null", self.team, None, False),
             ("listed_team", listed_team, False, False),
             ("unlisted_team", unlisted_team, False, False),
         ]:
@@ -907,7 +906,6 @@ class TestFlagLiveExperiments(BaseTest):
             ("stopped", "stopped", now - timedelta(days=1), now, False, False),
             ("archived", "archived", now, None, False, True),
             ("deleted", "deleted", now, None, True, False),
-            ("deleted_null", "deleted_null", now, None, None, False),
             ("unlisted", "unlisted", now, None, False, False),
         ]:
             if flag_key not in flag_ids:
@@ -939,7 +937,6 @@ class TestFlagLiveExperiments(BaseTest):
             "stopped": True,
             "archived": True,
             "deleted": False,
-            "deleted_null": False,
             "no_experiment": False,
         }
         assert feature_flags_facade.flag_ids_with_live_experiment(listed.values(), using="default") == frozenset(

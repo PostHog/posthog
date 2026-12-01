@@ -30,6 +30,7 @@ from products.replay_vision.backend.models.replay_observation import (
     ReplayObservation,
 )
 from products.replay_vision.backend.models.replay_scanner import ReplayScanner, ScannerModel, ScannerOrigin, ScannerType
+from products.replay_vision.backend.models.replay_scanner_sweep_state import ReplayScannerSweepState
 from products.replay_vision.backend.temporal.activities.backfill import reap_backfill_schedules_activity
 from products.replay_vision.backend.temporal.activities.complete_observation_requests import (
     complete_observation_requests_activity,
@@ -86,6 +87,17 @@ def org_team(db) -> tuple[Organization, Team]:
     org = Organization.objects.create(name="vision-reconciler-test-org")
     team = Team.objects.create(organization=org, name="vision-reconciler-test-team")
     return org, team
+
+
+@pytest.mark.django_db(transaction=True)
+def test_a_scanner_without_sweep_state_does_not_stop_the_reconciler(org_team) -> None:
+    # The reconciler lists every team's scanners in one pass, so one broken row must not cost the rest their schedules.
+    _, team = org_team
+    healthy = make_scanner(team)
+    broken = make_scanner(team, name="no sweep state")
+    ReplayScannerSweepState.objects.for_team(team.id).filter(pk=broken.pk).delete()
+
+    assert set(load_enabled_scanner_schedule_states().keys()) == {healthy.id, broken.id}
 
 
 @pytest.mark.django_db(transaction=True)

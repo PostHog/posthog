@@ -9,6 +9,7 @@ A raw score ranks buckets within one series only, so a ranking across series use
 import json
 import math
 import datetime
+from collections import Counter
 from collections.abc import Collection, Mapping, Sequence
 from typing import Any, cast
 from zoneinfo import ZoneInfo
@@ -18,6 +19,8 @@ from django.core.cache import cache
 from posthog.schema import DetectorType, IntervalType
 
 from posthog.hogql import ast
+from posthog.hogql.context import HogQLContext
+from posthog.hogql.database.database import Database
 from posthog.hogql.parser import parse_expr
 from posthog.hogql.query import execute_hogql_query
 
@@ -417,6 +420,20 @@ def _placeholders(*, since: datetime.datetime, until: datetime.datetime, scope: 
     }
 
 
+def _execute(team: Team, query: str, *, query_type: str, placeholders: dict[str, ast.Expr]) -> list[tuple[Any, ...]]:
+    tag_queries(product=Product.SIGNALS, feature=Feature.ALERTING)
+    response = execute_hogql_query(
+        query,
+        team,
+        query_type=query_type,
+        placeholders=placeholders,
+        ch_user=ClickHouseUser.DEFAULT,
+        # Every read here touches only `events`, so it skips the Postgres lookups of the full catalog build.
+        context=HogQLContext(team_id=team.pk, team=team, database=Database.create_for_posthog_tables(team)),
+    )
+    return cast(list[tuple[Any, ...]], response.results or [])
+
+
 def series_summaries(
     team: Team,
     *,
@@ -443,10 +460,9 @@ def series_summaries(
                 "otherwise": range_from,
             },
         )
-    tag_queries(product=Product.SIGNALS, feature=Feature.ALERTING)
-    response = execute_hogql_query(
-        _SERIES_QUERY,
+    rows = _execute(
         team,
+        _SERIES_QUERY,
         query_type="AnomalyScoresSeriesSummaries",
         placeholders={
             **_placeholders(
@@ -460,9 +476,7 @@ def series_summaries(
             "intervals": ast.Tuple(exprs=[ast.Constant(value=interval) for interval in sorted(SCORED_INTERVALS)]),
             "limit": ast.Constant(value=MAX_SERIES + 1),
         },
-        ch_user=ClickHouseUser.DEFAULT,
     )
-    rows = cast(list[tuple[Any, ...]], response.results or [])
     timezone = team.timezone_info
     series: list[SeriesSummary] = []
     for (
@@ -533,18 +547,15 @@ def scored_days(team: Team, *, now: datetime.datetime) -> int:
 
 
 def _count_scored_days(team: Team, *, now: datetime.datetime) -> int:
-    tag_queries(product=Product.SIGNALS, feature=Feature.ALERTING)
-    response = execute_hogql_query(
-        _SCORED_DAYS_QUERY,
+    rows = _execute(
         team,
+        _SCORED_DAYS_QUERY,
         query_type="AnomalyScoresScoredDays",
         placeholders={
             **_placeholders(since=now - SCORED_HISTORY_WINDOW, until=now, scope=_scope(None, None)),
             "interval": ast.Constant(value=IntervalType.DAY.value),
         },
-        ch_user=ClickHouseUser.DEFAULT,
     )
-    rows = cast(list[tuple[Any, ...]], response.results or [])
     return int(rows[0][0]) if rows else 0
 
 
@@ -559,10 +570,9 @@ def latest_buckets(
     limit: int = MAX_BUCKETS,
 ) -> ScoredBuckets:
     """The newest result of each scored bucket of one insight in the range, newest first, up to ``limit``."""
-    tag_queries(product=Product.SIGNALS, feature=Feature.ALERTING)
-    response = execute_hogql_query(
-        _BUCKETS_QUERY,
+    rows = _execute(
         team,
+        _BUCKETS_QUERY,
         query_type="AnomalyScoresLatestBuckets",
         placeholders={
             **_placeholders(since=date_from, until=date_to, scope=_scope([insight_id], series_key)),
@@ -570,9 +580,7 @@ def latest_buckets(
             "keep": ast.Constant(value=True) if include_warmup else parse_expr("score IS NOT NULL"),
             "limit": ast.Constant(value=limit + 1),
         },
-        ch_user=ClickHouseUser.DEFAULT,
     )
-    rows = cast(list[tuple[Any, ...]], response.results or [])
     timezone = team.timezone_info
     buckets = [
         ScoredBucket(
@@ -610,10 +618,9 @@ def series_points(
     """
     if not series:
         return {}
-    tag_queries(product=Product.SIGNALS, feature=Feature.ALERTING)
-    response = execute_hogql_query(
-        _POINTS_QUERY,
+    rows = _execute(
         team,
+        _POINTS_QUERY,
         query_type="AnomalyScoresSeriesPoints",
         placeholders={
             **_placeholders(
@@ -625,9 +632,7 @@ def series_points(
             # Without a limit of its own, the query gets the default HogQL row cap, and most series lose their points.
             "total_limit": ast.Constant(value=MAX_SERIES_POINTS * len(series)),
         },
-        ch_user=ClickHouseUser.DEFAULT,
     )
-    rows = cast(list[tuple[Any, ...]], response.results or [])
     timezone = team.timezone_info
     points: dict[tuple[int, str], list[SeriesPoint]] = {key: [] for key in series}
     for insight_id, key, start, value, flag, details in reversed(rows):
@@ -654,10 +659,9 @@ def chart_shares(
     """
     if not series:
         return {}
-    tag_queries(product=Product.SIGNALS, feature=Feature.ALERTING)
-    response = execute_hogql_query(
-        _CHART_SHARES_QUERY,
+    rows = _execute(
         team,
+        _CHART_SHARES_QUERY,
         query_type="AnomalyScoresChartShares",
         placeholders={
             **_placeholders(
@@ -667,9 +671,7 @@ def chart_shares(
             ),
             "limit": ast.Constant(value=len(series)),
         },
-        ch_user=ClickHouseUser.DEFAULT,
     )
-    rows = cast(list[tuple[Any, ...]], response.results or [])
     return {
         (insight_id, key): ChartShare(scored_buckets=int(scored), flagged_buckets=int(flagged))
         for insight_id, key, scored, flagged in rows
@@ -706,6 +708,26 @@ def bucket_starts(
     return starts
 
 
+def _flag_end(summary: SeriesSummary) -> float | None:
+    last_flagged = summary.last_flagged_bucket
+    return bucket_end(last_flagged, summary.interval).timestamp() if last_flagged else None
+
+
+def chart_share_series(
+    series: Sequence[SeriesSummary], *, recent_first: bool = False
+) -> dict[tuple[int, str], IntervalType]:
+    """The series whose chart share can change the order ``rank_series`` gives, with the interval of each.
+
+    Only a flagged series has a share. With ``recent_first`` the end of the newest flag sorts first, so a share
+    only breaks a tie between series whose newest flags ended together, and a series with no such tie needs none.
+    """
+    flagged = [summary for summary in series if summary.flagged_buckets]
+    if recent_first:
+        ends = Counter(_flag_end(summary) for summary in flagged)
+        flagged = [summary for summary in flagged if ends[_flag_end(summary)] > 1]
+    return {(summary.insight_id, summary.series_key): summary.interval for summary in flagged}
+
+
 def rank_series(
     series: Sequence[SeriesSummary],
     *,
@@ -728,7 +750,8 @@ def rank_series(
     def key(summary: SeriesSummary) -> _RankKey:
         last_flagged = summary.last_flagged_bucket
         negative_last_flagged = -last_flagged.timestamp() if last_flagged else math.inf
-        negative_flag_end = -bucket_end(last_flagged, summary.interval).timestamp() if last_flagged else math.inf
+        flag_end = _flag_end(summary)
+        negative_flag_end = -flag_end if flag_end is not None else math.inf
         insight_importance = importance.get(summary.insight_id, unknown)
         chart_share = chart_shares.get((summary.insight_id, summary.series_key))
         share = chart_share.share if chart_share else None
