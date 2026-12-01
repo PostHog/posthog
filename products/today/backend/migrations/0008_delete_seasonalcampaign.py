@@ -1,5 +1,7 @@
 from django.db import migrations
 
+from posthog.migration_helpers import DropForeignKey
+
 
 class Migration(migrations.Migration):
     dependencies = [
@@ -12,6 +14,6 @@ class Migration(migrations.Migration):
                 migrations.DeleteModel(name="SeasonalCampaignItem"),
                 migrations.DeleteModel(name="SeasonalCampaign"),
             ],
-            database_operations=[],
+            database_operations=[DropForeignKey("today_seasonalcampaignitem", column="campaign_id")],
         ),
     ]
