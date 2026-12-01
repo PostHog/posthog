@@ -139,6 +139,42 @@ const MOCK_SCREEN_ACTION: ActionType = {
     reference_count: 0,
 }
 
+const MOCK_ACTION_REFERENCES = [
+    {
+        type: 'insight',
+        id: 'ins1',
+        name: 'Signups per week',
+        url: '/insights/ins1',
+        created_at: '2023-01-10T09:00:00Z',
+        created_by: MOCK_DEFAULT_BASIC_USER,
+    },
+    {
+        type: 'experiment',
+        id: '4',
+        name: 'Shorter signup form',
+        url: '/experiments/4',
+        created_at: '2023-01-20T09:00:00Z',
+        created_by: MOCK_DEFAULT_BASIC_USER,
+    },
+    {
+        type: 'cohort',
+        id: '9',
+        name: 'Signed up this month',
+        url: '/cohorts/9',
+        created_at: '2023-02-01T09:00:00Z',
+        created_by: null,
+    },
+    // Destinations show in their own section, so the table leaves this one out.
+    {
+        type: 'hog_function',
+        id: '0186b0d8-0000-0000-0000-000000000001',
+        name: 'Post signups to Slack',
+        url: '/functions/0186b0d8-0000-0000-0000-000000000001',
+        created_at: '2023-02-02T09:00:00Z',
+        created_by: null,
+    },
+]
+
 const meta: Meta = {
     component: App,
     title: 'Scenes-App/Data Management/Actions',
@@ -162,6 +198,7 @@ const meta: Meta = {
                 '/api/projects/:team_id/actions/': toPaginatedResponse([MOCK_ACTION, MOCK_SCREEN_ACTION]),
                 '/api/projects/:team_id/actions/1/': MOCK_ACTION,
                 '/api/projects/:team_id/actions/2/': MOCK_SCREEN_ACTION,
+                '/api/projects/:team_id/actions/:id/references/': MOCK_ACTION_REFERENCES,
             },
         }),
     ],

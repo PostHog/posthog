@@ -9,6 +9,7 @@ import {
     DefinitionInsightsSummary,
     definitionInsightsLogic,
 } from './definitionInsightsLogic'
+import { DefinitionQueryCountCard } from './DefinitionQueryCountCard'
 import { DefinitionUsageInsightsTable } from './DefinitionUsageInsightsTable'
 
 export interface DefinitionUsageSectionProps {
@@ -44,18 +45,10 @@ export function DefinitionUsageSection({
             description={`How often this ${noun} was queried in the last 30 days, and which saved insights use it.`}
         >
             <div className="flex flex-wrap gap-2">
-                <AnalyticsMetricCard
-                    className="flex-1 basis-60"
-                    dataAttr="definition-usage-queries"
-                    title="Queries"
-                    value={queryCount ?? undefined}
-                    formatValue={formatCount}
-                    showChange={false}
-                    subtitle={queryCount === 0 ? 'Not queried in the last 30 days' : 'In the last 30 days'}
+                <DefinitionQueryCountCard
+                    queryCount={queryCount}
                     loading={queryCountLoading}
-                    error={
-                        queryCountFailed ? "Couldn't load the query count. Refresh the page to try again." : undefined
-                    }
+                    failed={queryCountFailed}
                 />
                 <AnalyticsMetricCard
                     className="flex-1 basis-60"

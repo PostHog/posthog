@@ -55,7 +55,7 @@ import {
 } from '~/types'
 
 import { getEventDefinitionIcon, getPropertyDefinitionIcon } from '../events/DefinitionHeader'
-import { DefinitionUsageSection } from './usage/DefinitionUsageSection'
+import { EventDefinitionUsage } from './usage/EventDefinitionUsage'
 import { PropertyDefinitionUsage } from './usage/PropertyDefinitionUsage'
 import { propertyUsageEntry } from './usage/propertyUsageEntry'
 
@@ -521,17 +521,19 @@ export function DefinitionView(rawProps: DefinitionLogicProps): JSX.Element {
                     <EventDefinitionProperties definition={definition} />
                     <SceneDivider />
                     {showUsageSection ? (
-                        <DefinitionUsageSection
+                        <EventDefinitionUsage
+                            definitionId={definition.id}
                             queryCount={metrics?.query_usage_30_day ?? null}
                             queryCountLoading={metricsLoading}
                             queryCountFailed={metricsFailed}
-                            insightsLogicProps={{ definitionType: 'event', name: definition.name }}
                         />
                     ) : (
-                        <EventDefinitionInsights definition={definition} />
+                        <>
+                            <EventDefinitionInsights definition={definition} />
+                            <SceneDivider />
+                            <EventDefinitionExperiments definition={definition} />
+                        </>
                     )}
-                    <SceneDivider />
-                    <EventDefinitionExperiments definition={definition} />
                     <SceneDivider />
                     <SceneSection
                         title="Connected destinations"
