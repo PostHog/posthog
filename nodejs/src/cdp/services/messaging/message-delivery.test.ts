@@ -373,10 +373,10 @@ describe('MessageDelivery', () => {
                 1,
             ],
             [
-                'is taken over by that new job before the row expires',
+                'stops that new job as a replay of the same send while the row lives',
                 { expired: false, newJob: true },
-                { kind: 'attempted', outcome: ACCEPTED },
-                1,
+                { kind: 'already_sent', providerMessageId: 'ses-message-1' },
+                0,
             ],
         ])('%s', async (_name, { expired, newJob, createdAheadOfDatabase }, expected, sends) => {
             const messageId = uuidv7()
@@ -632,6 +632,30 @@ describe('MessageDelivery', () => {
             for (const attempt of attempts) {
                 expect(await rowOf(attempt.messageId)).toMatchObject({ state: 'sent' })
             }
+        })
+
+        it('for a checkout that arrives after its deadline', async () => {
+            const capped = instrumentedPool({}, 1)
+            const cappedDelivery = delivery('enforce', { pool: capped.pool, maxConcurrentStatements: 1 })
+            const ses = provider(ACCEPTED)
+
+            try {
+                const first = await cappedDelivery.deliverOnce(
+                    await attemptFor(uuidv7(), { claimTimeoutMs: 50 }),
+                    ses.call
+                )
+                const second = await cappedDelivery.deliverOnce(
+                    await attemptFor(uuidv7(), { claimTimeoutMs: 50 }),
+                    ses.call
+                )
+
+                expect([first, second]).toMatchObject([{ reason: 'claim_failed' }, { reason: 'claim_failed' }])
+                expect(capped.stats.requested).toBe(1)
+            } finally {
+                capped.open()
+                await capped.pool.end()
+            }
+            expect(ses.sent).toHaveLength(0)
         })
 
         it('for reads', async () => {
