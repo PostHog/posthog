@@ -208,13 +208,11 @@ def _object_rows(
     config: BugsnagEndpointConfig,
     logger: FilteringBoundLogger,
 ) -> list[dict[str, Any]]:
-    """Flatten a single-object endpoint into one row per item of its nested array.
+    """Turn a single-object endpoint into rows.
 
-    The object's own scalar fields (e.g. the release stage the trend describes) are copied onto
-    every row, so each row stands alone in the warehouse."""
-    row_field = config.object_row_field
-    if row_field is None:
-        return []
+    With `object_is_row` the object is the one row. Otherwise each item of its nested array is a
+    row, and the object's own scalar fields (e.g. the release stage the trend describes) are copied
+    onto every row, so each row stands alone in the warehouse."""
     response = _fetch_page(session, url, headers, logger, tolerated_statuses=config.missing_data_statuses)
     # 204 is the documented "this parent has no data yet" answer, and carries no body to parse.
     if response.status_code == 204 or not response.ok or not response.content:
@@ -222,6 +220,9 @@ def _object_rows(
     data = response.json()
     if not isinstance(data, dict):
         return []
+    row_field = config.object_row_field
+    if row_field is None:
+        return [data] if config.object_is_row else []
     nested = data.get(row_field) or []
     scalars = {key: value for key, value in data.items() if key != row_field}
     return [{**scalars, **item} for item in nested if isinstance(item, dict)]
@@ -350,6 +351,13 @@ def _project_span_group_ids(
     return [group["id"] for group in groups]
 
 
+def _project_saved_search_ids(
+    session: requests.Session, headers: dict[str, str], project_id: str, logger: FilteringBoundLogger
+) -> list[str]:
+    url = _build_url(f"{BUGSNAG_BASE_URL}/projects/{project_id}/saved_searches", {"per_page": PAGE_SIZE})
+    return [saved_search["id"] for saved_search in _iter_all_pages(session, url, headers, logger)]
+
+
 def _release_stage_parents(
     session: requests.Session,
     headers: dict[str, str],
@@ -456,6 +464,25 @@ def _span_group_parents(
     ]
 
 
+def _saved_search_parents(
+    session: requests.Session,
+    headers: dict[str, str],
+    config: BugsnagEndpointConfig,
+    project: dict[str, Any],
+    inject: dict[str, str],
+    logger: FilteringBoundLogger,
+) -> list[_FanOutParent]:
+    project_id = project["id"]
+    return [
+        _FanOutParent(
+            resume_id=f"{project_id}:{saved_search_id}",
+            path_kwargs={"saved_search_id": quote(saved_search_id, safe="")},
+            inject={**inject, "saved_search_id": saved_search_id},
+        )
+        for saved_search_id in _project_saved_search_ids(session, headers, project_id, logger)
+    ]
+
+
 # Builders for the scopes that turn one project into several fan-out parents. Every builder takes
 # the same arguments so the scope can be dispatched rather than branched on.
 _PROJECT_PARENT_BUILDERS: dict[
@@ -470,6 +497,7 @@ _PROJECT_PARENT_BUILDERS: dict[
     BugsnagScope.PER_PROJECT_ERROR: _error_parents,
     BugsnagScope.PER_PROJECT_ERROR_PIVOT: _error_pivot_parents,
     BugsnagScope.PER_PROJECT_SPAN_GROUP: _span_group_parents,
+    BugsnagScope.PER_PROJECT_SAVED_SEARCH: _saved_search_parents,
 }
 
 
@@ -608,7 +636,7 @@ def _iter_fan_out(
         url = resume_url or _build_url(f"{BUGSNAG_BASE_URL}{path}", params)
         resume_url = None  # only the resumed-into parent uses the saved URL; the rest start fresh
 
-        if config.object_row_field is not None:
+        if config.object_row_field is not None or config.object_is_row:
             for item in _object_rows(session, url, headers, config, logger):
                 batcher.batch({**item, **parent.inject})
                 if batcher.should_yield():

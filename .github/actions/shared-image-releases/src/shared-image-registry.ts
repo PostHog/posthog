@@ -5,6 +5,8 @@ import * as path from 'path'
 import {command, CommandOptions, configureCopyClient} from './shared-image-command'
 import {DIGEST, REVISION, ORDERED_ALIAS, CANONICAL_SOURCE_REPOSITORY, ImageBinding} from './shared-image-releases'
 
+const HELPER_OVERHEAD_SECONDS = 15
+
 export type Outcome = 'present-at-expected-digest' | 'absent' | 'integrity-mismatch' | 'unknown'
 export interface Publication {
   outcome: Outcome
@@ -18,6 +20,18 @@ export interface RegistryBudgets {
   copySeconds: number
   readbackSeconds: number
   maxBuffer: number
+}
+
+export function copyAttemptSeconds(copySeconds: number): readonly [number, number] {
+  return [Math.ceil(copySeconds / 2), copySeconds]
+}
+
+export function readTimeoutMs(budgets: Pick<RegistryBudgets, 'readbackSeconds'>): number {
+  return (budgets.readbackSeconds + HELPER_OVERHEAD_SECONDS) * 1000
+}
+
+export function publishTimeoutMs(copySeconds: number, readbackSeconds: number): number {
+  return (copySeconds + readbackSeconds + HELPER_OVERHEAD_SECONDS) * 1000
 }
 export interface ImageIdentity {
   revision: string
@@ -84,7 +98,7 @@ export class ReleaseRegistry {
     return this.runHelper('read', {
       ECR_REGISTRY: destination.registry, ECR_REPO: destination.repository, ORDERED_ALIAS: tag,
       EXPECTED_DIGEST: expected, READBACK_TIMEOUT_SECONDS: String(this.budgets.readbackSeconds)
-    }, (this.budgets.readbackSeconds + 15) * 1000)
+    }, readTimeoutMs(this.budgets))
   }
 
   async identity(registry: string, repository: string, digest: string): Promise<ImageIdentity> {
@@ -102,13 +116,24 @@ export class ReleaseRegistry {
     return {revision, digest}
   }
 
-  publish(source: ImageBinding, destination: ImageBinding, digest: string, tag: string): Promise<Publication> {
-    return this.runHelper('publish', {
+  async publish(source: ImageBinding, destination: ImageBinding, digest: string, tag: string): Promise<Publication> {
+    const [first, second] = copyAttemptSeconds(this.budgets.copySeconds)
+    const run = (copySeconds: number): Promise<Publication> => this.runHelper('publish', {
       SOURCE_REGISTRY: source.registry, SOURCE_REPO: source.repository,
       ECR_REGISTRY: destination.registry, ECR_REPO: destination.repository,
       EXPECTED_DIGEST: digest, ORDERED_ALIAS: tag, REGCTL: this.regctl,
-      COPY_TIMEOUT_SECONDS: String(this.budgets.copySeconds), READBACK_TIMEOUT_SECONDS: String(this.budgets.readbackSeconds)
-    }, (this.budgets.copySeconds + this.budgets.readbackSeconds + 15) * 1000)
+      COPY_TIMEOUT_SECONDS: String(copySeconds), READBACK_TIMEOUT_SECONDS: String(this.budgets.readbackSeconds)
+    }, publishTimeoutMs(copySeconds, this.budgets.readbackSeconds))
+    const attempt1 = await run(first)
+    if (attempt1.outcome !== 'absent' || this.deadline - Date.now() <= 0) return attempt1
+    const attempt2 = await run(second)
+    if (attempt2.outcome === 'present-at-expected-digest') return attempt2
+    const describe = (label: string, result: Publication): string =>
+      result.reason ? `${label} (${result.outcome}): ${result.reason}` : `${label} (${result.outcome})`
+    return {
+      outcome: attempt2.outcome,
+      reason: `${describe('attempt 1', attempt1)}\n${describe('attempt 2', attempt2)}`
+    }
   }
 
   private async runHelper(operation: 'read' | 'publish', env: NodeJS.ProcessEnv, timeoutMs: number): Promise<Readback> {

@@ -1,8 +1,11 @@
+from typing import cast
+
 from django.db import models
+from django.db.models.fields.reverse_related import ForeignObjectRel
 
 from posthog.models.scoping.root_mixin import TeamScopedRootMixin
 
-from products.replay_vision.backend.models.replay_scanner import SweepPauseReason, initial_watermark
+from products.replay_vision.backend.models.replay_scanner import ReplayScanner, SweepPauseReason, initial_watermark
 
 # The scanner columns the system writes and no person edits. They are moving here from `ReplayScanner`;
 # until readers switch over, the scanner row stays the source of truth and every write is copied to this table.
@@ -144,3 +147,16 @@ class ReplayScannerSweepState(TeamScopedRootMixin):
         blank=True,
         help_text="Billing period start this scanner was last reported as having reached its credit limit. Keeps the notification to one per period.",
     )
+
+
+def load_sweep_state_or_default(scanner: ReplayScanner) -> None:
+    """Give a scanner whose sweep-state row is missing an unsaved default one, so presenting it does not raise.
+
+    For code that shows many scanners at once, where one broken row must not fail the rest. The sweep itself
+    reads `scanner.sweep_state` directly and fails on a missing row, which is what makes the row get noticed.
+    """
+    try:
+        scanner.sweep_state  # noqa: B018
+    except ReplayScannerSweepState.DoesNotExist:
+        relation = cast(ForeignObjectRel, ReplayScanner._meta.get_field("sweep_state"))
+        relation.set_cached_value(scanner, ReplayScannerSweepState(scanner_id=scanner.pk, team_id=scanner.team_id))
