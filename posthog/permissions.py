@@ -952,6 +952,30 @@ def organization_refuses_personal_api_key(request: Request, organization: Organi
     )
 
 
+def get_personal_api_key_blocked_organization_ids(request: Request) -> frozenset[uuid.UUID]:
+    if not isinstance(
+        get_authenticator_user_credential(getattr(request, "successful_authenticator", None)), PersonalAPIKey
+    ):
+        return frozenset()
+    user = request.user
+    if not isinstance(user, User):
+        return frozenset()
+    memberships = (
+        OrganizationMembership.objects.with_effective_level()
+        .filter(
+            user=user,
+            organization__members_can_use_personal_api_keys=False,
+            resolved_level__lt=OrganizationMembership.Level.ADMIN,
+        )
+        .select_related("organization")
+    )
+    return frozenset(
+        membership.organization_id
+        for membership in memberships
+        if membership.organization.is_feature_available(AvailableFeature.ORGANIZATION_SECURITY_SETTINGS)
+    )
+
+
 def check_team_within_credential_scope(request: Request, team_id: int) -> None:
     """Refuse a user-scoped route that acts on `team_id` when the credential cannot reach that team.
 

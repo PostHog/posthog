@@ -125,6 +125,7 @@ from posthog.permissions import (
     UserCanCreateProjectPermission,
     get_authenticator_scoped_organization_ids,
     get_organization_from_view,
+    get_personal_api_key_blocked_organization_ids,
     request_subject,
 )
 from posthog.project_creation_limits import (
@@ -2399,6 +2400,13 @@ class RootProjectViewSet(ProjectViewSet):
     # NOTE: We don't want people creating projects via the "current_organization" concept, but rather specify the org ID
     # in the URL - hence this is hidden from the API docs, but used in the app
     hide_api_docs = True
+
+    def safely_get_queryset(self, queryset: QuerySet) -> QuerySet:
+        queryset = super().safely_get_queryset(queryset)
+        if self.action == "list":
+            if blocked_org_ids := get_personal_api_key_blocked_organization_ids(self.request):
+                queryset = queryset.exclude(organization_id__in=blocked_org_ids)
+        return queryset
 
     @cached_property
     def _detail_project(self) -> Project:

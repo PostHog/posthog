@@ -161,17 +161,12 @@ class TestProjectAPI(team_api_test_factory()):  # type: ignore
         )
         self.assertEqual(create_response.status_code, status.HTTP_403_FORBIDDEN, create_response.content)
 
-    @parameterized.expand(
-        [
-            ("current_org_restricted_target_allowed", True, False, status.HTTP_200_OK),
-            ("current_org_restricted_target_restricted", True, True, status.HTTP_403_FORBIDDEN),
-            ("current_org_allowed_target_restricted", False, True, status.HTTP_403_FORBIDDEN),
-            ("current_org_allowed_target_allowed", False, False, status.HTTP_200_OK),
-        ]
-    )
-    def test_root_project_retrieve_checks_target_org_personal_api_key_policy(
-        self, _name: str, current_is_restricted: bool, target_is_restricted: bool, expected_status: int
-    ) -> None:
+    def _setup_personal_api_key_policy_orgs(
+        self,
+        *,
+        restricted_org_level: OrganizationMembership.Level,
+        current_is_restricted: bool,
+    ) -> tuple[Organization, Team, dict[str, str]]:
         restricted_org, restricted_membership, restricted_team = Organization.objects.bootstrap(self.user)
         assert restricted_membership is not None
         restricted_org.available_product_features = [
@@ -179,7 +174,7 @@ class TestProjectAPI(team_api_test_factory()):  # type: ignore
         ]
         restricted_org.members_can_use_personal_api_keys = False
         restricted_org.save(update_fields=["available_product_features", "members_can_use_personal_api_keys"])
-        restricted_membership.level = OrganizationMembership.Level.MEMBER
+        restricted_membership.level = restricted_org_level
         restricted_membership.save(update_fields=["level"])
 
         self.organization_membership.level = OrganizationMembership.Level.MEMBER
@@ -197,13 +192,56 @@ class TestProjectAPI(team_api_test_factory()):  # type: ignore
             scopes=["project:read"],
         )
         self.client.logout()
+        return restricted_org, restricted_team, {"authorization": f"Bearer {token}"}
 
-        target_project = restricted_team.project if target_is_restricted else self.project
-        response = self.client.get(
-            f"/api/projects/{target_project.id}/",
-            headers={"authorization": f"Bearer {token}"},
+    @parameterized.expand(
+        [
+            ("current_org_restricted_target_allowed", True, False, status.HTTP_200_OK),
+            ("current_org_restricted_target_restricted", True, True, status.HTTP_403_FORBIDDEN),
+            ("current_org_allowed_target_restricted", False, True, status.HTTP_403_FORBIDDEN),
+            ("current_org_allowed_target_allowed", False, False, status.HTTP_200_OK),
+        ]
+    )
+    def test_root_project_retrieve_checks_target_org_personal_api_key_policy(
+        self, _name: str, current_is_restricted: bool, target_is_restricted: bool, expected_status: int
+    ) -> None:
+        _, restricted_team, headers = self._setup_personal_api_key_policy_orgs(
+            restricted_org_level=OrganizationMembership.Level.MEMBER,
+            current_is_restricted=current_is_restricted,
         )
+        target_project = restricted_team.project if target_is_restricted else self.project
+        response = self.client.get(f"/api/projects/{target_project.id}/", headers=headers)
         self.assertEqual(response.status_code, expected_status, response.content)
+
+    @parameterized.expand(
+        [
+            ("member_current_org_restricted", OrganizationMembership.Level.MEMBER, True, False),
+            ("member_current_org_allowed", OrganizationMembership.Level.MEMBER, False, False),
+            ("admin_current_org_restricted", OrganizationMembership.Level.ADMIN, True, True),
+        ]
+    )
+    def test_root_project_list_excludes_orgs_refusing_personal_api_keys(
+        self,
+        _name: str,
+        restricted_org_level: OrganizationMembership.Level,
+        current_is_restricted: bool,
+        includes_restricted_project: bool,
+    ) -> None:
+        restricted_org, restricted_team, headers = self._setup_personal_api_key_policy_orgs(
+            restricted_org_level=restricted_org_level,
+            current_is_restricted=current_is_restricted,
+        )
+
+        response = self.client.get("/api/projects/", headers=headers)
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.content)
+        expected_ids = (
+            {self.project.id, restricted_team.project.id} if includes_restricted_project else {self.project.id}
+        )
+        self.assertEqual({project["id"] for project in response.json()["results"]}, expected_ids)
+
+        org_list_response = self.client.get(f"/api/organizations/{restricted_org.id}/projects/", headers=headers)
+        expected_org_list_status = status.HTTP_200_OK if includes_restricted_project else status.HTTP_403_FORBIDDEN
+        self.assertEqual(org_list_response.status_code, expected_org_list_status, org_list_response.content)
 
     @parameterized.expand(
         [
