@@ -298,6 +298,14 @@ class _Candidate:
 
 
 @frozen
+class _BaseColumns:
+    names: tuple[str, ...]
+    keys: tuple[tuple[str, str], ...]
+    aggregate_position: int
+    aggregate: ast.Expr
+
+
+@frozen
 class FusedScanRouter:
     query_ids: tuple[str, ...]
     columns: tuple[tuple[str, ...], ...]
@@ -381,6 +389,81 @@ class BaseScanFusionRule:
 
     name = "base_scan_fusion"
 
+    @staticmethod
+    def _levels_refusal(levels: Sequence[ast.SelectQuery]) -> str | None:
+        node, base = levels[0], levels[-1]
+        shape = _shape(node)
+        base_filter = _shape(base.where) if base.where is not None else _Shape()
+        # HogQL has no correlated subqueries, so the set on the right of IN does not depend on the scanned row.
+        # It can move into the shared scan with the rest of the filter it belongs to.
+        if shape.unsupported or base_filter.selects_outside_sets or shape.selects != len(levels) + base_filter.selects:
+            return "subqueries other than an IN set in the innermost filter, set queries and random functions run separately"
+        if not all(_has_only_plain_clauses(level) for level in levels):
+            return "CTEs, settings and other SELECT clauses run separately"
+        # Materializing the base prevents outer predicates from being pushed into its scan. A null check on a
+        # column that is never null removes no row, so nothing is lost when it stays outside.
+        if not all(
+            _only_checks_never_null_columns(conjunct, levels, depth)
+            for depth, level in enumerate(levels[:-1])
+            for conjunct in _conjuncts(level.where)
+        ):
+            return "outer WHERE clauses run separately to preserve predicate pushdown"
+        if len(levels) == 1:
+            # Count fusion owns a flat grouped query. A flat aggregate returns one row, so its ORDER BY and LIMIT
+            # change nothing and the read of the shared scan can drop them.
+            if base.group_by:
+                return "a query that groups events directly is left to count fusion"
+        elif base.order_by or base.limit is not None or base.offset is not None:
+            return "the innermost SELECT cannot order or limit its rows"
+        return None
+
+    @staticmethod
+    def _grouping_refusal(base: ast.SelectQuery, keys: dict[str, str]) -> str | None:
+        grouped: set[str] = set()
+        for expr in base.group_by or []:
+            if isinstance(expr, ast.Field) and len(expr.chain) == 1 and expr.chain[0] in keys:
+                grouped.add(str(expr.chain[0]))
+                continue
+            matches = [alias for alias, key in keys.items() if key == repr(expr)]
+            if not matches:
+                return "the innermost SELECT must select every expression it groups by"
+            grouped.update(matches)
+        if grouped != keys.keys():
+            return "the innermost SELECT must group by every column that is not an aggregate"
+        return None
+
+    @classmethod
+    def _base_columns(cls, base: ast.SelectQuery) -> _BaseColumns | str:
+        aggregates: dict[int, ast.Expr] = {}
+        names: list[str] = []
+        keys: dict[str, str] = {}
+        for position, expr in enumerate(base.select):
+            if not isinstance(expr, ast.Alias):
+                return "the innermost SELECT needs an alias on every column"
+            names.append(expr.alias)
+            column_shape = _shape(expr.expr)
+            # A window over the grouped rows would also see the groups that only the other queries keep.
+            if column_shape.windows:
+                return "the innermost SELECT uses a window function, which runs separately"
+            if column_shape.aggregates == 0:
+                keys[expr.alias] = repr(expr.expr)
+            elif column_shape.unfilterable:
+                return "the innermost SELECT has an aggregate that cannot take a filter"
+            else:
+                aggregates[position] = expr.expr
+        if len(aggregates) != 1:
+            return "the innermost SELECT must compute exactly one aggregate column"
+        refusal = cls._grouping_refusal(base, keys)
+        if refusal is not None:
+            return refusal
+        [(aggregate_position, aggregate)] = aggregates.items()
+        return _BaseColumns(
+            names=tuple(names),
+            keys=tuple(sorted(keys.items())),
+            aggregate_position=aggregate_position,
+            aggregate=aggregate,
+        )
+
     @classmethod
     def _candidate(cls, query: SharingQuery) -> _Candidate | str:
         node = query.query
@@ -397,60 +480,13 @@ class BaseScanFusionRule:
         levels = _levels(node)
         if levels is None:
             return "only SELECTs over one unsampled events source, without joins, can share a base scan"
-        shape = _shape(node)
-        base_filter = _shape(levels[-1].where) if levels[-1].where is not None else _Shape()
-        # HogQL has no correlated subqueries, so the set on the right of IN does not depend on the scanned row.
-        # It can move into the shared scan with the rest of the filter it belongs to.
-        if shape.unsupported or base_filter.selects_outside_sets or shape.selects != len(levels) + base_filter.selects:
-            return "subqueries other than an IN set in the innermost filter, set queries and random functions run separately"
-        if not all(_has_only_plain_clauses(level) for level in levels):
-            return "CTEs, settings and other SELECT clauses run separately"
+        refusal = cls._levels_refusal(levels)
+        if refusal is not None:
+            return refusal
         base = levels[-1]
-        # Materializing the base prevents outer predicates from being pushed into its scan. A null check on a
-        # column that is never null removes no row, so nothing is lost when it stays outside.
-        if not all(
-            _only_checks_never_null_columns(conjunct, levels, depth)
-            for depth, level in enumerate(levels[:-1])
-            for conjunct in _conjuncts(level.where)
-        ):
-            return "outer WHERE clauses run separately to preserve predicate pushdown"
-        if len(levels) == 1:
-            # Count fusion owns a flat grouped query. A flat aggregate returns one row, so its ORDER BY and LIMIT
-            # change nothing and the read of the shared scan can drop them.
-            if base.group_by:
-                return "a query that groups events directly is left to count fusion"
-        elif base.order_by or base.limit is not None or base.offset is not None:
-            return "the innermost SELECT cannot order or limit its rows"
-        aggregates: dict[int, ast.Expr] = {}
-        base_columns: list[str] = []
-        keys: dict[str, str] = {}
-        for position, expr in enumerate(base.select):
-            if not isinstance(expr, ast.Alias):
-                return "the innermost SELECT needs an alias on every column"
-            base_columns.append(expr.alias)
-            column_shape = _shape(expr.expr)
-            # A window over the grouped rows would also see the groups that only the other queries keep.
-            if column_shape.windows:
-                return "the innermost SELECT uses a window function, which runs separately"
-            if column_shape.aggregates == 0:
-                keys[expr.alias] = repr(expr.expr)
-            elif column_shape.unfilterable:
-                return "the innermost SELECT has an aggregate that cannot take a filter"
-            else:
-                aggregates[position] = expr.expr
-        if len(aggregates) != 1:
-            return "the innermost SELECT must compute exactly one aggregate column"
-        grouped: set[str] = set()
-        for expr in base.group_by or []:
-            if isinstance(expr, ast.Field) and len(expr.chain) == 1 and expr.chain[0] in keys:
-                grouped.add(str(expr.chain[0]))
-                continue
-            matches = [alias for alias, key in keys.items() if key == repr(expr)]
-            if not matches:
-                return "the innermost SELECT must select every expression it groups by"
-            grouped.update(matches)
-        if grouped != keys.keys():
-            return "the innermost SELECT must group by every column that is not an aggregate"
+        columns = cls._base_columns(base)
+        if isinstance(columns, str):
+            return columns
         signature = read_signature(node)
         if signature is None:
             return "the rows this query reads could not be identified"
@@ -460,12 +496,12 @@ class BaseScanFusionRule:
             depth=len(levels) - 1,
             columns=query.output_columns,
             default_limit=query.default_limit,
-            base_columns=tuple(base_columns),
-            aggregate_position=next(iter(aggregates)),
-            aggregate=next(iter(aggregates.values())),
+            base_columns=columns.names,
+            aggregate_position=columns.aggregate_position,
+            aggregate=columns.aggregate,
             grouped=bool(base.group_by),
             conjuncts=tuple(_conjuncts(base.where)),
-            key=repr((signature, base.select_from, sorted(keys.items()), base.group_by)),
+            key=repr((signature, base.select_from, list(columns.keys), base.group_by)),
         )
 
     @staticmethod

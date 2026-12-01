@@ -132,52 +132,15 @@ class SharedSubqueryRule:
         reason = "no subquery in FROM can be shared"
         for depth in range(1, len(levels)):
             consumer, shared = levels[depth - 1], levels[depth]
-            if any(level.ctes for level in levels[:depth]):
-                reason = "a subquery under a WITH clause may read its CTEs, so it runs separately"
+            refusal = cls._path_refusal(levels, depth)
+            if refusal is not None:
+                reason = refusal
                 break
-            # Materializing the subquery prevents predicates further out from being pushed into it.
-            if any(level.prewhere is not None or level.having is not None or level.qualify for level in levels[:depth]):
-                reason = "outer PREWHERE, HAVING and QUALIFY clauses run separately to preserve predicate pushdown"
-                break
-            if not all(
-                _only_checks_never_null_columns(conjunct, levels, index)
-                for index, level in enumerate(levels[: depth - 1])
-                for conjunct in _conjuncts(level.where)
-            ):
-                reason = "outer WHERE clauses run separately to preserve predicate pushdown"
-                break
-            outputs = _output_names(shared)
-            if outputs is None:
-                reason = "the subquery needs a distinct name on every column"
-                continue
-            # A subquery that returns raw rows can be far larger than what any one query keeps in memory.
-            local_shape = _LocalShape()
-            for expr in shared.select:
-                local_shape.visit(expr)
-            if not shared.group_by and not local_shape.aggregates:
-                reason = "only a subquery that aggregates its rows is kept in memory for sharing"
+            used = cls._used_columns(consumer, shared)
+            if isinstance(used, str):
+                reason = used
                 continue
             assert consumer.select_from is not None
-            alias = consumer.select_from.alias
-            # ARRAY JOIN introduces bindings in the consumer's scope, unavailable inside the CTE.
-            if consumer.where is not None and consumer.array_join_list:
-                reason = "filters alongside ARRAY JOIN run separately"
-                continue
-            own_aliases = {expr.alias for expr in consumer.select if isinstance(expr, ast.Alias)}
-            if not all(
-                cls._reads_only_the_subquery(chain, outputs, alias, own_aliases)
-                for chain in _field_chains([consumer.where])
-            ):
-                reason = "the filter over the subquery reads something other than the subquery's columns"
-                continue
-            used = {
-                str(chain[position])
-                for chain in _field_chains(_consumer_expressions(consumer))
-                for position in ((1,) if len(chain) > 1 and chain[0] == alias else (0,))
-                if chain[position] in outputs
-            }
-            if any(chain[-1] == "*" for chain in _field_chains(_consumer_expressions(consumer))):
-                used = set(outputs)
             options.append(
                 _Option(
                     query_id=query.query_id,
@@ -185,11 +148,62 @@ class SharedSubqueryRule:
                     columns=query.output_columns,
                     default_limit=query.default_limit,
                     depth=depth,
-                    used=frozenset(used or outputs[:1]),
-                    key=repr((shared, alias, consumer.where)),
+                    used=used,
+                    key=repr((shared, consumer.select_from.alias, consumer.where)),
                 )
             )
         return options or reason
+
+    @staticmethod
+    def _path_refusal(levels: Sequence[ast.SelectQuery], depth: int) -> str | None:
+        """Why nothing at `depth` or deeper can be shared, judged by the SELECTs above it."""
+        above = levels[:depth]
+        if any(level.ctes for level in above):
+            return "a subquery under a WITH clause may read its CTEs, so it runs separately"
+        # Materializing the subquery prevents predicates further out from being pushed into it.
+        if any(level.prewhere is not None or level.having is not None or level.qualify for level in above):
+            return "outer PREWHERE, HAVING and QUALIFY clauses run separately to preserve predicate pushdown"
+        if not all(
+            _only_checks_never_null_columns(conjunct, levels, index)
+            for index, level in enumerate(levels[: depth - 1])
+            for conjunct in _conjuncts(level.where)
+        ):
+            return "outer WHERE clauses run separately to preserve predicate pushdown"
+        return None
+
+    @classmethod
+    def _used_columns(cls, consumer: ast.SelectQuery, shared: ast.SelectQuery) -> frozenset[str] | str:
+        """The subquery columns the consumer reads, or why this subquery cannot be shared."""
+        outputs = _output_names(shared)
+        if outputs is None:
+            return "the subquery needs a distinct name on every column"
+        # A subquery that returns raw rows can be far larger than what any one query keeps in memory.
+        local_shape = _LocalShape()
+        for expr in shared.select:
+            local_shape.visit(expr)
+        if not shared.group_by and not local_shape.aggregates:
+            return "only a subquery that aggregates its rows is kept in memory for sharing"
+        assert consumer.select_from is not None
+        alias = consumer.select_from.alias
+        # ARRAY JOIN introduces bindings in the consumer's scope, unavailable inside the CTE.
+        if consumer.where is not None and consumer.array_join_list:
+            return "filters alongside ARRAY JOIN run separately"
+        own_aliases = {expr.alias for expr in consumer.select if isinstance(expr, ast.Alias)}
+        if not all(
+            cls._reads_only_the_subquery(chain, outputs, alias, own_aliases)
+            for chain in _field_chains([consumer.where])
+        ):
+            return "the filter over the subquery reads something other than the subquery's columns"
+        chains = _field_chains(_consumer_expressions(consumer))
+        if any(chain[-1] == "*" for chain in chains):
+            return frozenset(outputs)
+        used = {
+            str(chain[position])
+            for chain in chains
+            for position in ((1,) if len(chain) > 1 and chain[0] == alias else (0,))
+            if chain[position] in outputs
+        }
+        return frozenset(used or outputs[:1])
 
     @staticmethod
     def _reads_only_the_subquery(
