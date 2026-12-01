@@ -1556,7 +1556,7 @@ class EventDefinitionViewSet(
     )
     def references(self, request: request.Request, *args: Any, **kwargs: Any) -> response.Response:
         instance: EventDefinition = self.get_object()
-        refs = find_event_references(team=self.team, event=instance.name, access_control=self.user_access_control)
+        refs = find_event_references(team=self.team, event=instance.name)
         return response.Response(ResourceReferenceSerializer(refs, many=True).data)
 
     @extend_schema(
