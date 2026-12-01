@@ -16,7 +16,8 @@ Shape:
             "ai_start_day": "2026-12-01" | null,
             "ai_end_day": "2027-01-01" | null,
             "ai_seed_micros": {"posthog_ai": 125000000, "inbox_usage": 0, "replay_vision": 0} | null,
-            "subscription_past_due_since": "2026-11-03T00:00:00Z" | null
+            "subscription_past_due_since": "2026-11-03T00:00:00Z" | null,
+            "has_active_subscription": true | false
         }
 
 PostHog writes an organization's entries only while the `ai-gateway-org-wallet` flag is on for it. The gateway
@@ -54,6 +55,10 @@ reload request to PostHog's reload route, and PostHog passes it to billing. Bill
 `subscription_past_due_since` is when billing first saw the organization's subscription past due or unpaid in
 Stripe, as an ISO 8601 UTC time. It is null while the subscription is current. The gateway decides what a past-due
 subscription means for the calls it admits.
+
+`has_active_subscription` is true while the organization has an active subscription or free trial, and false
+otherwise. Billing invoices the wallet's overage and posts its credit on the subscription's invoice, so the gateway
+pays a call from the wallet only while it is true.
 """
 
 import os
@@ -88,7 +93,7 @@ LLM_GATEWAY_ORG_CACHE_TTL = int(os.environ.get("LLM_GATEWAY_ORG_CACHE_TTL", str(
 LLM_GATEWAY_ORG_CACHE_MISS_TTL = int(os.environ.get("LLM_GATEWAY_ORG_CACHE_MISS_TTL", str(60 * 60)))
 LLM_GATEWAY_ORG_CACHE_EXPIRY_SORTED_SET = "llm_gateway_org_cache_expiry"
 
-LLM_GATEWAY_ORG_FIELDS = ("id", "usage", "customer_trust_scores")
+LLM_GATEWAY_ORG_FIELDS = ("id", "usage", "customer_trust_scores", "has_active_subscription")
 LLM_GATEWAY_ORG_WALLET_FLAG = "ai-gateway-org-wallet"
 MICROS_PER_USD = 1_000_000
 
@@ -111,6 +116,7 @@ def llm_gateway_org_values(organization: Organization) -> dict[str, Any]:
         "ai_end_day": usage.get("ai_end_day"),
         "ai_seed_micros": usage.get("ai_seed_micros"),
         "subscription_past_due_since": usage.get("subscription_past_due_since"),
+        "has_active_subscription": organization.has_active_subscription is True,
     }
 
 

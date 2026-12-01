@@ -80,6 +80,7 @@ class TestLLMGatewayOrgEntry(BaseTest):
             "subscription_past_due_since": "2026-11-03T14:22:05Z",
         }
         self.organization.customer_trust_scores = {"ai_credits": 10}
+        self.organization.has_active_subscription = True
         self.organization.save()
 
     def _expected(self, team: Team) -> dict:
@@ -96,6 +97,7 @@ class TestLLMGatewayOrgEntry(BaseTest):
             "ai_end_day": None,
             "ai_seed_micros": {"posthog_ai": 125_000_000},
             "subscription_past_due_since": "2026-11-03T14:22:05Z",
+            "has_active_subscription": True,
         }
 
     def test_the_entry_carries_the_organization_and_its_settings(self):
@@ -109,6 +111,7 @@ class TestLLMGatewayOrgEntry(BaseTest):
     def test_an_organization_without_settings_has_nulls(self):
         self.organization.usage = None
         self.organization.customer_trust_scores = {}
+        self.organization.has_active_subscription = None
         self.organization.save()
 
         update_team_llm_gateway_org_cache(self.team)
@@ -126,6 +129,7 @@ class TestLLMGatewayOrgEntry(BaseTest):
             "ai_end_day": None,
             "ai_seed_micros": None,
             "subscription_past_due_since": None,
+            "has_active_subscription": False,
         }
 
     def test_an_organization_update_rewrites_every_team(self):

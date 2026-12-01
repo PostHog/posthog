@@ -2541,6 +2541,17 @@ class TestAICreditSettingsFromBillingStatus(BaseTest):
         assert "ai_automatic_reload_enabled" not in usage
         project.assert_called_once_with(str(self.organization.id))
 
+    @override_settings(AI_GATEWAY_REDIS_URL="redis://localhost:6379/1")
+    @patch("posthog.tasks.team_llm_gateway_org.update_organization_llm_gateway_org_cache_task.delay")
+    def test_a_subscription_ending_alone_rewrites_the_gateway_entries(self, project: MagicMock):
+        self._apply(has_active_subscription=True)
+        project.reset_mock()
+
+        self._apply(has_active_subscription=False)
+
+        assert self.organization.has_active_subscription is False
+        project.assert_called_once_with(str(self.organization.id))
+
     @parameterized.expand(
         [
             ("same_status", {}, {}),
