@@ -19,6 +19,7 @@ import { initKeaTests } from '~/test/init'
 import { AnyPropertyFilter, PropertyFilterType, PropertyOperator } from '~/types'
 
 import { HARNESS_BY_LABEL, harnessMark } from './dashboard/harnessRegistry'
+import { dashboardSuggestedFixesLogic } from './leaderboardHome/dashboardSuggestedFixesLogic'
 import { mcpLeaderboardHomeLogic } from './leaderboardHome/mcpLeaderboardHomeLogic'
 import { mcpAnalyticsFiltersLogic } from './mcpAnalyticsFiltersLogic'
 import {
@@ -106,6 +107,8 @@ function queriesSince(callIndex: number): MCPDashboardQuery[] {
 }
 
 const SECTION_COUNT = 11
+
+const LEGACY_COLD_LOAD_QUERIES = 14
 
 function useBatched(batched = true): void {
     const flags: Record<string, boolean> = { [FEATURE_FLAGS.MCP_ANALYTICS_DASHBOARD_BATCH]: batched }
@@ -370,6 +373,37 @@ describe('mcpDashboardOverviewLogic', () => {
             ]) {
                 expect(queries[0].sections).not.toContain(breakdown)
             }
+        })
+
+        // The org rejects app queries past its concurrent limit (20), so a cold load runs no more at once than
+        // the legacy dashboard's.
+        it('keeps a cold load within the legacy dashboard query budget', async () => {
+            useBatched(false)
+            let inFlight = 0
+            let peak = 0
+            const pending: (() => void)[] = []
+            mockApi.query.mockImplementation(
+                (node: any) =>
+                    new Promise((resolve) => {
+                        inFlight++
+                        peak = Math.max(peak, inFlight)
+                        pending.push(() => {
+                            inFlight--
+                            resolve(isDashboardQuery(node) ? sectionResponse(node.sections, () => []) : { results: [] })
+                        })
+                    }) as any
+            )
+            mcpAnalyticsFiltersLogic.mount()
+            mcpDashboardOverviewLogic.mount()
+            dashboardSuggestedFixesLogic.mount()
+
+            await expectLogic().delay(0)
+            while (pending.length > 0) {
+                pending.splice(0).forEach((answer) => answer())
+                await expectLogic().delay(0)
+            }
+
+            expect(peak).toBeLessThanOrEqual(LEGACY_COLD_LOAD_QUERIES)
         })
 
         it('sends one request per section in the baseline arm', async () => {
@@ -677,7 +711,7 @@ describe('mcpDashboardOverviewLogic', () => {
             logic.mount()
 
             await expectLogic(logic, () => logic.actions.setDateFilter(dateFrom, null)).toFinishAllListeners()
-            const first = queriesSince(mockApi.query.mock.calls.length - 1)[0].comparison
+            const first = queriesSince(0).at(-1)!.comparison
             jest.setSystemTime(new Date('2026-11-06T14:23:58.004Z'))
             const callsBefore = mockApi.query.mock.calls.length
             await expectLogic(logic, () => logic.actions.reloadAll()).toFinishAllListeners()
