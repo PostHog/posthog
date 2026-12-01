@@ -238,6 +238,42 @@ class TestExperimentCleanupPr(APIBaseTest):
     @patch("products.experiments.backend.experiment_service.report_user_action")
     @patch("products.experiments.backend.experiment_service.tasks_facade.create_and_run_task")
     @patch("products.tasks.backend.facade.repo_selection.team_repository_names")
+    def test_shipping_a_variant_keeps_it_in_the_cleanup_pr(
+        self,
+        mock_repository_names,
+        mock_create_task,
+        _mock_report,
+    ):
+        mock_repository_names.return_value = {"posthog/posthog": "posthog/posthog"}
+        mock_create_task.return_value = SimpleNamespace(task_id=uuid4())
+        experiment = self._running_experiment(repository="posthog/posthog")
+        experiment.feature_flag.filters = {
+            "groups": [{"properties": [], "rollout_percentage": 100}],
+            "multivariate": {
+                "variants": [
+                    {"key": "control", "rollout_percentage": 50},
+                    {"key": "test", "rollout_percentage": 50},
+                ]
+            },
+        }
+        experiment.feature_flag.save()
+
+        with self.captureOnCommitCallbacks(execute=True):
+            ExperimentService(team=self.team, user=self.user).ship_variant(
+                experiment,
+                "test",
+                conclusion="inconclusive",
+                open_cleanup_pr=True,
+                request=self._make_request(),
+            )
+
+        description = mock_create_task.call_args.kwargs["description"]
+        self.assertIn('- Keep the code path for variant "test".', description)
+        self.assertIn('- Remove the code paths for variant(s): "control".', description)
+
+    @patch("products.experiments.backend.experiment_service.report_user_action")
+    @patch("products.experiments.backend.experiment_service.tasks_facade.create_and_run_task")
+    @patch("products.tasks.backend.facade.repo_selection.team_repository_names")
     def test_repository_outside_the_installation_skips_and_is_not_persisted(
         self,
         mock_repository_names,
