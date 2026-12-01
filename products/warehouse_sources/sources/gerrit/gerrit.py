@@ -39,6 +39,10 @@ MAX_RESPONSE_BYTES = 64 * 1024 * 1024
 MAX_DOWNLOAD_SECONDS = 120
 DOWNLOAD_CHUNK_BYTES = 64 * 1024
 
+# Bounds the child pages read per parent, so a host that always returns a full page cannot loop
+# forever. 200 pages of 500 tags is far above any real project.
+MAX_CHILD_PAGES = 200
+
 # Anti-XSSI magic prefix Gerrit prepends to every JSON response body.
 XSSI_PREFIX = ")]}'"
 
@@ -406,6 +410,7 @@ def _derive_batches(
     rows: list[dict[str, Any]],
     api_base: str,
     fetch: Callable[[str, frozenset[int]], Optional[str]],
+    logger: FilteringBoundLogger,
 ) -> Iterator[list[dict[str, Any]]]:
     """Turn a page of listing rows into the endpoint's rows: the rows themselves, the files of
     each change's current revision, the reviewers of each change, or the child rows fetched per
@@ -428,7 +433,7 @@ def _derive_batches(
         if path is None:
             continue
         start = 0
-        while True:
+        for _ in range(MAX_CHILD_PAGES):
             page_params = {"n": str(fanout.page_size), **({"S": str(start)} if start else {})}
             url = f"{api_base}{path}?{urlencode(page_params)}" if fanout.page_size else f"{api_base}{path}"
             body = fetch(url, fanout.ignore_statuses)
@@ -442,6 +447,8 @@ def _derive_batches(
             if not fanout.page_size or not isinstance(data, list) or len(data) != fanout.page_size:
                 break
             start += len(data)
+        else:
+            logger.warning(f"Gerrit: stopped paging {path} after {MAX_CHILD_PAGES} pages")
 
 
 def get_rows(
@@ -525,7 +532,7 @@ def get_rows(
             break
 
         offset += len(rows)
-        for batch in _derive_batches(config, rows, api_base, fetch):
+        for batch in _derive_batches(config, rows, api_base, fetch, logger):
             if batch:
                 yield batch
             else:
@@ -543,7 +550,7 @@ def get_rows(
     # Skipped parents otherwise look like a clean sync with fewer rows, e.g. every project when the
     # account cannot read refs/meta/config.
     for status, count in sorted(skipped_statuses.items()):
-        logger.warning(f"Gerrit: {endpoint} skipped {count} parent resources that answered HTTP {status}")
+        logger.info(f"Gerrit: {endpoint} skipped {count} parent resources that answered HTTP {status}")
 
 
 def gerrit_source(

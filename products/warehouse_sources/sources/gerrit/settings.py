@@ -172,8 +172,10 @@ GERRIT_ENDPOINTS: dict[str, GerritEndpointConfig] = {
         expand="reviewers",
         include_from_parent=CHANGE_PARENT_FIELDS,
         partition_key="change_created",
-        # Full refresh only: current servers leave a removed reviewer out of the map, so an
-        # incremental merge would keep its old row forever.
+        # Adding or removing a reviewer bumps the change's `updated`. Current servers leave a removed
+        # reviewer out of the map, so its old row stays with an older `change_updated` than the rows
+        # of the change's current reviewers.
+        supports_incremental=True,
         sort_mode="desc",
     ),
     "project_tags": GerritEndpointConfig(
@@ -239,6 +241,6 @@ INCREMENTAL_FIELDS: dict[str, list[IncrementalField]] = {
                 "field_type": IncrementalFieldType.DateTime,
             },
         ]
-        for endpoint in ("change_comments", "change_files")
+        for endpoint in ("change_comments", "change_files", "change_reviewers")
     },
 }

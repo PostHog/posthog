@@ -241,22 +241,27 @@ class TestGetRows:
         assert result.items == expected_batches
 
     @pytest.mark.parametrize(
-        "page_sizes, expected_queries",
+        "page_sizes, max_pages, expected_queries",
         [
             # A full page asks for the next one; the short page ends the project's tag list.
-            ([500, 1], ["n=500", "n=500&S=500"]),
+            ([500, 1], 200, ["n=500", "n=500&S=500"]),
             # More rows than asked for means the server ignored `n` and sent the whole list.
-            ([501], ["n=500"]),
+            ([501], 200, ["n=500"]),
+            # A host that keeps returning full pages is cut off at the page cap.
+            ([500, 500], 2, ["n=500", "n=500&S=500"]),
         ],
     )
-    def test_project_tags_pages_each_project(self, page_sizes, expected_queries):
+    def test_project_tags_pages_each_project(self, page_sizes, max_pages, expected_queries):
         def tag_page(size: int, start: int) -> ScriptedResponse:
             tags = ",".join(f'{{"ref": "refs/tags/v{start + i}", "revision": "r{start + i}"}}' for i in range(size))
             return _response(text=")]}'\n[" + tags + "]")
 
         starts = [sum(page_sizes[:i]) for i in range(len(page_sizes))]
         responses = [tag_page(size, start) for size, start in zip(page_sizes, starts)]
-        result = _driver().run("project_tags", [_response(text=")]}'\n" + '{"gerrit": {"id": "gerrit"}}'), *responses])
+        with mock.patch.object(gerrit_module, "MAX_CHILD_PAGES", max_pages):
+            result = _driver().run(
+                "project_tags", [_response(text=")]}'\n" + '{"gerrit": {"id": "gerrit"}}'), *responses]
+            )
 
         assert result.raised is None
         assert result.urls[1:] == [f"https://gerrit.example.com/a/projects/gerrit/tags/?{q}" for q in expected_queries]

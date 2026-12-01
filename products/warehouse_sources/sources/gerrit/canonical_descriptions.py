@@ -144,12 +144,12 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
         },
     },
     "change_reviewers": {
-        "description": "The reviewers and CCs of each change, one row per account (or email address) and change, with its reviewer state.",
+        "description": "The reviewers and CCs of each change, one row per account (or email address) and change, with its reviewer state. A reviewer removed from a change keeps its row; filter on the latest change_updated of each change for the current reviewers.",
         "docs_url": "https://gerrit-review.googlesource.com/Documentation/rest-api-changes.html#change-info",
         "columns": {
             "_change_number": "The number of the change the row belongs to. Joins to changes._number.",
             "project": "The name of the project the change belongs to.",
-            "change_updated": "The timestamp of when the change was last updated (UTC).",
+            "change_updated": "The timestamp of when the change was last updated (UTC). Used as the incremental sync cursor. Rows of a reviewer removed from the change keep an older value, so the current reviewers are the rows with the latest change_updated of their change.",
             "change_created": "The timestamp of when the change was created (UTC).",
             "reviewer_id": "The numeric account ID of the reviewer as a string, or the email address for a reviewer added by email without a Gerrit account.",
             "state": "The reviewer state: REVIEWER (at least one non-zero vote), CC (added but has not voted), or REMOVED on older servers.",
