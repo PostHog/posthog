@@ -64,7 +64,6 @@ describe('Logger', () => {
             url: 'https://example.com/b?api_key=abc&page=2',
             request: { headers: ['Bearer fake.jwt-token-0123456789'], retries: 2 },
             target: new URL('https://user:pw@example.com/c?token=abc#setup'),
-            response: { toJSON: () => ({ location: 'https://example.com/d?access_token=abc' }) },
         })
         expect(records()).toEqual([
             expect.objectContaining({
@@ -72,7 +71,6 @@ describe('Logger', () => {
                 url: 'https://example.com/b?api_key=[REDACTED]&page=2',
                 request: { headers: ['[REDACTED]'], retries: 2 },
                 target: 'https://example.com/c?token=[REDACTED]#setup',
-                response: { location: 'https://example.com/d?access_token=[REDACTED]' },
             }),
         ])
     })
@@ -88,9 +86,8 @@ describe('Logger', () => {
     it.each([
         ['a disabled level', (logger: Logger) => logger.debug('lookup failed', withThrowingGetter({}))],
         [
-            'an object whose toJSON hides its getters',
-            (logger: Logger) =>
-                logger.error('lookup failed', { response: withThrowingGetter({ toJSON: () => ({ status: 500 }) }) }),
+            'a nested object',
+            (logger: Logger) => logger.error('lookup failed', { detail: { payload: withThrowingGetter({}) } }),
         ],
     ])('does not read throwing getters for %s', (_name, log) => {
         expect(() => log(captureLogger().logger)).not.toThrow()

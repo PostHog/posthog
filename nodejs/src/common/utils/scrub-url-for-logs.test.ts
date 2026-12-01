@@ -117,6 +117,12 @@ describe('scrubUrlForLogs', () => {
         ['token', 'https://example.com/?Token=abc', 'https://example.com/?Token=[REDACTED]'],
         ['api_key', 'https://example.com/?API_KEY=abc', 'https://example.com/?API_KEY=[REDACTED]'],
         [
+            'nested_query_in_param',
+            'https://example.com/cb?next=https://example.org/x?token=abc&page=2',
+            'https://example.com/cb?next=https://example.org/x?token=[REDACTED]&page=2',
+        ],
+        ['question_mark_before_name', 'https://example.com/a?b?token=abc', 'https://example.com/a?b?token=[REDACTED]'],
+        [
             'personal_api_key',
             'https://example.com/?personal_api_key=abc',
             'https://example.com/?personal_api_key=[REDACTED]',
@@ -294,8 +300,34 @@ describe('scrubUrlForLogs', () => {
             'GET https://example.com/cb?next=https://u:pw@example.org/x&page=2 failed',
             'GET https://example.com/cb?next=https://example.org/x&page=2 failed',
         ],
+        [
+            'query_of_a_comma_joined_url',
+            'hosts https://a.example.com/?page=1,https://b.example.com/?token=fake done',
+            'hosts https://a.example.com/?page=1,https://b.example.com/?token=[REDACTED] done',
+        ],
+        [
+            'unencoded_redirect_query',
+            'GET https://example.com/cb?next=https://example.org/x?token=fake&page=2 failed',
+            'GET https://example.com/cb?next=https://example.org/x?token=[REDACTED]&page=2 failed',
+        ],
+        [
+            'email_after_nested_url_kept',
+            'GET https://example.com/?next=https://example.org&email=alice@example.com failed',
+            'GET https://example.com/?next=https://example.org&email=alice@example.com failed',
+        ],
+        [
+            'apostrophe_in_query_password',
+            "GET https://example.com/a?password=pre'fix failed",
+            'GET https://example.com/a?password=[REDACTED] failed',
+        ],
+        [
+            'quoted_url_with_safe_last_param',
+            "Event: 'https://example.com/p?token=fake&event=signup' done",
+            "Event: 'https://example.com/p?token=[REDACTED]&event=signup' done",
+        ],
     ])('scrubLogText %s', (_name, text, expected) => {
         expect(scrubLogText(text)).toBe(expected)
+        expect(scrubLogText(expected)).toBe(expected)
     })
 
     test.each([

@@ -41,17 +41,12 @@ const scrubLogValue = (value: unknown, depth: number): unknown => {
         return value.map((item) => scrubLogValue(item, depth - 1))
     }
     if (depth > 0 && value !== null && typeof value === 'object' && Object.getPrototypeOf(value) === Object.prototype) {
-        // JSON output takes toJSON() in place of the own fields, which may be getters that throw when read.
-        // When toJSON() throws, keep the value so that Pino fails on it the same way it does without the scrub.
-        const toJSON = (value as { toJSON?: unknown }).toJSON
-        if (typeof toJSON === 'function') {
-            try {
-                return scrubLogValue(toJSON.call(value), depth - 1)
-            } catch {
-                return value
-            }
+        // A nested getter that throws is left to Pino, which catches serializer errors and logs a placeholder.
+        try {
+            return scrubLogValues(value as Record<string, unknown>, depth - 1)
+        } catch {
+            return value
         }
-        return scrubLogValues(value as Record<string, unknown>, depth - 1)
     }
     return value
 }

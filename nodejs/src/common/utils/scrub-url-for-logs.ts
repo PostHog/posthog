@@ -144,35 +144,58 @@ const paramName = (name: string): string => {
     }
 }
 
-const redactParam = (param: string): string => {
-    const equals = param.indexOf('=')
-    if (equals < 0) {
-        return param
-    }
-    const name = paramName(param.slice(0, equals))
-    if (!CREDENTIAL_QUERY_PARAMS.has(name) && !CREDENTIAL_NAME_SUFFIX.test(name)) {
-        return param
-    }
-    return `${param.slice(0, equals)}=${REDACTED}`
+const isCredentialName = (name: string): boolean => {
+    const decoded = paramName(name)
+    return CREDENTIAL_QUERY_PARAMS.has(decoded) || CREDENTIAL_NAME_SUFFIX.test(decoded)
 }
 
-const redactParams = (params: string): string => params.split('&').map(redactParam).join('&')
+const NAME_END = /[=&?]/g
+const SAFE_VALUE_END = /[&?]/g
+const WHITESPACE = /\s/g
 
-const NESTED_USER_INFO = /(\b[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2})[^/\\?#@]*@/g
-
-const redactFragment = (fragment: string): string => {
-    const query = fragment.indexOf('?')
-    return query >= 0 && !fragment.slice(0, query).includes('=')
-        ? `${fragment.slice(0, query + 1)}${redactParams(fragment.slice(query + 1))}`
-        : redactParams(fragment)
+const nextMatch = (pattern: RegExp, text: string, from: number): number => {
+    pattern.lastIndex = from
+    return pattern.exec(text)?.index ?? -1
 }
+
+// A `?` in a name or a safe value starts a nested query, such as an unencoded redirect URL, so the scan
+// goes on after it. A credential value runs to the next `&`, because a `?` in it is part of the secret.
+const redactParams = (params: string): string => {
+    let output = ''
+    let start = 0
+    while (start < params.length) {
+        const nameEnd = nextMatch(NAME_END, params, start)
+        if (nameEnd < 0) {
+            return output + params.slice(start)
+        }
+        if (params[nameEnd] === '=' && isCredentialName(params.slice(start, nameEnd))) {
+            const amp = params.indexOf('&', nameEnd + 1)
+            output += `${params.slice(start, nameEnd)}=${REDACTED}`
+            if (amp < 0) {
+                return output
+            }
+            output += '&'
+            start = amp + 1
+            continue
+        }
+        const end = params[nameEnd] === '=' ? nextMatch(SAFE_VALUE_END, params, nameEnd + 1) : nameEnd
+        if (end < 0) {
+            return output + params.slice(start)
+        }
+        output += params.slice(start, end + 1)
+        start = end + 1
+    }
+    return output
+}
+
+const NESTED_USER_INFO = /(\b[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2})[^/\\?#@&]*@/g
 
 const scrubUrl = (value: unknown, inText: boolean): string => {
     const outerScrubbed = clearParsedUserInfo(stripUserInfo(asText(value)))
     const withoutUserInfo = inText ? outerScrubbed.replace(NESTED_USER_INFO, '$1') : outerScrubbed
     const hash = withoutUserInfo.indexOf('#')
     const beforeFragment = hash < 0 ? withoutUserInfo : withoutUserInfo.slice(0, hash)
-    const fragment = inText && hash >= 0 ? `#${redactFragment(withoutUserInfo.slice(hash + 1))}` : ''
+    const fragment = inText && hash >= 0 ? `#${redactParams(withoutUserInfo.slice(hash + 1))}` : ''
     const queryStart = beforeFragment.indexOf('?')
     const head = queryStart < 0 ? beforeFragment : beforeFragment.slice(0, queryStart)
     const query = queryStart < 0 ? '' : `?${redactParams(beforeFragment.slice(queryStart + 1))}`
@@ -184,10 +207,25 @@ export const scrubUrlForLogs = (value: unknown): string => scrubUrl(value, false
 const URL_IN_TEXT =
     /\b[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2}(?:[^\s'"<>`/\\?#@:]*:(?![0-9]*')[^\s"<>`/\\?#@]*@)?[^\s'"<>`]+/g
 
+const scrubUrlsInText = (text: string): string => {
+    let output = ''
+    let last = 0
+    URL_IN_TEXT.lastIndex = 0
+    for (let match = URL_IN_TEXT.exec(text); match; match = URL_IN_TEXT.exec(text)) {
+        const scrubbed = scrubUrl(match[0], true)
+        let end = match.index + match[0].length
+        // An apostrophe ends a URL in text, but a credential value can hold one, so the redaction runs on
+        // to the next whitespace. This can drop a closing quote, which is safer than keeping a password tail.
+        if (text[end] === "'" && scrubbed.endsWith(`=${REDACTED}`)) {
+            const space = nextMatch(WHITESPACE, text, end)
+            end = space < 0 ? text.length : space
+        }
+        output += text.slice(last, match.index) + scrubbed
+        last = end
+        URL_IN_TEXT.lastIndex = end
+    }
+    return output + text.slice(last)
+}
+
 export const scrubLogText = (text: string): string =>
-    typeof text === 'string'
-        ? redactSecretShapes(
-              text.replace(URL_IN_TEXT, (url) => scrubUrl(url, true)),
-              looksLikeToken
-          )
-        : text
+    typeof text === 'string' ? redactSecretShapes(scrubUrlsInText(text), looksLikeToken) : text
