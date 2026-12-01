@@ -1,6 +1,7 @@
 from contextlib import AbstractContextManager, ExitStack, nullcontext
 from dataclasses import replace
 from types import SimpleNamespace
+from typing import Any
 
 from unittest import TestCase as UnitTestCase
 from unittest.mock import MagicMock, patch
@@ -74,7 +75,7 @@ def _make_file_ref(**overrides: object) -> SlackFileRef:
     return parse_slack_file_refs([_make_slack_file(**overrides)])[0]
 
 
-def _missing_file_scope_notices(mock_slack_instance: MagicMock) -> list[dict[str, object]]:
+def _missing_file_scope_notices(mock_slack_instance: MagicMock) -> list[dict[str, Any]]:
     return [
         call.kwargs
         for call in mock_slack_instance.client.chat_postMessage.call_args_list
