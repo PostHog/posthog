@@ -5,6 +5,7 @@ import { dirname, join, relative, resolve } from 'node:path'
 import type { ArtifactKind } from '@/core/config'
 import type { Context } from '@/core/context'
 import { EXIT_USAGE, HogError } from '@/core/errors'
+import { absolutePath, canonical, isInside } from '@/core/paths'
 
 import { discover, isHermesBundlePath, isIgnored, listFiles, type Artifact, type Root } from './discover'
 import { GitError, gitInfo, type GitInfo } from './git'
@@ -53,6 +54,20 @@ export async function select(ctx: Context, paths: string[], options: ErrorTracki
                 EXIT_USAGE
             )
         }
+        // posthog.json can come from someone else, and hog rewrites and can delete files under these
+        // folders. A folder on the command line is the person's own choice, so it can be anywhere.
+        const project = canonical(loaded.root)
+        for (const source of sources) {
+            const folder = canonical(absolutePath(loaded.root, source.path))
+            if (folder !== project && !isInside(project, folder)) {
+                throw new HogError(
+                    'unsafe_source_path',
+                    `posthog.json lists ${source.path} under errorTracking.sources, which resolves outside the project, so hog won't read it.`,
+                    'Pass that folder on the command line instead, or list a folder inside the project in posthog.json.'
+                )
+            }
+        }
+
         roots = sources.map((source) => ({ ...source, kind: options.kind ?? source.kind }))
         cwd = loaded.root
     }
@@ -78,7 +93,7 @@ interface Planned {
 function proguardGit(ctx: Context, artifact: Artifact): GitInfo | undefined {
     try {
         // posthog-cli resolves symlinks first, so a link outside the repository still finds it.
-        return gitInfo(ctx.runtime.env, dirname(realpathSync(artifact.path)))
+        return gitInfo(ctx.runtime, dirname(realpathSync(artifact.path)))
     } catch (error) {
         if (error instanceof GitError) {
             throw new HogError(
@@ -91,6 +106,8 @@ function proguardGit(ctx: Context, artifact: Artifact): GitInfo | undefined {
     }
 }
 
+export const NO_HERMES_CHUNK_IDS_DRY_RUN_WARNING =
+    'None of the Hermes maps has a chunk ID, so a real upload would fail. This is expected after a dry run of `hog error-tracking clone`, which writes no chunk ID.'
 const CONTAINER_FOLDER_PREFIX = 'hog-upload-'
 const CSS_EXTENSION = '.css'
 
@@ -226,7 +243,7 @@ async function uploadFrom(
             !injected?.release &&
             (releaseRequested(fields) || uploadable.some(withoutRelease))
         ) {
-            const resolved = resolveJsRelease(fields, ctx.runtime.env, selection.cwd, warnings)
+            const resolved = resolveJsRelease(fields, ctx.runtime, selection.cwd, warnings)
             if (resolved) {
                 reported = { name: resolved.name, version: resolved.version, id: null }
                 if (options.dryRun) {
@@ -284,7 +301,7 @@ async function uploadFrom(
         let releaseId: string | null = null
         if (releaseRequested(fields) || maps.some(({ map }) => map.releaseId === null)) {
             const start = resolve(selection.cwd, composed[0]!.root.path)
-            const resolved = resolveJsRelease(fields, ctx.runtime.env, start, warnings)
+            const resolved = resolveJsRelease(fields, ctx.runtime, start, warnings)
             if (resolved) {
                 reported = { name: resolved.name, version: resolved.version, id: null }
                 if (!options.dryRun) {
@@ -311,11 +328,16 @@ async function uploadFrom(
             skipped.push({ path: artifacts.get(id)!.display, reason })
         }
         if (prepared.prepared.length === 0) {
-            throw new HogError(
-                'no_hermes_chunk_ids',
-                'None of the Hermes maps has a chunk ID, so nothing was uploaded.',
-                'Run `hog error-tracking inject` on the Metro bundle before the Hermes build, and `hog error-tracking clone` after it.'
-            )
+            if (!options.dryRun) {
+                throw new HogError(
+                    'no_hermes_chunk_ids',
+                    'None of the Hermes maps has a chunk ID, so nothing was uploaded.',
+                    'Run `hog error-tracking inject` on the Metro bundle before the Hermes build, and `hog error-tracking clone` after it.'
+                )
+            }
+            // A dry run of `clone` writes no chunk ID into the composed map, so a dry run of a whole
+            // React Native build reaches this point with no ID on any map and must still pass.
+            warnings.push(NO_HERMES_CHUNK_IDS_DRY_RUN_WARNING)
         }
 
         for (const { id, path, ...container } of prepared.prepared) {
@@ -352,7 +374,7 @@ async function uploadFrom(
         // path. A git error only drops the git metadata.
         let git: GitInfo | undefined
         try {
-            git = gitInfo(ctx.runtime.env, resolve(selection.cwd, nativeArtifacts[0]!.root.path))
+            git = gitInfo(ctx.runtime, resolve(selection.cwd, nativeArtifacts[0]!.root.path))
         } catch (error) {
             if (!(error instanceof GitError)) {
                 throw error
@@ -511,7 +533,7 @@ export async function processArtifacts(
     const fields = await releaseFields(ctx, options)
     let preset: Release | undefined
     if (releaseRequested(fields) && !options.dryRun) {
-        const resolved = resolveJsRelease(fields, ctx.runtime.env, selection.cwd, [])
+        const resolved = resolveJsRelease(fields, ctx.runtime, selection.cwd, [])
         if (resolved) {
             preset = await session.releases.get(resolved.name, resolved.version, resolved.git)
         }
@@ -561,7 +583,7 @@ export async function cloneMaps(
         releaseId = from.releaseId
         const fields = await releaseFields(ctx, options)
         if (releaseRequested(fields) || from.releaseId === null) {
-            const resolved = resolveJsRelease(fields, ctx.runtime.env, fromFile, warnings)
+            const resolved = resolveJsRelease(fields, ctx.runtime, fromFile, warnings)
             if (resolved) {
                 reported = { name: resolved.name, version: resolved.version, id: null }
                 if (!options.dryRun) {

@@ -12,7 +12,7 @@ from products.warehouse_sources.sources.growthbook._config import GrowthBookSour
 from products.warehouse_sources.sources.growthbook.growthbook import GrowthBookResumeConfig
 from products.warehouse_sources.sources.growthbook.source import GrowthBookSource
 from products.warehouse_sources.sources.sdk import RESTClient, SourceInputs
-from products.warehouse_sources.sources.sdk.testing import error_message_matches
+from products.warehouse_sources.sources.sdk.testing import ScriptedResponse, SourceDriver, error_message_matches, route
 
 
 @pytest.mark.parametrize("resume_offset", [None, 100])
@@ -132,3 +132,52 @@ def test_self_hosted_url_and_redirect_rejection(
     with pytest.raises(ValueError, match="redirect"):
         list(cast(Iterable[Any], GrowthBookSource().source_for_pipeline(config, manager, inputs).items()))
     assert len(http.calls) == 1
+
+
+def test_contextual_bandit_results_fan_out_per_bandit(config: GrowthBookSourceConfig) -> None:
+    first = {"contextualBanditSnapshot": None, "overallWeights": [{"variationId": "v0", "weight": 0.5}]}
+    second = {"contextualBanditSnapshot": None, "overallWeights": None, "results": None, "latest": None}
+    bandits = [{"id": "cb_one", "name": "First"}, {"id": "cb_gone"}, {"id": "cb_two"}]
+    result = SourceDriver(GrowthBookSource(), config).run(
+        "contextual_bandit_results",
+        route(
+            {
+                "/v1/contextual-bandits": [ScriptedResponse(json={"contextualBandits": bandits})],
+                "/cb_one/results": [ScriptedResponse(json=first)],
+                "/cb_gone/results": [ScriptedResponse(status=404, json={"message": "Not found"})],
+                "/cb_two/results": [ScriptedResponse(json=second)],
+            }
+        ),
+    )
+    assert result.raised is None
+    assert result.rows == [{**first, "contextualBanditId": "cb_one"}, {**second, "contextualBanditId": "cb_two"}]
+    assert result.paths == [
+        "/api/v1/contextual-bandits",
+        "/api/v1/contextual-bandits/cb_one/results",
+        "/api/v1/contextual-bandits/cb_gone/results",
+        "/api/v1/contextual-bandits/cb_two/results",
+    ]
+    assert result.queries == [{}, {}, {}, {}]
+    assert result.committed_states == []
+
+
+def test_newest_first_revisions_restart_and_drop_repeated_rows(config: GrowthBookSourceConfig) -> None:
+    first_page = [{"id": "rev_new"}, {"id": "rev_middle"}]
+    # A revision created between the two requests pushes rev_middle onto the second page too.
+    second_page = [{"id": "rev_middle"}, {"id": "rev_old"}]
+    result = SourceDriver(GrowthBookSource(), config).run(
+        "saved_group_revisions",
+        route(
+            {
+                "/v1/saved-groups-revisions": [
+                    ScriptedResponse(json={"revisions": first_page, "hasMore": True, "nextOffset": 2}),
+                    ScriptedResponse(json={"revisions": second_page, "hasMore": False, "nextOffset": None}),
+                ]
+            }
+        ),
+        resume_state=GrowthBookResumeConfig(next_offset=50),
+    )
+    assert result.raised is None
+    assert [row["id"] for row in result.rows] == ["rev_new", "rev_middle", "rev_old"]
+    assert result.params("offset") == ["0", "2"]
+    assert result.saved_states == []

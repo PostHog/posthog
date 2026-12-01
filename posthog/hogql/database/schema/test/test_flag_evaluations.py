@@ -1,6 +1,7 @@
 import re
 import json
 import uuid
+import dataclasses
 from collections import Counter
 from collections.abc import Callable
 from contextlib import ExitStack
@@ -49,6 +50,7 @@ from posthog.hogql.database.schema.flag_evaluations import join_persons_to_flag_
 from posthog.hogql.database.schema.util.where_clause_extractor import SESSION_BUFFER_DAYS
 from posthog.hogql.database.warehouse_join_resolvers import data_warehouse_resolver_params, resolve_data_warehouse_join
 from posthog.hogql.errors import QueryError
+from posthog.hogql.modifiers import create_default_modifiers_for_team
 from posthog.hogql.parser import parse_select
 from posthog.hogql.printer.utils import prepare_and_print_ast
 from posthog.hogql.property import property_to_expr
@@ -56,10 +58,14 @@ from posthog.hogql.property_metadata import load_property_metadata
 from posthog.hogql.query import execute_hogql_query
 from posthog.hogql.transforms.flag_calls_from_flag_evaluations import swap_flag_calls
 from posthog.hogql.utils import is_json_verbatim
-from posthog.hogql.visitor import clear_locations
+from posthog.hogql.visitor import clear_locations, clone_expr
 
 from posthog.clickhouse.client import sync_execute
-from posthog.clickhouse.property_groups import PropertyGroupDefinition
+from posthog.clickhouse.property_groups import (
+    PropertyGroupManager,
+    flag_evaluations_property_group_definitions,
+    without_materialization,
+)
 from posthog.constants import AvailableFeature
 from posthog.hogql_queries.events_query_runner import SELECT_STAR_FROM_EVENTS_FIELDS
 from posthog.models import Team
@@ -129,6 +135,30 @@ def _create_flag_calls_cohort(team: Team) -> str:
         "SELECT count() FROM events WHERE event IN ('$feature_flag_called', '$pageview') "
         f"AND person_id IN COHORT {cohort.pk} AND timestamp >= now() - INTERVAL 7 DAY"
     )
+
+
+def _feature_flags_map_read_by_subscript():
+    # The `map[key]` read that the `key_<key>` subcolumn replaces. Both reads must return the same values.
+    groups = without_materialization(flag_evaluations_property_group_definitions)
+    feature_flags = dataclasses.replace(groups["properties"]["feature_flags"], reads_key_subcolumn=False)
+    return patch(
+        "posthog.hogql.transforms.clickhouse_property_resolution.property_groups",
+        PropertyGroupManager(
+            {"flag_evaluations": {**groups, "properties": {**groups["properties"], "feature_flags": feature_flags}}}
+        ),
+    )
+
+
+def _key_scans(sql: str) -> tuple[int, int, int]:
+    # Each of these reads every key of every row. The subcolumn read must add none of them.
+    return sql.count("has("), sql.count("mapContains("), sql.count("properties_group_feature_flags.keys")
+
+
+def _assert_reads_key_subcolumn(subcolumn_sql: str, subscript_sql: str, subcolumn: str) -> None:
+    assert subcolumn in subcolumn_sql, subcolumn_sql
+    assert "properties_group_feature_flags[" not in subcolumn_sql, subcolumn_sql
+    assert "properties_group_feature_flags[" in subscript_sql, subscript_sql
+    assert _key_scans(subcolumn_sql) == _key_scans(subscript_sql), subcolumn_sql
 
 
 # Compares greater than 9 as a number and less than it as a string, so the assertion tells the two
@@ -307,6 +337,24 @@ class TestFlagEvaluationsTable(ClickhouseTestMixin, BaseTest):
     ):
         return self._execute(columns, where, row_uuids=row_uuids, placeholders=placeholders).results
 
+    def _print_and_run(self, query: ast.SelectQuery | ast.SelectSetQuery) -> tuple[str, list]:
+        # HogQL refuses a `%` in an identifier, and execute_hogql_query also prints the HogQL text. This prints only the
+        # ClickHouse SQL.
+        context = HogQLContext(
+            team_id=self.team.pk,
+            team=self.team,
+            enable_select_queries=True,
+            modifiers=create_default_modifiers_for_team(
+                self.team, HogQLQueryModifiers(propertyGroupsMode=PropertyGroupsMode.OPTIMIZED)
+            ),
+        )
+        with patch(
+            "products.feature_flags.backend.facade.flags.is_flag_evaluations_table_enabled",
+            return_value=True,
+        ):
+            sql, _ = prepare_and_print_ast(clone_expr(query), context, "clickhouse")
+        return sql, sync_execute(sql, context.values)
+
     def _query_events(
         self,
         query: str | ast.SelectQuery | ast.SelectSetQuery,
@@ -460,38 +508,39 @@ class TestFlagEvaluationsTable(ClickhouseTestMixin, BaseTest):
         assert "properties_group_custom" not in (json_read.clickhouse or "")
         assert map_read.results == json_read.results == [(EVENT_PROBE,)]
 
-    def test_feature_flag_property_filter_reads_the_json_while_the_group_is_hidden(self):
-        read = self._execute(
-            "properties.`$feature/beta`",
-            " AND properties.`$feature/beta` = 'true'",
-            modifiers=HogQLQueryModifiers(propertyGroupsMode=PropertyGroupsMode.OPTIMIZED),
-        )
-
-        assert "properties_group_feature_flags" not in (read.clickhouse or "")
-
     @parameterized.expand(
         [
             ("equals", "properties.`$feature/beta` = 'true'", 1),
-            ("not_equals", "properties.`$feature/beta` != 'true'", 2),
+            ("not_equals", "properties.`$feature/beta` != 'true'", 4),
             ("in", "properties.`$feature/variant` IN ('control', 'test')", 2),
             ("like", "properties.`$feature/variant` LIKE 'cont%'", 1),
             ("missing_key", "properties.`$feature/absent` = 'true'", 0),
-            ("is_null", "properties.`$feature/beta` IS NULL", 1),
-            ("is_not_null", "properties.`$feature/beta` IS NOT NULL", 2),
+            ("empty_string", "properties.`$feature/beta` = ''", 1),
+            ("is_null", "properties.`$feature/beta` IS NULL", 2),
+            ("is_not_null", "properties.`$feature/beta` IS NOT NULL", 3),
+            ("boolean_true", "properties.`$feature/beta` = true", 1, True),
+            ("boolean_false", "properties.`$feature/beta` = false", 1, True),
         ]
     )
-    def test_feature_flag_property_filter_returns_the_same_rows_from_the_map_as_from_the_json(
-        self, _name: str, predicate: str, matches: int
+    def test_feature_flag_property_filter_returns_the_same_rows_from_the_subcolumn_the_map_and_the_json(
+        self, _name: str, predicate: str, matches: int, boolean_definition: bool = False
     ):
+        if boolean_definition:
+            PropertyDefinition.objects.create(
+                team=self.team, name="$feature/beta", property_type="Boolean", type=PropertyDefinition.Type.EVENT
+            )
         rows: dict[uuid.UUID, dict[str, str | int | None]] = {
             uuid.uuid4(): {"$feature/beta": True, "$feature/variant": "control"},
             uuid.uuid4(): {"$feature/beta": False, "$feature/variant": "test"},
             uuid.uuid4(): {"$feature/beta": None, "$feature/variant": "other"},
+            uuid.uuid4(): {"$feature/beta": "", "$feature/variant": ""},
+            uuid.uuid4(): {},
         }
         for row_uuid, properties in rows.items():
             self._insert_row(row_uuid, properties)
         columns = "uuid, properties.`$feature/beta`, properties.`$feature/variant`"
         where = f" AND {predicate} ORDER BY uuid"
+        optimized = HogQLQueryModifiers(propertyGroupsMode=PropertyGroupsMode.OPTIMIZED)
 
         json_read = self._execute(
             columns,
@@ -499,18 +548,60 @@ class TestFlagEvaluationsTable(ClickhouseTestMixin, BaseTest):
             modifiers=HogQLQueryModifiers(propertyGroupsMode=PropertyGroupsMode.DISABLED),
             row_uuids=tuple(rows),
         )
-        # The query reads only flag_evaluations, where feature_flags is the one hidden group.
-        with patch.object(PropertyGroupDefinition, "contains", lambda group, key: group.key_filter_function(key)):
-            map_read = self._execute(
-                columns,
-                where,
-                modifiers=HogQLQueryModifiers(propertyGroupsMode=PropertyGroupsMode.OPTIMIZED),
-                row_uuids=tuple(rows),
-            )
+        subcolumn_read = self._execute(columns, where, modifiers=optimized, row_uuids=tuple(rows))
+        with _feature_flags_map_read_by_subscript():
+            subscript_read = self._execute(columns, where, modifiers=optimized, row_uuids=tuple(rows))
 
-        assert "properties_group_feature_flags" in (map_read.clickhouse or "")
+        _assert_reads_key_subcolumn(
+            subcolumn_read.clickhouse or "",
+            subscript_read.clickhouse or "",
+            "properties_group_feature_flags.`key_$feature/beta`",
+        )
         assert len(json_read.results) == matches
-        assert map_read.results == json_read.results
+        assert subcolumn_read.results == subscript_read.results == json_read.results
+
+    @parameterized.expand(
+        [
+            ("dash", "$feature/a-b"),
+            ("dot", "$feature/a.b"),
+            ("backtick", "$feature/a`b"),
+            ("single_quote", "$feature/a'b"),
+            ("backslash", "$feature/a\\b"),
+            ("percent", "$feature/a%b"),
+            ("space", "$feature/a b"),
+        ]
+    )
+    def test_feature_flag_with_a_key_that_needs_escaping_reads_the_same_values_from_its_subcolumn_as_from_the_map(
+        self, _name: str, key: str
+    ):
+        stored: dict[uuid.UUID, tuple[str | bool | None, str | None]] = {
+            uuid.uuid4(): (True, "true"),
+            uuid.uuid4(): (False, "false"),
+            uuid.uuid4(): ("control", "control"),
+            uuid.uuid4(): ("", ""),
+            uuid.uuid4(): (None, None),
+        }
+        for row_uuid, (value, _) in stored.items():
+            self._insert_row(row_uuid, {key: value})
+        absent_uuid = uuid.uuid4()
+        self._insert_row(absent_uuid, {})
+        expected_values = {row_uuid: read for row_uuid, (_, read) in stored.items()} | {absent_uuid: None}
+        query = parse_select(
+            "SELECT uuid, {flag} AS value, {flag} = 'true', {flag} = 'false', {flag} = 'control', {flag} = '', "
+            "{flag} IN ('true', 'control') FROM posthog.flag_evaluations WHERE uuid IN {uuids} ORDER BY uuid",
+            placeholders={
+                "flag": ast.Field(chain=["properties", key]),
+                "uuids": ast.Tuple(exprs=[ast.Constant(value=str(row_uuid)) for row_uuid in expected_values]),
+            },
+        )
+
+        subcolumn_sql, subcolumn_rows = self._print_and_run(query)
+        with _feature_flags_map_read_by_subscript():
+            subscript_sql, subscript_rows = self._print_and_run(query)
+
+        _assert_reads_key_subcolumn(subcolumn_sql, subscript_sql, ".`key_$feature/a")
+        assert {row[0]: row[1] for row in subscript_rows} == expected_values
+        assert subcolumn_rows == subscript_rows
 
     @parameterized.expand(
         [
@@ -1465,6 +1556,16 @@ class TestFlagEvaluationsTable(ClickhouseTestMixin, BaseTest):
                 [],
             ),
             (
+                "mode_2_flag_calls_and_other_events_under_an_enclosing_cte_named_posthog_events",
+                {
+                    "calls": "SELECT distinct_id FROM events WHERE event IN ('$feature_flag_called', '$pageview') "
+                    "AND timestamp >= now() - INTERVAL 7 DAY"
+                },
+                "WITH `posthog.events` AS (SELECT 1 AS x) SELECT distinct_id FROM calls",
+                FlagEvaluationsMode.FLAG_EVALUATIONS_ONLY,
+                ["probe-distinct-id"],
+            ),
+            (
                 "mode_2_under_an_enclosing_cte_named_events",
                 {"calls": "SELECT distinct_id FROM events WHERE event = '$feature_flag_called'"},
                 "WITH events AS (SELECT distinct_id, event FROM posthog.flag_evaluations) SELECT distinct_id FROM calls",
@@ -1505,6 +1606,11 @@ class TestFlagEvaluationsTable(ClickhouseTestMixin, BaseTest):
         [
             ("select_star", "SELECT * FROM events WHERE event = '$feature_flag_called'", "it selects \\* or COLUMNS"),
             (
+                "select_star_matching_an_action",
+                "SELECT * FROM events WHERE matchesAction({flag})",
+                "it selects \\* or COLUMNS",
+            ),
+            (
                 "event_time_group_properties",
                 f"SELECT distinct_id, goe_0.properties FROM events WHERE {FLAG_CALL_CONJUNCTS}",
                 "it reads something that table doesn't have",
@@ -1514,17 +1620,122 @@ class TestFlagEvaluationsTable(ClickhouseTestMixin, BaseTest):
     def test_view_flag_evaluations_cannot_answer_raises_an_error_that_names_the_view(
         self, _name: str, body: str, reason: str
     ):
-        self._create_view("calls", body)
+        action = create_action(team=self.team, steps_json=[{"event": "$feature_flag_called"}])
+        self._create_view("calls", body.format(flag=action.id))
 
         with self.assertRaisesRegex(QueryError, f"the view calls can't read them there because {reason}"):
             self._query_events("SELECT distinct_id FROM calls")
 
-    def test_view_that_names_flag_calls_only_through_an_action_raises(self):
-        action = create_action(team=self.team, steps_json=[{"event": "$feature_flag_called"}])
-        self._create_view("calls", f"SELECT distinct_id FROM events WHERE matchesAction({action.id})")
+    @parameterized.expand(
+        [
+            (
+                "by_id",
+                "SELECT distinct_id FROM events WHERE matchesAction({flag})",
+                "SELECT distinct_id FROM calls",
+                ["probe-distinct-id"],
+            ),
+            (
+                "by_name",
+                "SELECT distinct_id FROM events WHERE matchesAction('probe flag')",
+                "SELECT distinct_id FROM calls",
+                ["probe-distinct-id"],
+            ),
+            (
+                "flag_calls_and_pageviews",
+                "SELECT distinct_id FROM events WHERE matchesAction({mixed}) AND timestamp >= now() - INTERVAL 7 DAY",
+                "SELECT distinct_id FROM calls ORDER BY distinct_id",
+                ["pageview-distinct-id", "probe-distinct-id"],
+            ),
+            (
+                "under_an_enclosing_cte_named_posthog_events",
+                "SELECT distinct_id FROM events WHERE matchesAction({flag})",
+                "WITH `posthog.events` AS (SELECT 1 AS x) SELECT distinct_id FROM calls",
+                ["probe-distinct-id"],
+            ),
+            (
+                "joined_into_a_query",
+                "SELECT distinct_id FROM events WHERE matchesAction({flag})",
+                f"SELECT c.distinct_id FROM {PROBE_DISTINCT_IDS} JOIN calls AS c ON c.distinct_id = d.id",
+                ["probe-distinct-id"],
+            ),
+        ]
+    )
+    @override_settings(CLICKHOUSE_HOGQL_USE_NEW_EVENTS_SCHEMA=False)
+    def test_view_that_matches_a_flag_call_action_reads_flag_evaluations(
+        self, _name: str, body: str, query: str, expected: list[str]
+    ):
+        self._create_events_only_flag_call()
+        _create_event(team=self.team, event="$pageview", distinct_id="pageview-distinct-id", timestamp=self.occurred_at)
+        flush_persons_and_events()
+        keyed_flag_step: dict[str, object] = {
+            "event": "$feature_flag_called",
+            "properties": [{"key": "$feature_flag", "value": "probe-flag", "type": "event", "operator": "exact"}],
+        }
+        flag_step: dict[str, object] = {"event": "$feature_flag_called"}
+        create_action(team=self.team, name="probe flag", steps_json=[keyed_flag_step])
+        actions = {
+            "flag": create_action(team=self.team, steps_json=[flag_step]).id,
+            "mixed": create_action(team=self.team, steps_json=[flag_step, {"event": "$pageview"}]).id,
+        }
+        self._create_view("calls", body.format(**actions))
+
+        assert [row[0] for row in self._query_events(query).results] == expected
+
+    @parameterized.expand(
+        [
+            ("events", "SELECT distinct_id FROM events WHERE matchesAction({action})"),
+            ("posthog_events", "SELECT distinct_id FROM posthog.events WHERE matchesAction({action})"),
+            (
+                "events_after_persons",
+                "SELECT e.distinct_id FROM persons AS p JOIN events AS e ON e.person_id = p.id "
+                "WHERE matchesAction({action})",
+            ),
+        ]
+    )
+    def test_view_that_matches_an_action_without_flag_calls_is_unchanged_once_events_gets_no_flag_calls(
+        self, _name: str, body: str
+    ):
+        action = create_action(team=self.team, steps_json=[{"event": "$pageview", "url": "example.com"}])
+        self._create_view("pageviews", body.format(action=action.id))
+        query = "SELECT distinct_id FROM pageviews"
+
+        assert self._query_events(query).clickhouse == self._query_events(query, rewrite=False).clickhouse
+
+    def test_view_reading_posthog_events_under_an_enclosing_cte_named_events_raises(self):
+        self._create_view("calls", "SELECT distinct_id FROM posthog.events WHERE event = '$feature_flag_called'")
 
         with self.assertRaisesRegex(QueryError, "it reads the saved view calls, which reads them from events"):
-            self._query_events("SELECT distinct_id FROM calls")
+            self._query_events("WITH events AS (SELECT 1 AS x) SELECT distinct_id FROM calls")
+
+    def test_view_under_an_enclosing_cte_named_posthog_events_matches_its_action_on_the_events_table(self):
+        for distinct_id, url in (
+            ("shadow-distinct-id", "https://other.example.com"),
+            ("probe-distinct-id", "https://example.com"),
+        ):
+            _create_event(
+                team=self.team,
+                event="$pageview",
+                distinct_id=distinct_id,
+                timestamp=self.occurred_at,
+                properties={"$current_url": url},
+            )
+        flush_persons_and_events()
+        action = create_action(
+            team=self.team, steps_json=[{"event": "$pageview", "url": "https://example.com", "url_matching": "exact"}]
+        )
+        self._create_view(
+            "pageviews",
+            "SELECT e.distinct_id FROM posthog.events AS shadow CROSS JOIN events AS e "
+            f"WHERE matchesAction({action.id}) AND e.event != '$feature_flag_called'",
+        )
+        query = (
+            "WITH `posthog.events` AS (SELECT properties FROM events WHERE distinct_id = 'shadow-distinct-id') "
+            "SELECT distinct_id FROM pageviews"
+        )
+
+        results = self._query_events(query, mode=FlagEvaluationsMode.READ_FLAG_EVALUATIONS).results
+
+        assert [row[0] for row in results] == ["probe-distinct-id"]
 
     def test_view_read_under_a_cte_with_the_same_name_and_another_body_decides_its_swap_again(self):
         self._create_view(
@@ -1863,7 +2074,10 @@ class TestFlagEvaluationsTable(ClickhouseTestMixin, BaseTest):
         assert ("FROM flag_evaluations" in rewritten.clickhouse) is swaps
 
     def test_flag_call_query_on_events_prints_a_read_of_flag_evaluations(self):
-        self.assertQueryMatchesSnapshot(self._query_events(FLAG_CALLS_ON_EVENTS).clickhouse)
+        # The printed coverage floor is a date, so the snapshot needs a fixed clock.
+        with time_machine.travel(datetime(2026, 11, 24, 12, tzinfo=UTC), tick=False):
+            printed = self._query_events(FLAG_CALLS_ON_EVENTS).clickhouse
+        self.assertQueryMatchesSnapshot(printed)
 
     def _create_lazy_join_sources(self) -> None:
         # Each join can reach both calls. Only the events-only call is in events, and only the setUp row is in

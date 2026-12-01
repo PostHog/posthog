@@ -28,6 +28,20 @@ const collectAlwaysAvailableToolNames = (): string[] =>
         .map(([name]) => name)
 
 describe('Tool Filtering - Features', () => {
+    it.each([false, true, undefined])('email sender tools require the email from code rollout: %s', async (enabled) => {
+        const tools = await getToolsFromContext(createMockContext(['integration:write']), {
+            featureFlags: { 'workflows-email-from-code': enabled },
+        })
+        const names = tools.map((tool) => tool.name)
+        for (const tool of [
+            'integrations-email-partial-update',
+            'integrations-domain-connect-check-retrieve',
+            'integrations-domain-connect-apply-url-create',
+        ]) {
+            expect(names.includes(tool)).toBe(enabled === true)
+        }
+        expect(names).toContain('integrations-list')
+    })
     it.each([
         { scopes: ['llm_analytics:read'], enabled: true, visible: true },
         { scopes: ['offline_evaluation_ingestion:write'], enabled: true, visible: false },
@@ -1136,9 +1150,9 @@ describe('Tool Filtering - Feature Flags', () => {
             'workflows-email-activity',
             'scout-trials',
             'scout-scratchpad-discard-mcp',
+            'scout-config-retrieve-mcp',
             'signals-report-monitoring',
             'inbox-report-actions-mcp',
-            'inbox-reports-create-mcp',
             'signals-reviewer-exclusions-mcp',
             'cross-project-dashboards',
             'warehouse-suggestions',
@@ -1168,9 +1182,12 @@ describe('Tool Filtering - Feature Flags', () => {
             'platform-alerts-source-warehouse',
             'dwh-custom-source-ai-builder',
             'workflows-bulk-suppressions-mcp',
+            'data-warehouse-rename-saved-view',
             'signals-source-filters',
             'error-tracking-issue-tags',
             'inbox-plan-edits-mcp',
+            'scout-send-message',
+            'inbox-slack-channel-scouts',
         ]
         expect(allFlags).toEqual(expect.arrayContaining(branchFlags))
         // The flags branches add are asserted on the line above and held out of the list and
@@ -1193,7 +1210,6 @@ describe('Tool Filtering - Feature Flags', () => {
                 'product-business-knowledge',
                 'field-notes',
                 'mcp-analytics-intent-routing',
-                'metrics',
                 'engineering-analytics',
                 'web-analytics-path-cleaning-suggestions',
                 'stamphog',
@@ -1210,10 +1226,11 @@ describe('Tool Filtering - Feature Flags', () => {
                 'autoresearch',
                 'marketing-analytics-setup-plan-mcp',
                 'subscription-source-summaries',
-                'aeo-citation-tracking',
+                'web-analytics-content-autopilot',
                 'self-driving-usage-display',
                 'logs-agent-tools',
                 'release-objects',
+                'signals-monitor-pr',
             ])
         )
         expect(flags).toContain('ai-observability-composite-validation')

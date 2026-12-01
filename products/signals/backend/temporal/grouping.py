@@ -46,7 +46,12 @@ from products.signals.backend.recurrence import forks_recurrence
 from products.signals.backend.report_merge import merge_survivor, signal_target_report
 from products.signals.backend.report_monitoring_signals import current_research_attempt
 from products.signals.backend.signal_metadata import EMBEDDING_MODEL
-from products.signals.backend.source_issues import open_report_for_source_issue, schedule_source_issue_writeback
+from products.signals.backend.source_issues import (
+    append_source_issues,
+    open_report_for_source_issue,
+    parse_source_issue_url,
+    schedule_source_issue_writeback,
+)
 from products.signals.backend.spend import (
     SignalSpendSummary,
     begin_report_spend,
@@ -895,6 +900,22 @@ def _link_check_follow_up(*, team_id: int, report_id: str, source_product: str, 
         )
 
 
+def _record_source_issue(input: "AssignAndEmitSignalInput", report_id: str) -> None:
+    """Record the GitHub issue of an issue signal as a `source_issue` on the report it joins or opens.
+
+    A scout that files a report about an issue finds an earlier report through this record. Without
+    it, a report that grouping opened from the issue's signal is invisible to the scout, and the scout
+    files a second report for the same issue.
+    """
+    url = source_issue_url_for_signal(input.source_product, input.source_type, input.extra)
+    issue = parse_source_issue_url(url) if url else None
+    if issue is None:
+        return
+    append_source_issues(
+        team_id=input.team_id, report_id=report_id, issues=[issue], attribution=ArtefactAttribution.system()
+    )
+
+
 async def _schedule_writeback_for_source_issue_signal(input: "AssignAndEmitSignalInput", report_id: str) -> None:
     # The report names this issue as its source, and the issue only now reached the pipeline, so this
     # is the first moment the writeback may comment on it. Best-effort, like the writeback itself.
@@ -1054,8 +1075,9 @@ async def assign_and_emit_signal_activity(input: AssignAndEmitSignalInput) -> As
                         report_signal_count=report.signal_count,
                         next_research_bucket=None,
                     )
-                # Wrong-repo feedback rejects the repository choice rather than the issue, so new
-                # evidence needs fresh research, just as it does after a fixed verdict.
+                # A dismissal that leaves the issue open, such as wrong-repo feedback or a stale
+                # cleanup, rejects this report rather than the issue, so new evidence needs fresh
+                # research, just as it does after a fixed verdict.
                 report = signal_target_report(report, lock=True)
                 if forks_recurrence(report):
                     parent_report = report
@@ -1116,7 +1138,7 @@ async def assign_and_emit_signal_activity(input: AssignAndEmitSignalInput) -> As
                 )
 
             # Promotion rules by status:
-            # - SUPPRESSED: never promoted. Fixed and wrong-repo dismissals spawn a fresh report above.
+            # - SUPPRESSED: never promoted. A dismissal in RECURRENCE_DISMISSAL_REASONS spawns a fresh report above.
             # - FAILED: never promoted. Unless a pull request is open or merged, a new signal spawns a fresh report above.
             # - RESOLVED: terminal — never receives new signals (a recurrence spawns a fresh report above).
             # - POTENTIAL: promote once total_weight >= WEIGHT_THRESHOLD and signal_count >= signals_at_run
@@ -1195,6 +1217,7 @@ async def assign_and_emit_signal_activity(input: AssignAndEmitSignalInput) -> As
                 source_product=input.source_product,
                 extra=input.extra,
             )
+            _record_source_issue(input, report_id)
 
             ts = input.timestamp or timezone.now()
             # The unique constraint rejects a concurrent attempt for the same signal, which rolls back its count.
@@ -1547,7 +1570,10 @@ async def _process_signal_batch(
                     get_embedding_activity,
                     GenerateEmbeddingInput(team_id=team_id, content=s.description),
                     start_to_close_timeout=timedelta(minutes=5),
-                    retry_policy=RetryPolicy(maximum_attempts=3),
+                    schedule_to_close_timeout=timedelta(hours=1),
+                    retry_policy=RetryPolicy(
+                        initial_interval=timedelta(seconds=5), maximum_interval=timedelta(minutes=1)
+                    ),
                 )
                 for s in batch
             ],
@@ -1600,7 +1626,10 @@ async def _process_signal_batch(
                         get_embedding_activity,
                         GenerateEmbeddingInput(team_id=team_id, content=q_text),
                         start_to_close_timeout=timedelta(minutes=5),
-                        retry_policy=RetryPolicy(maximum_attempts=3),
+                        schedule_to_close_timeout=timedelta(hours=1),
+                        retry_policy=RetryPolicy(
+                            initial_interval=timedelta(seconds=5), maximum_interval=timedelta(minutes=1)
+                        ),
                     )
                     for _, q_text in all_queries_flat
                 ]

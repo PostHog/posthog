@@ -12,6 +12,8 @@ import express from 'ultimate-express'
 import { v5 as uuidv5 } from 'uuid'
 
 import { FixtureHogFlowBuilder } from '~/cdp/_tests/builders/hogflow.builder'
+import { sesTransportFor } from '~/cdp/_tests/email-delivery-fakes'
+import { startFakeSes } from '~/cdp/_tests/fake-ses'
 import {
     createExampleInvocation,
     createKafkaMessage,
@@ -54,7 +56,7 @@ import {
     decodeHtmlEntitiesInHref,
     resolveEmailEngagementDistinctId,
 } from './email-tracking.service'
-import { SesWebhookHandler } from './helpers/ses'
+import { SES_EMAIL_STATUS_TAG, SesWebhookHandler } from './helpers/ses'
 import {
     EmailTrackingCodeSigner,
     MESSAGE_CREATED_HEADER_NAME,
@@ -167,9 +169,24 @@ describe('EmailTrackingService', () => {
             expect(out).not.toContain('target=')
         })
 
+        const sensitiveInvocation = {
+            ...invocation,
+            hogFunction: { metadata: { sensitive: true, template_uuid: 'template-1' } },
+        }
+        const clickDisabledInvocation = {
+            ...invocation,
+            hogFunction: { metadata: { sensitive: false, template_uuid: 'template-1', click_tracking_enabled: false } },
+        }
+
         it.each([
             ['clicktracking="off"', '<body><a href="https://example.com" clicktracking="off">x</a></body>', invocation],
             ['data-ph-no-track', '<body><a href="https://example.com" data-ph-no-track>x</a></body>', invocation],
+            ['a sensitive template', '<body><a href="https://example.com">x</a></body>', sensitiveInvocation],
+            [
+                'a template with click tracking disabled',
+                '<body><a href="https://example.com">x</a></body>',
+                clickDisabledInvocation,
+            ],
             [
                 'clicktracking="off" after a quoted >',
                 '<body><a href="https://example.com" title="1 > 0" clicktracking="off">x</a></body>',
@@ -234,7 +251,7 @@ describe('EmailTrackingService', () => {
                 [
                     'an unclosed anchor before a closed one',
                     '<a href="https://example.com/a">a<a href="https://example.com/b">b</a>',
-                    '<a href="https://example.com/a" ses:tags="phl:0">a<a href="https://example.com/b">b</a>',
+                    '<a href="https://example.com/a" ses:tags="phl:0">a<a href="https://example.com/b" ses:tags="phl:1">b</a>',
                 ],
                 [
                     'a named anchor after a link',
@@ -247,9 +264,19 @@ describe('EmailTrackingService', () => {
                     '<a name="top">a<a href="https://example.com/b" ses:tags="phl:0">b</a>',
                 ],
                 [
+                    'an unquoted ses:tags value holding a double quote',
+                    '<a href="https://example.com/a" ses:tags=campaign:blue"suffix>a</a>',
+                    '<a href="https://example.com/a" ses:tags="campaign:blue&quot;suffix;phl:0">a</a>',
+                ],
+                [
+                    'a self-closed SVG link before an SVG shape',
+                    '<svg><a href="https://example.com/a"/><rect width="100" height="100"/></svg>',
+                    '<svg><a href="https://example.com/a"/><rect width="100" height="100"/></svg>',
+                ],
+                [
                     'an anchor that never closes',
                     '<a href="https://example.com/a">a',
-                    '<a href="https://example.com/a">a',
+                    '<a href="https://example.com/a" ses:tags="phl:0">a',
                 ],
                 [
                     'a quoted > in the href',
@@ -287,6 +314,21 @@ describe('EmailTrackingService', () => {
                     `<a href="https://example.com" title=a\u00a0b='c ses:tags="phl:0">Bob's</a>`,
                 ],
                 [
+                    'ses:tags quoted in a title before the href',
+                    `<a title="a > ses:tags='x'" href="https://example.com/a">a</a>`,
+                    `<a title="a > ses:tags='x'" href="https://example.com/a" ses:tags="phl:0">a</a>`,
+                ],
+                [
+                    'an uppercase Outlook conditional',
+                    '<!--[IF mso]><a href="https://example.com/a">a</a><![endif]-->',
+                    '<!--[IF mso]><a href="https://example.com/a" ses:tags="phl:0">a</a><![endif]-->',
+                ],
+                [
+                    'a comment that only starts like an Outlook conditional',
+                    '<!--[if this link is old <a href="https://example.com/old">old</a> --><a href="https://example.com/b">b</a>',
+                    '<!--[if this link is old <a href="https://example.com/old">old</a> --><a href="https://example.com/b" ses:tags="phl:0">b</a>',
+                ],
+                [
                     'a tag that only starts with a',
                     '<abbr href="https://example.com/a">a</abbr><a href="https://example.com/b">b</a>',
                     '<abbr href="https://example.com/a">a</abbr><a href="https://example.com/b" ses:tags="phl:0">b</a>',
@@ -309,6 +351,24 @@ describe('EmailTrackingService', () => {
                     '<a href="https://example.com" data-ph-no-track ses:no-track>x</a>',
                 ],
                 [
+                    'a sensitive template',
+                    '<a href="https://example.com">x</a>',
+                    sensitiveInvocation,
+                    '<a href="https://example.com" ses:no-track>x</a>',
+                ],
+                [
+                    'a template with click tracking disabled',
+                    '<a href="https://example.com">x</a>',
+                    clickDisabledInvocation,
+                    '<a href="https://example.com" ses:no-track>x</a>',
+                ],
+                [
+                    'a sensitive template with an unquoted trailing-slash href',
+                    '<a ses:tags="campaign:reset" href=https://example.com/reset/token/>x</a>',
+                    sensitiveInvocation,
+                    '<a ses:tags="campaign:reset" href=https://example.com/reset/token/ ses:no-track>x</a>',
+                ],
+                [
                     'clicktracking="off" after a quoted >',
                     '<a href="https://example.com/?q=1>0" clicktracking="off">x</a>',
                     invocation,
@@ -319,6 +379,168 @@ describe('EmailTrackingService', () => {
                     '<a href="https://example.com" title=  aria-label="1 > 0" data-ph-no-track>x</a>',
                     invocation,
                     '<a href="https://example.com" title=  aria-label="1 > 0" data-ph-no-track ses:no-track>x</a>',
+                ],
+                [
+                    'a sensitive template whose link closes with a space',
+                    '<a href="https://example.com/reset">x</a >',
+                    sensitiveInvocation,
+                    '<a href="https://example.com/reset" ses:no-track>x</a >',
+                ],
+                [
+                    'a sensitive template whose link closes in uppercase across a line break',
+                    '<a href="https://example.com/reset">x</A\n>',
+                    sensitiveInvocation,
+                    '<a href="https://example.com/reset" ses:no-track>x</A\n>',
+                ],
+                [
+                    'a sensitive template whose link closes with a slash',
+                    '<a href="https://example.com/reset">x</a/>',
+                    sensitiveInvocation,
+                    '<a href="https://example.com/reset" ses:no-track>x</a/>',
+                ],
+                [
+                    'a sensitive template whose link holds a comment with a spaced end tag',
+                    `<a href="https://example.com/first">First<!-- </a > <a href="sample --></a><a href='https://example.com/second'><span title="Second">Second</span></a>`,
+                    sensitiveInvocation,
+                    `<a href="https://example.com/first" ses:no-track>First<!-- </a > <a href="sample --></a><a href='https://example.com/second' ses:no-track><span title="Second">Second</span></a>`,
+                ],
+                [
+                    'a sensitive template whose link holds a comment with a plain end tag',
+                    `<a href="https://example.com/first">First<!-- </a> <a href="sample --></a><a href='https://example.com/second'><span title="Second">Second</span></a>`,
+                    sensitiveInvocation,
+                    `<a href="https://example.com/first" ses:no-track>First<!-- </a> <a href="sample --></a><a href='https://example.com/second' ses:no-track><span title="Second">Second</span></a>`,
+                ],
+                [
+                    'a sensitive template with a commented-out link opener before a link',
+                    '<!-- <a href="https://example.com/old"> --><a href="https://example.com/reset">x</a>',
+                    sensitiveInvocation,
+                    '<!-- <a href="https://example.com/old"> --><a href="https://example.com/reset" ses:no-track>x</a>',
+                ],
+                [
+                    'a sensitive template with a link inside an Outlook conditional comment',
+                    '<!--[if mso]><a href="https://example.com/reset">x</a><![endif]-->',
+                    sensitiveInvocation,
+                    '<!--[if mso]><a href="https://example.com/reset" ses:no-track>x</a><![endif]-->',
+                ],
+                [
+                    'a sensitive template with a link inside an Outlook downlevel-revealed comment',
+                    '<!--[if !mso]><!--><a href="https://example.com/reset">x</a><!--<![endif]-->',
+                    sensitiveInvocation,
+                    '<!--[if !mso]><!--><a href="https://example.com/reset" ses:no-track>x</a><!--<![endif]-->',
+                ],
+                [
+                    'a sensitive template whose link has a quoted > before its href',
+                    '<a title="a > b" href="https://example.com/reset">x</a>',
+                    sensitiveInvocation,
+                    '<a title="a > b" href="https://example.com/reset" ses:no-track>x</a>',
+                ],
+                [
+                    'a sensitive template with a quoted <!-- before a link and a comment',
+                    '<span title="<!--">x</span><a href="https://example.com/reset">x</a><!-- footer -->',
+                    sensitiveInvocation,
+                    '<span title="<!--">x</span><a href="https://example.com/reset" ses:no-track>x</a><!-- footer -->',
+                ],
+                [
+                    'a sensitive template whose comment opens with <!--!> and holds a style tag',
+                    '<!--!><style>--><a href="https://example.com/reset">x</a><style></style>',
+                    sensitiveInvocation,
+                    '<!--!><style>--><a href="https://example.com/reset" ses:no-track>x</a><style></style>',
+                ],
+                [
+                    'a sensitive template with an empty comment before a link',
+                    '<!--><!---><a href="https://example.com/reset">x</a>',
+                    sensitiveInvocation,
+                    '<!--><!---><a href="https://example.com/reset" ses:no-track>x</a>',
+                ],
+                [
+                    'a sensitive template whose doctype quotes a style tag',
+                    '<!DOCTYPE html SYSTEM "<style>"><a href="https://example.com/reset">x</a><style></style>',
+                    sensitiveInvocation,
+                    '<!DOCTYPE html SYSTEM "<style>"><a href="https://example.com/reset" ses:no-track>x</a><style></style>',
+                ],
+                [
+                    'a sensitive template with a CDATA section holding a style tag outside SVG',
+                    '<![CDATA[<style>]]><a href="https://example.com/reset">x</a><style></style>',
+                    sensitiveInvocation,
+                    '<![CDATA[<style>]]><a href="https://example.com/reset" ses:no-track>x</a><style></style>',
+                ],
+                [
+                    'a sensitive template with a processing instruction holding a quote',
+                    '<?php echo "<b title="; ?><a href="https://example.com/reset">x</a>',
+                    sensitiveInvocation,
+                    '<?php echo "<b title="; ?><a href="https://example.com/reset" ses:no-track>x</a>',
+                ],
+                [
+                    'a sensitive template whose link names ses:no-track with a Kelvin sign',
+                    '<a href="https://example.com/reset" ses:no-tracK>x</a>',
+                    sensitiveInvocation,
+                    '<a href="https://example.com/reset" ses:no-tracK ses:no-track>x</a>',
+                ],
+                [
+                    'a sensitive template whose link title quotes a spaced end tag',
+                    '<a href="https://example.com/reset" title="Example > </a >">x</a>',
+                    sensitiveInvocation,
+                    '<a href="https://example.com/reset" title="Example > </a >" ses:no-track>x</a>',
+                ],
+                [
+                    'a sensitive template whose link holds a child title quoting a link',
+                    `<a href="https://example.com/reset"><span title="</a ><a href='https://example.com/x'>">x</span></a>`,
+                    sensitiveInvocation,
+                    `<a href="https://example.com/reset" ses:no-track><span title="</a ><a href='https://example.com/x'>">x</span></a>`,
+                ],
+                [
+                    'a sensitive template with tag-like text in a style block',
+                    `<style>a::after { content: '<span title="'; }</style><a href="https://example.com/reset">x</a>`,
+                    sensitiveInvocation,
+                    `<style>a::after { content: '<span title="'; }</style><a href="https://example.com/reset" ses:no-track>x</a>`,
+                ],
+                [
+                    'a sensitive template whose link holds a quoted end tag before a second link',
+                    '<a href="https://example.com/a"><span title="</a>">a</span><a href="https://example.com/reset">b</a>',
+                    sensitiveInvocation,
+                    '<a href="https://example.com/a" ses:no-track><span title="</a>">a</span><a href="https://example.com/reset" ses:no-track>b</a>',
+                ],
+                [
+                    'a sensitive template whose last link never closes after a quoted end tag',
+                    '<a href="https://example.com/reset">Reset<span title="</a>"> now</span>',
+                    sensitiveInvocation,
+                    '<a href="https://example.com/reset" ses:no-track>Reset<span title="</a>"> now</span>',
+                ],
+                [
+                    'a sensitive template with a link between self-closed and closed SVG titles',
+                    '<svg><title/></svg><a href="https://example.com/reset">x</a><svg><title>Logo</title></svg>',
+                    sensitiveInvocation,
+                    '<svg><title/></svg><a href="https://example.com/reset" ses:no-track>x</a><svg><title>Logo</title></svg>',
+                ],
+                [
+                    'a sensitive template whose style ends in an unquoted value with a slash',
+                    `<style id=theme/>a::after { content: "<span title='"; }</style><a title="1 > 0" href="https://example.com/reset">x</a>`,
+                    sensitiveInvocation,
+                    `<style id=theme/>a::after { content: "<span title='"; }</style><a title="1 > 0" href="https://example.com/reset" ses:no-track>x</a>`,
+                ],
+                [
+                    'a sensitive template with a literal style tag in xmp text before a link',
+                    '<xmp><style></xmp><a href="https://example.com/reset">x</a><style>a { color: red; }</style>',
+                    sensitiveInvocation,
+                    '<xmp><style></xmp><a href="https://example.com/reset" ses:no-track>x</a><style>a { color: red; }</style>',
+                ],
+                [
+                    'a sensitive template with a literal style tag in SVG CDATA before a link',
+                    '<svg><![CDATA[<style>]]></svg><a href="https://example.com/reset">x</a><style>a { color: red; }</style>',
+                    sensitiveInvocation,
+                    '<svg><![CDATA[<style>]]></svg><a href="https://example.com/reset" ses:no-track>x</a><style>a { color: red; }</style>',
+                ],
+                [
+                    'a sensitive template whose link names ses:no-track only in a title',
+                    '<a title="ses:no-track" href="https://example.com/reset">x</a>',
+                    sensitiveInvocation,
+                    '<a title="ses:no-track" href="https://example.com/reset" ses:no-track>x</a>',
+                ],
+                [
+                    'a sensitive template whose link already carries ses:no-track',
+                    '<a SES:NO-TRACK href="https://example.com/reset">x</a>',
+                    sensitiveInvocation,
+                    '<a SES:NO-TRACK href="https://example.com/reset">x</a>',
                 ],
             ])('translates the %s opt-out into ses:no-track', (_name, anchor, inv, translated) => {
                 // SES honors only its own attribute, so without this the anchor is still rewritten
@@ -478,6 +700,16 @@ describe('EmailTrackingService', () => {
                     'https://example.com/a',
                 ],
                 ['a quoted href holding a >', '<a href="https://example.com/?a>b">x</a>', 'https://example.com/?a%3Eb'],
+                [
+                    'an empty unquoted href after a valid one',
+                    '<a href="https://example.com/a" href=>x</a>',
+                    'https://example.com/a',
+                ],
+                [
+                    'a title quoting an href after a >',
+                    `<a href="https://example.com/a" title="x > href='https://example.org/'">x</a>`,
+                    'https://example.com/a',
+                ],
             ])('should redirect a tracked link in %s to its last trackable href', async (_name, anchor, expected) => {
                 const html = addTrackingToEmail(
                     `<body>${anchor}</body>`,
@@ -490,6 +722,39 @@ describe('EmailTrackingService', () => {
 
                 expect(res.status).toBe(302)
                 expect(res.headers.location).toBe(expected)
+            })
+
+            it('should leave a bare href ahead of the rewritten one, as browsers read the first', () => {
+                const html = addTrackingToEmail(
+                    '<body><a href href="https://example.com/a">x</a></body>',
+                    { functionId: hogFunction.id, id: invocationId, teamId: team.id, state: {} } as any,
+                    signer
+                )
+                expect(html).toMatch(/^<body><a href href="[^"]+\/public\/m\/redirect[^"]+">x<\/a>/)
+            })
+
+            it('should redirect tracked links on a sensitive template that opts in while leaving opted-out links direct', async () => {
+                const html = addTrackingToEmail(
+                    '<body><a href="https://example.com/a">a</a><a href="https://example.com/b" data-ph-no-track>b</a></body>',
+                    {
+                        functionId: hogFunction.id,
+                        id: invocationId,
+                        teamId: team.id,
+                        state: {},
+                        hogFunction: {
+                            metadata: { sensitive: true, template_uuid: 'template-1', click_tracking_enabled: true },
+                        },
+                    } as any,
+                    signer
+                )
+                const link = new URL(html.match(/href="([^"]+\/public\/m\/redirect[^"]+)"/)![1].replace(/&amp;/g, '&'))
+
+                const res = await supertest(app).get(`${link.pathname}${link.search}`)
+
+                expect(res.status).toBe(302)
+                expect(res.headers.location).toBe('https://example.com/a')
+                expect(html).toContain('<a href="https://example.com/b" data-ph-no-track>b</a>')
+                await expectLinkClickedMetrics(1)
             })
 
             it.each([
@@ -1038,6 +1303,314 @@ describe('EmailTrackingService', () => {
                 expect(mockProducerObserver.getProducedKafkaMessagesForTopic(KAFKA_LOG_ENTRIES)).toHaveLength(0)
             })
 
+            const repeatSendsAt = async (outcome: 'repeat' | 'unchecked'): Promise<number> =>
+                (await register.getSingleMetric('email_tracking_repeat_sends_total')!.get()).values.find(
+                    (v) => v.labels.outcome === outcome
+                )?.value ?? 0
+
+            const postProviderEvent = async ({
+                eventType,
+                messageTag,
+                sesMessageId,
+                teamId = team.id,
+                actionId = 'action-id',
+                transactional = false,
+                code = 'signed',
+                snsMessageId = new UUIDT().toString(),
+            }: {
+                eventType: 'Send' | 'Delivery' | 'Bounce'
+                messageTag: string
+                sesMessageId: string
+                teamId?: number
+                actionId?: string | null
+                transactional?: boolean
+                code?: 'signed' | 'unsigned' | 'test send'
+                snsMessageId?: string
+            }): Promise<void> => {
+                const signedCode = signer.generate(
+                    {
+                        functionId: 'flow-id',
+                        id: invocationId,
+                        teamId,
+                        ...(actionId ? { state: { actionId } } : {}),
+                    },
+                    code === 'test send'
+                )
+                const trackingCode = code === 'unsigned' ? signedCode.split('.')[0] : signedCode
+                const response = await postEnvelope({
+                    Type: 'Notification',
+                    MessageId: snsMessageId,
+                    TopicArn: sesTopicArn,
+                    Message: JSON.stringify({
+                        eventType,
+                        mail: {
+                            timestamp: '2024-01-01T00:00:00.000Z',
+                            source: 'sender@posthog.com',
+                            messageId: sesMessageId,
+                            destination: ['user@example.com'],
+                            headers: [{ name: TRACKING_CODE_HEADER_NAME, value: trackingCode }],
+                            tags: {
+                                ph_msg: [messageTag],
+                                ...(transactional ? { [SES_EMAIL_STATUS_TAG]: ['true'] } : {}),
+                            },
+                        },
+                        ...(eventType === 'Delivery'
+                            ? {
+                                  delivery: {
+                                      timestamp: '2024-01-01T00:00:01.000Z',
+                                      recipients: ['user@example.com'],
+                                  },
+                              }
+                            : {}),
+                        ...(eventType === 'Bounce'
+                            ? {
+                                  bounce: {
+                                      bounceType: 'Transient',
+                                      bouncedRecipients: [{ emailAddress: 'user@example.com' }],
+                                      timestamp: '2024-01-01T00:00:01.000Z',
+                                  },
+                              }
+                            : {}),
+                    }),
+                })
+                expect(response.status).toBe(200)
+            }
+
+            describe('counting repeat sends', () => {
+                const startWithAllowedTopics = (topics: string): void => {
+                    process.env.SES_ALLOWED_SNS_TOPIC_ARNS = topics
+                    startApiAndConsumer()
+                }
+
+                it.each([
+                    ['from an allowed SNS topic', sesTopicArn, 1],
+                    ['nothing when no SNS topic is allowed', '', 0],
+                ])(
+                    'counts a second provider message of one workflow step, transactional runs included, once, from its Send, Delivery or Bounce, and only within its team, %s',
+                    async (_desc, allowedTopics, perRepeat) => {
+                        startWithAllowedTopics(allowedTopics)
+                        const repeatsFrom = async (post: () => Promise<void>): Promise<number> => {
+                            mockProducerObserver.resetKafkaProducer()
+                            const before = await repeatSendsAt('repeat')
+                            await post()
+                            await consumer.processBatch(queuedSesNotifications())
+                            return (await repeatSendsAt('repeat')) - before
+                        }
+                        const stepTag = new UUIDT().toString()
+                        const transactionalTag = new UUIDT().toString()
+                        const bouncedTag = new UUIDT().toString()
+                        const destinationTag = new UUIDT().toString()
+                        const transactional = {
+                            messageTag: transactionalTag,
+                            actionId: 'email-step',
+                            transactional: true,
+                        }
+                        const destination = {
+                            eventType: 'Send' as const,
+                            messageTag: destinationTag,
+                            actionId: null,
+                            transactional: true,
+                        }
+                        const untrusted = {
+                            eventType: 'Send' as const,
+                            messageTag: new UUIDT().toString(),
+                            code: 'unsigned' as const,
+                        }
+                        const testSend = {
+                            eventType: 'Send' as const,
+                            messageTag: new UUIDT().toString(),
+                            code: 'test send' as const,
+                        }
+
+                        const firstSend = new UUIDT().toString()
+                        expect(
+                            await repeatsFrom(async () => {
+                                await postProviderEvent({
+                                    eventType: 'Send',
+                                    messageTag: stepTag,
+                                    sesMessageId: firstSend,
+                                })
+                                await postProviderEvent({
+                                    eventType: 'Delivery',
+                                    messageTag: stepTag,
+                                    sesMessageId: firstSend,
+                                })
+                                await postProviderEvent({
+                                    eventType: 'Send',
+                                    messageTag: stepTag,
+                                    sesMessageId: new UUIDT().toString(),
+                                    teamId: team.id + 1,
+                                })
+                                for (const send of [
+                                    destination,
+                                    untrusted,
+                                    testSend,
+                                    testSend,
+                                    untrusted,
+                                    destination,
+                                ]) {
+                                    await postProviderEvent({ ...send, sesMessageId: new UUIDT().toString() })
+                                }
+                                for (const actionId of ['email-step', 'other-email-step']) {
+                                    await postProviderEvent({
+                                        ...transactional,
+                                        actionId,
+                                        eventType: 'Send',
+                                        sesMessageId: new UUIDT().toString(),
+                                    })
+                                }
+                                await postProviderEvent({
+                                    eventType: 'Send',
+                                    messageTag: bouncedTag,
+                                    sesMessageId: new UUIDT().toString(),
+                                })
+                            })
+                        ).toBe(0)
+
+                        const secondSend = new UUIDT().toString()
+                        const secondSendNotification = new UUIDT().toString()
+                        expect(
+                            await repeatsFrom(async () => {
+                                for (const eventType of ['Send', 'Send', 'Delivery'] as const) {
+                                    await postProviderEvent({
+                                        eventType,
+                                        messageTag: stepTag,
+                                        sesMessageId: secondSend,
+                                        snsMessageId: eventType === 'Send' ? secondSendNotification : undefined,
+                                    })
+                                }
+                            })
+                        ).toBe(perRepeat)
+                        expect(
+                            await repeatsFrom(() =>
+                                postProviderEvent({
+                                    ...transactional,
+                                    eventType: 'Delivery',
+                                    sesMessageId: new UUIDT().toString(),
+                                })
+                            )
+                        ).toBe(perRepeat)
+                        expect(
+                            await repeatsFrom(() =>
+                                postProviderEvent({
+                                    eventType: 'Bounce',
+                                    messageTag: bouncedTag,
+                                    sesMessageId: new UUIDT().toString(),
+                                })
+                            )
+                        ).toBe(perRepeat)
+                    }
+                )
+
+                it('finishes the repeat check before a recording failure fails the batch, and counts the repeat once across the redelivery', async () => {
+                    startWithAllowedTopics(sesTopicArn)
+                    const messageTag = new UUIDT().toString()
+                    await postProviderEvent({ eventType: 'Send', messageTag, sesMessageId: new UUIDT().toString() })
+                    await consumer.processBatch(queuedSesNotifications())
+                    mockProducerObserver.resetKafkaProducer()
+                    jest.spyOn(consumer['emailTrackingService'], 'trackMetric').mockRejectedValueOnce(
+                        new Error('metrics down')
+                    )
+                    const before = await repeatSendsAt('repeat')
+                    await postProviderEvent({ eventType: 'Bounce', messageTag, sesMessageId: new UUIDT().toString() })
+                    const batch = queuedSesNotifications()
+
+                    await expect(consumer.processBatch(batch)).rejects.toThrow('metrics down')
+                    expect(await repeatSendsAt('repeat')).toBe(before + 1)
+                    await consumer.processBatch(batch)
+                    expect(await repeatSendsAt('repeat')).toBe(before + 1)
+                })
+
+                it('writes the suppression list without waiting, counts the stalled check unchecked, and checks again on a new client, when Redis stops answering mid-call', async () => {
+                    startWithAllowedTopics(sesTopicArn)
+                    const valkey = new StallingValkeyProxy({
+                        host: defaultConfig.CDP_REDIS_HOST,
+                        port: defaultConfig.CDP_REDIS_PORT,
+                    })
+                    const silentRedis = createRedisV2PoolFromConfig({
+                        connection: {
+                            url: '127.0.0.1',
+                            options: {
+                                port: await valkey.start(),
+                                password: defaultConfig.CDP_REDIS_PASSWORD,
+                                retryStrategy: () => null,
+                            },
+                            name: 'ses-repeat-sends-stall',
+                            exitOnRepeatedErrors: false,
+                        },
+                        poolMinSize: 0,
+                        poolMaxSize: 1,
+                        acquireTimeoutMillis: 30_000,
+                    })
+                    jest.spyOn(consumer.redis, 'useClient').mockImplementation(silentRedis.useClient)
+                    const checkedTag = new UUIDT().toString()
+                    const softBounceRows = async (): Promise<unknown[]> =>
+                        (
+                            await hub.postgres.query(
+                                PostgresUse.COMMON_READ,
+                                `SELECT identifier, transient_bounce_count FROM posthog_messagesuppression WHERE team_id = $1`,
+                                [team.id],
+                                'test-read-suppression'
+                            )
+                        ).rows
+                    const processQueued = async (post: () => Promise<void>): Promise<void> => {
+                        mockProducerObserver.resetKafkaProducer()
+                        await post()
+                        await consumer.processBatch(queuedSesNotifications())
+                    }
+                    const uncheckedBefore = await repeatSendsAt('unchecked')
+                    const repeatBefore = await repeatSendsAt('repeat')
+                    const recordedBefore = await queuedAtStage('recorded')
+
+                    try {
+                        await processQueued(() =>
+                            postProviderEvent({
+                                eventType: 'Send',
+                                messageTag: checkedTag,
+                                sesMessageId: new UUIDT().toString(),
+                            })
+                        )
+                        expect(await repeatSendsAt('unchecked')).toBe(uncheckedBefore)
+
+                        valkey.stopAnswering()
+                        mockProducerObserver.resetKafkaProducer()
+                        await postProviderEvent({
+                            eventType: 'Bounce',
+                            messageTag: new UUIDT().toString(),
+                            sesMessageId: new UUIDT().toString(),
+                        })
+                        const stalledBatchStarted = Date.now()
+                        const stalledBatch = consumer.processBatch(queuedSesNotifications())
+                        await waitForExpect(
+                            async () =>
+                                expect(await softBounceRows()).toEqual([
+                                    { identifier: 'user@example.com', transient_bounce_count: 1 },
+                                ]),
+                            2_000,
+                            20
+                        )
+                        expect(await repeatSendsAt('unchecked')).toBe(uncheckedBefore)
+                        await stalledBatch
+                        expect(Date.now() - stalledBatchStarted).toBeLessThan(3_000)
+                        expect(await queuedAtStage('recorded')).toBe(recordedBefore + 2)
+                        expect(await repeatSendsAt('unchecked')).toBe(uncheckedBefore + 1)
+
+                        valkey.answerNewConnections()
+                        await processQueued(() =>
+                            postProviderEvent({
+                                eventType: 'Send',
+                                messageTag: checkedTag,
+                                sesMessageId: new UUIDT().toString(),
+                            })
+                        )
+                        expect(await repeatSendsAt('repeat')).toBe(repeatBefore + 1)
+                        expect(await repeatSendsAt('unchecked')).toBe(uncheckedBefore + 1)
+                    } finally {
+                        valkey.stop()
+                    }
+                })
+            })
+
             const sentAt = Date.UTC(2026, 0, 2, 3, 4, 5, 678)
             const keyedMessageId = uuidv5('a-key', '6ba7b811-9dad-11d1-80b4-00c04fd430c8')
             describe('dated by the message', () => {
@@ -1144,7 +1717,7 @@ describe('EmailTrackingService', () => {
                 })
             })
 
-            it.each<[string, Record<string, unknown>, Record<string, string[]>, boolean, Record<string, string>]>([
+            it.each<[string, Record<string, unknown>, Record<string, string[]>, boolean, Record<string, unknown>]>([
                 [
                     'a template send',
                     { template_uuid: 'template-1' },
@@ -1165,6 +1738,13 @@ describe('EmailTrackingService', () => {
                     { ph_template_key: ['welcome'] },
                     true,
                     { $email_template_key: 'welcome' },
+                ],
+                [
+                    'a code send its caller tagged',
+                    { template_key: 'welcome' },
+                    { ph_template_key: ['welcome'], ph_tag_plan: ['pro'] },
+                    true,
+                    { $email_template_key: 'welcome', $email_tags: { plan: 'pro' } },
                 ],
                 ['a template send that carried no template tags', { template_uuid: 'template-1' }, {}, true, {}],
                 ['a transactional workflow saved without a name', {}, {}, true, {}],
@@ -1213,8 +1793,8 @@ describe('EmailTrackingService', () => {
                         .find(({ event }) => event === '$workflows_email_bounced')
                     expect(
                         Object.fromEntries(
-                            Object.entries(bounced.properties as Record<string, unknown>).filter(([key]) =>
-                                key.startsWith('$email_template_')
+                            Object.entries(bounced.properties as Record<string, unknown>).filter(
+                                ([key]) => key.startsWith('$email_template_') || key === '$email_tags'
                             )
                         )
                     ).toStrictEqual(identity)
@@ -1308,24 +1888,66 @@ describe('EmailTrackingService', () => {
                 expect(await queuedAtStage('redelivered')).toBe(redeliveredBefore + 1)
             })
 
-            it('resets the mark of a notification a redelivered batch skips, even when that batch fails its flush', async () => {
-                const snsMessageId = new UUIDT().toString()
-                const mark = `@posthog/ses-notification-recorded/${snsMessageId}`
-                await postBounce({ functionId: hogFunction.id, snsMessageId })
-                const batch = queuedSesNotifications()
-                await consumer.processBatch(batch)
-                await consumer.redis.useClient({ name: 'test-shorten-mark' }, (client) => client.expire(mark, 5))
-                jest.spyOn(
-                    consumer['emailTrackingService']['hogFunctionMonitoringService'],
-                    'flush'
-                ).mockRejectedValueOnce(new Error('broker unavailable'))
+            it.each([
+                {
+                    eventType: 'Bounce',
+                    postNotification: (snsMessageId: string) =>
+                        postBounce({ functionId: hogFunction.id, snsMessageId }),
+                    minTtl: 24 * 60 * 60,
+                    maxTtl: 25 * 60 * 60,
+                    metrics: bounceMetrics,
+                },
+                {
+                    eventType: 'Delivery',
+                    postNotification: (snsMessageId: string) =>
+                        postEnvelope({
+                            Type: 'Notification',
+                            MessageId: snsMessageId,
+                            TopicArn: sesTopicArn,
+                            Message: JSON.stringify({
+                                eventType: 'Delivery',
+                                mail: {
+                                    timestamp: '2024-01-01T00:00:00.000Z',
+                                    source: 'sender@example.com',
+                                    messageId: 'ses-message-id',
+                                    destination: ['recipient@example.com'],
+                                },
+                                delivery: { timestamp: '2024-01-01T00:00:00.000Z' },
+                            }),
+                        }),
+                    minTtl: 59 * 60,
+                    maxTtl: 60 * 60,
+                    metrics: [],
+                },
+            ])(
+                'keeps the $eventType mark TTL when a redelivery fails its flush',
+                async ({ postNotification, minTtl, maxTtl, metrics }) => {
+                    const snsMessageId = new UUIDT().toString()
+                    const mark = `@posthog/ses-notification-recorded/${snsMessageId}`
+                    expect((await postNotification(snsMessageId)).status).toBe(200)
+                    const batch = queuedSesNotifications()
+                    const redeliveredBefore = await queuedAtStage('redelivered')
+                    await consumer.processBatch(batch)
+                    const writtenTtl = await consumer.redis.useClient({ name: 'test-read-mark' }, (client) =>
+                        client.ttl(mark)
+                    )
+                    expect(writtenTtl).toBeGreaterThan(minTtl)
+                    expect(writtenTtl).toBeLessThanOrEqual(maxTtl)
+                    await consumer.redis.useClient({ name: 'test-shorten-mark' }, (client) => client.expire(mark, 5))
+                    jest.spyOn(
+                        consumer['emailTrackingService']['hogFunctionMonitoringService'],
+                        'flush'
+                    ).mockRejectedValueOnce(new Error('broker unavailable'))
 
-                await expect(consumer.processBatch(batch)).rejects.toThrow('broker unavailable')
+                    await expect(consumer.processBatch(batch)).rejects.toThrow('broker unavailable')
 
-                const ttl = await consumer.redis.useClient({ name: 'test-read-mark' }, (client) => client.ttl(mark))
-                expect(ttl).toBeGreaterThan(60 * 60 - 60)
-                expect(recordedMetrics()).toEqual(bounceMetrics)
-            })
+                    const ttl = await consumer.redis.useClient({ name: 'test-read-mark' }, (client) => client.ttl(mark))
+                    expect(ttl).toBeGreaterThan(minTtl)
+                    expect(ttl).toBeLessThanOrEqual(maxTtl)
+                    expect(await queuedAtStage('redelivered')).toBe(redeliveredBefore + 1)
+                    expect(recordedMetrics()).toEqual(metrics)
+                }
+            )
 
             const marksUnavailable = async (): Promise<number> =>
                 (
@@ -1729,9 +2351,12 @@ describe('EmailTrackingService', () => {
                     },
                 })
                 const emailService = api['hogExecutorAsync']['deps'].emailService
-                const sesSend = jest
-                    .spyOn(emailService.sesV2Client!, 'send')
-                    .mockResolvedValue({ MessageId: 'ses-message-id' } as never)
+                const ses = await startFakeSes({
+                    [hub.SES_TRACKED_CONFIGURATION_SET]: { tracking: true },
+                    [hub.SES_UNTRACKED_CONFIGURATION_SET]: { tracking: false },
+                })
+                const ownTransport = emailService.sesTransport
+                emailService.sesTransport = sesTransportFor(ses)
                 const invocation = createExampleInvocation({ id: hogFlow.id, team_id: team.id })
                 invocation.state.globals.event.distinct_id = 'user-1'
                 if (transactional) {
@@ -1749,15 +2374,18 @@ describe('EmailTrackingService', () => {
                     html: '<p>Hi</p>',
                 }
 
-                expect((await emailService.executeSendEmail(invocation)).error).toBeUndefined()
-                const input = (sesSend.mock.calls[0][0] as any).input
-                const headers: { Name: string; Value: string }[] = input.Content.Simple.Headers
-                const emailTags: { Name: string; Value: string }[] = input.EmailTags
+                const result = await emailService.executeSendEmail(invocation).finally(async () => {
+                    emailService.sesTransport = ownTransport
+                    await ses.close()
+                })
+                expect(result.error).toBeUndefined()
+                const [{ headers, tags }] = ses.sent
+                expect(headers[TRACKING_CODE_HEADER_NAME]).toEqual(expect.any(String))
                 mockInternalFetch.mockClear()
                 return {
                     hogFlowId: hogFlow.id,
-                    headerCode: headers.find((header) => header.Name === TRACKING_CODE_HEADER_NAME)!.Value,
-                    tags: Object.fromEntries(emailTags.map((tag) => [tag.Name, [tag.Value]])),
+                    headerCode: headers[TRACKING_CODE_HEADER_NAME],
+                    tags: Object.fromEntries(Object.entries(tags).map(([name, value]) => [name, [value]])),
                 }
             }
 

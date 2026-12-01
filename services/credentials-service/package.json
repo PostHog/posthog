@@ -7,7 +7,7 @@
     "type": "module",
     "scripts": {
         "build": "tsx scripts/build.ts",
-        "dev": "tsx watch src/index.ts | pino-pretty --colorize --ignore pid,hostname --messageKey event --translateTime SYS:HH:MM:ss.l",
+        "dev": "tsx watch --exclude '../../node_modules/**' src/index.ts | pino-pretty --colorize --ignore pid,hostname --messageKey event --translateTime SYS:HH:MM:ss.l",
         "migrate": "tsx src/migrate.ts",
         "test": "vitest",
         "test:unit": "vitest run tests/unit",
@@ -42,6 +42,6 @@
         "tsx": "^4.23.15",
         "typescript": "catalog:",
         "vite-tsconfig-paths": "^5.1.4",
-        "vitest": "^3.2.4"
+        "vitest": "catalog:"
     }
 }

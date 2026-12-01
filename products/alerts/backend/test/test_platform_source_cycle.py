@@ -1,7 +1,7 @@
 import json
 import time
 from collections.abc import Callable
-from contextlib import AbstractContextManager
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final, cast
@@ -43,6 +43,7 @@ from products.alerts.backend.evaluation.contract import (
     AlertOwnerAccessError,
 )
 from products.alerts.backend.evaluation.dispatcher import PerSeriesEvaluation, SeriesEvaluation
+from products.alerts.backend.evaluation.query_slot import QuerySlotFull
 from products.alerts.backend.judge.contract import (
     FORECAST_DETECTOR_PAUSED_ERROR_CODE,
     FORECAST_DETECTOR_UNAVAILABLE_MESSAGE,
@@ -61,8 +62,13 @@ from products.alerts.backend.platform_alert_wording import insight_alert_url
 from products.alerts.backend.platform_chart_detail import CHART_PENDING_KEY, RenderedChart
 from products.alerts.backend.platform_firing_signal import prepare_platform_firing_signals
 from products.alerts.backend.platform_firing_signal_detail import FiringSignalRequest, requested_firing_signals
+from products.alerts.backend.platform_insight_alert import investigated_alert
 from products.alerts.backend.platform_investigation import claim_requested_investigations
 from products.alerts.backend.platform_investigation_detail import SUPPRESSED_BY_AGENT_KEY, requested_investigation
+from products.alerts.backend.platform_series_values_shadow_detail import (
+    SeriesValuesShadowRequest,
+    without_shadow_requests,
+)
 from products.alerts.backend.platform_source_cycle import (
     CAPACITY_REJECTED,
     CHART_RENDER_INFLIGHT_KEY,
@@ -72,8 +78,10 @@ from products.alerts.backend.platform_source_cycle import (
     MAX_RATIONALE_CHARS,
     QUERY_ID_PREFIX,
     QUERY_INFLIGHT_KEY,
+    SHADOW_INFLIGHT_KEY,
     ChartRenderPoolFull,
     ChartRenderTimedOut,
+    compare_series_values_after_check,
     evaluate_insight_check,
     fail_insight_check,
     plan_insight_batch,
@@ -121,6 +129,29 @@ _FIRING_SIGNAL_MODULE = "products.alerts.backend.platform_firing_signal"
 _EMITTER_MODULE = "posthog.temporal.alerts.alert_firing_signal"
 # A Wednesday, so no weekend rule applies.
 CUTOFF = datetime(2026, 9, 16, 10, tzinfo=UTC)
+_SHADOW_REQUEST = SeriesValuesShadowRequest(
+    alert_id="00000000-0000-0000-0000-00000000a1e7",
+    calculation_interval="daily",
+    created_by_id=None,
+    alert_kind="threshold",
+    query={"kind": "TrendsQuery", "series": []},
+    filters_override=None,
+    live_days=("2026-09-15",),
+    live_values=(1.0,),
+    live_cached=False,
+    live_duration_ms=None,
+)
+
+
+class _DeferredComparison:
+    def __init__(self) -> None:
+        self.skipped: list[str] = []
+
+    def deferred(self, *, live_duration_ms: int | None) -> SeriesValuesShadowRequest:
+        return replace(_SHADOW_REQUEST, live_duration_ms=live_duration_ms)
+
+    def skip(self, reason: str, *, live_duration_ms: int | None) -> None:
+        self.skipped.append(reason)
 
 
 def _check_event(*, previous_state: str, state: str) -> PlatformCheckEvent:
@@ -266,6 +297,21 @@ class TestPlatformInsightEvaluation(APIBaseTest):
 
         expected = {"Chrome": "firing"} | ({"Firefox": missing_state} if missing_state else {})
         assert {group.grouping_key: group.new_state for group in resolved.groups} == expected
+
+    @parameterized.expand([("firing", 150.0, 1, []), ("nothing_open", 40.0, 0, ["outcome_without_groups"])])
+    def test_a_breakdown_check_carries_its_comparison_only_on_a_group(
+        self, _name: str, value: float, carried: int, skipped: list[str]
+    ) -> None:
+        grouping = Grouping(mode=GroupingMode.BY_RESULT_LABELS, keys=("breakdown",))
+        configuration = self._copy(self._alert(), grouping=grouping.to_stored())
+        comparison = _DeferredComparison()
+
+        with patch(f"{_MODULE}.collecting_shadow_comparisons", return_value=nullcontext([comparison])):
+            outcome = self._evaluate_per_series(configuration, {"Chrome": value})
+
+        _, shadows = without_shadow_requests(self.team.id, (outcome,))
+        assert sum(len(shadow.requests) for shadow in shadows) == carried
+        assert comparison.skipped == skipped
 
     def test_a_wide_breakdown_firing_stays_inside_what_temporal_carries(self) -> None:
         # Every firing group repeats the card fields, so a field added per group multiplies by the
@@ -590,6 +636,74 @@ class TestPlatformInsightEvaluation(APIBaseTest):
 
     @parameterized.expand(
         [
+            ("free_pool", [], [], [{"test:1"}], 0),
+            ("full_pool", [f"other-query-{n}" for n in range(5)], [], [], 1),
+            ("shadow_share_taken", [], ["other:shadow"], [], 1),
+        ]
+    )
+    @override_settings(ALERTS_PLATFORM_INSIGHT_MAX_INFLIGHT_EVALUATIONS=5)
+    def test_a_check_defers_its_comparison_which_takes_a_query_slot_of_its_own_without_waiting(
+        self,
+        _name: str,
+        other_queries: list[str],
+        other_shadows: list[str],
+        held_during_comparison: list[set[str]],
+        skipped: int,
+    ) -> None:
+        configuration = self._copy(self._alert())
+        slot = slot_of(configuration.next_check_at, CUTOFF)
+        expires_at = time.time() + 3600
+        (admitted,) = plan_insight_batch(self.team.id, slot, CUTOFF, expires_at=expires_at)
+        held: list[set[str]] = []
+        users: list[str | None] = []
+        skips = 0
+
+        def compare(
+            team: Any, request: SeriesValuesShadowRequest, query_slot: Callable[[], AbstractContextManager[object]]
+        ) -> None:
+            nonlocal skips
+            users.append(get_query_tags().ch_user)
+            try:
+                with query_slot():
+                    held.append(inflight_alert_ids(QUERY_INFLIGHT_KEY))
+            except QuerySlotFull:
+                skips += 1
+
+        with (
+            patch(f"{_MODULE}.check_alert_for_insight", return_value=AlertEvaluationResult(value=1.0, breaches=[])),
+            patch(f"{_MODULE}.collecting_shadow_comparisons", return_value=nullcontext([_DeferredComparison()])),
+            patch(f"{_MODULE}.compare_after_check", side_effect=compare),
+        ):
+            evaluation = evaluate_insight_check(
+                self.team.id, slot, CUTOFF, admitted, held_until=expires_at, evaluation_id="test"
+            )
+            assert evaluation is not None and evaluation.outcomes[0].failure is None
+            compared_during_check = len(users)
+            _, (shadow,) = without_shadow_requests(self.team.id, evaluation.outcomes)
+
+            others_until = time.time() + 60
+            admit_evaluation_slots(other_queries, limit=5, expires_at=others_until, key=QUERY_INFLIGHT_KEY)
+            admit_evaluation_slots(other_shadows, limit=1, expires_at=others_until, key=SHADOW_INFLIGHT_KEY)
+            started = time.monotonic()
+            compare_series_values_after_check(shadow, holder="test:1")
+            waited_seconds = time.monotonic() - started
+        for other in other_queries:
+            release_evaluation_slot(other, held_until=others_until, key=QUERY_INFLIGHT_KEY)
+        for other in other_shadows:
+            release_evaluation_slot(other, held_until=others_until, key=SHADOW_INFLIGHT_KEY)
+
+        live_duration_ms = evaluation.outcomes[0].query_duration_ms
+        assert compared_during_check == 0
+        assert live_duration_ms is not None
+        assert shadow.requests == (replace(_SHADOW_REQUEST, live_duration_ms=live_duration_ms),)
+        assert (held, skips) == (held_during_comparison, skipped)
+        assert users == [ClickHouseUser.ALERTS_PLATFORM_INSIGHT]
+        assert waited_seconds < 10
+        assert inflight_alert_ids(QUERY_INFLIGHT_KEY) == set()
+        assert inflight_alert_ids(SHADOW_INFLIGHT_KEY) == set()
+
+    @parameterized.expand(
+        [
             (
                 "quiet_ai_check",
                 {"type": "llm"},
@@ -729,14 +843,28 @@ class TestPlatformInsightEvaluation(APIBaseTest):
 
     @parameterized.expand(
         [
-            # name, was_firing, paged through, breaks, (incident_actions, sends_messages) or no delivery
-            ("platform_owned", False, None, False, ({}, True)),
-            ("platform_owned_resolve", True, None, False, None),
-            ("paged_firing", False, "hog_function", False, ({"": IncidentAction.TRIGGER}, True)),
-            ("paged_resolve", True, "hog_function", False, ({"": IncidentAction.RESOLVE}, False)),
-            ("paged_firing_that_breaks", True, "hog_function", True, ({}, True)),
-            ("paged_firing_with_no_row", False, "platform", False, ({"": IncidentAction.TRIGGER}, True)),
-            ("paged_resolve_with_no_row", True, "platform", False, ({"": IncidentAction.RESOLVE}, False)),
+            # name, was_firing, paged through, checks after the firing, (incident_actions, sends_messages) or no delivery
+            ("platform_owned", False, None, ("clear",), ({}, True)),
+            ("platform_owned_resolve", True, None, ("clear",), None),
+            ("paged_firing", False, "hog_function", ("clear",), ({"": IncidentAction.TRIGGER}, True)),
+            ("paged_resolve", True, "hog_function", ("clear",), ({"": IncidentAction.RESOLVE}, False)),
+            ("paged_firing_that_breaks", True, "hog_function", ("error",), ({}, True)),
+            (
+                "paged_firing_that_recovers_after_an_error",
+                True,
+                "hog_function",
+                ("unavailable", "clear"),
+                ({"": IncidentAction.RESOLVE}, False),
+            ),
+            (
+                "paged_firing_that_breaks_again_after_an_error",
+                True,
+                "hog_function",
+                ("unavailable", "breach"),
+                ({}, True),
+            ),
+            ("paged_firing_with_no_row", False, "platform", ("clear",), ({"": IncidentAction.TRIGGER}, True)),
+            ("paged_resolve_with_no_row", True, "platform", ("clear",), ({"": IncidentAction.RESOLVE}, False)),
         ]
     )
     def test_only_a_platform_owned_firing_failure_or_incident_edge_asks_for_a_delivery(
@@ -744,7 +872,7 @@ class TestPlatformInsightEvaluation(APIBaseTest):
         _name: str,
         was_firing: bool,
         paged: str | None,
-        breaks: bool,
+        checks: tuple[str, ...],
         delivered: tuple[dict[str, IncidentAction], bool] | None,
     ) -> None:
         alert = self._alert()
@@ -788,12 +916,19 @@ class TestPlatformInsightEvaluation(APIBaseTest):
             with team_scope(self.team.id):
                 platform_testing.set_due_at(configuration.id, CUTOFF - timedelta(minutes=1))
 
-        self._evaluate(
-            configuration,
-            result=AlertExtractionError("bad query shape")
-            if breaks
-            else AlertEvaluationResult(value=50.0, breaches=[] if was_firing else ["above 100"]),
-        )
+        results = {
+            "error": AlertExtractionError("bad query shape"),
+            "unavailable": AlertDataUnavailableError("not enough rows"),
+            "breach": AlertEvaluationResult(value=150.0, breaches=["above 100"]),
+            "clear": AlertEvaluationResult(value=50.0, breaches=[] if was_firing else ["above 100"]),
+        }
+        for index, check in enumerate(checks):
+            if index:
+                with team_scope(self.team.id):
+                    platform_testing.set_due_at(configuration.id, CUTOFF - timedelta(minutes=1))
+            checked, _ = self._evaluate(configuration, result=results[check])
+            assert checked is not None
+            record_outcomes(self.team.id, (checked,), CUTOFF)
 
         expected = (
             [
@@ -1364,14 +1499,20 @@ class TestPlatformInsightEvaluation(APIBaseTest):
             )
             assert investigation.evaluated["value"] == 150.0
             assert investigation.evaluated["triggered_dates"] == ["2026-09-16"]
+            # Deleting the insight row must not delete the investigation, so the claim does not link it.
+            assert investigation.alert_configuration_id is None
         assert len(claims.deliveries) == (1 if not claimed and verdict is None else 0)
 
-    def test_an_alert_insight_keeps_no_row_for_is_investigated_under_its_own_id(self) -> None:
+    @parameterized.expand([("created with no row", False), ("a copy whose row is deleted", True)])
+    def test_an_alert_insight_keeps_no_row_for_is_investigated_under_its_public_id(
+        self, _name: str, row_deleted: bool
+    ) -> None:
         alert = self._alert(detector_config={"type": "zscore", "threshold": 0.95, "window": 30})
         insight = alert.insight
         configuration = self._copy(
             None,
             owner=PlatformAlertOwner.PLATFORM,
+            legacy_configuration_id=alert.id if row_deleted else None,
             created_by_id=self.user.id,
             source_config={
                 "insight_id": insight.id,
@@ -1380,6 +1521,7 @@ class TestPlatformInsightEvaluation(APIBaseTest):
                 "investigation_gates_notifications": True,
             },
         )
+        public_id = alert.id if row_deleted else configuration.id
         alert.delete()
 
         outcome = self._fire(configuration)
@@ -1388,16 +1530,20 @@ class TestPlatformInsightEvaluation(APIBaseTest):
 
         assert outcome.held_delivery is not None
         (start,) = claims.starts
-        assert (start.alert_id, start.user_id) == (str(configuration.id), self.user.id)
+        assert (start.alert_id, start.user_id) == (str(public_id), self.user.id)
         investigation = InsightAlertInvestigation.objects.for_team(self.team.id).get(id=start.investigation_id)
         assert (investigation.alert_configuration_id, investigation.configuration_id) == (None, configuration.id)
-        investigated = load_investigated_alert(self.team.id, configuration.id)
-        assert investigated is not None
-        assert (investigated.id, investigated.insight_id, investigated.investigation_gates_notifications) == (
-            configuration.id,
-            insight.id,
-            True,
-        )
+        # The agent names the alert by its public id, and a metrics run by the id its investigation keeps.
+        for investigated in (
+            load_investigated_alert(self.team.id, public_id),
+            investigated_alert(self.team.id, configuration.id),
+        ):
+            assert investigated is not None
+            assert (investigated.id, investigated.insight_id, investigated.investigation_gates_notifications) == (
+                public_id,
+                insight.id,
+                True,
+            )
 
     def test_a_firing_whose_investigation_cannot_be_decided_still_goes_out(self) -> None:
         _alert, configuration = self._investigated_alert(investigation_gates_notifications=True)

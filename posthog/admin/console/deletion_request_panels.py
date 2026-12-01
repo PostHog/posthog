@@ -110,6 +110,16 @@ def _person_selector_count(obj: DataDeletionRequest) -> int:
     return len(obj.person_uuids) + len(obj.person_distinct_ids)
 
 
+def _created_fact(obj: DataDeletionRequest) -> Fact:
+    created = _when(obj.created_at)
+    if obj.created_by is None:
+        # A system job, such as the support ticket purge, creates requests without a user, and a deleted user
+        # leaves none.
+        return Fact(label="Created", value=f"No user recorded, {created}")
+    creator = f"{obj.created_by.email} (staff)" if obj.created_by_staff else obj.created_by.email
+    return Fact(label="Created", value=f"By {creator}, {created}", href=RECORD_TYPES["user"].url(obj.created_by))
+
+
 @console.register_panel
 class DeletionRequestOverviewPanel(Panel):
     record = "deletion-request"
@@ -122,21 +132,23 @@ class DeletionRequestOverviewPanel(Panel):
         assert isinstance(obj, DataDeletionRequest)
         team = Team.objects.filter(pk=obj.team_id).only("id", "name").first()
         if team is None:
-            team_fact = Fact(label="Team", value=f"Team {obj.team_id} no longer exists", tone=Tone.WARNING)
+            team_fact = Fact(label="Project", value=f"Project {obj.team_id} no longer exists", tone=Tone.WARNING)
         else:
-            team_fact = Fact(label="Team", value=f"{team.name} ({team.pk})", href=RECORD_TYPES["team"].url(team))
+            team_fact = Fact(label="Project", value=f"{team.name} ({team.pk})", href=RECORD_TYPES["team"].url(team))
         if obj.approved_automatically:
             approved = f"Automatically, {_when(obj.approved_at)}"
         elif obj.approved:
             approver = obj.approved_by.email if obj.approved_by else "a deleted user"
             approved = f"By {approver}, {_when(obj.approved_at)}"
-        else:
+        elif obj.requires_approval:
             approved = "Not yet"
+        else:
+            approved = "Not yet, approves automatically"
         facts = [
             Fact(label="Status", value=obj.get_status_display(), tone=STATUS_TONES.get(RequestStatus(obj.status))),
             Fact(label="Type", value=request_type_label(obj)),
             team_fact,
-            Fact(label="Requires approval", value="Yes" if obj.requires_approval else "No"),
+            _created_fact(obj),
             Fact(label="Approved", value=approved),
             Fact(
                 label="Execution mode",
@@ -219,7 +231,7 @@ class DeletionRequestStatsPanel(Panel):
             *facts,
             Fact(label="Matching events", value=_number(obj.count)),
             Fact(label="Parts", value=_number(obj.part_count)),
-            Fact(label="Parts size", value=filesizeformat(obj.parts_size or 0)),
+            Fact(label="Parts size", value="-" if obj.parts_size is None else filesizeformat(obj.parts_size)),
             Fact(label="Rows in those parts", value=_number(obj.parts_row_count)),
             Fact(label="Earliest event", value=_when(obj.min_timestamp)),
             Fact(label="Latest event", value=_when(obj.max_timestamp)),
@@ -241,15 +253,17 @@ class DeletionRequestStatsPanel(Panel):
                     ),
                 )
             )
-        operations.append(
-            Operation(
-                key="preview",
-                label="Preview stats",
-                handler=preview_stats,
-                description="Counts the matching events without saving, for example while you change the criteria.",
-                gate=Gate.owner(),
+        # A stored query can run for minutes, longer than a web request may take, so it only counts in the background.
+        if obj.request_type != RequestType.HOGQL_EVENT_REMOVAL:
+            operations.append(
+                Operation(
+                    key="preview",
+                    label="Preview stats",
+                    handler=preview_stats,
+                    description="Counts the matching events without saving, for example while you change the criteria.",
+                    gate=Gate.owner(),
+                )
             )
-        )
         return operations
 
 
@@ -285,7 +299,14 @@ def submit(request: HttpRequest, obj: Model, form: forms.Form | None) -> HttpRes
     return None
 
 
-class ApproveForm(ReasonForm):
+class ApprovalReasonForm(ReasonForm):
+    # The request's notes already say why the data goes, so an approval does not need a reason of its own.
+    reason = forms.CharField(
+        required=False, widget=forms.Textarea(attrs={"rows": 3}), help_text="Optional. Goes into the audit log."
+    )
+
+
+class ApproveForm(ApprovalReasonForm):
     execution_mode = forms.ChoiceField(label="Execution mode", choices=ExecutionMode.choices)
     # Which edit of the criteria staff reviewed. The approval only lands on that edit.
     criteria_revision = forms.CharField(required=False, widget=forms.HiddenInput)
@@ -334,10 +355,10 @@ class Criterion:
     value: str
 
 
-def _criteria_values(obj: DataDeletionRequest) -> list[Criterion]:
+def criteria_values(obj: DataDeletionRequest) -> list[Criterion]:
     criteria = [
         ("Type", request_type_label(obj)),
-        ("Team", str(obj.team_id)),
+        ("Project", str(obj.team_id)),
         ("Time range", f"{_when(obj.start_time)} to {_when(obj.end_time)}"),
         ("Events", "All events" if obj.delete_all_events else ", ".join(obj.events)),
         ("Properties", ", ".join(obj.properties)),
@@ -365,7 +386,7 @@ def _criteria_values(obj: DataDeletionRequest) -> list[Criterion]:
 def _criteria_rows(obj: DataDeletionRequest) -> list[Row]:
     return [
         Row(cells=(Cell(text=criterion.label), Cell(text=criterion.value, mono=True)))
-        for criterion in _criteria_values(obj)
+        for criterion in criteria_values(obj)
     ]
 
 
@@ -389,7 +410,7 @@ def _backlog_notice(obj: DataDeletionRequest) -> Notice:
         return Notice(text=f"Could not count the events already queued for deletion: {error}")
     return Notice(
         text=f"{backlog.total:,} events are queued for deletion and not deleted yet, "
-        f"{backlog.for_team:,} of them for team {obj.team_id}."
+        f"{backlog.for_team:,} of them for project {obj.team_id}."
     )
 
 
@@ -409,12 +430,13 @@ def preview_approval(request: HttpRequest, obj: Model, form: forms.Form) -> Page
     )
 
 
-def approve(request: HttpRequest, obj: Model, form: forms.Form | None) -> HttpResponse | None:
-    assert isinstance(obj, DataDeletionRequest) and form is not None
-    execution_mode = form.cleaned_data["execution_mode"]
+def approve_reviewed(
+    request: HttpRequest, obj: DataDeletionRequest, execution_mode: str, criteria_revision: datetime | None
+) -> bool:
+    """Approves a pending request whose criteria are still the ones staff reviewed. False when it changed since."""
     now = timezone.now()
     updated = DataDeletionRequest.objects.filter(
-        pk=obj.pk, status=RequestStatus.PENDING, **_criteria_lookup(form.cleaned_data["criteria_revision"])
+        pk=obj.pk, status=RequestStatus.PENDING, **_criteria_lookup(criteria_revision)
     ).update(
         status=RequestStatus.APPROVED,
         approved=True,
@@ -424,10 +446,17 @@ def approve(request: HttpRequest, obj: Model, form: forms.Form | None) -> HttpRe
         updated_at=now,
     )
     if not updated:
-        messages.error(request, "The request changed since you reviewed it, so it was not approved. Review it again.")
-        return HttpResponse(status=409)
+        return False
     obj.refresh_from_db()
     _log_change(request, obj, f"Approved deletion request (execution_mode={execution_mode}).")
+    return True
+
+
+def approve(request: HttpRequest, obj: Model, form: forms.Form | None) -> HttpResponse | None:
+    assert isinstance(obj, DataDeletionRequest) and form is not None
+    if not approve_reviewed(request, obj, form.cleaned_data["execution_mode"], form.cleaned_data["criteria_revision"]):
+        messages.error(request, "The request changed since you reviewed it, so it was not approved. Review it again.")
+        return HttpResponse(status=409)
     messages.success(request, f"Deletion request approved ({obj.get_execution_mode_display()}).")
     return None
 
@@ -493,7 +522,7 @@ def _refuse_while_a_property_removal_is_unfinished(
     else:
         messages.error(
             request,
-            f"Property removal {', '.join(unfinished)} on this team started and did not complete. Its run may hold "
+            f"Property removal {', '.join(unfinished)} on this project started and did not complete. Its run may hold "
             "this request's rows in its staged files. Verify again after it completes.",
         )
     return HttpResponse(status=409)
@@ -765,8 +794,8 @@ class DeletionRequestCriteriaPanel(Panel):
         assert isinstance(obj, DataDeletionRequest)
         facts = [
             Fact(label=criterion.label, value=criterion.value, mono=True)
-            for criterion in _criteria_values(obj)
-            if criterion.label not in ("Type", "Team")
+            for criterion in criteria_values(obj)
+            if criterion.label not in ("Type", "Project")
         ]
         if obj.criteria_updated_at is not None:
             editor = obj.criteria_updated_by.email if obj.criteria_updated_by else "a deleted user"
@@ -809,7 +838,7 @@ class NewDeletionRequestTool(ConsoleTool):
     title = "New deletion request"
     owner = CLICKHOUSE
     group = "Data deletion"
-    description = "Creates a draft request to delete events, or properties from events, of one team."
+    description = "Creates a draft request to delete events, or properties from events, of one project."
 
     def page(self, request: HttpRequest) -> Page:
         return Page(

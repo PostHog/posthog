@@ -19,6 +19,7 @@ import { isFileSystemImportShown } from 'lib/utils/fileSystemImportFlags'
 import { getCurrentTeamIdOrNone, getCurrentUserIdOrNone } from 'lib/utils/getAppContext'
 import { removeProjectIdIfPresent } from 'lib/utils/kea-router'
 import { capitalizeFirstLetter, humanList, identifierToHuman, pluralize } from 'lib/utils/strings'
+import { organizationLogic } from 'scenes/organizationLogic'
 import { teamLogic } from 'scenes/teamLogic'
 import type { ProductOnboardingCompleteProperties } from 'scenes/teamLogic'
 import { urls } from 'scenes/urls'
@@ -216,6 +217,7 @@ export interface projectTreeDataLogicValues {
     groupTypes: Map<GroupTypeIndex, GroupType> // groupsModel
     groupTypesLoading: boolean // groupsModel
     groupsAccessStatus: GroupsAccessStatus // groupsModel
+    isAdminOrOwner: boolean | null // organizationLogic
     user: UserType | null // userLogic
     currentHomeFolder: FileSystemHomeFolderApi | null
     folderLoadOffset: Record<string, number>
@@ -241,6 +243,7 @@ export interface projectTreeDataLogicValues {
     shortcutDataHasLoaded: boolean
     shortcutDataLoading: boolean
     shortcutEntryIdMap: Map<string, string>
+    shortcutLoadFailed: boolean
     shortcutNonFolderPaths: Set<string>
     sortedItems: FileSystemEntry[]
     starredNavigationRef:
@@ -611,6 +614,12 @@ export interface projectTreeDataLogicActions {
         href: string | undefined
         ref: ProjectTreeRef | null
     }
+    shortcutCreated: (shortcut: FileSystemEntry) => {
+        shortcut: FileSystemEntry
+    }
+    shortcutRemoved: (id: string) => {
+        id: string
+    }
     syncTypeAndRef: (
         type: string,
         ref: string
@@ -658,12 +667,14 @@ export interface projectTreeDataLogicMeta {
             viableItems: FileSystemEntry[],
             folderStates: Record<string, FolderState>,
             users: Record<string, UserBasicType>,
-            featureFlags: FeatureFlagsSet
+            featureFlags: FeatureFlagsSet,
+            isAdminOrOwner: boolean | null
         ) => (searchTerm: string, onlyFolders: boolean) => TreeDataItem[]
         getStaticTreeItems: (
             featureFlags: FeatureFlagsSet,
             getShortcutTreeItems: (searchTerm: string, onlyFolders: boolean) => TreeDataItem[],
-            groupItems: FileSystemImport[]
+            groupItems: FileSystemImport[],
+            isAdminOrOwner: boolean | null
         ) => (searchTerm: string, onlyFolders: boolean) => TreeDataItem[]
         treeItemsNew: (
             getStaticTreeItems: (searchTerm: string, onlyFolders: boolean) => TreeDataItem[]
@@ -685,6 +696,8 @@ export const projectTreeDataLogic = kea<projectTreeDataLogicType>([
         values: [
             featureFlagLogic,
             ['featureFlags'],
+            organizationLogic,
+            ['isAdminOrOwner'],
             breadcrumbsLogic,
             ['projectTreeRef'],
             groupsModel,
@@ -772,6 +785,8 @@ export const projectTreeDataLogic = kea<projectTreeDataLogicType>([
 
         setLastNewFolder: (folder: string | null) => ({ folder }),
 
+        shortcutCreated: (shortcut: FileSystemEntry) => ({ shortcut }),
+        shortcutRemoved: (id: string) => ({ id }),
         addShortcutItem: (item: FileSystemEntry, successMessage?: string) => ({ item, successMessage }),
         deleteShortcut: (id: FileSystemEntry['id'], successMessage?: string) => ({ id, successMessage }),
         loadShortcuts: true,
@@ -1332,6 +1347,9 @@ export const projectTreeDataLogic = kea<projectTreeDataLogicType>([
             [] as FileSystemEntry[],
             SHORTCUTS_PERSIST_OPTIONS,
             {
+                shortcutCreated: (state, { shortcut }) =>
+                    state.some((item) => item.id === shortcut.id) ? state : [...state, shortcut],
+                shortcutRemoved: (state, { id }) => state.filter((item) => item.id !== id),
                 deleteTypeAndRef: (state, { type, ref }) => state.filter((s) => s.type !== type || s.ref !== ref),
                 addLoadedResults: (state, { results }) => {
                     const filesByTypeAndRef = Object.fromEntries(
@@ -1339,7 +1357,7 @@ export const projectTreeDataLogic = kea<projectTreeDataLogicType>([
                     )
                     return state.map((item) => {
                         const file = filesByTypeAndRef[`${item.type}//${item.ref}`]
-                        if (file) {
+                        if (file && !(item.type === 'notebook' && item.href?.includes('?view=app#appView='))) {
                             return { ...item, path: escapePath(splitPath(file.path).pop() ?? 'Unnamed') }
                         }
                         return item
@@ -1347,6 +1365,14 @@ export const projectTreeDataLogic = kea<projectTreeDataLogicType>([
                 },
                 // Apply reorder optimistically so the UI updates immediately while the API call is in flight.
                 reorderShortcuts: (state, { orderedIds }) => applyOrder(state, orderedIds),
+            },
+        ],
+        shortcutLoadFailed: [
+            false,
+            {
+                loadShortcuts: () => false,
+                loadShortcutsSuccess: () => false,
+                loadShortcutsFailure: () => true,
             },
         ],
         shortcutDataHasLoaded: [
@@ -1630,16 +1656,17 @@ export const projectTreeDataLogic = kea<projectTreeDataLogicType>([
             },
         ],
         getShortcutTreeItems: [
-            (s) => [s.shortcutData, s.viableItems, s.folderStates, s.users, s.featureFlags],
+            (s) => [s.shortcutData, s.viableItems, s.folderStates, s.users, s.featureFlags, s.isAdminOrOwner],
             (
                 shortcutData: FileSystemEntry[],
                 viableItems: FileSystemEntry[],
                 folderStates: Record<string, FolderState>,
                 users: Record<string, UserBasicType>,
-                featureFlags: import('lib/logic/featureFlagLogic').FeatureFlagsSet
+                featureFlags: import('lib/logic/featureFlagLogic').FeatureFlagsSet,
+                isAdminOrOwner: boolean | null
             ): ((searchTerm: string, onlyFolders: boolean) => TreeDataItem[]) => {
                 // Hide a starred product while its flag is off, but keep the star so it comes back with the flag.
-                const hiddenHrefs = hiddenProductHrefs(featureFlags)
+                const hiddenHrefs = hiddenProductHrefs(featureFlags, !!isAdminOrOwner)
                 return function getStaticItems(searchTerm: string, onlyFolders: boolean): TreeDataItem[] {
                     const newShortcutData = []
                     for (const shortcut of shortcutData.filter(
@@ -1716,11 +1743,12 @@ export const projectTreeDataLogic = kea<projectTreeDataLogicType>([
             },
         ],
         getStaticTreeItems: [
-            (s) => [s.featureFlags, s.getShortcutTreeItems, s.groupItems],
+            (s) => [s.featureFlags, s.getShortcutTreeItems, s.groupItems, s.isAdminOrOwner],
             (
                 featureFlags: import('lib/logic/featureFlagLogic').FeatureFlagsSet,
                 getShortcutTreeItems: (searchTerm: string, onlyFolders: boolean) => TreeDataItem[],
-                groupItems: FileSystemImport[]
+                groupItems: FileSystemImport[],
+                isAdminOrOwner: boolean | null
             ): ((searchTerm: string, onlyFolders: boolean) => TreeDataItem[]) => {
                 const convert = (
                     imports: FileSystemImport[],
@@ -1731,7 +1759,7 @@ export const projectTreeDataLogic = kea<projectTreeDataLogicType>([
                     convertFileSystemEntryToTreeDataItem({
                         root: protocol,
                         imports: imports
-                            .filter((f) => isFileSystemImportShown(f, featureFlags))
+                            .filter((f) => isFileSystemImportShown(f, featureFlags, !!isAdminOrOwner))
                             .map((i) => ({
                                 ...i,
                                 protocol,

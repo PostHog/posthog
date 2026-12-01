@@ -2,13 +2,16 @@ import json
 import asyncio
 
 from temporalio import workflow
+from temporalio.exceptions import ActivityError
 
 from posthog.temporal.common.base import PostHogWorkflow
 
+from products.error_tracking.backend.temporal.lifecycle.change_log import LifecycleChangeInputs, record_lifecycle_change
 from products.error_tracking.backend.temporal.lifecycle.issue_reopened.types import (
     IssueReopenedSnapshot,
     IssueReopenedWorkflowInputs,
     IssueReopenedWorkflowResult,
+    ReopenedByRelease,
 )
 from products.error_tracking.backend.temporal.lifecycle.policies import (
     ACTIVITY_RETRY_POLICY,
@@ -21,6 +24,7 @@ from products.error_tracking.backend.temporal.lifecycle.summary_activity import 
 
 WORKFLOW_NAME = "error-tracking-issue-reopened"
 SUMMARY_ON_REOPEN_PATCH = "error-tracking-summary-on-reopen-activity"
+ACTIVITY_LOG_ON_REOPEN_PATCH = "error-tracking-activity-log-on-reopen-activity"
 
 
 async def run_issue_reopened_side_effects(inputs: IssueReopenedWorkflowInputs) -> None:
@@ -60,6 +64,24 @@ async def run_issue_reopened_side_effects(inputs: IssueReopenedWorkflowInputs) -
         if workflow.patched(SUMMARY_ON_REOPEN_PATCH)
         else None
     )
+    change_log = (
+        asyncio.create_task(
+            record_lifecycle_change(
+                LifecycleChangeInputs(
+                    notification_id=inputs.notification_id,
+                    team_id=inputs.team_id,
+                    issue_id=inputs.issue_id,
+                    kind="status_changed",
+                    event_uuid=inputs.event_uuid,
+                    event_timestamp=inputs.event_timestamp,
+                    previous_status=inputs.previous_status,
+                )
+            )
+        )
+        # A row needs the status the issue came back from.
+        if inputs.previous_status is not None
+        else None
+    )
     try:
         await workflow.execute_activity(
             "emit_issue_reopened_internal_event_activity",
@@ -78,6 +100,28 @@ async def run_issue_reopened_side_effects(inputs: IssueReopenedWorkflowInputs) -
             await dispatch
         if summary is not None:
             await summary
+        if change_log is not None:
+            await change_log
+
+
+async def record_reopen_in_activity_log(inputs: IssueReopenedWorkflowInputs) -> None:
+    """Write the reopen to the issue's activity log, and count a failure instead of raising it.
+
+    The entry only explains the reopen on the issue page, so a failure must not fail the workflow.
+    """
+    try:
+        await workflow.execute_activity(
+            "record_issue_reopened_activity_log_activity",
+            inputs,
+            start_to_close_timeout=ACTIVITY_START_TO_CLOSE_TIMEOUT,
+            retry_policy=ACTIVITY_RETRY_POLICY,
+        )
+    except ActivityError:
+        workflow.logger.warning("Issue reopened activity log activity failed; the activity log misses this reopen")
+        workflow.metric_meter().create_counter(
+            "error_tracking_issue_reopened_activity_log_fail_open",
+            "Issue-reopened workflows whose activity log activity failed",
+        ).add(1)
 
 
 @workflow.defn(name=WORKFLOW_NAME)
@@ -94,9 +138,21 @@ class ErrorTrackingIssueReopenedWorkflow(PostHogWorkflow):
         data.pop("type", None)
         data.pop("event_properties", None)
         data["issue"] = IssueReopenedSnapshot(**data["issue"])
+        if data.get("reopened_by_release") is not None:
+            data["reopened_by_release"] = ReopenedByRelease(**data["reopened_by_release"])
         return IssueReopenedWorkflowInputs(**data)
 
     @workflow.run
     async def run(self, inputs: IssueReopenedWorkflowInputs) -> IssueReopenedWorkflowResult:
-        await run_issue_reopened_side_effects(inputs)
+        # Kept out of the shared side effects, which auto-merges also run. Patched for executions in flight.
+        activity_log = (
+            asyncio.create_task(record_reopen_in_activity_log(inputs))
+            if workflow.patched(ACTIVITY_LOG_ON_REOPEN_PATCH)
+            else None
+        )
+        try:
+            await run_issue_reopened_side_effects(inputs)
+        finally:
+            if activity_log is not None:
+                await activity_log
         return IssueReopenedWorkflowResult(notified=True)
