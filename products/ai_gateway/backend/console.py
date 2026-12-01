@@ -304,7 +304,15 @@ class AIGatewayOrganizationWalletTool(ConsoleTool):
     def page(self, request: HttpRequest) -> Page:
         organization = self.subject_of(request)
         if organization is None:
-            return Page(blocks=(Notice(text="Open an organization's wallet from the AI gateway panel on its page."),))
+            return Page(
+                blocks=(
+                    Notice(
+                        text="Open an organization's wallet from the AI gateway panel on its page.",
+                        link_text="Find an organization",
+                        href="/admin/console/",
+                    ),
+                )
+            )
         form = WalletPeriodForm(request.GET if "period" in request.GET else None)
         filters = Filters(
             form=form,

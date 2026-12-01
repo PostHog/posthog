@@ -103,6 +103,15 @@ class TestAIGatewayConsole(BaseTest):
         assert "1 of 3 teams enrolled" in content
         assert self._organization_wallet_url() in content
 
+    def test_the_organization_wallet_without_an_organization_links_to_the_search(self) -> None:
+        with patch("posthog.llm.gateway_internal_client.get_org_spend") as get_org_spend:
+            content = self.client.get("/admin/console/tools/ai-gateway-organization-wallet/").content.decode()
+
+        assert "Open an organization&#x27;s wallet" in content
+        assert 'href="/admin/console/"' in content
+        assert "Find an organization" in content
+        get_org_spend.assert_not_called()
+
     def _organization_wallet_url(self) -> str:
         return f"/admin/console/organizations/{self.organization.pk}/tools/ai-gateway-organization-wallet/"
 
