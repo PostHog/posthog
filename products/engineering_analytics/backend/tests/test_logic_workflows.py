@@ -381,9 +381,9 @@ class TestWorkflowEndpointsWarehouse(_EndpointsWarehouseMixin, BaseTest):
         assert overview.success_rate == pytest.approx(4 / 7)  # 4 successes of 7 conclusive runs
         assert overview.rerun_cycles == 1
         assert overview.billable_minutes == pytest.approx(7.0)  # two 120s jobs and one 180s Depot CI attempt
-        # 4 min x $0.004 x 2 (4-core) on GitHub Actions, plus 3 min x $0.004 on the default Depot CI sandbox
-        assert overview.estimated_cost_usd == pytest.approx(0.044)
-        assert overview.cost_per_merge_usd == pytest.approx(0.044 / 5)
+        # 4 min x $0.004 x 2 (4-core) on GitHub Actions, plus 180s x 2 vCPU x $0.00005 on the default Depot CI sandbox
+        assert overview.estimated_cost_usd == pytest.approx(0.050)
+        assert overview.cost_per_merge_usd == pytest.approx(0.050 / 5)
         assert overview.merge_queue_billable_minutes == pytest.approx(2.0)
         assert overview.merge_queue_billable_minutes_prev is None
         assert overview.depot_ci_billable_minutes == pytest.approx(3.0)
@@ -1525,6 +1525,9 @@ class TestWorkflowEndpointsWarehouse(_EndpointsWarehouseMixin, BaseTest):
             assert jobs and {job.ci_engine for job in jobs} == {engine}
             assert all(job.native_attempt_id and job.native_workflow_run_id for job in jobs)
             assert all(job.steps == [] for job in jobs)
+            # 2 min x $0.004 x 2 (4-core) on GitHub Actions, 120s x 2 vCPU x $0.00005 on the Depot CI sandbox.
+            expected_cost = {CIEngine.GITHUB_ACTIONS: 0.016, CIEngine.DEPOT_CI: 0.012}[engine]
+            assert all(job.estimated_cost_usd == pytest.approx(expected_cost) for job in jobs)
 
     def test_job_aggregates_rate_and_queue_time_use_verdicts(self) -> None:
         self._create_table(

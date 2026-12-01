@@ -2,6 +2,7 @@
 
 GitHub's jobs API reports wall-clock time and the requested runner ``labels``, not Depot's billed
 minutes, so every figure is an estimate: ``billed_minutes x tier_multiplier x reference_rate``.
+Depot CI bills vCPU-seconds, so a Depot CI job is ``billed_seconds x vcpu x DEPOT_CI_RATE``.
 
 GitHub stamps ``started_at`` when Depot accepts the job, and the machine boots before the first step
 runs. Depot bills only the time after the boot, so the cost functions take
@@ -13,6 +14,8 @@ constants here, and a ClickHouse-backed parity test compares the two.
 
 from dataclasses import dataclass
 from enum import StrEnum
+
+from products.engineering_analytics.backend.facade.contracts import CIEngine
 
 # Depot list price for one billed minute at the 2-vCPU tier.
 REFERENCE_RATE_USD_PER_MIN = 0.004
@@ -138,9 +141,11 @@ def billed_elapsed_seconds(elapsed_seconds: float | None, provisioning_seconds: 
 
 
 def estimate_job_cost_usd(
-    labels: list[str], elapsed_seconds: float | None, *, is_rerun_copy: bool = False
+    labels: list[str], elapsed_seconds: float | None, *, ci_engine: CIEngine, is_rerun_copy: bool = False
 ) -> float | None:
     """The estimated Depot cost of one job in dollars. ``elapsed_seconds`` is ``billed_elapsed_seconds``.
+
+    A GitHub Actions job is priced at the runner rate and a Depot CI job at the sandbox rate.
 
     Returns None when the runner is not Depot Linux (other Depot price tiers are not modeled), when
     the row is a re-run copy that never executed, or when the elapsed time is unknown. A job with a
@@ -155,12 +160,14 @@ def estimate_job_cost_usd(
         return None
     if elapsed_seconds <= 0:
         return 0.0
+    if ci_engine is CIEngine.DEPOT_CI:
+        return estimate_depot_ci_cost_usd(elapsed_seconds, vcpu=tier.vcpu)
     return (elapsed_seconds / 60) * REFERENCE_RATE_USD_PER_MIN * billing_multiplier(tier)
 
 
-def estimate_depot_ci_cost_usd(elapsed_seconds: float) -> float:
-    # Depot's API reports no runs-on, so every attempt is priced as the default 2-vCPU sandbox.
-    return elapsed_seconds * _DEFAULT_DEPOT_VCPU * DEPOT_CI_RATE_USD_PER_VCPU_SECOND
+def estimate_depot_ci_cost_usd(elapsed_seconds: float, *, vcpu: int = _DEFAULT_DEPOT_VCPU) -> float:
+    # Depot's API reports no runs-on, so an attempt is priced as the default 2-vCPU sandbox.
+    return elapsed_seconds * vcpu * DEPOT_CI_RATE_USD_PER_VCPU_SECOND
 
 
 @dataclass(frozen=True)
@@ -288,9 +295,13 @@ def render_billable_seconds(provider_sql: str, os_sql: str, is_rerun_copy_sql: s
 
 
 def render_estimated_cost_usd(
-    provider_sql: str, os_sql: str, vcpu_sql: str, is_rerun_copy_sql: str, elapsed_sql: str
+    provider_sql: str, os_sql: str, vcpu_sql: str, is_rerun_copy_sql: str, elapsed_sql: str, ci_engine_sql: str
 ) -> str:
     """The SQL form of ``estimate_job_cost_usd``."""
     is_billable = render_is_billable_job(provider_sql, os_sql, is_rerun_copy_sql)
-    cost = f"({elapsed_sql} / 60) * {REFERENCE_RATE_USD_PER_MIN} * {render_multiplier(vcpu_sql)}"
-    return f"multiIf(NOT {is_billable}, NULL, {elapsed_sql} IS NULL, NULL, {elapsed_sql} <= 0, 0.0, {cost})"
+    runner_cost = f"({elapsed_sql} / 60) * {REFERENCE_RATE_USD_PER_MIN} * {render_multiplier(vcpu_sql)}"
+    depot_ci_cost = f"{elapsed_sql} * {vcpu_sql} * {DEPOT_CI_RATE_USD_PER_VCPU_SECOND}"
+    return (
+        f"multiIf(NOT {is_billable}, NULL, {elapsed_sql} IS NULL, NULL, {elapsed_sql} <= 0, 0.0, "
+        f"{ci_engine_sql} = '{CIEngine.DEPOT_CI.value}', {depot_ci_cost}, {runner_cost})"
+    )
