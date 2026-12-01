@@ -8,7 +8,7 @@ from typing import TypeVar
 from django.utils import timezone
 
 from posthog.models import Team, User
-from posthog.models.oauth import has_live_claude_app_oauth_access
+from posthog.models.oauth import has_live_claude_chat_connector_oauth_access
 from posthog.products import load_product_modules
 
 from products.alerts.backend.facade.api import insight_ids_with_enabled_alerts
@@ -98,7 +98,7 @@ class Facts:
 
     @cached_property
     def has_chat_connector(self) -> bool:
-        return has_live_claude_app_oauth_access(self.user)
+        return has_live_claude_chat_connector_oauth_access(self.user)
 
 
 @dataclass(frozen=True)
