@@ -1,0 +1,128 @@
+from posthog.test.base import APIBaseTest
+from unittest.mock import patch
+
+from parameterized import parameterized
+
+from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery
+
+QUERY = "SELECT event AS id, count() AS c FROM events GROUP BY id"
+CHECK = {"strategy": "check", "unique_key": ["id"]}
+STORED_COLUMNS = {
+    "id": {"hogql": "StringDatabaseField", "clickhouse": "String", "valid": True},
+    "c": {"hogql": "IntegerDatabaseField", "clickhouse": "UInt64", "valid": True},
+}
+RECORDED = {"run_sequence": 4, "history_table_uri": "s3://bucket/history_1", "lock_job_id": "job-4"}
+
+
+def _flag(enabled: bool = True):
+    return patch("products.data_modeling.backend.logic.snapshot.snapshot_materialization_enabled", return_value=enabled)
+
+
+class TestSavedQuerySnapshot(APIBaseTest):
+    def _url(self, suffix: str = "") -> str:
+        return f"/api/environments/{self.team.pk}/warehouse_saved_queries/{suffix}"
+
+    def _create(self, snapshot: dict | None, **extra):
+        payload = {"name": "customers", "query": {"kind": "HogQLQuery", "query": QUERY}, "snapshot": snapshot, **extra}
+        return self.client.post(self._url(), payload, format="json")
+
+    def _recorded(self) -> DataWarehouseSavedQuery:
+        return DataWarehouseSavedQuery.objects.create(
+            team=self.team,
+            name="customers",
+            query={"kind": "HogQLQuery", "query": QUERY},
+            columns=STORED_COLUMNS,
+            snapshot_config=CHECK,
+            snapshot_state=RECORDED,
+        )
+
+    def test_a_check_snapshot_round_trips(self):
+        with _flag():
+            response = self._create(CHECK)
+
+        assert response.status_code == 201, response.json()
+        assert response.json()["snapshot"] == CHECK
+        assert DataWarehouseSavedQuery.objects.get(id=response.json()["id"]).snapshot_config == CHECK
+
+    @parameterized.expand(
+        [
+            ("flag_off", CHECK, {}, False, "not available for this project"),
+            ("timestamp_strategy", {"strategy": "timestamp", "unique_key": ["id"]}, {}, True, "Only the 'check'"),
+            ("repeated_key_column", {"strategy": "check", "unique_key": ["id", "id"]}, {}, True, "more than once"),
+            (
+                "also_incremental",
+                CHECK,
+                {"incremental": {"enabled": True, "incremental_key": "id", "unique_key": ["id"]}},
+                True,
+                "keeps a history or updates rows incrementally",
+            ),
+        ]
+    )
+    def test_a_snapshot_that_cannot_run_is_refused_at_save(
+        self, _name: str, snapshot: dict, extra: dict, enabled: bool, expected: str
+    ):
+        with _flag(enabled):
+            response = self._create(snapshot, **extra)
+
+        assert response.status_code == 400, response.json()
+        assert expected in str(response.json())
+        assert not DataWarehouseSavedQuery.objects.filter(team=self.team, name="customers").exists()
+
+    @parameterized.expand(
+        [
+            ("new_unique_key", {"snapshot": {"strategy": "check", "unique_key": ["id", "c"]}}, "unique key"),
+            ("history_turned_off", {"snapshot": None}, "stops keeping history"),
+            (
+                "column_removed",
+                {
+                    "query": {"kind": "HogQLQuery", "query": "SELECT event AS id FROM events"},
+                    "types": [["id", "String"]],
+                },
+                "c is removed",
+            ),
+            (
+                "column_retyped",
+                {
+                    "query": {"kind": "HogQLQuery", "query": "SELECT event AS id, 1 AS c FROM events"},
+                    "types": [["id", "String"], ["c", "String"]],
+                },
+                "c changes type",
+            ),
+        ]
+    )
+    def test_a_change_that_deletes_history_needs_confirmation(self, _name: str, body: dict, reason: str):
+        view = self._recorded()
+        body = {**body, "edited_history_id": str(view.query_revision)}
+
+        with _flag():
+            refused = self.client.patch(self._url(f"{view.id}/"), body, format="json")
+            view.refresh_from_db()
+            assert refused.status_code == 400, refused.json()
+            assert reason in refused.json()["detail"]
+            assert view.snapshot_state == RECORDED
+
+            confirmed = self.client.patch(
+                self._url(f"{view.id}/"), {**body, "confirm_history_reset": True}, format="json"
+            )
+
+        assert confirmed.status_code == 200, confirmed.json()
+        view.refresh_from_db()
+        assert view.snapshot_state == {"run_sequence": 4}
+
+    def test_an_added_column_keeps_the_history(self):
+        view = self._recorded()
+
+        with _flag():
+            response = self.client.patch(
+                self._url(f"{view.id}/"),
+                {
+                    "query": {"kind": "HogQLQuery", "query": f"SELECT *, 'free' AS plan FROM ({QUERY})"},
+                    "types": [["id", "String"], ["c", "UInt64"], ["plan", "String"]],
+                    "edited_history_id": str(view.query_revision),
+                },
+                format="json",
+            )
+
+        assert response.status_code == 200, response.json()
+        view.refresh_from_db()
+        assert view.snapshot_state == RECORDED

@@ -249,6 +249,14 @@ class MaterializationAlreadyRunningError(Exception):
     pass
 
 
+class SnapshotRunConflictError(Exception):
+    """Another run of the same snapshot model holds its lock."""
+
+
+class SnapshotDisabledError(Exception):
+    """The model is configured as a snapshot, but snapshots are not turned on for its team."""
+
+
 @dataclass(frozen=True)
 class SkippedRunNode:
     """A node that a manual run selected but left out, and the reason it gives the caller."""
