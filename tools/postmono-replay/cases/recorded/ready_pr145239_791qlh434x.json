@@ -1,0 +1,1408 @@
+{
+    "id": "ready_pr145239_791qlh434x",
+    "tier": "original",
+    "description": "Recorded ready run of PR #145239: Django no Django, selection mode no selection.",
+    "source": {
+        "depot_run": "791qlh434x",
+        "created_at": "2026-12-01T09:55:49Z",
+        "merge_sha": "20a1832c69fe053d3400faa0f76658d6d0a25bd5",
+        "pull_request": 145239,
+        "self_check": {
+            "reproduced": true,
+            "differs": []
+        }
+    },
+    "units": [
+        "access_control",
+        "account_audits",
+        "actions",
+        "aeo",
+        "agent_transcripts",
+        "ai_gateway",
+        "ai_observability",
+        "ai_training",
+        "alerts",
+        "alerts_platform",
+        "analytics_platform",
+        "annotations",
+        "apm",
+        "approvals",
+        "authorization",
+        "autoresearch",
+        "batch_exports",
+        "billing",
+        "billing_alerts",
+        "business_intelligence",
+        "business_knowledge",
+        "canvas",
+        "cdp",
+        "cohorts",
+        "commands",
+        "context_layer",
+        "conversations",
+        "core_events",
+        "cross_project_dashboards",
+        "customer_analytics",
+        "dashboards",
+        "dashboards_v2",
+        "data_catalog",
+        "data_modeling",
+        "data_quality",
+        "data_tools",
+        "data_warehouse",
+        "demo",
+        "desktop",
+        "early_access_features",
+        "endpoints",
+        "engineering_analytics",
+        "error_tracking",
+        "event_definitions",
+        "experiments",
+        "exports",
+        "feature_flags",
+        "field_notes",
+        "games",
+        "groups",
+        "growth",
+        "highlights",
+        "inbox",
+        "ingestion",
+        "integrations",
+        "knowledge_writer",
+        "legal_documents",
+        "links",
+        "live_debugger",
+        "llm_analytics",
+        "logs",
+        "managed_migrations",
+        "managed_warehouse",
+        "marketing_analytics",
+        "mcp_analytics",
+        "mcp_registry",
+        "mcp_store",
+        "messaging",
+        "metrics",
+        "ml_inference",
+        "mobile",
+        "notebooks",
+        "notifications",
+        "persons",
+        "platform_features",
+        "posthog_ai",
+        "product_analytics",
+        "product_tours",
+        "pulse",
+        "release",
+        "reminders",
+        "replay",
+        "replay_vision",
+        "revenue_analytics",
+        "review_hog",
+        "security",
+        "session_replay",
+        "signals",
+        "skills",
+        "slack_app",
+        "stamphog",
+        "streamlit_apps",
+        "subscriptions",
+        "support",
+        "surveys",
+        "tasks",
+        "today",
+        "toolbar",
+        "tracing",
+        "ui_customization",
+        "uptime_monitoring",
+        "user_interviews",
+        "visual_review",
+        "warehouse_sources",
+        "warehouse_sources_queue",
+        "warehouse_suggestions",
+        "web_analytics",
+        "webmcp",
+        "wizard",
+        "workflows"
+    ],
+    "diff": [
+        "M\tposthog/test/repo_invariants/resume_state_after_yield_baseline.txt",
+        "M\tproducts/warehouse_sources/backend/temporal/data_imports/sources/COVERAGE_GAPS_APPENDIX.md",
+        "M\tproducts/warehouse_sources/sources/dataforseo/canonical_descriptions.py",
+        "M\tproducts/warehouse_sources/sources/dataforseo/dataforseo.py",
+        "M\tproducts/warehouse_sources/sources/dataforseo/settings.py",
+        "M\tproducts/warehouse_sources/sources/dataforseo/source.py",
+        "M\tproducts/warehouse_sources/sources/dataforseo/tests/test_dataforseo.py"
+    ],
+    "facts": {
+        "stage": "ready",
+        "full_pass": false,
+        "skips": {},
+        "stage_source": "pull_request",
+        "recorded": {
+            "event": "pull_request",
+            "head": "tom/add-6-missing-tables-dataforseo-source",
+            "draft": false,
+            "labels": ["missing-endpoint"],
+            "kill_switch": false,
+            "history": "no full pass",
+            "rearmed_by_queue_kick": false
+        }
+    },
+    "evidence": {
+        "hoglint-evidence.json": {
+            "format": 1,
+            "complete": true,
+            "covers": ["**/*.py"],
+            "units": {
+                "access_control": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "account_audits": {
+                    "isolated": true,
+                    "watched": []
+                },
+                "actions": {
+                    "isolated": true,
+                    "watched": []
+                },
+                "aeo": {
+                    "isolated": true,
+                    "watched": []
+                },
+                "agent_transcripts": {
+                    "isolated": true,
+                    "watched": []
+                },
+                "ai_gateway": {
+                    "isolated": true,
+                    "watched": []
+                },
+                "ai_observability": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "ai_training": {
+                    "isolated": true,
+                    "watched": []
+                },
+                "alerts": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "alerts_platform": {
+                    "isolated": true,
+                    "watched": []
+                },
+                "analytics_platform": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "annotations": {
+                    "isolated": true,
+                    "watched": []
+                },
+                "apm": {
+                    "isolated": true,
+                    "watched": []
+                },
+                "approvals": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "authorization": {
+                    "isolated": true,
+                    "watched": []
+                },
+                "autoresearch": {
+                    "isolated": true,
+                    "watched": []
+                },
+                "batch_exports": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "billing": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "billing_alerts": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "business_intelligence": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "business_knowledge": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "canvas": {
+                    "isolated": true,
+                    "watched": []
+                },
+                "cdp": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "cohorts": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "commands": {
+                    "isolated": true,
+                    "watched": []
+                },
+                "context_layer": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "conversations": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "core_events": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "cross_project_dashboards": {
+                    "isolated": true,
+                    "watched": []
+                },
+                "customer_analytics": {
+                    "isolated": true,
+                    "watched": []
+                },
+                "dashboards": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "dashboards_v2": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "data_catalog": {
+                    "isolated": true,
+                    "watched": []
+                },
+                "data_modeling": {
+                    "isolated": true,
+                    "watched": []
+                },
+                "data_quality": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "data_tools": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "data_warehouse": {
+                    "isolated": true,
+                    "watched": []
+                },
+                "demo": {
+                    "isolated": true,
+                    "watched": []
+                },
+                "early_access_features": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "endpoints": {
+                    "isolated": true,
+                    "watched": []
+                },
+                "engineering_analytics": {
+                    "isolated": true,
+                    "watched": []
+                },
+                "error_tracking": {
+                    "isolated": true,
+                    "watched": []
+                },
+                "event_definitions": {
+                    "isolated": true,
+                    "watched": []
+                },
+                "experiments": {
+                    "isolated": true,
+                    "watched": []
+                },
+                "exports": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "feature_flags": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "field_notes": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "groups": {
+                    "isolated": true,
+                    "watched": []
+                },
+                "growth": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "highlights": {
+                    "isolated": true,
+                    "watched": []
+                },
+                "knowledge_writer": {
+                    "isolated": true,
+                    "watched": []
+                },
+                "legal_documents": {
+                    "isolated": true,
+                    "watched": []
+                },
+                "links": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "live_debugger": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "llm_analytics": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "logs": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "managed_migrations": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "managed_warehouse": {
+                    "isolated": true,
+                    "watched": []
+                },
+                "marketing_analytics": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "mcp_analytics": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "mcp_registry": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "mcp_store": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "messaging": {
+                    "isolated": true,
+                    "watched": []
+                },
+                "metrics": {
+                    "isolated": true,
+                    "watched": []
+                },
+                "ml_inference": {
+                    "isolated": true,
+                    "watched": []
+                },
+                "mobile": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "notebooks": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "notifications": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "platform_features": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "posthog_ai": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "product_analytics": {
+                    "isolated": true,
+                    "watched": []
+                },
+                "product_tours": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "pulse": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "release": {
+                    "isolated": true,
+                    "watched": []
+                },
+                "reminders": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "replay": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "replay_vision": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "revenue_analytics": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "review_hog": {
+                    "isolated": true,
+                    "watched": []
+                },
+                "security": {
+                    "isolated": true,
+                    "watched": []
+                },
+                "signals": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "skills": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "slack_app": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "stamphog": {
+                    "isolated": true,
+                    "watched": []
+                },
+                "streamlit_apps": {
+                    "isolated": true,
+                    "watched": []
+                },
+                "subscriptions": {
+                    "isolated": true,
+                    "watched": []
+                },
+                "support": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "surveys": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "tasks": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "today": {
+                    "isolated": true,
+                    "watched": []
+                },
+                "tracing": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "ui_customization": {
+                    "isolated": true,
+                    "watched": []
+                },
+                "uptime_monitoring": {
+                    "isolated": true,
+                    "watched": []
+                },
+                "user_interviews": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "visual_review": {
+                    "isolated": true,
+                    "watched": []
+                },
+                "warehouse_sources": {
+                    "isolated": true,
+                    "watched": []
+                },
+                "warehouse_sources_queue": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "warehouse_suggestions": {
+                    "isolated": true,
+                    "watched": []
+                },
+                "web_analytics": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "webmcp": {
+                    "isolated": true,
+                    "watched": []
+                },
+                "wizard": {
+                    "isolated": true,
+                    "watched": []
+                },
+                "workflows": {
+                    "isolated": true,
+                    "watched": []
+                }
+            },
+            "imports": {
+                "access_control": [
+                    "actions",
+                    "ai_observability",
+                    "canvas",
+                    "cohorts",
+                    "conversations",
+                    "dashboards",
+                    "event_definitions",
+                    "feature_flags",
+                    "notebooks",
+                    "product_analytics",
+                    "replay_vision",
+                    "tasks",
+                    "warehouse_sources"
+                ],
+                "account_audits": ["access_control", "notebooks", "signals", "skills", "tasks"],
+                "actions": ["access_control", "cdp", "cohorts", "experiments", "feature_flags", "product_analytics"],
+                "aeo": ["access_control", "authorization", "dashboards", "ml_inference", "posthog_ai", "tasks"],
+                "ai_observability": [
+                    "access_control",
+                    "authorization",
+                    "cdp",
+                    "cohorts",
+                    "dashboards",
+                    "data_modeling",
+                    "engineering_analytics",
+                    "event_definitions",
+                    "exports",
+                    "highlights",
+                    "surveys",
+                    "today",
+                    "workflows"
+                ],
+                "alerts": [
+                    "access_control",
+                    "alerts_platform",
+                    "cdp",
+                    "data_modeling",
+                    "exports",
+                    "highlights",
+                    "notebooks",
+                    "product_analytics",
+                    "signals",
+                    "today"
+                ],
+                "alerts_platform": ["access_control", "cdp", "logs", "notifications"],
+                "analytics_platform": ["product_analytics"],
+                "annotations": ["access_control", "dashboards", "error_tracking", "product_analytics"],
+                "apm": ["access_control", "tracing"],
+                "approvals": [
+                    "access_control",
+                    "cohorts",
+                    "dashboards",
+                    "early_access_features",
+                    "experiments",
+                    "feature_flags",
+                    "notifications",
+                    "product_tours",
+                    "surveys"
+                ],
+                "authorization": ["access_control", "dashboards", "warehouse_sources"],
+                "autoresearch": ["access_control", "actions", "authorization", "feature_flags", "notebooks", "tasks"],
+                "batch_exports": [
+                    "access_control",
+                    "cdp",
+                    "data_modeling",
+                    "event_definitions",
+                    "feature_flags",
+                    "notifications",
+                    "warehouse_sources"
+                ],
+                "billing_alerts": ["alerts", "alerts_platform", "cdp"],
+                "business_knowledge": ["access_control", "tasks"],
+                "canvas": ["access_control", "annotations", "mcp_store", "tasks", "webmcp", "workflows"],
+                "cdp": [
+                    "access_control",
+                    "actions",
+                    "batch_exports",
+                    "cohorts",
+                    "event_definitions",
+                    "messaging",
+                    "ml_inference",
+                    "workflows"
+                ],
+                "cohorts": ["access_control", "feature_flags", "product_analytics"],
+                "commands": ["access_control", "error_tracking", "knowledge_writer", "review_hog", "stamphog", "tasks"],
+                "context_layer": ["access_control", "tasks"],
+                "conversations": [
+                    "access_control",
+                    "authorization",
+                    "business_knowledge",
+                    "cdp",
+                    "customer_analytics",
+                    "highlights",
+                    "posthog_ai",
+                    "signals",
+                    "tasks",
+                    "today",
+                    "warehouse_sources"
+                ],
+                "cross_project_dashboards": ["access_control", "product_analytics"],
+                "customer_analytics": [
+                    "access_control",
+                    "actions",
+                    "authorization",
+                    "cdp",
+                    "cohorts",
+                    "conversations",
+                    "data_modeling",
+                    "data_warehouse",
+                    "event_definitions",
+                    "notebooks",
+                    "notifications",
+                    "product_analytics",
+                    "warehouse_sources",
+                    "workflows"
+                ],
+                "dashboards": [
+                    "access_control",
+                    "actions",
+                    "ai_observability",
+                    "alerts",
+                    "canvas",
+                    "conversations",
+                    "data_modeling",
+                    "error_tracking",
+                    "event_definitions",
+                    "experiments",
+                    "feature_flags",
+                    "groups",
+                    "logs",
+                    "mcp_analytics",
+                    "metrics",
+                    "notifications",
+                    "posthog_ai",
+                    "product_analytics",
+                    "subscriptions",
+                    "surveys",
+                    "tasks"
+                ],
+                "data_catalog": [
+                    "access_control",
+                    "cohorts",
+                    "dashboards",
+                    "data_modeling",
+                    "data_tools",
+                    "product_analytics",
+                    "warehouse_sources"
+                ],
+                "data_modeling": [
+                    "access_control",
+                    "customer_analytics",
+                    "data_quality",
+                    "data_tools",
+                    "data_warehouse",
+                    "endpoints",
+                    "event_definitions",
+                    "managed_warehouse",
+                    "notifications",
+                    "revenue_analytics",
+                    "warehouse_sources"
+                ],
+                "data_quality": [
+                    "access_control",
+                    "authorization",
+                    "data_catalog",
+                    "data_modeling",
+                    "notifications",
+                    "warehouse_sources"
+                ],
+                "data_warehouse": [
+                    "access_control",
+                    "alerts_platform",
+                    "authorization",
+                    "batch_exports",
+                    "cdp",
+                    "dashboards",
+                    "data_modeling",
+                    "data_quality",
+                    "data_tools",
+                    "managed_warehouse",
+                    "revenue_analytics",
+                    "warehouse_sources"
+                ],
+                "demo": [
+                    "actions",
+                    "cohorts",
+                    "dashboards",
+                    "data_tools",
+                    "endpoints",
+                    "error_tracking",
+                    "event_definitions",
+                    "experiments",
+                    "feature_flags",
+                    "product_analytics",
+                    "warehouse_sources"
+                ],
+                "early_access_features": ["access_control", "cdp", "feature_flags"],
+                "endpoints": [
+                    "access_control",
+                    "data_modeling",
+                    "managed_warehouse",
+                    "product_analytics",
+                    "signals",
+                    "warehouse_sources"
+                ],
+                "engineering_analytics": ["access_control", "data_modeling", "signals", "warehouse_sources"],
+                "error_tracking": [
+                    "access_control",
+                    "alerts_platform",
+                    "cdp",
+                    "cohorts",
+                    "conversations",
+                    "event_definitions",
+                    "ml_inference",
+                    "notifications",
+                    "signals",
+                    "tasks",
+                    "web_analytics",
+                    "workflows"
+                ],
+                "experiments": [
+                    "access_control",
+                    "actions",
+                    "ai_observability",
+                    "analytics_platform",
+                    "approvals",
+                    "authorization",
+                    "cdp",
+                    "cohorts",
+                    "data_tools",
+                    "event_definitions",
+                    "feature_flags",
+                    "growth",
+                    "highlights",
+                    "notifications",
+                    "product_analytics",
+                    "surveys",
+                    "tasks",
+                    "today",
+                    "warehouse_sources"
+                ],
+                "exports": ["access_control", "actions", "authorization", "dashboards", "product_analytics"],
+                "feature_flags": [
+                    "access_control",
+                    "alerts",
+                    "approvals",
+                    "cohorts",
+                    "dashboards",
+                    "early_access_features",
+                    "error_tracking",
+                    "event_definitions",
+                    "experiments",
+                    "highlights",
+                    "notifications",
+                    "product_analytics",
+                    "product_tours",
+                    "subscriptions",
+                    "surveys",
+                    "tasks"
+                ],
+                "groups": ["access_control", "dashboards", "event_definitions", "notebooks"],
+                "growth": ["access_control", "feature_flags", "signals", "tasks", "warehouse_sources", "wizard"],
+                "knowledge_writer": ["business_knowledge", "tasks"],
+                "logs": [
+                    "access_control",
+                    "alerts",
+                    "alerts_platform",
+                    "apm",
+                    "cdp",
+                    "exports",
+                    "ml_inference",
+                    "signals",
+                    "tracing"
+                ],
+                "managed_warehouse": [
+                    "access_control",
+                    "data_modeling",
+                    "data_warehouse",
+                    "event_definitions",
+                    "warehouse_sources"
+                ],
+                "marketing_analytics": [
+                    "access_control",
+                    "actions",
+                    "analytics_platform",
+                    "cohorts",
+                    "data_tools",
+                    "event_definitions",
+                    "feature_flags",
+                    "warehouse_sources",
+                    "web_analytics"
+                ],
+                "mcp_analytics": ["access_control", "authorization", "dashboards", "event_definitions"],
+                "mcp_store": ["access_control", "authorization", "cdp"],
+                "messaging": ["access_control", "authorization", "cdp", "cohorts", "notifications", "workflows"],
+                "metrics": [
+                    "access_control",
+                    "alerts",
+                    "alerts_platform",
+                    "dashboards",
+                    "error_tracking",
+                    "exports",
+                    "product_analytics",
+                    "tasks"
+                ],
+                "notebooks": [
+                    "access_control",
+                    "authorization",
+                    "canvas",
+                    "dashboards",
+                    "data_modeling",
+                    "product_analytics",
+                    "tasks",
+                    "warehouse_sources"
+                ],
+                "notifications": ["access_control"],
+                "posthog_ai": ["access_control", "business_knowledge", "error_tracking", "logs", "signals", "tasks"],
+                "product_analytics": [
+                    "access_control",
+                    "actions",
+                    "alerts",
+                    "analytics_platform",
+                    "cohorts",
+                    "dashboards",
+                    "data_modeling",
+                    "data_tools",
+                    "endpoints",
+                    "event_definitions",
+                    "feature_flags",
+                    "marketing_analytics",
+                    "subscriptions",
+                    "warehouse_sources",
+                    "web_analytics"
+                ],
+                "product_tours": ["access_control", "approvals", "feature_flags", "surveys"],
+                "pulse": [
+                    "access_control",
+                    "ai_observability",
+                    "alerts",
+                    "annotations",
+                    "dashboards",
+                    "experiments",
+                    "feature_flags",
+                    "product_analytics",
+                    "subscriptions"
+                ],
+                "release": ["feature_flags", "product_analytics", "surveys", "workflows"],
+                "reminders": [
+                    "access_control",
+                    "dashboards",
+                    "experiments",
+                    "feature_flags",
+                    "notebooks",
+                    "notifications",
+                    "product_analytics",
+                    "surveys"
+                ],
+                "replay": ["access_control", "batch_exports"],
+                "replay_vision": [
+                    "access_control",
+                    "actions",
+                    "alerts",
+                    "alerts_platform",
+                    "authorization",
+                    "cdp",
+                    "cohorts",
+                    "dashboards",
+                    "event_definitions",
+                    "experiments",
+                    "exports",
+                    "feature_flags",
+                    "ml_inference",
+                    "notifications",
+                    "posthog_ai",
+                    "signals",
+                    "skills",
+                    "surveys",
+                    "tasks"
+                ],
+                "revenue_analytics": ["access_control", "data_modeling", "data_tools", "warehouse_sources"],
+                "review_hog": ["access_control", "engineering_analytics", "signals", "skills", "stamphog", "tasks"],
+                "signals": [
+                    "access_control",
+                    "actions",
+                    "alerts",
+                    "alerts_platform",
+                    "authorization",
+                    "business_knowledge",
+                    "cdp",
+                    "cohorts",
+                    "conversations",
+                    "customer_analytics",
+                    "dashboards",
+                    "data_catalog",
+                    "data_warehouse",
+                    "engineering_analytics",
+                    "error_tracking",
+                    "event_definitions",
+                    "experiments",
+                    "exports",
+                    "feature_flags",
+                    "mcp_store",
+                    "ml_inference",
+                    "notebooks",
+                    "notifications",
+                    "posthog_ai",
+                    "product_analytics",
+                    "replay_vision",
+                    "skills",
+                    "slack_app",
+                    "subscriptions",
+                    "surveys",
+                    "tasks",
+                    "warehouse_sources",
+                    "workflows"
+                ],
+                "skills": ["access_control", "ai_observability", "authorization", "signals", "tasks"],
+                "slack_app": [
+                    "access_control",
+                    "alerts",
+                    "canvas",
+                    "cdp",
+                    "cohorts",
+                    "commands",
+                    "conversations",
+                    "dashboards",
+                    "error_tracking",
+                    "experiments",
+                    "exports",
+                    "feature_flags",
+                    "mcp_store",
+                    "notebooks",
+                    "product_analytics",
+                    "release",
+                    "security",
+                    "signals",
+                    "subscriptions",
+                    "surveys",
+                    "tasks"
+                ],
+                "stamphog": ["access_control", "signals", "tasks", "workflows"],
+                "streamlit_apps": ["tasks"],
+                "subscriptions": [
+                    "access_control",
+                    "ai_observability",
+                    "annotations",
+                    "dashboards",
+                    "data_modeling",
+                    "event_definitions",
+                    "exports",
+                    "notifications",
+                    "posthog_ai",
+                    "product_analytics",
+                    "slack_app"
+                ],
+                "surveys": [
+                    "access_control",
+                    "actions",
+                    "approvals",
+                    "cohorts",
+                    "event_definitions",
+                    "exports",
+                    "feature_flags",
+                    "product_analytics",
+                    "product_tours"
+                ],
+                "tasks": [
+                    "access_control",
+                    "canvas",
+                    "cdp",
+                    "context_layer",
+                    "conversations",
+                    "error_tracking",
+                    "event_definitions",
+                    "exports",
+                    "feature_flags",
+                    "mcp_store",
+                    "posthog_ai",
+                    "security",
+                    "signals",
+                    "skills",
+                    "slack_app",
+                    "workflows"
+                ],
+                "today": [
+                    "access_control",
+                    "alerts",
+                    "customer_analytics",
+                    "dashboards",
+                    "highlights",
+                    "product_analytics",
+                    "signals",
+                    "subscriptions"
+                ],
+                "tracing": ["access_control", "alerts_platform", "authorization", "logs"],
+                "ui_customization": ["dashboards", "notebooks", "product_analytics"],
+                "warehouse_sources": [
+                    "access_control",
+                    "alerts",
+                    "alerts_platform",
+                    "batch_exports",
+                    "cdp",
+                    "data_modeling",
+                    "data_tools",
+                    "data_warehouse",
+                    "event_definitions",
+                    "managed_warehouse",
+                    "notifications",
+                    "revenue_analytics",
+                    "signals",
+                    "warehouse_sources_queue",
+                    "workflows"
+                ],
+                "warehouse_suggestions": [
+                    "access_control",
+                    "authorization",
+                    "cdp",
+                    "data_catalog",
+                    "data_modeling",
+                    "data_tools",
+                    "highlights",
+                    "notifications",
+                    "today",
+                    "warehouse_sources"
+                ],
+                "web_analytics": [
+                    "access_control",
+                    "actions",
+                    "aeo",
+                    "analytics_platform",
+                    "cohorts",
+                    "data_tools",
+                    "error_tracking",
+                    "event_definitions",
+                    "exports",
+                    "feature_flags",
+                    "highlights",
+                    "notifications",
+                    "product_analytics",
+                    "replay_vision",
+                    "tasks"
+                ],
+                "wizard": ["event_definitions", "security", "tasks", "warehouse_sources"],
+                "workflows": [
+                    "access_control",
+                    "actions",
+                    "authorization",
+                    "cdp",
+                    "cohorts",
+                    "customer_analytics",
+                    "early_access_features",
+                    "error_tracking",
+                    "event_definitions",
+                    "feature_flags",
+                    "highlights",
+                    "messaging",
+                    "ml_inference",
+                    "notifications",
+                    "replay_vision",
+                    "signals",
+                    "skills",
+                    "surveys",
+                    "tasks"
+                ]
+            }
+        },
+        "selection.postmono.json": {
+            "format": 1,
+            "status": "ok",
+            "reason": "",
+            "full_run": [],
+            "sees_cascades": true,
+            "subset": {
+                "core": [
+                    "ee/billing/test/test_organization_deactivation_sync.py",
+                    "ee/hogai/core/test/test_agent_executor.py",
+                    "posthog/admin/test_admin_console.py",
+                    "posthog/admin/test_health_checks_tool.py",
+                    "posthog/admin/test_recording_deletion_tools.py",
+                    "posthog/api/test/test_materialized_column_activity_logging.py",
+                    "posthog/api/test/test_proxy_record.py",
+                    "posthog/api/test/test_team_deletion.py",
+                    "posthog/clickhouse/client/test/test_limit.py",
+                    "posthog/management/commands/test/test_execute_temporal_workflow.py",
+                    "posthog/management/commands/test/test_rotate_temporal_schedule_encryption_key.py",
+                    "posthog/management/commands/test/test_start_temporal_worker.py",
+                    "posthog/management/commands/test/test_temporal_workflow_commands.py",
+                    "posthog/settings/test_temporal.py",
+                    "posthog/tasks/test/test_task_run_state_metrics.py",
+                    "posthog/test/test_quota_spine_comparison.py"
+                ],
+                "temporal": [
+                    "posthog/temporal/ai_observability/eval_reports/report_agent/test/test_graph.py",
+                    "posthog/temporal/ai_observability/eval_reports/report_agent/test/test_schema.py",
+                    "posthog/temporal/ai_observability/eval_reports/report_agent/test/test_tools.py",
+                    "posthog/temporal/ai_observability/eval_reports/report_agent/test/test_tools_ai_events_routing.py",
+                    "posthog/temporal/ai_observability/eval_reports/test/test_activities.py",
+                    "posthog/temporal/ai_observability/eval_reports/test/test_activities_unit.py",
+                    "posthog/temporal/ai_observability/eval_reports/test/test_auto_disable.py",
+                    "posthog/temporal/ai_observability/eval_reports/test/test_delivery.py",
+                    "posthog/temporal/ai_observability/eval_reports/test/test_emit_signal.py",
+                    "posthog/temporal/ai_observability/eval_reports/test/test_eval_reports_workflow.py",
+                    "posthog/temporal/ai_observability/eval_reports/test/test_report_prompt_polarity.py",
+                    "posthog/temporal/ai_observability/evaluation_clustering/tests/test_aggregates.py",
+                    "posthog/temporal/ai_observability/evaluation_clustering/tests/test_data.py",
+                    "posthog/temporal/ai_observability/evaluation_clustering/tests/test_event_emission.py",
+                    "posthog/temporal/ai_observability/evaluation_clustering/tests/test_fetch_generation_contents.py",
+                    "posthog/temporal/ai_observability/evaluation_clustering/tests/test_labeling.py",
+                    "posthog/temporal/ai_observability/evaluation_clustering/tests/test_labeling_agent.py",
+                    "posthog/temporal/ai_observability/evaluation_clustering/tests/test_sampling.py",
+                    "posthog/temporal/ai_observability/evaluation_clustering/tests/test_workflow.py",
+                    "posthog/temporal/ai_observability/sentiment/tests/test_extraction.py",
+                    "posthog/temporal/ai_observability/sentiment/tests/test_model.py",
+                    "posthog/temporal/ai_observability/sentiment/tests/test_utils.py",
+                    "posthog/temporal/ai_observability/test_evaluation_backfill.py",
+                    "posthog/temporal/ai_observability/test_evaluation_hog.py",
+                    "posthog/temporal/ai_observability/test_evaluation_payload.py",
+                    "posthog/temporal/ai_observability/test_judge_attachments.py",
+                    "posthog/temporal/ai_observability/test_message_utils.py",
+                    "posthog/temporal/ai_observability/test_metrics.py",
+                    "posthog/temporal/ai_observability/test_model_resolution.py",
+                    "posthog/temporal/ai_observability/test_retries.py",
+                    "posthog/temporal/ai_observability/test_run_aggregate_evaluation.py",
+                    "posthog/temporal/ai_observability/test_run_evaluation.py",
+                    "posthog/temporal/ai_observability/test_run_session_evaluation.py",
+                    "posthog/temporal/ai_observability/test_run_trace_evaluation.py",
+                    "posthog/temporal/ai_observability/test_team_capture.py",
+                    "posthog/temporal/ai_observability/test_team_discovery.py",
+                    "posthog/temporal/ai_observability/tests/test_coordinator_metrics.py",
+                    "posthog/temporal/ai_observability/tests/test_generated_event_usage.py",
+                    "posthog/temporal/ai_observability/tests/test_llm_endpoint.py",
+                    "posthog/temporal/ai_observability/tests/test_shared_activities.py",
+                    "posthog/temporal/ai_observability/tests/test_workflow_logger_kwargs.py",
+                    "posthog/temporal/ai_observability/trace_clustering/tests/test_clustering.py",
+                    "posthog/temporal/ai_observability/trace_clustering/tests/test_coordinator.py",
+                    "posthog/temporal/ai_observability/trace_clustering/tests/test_data.py",
+                    "posthog/temporal/ai_observability/trace_clustering/tests/test_event_emission.py",
+                    "posthog/temporal/ai_observability/trace_clustering/tests/test_labeling_agent.py",
+                    "posthog/temporal/ai_observability/trace_clustering/tests/test_metrics.py",
+                    "posthog/temporal/ai_observability/trace_clustering/tests/test_workflow.py",
+                    "posthog/temporal/ai_observability/trace_summarization/tests/test_coordinator.py",
+                    "posthog/temporal/ai_observability/trace_summarization/tests/test_fetch_and_format.py",
+                    "posthog/temporal/ai_observability/trace_summarization/tests/test_fetch_and_format_heavy_columns.py",
+                    "posthog/temporal/ai_observability/trace_summarization/tests/test_metrics.py",
+                    "posthog/temporal/ai_observability/trace_summarization/tests/test_queries.py",
+                    "posthog/temporal/ai_observability/trace_summarization/tests/test_state.py",
+                    "posthog/temporal/ai_observability/trace_summarization/tests/test_summarize_and_save.py",
+                    "posthog/temporal/ai_observability/trace_summarization/tests/test_workflow.py",
+                    "posthog/temporal/billing_active_sync/tests/test_sync_organization_active_state.py",
+                    "posthog/temporal/cimd_provisioning_review/test_cimd_provisioning_review.py",
+                    "posthog/temporal/common/test_db_errors.py",
+                    "posthog/temporal/common/test_errors.py",
+                    "posthog/temporal/common/test_metrics.py",
+                    "posthog/temporal/common/test_redis_errors.py",
+                    "posthog/temporal/common/test_registration.py",
+                    "posthog/temporal/common/test_scoped.py",
+                    "posthog/temporal/common/test_threaded_worker.py",
+                    "posthog/temporal/common/test_utils.py",
+                    "posthog/temporal/entitlement_reactions/test_dispatch.py",
+                    "posthog/temporal/entitlement_reactions/test_repair_workflow.py",
+                    "posthog/temporal/entitlement_reactions/test_schedule.py",
+                    "posthog/temporal/entitlement_reactions/test_workflow.py",
+                    "posthog/temporal/health_checks/rollups/tests/test_rollup_rules.py",
+                    "posthog/temporal/health_checks/rollups/tests/test_rollup_store.py",
+                    "posthog/temporal/health_checks/tests/test_alert_emission.py",
+                    "posthog/temporal/health_checks/tests/test_db.py",
+                    "posthog/temporal/health_checks/tests/test_framework.py",
+                    "posthog/temporal/health_checks/tests/test_schedule.py",
+                    "posthog/temporal/health_checks/tests/test_signal_emitter.py",
+                    "posthog/temporal/health_checks/tests/test_workflows.py",
+                    "posthog/temporal/ingestion_acceptance_test/test_cases_discovery.py",
+                    "posthog/temporal/mcp_analytics/intent_clustering/tests/test_constants.py",
+                    "posthog/temporal/mcp_analytics/intent_clustering/tests/test_coordinator.py",
+                    "posthog/temporal/mcp_analytics/intent_clustering/tests/test_metrics.py",
+                    "posthog/temporal/mcp_analytics/intent_clustering/tests/test_schedule.py",
+                    "posthog/temporal/mcp_analytics/intent_clustering/tests/test_workflow.py",
+                    "posthog/temporal/proxy_service/test/test_cloudflare.py",
+                    "posthog/temporal/proxy_service/test/test_create_workflow.py",
+                    "posthog/temporal/proxy_service/test/test_delete.py",
+                    "posthog/temporal/proxy_service/test/test_send_proxy_email.py",
+                    "posthog/temporal/tests/ai/test_anomaly_investigation_event_provenance.py",
+                    "posthog/temporal/tests/ai/test_anomaly_investigation_metric_definition.py",
+                    "posthog/temporal/tests/ai/test_anomaly_investigation_notebook.py",
+                    "posthog/temporal/tests/ai/test_anomaly_investigation_runner.py",
+                    "posthog/temporal/tests/ai/test_anomaly_investigation_signal.py",
+                    "posthog/temporal/tests/ai/test_anomaly_investigation_tools.py",
+                    "posthog/temporal/tests/ai/test_anomaly_investigation_verdict.py",
+                    "posthog/temporal/tests/ai/test_chat_agent_activity.py",
+                    "posthog/temporal/tests/ai/test_checkpoint_compaction_activities.py",
+                    "posthog/temporal/tests/ai/test_checkpoint_compaction_schedule.py",
+                    "posthog/temporal/tests/ai/test_checkpoint_compaction_workflow.py",
+                    "posthog/temporal/tests/ai/test_module_integrity.py",
+                    "posthog/temporal/tests/ai/test_research_agent_activity.py",
+                    "posthog/temporal/tests/backfill_group_type_created_at/test_activities.py",
+                    "posthog/temporal/tests/backfill_group_type_created_at/test_workflows.py",
+                    "posthog/temporal/tests/backfill_materialized_property/test_batched_activities.py",
+                    "posthog/temporal/tests/backfill_materialized_property/test_batched_workflow.py",
+                    "posthog/temporal/tests/backfill_materialized_property/test_coercion_parity.py",
+                    "posthog/temporal/tests/cleanup_property_definitions/test_activities.py",
+                    "posthog/temporal/tests/cleanup_property_definitions/test_workflows.py",
+                    "posthog/temporal/tests/common/test_asyncpa.py",
+                    "posthog/temporal/tests/common/test_combined_metrics_server.py",
+                    "posthog/temporal/tests/common/test_error_tracking.py",
+                    "posthog/temporal/tests/common/test_health_server.py",
+                    "posthog/temporal/tests/common/test_interceptor.py",
+                    "posthog/temporal/tests/common/test_liveness_tracker.py",
+                    "posthog/temporal/tests/common/test_logger.py",
+                    "posthog/temporal/tests/common/test_open_telemetry.py",
+                    "posthog/temporal/tests/common/test_posthog_client_team_id.py",
+                    "posthog/temporal/tests/common/test_posthog_client_transient_db.py",
+                    "posthog/temporal/tests/common/test_utils.py",
+                    "posthog/temporal/tests/common/test_worker.py",
+                    "posthog/temporal/tests/common/test_worker_pollers.py",
+                    "posthog/temporal/tests/common/test_zombie_exit.py",
+                    "posthog/temporal/tests/delete_persons/test_delete_persons_workflow.py",
+                    "posthog/temporal/tests/delete_teams/test_dispatch.py",
+                    "posthog/temporal/tests/delete_teams/test_evaluation_predelete.py",
+                    "posthog/temporal/tests/delete_teams/test_integration.py",
+                    "posthog/temporal/tests/delete_teams/test_protected_fk_predelete.py",
+                    "posthog/temporal/tests/delete_teams/test_purge_stop_on_cancel.py",
+                    "posthog/temporal/tests/delete_teams/test_task_session_storage_activity.py",
+                    "posthog/temporal/tests/delete_teams/test_team_records_lock_timeout.py",
+                    "posthog/temporal/tests/delete_teams/test_workflows.py",
+                    "posthog/temporal/tests/dlq_replay/test_activities.py",
+                    "posthog/temporal/tests/dlq_replay/test_workflow.py",
+                    "posthog/temporal/tests/ingestion_acceptance_test/test_activities.py",
+                    "posthog/temporal/tests/ingestion_acceptance_test/test_client.py",
+                    "posthog/temporal/tests/ingestion_acceptance_test/test_config.py",
+                    "posthog/temporal/tests/ingestion_acceptance_test/test_runner.py",
+                    "posthog/temporal/tests/ingestion_acceptance_test/test_schedule.py",
+                    "posthog/temporal/tests/ingestion_acceptance_test/test_slack.py",
+                    "posthog/temporal/tests/ingestion_acceptance_test/test_test_cases_discovery.py",
+                    "posthog/temporal/tests/salesforce_enrichment/test_conversations_slack_workflow.py",
+                    "posthog/temporal/tests/salesforce_enrichment/test_stripe_workflow.py",
+                    "posthog/temporal/tests/salesforce_enrichment/test_usage_workflow.py",
+                    "posthog/temporal/tests/salesforce_enrichment/test_workflow.py",
+                    "posthog/temporal/tests/session_replay/count_playlist_items/test_counting_logic.py",
+                    "posthog/temporal/tests/session_replay/count_playlist_items/test_expiry_helpers.py",
+                    "posthog/temporal/tests/session_replay/count_playlist_items/test_workflow.py",
+                    "posthog/temporal/tests/session_replay/delete_recordings/test_activities.py",
+                    "posthog/temporal/tests/session_replay/delete_recordings/test_chunk_storage.py",
+                    "posthog/temporal/tests/session_replay/delete_recordings/test_metrics.py",
+                    "posthog/temporal/tests/session_replay/delete_recordings/test_workflow.py",
+                    "posthog/temporal/tests/session_replay/enforce_max_replay_retention/test_activities.py",
+                    "posthog/temporal/tests/session_replay/enforce_max_replay_retention/test_workflow.py",
+                    "posthog/temporal/tests/session_replay/rasterize_recording/test_activities.py",
+                    "posthog/temporal/tests/session_replay/rasterize_recording/test_record_failure.py",
+                    "posthog/temporal/tests/session_replay/rasterize_recording/test_stuck_counter.py",
+                    "posthog/temporal/tests/session_replay/rasterize_recording/test_workflow.py",
+                    "posthog/temporal/tests/session_replay/replay_count_metrics/test_workflow.py",
+                    "posthog/temporal/tests/sync_events_retention/test_activities.py",
+                    "posthog/temporal/tests/test_alerts_activities.py",
+                    "posthog/temporal/tests/test_alerts_admission.py",
+                    "posthog/temporal/tests/test_alerts_alert_firing_signal.py",
+                    "posthog/temporal/tests/test_alerts_investigation.py",
+                    "posthog/temporal/tests/test_alerts_metrics.py",
+                    "posthog/temporal/tests/test_alerts_retrieval.py",
+                    "posthog/temporal/tests/test_alerts_workflows.py",
+                    "posthog/temporal/tests/test_asyncify.py",
+                    "posthog/temporal/tests/test_clickhouse.py",
+                    "posthog/temporal/tests/test_clickhouse_client_routing.py",
+                    "posthog/temporal/tests/test_codec_server.py",
+                    "posthog/temporal/tests/test_encryption_codec.py",
+                    "posthog/temporal/tests/test_export_activities.py",
+                    "posthog/temporal/tests/test_export_types.py",
+                    "posthog/temporal/tests/test_export_workflow.py",
+                    "posthog/temporal/tests/test_oauth.py",
+                    "posthog/temporal/tests/test_schedule.py",
+                    "posthog/temporal/tests/test_shutdown.py",
+                    "posthog/temporal/tests/test_slo_interceptor.py",
+                    "posthog/temporal/tests/usage_report/test_aggregate_activity.py",
+                    "posthog/temporal/tests/usage_report/test_aggregator.py",
+                    "posthog/temporal/tests/usage_report/test_parity.py",
+                    "posthog/temporal/tests/usage_report/test_pointer_activity.py",
+                    "posthog/temporal/tests/usage_report/test_queries_registry.py",
+                    "posthog/temporal/tests/usage_report/test_query_activity.py",
+                    "posthog/temporal/tests/usage_report/test_schedule.py",
+                    "posthog/temporal/tests/usage_report/test_storage.py",
+                    "posthog/temporal/tests/usage_report/test_workflow.py",
+                    "posthog/temporal/tests/warehouse_sources_queue_partition_management/test_activities.py",
+                    "posthog/temporal/tests/warehouse_sources_queue_partition_management/test_workflows.py",
+                    "posthog/temporal/tests/weekly_digest/test_activities.py",
+                    "posthog/temporal/tests/weekly_digest/test_queries.py",
+                    "posthog/temporal/tests/weekly_digest/test_types.py",
+                    "posthog/temporal/tests/weekly_digest/test_workflows.py",
+                    "products/signals/backend/emission/tests/test_emit_signals.py"
+                ],
+                "poe": ["posthog/clickhouse/client/test/test_limit.py"],
+                "compat": ["posthog/clickhouse/client/test/test_limit.py"]
+            },
+            "units": [
+                "aeo",
+                "ai_observability",
+                "alerts",
+                "alerts_platform",
+                "autoresearch",
+                "batch_exports",
+                "business_knowledge",
+                "conversations",
+                "customer_analytics",
+                "data_catalog",
+                "data_modeling",
+                "data_quality",
+                "data_warehouse",
+                "engineering_analytics",
+                "error_tracking",
+                "experiments",
+                "feature_flags",
+                "growth",
+                "knowledge_writer",
+                "logs",
+                "managed_warehouse",
+                "mcp_analytics",
+                "messaging",
+                "metrics",
+                "notebooks",
+                "posthog_ai",
+                "product_analytics",
+                "pulse",
+                "replay",
+                "replay_vision",
+                "review_hog",
+                "signals",
+                "slack_app",
+                "stamphog",
+                "subscriptions",
+                "tasks",
+                "today",
+                "warehouse_sources",
+                "warehouse_suggestions",
+                "web_analytics",
+                "wizard"
+            ]
+        }
+    },
+    "old": {
+        "ready": {
+            "units": ["warehouse_sources"]
+        }
+    }
+}

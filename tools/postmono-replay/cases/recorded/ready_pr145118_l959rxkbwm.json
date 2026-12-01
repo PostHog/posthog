@@ -1,0 +1,1516 @@
+{
+    "id": "ready_pr145118_l959rxkbwm",
+    "tier": "original",
+    "description": "Recorded ready run of PR #145118: Django legacy_changed, selection mode selected.",
+    "source": {
+        "depot_run": "l959rxkbwm",
+        "created_at": "2026-12-01T10:06:26Z",
+        "merge_sha": "46d2cce15a661b51a65f1a9c862534fb524b6550",
+        "pull_request": 145118,
+        "self_check": {
+            "reproduced": true,
+            "differs": []
+        }
+    },
+    "units": [
+        "access_control",
+        "account_audits",
+        "actions",
+        "aeo",
+        "agent_transcripts",
+        "ai_gateway",
+        "ai_observability",
+        "ai_training",
+        "alerts",
+        "alerts_platform",
+        "analytics_platform",
+        "annotations",
+        "apm",
+        "approvals",
+        "authorization",
+        "autoresearch",
+        "batch_exports",
+        "billing",
+        "billing_alerts",
+        "business_intelligence",
+        "business_knowledge",
+        "canvas",
+        "cdp",
+        "cohorts",
+        "commands",
+        "context_layer",
+        "conversations",
+        "core_events",
+        "cross_project_dashboards",
+        "customer_analytics",
+        "dashboards",
+        "dashboards_v2",
+        "data_catalog",
+        "data_modeling",
+        "data_quality",
+        "data_tools",
+        "data_warehouse",
+        "demo",
+        "desktop",
+        "early_access_features",
+        "endpoints",
+        "engineering_analytics",
+        "error_tracking",
+        "event_definitions",
+        "experiments",
+        "exports",
+        "feature_flags",
+        "field_notes",
+        "games",
+        "groups",
+        "growth",
+        "highlights",
+        "inbox",
+        "ingestion",
+        "integrations",
+        "knowledge_writer",
+        "legal_documents",
+        "links",
+        "live_debugger",
+        "llm_analytics",
+        "logs",
+        "managed_migrations",
+        "managed_warehouse",
+        "marketing_analytics",
+        "mcp_analytics",
+        "mcp_registry",
+        "mcp_store",
+        "messaging",
+        "metrics",
+        "ml_inference",
+        "mobile",
+        "notebooks",
+        "notifications",
+        "persons",
+        "platform_features",
+        "posthog_ai",
+        "product_analytics",
+        "product_tours",
+        "pulse",
+        "release",
+        "reminders",
+        "replay",
+        "replay_vision",
+        "revenue_analytics",
+        "review_hog",
+        "security",
+        "session_replay",
+        "signals",
+        "skills",
+        "slack_app",
+        "stamphog",
+        "streamlit_apps",
+        "subscriptions",
+        "support",
+        "surveys",
+        "tasks",
+        "today",
+        "toolbar",
+        "tracing",
+        "ui_customization",
+        "uptime_monitoring",
+        "user_interviews",
+        "visual_review",
+        "warehouse_sources",
+        "warehouse_sources_queue",
+        "warehouse_suggestions",
+        "web_analytics",
+        "webmcp",
+        "wizard",
+        "workflows"
+    ],
+    "diff": ["M\tposthog/api/event_definition.py", "M\tposthog/api/test/test_event_definition.py"],
+    "facts": {
+        "stage": "ready",
+        "full_pass": false,
+        "skips": {},
+        "stage_source": "pull_request",
+        "recorded": {
+            "event": "pull_request",
+            "head": "thomas/pos-13-property-page-top-events",
+            "draft": false,
+            "labels": [],
+            "kill_switch": false,
+            "history": "no full pass",
+            "rearmed_by_queue_kick": false
+        }
+    },
+    "evidence": {
+        "hoglint-evidence.json": {
+            "format": 1,
+            "complete": true,
+            "covers": ["**/*.py"],
+            "units": {
+                "access_control": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "account_audits": {
+                    "isolated": true,
+                    "watched": []
+                },
+                "actions": {
+                    "isolated": true,
+                    "watched": []
+                },
+                "aeo": {
+                    "isolated": true,
+                    "watched": []
+                },
+                "agent_transcripts": {
+                    "isolated": true,
+                    "watched": []
+                },
+                "ai_gateway": {
+                    "isolated": true,
+                    "watched": []
+                },
+                "ai_observability": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "ai_training": {
+                    "isolated": true,
+                    "watched": []
+                },
+                "alerts": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "alerts_platform": {
+                    "isolated": true,
+                    "watched": []
+                },
+                "analytics_platform": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "annotations": {
+                    "isolated": true,
+                    "watched": []
+                },
+                "apm": {
+                    "isolated": true,
+                    "watched": []
+                },
+                "approvals": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "authorization": {
+                    "isolated": true,
+                    "watched": []
+                },
+                "autoresearch": {
+                    "isolated": true,
+                    "watched": []
+                },
+                "batch_exports": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "billing": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "billing_alerts": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "business_intelligence": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "business_knowledge": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "canvas": {
+                    "isolated": true,
+                    "watched": []
+                },
+                "cdp": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "cohorts": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "commands": {
+                    "isolated": true,
+                    "watched": []
+                },
+                "context_layer": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "conversations": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "core_events": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "cross_project_dashboards": {
+                    "isolated": true,
+                    "watched": []
+                },
+                "customer_analytics": {
+                    "isolated": true,
+                    "watched": []
+                },
+                "dashboards": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "dashboards_v2": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "data_catalog": {
+                    "isolated": true,
+                    "watched": []
+                },
+                "data_modeling": {
+                    "isolated": true,
+                    "watched": []
+                },
+                "data_quality": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "data_tools": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "data_warehouse": {
+                    "isolated": true,
+                    "watched": []
+                },
+                "demo": {
+                    "isolated": true,
+                    "watched": []
+                },
+                "early_access_features": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "endpoints": {
+                    "isolated": true,
+                    "watched": []
+                },
+                "engineering_analytics": {
+                    "isolated": true,
+                    "watched": []
+                },
+                "error_tracking": {
+                    "isolated": true,
+                    "watched": []
+                },
+                "event_definitions": {
+                    "isolated": true,
+                    "watched": []
+                },
+                "experiments": {
+                    "isolated": true,
+                    "watched": []
+                },
+                "exports": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "feature_flags": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "field_notes": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "groups": {
+                    "isolated": true,
+                    "watched": []
+                },
+                "growth": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "highlights": {
+                    "isolated": true,
+                    "watched": []
+                },
+                "knowledge_writer": {
+                    "isolated": true,
+                    "watched": []
+                },
+                "legal_documents": {
+                    "isolated": true,
+                    "watched": []
+                },
+                "links": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "live_debugger": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "llm_analytics": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "logs": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "managed_migrations": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "managed_warehouse": {
+                    "isolated": true,
+                    "watched": []
+                },
+                "marketing_analytics": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "mcp_analytics": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "mcp_registry": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "mcp_store": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "messaging": {
+                    "isolated": true,
+                    "watched": []
+                },
+                "metrics": {
+                    "isolated": true,
+                    "watched": []
+                },
+                "ml_inference": {
+                    "isolated": true,
+                    "watched": []
+                },
+                "mobile": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "notebooks": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "notifications": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "platform_features": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "posthog_ai": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "product_analytics": {
+                    "isolated": true,
+                    "watched": []
+                },
+                "product_tours": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "pulse": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "release": {
+                    "isolated": true,
+                    "watched": []
+                },
+                "reminders": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "replay": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "replay_vision": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "revenue_analytics": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "review_hog": {
+                    "isolated": true,
+                    "watched": []
+                },
+                "security": {
+                    "isolated": true,
+                    "watched": []
+                },
+                "signals": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "skills": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "slack_app": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "stamphog": {
+                    "isolated": true,
+                    "watched": []
+                },
+                "streamlit_apps": {
+                    "isolated": true,
+                    "watched": []
+                },
+                "subscriptions": {
+                    "isolated": true,
+                    "watched": []
+                },
+                "support": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "surveys": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "tasks": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "today": {
+                    "isolated": true,
+                    "watched": []
+                },
+                "tracing": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "ui_customization": {
+                    "isolated": true,
+                    "watched": []
+                },
+                "uptime_monitoring": {
+                    "isolated": true,
+                    "watched": []
+                },
+                "user_interviews": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "visual_review": {
+                    "isolated": true,
+                    "watched": []
+                },
+                "warehouse_sources": {
+                    "isolated": true,
+                    "watched": []
+                },
+                "warehouse_sources_queue": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "warehouse_suggestions": {
+                    "isolated": true,
+                    "watched": []
+                },
+                "web_analytics": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "webmcp": {
+                    "isolated": true,
+                    "watched": []
+                },
+                "wizard": {
+                    "isolated": true,
+                    "watched": []
+                },
+                "workflows": {
+                    "isolated": true,
+                    "watched": []
+                }
+            },
+            "imports": {
+                "access_control": [
+                    "actions",
+                    "ai_observability",
+                    "canvas",
+                    "cohorts",
+                    "conversations",
+                    "dashboards",
+                    "event_definitions",
+                    "feature_flags",
+                    "notebooks",
+                    "product_analytics",
+                    "replay_vision",
+                    "tasks",
+                    "warehouse_sources"
+                ],
+                "account_audits": ["access_control", "notebooks", "signals", "skills", "tasks"],
+                "actions": ["access_control", "cdp", "cohorts", "experiments", "feature_flags", "product_analytics"],
+                "aeo": ["access_control", "authorization", "dashboards", "ml_inference", "posthog_ai", "tasks"],
+                "ai_observability": [
+                    "access_control",
+                    "authorization",
+                    "cdp",
+                    "cohorts",
+                    "dashboards",
+                    "data_modeling",
+                    "engineering_analytics",
+                    "event_definitions",
+                    "exports",
+                    "highlights",
+                    "surveys",
+                    "today",
+                    "workflows"
+                ],
+                "alerts": [
+                    "access_control",
+                    "alerts_platform",
+                    "cdp",
+                    "data_modeling",
+                    "exports",
+                    "highlights",
+                    "notebooks",
+                    "product_analytics",
+                    "signals",
+                    "today"
+                ],
+                "alerts_platform": ["access_control", "cdp", "logs", "notifications"],
+                "analytics_platform": ["product_analytics"],
+                "annotations": ["access_control", "dashboards", "error_tracking", "product_analytics"],
+                "apm": ["access_control", "tracing"],
+                "approvals": [
+                    "access_control",
+                    "cohorts",
+                    "dashboards",
+                    "early_access_features",
+                    "experiments",
+                    "feature_flags",
+                    "notifications",
+                    "product_tours",
+                    "surveys"
+                ],
+                "authorization": ["access_control", "dashboards", "warehouse_sources"],
+                "autoresearch": ["access_control", "actions", "authorization", "feature_flags", "notebooks", "tasks"],
+                "batch_exports": [
+                    "access_control",
+                    "cdp",
+                    "data_modeling",
+                    "event_definitions",
+                    "feature_flags",
+                    "notifications",
+                    "warehouse_sources"
+                ],
+                "billing_alerts": ["alerts", "alerts_platform", "cdp"],
+                "business_knowledge": ["access_control", "tasks"],
+                "canvas": ["access_control", "annotations", "mcp_store", "tasks", "webmcp", "workflows"],
+                "cdp": [
+                    "access_control",
+                    "actions",
+                    "batch_exports",
+                    "cohorts",
+                    "event_definitions",
+                    "messaging",
+                    "ml_inference",
+                    "workflows"
+                ],
+                "cohorts": ["access_control", "feature_flags", "product_analytics"],
+                "commands": ["access_control", "error_tracking", "knowledge_writer", "review_hog", "stamphog", "tasks"],
+                "context_layer": ["access_control", "tasks"],
+                "conversations": [
+                    "access_control",
+                    "authorization",
+                    "business_knowledge",
+                    "cdp",
+                    "customer_analytics",
+                    "highlights",
+                    "posthog_ai",
+                    "signals",
+                    "tasks",
+                    "today",
+                    "warehouse_sources"
+                ],
+                "cross_project_dashboards": ["access_control", "product_analytics"],
+                "customer_analytics": [
+                    "access_control",
+                    "actions",
+                    "authorization",
+                    "cdp",
+                    "cohorts",
+                    "conversations",
+                    "data_modeling",
+                    "data_warehouse",
+                    "event_definitions",
+                    "notebooks",
+                    "notifications",
+                    "product_analytics",
+                    "warehouse_sources",
+                    "workflows"
+                ],
+                "dashboards": [
+                    "access_control",
+                    "actions",
+                    "ai_observability",
+                    "alerts",
+                    "canvas",
+                    "conversations",
+                    "data_modeling",
+                    "error_tracking",
+                    "event_definitions",
+                    "experiments",
+                    "feature_flags",
+                    "groups",
+                    "logs",
+                    "mcp_analytics",
+                    "metrics",
+                    "notifications",
+                    "posthog_ai",
+                    "product_analytics",
+                    "subscriptions",
+                    "surveys",
+                    "tasks"
+                ],
+                "data_catalog": [
+                    "access_control",
+                    "cohorts",
+                    "dashboards",
+                    "data_modeling",
+                    "data_tools",
+                    "product_analytics",
+                    "warehouse_sources"
+                ],
+                "data_modeling": [
+                    "access_control",
+                    "customer_analytics",
+                    "data_quality",
+                    "data_tools",
+                    "data_warehouse",
+                    "endpoints",
+                    "event_definitions",
+                    "managed_warehouse",
+                    "notifications",
+                    "revenue_analytics",
+                    "warehouse_sources"
+                ],
+                "data_quality": [
+                    "access_control",
+                    "authorization",
+                    "data_catalog",
+                    "data_modeling",
+                    "notifications",
+                    "warehouse_sources"
+                ],
+                "data_warehouse": [
+                    "access_control",
+                    "alerts_platform",
+                    "authorization",
+                    "batch_exports",
+                    "cdp",
+                    "dashboards",
+                    "data_modeling",
+                    "data_quality",
+                    "data_tools",
+                    "managed_warehouse",
+                    "revenue_analytics",
+                    "warehouse_sources"
+                ],
+                "demo": [
+                    "actions",
+                    "cohorts",
+                    "dashboards",
+                    "data_tools",
+                    "endpoints",
+                    "error_tracking",
+                    "event_definitions",
+                    "experiments",
+                    "feature_flags",
+                    "product_analytics",
+                    "warehouse_sources"
+                ],
+                "early_access_features": ["access_control", "cdp", "feature_flags"],
+                "endpoints": [
+                    "access_control",
+                    "data_modeling",
+                    "managed_warehouse",
+                    "product_analytics",
+                    "signals",
+                    "warehouse_sources"
+                ],
+                "engineering_analytics": ["access_control", "data_modeling", "signals", "warehouse_sources"],
+                "error_tracking": [
+                    "access_control",
+                    "alerts_platform",
+                    "cdp",
+                    "cohorts",
+                    "conversations",
+                    "event_definitions",
+                    "ml_inference",
+                    "notifications",
+                    "signals",
+                    "tasks",
+                    "web_analytics",
+                    "workflows"
+                ],
+                "experiments": [
+                    "access_control",
+                    "actions",
+                    "ai_observability",
+                    "analytics_platform",
+                    "approvals",
+                    "authorization",
+                    "cdp",
+                    "cohorts",
+                    "data_tools",
+                    "event_definitions",
+                    "feature_flags",
+                    "growth",
+                    "highlights",
+                    "notifications",
+                    "product_analytics",
+                    "surveys",
+                    "tasks",
+                    "today",
+                    "warehouse_sources"
+                ],
+                "exports": ["access_control", "actions", "authorization", "dashboards", "product_analytics"],
+                "feature_flags": [
+                    "access_control",
+                    "alerts",
+                    "approvals",
+                    "cohorts",
+                    "dashboards",
+                    "early_access_features",
+                    "error_tracking",
+                    "event_definitions",
+                    "experiments",
+                    "highlights",
+                    "notifications",
+                    "product_analytics",
+                    "product_tours",
+                    "subscriptions",
+                    "surveys",
+                    "tasks"
+                ],
+                "groups": ["access_control", "dashboards", "event_definitions", "notebooks"],
+                "growth": ["access_control", "feature_flags", "signals", "tasks", "warehouse_sources", "wizard"],
+                "knowledge_writer": ["business_knowledge", "tasks"],
+                "logs": [
+                    "access_control",
+                    "alerts",
+                    "alerts_platform",
+                    "apm",
+                    "cdp",
+                    "exports",
+                    "ml_inference",
+                    "signals",
+                    "tracing"
+                ],
+                "managed_warehouse": [
+                    "access_control",
+                    "data_modeling",
+                    "data_warehouse",
+                    "event_definitions",
+                    "warehouse_sources"
+                ],
+                "marketing_analytics": [
+                    "access_control",
+                    "actions",
+                    "analytics_platform",
+                    "cohorts",
+                    "data_tools",
+                    "event_definitions",
+                    "feature_flags",
+                    "warehouse_sources",
+                    "web_analytics"
+                ],
+                "mcp_analytics": ["access_control", "authorization", "dashboards", "event_definitions"],
+                "mcp_store": ["access_control", "authorization", "cdp"],
+                "messaging": ["access_control", "authorization", "cdp", "cohorts", "notifications", "workflows"],
+                "metrics": [
+                    "access_control",
+                    "alerts",
+                    "alerts_platform",
+                    "dashboards",
+                    "error_tracking",
+                    "exports",
+                    "product_analytics",
+                    "tasks"
+                ],
+                "notebooks": [
+                    "access_control",
+                    "authorization",
+                    "canvas",
+                    "dashboards",
+                    "data_modeling",
+                    "product_analytics",
+                    "tasks",
+                    "warehouse_sources"
+                ],
+                "notifications": ["access_control"],
+                "posthog_ai": ["access_control", "business_knowledge", "error_tracking", "logs", "signals", "tasks"],
+                "product_analytics": [
+                    "access_control",
+                    "actions",
+                    "alerts",
+                    "analytics_platform",
+                    "cohorts",
+                    "dashboards",
+                    "data_modeling",
+                    "data_tools",
+                    "endpoints",
+                    "event_definitions",
+                    "feature_flags",
+                    "marketing_analytics",
+                    "subscriptions",
+                    "warehouse_sources",
+                    "web_analytics"
+                ],
+                "product_tours": ["access_control", "approvals", "feature_flags", "surveys"],
+                "pulse": [
+                    "access_control",
+                    "ai_observability",
+                    "alerts",
+                    "annotations",
+                    "dashboards",
+                    "experiments",
+                    "feature_flags",
+                    "product_analytics",
+                    "subscriptions"
+                ],
+                "release": ["feature_flags", "product_analytics", "surveys", "workflows"],
+                "reminders": [
+                    "access_control",
+                    "dashboards",
+                    "experiments",
+                    "feature_flags",
+                    "notebooks",
+                    "notifications",
+                    "product_analytics",
+                    "surveys"
+                ],
+                "replay": ["access_control", "batch_exports"],
+                "replay_vision": [
+                    "access_control",
+                    "actions",
+                    "alerts",
+                    "alerts_platform",
+                    "authorization",
+                    "cdp",
+                    "cohorts",
+                    "dashboards",
+                    "event_definitions",
+                    "experiments",
+                    "exports",
+                    "feature_flags",
+                    "ml_inference",
+                    "notifications",
+                    "posthog_ai",
+                    "signals",
+                    "skills",
+                    "surveys",
+                    "tasks"
+                ],
+                "revenue_analytics": ["access_control", "data_modeling", "data_tools", "warehouse_sources"],
+                "review_hog": ["access_control", "engineering_analytics", "signals", "skills", "stamphog", "tasks"],
+                "signals": [
+                    "access_control",
+                    "actions",
+                    "alerts",
+                    "alerts_platform",
+                    "authorization",
+                    "business_knowledge",
+                    "cdp",
+                    "cohorts",
+                    "conversations",
+                    "customer_analytics",
+                    "dashboards",
+                    "data_catalog",
+                    "data_warehouse",
+                    "engineering_analytics",
+                    "error_tracking",
+                    "event_definitions",
+                    "experiments",
+                    "exports",
+                    "feature_flags",
+                    "mcp_store",
+                    "ml_inference",
+                    "notebooks",
+                    "notifications",
+                    "posthog_ai",
+                    "product_analytics",
+                    "replay_vision",
+                    "skills",
+                    "slack_app",
+                    "subscriptions",
+                    "surveys",
+                    "tasks",
+                    "warehouse_sources",
+                    "workflows"
+                ],
+                "skills": ["access_control", "ai_observability", "authorization", "signals", "tasks"],
+                "slack_app": [
+                    "access_control",
+                    "alerts",
+                    "canvas",
+                    "cdp",
+                    "cohorts",
+                    "commands",
+                    "conversations",
+                    "dashboards",
+                    "error_tracking",
+                    "experiments",
+                    "exports",
+                    "feature_flags",
+                    "mcp_store",
+                    "notebooks",
+                    "product_analytics",
+                    "release",
+                    "security",
+                    "signals",
+                    "subscriptions",
+                    "surveys",
+                    "tasks"
+                ],
+                "stamphog": ["access_control", "signals", "tasks", "workflows"],
+                "streamlit_apps": ["tasks"],
+                "subscriptions": [
+                    "access_control",
+                    "ai_observability",
+                    "annotations",
+                    "dashboards",
+                    "data_modeling",
+                    "event_definitions",
+                    "exports",
+                    "notifications",
+                    "posthog_ai",
+                    "product_analytics",
+                    "slack_app"
+                ],
+                "surveys": [
+                    "access_control",
+                    "actions",
+                    "approvals",
+                    "cohorts",
+                    "event_definitions",
+                    "exports",
+                    "feature_flags",
+                    "product_analytics",
+                    "product_tours"
+                ],
+                "tasks": [
+                    "access_control",
+                    "canvas",
+                    "cdp",
+                    "context_layer",
+                    "conversations",
+                    "error_tracking",
+                    "event_definitions",
+                    "exports",
+                    "feature_flags",
+                    "mcp_store",
+                    "posthog_ai",
+                    "security",
+                    "signals",
+                    "skills",
+                    "slack_app",
+                    "workflows"
+                ],
+                "today": [
+                    "access_control",
+                    "alerts",
+                    "authorization",
+                    "customer_analytics",
+                    "dashboards",
+                    "error_tracking",
+                    "experiments",
+                    "feature_flags",
+                    "highlights",
+                    "product_analytics",
+                    "signals",
+                    "subscriptions"
+                ],
+                "tracing": ["access_control", "alerts_platform", "authorization", "logs"],
+                "ui_customization": ["dashboards", "notebooks", "product_analytics"],
+                "warehouse_sources": [
+                    "access_control",
+                    "alerts",
+                    "alerts_platform",
+                    "batch_exports",
+                    "cdp",
+                    "data_modeling",
+                    "data_tools",
+                    "data_warehouse",
+                    "event_definitions",
+                    "managed_warehouse",
+                    "notifications",
+                    "revenue_analytics",
+                    "signals",
+                    "warehouse_sources_queue",
+                    "workflows"
+                ],
+                "warehouse_suggestions": [
+                    "access_control",
+                    "authorization",
+                    "cdp",
+                    "data_catalog",
+                    "data_modeling",
+                    "data_tools",
+                    "highlights",
+                    "notifications",
+                    "today",
+                    "warehouse_sources"
+                ],
+                "web_analytics": [
+                    "access_control",
+                    "actions",
+                    "aeo",
+                    "analytics_platform",
+                    "cohorts",
+                    "data_tools",
+                    "error_tracking",
+                    "event_definitions",
+                    "exports",
+                    "feature_flags",
+                    "highlights",
+                    "notifications",
+                    "product_analytics",
+                    "replay_vision",
+                    "tasks"
+                ],
+                "wizard": ["event_definitions", "security", "tasks", "warehouse_sources"],
+                "workflows": [
+                    "access_control",
+                    "actions",
+                    "authorization",
+                    "cdp",
+                    "cohorts",
+                    "customer_analytics",
+                    "early_access_features",
+                    "error_tracking",
+                    "event_definitions",
+                    "feature_flags",
+                    "highlights",
+                    "messaging",
+                    "ml_inference",
+                    "notifications",
+                    "replay_vision",
+                    "signals",
+                    "skills",
+                    "surveys",
+                    "tasks"
+                ]
+            }
+        },
+        "selection.postmono.json": {
+            "format": 1,
+            "status": "ok",
+            "reason": "",
+            "full_run": [],
+            "sees_cascades": true,
+            "subset": {
+                "core": [
+                    "ee/api/test/test_event_definition.py",
+                    "posthog/api/advanced_activity_logs/test_field_discovery.py",
+                    "posthog/api/advanced_activity_logs/test_filters.py",
+                    "posthog/api/advanced_activity_logs/test_json_tolerant_list_field.py",
+                    "posthog/api/advanced_activity_logs/test_ocsf.py",
+                    "posthog/api/advanced_activity_logs/test_pagination_ordering.py",
+                    "posthog/api/advanced_activity_logs/test_pagination_schema.py",
+                    "posthog/api/file_system/test/test_file_system.py",
+                    "posthog/api/file_system/test/test_file_system_concurrency.py",
+                    "posthog/api/file_system/test/test_file_system_shortcut.py",
+                    "posthog/api/file_system/test/test_home_folder.py",
+                    "posthog/api/file_system/test/test_ranked_search.py",
+                    "posthog/api/oauth/test_application.py",
+                    "posthog/api/oauth/test_cimd.py",
+                    "posthog/api/oauth/test_cimd_verification_check.py",
+                    "posthog/api/oauth/test_client_assertion.py",
+                    "posthog/api/oauth/test_client_auth.py",
+                    "posthog/api/oauth/test_client_name.py",
+                    "posthog/api/oauth/test_connected_apps.py",
+                    "posthog/api/oauth/test_dcr.py",
+                    "posthog/api/oauth/test_device.py",
+                    "posthog/api/oauth/test_ema_issuer.py",
+                    "posthog/api/oauth/test_logo_uri.py",
+                    "posthog/api/oauth/test_mcp_resource_scopes.py",
+                    "posthog/api/oauth/test_oauth_validator_fork.py",
+                    "posthog/api/oauth/test_provisioning_review_slack.py",
+                    "posthog/api/oauth/test_scope_reference.py",
+                    "posthog/api/oauth/test_step_up.py",
+                    "posthog/api/oauth/test_views.py",
+                    "posthog/api/scim/test/test_groups_api.py",
+                    "posthog/api/scim/test/test_scim_api.py",
+                    "posthog/api/scim/test/test_scim_legacy_records.py",
+                    "posthog/api/scim/test/test_scim_request_log.py",
+                    "posthog/api/scim/test/test_scim_utils.py",
+                    "posthog/api/scim/test/test_users_api.py",
+                    "posthog/api/test/notebooks/test_notebook.py",
+                    "posthog/api/test/notebooks/test_notebook_filtering.py",
+                    "posthog/api/test/rust_integration/test_cohort_generation.py",
+                    "posthog/api/test/rust_integration/test_flags.py",
+                    "posthog/api/test/test_activity_log.py",
+                    "posthog/api/test/test_alert_15_minute_interval.py",
+                    "posthog/api/test/test_alert_real_time_interval.py",
+                    "posthog/api/test/test_api_docs.py",
+                    "posthog/api/test/test_app_metrics2.py",
+                    "posthog/api/test/test_authentication.py",
+                    "posthog/api/test/test_bulk_deletion_disabled.py",
+                    "posthog/api/test/test_capture_internal.py",
+                    "posthog/api/test/test_cimd_verification_token.py",
+                    "posthog/api/test/test_circular_dependency_detection.py",
+                    "posthog/api/test/test_cli_auth.py",
+                    "posthog/api/test/test_cli_catalog.py",
+                    "posthog/api/test/test_code_based_verification.py",
+                    "posthog/api/test/test_cohort.py",
+                    "posthog/api/test/test_cohort_bytecode.py",
+                    "posthog/api/test/test_cohort_personhog.py",
+                    "posthog/api/test/test_cohort_warehouse_access_control.py",
+                    "posthog/api/test/test_column_configuration.py",
+                    "posthog/api/test/test_comment_slack_sync.py",
+                    "posthog/api/test/test_comments.py",
+                    "posthog/api/test/test_csp.py",
+                    "posthog/api/test/test_data_color_theme.py",
+                    "posthog/api/test/test_data_deletion_request.py",
+                    "posthog/api/test/test_dead_letter_queue.py",
+                    "posthog/api/test/test_debug_ch_queries.py",
+                    "posthog/api/test/test_documentation_enum_labels.py",
+                    "posthog/api/test/test_documentation_lint_hook.py",
+                    "posthog/api/test/test_element.py",
+                    "posthog/api/test/test_embedding_worker.py",
+                    "posthog/api/test/test_emoji_search.py",
+                    "posthog/api/test/test_environments_rewrite.py",
+                    "posthog/api/test/test_event.py",
+                    "posthog/api/test/test_event_definition.py",
+                    "posthog/api/test/test_event_definition_base.py",
+                    "posthog/api/test/test_event_definition_golang.py",
+                    "posthog/api/test/test_event_definition_python.py",
+                    "posthog/api/test/test_event_definition_typescript.py",
+                    "posthog/api/test/test_event_filter_config.py",
+                    "posthog/api/test/test_event_get_people.py",
+                    "posthog/api/test/test_file_system.py",
+                    "posthog/api/test/test_filterset_helpers.py",
+                    "posthog/api/test/test_flag_value.py",
+                    "posthog/api/test/test_flags_service.py",
+                    "posthog/api/test/test_github.py",
+                    "posthog/api/test/test_github_installation_webhook.py",
+                    "posthog/api/test/test_health_issue.py",
+                    "posthog/api/test/test_id_jag.py",
+                    "posthog/api/test/test_identity_provider_config.py",
+                    "posthog/api/test/test_ingestion_warnings.py",
+                    "posthog/api/test/test_ingestion_warnings_v2.py",
+                    "posthog/api/test/test_instance_settings.py",
+                    "posthog/api/test/test_instance_status.py",
+                    "posthog/api/test/test_integration.py",
+                    "posthog/api/test/test_integration_domain_serializers.py",
+                    "posthog/api/test/test_integration_push_tokens.py",
+                    "posthog/api/test/test_js_snippet.py",
+                    "posthog/api/test/test_leaked_key.py",
+                    "posthog/api/test/test_livestream.py",
+                    "posthog/api/test/test_llm_prompt.py",
+                    "posthog/api/test/test_log_entries.py",
+                    "posthog/api/test/test_materialized_column_activity_logging.py",
+                    "posthog/api/test/test_materialized_column_slot.py",
+                    "posthog/api/test/test_mixins.py",
+                    "posthog/api/test/test_my_notifications.py",
+                    "posthog/api/test/test_object_media_preview.py",
+                    "posthog/api/test/test_organization.py",
+                    "posthog/api/test/test_organization_domain.py",
+                    "posthog/api/test/test_organization_integration.py",
+                    "posthog/api/test/test_organization_invites.py",
+                    "posthog/api/test/test_organization_members.py",
+                    "posthog/api/test/test_organization_notification_locks.py",
+                    "posthog/api/test/test_organization_offboarding.py",
+                    "posthog/api/test/test_organization_personal_api_key.py",
+                    "posthog/api/test/test_pagination.py",
+                    "posthog/api/test/test_path_cleaning_validation.py",
+                    "posthog/api/test/test_person.py",
+                    "posthog/api/test/test_person_personhog.py",
+                    "posthog/api/test/test_personal_api_keys.py",
+                    "posthog/api/test/test_playwright_setup.py",
+                    "posthog/api/test/test_posthog_connection.py",
+                    "posthog/api/test/test_preflight.py",
+                    "posthog/api/test/test_product_enablement.py",
+                    "posthog/api/test/test_product_urls.py",
+                    "posthog/api/test/test_project.py",
+                    "posthog/api/test/test_project_secret_api_keys.py",
+                    "posthog/api/test/test_properties_timeline.py",
+                    "posthog/api/test/test_property_definition.py",
+                    "posthog/api/test/test_proxy_record.py",
+                    "posthog/api/test/test_proxy_record_diagnostics.py",
+                    "posthog/api/test/test_query.py",
+                    "posthog/api/test/test_query_kind_endpoint.py",
+                    "posthog/api/test/test_query_service.py",
+                    "posthog/api/test/test_query_validation_metrics.py",
+                    "posthog/api/test/test_quick_filters.py",
+                    "posthog/api/test/test_render_query.py",
+                    "posthog/api/test/test_report.py",
+                    "posthog/api/test/test_report_buffer.py",
+                    "posthog/api/test/test_resource_transfer.py",
+                    "posthog/api/test/test_role_external_reference.py",
+                    "posthog/api/test/test_routing.py",
+                    "posthog/api/test/test_schema_property_group.py",
+                    "posthog/api/test/test_scoped_related_fields.py",
+                    "posthog/api/test/test_sdk_health.py",
+                    "posthog/api/test/test_search.py",
+                    "posthog/api/test/test_search_match_type_mixin.py",
+                    "posthog/api/test/test_session.py",
+                    "posthog/api/test/test_share_password_api.py",
+                    "posthog/api/test/test_sharing.py",
+                    "posthog/api/test/test_sharing_access_token_security.py",
+                    "posthog/api/test/test_signup.py",
+                    "posthog/api/test/test_signup_demo.py",
+                    "posthog/api/test/test_site_app.py",
+                    "posthog/api/test/test_statement_timeout.py",
+                    "posthog/api/test/test_streaming.py",
+                    "posthog/api/test/test_tag_definition.py",
+                    "posthog/api/test/test_tagged_item.py",
+                    "posthog/api/test/test_taxonomic_search_intent.py",
+                    "posthog/api/test/test_team.py",
+                    "posthog/api/test/test_team_default_release_conditions.py",
+                    "posthog/api/test/test_team_deletion.py",
+                    "posthog/api/test/test_team_logs_config.py",
+                    "posthog/api/test/test_team_project_differential.py",
+                    "posthog/api/test/test_team_project_parity.py",
+                    "posthog/api/test/test_team_tracing_config.py",
+                    "posthog/api/test/test_terminal_netplay.py",
+                    "posthog/api/test/test_toolbar_hash_routing_repro.py",
+                    "posthog/api/test/test_toolbar_oauth_authorize.py",
+                    "posthog/api/test/test_toolbar_oauth_endpoint_auth.py",
+                    "posthog/api/test/test_toolbar_oauth_primitives.py",
+                    "posthog/api/test/test_two_factor_reset.py",
+                    "posthog/api/test/test_uploaded_media.py",
+                    "posthog/api/test/test_user.py",
+                    "posthog/api/test/test_user_auth_session.py",
+                    "posthog/api/test/test_user_facet_settings.py",
+                    "posthog/api/test/test_user_home_settings.py",
+                    "posthog/api/test/test_user_integration.py",
+                    "posthog/api/test/test_user_push_token.py",
+                    "posthog/api/test/test_utils.py",
+                    "posthog/api/test/test_web_vitals.py",
+                    "posthog/api/test/test_webauthn.py",
+                    "posthog/api/test/test_welcome.py",
+                    "posthog/api/wizard/test/test_http.py"
+                ]
+            },
+            "units": ["signals"]
+        }
+    },
+    "old": {
+        "ready": {
+            "units": ["signals"],
+            "suites": {
+                "django": {
+                    "core": [
+                        "ee/api/test/test_event_definition.py",
+                        "posthog/api/advanced_activity_logs/test_field_discovery.py",
+                        "posthog/api/advanced_activity_logs/test_filters.py",
+                        "posthog/api/advanced_activity_logs/test_json_tolerant_list_field.py",
+                        "posthog/api/advanced_activity_logs/test_ocsf.py",
+                        "posthog/api/advanced_activity_logs/test_pagination_ordering.py",
+                        "posthog/api/advanced_activity_logs/test_pagination_schema.py",
+                        "posthog/api/file_system/test/test_file_system.py",
+                        "posthog/api/file_system/test/test_file_system_concurrency.py",
+                        "posthog/api/file_system/test/test_file_system_shortcut.py",
+                        "posthog/api/file_system/test/test_home_folder.py",
+                        "posthog/api/file_system/test/test_ranked_search.py",
+                        "posthog/api/oauth/test_application.py",
+                        "posthog/api/oauth/test_cimd.py",
+                        "posthog/api/oauth/test_cimd_verification_check.py",
+                        "posthog/api/oauth/test_client_assertion.py",
+                        "posthog/api/oauth/test_client_auth.py",
+                        "posthog/api/oauth/test_client_name.py",
+                        "posthog/api/oauth/test_connected_apps.py",
+                        "posthog/api/oauth/test_dcr.py",
+                        "posthog/api/oauth/test_device.py",
+                        "posthog/api/oauth/test_ema_issuer.py",
+                        "posthog/api/oauth/test_logo_uri.py",
+                        "posthog/api/oauth/test_mcp_resource_scopes.py",
+                        "posthog/api/oauth/test_oauth_validator_fork.py",
+                        "posthog/api/oauth/test_provisioning_review_slack.py",
+                        "posthog/api/oauth/test_scope_reference.py",
+                        "posthog/api/oauth/test_step_up.py",
+                        "posthog/api/oauth/test_views.py",
+                        "posthog/api/scim/test/test_groups_api.py",
+                        "posthog/api/scim/test/test_scim_api.py",
+                        "posthog/api/scim/test/test_scim_legacy_records.py",
+                        "posthog/api/scim/test/test_scim_request_log.py",
+                        "posthog/api/scim/test/test_scim_utils.py",
+                        "posthog/api/scim/test/test_users_api.py",
+                        "posthog/api/test/notebooks/test_notebook.py",
+                        "posthog/api/test/notebooks/test_notebook_filtering.py",
+                        "posthog/api/test/rust_integration/test_cohort_generation.py",
+                        "posthog/api/test/rust_integration/test_flags.py",
+                        "posthog/api/test/test_activity_log.py",
+                        "posthog/api/test/test_alert_15_minute_interval.py",
+                        "posthog/api/test/test_alert_real_time_interval.py",
+                        "posthog/api/test/test_api_docs.py",
+                        "posthog/api/test/test_app_metrics2.py",
+                        "posthog/api/test/test_authentication.py",
+                        "posthog/api/test/test_bulk_deletion_disabled.py",
+                        "posthog/api/test/test_capture_internal.py",
+                        "posthog/api/test/test_cimd_verification_token.py",
+                        "posthog/api/test/test_circular_dependency_detection.py",
+                        "posthog/api/test/test_cli_auth.py",
+                        "posthog/api/test/test_cli_catalog.py",
+                        "posthog/api/test/test_code_based_verification.py",
+                        "posthog/api/test/test_cohort.py",
+                        "posthog/api/test/test_cohort_bytecode.py",
+                        "posthog/api/test/test_cohort_personhog.py",
+                        "posthog/api/test/test_cohort_warehouse_access_control.py",
+                        "posthog/api/test/test_column_configuration.py",
+                        "posthog/api/test/test_comment_slack_sync.py",
+                        "posthog/api/test/test_comments.py",
+                        "posthog/api/test/test_csp.py",
+                        "posthog/api/test/test_data_color_theme.py",
+                        "posthog/api/test/test_data_deletion_request.py",
+                        "posthog/api/test/test_dead_letter_queue.py",
+                        "posthog/api/test/test_debug_ch_queries.py",
+                        "posthog/api/test/test_documentation_enum_labels.py",
+                        "posthog/api/test/test_documentation_lint_hook.py",
+                        "posthog/api/test/test_element.py",
+                        "posthog/api/test/test_embedding_worker.py",
+                        "posthog/api/test/test_emoji_search.py",
+                        "posthog/api/test/test_environments_rewrite.py",
+                        "posthog/api/test/test_event.py",
+                        "posthog/api/test/test_event_definition.py",
+                        "posthog/api/test/test_event_definition_base.py",
+                        "posthog/api/test/test_event_definition_golang.py",
+                        "posthog/api/test/test_event_definition_python.py",
+                        "posthog/api/test/test_event_definition_typescript.py",
+                        "posthog/api/test/test_event_filter_config.py",
+                        "posthog/api/test/test_event_get_people.py",
+                        "posthog/api/test/test_file_system.py",
+                        "posthog/api/test/test_filterset_helpers.py",
+                        "posthog/api/test/test_flag_value.py",
+                        "posthog/api/test/test_flags_service.py",
+                        "posthog/api/test/test_github.py",
+                        "posthog/api/test/test_github_installation_webhook.py",
+                        "posthog/api/test/test_health_issue.py",
+                        "posthog/api/test/test_id_jag.py",
+                        "posthog/api/test/test_identity_provider_config.py",
+                        "posthog/api/test/test_ingestion_warnings.py",
+                        "posthog/api/test/test_ingestion_warnings_v2.py",
+                        "posthog/api/test/test_instance_settings.py",
+                        "posthog/api/test/test_instance_status.py",
+                        "posthog/api/test/test_integration.py",
+                        "posthog/api/test/test_integration_domain_serializers.py",
+                        "posthog/api/test/test_integration_push_tokens.py",
+                        "posthog/api/test/test_js_snippet.py",
+                        "posthog/api/test/test_leaked_key.py",
+                        "posthog/api/test/test_livestream.py",
+                        "posthog/api/test/test_llm_prompt.py",
+                        "posthog/api/test/test_log_entries.py",
+                        "posthog/api/test/test_materialized_column_activity_logging.py",
+                        "posthog/api/test/test_materialized_column_slot.py",
+                        "posthog/api/test/test_mixins.py",
+                        "posthog/api/test/test_my_notifications.py",
+                        "posthog/api/test/test_object_media_preview.py",
+                        "posthog/api/test/test_organization.py",
+                        "posthog/api/test/test_organization_domain.py",
+                        "posthog/api/test/test_organization_integration.py",
+                        "posthog/api/test/test_organization_invites.py",
+                        "posthog/api/test/test_organization_members.py",
+                        "posthog/api/test/test_organization_notification_locks.py",
+                        "posthog/api/test/test_organization_offboarding.py",
+                        "posthog/api/test/test_organization_personal_api_key.py",
+                        "posthog/api/test/test_pagination.py",
+                        "posthog/api/test/test_path_cleaning_validation.py",
+                        "posthog/api/test/test_person.py",
+                        "posthog/api/test/test_person_personhog.py",
+                        "posthog/api/test/test_personal_api_keys.py",
+                        "posthog/api/test/test_playwright_setup.py",
+                        "posthog/api/test/test_posthog_connection.py",
+                        "posthog/api/test/test_preflight.py",
+                        "posthog/api/test/test_product_enablement.py",
+                        "posthog/api/test/test_product_urls.py",
+                        "posthog/api/test/test_project.py",
+                        "posthog/api/test/test_project_secret_api_keys.py",
+                        "posthog/api/test/test_properties_timeline.py",
+                        "posthog/api/test/test_property_definition.py",
+                        "posthog/api/test/test_proxy_record.py",
+                        "posthog/api/test/test_proxy_record_diagnostics.py",
+                        "posthog/api/test/test_query.py",
+                        "posthog/api/test/test_query_kind_endpoint.py",
+                        "posthog/api/test/test_query_service.py",
+                        "posthog/api/test/test_query_validation_metrics.py",
+                        "posthog/api/test/test_quick_filters.py",
+                        "posthog/api/test/test_render_query.py",
+                        "posthog/api/test/test_report.py",
+                        "posthog/api/test/test_report_buffer.py",
+                        "posthog/api/test/test_resource_transfer.py",
+                        "posthog/api/test/test_role_external_reference.py",
+                        "posthog/api/test/test_routing.py",
+                        "posthog/api/test/test_schema_property_group.py",
+                        "posthog/api/test/test_scoped_related_fields.py",
+                        "posthog/api/test/test_sdk_health.py",
+                        "posthog/api/test/test_search.py",
+                        "posthog/api/test/test_search_match_type_mixin.py",
+                        "posthog/api/test/test_session.py",
+                        "posthog/api/test/test_share_password_api.py",
+                        "posthog/api/test/test_sharing.py",
+                        "posthog/api/test/test_sharing_access_token_security.py",
+                        "posthog/api/test/test_signup.py",
+                        "posthog/api/test/test_signup_demo.py",
+                        "posthog/api/test/test_site_app.py",
+                        "posthog/api/test/test_statement_timeout.py",
+                        "posthog/api/test/test_streaming.py",
+                        "posthog/api/test/test_tag_definition.py",
+                        "posthog/api/test/test_tagged_item.py",
+                        "posthog/api/test/test_taxonomic_search_intent.py",
+                        "posthog/api/test/test_team.py",
+                        "posthog/api/test/test_team_default_release_conditions.py",
+                        "posthog/api/test/test_team_deletion.py",
+                        "posthog/api/test/test_team_logs_config.py",
+                        "posthog/api/test/test_team_project_differential.py",
+                        "posthog/api/test/test_team_project_parity.py",
+                        "posthog/api/test/test_team_tracing_config.py",
+                        "posthog/api/test/test_terminal_netplay.py",
+                        "posthog/api/test/test_toolbar_hash_routing_repro.py",
+                        "posthog/api/test/test_toolbar_oauth_authorize.py",
+                        "posthog/api/test/test_toolbar_oauth_endpoint_auth.py",
+                        "posthog/api/test/test_toolbar_oauth_primitives.py",
+                        "posthog/api/test/test_two_factor_reset.py",
+                        "posthog/api/test/test_uploaded_media.py",
+                        "posthog/api/test/test_user.py",
+                        "posthog/api/test/test_user_auth_session.py",
+                        "posthog/api/test/test_user_facet_settings.py",
+                        "posthog/api/test/test_user_home_settings.py",
+                        "posthog/api/test/test_user_integration.py",
+                        "posthog/api/test/test_user_push_token.py",
+                        "posthog/api/test/test_utils.py",
+                        "posthog/api/test/test_web_vitals.py",
+                        "posthog/api/test/test_webauthn.py",
+                        "posthog/api/test/test_welcome.py",
+                        "posthog/api/wizard/test/test_http.py"
+                    ]
+                }
+            }
+        }
+    }
+}
