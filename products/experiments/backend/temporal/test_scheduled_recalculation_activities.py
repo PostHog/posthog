@@ -1,3 +1,4 @@
+import asyncio
 import dataclasses
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
@@ -6,13 +7,16 @@ from uuid import uuid4
 import pytest
 import time_machine
 from posthog.test.base import BaseTest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 from parameterized import parameterized
+from temporalio.exceptions import ApplicationError
+from temporalio.service import RPCError, RPCStatusCode
+from temporalio.testing import ActivityEnvironment
 
 from posthog.models.instance_setting import get_instance_setting, override_instance_config
 from posthog.models.scoping import team_scope
@@ -25,12 +29,18 @@ from products.experiments.backend.models.experiment import (
 )
 from products.experiments.backend.models.team_experiments_config import TeamExperimentsConfig
 from products.experiments.backend.recalculation.kill_switch import RECALCULATION_ENABLED_SETTING
-from products.experiments.backend.temporal.models import ScheduledRecalculationStartResult
+from products.experiments.backend.temporal.models import (
+    ScheduledRecalculationRunInputs,
+    ScheduledRecalculationStartResult,
+)
+from products.experiments.backend.temporal.recalculation.dispatch import metrics_recalculation_workflow_id
 from products.experiments.backend.temporal.scheduled_recalculation_activities import (
     SKIPPED_EVENT,
+    _ActiveRun,
     _check_experiment_exposures_sync,
     _discover_scheduled_recalculation_candidates_sync,
     _start_scheduled_recalculation_sync,
+    run_scheduled_recalculation,
 )
 from products.experiments.backend.temporal.scheduled_recalculation_logic import (
     SKIP_ACTIVE_RUN,
@@ -41,6 +51,7 @@ from products.experiments.backend.temporal.scheduled_recalculation_logic import 
     SKIP_NO_METRICS,
     SKIP_RECALCULATION_PAUSED,
     SKIP_RECENT_RUN,
+    SKIP_START_FAILED,
     SKIP_START_WINDOW_ELAPSED,
     SKIP_ZERO_ROLLOUT,
     ScheduledRecalculationDiscovery,
@@ -346,3 +357,201 @@ def test_start_picked_up_after_deadline_does_not_create_a_run(seconds_late):
     assert result.started is False
     assert result.skip_reason == SKIP_START_WINDOW_ELAPSED
     dispatch.assert_not_called()
+
+
+class _FakeTemporal:
+    """Temporal client stand-in: each result() call on any handle takes the next scripted outcome."""
+
+    def __init__(self, outcomes: list[str]) -> None:
+        self.outcomes = outcomes
+        self.polled: list[str] = []
+
+    def get_workflow_handle(self, workflow_id: str) -> "_FakeHandle":
+        return _FakeHandle(self, workflow_id)
+
+
+class _FakeHandle:
+    def __init__(self, temporal: _FakeTemporal, workflow_id: str) -> None:
+        self.temporal = temporal
+        self.workflow_id = workflow_id
+
+    async def result(self) -> None:
+        self.temporal.polled.append(self.workflow_id)
+        outcome = self.temporal.outcomes.pop(0)
+        if outcome == "not_found":
+            raise RPCError("workflow not found", RPCStatusCode.NOT_FOUND, b"")
+        if outcome == "unavailable":
+            raise RPCError("temporal unavailable", RPCStatusCode.UNAVAILABLE, b"")
+        if outcome == "running":
+            await asyncio.Event().wait()
+
+
+def _workflow(recalculation_id: str) -> str:
+    return metrics_recalculation_workflow_id(recalculation_id)
+
+
+_ATTEMPT_SCHEDULED_AT = datetime(2026, 12, 1, 6, 30, tzinfo=UTC)
+_IN_BUDGET = timedelta(minutes=30)
+
+_STARTED = ScheduledRecalculationStartResult(experiment_id=1, started=True, recalculation_id="started-run")
+_DISPATCH_UNCERTAIN = ScheduledRecalculationStartResult(
+    experiment_id=1, started=False, recalculation_id="started-run", skip_reason=SKIP_DISPATCH_UNCERTAIN
+)
+_START_FAILED = ScheduledRecalculationStartResult(experiment_id=1, started=False, skip_reason=SKIP_START_FAILED)
+
+
+def _active(recalculation_id: str, trigger: str = "scheduled", created_before_attempt: bool = True) -> _ActiveRun:
+    offset = timedelta(minutes=-5) if created_before_attempt else timedelta(seconds=5)
+    return _ActiveRun(recalculation_id=recalculation_id, trigger=trigger, created_at=_ATTEMPT_SCHEDULED_AT + offset)
+
+
+def _waited_on(recalculation_id: str) -> ScheduledRecalculationStartResult:
+    return ScheduledRecalculationStartResult(
+        experiment_id=1, started=False, recalculation_id=recalculation_id, skip_reason=SKIP_ACTIVE_RUN
+    )
+
+
+@pytest.mark.parametrize(
+    "attempt, active_runs, start_result, outcomes, wait_budget, expected, polled, failed_orphans",
+    [
+        pytest.param(1, [], _STARTED, ["closed"], _IN_BUDGET, _STARTED, ["started-run"], [], id="started_then_closed"),
+        pytest.param(
+            1,
+            [],
+            _DISPATCH_UNCERTAIN,
+            ["closed"],
+            _IN_BUDGET,
+            _DISPATCH_UNCERTAIN,
+            ["started-run"],
+            [],
+            id="dispatch_uncertain_run_started_then_closed",
+        ),
+        pytest.param(
+            1,
+            [],
+            _DISPATCH_UNCERTAIN,
+            ["not_found"],
+            _IN_BUDGET,
+            ApplicationError,
+            ["started-run"],
+            [],
+            id="dispatch_uncertain_never_started_retries",
+        ),
+        pytest.param(1, [], _START_FAILED, [], _IN_BUDGET, ApplicationError, [], [], id="start_failed_retries"),
+        pytest.param(
+            2,
+            [_active("active-run")],
+            None,
+            ["closed"],
+            _IN_BUDGET,
+            _waited_on("active-run"),
+            ["active-run"],
+            [],
+            id="retry_waits_on_the_active_run",
+        ),
+        pytest.param(
+            2,
+            [None],
+            _STARTED,
+            ["closed"],
+            _IN_BUDGET,
+            _STARTED,
+            ["started-run"],
+            [],
+            id="retry_without_a_run_starts_one",
+        ),
+        pytest.param(
+            1,
+            [],
+            _STARTED,
+            ["unavailable", "unavailable", "closed"],
+            _IN_BUDGET,
+            _STARTED,
+            ["started-run"] * 3,
+            [],
+            id="transient_error_keeps_waiting_until_closed",
+        ),
+        pytest.param(
+            2,
+            [_active("orphan-run")],
+            _STARTED,
+            ["not_found", "closed"],
+            _IN_BUDGET,
+            _STARTED,
+            ["orphan-run", "started-run"],
+            ["orphan-run"],
+            id="orphan_scheduled_row_failed_then_started",
+        ),
+        pytest.param(
+            2,
+            [_active("manual-run", trigger="manual")],
+            None,
+            ["not_found"],
+            _IN_BUDGET,
+            _waited_on("manual-run"),
+            ["manual-run"],
+            [],
+            id="manual_row_never_started_is_not_failed",
+        ),
+        pytest.param(
+            2,
+            [_active("fresh-run", created_before_attempt=False)],
+            None,
+            ["not_found"],
+            _IN_BUDGET,
+            _waited_on("fresh-run"),
+            ["fresh-run"],
+            [],
+            id="row_created_during_this_attempt_is_not_failed",
+        ),
+        pytest.param(
+            1,
+            [_active("started-run"), _active("started-run"), None],
+            _STARTED,
+            ["running", "running", "running"],
+            timedelta(0),
+            _STARTED,
+            ["started-run"] * 3,
+            [],
+            id="run_still_active_past_the_budget_keeps_waiting",
+        ),
+    ],
+)
+async def test_run_scheduled_recalculation_holds_the_slot_until_the_run_closes(
+    attempt: int,
+    active_runs: list[_ActiveRun | None],
+    start_result: ScheduledRecalculationStartResult | None,
+    outcomes: list[str],
+    wait_budget: timedelta,
+    expected: ScheduledRecalculationStartResult | type[Exception],
+    polled: list[str],
+    failed_orphans: list[str],
+) -> None:
+    temporal = _FakeTemporal(outcomes)
+    env = ActivityEnvironment()
+    env.info = dataclasses.replace(env.info, attempt=attempt, current_attempt_scheduled_time=_ATTEMPT_SCHEDULED_AT)
+    start = AsyncMock(return_value=start_result)
+    fail_orphan = AsyncMock()
+    with (
+        patch(f"{MODULE}.async_connect", AsyncMock(return_value=temporal)),
+        patch(f"{MODULE}._active_run_sync", AsyncMock(side_effect=active_runs)),
+        patch(f"{MODULE}._start_scheduled_recalculation_sync", start),
+        patch(f"{MODULE}._fail_never_dispatched_run_sync", fail_orphan),
+        patch(f"{MODULE}.RUN_WAIT_BUDGET", wait_budget),
+        patch(f"{MODULE}.RUN_POLL_INTERVAL", timedelta(milliseconds=50)),
+        patch(f"{MODULE}.RUN_OBSERVE_BACKOFF", timedelta(0)),
+    ):
+        run = env.run(run_scheduled_recalculation, ScheduledRecalculationRunInputs(experiment_id=1, hour=12))
+        if isinstance(expected, ScheduledRecalculationStartResult):
+            assert await asyncio.wait_for(run, timeout=5) == expected
+        else:
+            with pytest.raises(expected):
+                await asyncio.wait_for(run, timeout=5)
+
+    assert temporal.polled == [_workflow(recalculation_id) for recalculation_id in polled]
+    assert temporal.outcomes == []
+    if start_result is None:
+        start.assert_not_awaited()
+    else:
+        start.assert_awaited_once_with(1, 12)
+    assert [call.args[0] for call in fail_orphan.await_args_list] == failed_orphans
