@@ -279,7 +279,7 @@ def _flag_names_suffix(
     return _names_suffix([flag.name or flag.key for flag in visible], len(flags))
 
 
-def _viewable_experiments(
+def _visible_experiments(
     request: Request,
     user_access_control: Optional[UserAccessControl],
     experiments: tuple[ExperimentCohortReference, ...],
@@ -314,7 +314,7 @@ def _experiments_block(
     request: Request, user_access_control: Optional[UserAccessControl], cohort: Cohort
 ) -> dict[str, Any]:
     experiments = experiments_using_cohort(project_id=cohort.team.project_id, cohort_id=cohort.id)
-    visible = _viewable_experiments(request, user_access_control, experiments)
+    visible = _visible_experiments(request, user_access_control, experiments)
     page = [
         {"id": experiment.id, "name": experiment.name or "Unnamed"} for experiment in visible[:COHORT_USED_IN_PAGE_SIZE]
     ]
@@ -2614,7 +2614,7 @@ class CohortSerializer(SearchMatchTypeSerializerMixin, serializers.ModelSerializ
 
                 experiments = experiments_using_cohort(project_id=cohort.team.project_id, cohort_id=cohort.id)
                 if experiments:
-                    visible_experiments = _viewable_experiments(request, self._user_access_control(), experiments)
+                    visible_experiments = _visible_experiments(request, self._user_access_control(), experiments)
                     names = _names_suffix(
                         [experiment.name or "Unnamed" for experiment in visible_experiments], len(experiments)
                     )

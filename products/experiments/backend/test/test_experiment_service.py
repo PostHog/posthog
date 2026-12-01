@@ -3626,6 +3626,9 @@ class TestExperimentService(APIBaseTest):
             ("unarchive_by_patch_with_id_as_text", "unarchive_by_patch", "exposure_criteria", True, True),
             ("restore_by_patch", "restore_by_patch", "shared_metric", False, True),
             ("restore_from_file_system", "restore_from_file_system", "metric", False, True),
+            ("restore_archived_from_file_system", "restore_archived_from_file_system", "metric", False, True),
+            ("unarchive_by_patch_adding_the_cohort_to_a_metric", "unarchive_by_patch", "patched_metric", False, True),
+            ("unarchive_by_patch_linking_a_shared_metric", "unarchive_by_patch", "patched_shared_metric", False, True),
             ("launch", "launch", "metric", False, True),
             ("launch_by_patch", "launch_by_patch", "secondary_metric", False, True),
             ("live_cohort", "unarchive", "metric", False, False),
@@ -3653,40 +3656,55 @@ class TestExperimentService(APIBaseTest):
                 }
             },
             "shared_metric": {},
+            "patched_metric": {},
+            "patched_shared_metric": {},
         }
         kwargs = kwargs_by_place[place]
         create = self._create_launchable_experiment if path.startswith("launch") else self._create_ended_experiment
         experiment = create(name="Retired cohort test", feature_flag_key="retired-cohort-flag", **kwargs)
-        if place == "shared_metric":
+        patch_by_place: dict[str, dict[str, Any]] = {"patched_metric": {"metrics": [metric]}}
+        if place.endswith("shared_metric"):
             saved_metric = ExperimentSavedMetric.objects.create(team=self.team, name="Shared", query=metric)
-            ExperimentToSavedMetric.objects.create(
-                experiment=experiment, saved_metric=saved_metric, metadata={"type": "primary"}
-            )
+            link = {"id": saved_metric.id, "metadata": {"type": "primary"}}
+            if place == "shared_metric":
+                ExperimentToSavedMetric.objects.create(
+                    experiment=experiment, saved_metric=saved_metric, metadata=link["metadata"]
+                )
+            patch_by_place["patched_shared_metric"] = {"saved_metrics_ids": [link]}
         service = self._service()
-        if path.startswith("unarchive"):
+        if path.startswith("unarchive") or path == "restore_archived_from_file_system":
             service.archive_experiment(experiment)
         if path.startswith("restore"):
             Experiment.objects.filter(pk=experiment.pk).update(deleted=True)
             experiment.refresh_from_db()
         Cohort.objects.filter(pk=cohort.pk).update(deleted=cohort_deleted)
         before = (experiment.archived, experiment.deleted, experiment.start_date)
-        call = {
-            "unarchive": lambda: service.unarchive_experiment(experiment),
-            "unarchive_by_patch": lambda: service.update_experiment(experiment, {"archived": False}),
-            "restore_by_patch": lambda: service.update_experiment(experiment, {"deleted": False}),
-            "restore_from_file_system": lambda: undo_delete(
+
+        def restore_from_file_system() -> None:
+            undo_delete(
                 type_string="experiment",
                 ref=str(experiment.id),
                 user=self.user,
                 team=self.team,
                 organization=self.organization,
+            )
+
+        call = {
+            "unarchive": lambda: service.unarchive_experiment(experiment),
+            "unarchive_by_patch": lambda: service.update_experiment(
+                experiment, {"archived": False, **patch_by_place.get(place, {})}
             ),
+            "restore_by_patch": lambda: service.update_experiment(experiment, {"deleted": False}),
+            "restore_from_file_system": restore_from_file_system,
+            "restore_archived_from_file_system": restore_from_file_system,
             "launch": lambda: service.launch_experiment(experiment),
             "launch_by_patch": lambda: service.update_experiment(experiment, {"start_date": timezone.now()}),
         }[path]
 
-        if not cohort_deleted:
-            assert call().archived is False
+        if not cohort_deleted or path == "restore_archived_from_file_system":
+            call()
+            experiment.refresh_from_db()
+            assert (experiment.archived, experiment.deleted) == (path == "restore_archived_from_file_system", False)
             return
         with self.assertRaises(ValidationError) as ctx:
             call()

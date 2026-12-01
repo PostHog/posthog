@@ -23,7 +23,11 @@ def cohort_ids(documents: Iterable[Any]) -> set[int]:
 
 
 def _cohort_id(value: Any) -> int | None:
-    if isinstance(value, str) and value.isdigit():
+    # The values that COHORT_FILTER_JSONPATH matches, so the delete check and the lifecycle checks find the same
+    # references: a number equal to the id, or the id as a decimal string without a leading zero.
+    if isinstance(value, float) and value.is_integer():
+        value = int(value)
+    elif isinstance(value, str) and value.isascii() and value.isdigit() and value == str(int(value)):
         value = int(value)
     # Cohort ids fit the 32-bit primary key, and a larger number would make the cohort lookup fail.
     if isinstance(value, int) and not isinstance(value, bool) and 0 < value < 2**31:

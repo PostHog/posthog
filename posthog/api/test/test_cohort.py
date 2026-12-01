@@ -8271,12 +8271,30 @@ class TestCohortUsedIn(ClickhouseTestMixin, APIBaseTest):
                 }
             },
         )
+        other_flag = FeatureFlag.objects.create(team=other_team, key="other-project-experiment-flag")
+        create_experiment(
+            team_id=other_team.id,
+            feature_flag_id=other_flag.id,
+            name="Other project experiment",
+            metrics=[
+                {
+                    "kind": "ExperimentMetric",
+                    "metric_type": "mean",
+                    "source": {
+                        "kind": "EventsNode",
+                        "event": "purchase",
+                        "properties": [{"key": "id", "type": "cohort", "value": cohort_id}],
+                    },
+                }
+            ],
+        )
 
         response = self.client.get(f"/api/projects/{self.team.id}/cohorts/{cohort_id}/used_in")
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         data = response.json()
         self.assertEqual(data["feature_flags"], {"results": [], "total": 0, "has_more": False, "hidden": 0})
         self.assertEqual(data["cohorts"], {"results": [], "total": 0, "has_more": False, "hidden": 0})
+        self.assertEqual(data["experiments"], {"results": [], "total": 0, "has_more": False, "hidden": 0})
 
     @patch("posthog.api.cohort.report_user_action")
     @patch("posthog.tasks.calculate_cohort.calculate_cohort_ch.delay")
