@@ -12,7 +12,7 @@ import { ChartSkeleton } from '../dashboard/ChartSkeleton'
 import { ChartTooltip } from '../dashboard/ChartTooltip'
 import { formatNumber } from '../dashboard/formatters'
 import { ShareBarChart, type ShareBarRow } from '../dashboard/ShareBarChart'
-import { type BucketedFacetRow, buildShareSeries, type ShareSeries } from './leaderboardShares'
+import { type BucketedFacetRow, buildShareSeries, groupShareSeries, type ShareSeries } from './leaderboardShares'
 import { LoadErrorMessage } from './LoadErrorMessage'
 import { NoDataMessage } from './NoDataMessage'
 import { ShareOverTimeChart, type ShareOverTimeSeries } from './ShareOverTimeChart'
@@ -61,12 +61,14 @@ export function ShareWidget({
     labelOf = (label) => label,
     iconOf,
     brandColorOf,
+    groupOf,
     onSelect,
     onSelectOther,
     onSelectUnknown,
     unknownLabel = UNKNOWN,
     setupEmptyState,
     sensitive = false,
+    defaultView = 'over-time',
 }: {
     title: string
     description?: ReactNode
@@ -82,6 +84,8 @@ export function ShareWidget({
     iconOf?: (label: string) => ReactNode
     /** Colors a named row, such as by its AI lab. Rows it leaves undefined take the palette color for their rank. */
     brandColorOf?: (label: string) => string | undefined
+    /** Groups named rows that share a color family, such as an AI lab, so they stack next to each other over time. */
+    groupOf?: (label: string) => string | undefined
     /** Makes each named row clickable. Receives the clicked label and every named label, in order. */
     onSelect?: (label: string, labels: string[]) => void
     /** Makes the server's own "Other" row clickable, such as for unrecognized harnesses. */
@@ -92,8 +96,10 @@ export function ShareWidget({
     setupEmptyState?: ReactNode
     /** Keeps the row labels, such as people's emails, out of session replay. */
     sensitive?: boolean
+    /** The view the card opens on. */
+    defaultView?: ShareView
 }): JSX.Element {
-    const [view, setView] = useState<ShareView>('over-time')
+    const [view, setView] = useState<ShareView>(defaultView)
     const [expanded, setExpanded] = useState(false)
 
     const { named, other, unknown } = useMemo(() => {
@@ -159,13 +165,15 @@ export function ShareWidget({
     )
     const overTimeSeries = useMemo<ShareOverTimeSeries[]>(
         () =>
-            folded.map((s) => ({
+            groupShareSeries(folded, (label) =>
+                label === OTHER || label === UNKNOWN ? undefined : groupOf?.(label)
+            ).map((s) => ({
                 key: s.label,
                 label: s.label === UNKNOWN ? unknownLabel : s.label === OTHER ? s.label : labelOf(s.label),
                 color: colorOf(s.label),
                 data: s.data,
             })),
-        [folded, colorOf, labelOf, unknownLabel]
+        [folded, groupOf, colorOf, labelOf, unknownLabel]
     )
 
     return (

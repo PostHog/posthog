@@ -23,7 +23,7 @@ import { McpDateFilter } from '../components/McpDateFilter'
 import { MCPDetailDrawer } from '../components/MCPDetailDrawer'
 import { McpSharedFilters } from '../components/McpSharedFilters'
 import { HarnessLogo } from '../dashboard/harness'
-import { harnessColor } from '../dashboard/harnessRegistry'
+import { harnessBrand, harnessColor } from '../dashboard/harnessRegistry'
 import { KpiTiles } from '../dashboard/KpiTiles'
 import { type ErrorRanking, ToolErrorRateChart } from '../dashboard/ToolErrorRateChart'
 import { ToolLatencyChart } from '../dashboard/ToolLatencyChart'
@@ -62,6 +62,10 @@ const isCurrentProtocol = (version: string): boolean =>
 
 const protocolLabel = (version: string): string => (isCurrentProtocol(version) ? `${version} (current)` : version)
 const modelIcon = (model: string): JSX.Element => <BrandMark name={labMark(modelLab(model))} />
+const modelLabGroup = (model: string): string | undefined => {
+    const lab = modelLab(model)
+    return lab === 'Other' ? undefined : lab
+}
 const harnessIcon = (harness: string): JSX.Element => <HarnessLogo category={harness} />
 
 type FilterChange = Parameters<typeof mcpTabUrlWithFilter>[2]
@@ -226,6 +230,7 @@ export function MCPAnalyticsLeaderboardHome(): JSX.Element {
                         failed={failedFacet('model')}
                         iconOf={modelIcon}
                         brandColorOf={modelColorOf}
+                        groupOf={modelLabGroup}
                         onSelect={(model) => openActivity({ facets: { models: [model] } })}
                         onSelectOther={(models) => openActivity({ facets: { models } })}
                         onSelectUnknown={() => openActivity(notSetFilter('$mcp_llm_model'))}
@@ -248,6 +253,7 @@ export function MCPAnalyticsLeaderboardHome(): JSX.Element {
                         failed={failedFacet('harness')}
                         iconOf={harnessIcon}
                         brandColorOf={harnessColorOf}
+                        groupOf={harnessBrand}
                         unknownLabel="Unidentified client"
                         onSelect={(harness) => openActivity({ facets: { harnesses: [harness] } })}
                         onSelectOther={(harnesses) => openActivity({ facets: { harnesses } })}
@@ -296,6 +302,7 @@ export function MCPAnalyticsLeaderboardHome(): JSX.Element {
                         dataAttr="mcp-dashboard-user-share"
                         unknownLabel="Anonymous"
                         sensitive
+                        defaultView="bars"
                         setupEmptyState={
                             usersAnonymous ? (
                                 <InstrumentationEmptyState

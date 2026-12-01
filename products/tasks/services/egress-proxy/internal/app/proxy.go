@@ -34,15 +34,16 @@ func (s *proxyState) close() {
 }
 
 type Proxy struct {
-	config  ProxyConfig
-	state   atomic.Pointer[proxyState]
-	audit   *telemetry.Audit
-	metrics *telemetry.Metrics
-	limits  *requestLimits
+	config    ProxyConfig
+	state     atomic.Pointer[proxyState]
+	audit     *telemetry.Audit
+	metrics   *telemetry.Metrics
+	limits    *requestLimits
+	gitLimits *gitTransferLimits
 }
 
 func NewProxy(config ProxyConfig, audit *telemetry.Audit, metrics *telemetry.Metrics) (*Proxy, error) {
-	p := &Proxy{config: config, audit: audit, metrics: metrics, limits: newRequestLimits(config.CacheEntries)}
+	p := &Proxy{config: config, audit: audit, metrics: metrics, limits: newRequestLimits(config.CacheEntries), gitLimits: newGitTransferLimits()}
 	if err := p.Reload(); err != nil {
 		return nil, err
 	}
@@ -99,6 +100,7 @@ func (p *Proxy) Reload() error {
 	}
 	cache, err := registry.NewCache(registry.CacheConfig{
 		Lookup: client.Lookup, MaxEntries: p.config.CacheEntries, MaxConcurrentLookups: p.config.CacheLookups,
+		RefreshBeforeExpiry: 2 * time.Duration(p.config.LookupTimeoutSeconds) * time.Second,
 	})
 	if err != nil {
 		return err
@@ -117,7 +119,7 @@ func (p *Proxy) Reload() error {
 	}}
 	if p.config.GitRead != nil {
 		state.git, state.gitTransports, err = newGitRead(*p.config.GitRead, p.config.RegistryRegion,
-			time.Duration(p.config.LookupTimeoutSeconds)*time.Second, p.config.requestTimeout(), expirations)
+			time.Duration(p.config.LookupTimeoutSeconds)*time.Second, expirations, p.authorize)
 		if err != nil {
 			state.close()
 			return err
@@ -177,9 +179,26 @@ func auditRequestID() string {
 	return hex.EncodeToString(id[:])
 }
 
+func (p *Proxy) authorize(r *http.Request) (identity.Authorization, error) {
+	state := p.state.Load()
+	if !certificateActive(state.tls.Certificates[0].Leaf) {
+		return identity.Authorization{}, identity.ErrUnavailable
+	}
+	authorization, err := state.verifier.Authorize(currentPeer(r, state.tls.ClientCAs))
+	if expiry := state.tls.Certificates[0].Leaf.NotAfter; expiry.Before(authorization.ExpiresAt) {
+		authorization.ExpiresAt = expiry
+	}
+	return authorization, err
+}
+
 func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	started := time.Now()
-	r, cancel := boundedRequest(w, r, p.config.requestTimeout())
+	gitRoute := p.config.GitRead != nil && strings.HasPrefix(r.URL.Path, "/v1/git/")
+	budget := p.config.requestTimeout()
+	if gitRoute {
+		budget = p.config.GitRead.requestTimeout()
+	}
+	r, cancel := boundedRequest(w, r, budget)
 	defer cancel()
 	ctx := r.Context()
 	relayKey := ""
@@ -210,7 +229,11 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	record, ok := p.audit.TryReserve()
 	if !ok {
 		p.metrics.Request("audit_unavailable", time.Since(started))
-		http.Error(w, "audit unavailable", http.StatusServiceUnavailable)
+		if gitRoute {
+			rejectGit(w, r, http.StatusServiceUnavailable)
+		} else {
+			http.Error(w, "audit unavailable", http.StatusServiceUnavailable)
+		}
 		return
 	}
 	event := telemetry.Event{RequestID: auditRequestID(), RelayKeySHA256: relayKey, Operation: "unknown", Outcome: "denied", Status: http.StatusUnauthorized}
@@ -225,14 +248,13 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		p.metrics.Request(event.Outcome, time.Since(started))
 	}()
 	state := p.state.Load()
-	gitRoute := state.git != nil && strings.HasPrefix(r.URL.Path, "/v1/git/")
 	if gitRoute && len(r.Header.Values("Authorization")) == 1 {
 		if username, capability, ok := r.BasicAuth(); ok && username == "egress" && capability != "" && len(capability) <= 8192 {
 			r = r.Clone(r.Context())
 			r.Header.Set("Authorization", "Bearer "+capability)
 		}
 	}
-	registration, err := state.verifier.Authorize(currentPeer(r, state.tls.ClientCAs))
+	registration, err := p.authorize(r)
 	if errors.Is(err, identity.ErrUnavailable) || !certificateActive(state.tls.Certificates[0].Leaf) {
 		event.Outcome, event.Status = "unavailable", http.StatusServiceUnavailable
 	} else if err == nil {
@@ -240,6 +262,16 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		event.ActorID, event.ActorEpoch = registration.ActorID, registration.ActorEpoch
 		if gitRoute {
 			admitted = true
+			release, allowed := p.gitLimits.admit(registration.Registration)
+			if !allowed {
+				event.Operation, event.Outcome, event.Status = "git_read", "concurrency_limited", http.StatusTooManyRequests
+				record.Emit(event)
+				w.Header().Set("Retry-After", "1")
+				w.Header().Set("Cache-Control", "no-store")
+				rejectGit(w, r, event.Status)
+				return
+			}
+			defer release()
 			serveGit(w, r, state.git, registration, record, &event)
 			return
 		}
@@ -266,5 +298,9 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("WWW-Authenticate", `Basic realm="agent-egress"`)
 	}
 	w.Header().Set("Cache-Control", "no-store")
+	if gitRoute {
+		rejectGit(w, r, event.Status)
+		return
+	}
 	w.WriteHeader(event.Status)
 }

@@ -15,8 +15,9 @@ activities feed is newest-first and pages backwards through history via `count` 
 (params absent from the OpenAPI spec but used by the official Platform.sh PHP client and CLI, which
 page by setting `starts_at` to the oldest `created_at` seen and dedupe by id).
 
-Fan-out: organizations -> projects/subscriptions/members/invoices/usage records, organizations ->
-projects -> environments/activities, and organizations -> projects -> environments -> deployments.
+Fan-out: organizations -> projects/subscriptions/members/invoices/usage records/teams,
+organizations -> teams -> team members, organizations -> projects -> environments/activities/domains,
+and organizations -> projects -> environments -> deployments/backups/routes.
 Resume state checkpoints the current organizations page URL after all its children are processed;
 a resumed run re-fans that page and merge dedupes on the primary key.
 """
@@ -209,11 +210,18 @@ class PlatformShClient:
         return response
 
 
-def _build_url(api_base: str, path: str, page_size: int | None, page_size_param: str = "page[size]") -> str:
-    url = f"{api_base}{path}"
+def _build_url(
+    api_base: str,
+    path: str,
+    page_size: int | None,
+    page_size_param: str = "page[size]",
+    params: dict[str, str] | None = None,
+) -> str:
+    query: dict[str, Any] = dict(params or {})
     if page_size is not None:
-        return f"{url}?{urlencode({page_size_param: page_size})}"
-    return url
+        query[page_size_param] = page_size
+    url = f"{api_base}{path}"
+    return f"{url}?{urlencode(query)}" if query else url
 
 
 def _next_link(body: dict[str, Any], current_url: str, client: PlatformShClient) -> str | None:
@@ -387,14 +395,13 @@ def _iter_project_activities(
         starts_at = min(row["created_at"] for row in new_rows)
 
 
-def _iter_environment_deployments(
+def _iter_environment_children(
     client: PlatformShClient,
     environment: dict[str, Any],
     logger: FilteringBoundLogger,
     config: PlatformShEndpointConfig,
 ) -> Iterator[list[dict[str, Any]]]:
-    # Inactive environments run nothing, so there is no deployment to report.
-    if environment.get("status") == "inactive":
+    if config.skip_inactive_environments and environment.get("status") == "inactive":
         return
     # Environment ids are Git branch names and can contain "/".
     url = client.api_base + config.path.format(
@@ -405,7 +412,7 @@ def _iter_environment_deployments(
     except requests.HTTPError as e:
         # The environment was deleted after the environments list was read.
         if e.response is not None and e.response.status_code == 404:
-            logger.debug(f"Platform.sh: no deployments for environment {environment['id']}, skipping")
+            logger.debug(f"Platform.sh: no {config.name} for environment {environment['id']}, skipping")
             return
         raise
     if isinstance(data, list) and data:
@@ -424,7 +431,7 @@ def _iter_project_children(
         environments_config = PLATFORM_SH_ENDPOINTS["environments"]
         for environments in _iter_project_children(client, project, logger, environments_config, cutoff=None):
             for environment in environments:
-                yield from _iter_environment_deployments(client, environment, logger, config)
+                yield from _iter_environment_children(client, environment, logger, config)
         return
 
     if config.name == "activities":
@@ -432,13 +439,55 @@ def _iter_project_children(
             client, project_id, logger, config, cutoff
         )
     else:
-        # Environments: a single unpaginated bare-array GET per project.
+        # Environments and domains: a single unpaginated bare-array GET per project.
         url = f"{client.api_base}{config.path.format(project_id=project_id)}"
         data = client.get(url).json()
         raw_batches = iter([data] if isinstance(data, list) and data else [])
 
     for batch in raw_batches:
         yield _clean_rows(_inject_parent_fields(batch, project, config.include_parent_fields), config)
+
+
+def _iter_organization_children(
+    client: PlatformShClient,
+    org: dict[str, Any],
+    endpoint: str,
+    config: PlatformShEndpointConfig,
+) -> Iterator[list[dict[str, Any]]]:
+    params = {config.organization_filter_param: org["id"]} if config.organization_filter_param else None
+    child_url = _build_url(
+        client.api_base, config.path.format(organization_id=org["id"]), config.page_size, params=params
+    )
+    for child_items, _ in _iter_envelope_pages(
+        client,
+        child_url,
+        max_pages=config.max_pages_per_parent,
+        page_cap_context={"organization_id": org["id"], "endpoint": endpoint},
+        items_key=config.items_key,
+        page_number_param=config.page_number_param,
+    ):
+        if config.organization_filter_param:
+            child_items = [item for item in child_items if item.get("organization_id") == org["id"]]
+            if not child_items:
+                continue
+        yield _clean_rows(_inject_parent_fields(child_items, org, config.include_parent_fields), config)
+
+
+def _iter_team_children(
+    client: PlatformShClient,
+    team: dict[str, Any],
+    endpoint: str,
+    config: PlatformShEndpointConfig,
+) -> Iterator[list[dict[str, Any]]]:
+    child_url = _build_url(client.api_base, config.path.format(team_id=quote(team["id"], safe="")), config.page_size)
+    for child_items, _ in _iter_envelope_pages(
+        client,
+        child_url,
+        max_pages=config.max_pages_per_parent,
+        page_cap_context={"team_id": team["id"], "endpoint": endpoint},
+        items_key=config.items_key,
+    ):
+        yield _clean_rows(_inject_parent_fields(child_items, team, config.include_parent_fields), config)
 
 
 def get_rows(
@@ -495,17 +544,12 @@ def get_rows(
     for orgs, org_page_url in _iter_envelope_pages(client, list_url):
         for org in orgs:
             if config.fan_out_parent == "organizations":
-                child_url = _build_url(client.api_base, config.path.format(organization_id=org["id"]), config.page_size)
-                for child_items, _ in _iter_envelope_pages(
-                    client,
-                    child_url,
-                    max_pages=config.max_pages_per_parent,
-                    page_cap_context={"organization_id": org["id"], "endpoint": endpoint},
-                    items_key=config.items_key,
-                    page_number_param=config.page_number_param,
-                ):
-                    yield _clean_rows(_inject_parent_fields(child_items, org, config.include_parent_fields), config)
-            else:  # children of projects (environments, activities, deployments)
+                yield from _iter_organization_children(client, org, endpoint, config)
+            elif config.fan_out_parent == "teams":
+                for teams in _iter_organization_children(client, org, endpoint, PLATFORM_SH_ENDPOINTS["teams"]):
+                    for team in teams:
+                        yield from _iter_team_children(client, team, endpoint, config)
+            else:  # children of projects (environments, activities, domains) and of environments
                 projects_config = PLATFORM_SH_ENDPOINTS["projects"]
                 projects_url = _build_url(
                     client.api_base,

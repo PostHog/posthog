@@ -107,6 +107,7 @@ NOT_CHECKABLE: dict[str, str] = {
     "GcpCloudBilling": "no-request",
     "Ghost": "no-request",
     "Github": "no-request",
+    "GoogleAdMob": "database",
     "GoogleAds": "driver",
     "GoogleAnalytics": "database",
     "GoogleCloudStorage": "schemas",
@@ -114,6 +115,7 @@ NOT_CHECKABLE: dict[str, str] = {
     "GoogleSearchConsole": "database",
     "GoogleSheets": "schemas",
     "GrafanaIRM": "no-request",
+    "Hasura": "schemas",
     "Hatchet": "no-request",
     "HelpScout": "database",
     "Hubspot": "database",
@@ -140,6 +142,7 @@ NOT_CHECKABLE: dict[str, str] = {
     "PlanetScalePostgres": "driver",
     "Postgres": "driver",
     "ProofpointTap": "no-request",
+    "R2DataCatalog": "schemas",
     "RedditAds": "database",
     "Redshift": "driver",
     "SFTP": "schemas",
@@ -510,6 +513,13 @@ def test_allowlists_name_only_extracting_sources(allowlist: dict[str, Any]) -> N
         (
             "Persona",
             "Persona API not enabled for this account: Workflows API is not enabled, url=https://api.withpersona.com/api/v1/workflow-runs",
+        ),
+        # A Stripe account on a custom plan without billing credit grants in live mode, matched on
+        # the stable phrase, ignoring the request id prefix.
+        (
+            "Stripe",
+            "Request req_abc123: Your custom plan does not include billing credit grants in livemode. "
+            "Contact the sales team at https://stripe.com/contact/sales to upgrade your plan.",
         ),
     ],
 )
