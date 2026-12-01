@@ -1317,7 +1317,7 @@ export interface PRCostSummaryApi {
     /** Billable CI minutes: each costed (self-hosted) job's elapsed time, summed. Parallel jobs add up, so this is compute time spent, not wall-clock run duration. */
     billable_minutes: number
     /**
-     * Estimated dollar cost (sum of per-job estimates: elapsed x tier multiplier x reference rate). Null when no job was costable.
+     * Estimated dollar cost, summed over jobs. A GitHub Actions job is priced per runner minute and tier, and a Depot CI job per vCPU-second. Null when no job was costable.
      * @nullable
      */
     estimated_cost_usd: number | null
