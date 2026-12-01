@@ -172,7 +172,7 @@ def _query_merge_median_series(
     )
     response = curated.run(sql, query_type=query_type, placeholders=placeholders)
     p50_by_bucket = {
-        normalize_bucket(bucket_start, granularity): (opt_float(p50) if (n or 0) > 0 else None)
+        normalize_bucket(bucket_start, granularity, date_from.tzinfo): (opt_float(p50) if (n or 0) > 0 else None)
         for bucket_start, p50, n in response.results or []
     }
     return [(bucket, p50_by_bucket.get(bucket)) for bucket in window_buckets(date_from, date_to, granularity)]
@@ -201,7 +201,7 @@ def query_success_rate_series(
     )
     response = curated.run(sql, query_type="engineering_analytics.success_rate_series", placeholders=placeholders)
     rate_by_bucket = {
-        normalize_bucket(bucket_start, granularity): opt_float(success_rate)
+        normalize_bucket(bucket_start, granularity, date_from.tzinfo): opt_float(success_rate)
         for bucket_start, success_rate in response.results or []
     }
     return [
@@ -273,7 +273,7 @@ def query_revert_share_series(
     )
     response = curated.run(sql, query_type="engineering_analytics.revert_share_series", placeholders=placeholders)
     counts_by_bucket = {
-        normalize_bucket(bucket_start, granularity): (int(merged or 0), int(reverting or 0))
+        normalize_bucket(bucket_start, granularity, date_from.tzinfo): (int(merged or 0), int(reverting or 0))
         for bucket_start, merged, reverting in response.results or []
     }
     buckets: list[RevertShareBucket] = []

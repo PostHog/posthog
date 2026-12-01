@@ -5,6 +5,7 @@ from functools import partial
 from itertools import count
 from types import SimpleNamespace
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import pytest
 from posthog.test.base import BaseTest
@@ -237,29 +238,49 @@ class TestCostPerMergeSeries(SimpleTestCase):
         by_day = {bucket.bucket_start: bucket for bucket in buckets}
 
         # estimated_cost_usd and merges are per bucket, but the ratio covers the trailing 7 days.
-        assert by_day[datetime(2026, 6, 2)].estimated_cost_usd == pytest.approx(0.016)
-        assert by_day[datetime(2026, 6, 2)].merges == 4
-        assert by_day[datetime(2026, 6, 2)].cost_per_merge_usd == pytest.approx(0.016 / 4)
-        assert by_day[datetime(2026, 6, 3)].cost_per_merge_usd == pytest.approx((0.016 + 0.008) / 6)
+        assert by_day[datetime(2026, 6, 2, tzinfo=UTC)].estimated_cost_usd == pytest.approx(0.016)
+        assert by_day[datetime(2026, 6, 2, tzinfo=UTC)].merges == 4
+        assert by_day[datetime(2026, 6, 2, tzinfo=UTC)].cost_per_merge_usd == pytest.approx(0.016 / 4)
+        assert by_day[datetime(2026, 6, 3, tzinfo=UTC)].cost_per_merge_usd == pytest.approx((0.016 + 0.008) / 6)
 
-        assert by_day[datetime(2026, 6, 5)].estimated_cost_usd is None
-        assert by_day[datetime(2026, 6, 5)].merges == 3
-        assert by_day[datetime(2026, 6, 5)].cost_per_merge_usd == pytest.approx((0.016 + 0.008) / 9)
+        assert by_day[datetime(2026, 6, 5, tzinfo=UTC)].estimated_cost_usd is None
+        assert by_day[datetime(2026, 6, 5, tzinfo=UTC)].merges == 3
+        assert by_day[datetime(2026, 6, 5, tzinfo=UTC)].cost_per_merge_usd == pytest.approx((0.016 + 0.008) / 9)
 
-        assert by_day[datetime(2026, 6, 6)].estimated_cost_usd == pytest.approx(0.016)
-        assert by_day[datetime(2026, 6, 6)].merges == 0
-        assert by_day[datetime(2026, 6, 6)].cost_per_merge_usd == pytest.approx((0.016 + 0.008 + 0.016) / 9)
+        assert by_day[datetime(2026, 6, 6, tzinfo=UTC)].estimated_cost_usd == pytest.approx(0.016)
+        assert by_day[datetime(2026, 6, 6, tzinfo=UTC)].merges == 0
+        assert by_day[datetime(2026, 6, 6, tzinfo=UTC)].cost_per_merge_usd == pytest.approx((0.016 + 0.008 + 0.016) / 9)
 
         # The trailing window has moved past the last merge (Jun 5), so cost alone yields no ratio.
-        assert by_day[datetime(2026, 6, 12)].cost_per_merge_usd is None
+        assert by_day[datetime(2026, 6, 12, tzinfo=UTC)].cost_per_merge_usd is None
 
         # An empty bucket takes the ratio of its trailing window (Jun 4..10: Jun 6 cost, Jun 5 merges).
-        empty = by_day[datetime(2026, 6, 10)]
+        empty = by_day[datetime(2026, 6, 10, tzinfo=UTC)]
         assert (empty.estimated_cost_usd, empty.merges) == (None, 0)
         assert empty.cost_per_merge_usd == pytest.approx(0.016 / 3)
 
-        dead = by_day[datetime(2026, 6, 20)]
+        dead = by_day[datetime(2026, 6, 20, tzinfo=UTC)]
         assert (dead.estimated_cost_usd, dead.merges, dead.cost_per_merge_usd) == (None, 0, None)
+
+    def test_buckets_are_team_local_days_returned_as_utc_instants(self) -> None:
+        team_tz = ZoneInfo("America/Los_Angeles")
+        # The window crosses the Nov 1 fall-back, so the local days start at 07:00 UTC, then 08:00 UTC.
+        date_from = datetime(2026, 10, 31, tzinfo=team_tz)
+        date_to = datetime(2026, 11, 2, 12, tzinfo=team_tz)
+        cost_rows = [
+            (datetime(2026, 10, 31, tzinfo=team_tz), 120.0, 0.016, 1, 0, 0),
+            (datetime(2026, 11, 2, tzinfo=team_tz), 60.0, 0.008, 1, 0, 0),
+        ]
+        merges_rows = [(datetime(2026, 11, 1, tzinfo=team_tz), 2)]
+        buckets = query_cost_per_merge_series(
+            curated=self._curated(cost_rows, merges_rows), date_from=date_from, date_to=date_to, granularity="day"
+        )
+
+        assert [(b.bucket_start, b.estimated_cost_usd, b.merges) for b in buckets] == [
+            (datetime(2026, 10, 31, 7, tzinfo=UTC), pytest.approx(0.016), 0),
+            (datetime(2026, 11, 1, 7, tzinfo=UTC), None, 2),
+            (datetime(2026, 11, 2, 8, tzinfo=UTC), pytest.approx(0.008), 0),
+        ]
 
     def test_empty_when_jobs_source_unsynced(self) -> None:
         curated = self._curated([], [], jobs_synced=False)

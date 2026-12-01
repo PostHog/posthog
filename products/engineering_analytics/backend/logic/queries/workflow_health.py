@@ -213,7 +213,7 @@ def query_time_to_green_series(
     )
     response = curated.run(sql, query_type="engineering_analytics.time_to_green_series", placeholders=placeholders)
     p50_by_bucket = {
-        normalize_bucket(bucket_start, granularity): opt_float(p50_seconds)
+        normalize_bucket(bucket_start, granularity, date_from.tzinfo): opt_float(p50_seconds)
         for bucket_start, p50_seconds in response.results or []
     }
     return [
@@ -345,7 +345,7 @@ def query_workflow_health(
     for repo_owner, repo_name, workflow_name, buckets in bucket_response.results or []:
         by_start = buckets_by_workflow[(repo_owner, repo_name, workflow_name)] = {}
         for bucket_start, run_count, completed, successes, failures in buckets:
-            key = normalize_bucket(bucket_start, granularity)
+            key = normalize_bucket(bucket_start, granularity, date_from.tzinfo)
             by_start[key] = WorkflowHealthBucket(
                 bucket_start=key, run_count=run_count, completed=completed, successes=successes, failures=failures
             )

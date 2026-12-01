@@ -544,7 +544,8 @@ def _query_frequency_series(scan: _DoraScan, granularity: Granularity) -> list[D
     )
     response = scan.run(sql, query_type="engineering_analytics.dora_frequency")
     count_by_bucket = {
-        normalize_bucket(bucket_start, granularity): int(count or 0) for bucket_start, count in response.results or []
+        normalize_bucket(bucket_start, granularity, scan.date_from.tzinfo): int(count or 0)
+        for bucket_start, count in response.results or []
     }
     return [
         DeploymentFrequencyBucket(bucket_start=bucket, deployment_count=count_by_bucket.get(bucket, 0))
@@ -639,7 +640,9 @@ def _query_lead_time(
         attributed_cur,
         merged_cur,
     ) = headline.results[0] if headline.results else (0, 0, None, None, None, None, 0, 0)
-    stats_by_bucket = {normalize_bucket(row[0], granularity): row[1:] for row in (rows.results or [])}
+    stats_by_bucket = {
+        normalize_bucket(row[0], granularity, scan.date_from.tzinfo): row[1:] for row in (rows.results or [])
+    }
     buckets = window_buckets(scan.date_from, scan.date_to, granularity)
     return _LeadTime(
         deployed_count=int(deployed_cur or 0),

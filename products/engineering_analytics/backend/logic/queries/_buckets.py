@@ -1,6 +1,6 @@
 """Time bucketing shared by the windowed trend series, so they agree on grain and bucket alignment."""
 
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta, tzinfo
 from typing import Literal
 
 Granularity = Literal["hour", "day", "week"]
@@ -32,30 +32,40 @@ def pick_granularity(date_from: datetime, date_to: datetime | None) -> Granulari
 
 
 def window_buckets(date_from: datetime, date_to: datetime | None, granularity: Granularity) -> list[datetime]:
-    """Every bucket start across the window, oldest first, tz-naive like ``normalize_bucket``."""
-    end = date_to or datetime.now(tz=date_from.tzinfo)
-    start = normalize_bucket(date_from, granularity)
-    end_aligned = normalize_bucket(end, granularity)
-    if end_aligned < start:
-        return []
-    step = _BUCKET_STEP[granularity]
+    """Every bucket start across the window, oldest first. Boundaries fall in ``date_from``'s
+    timezone, and each start is keyed like ``normalize_bucket``."""
+    tz = date_from.tzinfo
+    end = date_to or datetime.now(tz=tz)
+    start = normalize_bucket(date_from, granularity, tz)
+    end_aligned = normalize_bucket(end, granularity, tz)
+    # A DST change makes a local hour or day shorter or longer than its step. Half a step of
+    # overshoot lands inside the next bucket either way, and truncation finds its start.
+    overshoot = _BUCKET_STEP[granularity] * 1.5
     buckets: list[datetime] = []
     current = start
     while current <= end_aligned:
         buckets.append(current)
-        current += step
+        current = normalize_bucket(current + overshoot, granularity, tz)
     return buckets
 
 
-def normalize_bucket(value: datetime | date, granularity: Granularity) -> datetime:
-    """The bucket start as a tz-naive datetime, so query rows and ``window_buckets`` key alike.
+def normalize_bucket(value: datetime | date, granularity: Granularity, tz: tzinfo | None) -> datetime:
+    """The start of the bucket that holds ``value``, truncated in ``tz`` and returned in UTC, so
+    query rows and ``window_buckets`` key alike and serialize as the true instant.
 
-    Accepts a ``date`` because ClickHouse can return one for a truncated bucket.
+    A naive ``value`` or a ``date`` is wall-clock time in ``tz``. ClickHouse returns a ``date``
+    for a week bucket.
     """
-    naive = value.replace(tzinfo=None) if isinstance(value, datetime) else datetime(value.year, value.month, value.day)
+    zone = tz or UTC
+    if not isinstance(value, datetime):
+        local = datetime(value.year, value.month, value.day, tzinfo=zone)
+    elif value.tzinfo is None:
+        local = value.replace(tzinfo=zone)
+    else:
+        local = value.astimezone(zone)
     if granularity == "hour":
-        return naive.replace(minute=0, second=0, microsecond=0)
-    midnight = naive.replace(hour=0, minute=0, second=0, microsecond=0)
+        return local.replace(minute=0, second=0, microsecond=0).astimezone(UTC)
+    midnight = local.replace(hour=0, minute=0, second=0, microsecond=0)
     if granularity == "week":
-        return midnight - timedelta(days=midnight.weekday())
-    return midnight
+        midnight -= timedelta(days=midnight.weekday())
+    return midnight.astimezone(UTC)

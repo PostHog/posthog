@@ -144,10 +144,11 @@ export interface WorkflowFailureSeries {
     labels: string[]
 }
 
-export function formatBucket(bucketStart: string, granularity: WorkflowGranularity): string {
-    // The server computes buckets on UTC boundaries, so the label reads them in UTC. The browser's
-    // local timezone can shift a midnight bucket to the wrong day.
-    const at = dayjs.utc(bucketStart)
+export function formatBucket(bucketStart: string, granularity: WorkflowGranularity, timezone: string): string {
+    // The server cuts buckets on the team timezone's boundaries and returns each start as a UTC
+    // instant, so the label reads it in the team timezone. The browser's timezone or UTC can shift
+    // a midnight bucket to the wrong day.
+    const at = dayjs(bucketStart).tz(timezone)
     if (granularity === 'hour') {
         return at.format('MMM D, HH:mm')
     }
@@ -159,12 +160,13 @@ export function formatBucket(bucketStart: string, granularity: WorkflowGranulari
 
 export function workflowFailureSeries(
     buckets: WorkflowHealthBucket[],
-    granularity: WorkflowGranularity
+    granularity: WorkflowGranularity,
+    timezone: string
 ): WorkflowFailureSeries {
     const completed = buckets.map((b) => b.completed)
     const failures = buckets.map((b) => b.failures)
     const labels = buckets.map((b) => {
-        const when = formatBucket(b.bucketStart, granularity)
+        const when = formatBucket(b.bucketStart, granularity, timezone)
         return b.completed > 0 ? `${when} · ${b.failures} of ${b.completed} failed` : `${when} · no completed runs`
     })
     return { completed, failures, labels }

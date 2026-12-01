@@ -489,7 +489,8 @@ def query_cost_per_merge_series(
     )
     cost_by_bucket: dict[datetime, float | None] = {}
     for bucket_start, *agg in cost_response.results or []:
-        cost_by_bucket[normalize_bucket(bucket_start, granularity)] = _aggregate(*agg).estimated_cost_usd
+        bucket = normalize_bucket(bucket_start, granularity, date_from.tzinfo)
+        cost_by_bucket[bucket] = _aggregate(*agg).estimated_cost_usd
 
     merges_sql = (
         _MERGES_SERIES_SELECT.replace("__PR_SOURCE__", curated.pr_source())
@@ -500,7 +501,7 @@ def query_cost_per_merge_series(
         merges_sql, query_type="engineering_analytics.cost_per_merge_merges", placeholders=placeholders
     )
     merges_by_bucket = {
-        normalize_bucket(bucket_start, granularity): int(merges or 0)
+        normalize_bucket(bucket_start, granularity, date_from.tzinfo): int(merges or 0)
         for bucket_start, merges in merges_response.results or []
     }
 
