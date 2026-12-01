@@ -163,6 +163,7 @@ export function ScrollHint({
             )}
         >
             <span className="text-xs uppercase tracking-widest opacity-70">{label}</span>
+            {/* oxlint-disable-next-line react-doctor/no-inline-bounce-easing */}
             <IconChevronDown className="text-2xl animate-bounce" />
         </div>
     )

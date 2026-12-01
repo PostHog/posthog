@@ -1216,9 +1216,11 @@ export function AgentsRoster(): JSX.Element {
                     enablingProduct={
                         !!enablingProduct && enablingProduct === productStatusBySource[agent.source]?.enablement
                     }
+                    // oxlint-disable-next-line react-doctor/no-inline-prop-on-memo-component
                     onExpand={() => setExpandedSource((current) => (current === agent.source ? null : agent.source))}
                     onToggle={handleToggle}
                     onToggleEntity={handleToggleEntity}
+                    // oxlint-disable-next-line react-doctor/no-inline-prop-on-memo-component
                     onEnableProduct={(product) => product.enablement && enableSourceProduct(product.enablement)}
                     filters={filters}
                     expressionFilter={expressionFilter}

@@ -276,6 +276,7 @@ const groupedChartDisplayTypes: Record<ChartDisplayType, ChartDisplayType> = {
 
 /** clean insight queries so that we can check for semantic equality with a deep equality check */
 export const cleanInsightQuery = (query: InsightQueryNode, opts?: CompareQueryOpts): InsightQueryNode => {
+    // oxlint-disable-next-line react-doctor/no-json-parse-stringify-clone
     const dupQuery = JSON.parse(JSON.stringify(query))
 
     // remove undefined values, empty arrays and empty objects

@@ -4321,6 +4321,7 @@ export const dashboardLogic = kea<dashboardLogicType>([
                 const urlVariables: Record<string, HogQLVariable> = {}
 
                 for (const [key, value] of Object.entries(urlVariablesRaw)) {
+                    // oxlint-disable-next-line react-doctor/js-index-maps
                     const variable = variables.find((variable: Variable) => variable.code_name === key)
                     if (variable) {
                         urlVariables[variable.id] = {
@@ -6914,6 +6915,7 @@ export const dashboardLogic = kea<dashboardLogicType>([
                 if (!(await groupSaved) && values.dashboard?.id === dashboardId) {
                     // A tile moved somewhere else since it was added keeps that newer placement.
                     for (const tile of createdTiles) {
+                        // oxlint-disable-next-line react-doctor/js-index-maps
                         const currentTile = values.tiles.find((candidate) => candidate.id === tile.id)
                         if (currentTile && (currentTile.group_key ?? null) === groupKey) {
                             actions.setTileProperty(tile.id, { group_key: null })
