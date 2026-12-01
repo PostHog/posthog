@@ -4078,9 +4078,16 @@ def _public_survey_csp(request: HttpRequest) -> str:
     else:
         script_sources.extend(["https://*.posthog.com", "https://*.i.posthog.com"])
 
+    sandbox = "sandbox allow-scripts allow-forms allow-popups"
+    # The survey domain serves no app route, so a same-origin page there reaches no session.
+    # posthog-js needs that origin for localStorage, where it keeps a respondent's progress across reloads.
+    # Every other host that serves this page also serves the app or a customer's site, so it keeps an opaque origin.
+    if is_posthog_survey_domain(request_domain(request)):
+        sandbox += " allow-same-origin"
+
     return "; ".join(
         [
-            "sandbox allow-scripts allow-forms allow-popups",
+            sandbox,
             f"script-src {' '.join(script_sources)}",
             "script-src-attr 'none'",
             "object-src 'none'",
@@ -4090,7 +4097,6 @@ def _public_survey_csp(request: HttpRequest) -> str:
 
 
 def _isolate_public_survey_response(request: HttpRequest, response: HttpResponse) -> HttpResponse:
-    # This must omit allow-same-origin because hosted survey content shares a host with authenticated app sessions.
     response["Content-Security-Policy"] = _public_survey_csp(request)
     response["Referrer-Policy"] = "no-referrer"
     return response
