@@ -532,7 +532,7 @@ def _plan_floor_clamp_activity(
 
 def convert_dag_to_tiers(dag: DAG, default: timedelta | None = None) -> int:
     """Seed per-node targets from the DAG's current cadence, then reconcile it to per-cadence tier
-    schedules. The shared conversion step of batch_reconcile_teams and reconcile_freshness_schedules.
+    schedules. The conversion step of reconcile_freshness_schedules.
     Also repairs nodes a table backs but the graph still calls ephemeral views.
 
     Returns how many targets were seeded.
