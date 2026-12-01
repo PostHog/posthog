@@ -7,7 +7,7 @@ from products.event_definitions.backend.facade.api import copy_definition_metada
 from products.event_definitions.backend.facade.contracts import DefinitionMetadata
 from products.event_definitions.backend.models import PropertyDefinition
 
-from ee.models.definition_metadata import fill_from_metadata, refuse_save_from_metadata
+from ee.models.event_definition import fill_from_metadata, refuse_save_from_metadata
 
 _METADATA_FIELDS = ("description", "updated_at", "updated_by_id", "verified", "verified_at", "verified_by_id", "hidden")
 
@@ -43,7 +43,7 @@ class EnterprisePropertyDefinition(PropertyDefinition):
     def from_metadata(
         cls, definition: PropertyDefinition, metadata: DefinitionMetadata | None
     ) -> "EnterprisePropertyDefinition":
-        """The definition with its metadata, read-only: see `ee.models.definition_metadata`."""
+        """The definition with its metadata, to read and serialize. Edits write the metadata table, so it can't be saved."""
         instance = cls(propertydefinition_ptr_id=definition.id)
         fill_from_metadata(instance, definition, metadata, _METADATA_FIELDS)
         return instance
