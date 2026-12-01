@@ -22,6 +22,13 @@ jest.mock('posthog-js')
 
 const COMPLETED: PrecheckResponseType = { status: 'completed', saml_available: false }
 const PREFLIGHT = { can_create_org: true, demo: false } as PreflightStatus
+const REFUSED_BY_EMAIL_FIELD = new Set(['jane@gmail', 'jane..doe@example.com'])
+const EMAIL_FIELD_REFUSAL = {
+    type: 'validation_error',
+    code: 'invalid',
+    detail: 'Enter a valid email address.',
+    attr: 'email',
+}
 
 describe('authLogic', () => {
     it.each<[string, PrecheckResponseType, PreflightStatus, AuthAccountPath]>([
@@ -203,20 +210,31 @@ describe('authLogic', () => {
     })
 
     describe('funnel events', () => {
+        const OAUTH_CLIENT = {
+            oauth_client_name: PENDING_OAUTH_CONNECTION_FIXTURE.client_name,
+            oauth_client_id: PENDING_OAUTH_CONNECTION_FIXTURE.client_id,
+        }
         let accountExists: boolean
         let holdPrecheck: Promise<void> | null
+        let precheckRequests: number
 
         beforeEach(() => {
             accountExists = false
             holdPrecheck = null
+            precheckRequests = 0
+            setPendingOAuthConnectionCookie(PENDING_OAUTH_CONNECTION_FIXTURE)
             useMocks({
                 get: {
                     '/_preflight': () => [200, { ...preflightJson, can_create_org: true }],
                 },
                 post: {
-                    '/api/login/precheck': async () => {
+                    '/api/login/precheck': async ({ request }) => {
+                        precheckRequests += 1
                         await holdPrecheck
-                        return [200, { account_exists: accountExists, saml_available: false }]
+                        const { email } = (await request.json()) as { email: string }
+                        return REFUSED_BY_EMAIL_FIELD.has(email)
+                            ? [400, EMAIL_FIELD_REFUSAL]
+                            : [200, { account_exists: accountExists, saml_available: false }]
                     },
                     '/api/signup/precheck': () => [200, { email_exists: false, pending_invite: null }],
                 },
@@ -231,6 +249,7 @@ describe('authLogic', () => {
         afterEach(() => {
             authTelemetryLogic.unmount()
             authLogic.unmount()
+            setPendingOAuthConnectionCookie(null)
         })
 
         function capturedEvents(): [string, Record<string, any>][] {
@@ -285,5 +304,27 @@ describe('authLogic', () => {
                 isEmailSubmitting: false,
             })
         })
+
+        it.each<[string, string, string, number, [string, Record<string, any>][]]>([
+            [
+                'without a top-level domain',
+                'jane@gmail',
+                'Please use a valid email address',
+                0,
+                [['auth email rejected', { reason: 'invalid_format', ...OAUTH_CLIENT }]],
+            ],
+            ['that the server refuses', 'jane..doe@example.com', 'Enter a valid email address.', 1, []],
+        ])(
+            'keeps an address %s on the email step',
+            async (_name, email, error, expectedPrechecks, expectedRejections) => {
+                loginLogic.actions.setLoginValue('email', email)
+
+                await expectLogic(authLogic, () => authLogic.actions.continueWithEmail())
+                    .toFinishAllListeners()
+                    .toMatchValues({ step: 'email', emailError: error, isEmailSubmitting: false })
+                expect(precheckRequests).toEqual(expectedPrechecks)
+                expect(capturedEvents().filter(([name]) => name === 'auth email rejected')).toEqual(expectedRejections)
+            }
+        )
     })
 })

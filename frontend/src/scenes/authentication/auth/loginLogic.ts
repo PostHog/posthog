@@ -70,6 +70,8 @@ export interface PrecheckResponseType {
      * rest of the page session.
      */
     precheckFailed?: boolean
+    /** Client-side only: the server's reason for refusing the address. The fields above then describe no account. */
+    emailError?: string
     // WorkOS client ID for the Radar browser script. Present while Radar checks password logins.
     radar_client_id?: string
 }
@@ -579,7 +581,15 @@ export const loginLogic = kea<loginLogicType>([
                             // nosemgrep: prefer-codegen-api -- Legacy raw API call with a hand-written URL and an unchecked response type. No generated function covers this endpoint yet. Find out why the generated client skips it (no schema, no product tag, or excluded from the spec) and fix that first.
                             const response = await api.create<any>('api/login/precheck', { email })
                             return { status: 'completed', ...response, email }
-                        } catch {
+                        } catch (error) {
+                            if (
+                                error instanceof ApiError &&
+                                error.status === 400 &&
+                                error.attr === 'email' &&
+                                error.detail
+                            ) {
+                                return { status: 'completed', saml_available: false, email, emailError: error.detail }
+                            }
                             // Never let a failed precheck lock the user out of password login.
                             return precheckFallback(email)
                         }

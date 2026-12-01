@@ -17,9 +17,11 @@ from django.utils import timezone
 
 import structlog
 import posthoganalytics
+from drf_spectacular.utils import OpenApiResponse
 from rest_framework import exceptions, generics, permissions, response, serializers, status
 from rest_framework.request import Request
 from rest_framework.throttling import BaseThrottle
+from rest_framework.views import APIView
 from social_core.backends.base import BaseAuth
 from social_core.exceptions import AuthFailed
 from social_core.pipeline.partial import partial
@@ -32,6 +34,7 @@ from posthog.api.email_verification import (
     email_verification_code_verifier,
     is_email_verification_disabled,
 )
+from posthog.api.mixins import ValidatedRequest, validated_request
 from posthog.api.shared import UserBasicSerializer
 from posthog.api.webauthn import (
     WEBAUTHN_SIGNUP_CREDENTIAL_KEY,
@@ -78,6 +81,8 @@ from posthog.rate_limit import (
     SignupAttemptIPThrottle,
     SignupEmailPrecheckThrottle,
     SignupIPThrottle,
+    SignupPasswordCheckBurstThrottle,
+    SignupPasswordCheckSustainedThrottle,
     SignupResendInviteThrottle,
 )
 from posthog.tasks.workos_radar import report_attempt_success
@@ -602,6 +607,51 @@ class SignupEmailPrecheckViewset(generics.GenericAPIView):
         if radar_client_id := radar_client_id_for_signup():
             body["radar_client_id"] = radar_client_id
         return response.Response(body, status=status.HTTP_200_OK)
+
+
+class SignupPasswordCheckSerializer(serializers.Serializer):
+    password: serializers.Field = serializers.CharField(
+        max_length=72,
+        help_text=(
+            "The password chosen on the signup form. It is checked with the rules that signup applies, "
+            "including the list of passwords found in known data breaches. It is not stored."
+        ),
+    )
+
+    def validate_password(self, value: str) -> str:
+        password_validation.validate_password(value)
+        return value
+
+
+class SignupPasswordCheckViewset(APIView):
+    permission_classes = (permissions.AllowAny,) if settings.E2E_TESTING else (CanCreateOrg,)
+    throttle_classes = (
+        [] if settings.E2E_TESTING else [SignupPasswordCheckBurstThrottle, SignupPasswordCheckSustainedThrottle]
+    )
+    # Codegen only: the `x-internal` extension below keeps this view out of the public API docs.
+    include_in_api_docs = True
+
+    @validated_request(
+        request_serializer=SignupPasswordCheckSerializer,
+        responses={
+            204: OpenApiResponse(description="The password passes every rule that signup applies."),
+            400: OpenApiResponse(
+                description=(
+                    "The password fails a signup rule. `attr` is `password`, and `code` names the rule, "
+                    "such as `password_too_short`, `password_too_weak` or `password_compromised`."
+                )
+            ),
+            429: OpenApiResponse(description="Too many password checks from this IP address."),
+        },
+        summary="Check a password for a new account",
+        description=(
+            "Checks a password with the rules that signup applies, so the signup form can refuse it "
+            "before the person fills in their profile. Creates no account and stores nothing."
+        ),
+        extensions={"x-product": "core", "x-internal": True},
+    )
+    def post(self, request: ValidatedRequest) -> response.Response:
+        return response.Response(status=status.HTTP_204_NO_CONTENT)
 
 
 class SignupResendInviteSerializer(serializers.Serializer):

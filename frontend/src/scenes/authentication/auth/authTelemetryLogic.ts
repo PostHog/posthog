@@ -27,6 +27,9 @@ export interface authTelemetryLogicActions {
         accountExists: boolean | null
         accountPath: AuthAccountPath
     } // authLogic
+    rejectEmailFormat: () => {
+        value: true
+    } // authLogic
 }
 
 export type authTelemetryLogicType = MakeLogicType<authTelemetryLogicValues, authTelemetryLogicActions>
@@ -40,7 +43,7 @@ export const authTelemetryLogic = kea<authTelemetryLogicType>([
     path(['scenes', 'authentication', 'auth', 'authTelemetryLogic']),
     connect(() => ({
         values: [authLogic, ['step', 'entry'], preflightLogic, ['preflight']],
-        actions: [authLogic, ['chooseAccountPath']],
+        actions: [authLogic, ['chooseAccountPath', 'rejectEmailFormat']],
     })),
     listeners(({ values }) => ({
         chooseAccountPath: ({ accountPath, accountExists }) => {
@@ -52,6 +55,10 @@ export const authTelemetryLogic = kea<authTelemetryLogicType>([
                 region: values.preflight?.region,
                 ...pendingOAuthConnectionProperties(),
             })
+        },
+        rejectEmailFormat: () => {
+            // pinned: analytics event name, property names and reason value
+            posthog.capture('auth email rejected', { reason: 'invalid_format', ...pendingOAuthConnectionProperties() })
         },
     })),
     subscriptions(({ values }) => ({
