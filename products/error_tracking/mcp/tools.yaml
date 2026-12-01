@@ -356,8 +356,8 @@ tools:
         title: List error tracking releases
         description: >
             List error tracking releases for the current PostHog project, newest first. Filter by exact release name
-            (`project`), exact `version`, or both. Multiple releases can share the same name and version.
-            Each release includes its metadata. Git remote URLs are sanitized before they are returned.
+            (`project`), exact `version`, or both. Multiple releases can share the same name and version. Each release
+            includes its metadata. Git remote URLs are sanitized before they are returned.
         hooks: errorTracking/releaseMetadataHooks
         response:
             include:
@@ -372,8 +372,8 @@ tools:
         enabled: true
         title: Get error tracking release
         description: >
-            Get an error tracking release by UUID, including its metadata. Git remote URLs are sanitized before they
-            are returned. Use `metadata.git` to find the commit and branch a release was built from, when available.
+            Get an error tracking release by UUID, including its metadata. Git remote URLs are sanitized before they are
+            returned. Use `metadata.git` to find the commit and branch a release was built from, when available.
         hooks: errorTracking/releaseMetadataHooks
         response:
             include:
