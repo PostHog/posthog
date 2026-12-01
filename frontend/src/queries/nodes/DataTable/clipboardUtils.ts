@@ -3,6 +3,7 @@ import Papa from 'papaparse'
 import { lemonToast } from '@posthog/lemon-ui'
 
 import { copyToClipboard } from 'lib/utils/copyToClipboard'
+import { flattenCellsForPaste } from 'lib/utils/flattenCellsForPaste'
 
 import { extractExpressionComment, removeExpressionComment } from '~/queries/nodes/DataTable/utils'
 import { isActorsQuery, isHogQLQuery, isPersonsNode } from '~/queries/schema/node-guards'
@@ -204,7 +205,7 @@ export function copyTableToCsv(
     try {
         const tableData = getCsvTableData(dataTableRows, columns, query).slice(includeHeader ? 0 : 1)
 
-        const csv = Papa.unparse(tableData, { escapeFormulae: /^[=+\-@\t\r]/ })
+        const csv = Papa.unparse(flattenCellsForPaste(tableData), { escapeFormulae: /^[=+\-@\t\r]/ })
 
         void copyToClipboard(csv, 'table')
     } catch {
@@ -228,7 +229,7 @@ export function copyTableToExcel(dataTableRows: DataTableRow[], columns: string[
     try {
         const tableData = getCsvTableData(dataTableRows, columns, query)
 
-        const tsv = Papa.unparse(tableData, { delimiter: '\t', escapeFormulae: /^[=+\-@\t\r]/ })
+        const tsv = Papa.unparse(flattenCellsForPaste(tableData), { delimiter: '\t', escapeFormulae: /^[=+\-@\t\r]/ })
 
         void copyToClipboard(tsv, 'table')
     } catch {

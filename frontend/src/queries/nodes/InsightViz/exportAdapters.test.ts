@@ -1,5 +1,7 @@
 import Papa from 'papaparse'
 
+import { copyToClipboard } from 'lib/utils/copyToClipboard'
+
 import {
     AnyEntityNode,
     EventsHeatMapDataResult,
@@ -7,14 +9,18 @@ import {
     NodeKind,
     TrendsQueryResponse,
 } from '~/queries/schema/schema-general'
+import { ExporterFormat } from '~/types'
 
 import {
     CalendarHeatmapAdapter,
     TrendsAdapter,
     WorldMapAdapter,
+    copyTableData,
     csvFromTableData,
     getInsightExportAdapter,
 } from './exportAdapters'
+
+jest.mock('lib/utils/copyToClipboard')
 
 describe('insight export adapters', () => {
     const trendsQuery: InsightVizNode = {
@@ -41,6 +47,18 @@ describe('insight export adapters', () => {
 
             expect(cell).toBe('\'=1+1\n=HYPERLINK("http://example.com","x")')
         })
+    })
+
+    describe('copyTableData', () => {
+        it.each([ExporterFormat.CSV, ExporterFormat.XLSX])(
+            'keeps a %s cell with a line break on one line, so a paste cannot start a formula cell',
+            (format) => {
+                copyTableData([['header'], ['text\n=HYPERLINK("http://example.com","x")']], format)
+
+                const copied = jest.mocked(copyToClipboard).mock.calls[0][0]
+                expect(copied.split('\r\n')).toEqual(['header', '"text =HYPERLINK(""http://example.com"",""x"")"'])
+            }
+        )
     })
 
     describe('getInsightExportAdapter', () => {

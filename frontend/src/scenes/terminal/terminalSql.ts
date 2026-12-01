@@ -1,5 +1,7 @@
 import Papa from 'papaparse'
 
+import { flattenCellsForPaste } from 'lib/utils/flattenCellsForPaste'
+
 import { HogQLQuery, HogQLQueryResponse, NodeKind } from '~/queries/schema/schema-general'
 
 function queryCell(value: unknown): string {
@@ -18,9 +20,15 @@ export function terminalQueryTable(
     const rows: unknown[][] = [columns, ...result.results]
     if (format !== 'markdown') {
         return Papa.unparse(
-            rows.map((row) =>
-                row.map((value) =>
-                    value === null || value === undefined ? '' : typeof value === 'number' ? value : queryCell(value)
+            flattenCellsForPaste(
+                rows.map((row) =>
+                    row.map((value) =>
+                        value === null || value === undefined
+                            ? ''
+                            : typeof value === 'number'
+                              ? value
+                              : queryCell(value)
+                    )
                 )
             ),
             { delimiter: format === 'csv' ? ',' : '\t', newline: '\n', escapeFormulae: /^[=+\-@\t\r]/ }

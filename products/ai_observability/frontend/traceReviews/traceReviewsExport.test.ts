@@ -210,15 +210,23 @@ describe('traceReviewsExport', () => {
             ['csv', ','],
             ['tsv', '\t'],
         ] as const)('formats %s cells as text', (format, delimiter) => {
-            const comments = ['=1+1', '=1+1\n', '=1+1\r', '=1+1\u2028', '=1+1\u2029']
+            // A pasted line break would start a new cell, so it becomes a space.
+            const comments = [
+                ['=1+1', "'=1+1"],
+                ['=1+1\n', "'=1+1 "],
+                ['=1+1\r', "'=1+1 "],
+                ['note\n=1+1', 'note =1+1'],
+                ['=1+1\u2028', "'=1+1\u2028"],
+                ['=1+1\u2029', "'=1+1\u2029"],
+            ]
             const payload = formatReviewsForClipboard(
-                comments.map((comment) => ({ ...baseReview, comment })),
+                comments.map(([comment]) => ({ ...baseReview, comment })),
                 format
             )
             const parsed = Papa.parse<Record<string, string>>(payload, { delimiter, header: true })
 
             expect(parsed.errors).toEqual([])
-            expect(parsed.data.map((row) => row.comment)).toEqual(comments.map((comment) => `'${comment}`))
+            expect(parsed.data.map((row) => row.comment)).toEqual(comments.map(([, expected]) => expected))
             expect(parsed.data[0]['created_by.email']).toBe('ada@example.com')
             expect(parsed.data[0]['scores.0.id']).toBe('score-1')
         })

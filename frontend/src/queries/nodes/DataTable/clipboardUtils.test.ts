@@ -321,19 +321,21 @@ describe('clipboardUtils', () => {
         ] as const)('%s formula prefixes', (_format, copyTable, delimiter) => {
             it.each([NodeKind.HogQLQuery, NodeKind.EventsQuery] as const)('copies %s cells as text', (sourceKind) => {
                 const query = createMockQuery(sourceKind)
-                const values = [
-                    '=1+1',
-                    '+2',
-                    '-2',
-                    '@name',
-                    '\tvalue',
-                    '\rvalue',
-                    '=1+1\n',
-                    '=1+1\r',
-                    '=1+1\u2028',
-                    '=1+1\u2029',
-                ]
-                const rows: DataTableRow[] = values.flatMap((value) => [
+                // A pasted tab or line break would start a new cell, so each becomes a space or is dropped.
+                const cases = [
+                    ['=1+1', "'=1+1"],
+                    ['+2', "'+2"],
+                    ['-2', "'-2"],
+                    ['@name', "'@name"],
+                    ['\tvalue', 'value'],
+                    ['\rvalue', 'value'],
+                    ['=1+1\n', "'=1+1 "],
+                    ['=1+1\r', "'=1+1 "],
+                    ['text\n=1+1', 'text =1+1'],
+                    ['=1+1\u2028', "'=1+1\u2028"],
+                    ['=1+1\u2029', "'=1+1\u2029"],
+                ] as const
+                const rows: DataTableRow[] = cases.flatMap(([value]) => [
                     { result: [value] },
                     { result: [[value]] },
                     { result: [[[value], 'other']] },
@@ -344,8 +346,8 @@ describe('clipboardUtils', () => {
 
                 const copied = mockCopyToClipboard.mock.calls[0][0] as string
                 expect(Papa.parse(copied, { delimiter }).data).toEqual([
-                    ["'=column\nname"],
-                    ...values.flatMap((value) => [[`'${value}`], [`'${value}`], [`'${value},other`]]),
+                    ["'=column name"],
+                    ...cases.flatMap(([, expected]) => [[expected], [expected], [`${expected},other`]]),
                     ['plain,text'],
                     ['-2'],
                     [''],

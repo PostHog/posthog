@@ -251,8 +251,8 @@ describe('PostHog terminal commands', () => {
                     '"\'+1+1"',
                     '"\'-1+1"',
                     '"\'@SUM(1)"',
-                    '"\'\t=1+1"',
-                    '"\'\r=1+1"',
+                    '"\'=1+1"',
+                    '"\'=1+1"',
                     '-42',
                     '',
                     '"a""b"',
@@ -611,13 +611,13 @@ describe('PostHog terminal commands', () => {
 })
 
 describe('terminalQueryTable', () => {
-    it.each(['csv', 'tsv'] as const)('neutralizes a %s formula cell that contains a line break', (format) => {
+    it.each(['csv', 'tsv'] as const)('keeps a %s formula cell after a line break on one escaped line', (format) => {
         const output = terminalQueryTable(
             { columns: ['value'], results: [['=1+1\n=HYPERLINK("http://example.com","x")']] },
             format
         )
         const [, [cell]] = Papa.parse<string[]>(output, { delimiter: format === 'csv' ? ',' : '\t' }).data
 
-        expect(cell).toBe('\'=1+1\n=HYPERLINK("http://example.com","x")')
+        expect(cell).toBe('\'=1+1 =HYPERLINK("http://example.com","x")')
     })
 })
