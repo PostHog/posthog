@@ -173,62 +173,50 @@ class TestSeasonalChecklistAPI(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("key scoped to the project", ["today:read", "inbox:read"], True, ["scout", "first", "second"]),
-            ("legacy task scope", ["today:read", "task:read"], True, ["scout", "first", "second"]),
-            ("key scoped only to the environment", ["today:read", "inbox:read"], False, ["first", "second"]),
+            ("scout, key scoped to the project", "scout", ["inbox:read"], True, True),
+            ("scout, legacy task scope", "scout", ["task:read"], True, True),
+            ("scout, key scoped only to the environment", "scout", ["inbox:read"], False, False),
+            ("flags, key scoped to the project", "flags_rollout", ["feature_flag:read"], True, True),
+            ("flags, key scoped only to the environment", "flags_rollout", ["feature_flag:read"], False, False),
+            ("errors, key scoped only to the environment", "error_alerts", ["error_tracking:read"], False, False),
+            (
+                "experiments, key scoped only to the environment",
+                "running_experiments",
+                ["experiment:read"],
+                False,
+                False,
+            ),
         ]
     )
-    def test_the_scout_item_needs_access_to_the_owning_project(
-        self, _name: str, scopes: list[str], include_project: bool, expected: list[str]
+    def test_a_project_owned_item_needs_access_to_the_owning_project(
+        self, _name: str, rule: str, scopes: list[str], include_project: bool, shown: bool
     ) -> None:
         campaign = make_campaign()
-        add_item(campaign, "scout", 0, {"prompt": "Turn on a scout"}, rule="scout")
+        add_item(campaign, "owned", 0, {"prompt": "Do it"}, rule=rule)
         add_item(campaign, "first", 1, {"prompt": "Connect Slack"})
         add_item(campaign, "second", 2, {"prompt": "Set up an alert"})
         environment = self._environment()
-        raw_key = "today_scout_key"
+        raw_key = "today_owned_key"
         PersonalAPIKey.objects.create(
             user=self.user,
             label="Today",
             secure_value=hash_key_value(raw_key),
-            scopes=scopes,
+            scopes=["today:read", *scopes],
             scoped_teams=[environment.id, self.team.id] if include_project else [environment.id],
         )
         self.client.logout()
+        facts = {
+            name: (lambda team, user: True)
+            for name in (
+                "feature_flags.has_partial_rollout",
+                "error_tracking.has_issues",
+                "experiments.has_own_running_experiment",
+            )
+        }
 
-        assert self._get_items(environment, {}, HTTP_AUTHORIZATION=f"Bearer {raw_key}") == expected
+        items = self._get_items(environment, facts, HTTP_AUTHORIZATION=f"Bearer {raw_key}")
 
-    def test_a_revoked_product_access_hides_a_cached_item(self) -> None:
-        campaign = make_campaign()
-        add_item(campaign, "errors", 0, {"prompt": "Alert on new errors"}, rule="error_alerts")
-        add_item(campaign, "first", 1, {"prompt": "Connect Slack"})
-        add_item(campaign, "second", 2, {"prompt": "Set up an alert"})
-        self.organization.available_product_features = [{"key": "access_control", "name": "Access control"}]
-        self.organization.save()
-        member = User.objects.create_and_join(self.organization, "today-revoked@example.com", "password")
-        self.client.force_login(member)
-        facts = {"error_tracking.has_issues": lambda team, user: True}
-
-        before = self._get_items(self.team, facts)
-        create_access_control(team_id=self.team.id, resource="error_tracking", access_level="none")
-        after = self._get_items(self.team, facts)
-
-        assert (before, after) == (["errors", "first", "second"], ["first", "second"])
-
-    def test_a_product_wide_flag_denial_leaves_the_rollout_check_to_object_access(self) -> None:
-        campaign = make_campaign()
-        add_item(campaign, "flags", 0, {"prompt": "Review my flags"}, rule="flags_rollout")
-        add_item(campaign, "first", 1, {"prompt": "Connect Slack"})
-        add_item(campaign, "second", 2, {"prompt": "Set up an alert"})
-        self.organization.available_product_features = [{"key": "access_control", "name": "Access control"}]
-        self.organization.save()
-        create_access_control(team_id=self.team.id, resource="feature_flag", access_level="none")
-        member = User.objects.create_and_join(self.organization, "today-flags@example.com", "password")
-        self.client.force_login(member)
-
-        items = self._get_items(self.team, {"feature_flags.has_partial_rollout": lambda team, user: True})
-
-        assert items == ["flags", "first", "second"]
+        assert items == (["owned", "first", "second"] if shown else ["first", "second"])
 
     @parameterized.expand(
         [

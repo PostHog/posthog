@@ -127,6 +127,7 @@ class _Always(Rule):
 
 class _ErrorAlerts(Rule):
     scopes = ("error_tracking:read",)
+    reads_project_owner = True
 
     def evaluate(self, facts: Facts) -> RuleResult:
         if not facts.uses_error_tracking:
@@ -158,6 +159,7 @@ class _Scout(Rule):
 
 class _FlagsRollout(Rule):
     scopes = ("feature_flag:read",)
+    reads_project_owner = True
     filters_objects = True
     uncached = True
 
@@ -169,6 +171,7 @@ class _FlagsRollout(Rule):
 
 class _RunningExperiments(Rule):
     scopes = ("experiment:read",)
+    reads_project_owner = True
 
     def evaluate(self, facts: Facts) -> RuleResult:
         return RuleResult(shown=True) if facts.has_running_experiment else HIDDEN
