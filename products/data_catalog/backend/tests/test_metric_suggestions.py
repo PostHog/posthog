@@ -69,7 +69,7 @@ class _Drafter:
         return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=content))])
 
 
-def _thread_sensitive(function: Any, thread_sensitive: bool = False) -> Any:
+def _on_test_thread(function: Any, thread_sensitive: bool = False) -> Any:
     # The test's transaction is visible only on the test thread's database connection.
     return sync_to_async(function, thread_sensitive=True)
 
@@ -109,8 +109,8 @@ class TestSuggestMetricsForTeam(BaseTest):
             return fetch
 
         with (
-            patch.object(metric_suggestions, "database_sync_to_async", _thread_sensitive),
-            patch.object(usage_uncovered, "database_sync_to_async", _thread_sensitive),
+            patch.object(metric_suggestions, "database_sync_to_async", _on_test_thread),
+            patch.object(usage_uncovered, "database_sync_to_async", _on_test_thread),
             patch.object(usage_uncovered, "fetch_human_shape_pages", read("human_shapes", iter([shapes]))),
             patch.object(usage_uncovered, "fetch_shape_sources", read("shape_sources", [])),
             patch.object(metric_suggestions, "fetch_agent_runs", read("agent_runs", agent_runs)),
