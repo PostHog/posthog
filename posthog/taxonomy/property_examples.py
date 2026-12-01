@@ -7,8 +7,12 @@ from rest_framework import serializers
 
 from posthog.clickhouse.client import sync_execute
 from posthog.clickhouse.workload import Workload
-from posthog.errors import ClickHouseAtCapacity, ClickHouseQueryTimeOut
-from posthog.taxonomy.query_usage import QUERY_USAGE_MAX_EXECUTION_SECONDS, DefinitionInclude
+from posthog.taxonomy.query_usage import (
+    QUERY_USAGE_MAX_EXECUTION_SECONDS,
+    QUERY_USAGE_SOCKET_TIMEOUT_SECONDS,
+    QUERY_USAGE_UNAVAILABLE_ERRORS,
+    DefinitionInclude,
+)
 
 if TYPE_CHECKING:
     from posthog.models import Team
@@ -38,6 +42,7 @@ FROM property_values_distributed
 WHERE team_id = %(team_id)s
   AND property_type = 'event'
   AND property_key IN %(keys)s
+  AND last_seen >= now() - INTERVAL 7 DAY
 GROUP BY property_key, property_value
 ORDER BY property_key, property_value
 LIMIT %(per_key)s BY property_key
@@ -59,8 +64,9 @@ def fetch_example_values(team: "Team", keys: Sequence[str]) -> dict[str, list[st
             settings={"max_execution_time": QUERY_USAGE_MAX_EXECUTION_SECONDS},
             team_id=team.pk,
             workload=Workload.ONLINE,
+            send_receive_timeout=QUERY_USAGE_SOCKET_TIMEOUT_SECONDS,
         )
-    except (ClickHouseQueryTimeOut, ClickHouseAtCapacity):
+    except QUERY_USAGE_UNAVAILABLE_ERRORS:
         return None
     examples: dict[str, list[str]] = {key: [] for key in unique_keys}
     for key, value in rows or []:

@@ -15,6 +15,8 @@ from posthog.clickhouse.client import sync_execute
 from posthog.hogql_queries.utils.event_usage import PROPERTY_USAGE_APP_SOURCE
 from posthog.models import ActivityLog, Organization, Team
 from posthog.models.app_metrics2.sql import TRUNCATE_APP_METRICS2_TABLE_SQL
+from posthog.models.personal_api_key import PersonalAPIKey
+from posthog.models.utils import generate_random_token_personal, hash_key_value
 from posthog.taxonomy import definition_search
 from posthog.taxonomy.property_definition_api import (
     PropertyDefinitionQuerySerializer,
@@ -1423,3 +1425,40 @@ class TestPropertyDefinitionExampleValues(ClickhouseTestMixin, APIBaseTest):
             [],
             None,
         )
+
+    @parameterized.expand(
+        [
+            (
+                "definitions_only",
+                ["property_definition:read"],
+                {"include": "example_values"},
+                status.HTTP_403_FORBIDDEN,
+            ),
+            (
+                "definitions_and_queries",
+                ["property_definition:read", "query:read"],
+                {"include": "example_values"},
+                status.HTTP_200_OK,
+            ),
+            ("definitions_only_without_examples", ["property_definition:read"], {}, status.HTTP_200_OK),
+        ]
+    )
+    def test_example_values_need_query_read_on_api_keys(
+        self, _name: str, scopes: list[str], params: dict[str, str], expected_status: int
+    ) -> None:
+        personal_api_key = generate_random_token_personal()
+        PersonalAPIKey.objects.create(
+            label="Definitions key",
+            user=self.user,
+            secure_value=hash_key_value(personal_api_key),
+            scopes=scopes,
+        )
+        self.client.logout()
+
+        response = self.client.get(
+            f"/api/projects/{self.team.pk}/property_definitions/",
+            {"type": "event", **params},
+            HTTP_AUTHORIZATION=f"Bearer {personal_api_key}",
+        )
+
+        assert response.status_code == expected_status, response.json()

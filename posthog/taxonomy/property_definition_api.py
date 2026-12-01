@@ -1102,6 +1102,13 @@ class PropertyDefinitionViewSet(
             return queryset
         return super().filter_queryset(queryset)
 
+    def dangerously_get_required_scopes(self, request: request.Request, view: Any) -> list[str] | None:
+        # Example values are captured event data, which every other read of property values gates behind
+        # query:read. The result replaces the default scope, so both are listed.
+        if getattr(view, "action", None) == "list" and DefinitionInclude.EXAMPLE_VALUES in requested_includes(request):
+            return ["property_definition:read", "query:read"]
+        return None
+
     def get_serializer(self, *args: Any, **kwargs: Any) -> serializers.BaseSerializer:
         serializer = super().get_serializer(*args, **kwargs)
         if not args:
