@@ -34,7 +34,8 @@ MAX_PAGES_PER_TARGET = 5
 # unbounded target list lets a saved config fan out into arbitrarily many charged requests per
 # scheduled sync.
 MAX_TARGETS = 25
-# The SERP table spends one billable request per keyword per sync, so bound the keyword list too.
+# The per-keyword tables spend at least one billable request per keyword per sync (keyword
+# suggestions up to its page cap), so bound the keyword list too.
 MAX_KEYWORDS = 50
 REQUEST_TIMEOUT_SECONDS = 120
 MAX_RETRIES = 5
@@ -57,6 +58,9 @@ class DataForSEOResumeConfig:
     target: str = ""
     keyword: str = ""
     offset: int = 0
+    # The keyword list a batched request series was paged for. An offset saved for one keyword
+    # set does not apply to another, so a batch resumes only when the list is unchanged.
+    keyword_set: str = ""
 
 
 def _make_session(api_login: str, api_password: str) -> requests.Session:
@@ -423,10 +427,11 @@ def _next_page_offset(
     if not _has_more_pages(results, item_count, next_offset):
         return None
 
-    if next_offset >= PAGE_SIZE * MAX_PAGES_PER_TARGET:
+    max_rows = PAGE_SIZE * (config.max_pages or MAX_PAGES_PER_TARGET)
+    if next_offset >= max_rows:
         logger.warning(
             f"DataForSEO: page cap reached, truncating results. endpoint={endpoint} value={value} "
-            f"rows_fetched={next_offset} max_rows={PAGE_SIZE * MAX_PAGES_PER_TARGET}"
+            f"rows_fetched={next_offset} max_rows={max_rows}"
         )
         return None
     return next_offset
@@ -456,10 +461,11 @@ def get_rows(
     # A lookup has no fan-out and a batched keyword endpoint sends every keyword in each request,
     # so only a paginated batch has a cursor: the page offset, saved with no target or keyword.
     if config.scope in ("global", "keyword_batch"):
+        keyword_set = ",".join(keywords)
         offset = 0
         if config.paginated and resumable_source_manager.can_resume():
             resume = resumable_source_manager.load_state()
-            if resume is not None and not resume.target and not resume.keyword:
+            if resume is not None and not resume.target and not resume.keyword and resume.keyword_set == keyword_set:
                 offset = resume.offset
 
         while True:
@@ -468,7 +474,7 @@ def get_rows(
             rows = list(parser(results, None))
             next_offset = _next_page_offset(config, results, offset, endpoint, "keyword batch", logger)
             if next_offset is not None:
-                resumable_source_manager.save_state(DataForSEOResumeConfig(offset=next_offset))
+                resumable_source_manager.save_state(DataForSEOResumeConfig(offset=next_offset, keyword_set=keyword_set))
             if rows:
                 yield rows
             if next_offset is None:
@@ -500,19 +506,24 @@ def get_rows(
                 logger,
             )
             rows = list(parser(results, value))
+            next_offset = _next_page_offset(config, results, offset, endpoint, value, logger)
+            # Stage the cursor past this page before handing the page over, so a hand-off resumes
+            # after it rather than writing it twice.
+            if next_offset is not None:
+                resumable_source_manager.save_state(_resume_state(config, value, next_offset))
+            elif next_value is not None:
+                resumable_source_manager.save_state(_resume_state(config, next_value, 0))
+
             if rows:
                 yield rows
+            else:
+                # Many keywords or targets can come back empty in a row; the staged cursor covers
+                # every row yielded so far, so the pipeline can hand the run over here.
+                resumable_source_manager.safe_point()
 
-            next_offset = _next_page_offset(config, results, offset, endpoint, value, logger)
             if next_offset is None:
                 break
-
-            # Persist AFTER yielding — a crash re-yields the last page rather than skipping it.
-            resumable_source_manager.save_state(_resume_state(config, value, next_offset))
             offset = next_offset
-
-        if next_value is not None:
-            resumable_source_manager.save_state(_resume_state(config, next_value, 0))
 
 
 def dataforseo_source(

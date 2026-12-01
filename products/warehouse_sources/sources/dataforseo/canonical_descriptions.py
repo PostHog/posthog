@@ -352,13 +352,13 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
         },
     },
     "related_keywords": {
-        "description": 'Keywords from Google\'s "searches related to" results for each configured keyword, two levels deep.',
+        "description": 'Keywords from Google\'s "searches related to" results for each configured keyword, two levels deep, plus one depth-0 row with the seed keyword itself.',
         "docs_url": "https://docs.dataforseo.com/v3/dataforseo_labs/google/related_keywords/live/",
         "columns": {
             "seed_keyword": "The configured keyword the related keyword was found for.",
             "keyword": "The related keyword.",
             "se_type": "Search engine type the keyword data was collected from.",
-            "depth": "Level in the related-searches tree where the keyword was found: 1 for searches related to the seed, 2 for searches related to those.",
+            "depth": "Level in the related-searches tree where the keyword was found: 0 for the seed keyword itself, 1 for searches related to the seed, 2 for searches related to those.",
             "keyword_data": "Full keyword payload, including keyword_info with search volume, CPC, and competition, keyword_properties with keyword difficulty, and search intent.",
             "related_keywords": 'Searches related to this keyword, from its own "searches related to" results.',
         },

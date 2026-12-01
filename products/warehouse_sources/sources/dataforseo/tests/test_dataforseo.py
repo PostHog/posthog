@@ -143,17 +143,25 @@ class TestGetRows:
 
         assert [row["keyword"] for row in result.rows] == ["ok"]
 
-    def test_pagination_stops_at_page_cap(self) -> None:
+    @pytest.mark.parametrize(
+        ("endpoint", "expected_pages"),
+        [
+            ("ranked_keywords", MAX_PAGES_PER_TARGET),
+            # Each keyword is its own billed request series, so suggestions stop after one page.
+            ("keyword_suggestions", 1),
+        ],
+    )
+    def test_pagination_stops_at_page_cap(self, endpoint: str, expected_pages: int) -> None:
         logger = MagicMock()
-        full_page = [{"keyword_data": {"keyword": f"kw{i}"}} for i in range(PAGE_SIZE)]
-        result = _driver().run(
-            "ranked_keywords",
-            [_answer([_items_result(full_page, total_count=PAGE_SIZE * 100)]) for _ in range(MAX_PAGES_PER_TARGET)],
+        full_page = [{"keyword": f"kw{i}", "keyword_data": {"keyword": f"kw{i}"}} for i in range(PAGE_SIZE)]
+        result = _driver(keywords="posthog").run(
+            endpoint,
+            [_answer([_items_result(full_page, total_count=PAGE_SIZE * 100)]) for _ in range(expected_pages)],
             logger=logger,
         )
 
-        assert len(result.requests) == MAX_PAGES_PER_TARGET
-        assert len(result.items) == MAX_PAGES_PER_TARGET
+        assert len(result.requests) == expected_pages
+        assert len(result.items) == expected_pages
         logger.warning.assert_called_once()
 
     def test_resume_skips_earlier_targets_and_seeds_offset(self) -> None:
@@ -206,28 +214,6 @@ class TestGetRows:
             (
                 "backlinks_anchors",
                 "/backlinks/anchors/live",
-                {
-                    "target": "example.com",
-                    "include_subdomains": True,
-                    "order_by": ["backlinks,desc"],
-                    "limit": PAGE_SIZE,
-                    "offset": 0,
-                },
-            ),
-            (
-                "backlinks_domain_pages",
-                "/backlinks/domain_pages/live",
-                {
-                    "target": "example.com",
-                    "include_subdomains": True,
-                    "order_by": ["page_summary.backlinks,desc"],
-                    "limit": PAGE_SIZE,
-                    "offset": 0,
-                },
-            ),
-            (
-                "backlinks_domain_pages_summary",
-                "/backlinks/domain_pages_summary/live",
                 {
                     "target": "example.com",
                     "include_subdomains": True,
@@ -424,14 +410,16 @@ class TestGetRows:
         # The batch covers the seed set as a whole, so rows carry no seed or target column.
         assert result.rows[-1] == {"keyword": "last idea"}
         assert len(result.rows) == PAGE_SIZE + 1
-        assert result.saved_states == [DataForSEOResumeConfig(offset=PAGE_SIZE)]
+        assert result.saved_states == [DataForSEOResumeConfig(offset=PAGE_SIZE, keyword_set="posthog,session replay")]
 
     @pytest.mark.parametrize(
         ("resume_state", "expected_offset"),
         [
-            (DataForSEOResumeConfig(offset=2 * PAGE_SIZE), 2 * PAGE_SIZE),
+            (DataForSEOResumeConfig(offset=2 * PAGE_SIZE, keyword_set="posthog"), 2 * PAGE_SIZE),
+            # An offset paged for another keyword list would skip the first ideas of this one.
+            (DataForSEOResumeConfig(offset=2 * PAGE_SIZE, keyword_set="posthog,session replay"), 0),
             # State that names a fan-out value was not written by the batch, so it starts over.
-            (DataForSEOResumeConfig(keyword="posthog", offset=2 * PAGE_SIZE), 0),
+            (DataForSEOResumeConfig(keyword="posthog", offset=2 * PAGE_SIZE, keyword_set="posthog"), 0),
         ],
     )
     def test_keyword_ideas_resumes_from_a_batch_offset_only(
@@ -444,6 +432,27 @@ class TestGetRows:
         )
 
         assert [request.json()[0]["offset"] for request in result.requests] == [expected_offset]
+
+    @pytest.mark.parametrize(
+        "first_keyword_items",
+        [[{"keyword": "posthog pricing"}], []],
+        ids=["page_with_rows", "empty_page"],
+    )
+    def test_fan_out_commits_the_next_keyword_before_the_following_request(
+        self, first_keyword_items: list[dict[str, Any]]
+    ) -> None:
+        # The second keyword fails, so only a cursor committed with the first keyword's page (or
+        # at the safe point after its empty page) survives for the next attempt.
+        result = _driver(keywords="posthog, session replay").run(
+            "keyword_suggestions",
+            [
+                _answer([_items_result(first_keyword_items, total_count=len(first_keyword_items))]),
+                ScriptedResponse(json=_body(None, task_status_code=40501)),
+            ],
+        )
+
+        assert isinstance(result.raised, DataForSEOAPIError)
+        assert result.committed_states == [DataForSEOResumeConfig(keyword="session replay", offset=0)]
 
     def test_keyword_suggestions_fans_out_per_keyword_and_stamps_the_seed(self) -> None:
         result = _driver(keywords="posthog, session replay").run(

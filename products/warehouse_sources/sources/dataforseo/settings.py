@@ -47,6 +47,8 @@ class DataForSEOEndpointConfig:
     scope: EndpointScope = "target"
     # Whether the endpoint accepts `limit`/`offset` pagination (Labs list endpoints).
     paginated: bool = False
+    # Page cap per fan-out value when it must be lower than the transport default.
+    max_pages: int | None = None
     # Whether the request payload carries location_name/language_name (Labs endpoints do; the
     # Backlinks API has no location concept).
     localized: bool = True
@@ -247,7 +249,9 @@ DATAFORSEO_ENDPOINTS: dict[str, DataForSEOEndpointConfig] = {
         primary_keys=["seed_keyword", "keyword"],
         scope="keyword",
         paginated=True,
-        description="Long-tail search queries that contain each configured keyword, with search volume, CPC, competition, and keyword difficulty (one row per seed keyword and suggestion). Needs keywords configured on the source. Full refresh.",
+        # Every keyword is a billed request series, so keep each one to a single page.
+        max_pages=1,
+        description="Long-tail search queries that contain each configured keyword, with search volume, CPC, competition, and keyword difficulty (one row per seed keyword and suggestion, up to 1,000 per keyword). Needs keywords configured on the source. Full refresh.",
         should_sync_default=False,
     ),
     "related_keywords": DataForSEOEndpointConfig(
@@ -257,10 +261,11 @@ DATAFORSEO_ENDPOINTS: dict[str, DataForSEOEndpointConfig] = {
         primary_keys=["seed_keyword", "keyword"],
         scope="keyword",
         paginated=True,
-        # Depth 2 returns at most 80 keywords per seed (8 at depth 1, 72 at depth 2), so every
-        # seed fits in one page and depths 3 and 4 (up to 4,680 billed keywords) are not fetched.
+        # The documented counts are cumulative: depth 2 returns at most 72 related keywords plus
+        # the seed itself (depth 0), so every seed fits in one page, and depths 3 and 4 (up to 584
+        # and 4,680 billed keywords) are not fetched.
         extra_payload={"depth": 2},
-        description='Keywords from Google\'s "searches related to" results for each configured keyword, two levels deep, with search volume, CPC, competition, and keyword difficulty (one row per seed keyword and related keyword). Needs keywords configured on the source. Full refresh.',
+        description='Keywords from Google\'s "searches related to" results for each configured keyword, two levels deep, with search volume, CPC, competition, and keyword difficulty (one row per seed keyword and related keyword, plus one depth-0 row for the seed itself). Needs keywords configured on the source. Full refresh.',
         should_sync_default=False,
     ),
     "locations_and_languages": DataForSEOEndpointConfig(
