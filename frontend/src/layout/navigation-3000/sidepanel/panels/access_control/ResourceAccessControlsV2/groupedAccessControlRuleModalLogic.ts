@@ -5,7 +5,13 @@ import { APIScopeObject, AccessControlLevel, EffectiveAccessControlEntry } from 
 import type { ScopeObjectEnumApi } from 'products/access_control/frontend/generated/api.schemas'
 
 import { accessControlsLogic } from './accessControlsLogic'
-import { getEntryId, getInheritedReasonTooltip, getLevelOptionsForResource, inheritedReasonOf } from './helpers'
+import {
+    getEntryId,
+    getInheritedReasonTooltip,
+    getLevelOptionsForResource,
+    inheritedReasonOf,
+    isMemberEntry,
+} from './helpers'
 import { FormAccessLevel, GroupedAccessControlRuleModalLogicProps } from './types'
 import type { AccessControlSettingsEntry, ScopeType } from './types'
 
@@ -23,7 +29,11 @@ export interface groupedAccessControlRuleModalLogicValues {
     isOrgAdmin: boolean
     isProjectLevelShowingInherited: boolean
     isResourceLevelShowingInherited: (resource: APIScopeObject) => boolean
-    modalTitle: 'Update default access' | 'Update member access' | 'Update role access'
+    modalTitle:
+        | 'Update default access'
+        | 'Update member access'
+        | 'Update role access'
+        | 'Update service account access'
     productsDisabledReason: string | undefined
     projectDisabledReason: string | undefined
     projectInheritedReasonTooltip: string | undefined
@@ -99,7 +109,10 @@ export interface groupedAccessControlRuleModalLogicMeta {
         entry: (entry: AccessControlSettingsEntry) => AccessControlSettingsEntry
         scopeType: (scopeType: ScopeType) => ScopeType
         entryId: (entry: AccessControlSettingsEntry) => string
-        modalTitle: (scopeType: ScopeType) => 'Update default access' | 'Update member access' | 'Update role access'
+        modalTitle: (
+            scopeType: ScopeType,
+            entry: AccessControlSettingsEntry
+        ) => 'Update default access' | 'Update member access' | 'Update role access' | 'Update service account access'
         isOrgAdmin: (entry: AccessControlSettingsEntry) => boolean
         productsDisabledReason: (
             loading: boolean,
@@ -218,15 +231,17 @@ export const groupedAccessControlRuleModalLogic = kea<groupedAccessControlRuleMo
         entryId: [(_, p) => [p.entry], (entry: import('./types').AccessControlSettingsEntry) => getEntryId(entry)],
 
         modalTitle: [
-            (s) => [s.scopeType],
-            (scopeType: import('./types').ScopeType) => {
+            (s) => [s.scopeType, s.entry],
+            (scopeType: ScopeType, entry: AccessControlSettingsEntry) => {
                 switch (scopeType) {
                     case 'default':
                         return 'Update default access'
                     case 'role':
                         return 'Update role access'
                     case 'member':
-                        return 'Update member access'
+                        return isMemberEntry(entry) && entry.user.type === 'service_account'
+                            ? 'Update service account access'
+                            : 'Update member access'
                 }
             },
         ],

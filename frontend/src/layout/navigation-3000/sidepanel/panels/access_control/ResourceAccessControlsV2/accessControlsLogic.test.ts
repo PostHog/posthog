@@ -252,7 +252,19 @@ describe('accessControlsLogic', () => {
                         results: [
                             {
                                 organization_membership_id: 'member-1',
-                                user: { uuid: 'u1', first_name: 'John', email: 'john@example.com' },
+                                user: { uuid: 'u1', first_name: 'John', email: 'john@example.com', type: 'human' },
+                                organization_level: 1,
+                                project: makeEffectiveEntry(AccessControlLevel.Member),
+                                resources: {},
+                            },
+                            {
+                                organization_membership_id: 'service-1',
+                                user: {
+                                    uuid: 's1',
+                                    first_name: 'Release automation',
+                                    email: 'automation@example.com',
+                                    type: 'service_account',
+                                },
                                 organization_level: 1,
                                 project: makeEffectiveEntry(AccessControlLevel.Member),
                                 resources: {},
@@ -268,6 +280,25 @@ describe('accessControlsLogic', () => {
 
         afterEach(() => {
             logic.unmount()
+        })
+
+        it('separates service accounts from humans and ignores the hidden member filter', async () => {
+            await expectLogic(logic, () => logic.actions.setActiveTab('service_accounts'))
+                .toDispatchActions(['loadMembersSuccess'])
+                .toMatchValues({ filteredMembers: [partial({ organization_membership_id: 'service-1' })] })
+
+            logic.actions.setActiveTab('members')
+            expect(logic.values.filteredMembers.map((entry) => entry.organization_membership_id)).toEqual(['member-1'])
+            logic.actions.setFilters({ memberIds: ['member-1'] })
+            logic.actions.setActiveTab('service_accounts')
+            expect(logic.values.filteredMembers.map((entry) => entry.organization_membership_id)).toEqual(['service-1'])
+            logic.actions.setSearchText('release')
+            expect(logic.values.filteredMembers).toHaveLength(1)
+            logic.actions.setSearchText('John')
+            expect(logic.values.filteredMembers).toEqual([])
+            logic.actions.setSearchText('')
+            logic.actions.setFilters({ resourceKeys: ['project'], ruleLevels: [AccessControlLevel.Admin] })
+            expect(logic.values.filteredMembers).toEqual([])
         })
 
         it('reloads the entry when the already-open subject is opened again', async () => {
@@ -308,17 +339,20 @@ describe('accessControlsLogic', () => {
             logic.unmount()
         })
 
-        it('opens the member once and drops the deep link params', async () => {
-            router.actions.push(settingsPath, { access_tab: 'members', access_member_id: 'member-1' })
+        it.each(['members', 'service_accounts'] as const)(
+            'opens the subject once from %s and drops the deep link params',
+            async (tab) => {
+                router.actions.push(settingsPath, { access_tab: tab, access_member_id: 'member-1' })
 
-            await expectLogic(logic).toMatchValues({
-                activeTab: 'members',
-                activePanelSubject: { scopeType: 'member', subjectId: 'member-1' },
-            })
-            expect(sidePanelStateLogic.values.sidePanelOpen).toBe(true)
-            expect(router.values.searchParams).toEqual({})
-            expect(router.values.hashParams).toEqual({ panel: 'access-detail:member:member-1' })
-        })
+                await expectLogic(logic).toMatchValues({
+                    activeTab: tab,
+                    activePanelSubject: { scopeType: 'member', subjectId: 'member-1' },
+                })
+                expect(sidePanelStateLogic.values.sidePanelOpen).toBe(true)
+                expect(router.values.searchParams).toEqual({})
+                expect(router.values.hashParams).toEqual({ panel: 'access-detail:member:member-1' })
+            }
+        )
 
         it('lets the deep-linked panel close and stay closed', async () => {
             router.actions.push(settingsPath, { access_tab: 'members', access_member_id: 'member-1' })

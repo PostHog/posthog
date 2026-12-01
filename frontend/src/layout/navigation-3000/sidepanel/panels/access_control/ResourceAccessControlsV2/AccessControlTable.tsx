@@ -35,9 +35,10 @@ function getScopeColumnsForTab(activeTab: AccessControlsTab): LemonTableColumns<
                 },
             ]
         case 'members':
+        case 'service_accounts':
             return [
                 {
-                    title: 'Member',
+                    title: activeTab === 'service_accounts' ? 'Service account' : 'Member',
                     key: 'member',
                     render: function RenderMember(_: any, entry: AccessControlSettingsEntry) {
                         if (!isMemberEntry(entry)) {
@@ -51,11 +52,17 @@ function getScopeColumnsForTab(activeTab: AccessControlsTab): LemonTableColumns<
                                         <>
                                             <p className="font-medium mb-0 truncate">{fullName(entry.user)}</p>
                                             <p className="text-secondary font-light mb-0 truncate text-xs">
-                                                {entry.user.email}
+                                                {entry.user.type === 'service_account'
+                                                    ? 'Service account'
+                                                    : entry.user.email}
                                             </p>
                                         </>
                                     ) : (
-                                        <p className="text-secondary mb-0 truncate">{entry.user.email}</p>
+                                        <p className="text-secondary mb-0 truncate">
+                                            {entry.user.type === 'service_account'
+                                                ? 'Service account'
+                                                : entry.user.email}
+                                        </p>
                                     )}
                                 </div>
                             </div>
