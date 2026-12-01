@@ -772,7 +772,7 @@ class ClickHousePrinter(BasePrinter):
             return super().visit_property_access(node)
 
     def _is_lazy_string_json(self, field_type: ast.Type | None) -> bool:
-        """True when the read lands on a `persons` / `groups` raw JSON blob.
+        r"""True when the read lands on a `persons` / `groups` raw JSON blob.
 
         Those blobs are stored as `String`, so the read goes through the print-time `JSONExtractRaw` + quote-trim
         shape, which strips the surrounding quotes but leaves JSON escapes (`\"`, `\\`, `\n`, `\u00e9`) in the
@@ -786,9 +786,8 @@ class ClickHousePrinter(BasePrinter):
         table_type = field_type.table_type
         while isinstance(table_type, (ast.TableAliasType, ast.ColumnAliasedTableType, ast.VirtualTableType)):
             table_type = table_type.table_type
-        # The resolver expands `persons` / `groups` into a subquery over the raw table, so the read reaches the
-        # printer against `person` / `groups` with a plain table type; no call has ever reached the printer with a
-        # `LazyTableType` / `LazyJoinType` here.
+        # The resolver expands `persons` and `groups` into a subquery over the raw table before the printer runs.
+        # The read therefore reaches the printer on the `person` or `groups` table with a plain table type.
         if isinstance(table_type, ast.TableType):
             return table_type.table.to_printed_clickhouse(self.context) in ("person", "groups")
         return False

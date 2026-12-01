@@ -1,6 +1,6 @@
 from typing import Any
 
-from posthog.test.base import APIBaseTest, BaseTest, ClickhouseTestMixin, _create_event, flush_persons_and_events
+from posthog.test.base import APIBaseTest, BaseTest, ClickhouseTestMixin, _create_event
 
 from django.test import override_settings
 
@@ -127,13 +127,10 @@ class TestJSONPropertyReadValues(ClickhouseTestMixin, APIBaseTest):
 
 @override_settings(PERSON_ON_EVENTS_OVERRIDE=True, PERSON_ON_EVENTS_V2_OVERRIDE=False)
 class TestInlineCohortPersonProperty(ClickhouseTestMixin, APIBaseTest):
-    """A property read inside an inlined cohort only reaches the printer as a property type, not a property access."""
-
     def test_inline_cohort_matches_a_person_property_with_an_escaped_quote(self):
         distinct_id = f"person-{UUIDT()}"
         create_person(team=self.team, distinct_ids=[distinct_id], properties={"name": 'a"b'}, is_identified=True)
         _create_event(distinct_id=distinct_id, event="cohort-test", team=self.team)
-        flush_persons_and_events()
 
         cohort = Cohort.objects.create(
             team=self.team,
