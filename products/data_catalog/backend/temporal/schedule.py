@@ -16,10 +16,10 @@ from temporalio.client import (
 
 from posthog.temporal.common.schedule import a_create_schedule, a_schedule_exists, a_update_schedule
 
-from ..logic.metric_suggestions import PROPOSED_METRICS_EXECUTION_TIMEOUT, PROPOSED_METRICS_WORKFLOW_NAME
 from .effectiveness.types import EffectivenessInput
 from .effectiveness.workflows import EFFECTIVENESS_WORKFLOW_NAME
 from .proposed_metrics.types import ProposedMetricsInput
+from .proposed_metrics.workflows import PROPOSED_METRICS_EXECUTION_TIMEOUT, PROPOSED_METRICS_WORKFLOW_NAME
 from .usage_scan.types import UsageScheduleInput
 from .usage_scan.workflows import SCHEDULE_WORKFLOW_NAME as USAGE_SCHEDULE_WORKFLOW_NAME
 from .weekly_digest.types import DataCatalogWeeklyDigestInput

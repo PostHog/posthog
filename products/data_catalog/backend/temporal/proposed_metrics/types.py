@@ -18,13 +18,3 @@ class SuggestTeamInput:
     team_id: int
     window_start: datetime
     window_end: datetime
-
-
-@frozen
-class TeamSuggested:
-    """Counts only. The suggestion rows stay in Postgres, out of the workflow history."""
-
-    skipped: bool
-    drafted: int = 0
-    proposals: int = 0
-    draft_failures: int = 0
