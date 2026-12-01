@@ -147,8 +147,8 @@ class TestWorkflowEndpointMapping(BaseTest):
             # argMaxIf defaults to must all map to None.
             ("PostHog", "posthog", "Deploy", 2, 0, 0, 0, None, float("nan"), float("nan"), None, 0, 0, "", 0, 0, 0, 0),
         ]
-        # Columns: owner, name, workflow, bucket_start, run_count, completed, successes, failures.
-        bucket_rows = [("PostHog", "posthog", "CI", _seed_now() - timedelta(days=1), 10, 8, 7, 1)]
+        # Columns: owner, name, workflow, [(bucket_start, run_count, completed, successes, failures)].
+        bucket_rows = [("PostHog", "posthog", "CI", [(_seed_now() - timedelta(days=1), 10, 8, 7, 1)])]
         prev_rows = [("PostHog", "posthog", "CI", 0.95)]
         with mock.patch(
             _RUN_QUERY,
@@ -768,6 +768,7 @@ class TestWorkflowEndpointsWarehouse(_EndpointsWarehouseMixin, BaseTest):
         )
         items = api.list_workflow_health(team=self.team, date_from="-30d")
         assert sorted(item.workflow_name for item in items) == [f"Workflow {index:03d}" for index in range(101)]
+        assert all(sum(bucket.run_count for bucket in item.buckets) == 1 for item in items)
 
     def test_workflow_health_prev_window_survives_raw_scan_floor(self) -> None:
         # The previous-window query must floor its raw scan on prev_from. A floor on date_from would

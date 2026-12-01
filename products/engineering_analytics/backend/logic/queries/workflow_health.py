@@ -89,7 +89,7 @@ _PREV_SELECT = f"""
     LIMIT {UNPAGED_SCAN_LIMIT}
 """
 
-# Merge-queue run counts with no branch or run_scope filter, for the workflows _SELECT returned.
+# Merge-queue run counts with no branch or run_scope filter.
 _GATING_SELECT = f"""
     SELECT
         repo_owner,
@@ -97,25 +97,30 @@ _GATING_SELECT = f"""
         workflow_name,
         countIf(is_merge_queue) AS merge_queue_run_count
     FROM __RUNS_SOURCE__ AS r
-    WHERE run_started_at >= {{date_from}} __DATE_TO__ AND workflow_name IN {{gating_workflow_names}}
+    WHERE run_started_at >= {{date_from}} __DATE_TO__ __WORKFLOW__
     GROUP BY repo_owner, repo_name, workflow_name
     HAVING merge_queue_run_count > 0
     LIMIT {UNPAGED_SCAN_LIMIT}
 """
 
+# One row per workflow, so the row ceiling bounds workflows as in _SELECT, not workflows times buckets.
 _BUCKET_SELECT = f"""
-    SELECT
-        repo_owner,
-        repo_name,
-        workflow_name,
-        __BUCKET_FN__ AS bucket_start,
-        count() AS run_count,
-        countIf(status = 'completed') AS completed,
-        countIf({SUCCESSFUL_RUN_CONDITION}) AS successes,
-        countIf(status = 'completed' AND conclusion IN ({DECISIVE_FAILURE_CONCLUSIONS_SQL})) AS failures
-    FROM __RUNS_SOURCE__ AS r
-    WHERE run_started_at >= {{date_from}} __DATE_TO__ __BRANCH__ __RUN_SCOPE__ __WORKFLOW__
-    GROUP BY repo_owner, repo_name, workflow_name, bucket_start
+    SELECT repo_owner, repo_name, workflow_name, groupArray(tuple(bucket_start, run_count, completed, successes, failures))
+    FROM (
+        SELECT
+            repo_owner,
+            repo_name,
+            workflow_name,
+            __BUCKET_FN__ AS bucket_start,
+            count() AS run_count,
+            countIf(status = 'completed') AS completed,
+            countIf({SUCCESSFUL_RUN_CONDITION}) AS successes,
+            countIf(status = 'completed' AND conclusion IN ({DECISIVE_FAILURE_CONCLUSIONS_SQL})) AS failures
+        FROM __RUNS_SOURCE__ AS r
+        WHERE run_started_at >= {{date_from}} __DATE_TO__ __BRANCH__ __RUN_SCOPE__ __WORKFLOW__
+        GROUP BY repo_owner, repo_name, workflow_name, bucket_start
+    )
+    GROUP BY repo_owner, repo_name, workflow_name
     LIMIT {UNPAGED_SCAN_LIMIT}
 """
 
@@ -332,14 +337,22 @@ def query_workflow_health(
         (repo_owner, repo_name, workflow_name): opt_float(success_rate)
         for repo_owner, repo_name, workflow_name, success_rate in prev_response.results or []
     }
-    buckets_by_workflow: dict[tuple[str, str, str], dict[datetime, WorkflowHealthBucket]] = {}
-    for repo_owner, repo_name, workflow_name, bucket_start, run_count, completed, successes, failures in (
-        bucket_response.results or []
-    ):
-        key = normalize_bucket(bucket_start, granularity)
-        buckets_by_workflow.setdefault((repo_owner, repo_name, workflow_name), {})[key] = WorkflowHealthBucket(
-            bucket_start=key, run_count=run_count, completed=completed, successes=successes, failures=failures
-        )
+    buckets_by_workflow: dict[tuple[str, str, str], dict[datetime, WorkflowHealthBucket]] = {
+        (repo_owner, repo_name, workflow_name): {
+            bucket.bucket_start: bucket
+            for bucket in (
+                WorkflowHealthBucket(
+                    bucket_start=normalize_bucket(bucket_start, granularity),
+                    run_count=run_count,
+                    completed=completed,
+                    successes=successes,
+                    failures=failures,
+                )
+                for bucket_start, run_count, completed, successes, failures in buckets
+            )
+        }
+        for repo_owner, repo_name, workflow_name, buckets in bucket_response.results or []
+    }
 
     # A branch or scope filter makes the main query's merge-queue count describe the filter, not the
     # workflow, so the count then comes from an unfiltered scan of the same window.
@@ -349,10 +362,7 @@ def query_workflow_health(
         gating_response = curated.run(
             fill(_GATING_SELECT),
             query_type="engineering_analytics.workflow_health_gating",
-            placeholders={
-                **placeholders,
-                "gating_workflow_names": ast.Constant(value=sorted({row[2] for row in response.results})),
-            },
+            placeholders=placeholders,
             workload=workload,
         )
         gating_by_workflow = {
