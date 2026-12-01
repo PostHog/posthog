@@ -51,6 +51,8 @@ class CheckoutComResumeConfig:
     # Issuing transactions page newest-first within a `to`-bounded range (with `skip`
     # above), so the range end is part of the checkpoint.
     issuing_range_end: str | None = None
+    # Boundary rows of the previous issuing range that the current range reads again.
+    issuing_boundary_ids: list[str] | None = None
 
 
 def _hosts(environment: str) -> dict[str, str]:

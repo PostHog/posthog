@@ -169,7 +169,9 @@ class TestIssuingTransactions:
                     ]
                 }
             ),
-            resume_state=CheckoutComResumeConfig(skip=2, issuing_range_end="2024-03-05T00:00:00Z"),
+            resume_state=CheckoutComResumeConfig(
+                skip=2, issuing_range_end="2024-03-05T00:00:00Z", issuing_boundary_ids=["trx_2"]
+            ),
             incremental_field="created_on",
             should_use_incremental_field=False,
         )
@@ -180,7 +182,10 @@ class TestIssuingTransactions:
             ("2", "2024-03-05T00:00:00Z"),
             (None, "2024-03-01T10:00:01Z"),
         ]
-        assert result.committed_states == [CheckoutComResumeConfig(skip=0, issuing_range_end="2024-03-01T10:00:01Z")]
+        assert [row["id"] for row in result.rows] == ["trx_1", "trx_0"]
+        assert result.committed_states == [
+            CheckoutComResumeConfig(skip=0, issuing_range_end="2024-03-01T10:00:01Z", issuing_boundary_ids=["trx_1"])
+        ]
 
 
 def _dispute(dispute_id: str, last_update: str) -> dict[str, Any]:

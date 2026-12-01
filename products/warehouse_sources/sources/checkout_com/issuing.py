@@ -81,13 +81,14 @@ def _get_rows(
     range_start = _to_datetime(db_incremental_field_last_value) if should_use_incremental_field else None
     range_end: Optional[datetime] = None
     skip = 0
+    # A full refresh does not dedupe on primary key, so boundary rows that an earlier range yielded are dropped.
+    yielded_boundary_ids: set[str] = set()
     resume = resumable_source_manager.load_state() if resumable_source_manager.can_resume() else None
     if resume is not None:
         range_end = _to_datetime(resume.issuing_range_end)
         skip = resume.skip
-    # A full refresh does not dedupe on primary key, so boundary rows that an earlier range yielded are dropped.
+        yielded_boundary_ids = set(resume.issuing_boundary_ids or ())
     range_rows: list[tuple[Any, Optional[datetime]]] = []
-    yielded_boundary_ids: set[Any] = set()
 
     while True:
         params: dict[str, Any] = {"limit": ISSUING_PAGE_LIMIT}
@@ -109,7 +110,7 @@ def _get_rows(
         data = payload.get("data") if isinstance(payload, dict) else None
         transactions = [row for row in data if isinstance(row, dict)] if isinstance(data, list) else []
         range_rows.extend((row.get("id"), _to_datetime(row.get("created_on"))) for row in transactions)
-        new_rows = [row for row in transactions if row.get("id") not in yielded_boundary_ids]
+        new_rows = [row for row in transactions if str(row.get("id")) not in yielded_boundary_ids]
 
         next_page: Optional[tuple[Optional[datetime], int]] = None
         if len(transactions) >= ISSUING_PAGE_LIMIT:
@@ -121,7 +122,9 @@ def _get_rows(
                 if next_end is not None:
                     next_page = (next_end, 0)
                     yielded_boundary_ids = {
-                        row_id for row_id, created_on in range_rows if created_on is not None and created_on <= next_end
+                        str(row_id)
+                        for row_id, created_on in range_rows
+                        if created_on is not None and created_on <= next_end
                     }
                     range_rows = []
 
@@ -130,6 +133,7 @@ def _get_rows(
                 CheckoutComResumeConfig(
                     skip=next_page[1],
                     issuing_range_end=format_datetime(next_page[0]) if next_page[0] is not None else None,
+                    issuing_boundary_ids=sorted(yielded_boundary_ids) or None,
                 )
             )
         if new_rows:

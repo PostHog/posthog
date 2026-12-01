@@ -9,6 +9,7 @@ moves the dispute's ``last_update``, so the child tables advance on that value.
 
 from collections.abc import Iterator
 from typing import Any, Optional
+from urllib.parse import quote
 
 import requests
 from structlog.types import FilteringBoundLogger
@@ -111,7 +112,9 @@ def _get_rows(
             dispute_id = dispute.get("id")
             if not isinstance(dispute_id, str) or not dispute_id:
                 continue
-            child = _get_json(session, auth, f"{api_base}/disputes/{dispute_id}/{child_path}", logger, allow_404=True)
+            child = _get_json(
+                session, auth, f"{api_base}/disputes/{quote(dispute_id, safe='')}/{child_path}", logger, allow_404=True
+            )
             rows = to_rows(child, dispute)
             # A full refresh does not dedupe on primary key, so a resume must not repeat a dispute.
             resumable_source_manager.save_state(CheckoutComResumeConfig(skip=skip + index + 1))
