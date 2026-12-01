@@ -209,8 +209,6 @@ class TestWarehouseRoutes:
             "id": ORG,
             "database_name": "acme",
             "team": {"id": 7, "schema_name": "acme_prod"},
-            "metadata_store": {"type": "cnpg-shard"},
-            "data_store": {"type": "s3bucket"},
             "trino": {"enabled": True},
         }
         assert (out.status_code, out.json()) == (

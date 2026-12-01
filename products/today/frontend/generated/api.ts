@@ -228,7 +228,7 @@ export const getTodaySeasonalChecklistRetrieveUrl = (projectId: string) => {
 }
 
 /**
- * The active seasonal checklist and its items, in order, with whether each item is already done for this person. Staff write the campaign in Django admin. 404 when the person does not have the new navigation or the seasonal checklist flag, or when no campaign is active.
+ * The active seasonal checklist and its items, in order, with whether each item is already done for this person. 404 when the person does not have the new navigation or the seasonal checklist flag, or when no campaign is active.
  * @summary Get the seasonal checklist
  */
 export const todaySeasonalChecklistRetrieve = async (

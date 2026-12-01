@@ -6,7 +6,7 @@ its module source and the SQL its operations would run. A snapshot is used only 
 migration it recorded has the same fingerprint in the checkout; `migrate_clickhouse` then applies
 the checkout's extra migrations on top. Anything else is a miss and migrates from scratch.
 
-The snapshot is a ClickHouse BACKUP of the test database, which keeps dictionary credentials,
+The snapshot is a ClickHouse BACKUP of one database (`--database`, default the test database), which keeps dictionary credentials,
 dependency order and seed rows, plus the SQL user-defined functions, which live outside it.
 `save` only writes the snapshot directory after restoring it and finding the schema identical to the one
 the full migrate built.
@@ -49,6 +49,7 @@ SHARED_INPUTS = (
     "docker/clickhouse/user_defined_function.xml",
     "uv.lock",
 )
+# Set from --database. The test database is the default; a job that does not set TEST=1 uses `default`.
 DATABASE = "posthog_test"
 BACKUP_DISK = "ci_schema_cache"  # .github/clickhouse-schema-cache/backup-disk.xml
 BACKUP_DIR = "/var/lib/clickhouse/ci_schema_cache"
@@ -277,7 +278,8 @@ def _copy(source: str, destination: str) -> None:
 
 
 def _query(sql: str) -> str:
-    return _container("clickhouse-client", "--query", sql).decode()
+    # Connect to `system`: the snapshot database can be `default`, which `reset` drops.
+    return _container("clickhouse-client", "--database", "system", "--query", sql).decode()
 
 
 def snapshot() -> str:
@@ -292,20 +294,30 @@ def _sql_functions() -> list[str]:
     return _query("SELECT name FROM system.functions WHERE origin = 'SQLUserDefined' FORMAT TSV").split()
 
 
-def reset() -> None:
+def _drop() -> None:
     _query(f"DROP DATABASE IF EXISTS {DATABASE} SYNC")
     for name in _sql_functions():
         _query(f"DROP FUNCTION IF EXISTS `{name}`")
 
 
+def reset() -> None:
+    _drop()
+    if DATABASE == "default":
+        # Clients and migrate_clickhouse connect to `default` before they create anything.
+        _query(f"CREATE DATABASE IF NOT EXISTS {DATABASE}")
+
+
 def _restore(directory: Path) -> None:
     _container("sh", "-c", f"rm -rf {BACKUP_DIR}/{BACKUP_NAME} && mkdir -p {BACKUP_DIR}", user="root")
+    if DATABASE == "default":
+        # RESTORE creates the database, so the empty `default` that reset recreated has to go first.
+        _drop()
     _copy(str(directory / BACKUP_NAME), f"{SERVICE}:{BACKUP_DIR}/{BACKUP_NAME}")
     _container("chown", "-R", "clickhouse:clickhouse", BACKUP_DIR, user="root")
     # Tables can call SQL functions, so the functions go first.
     functions = (directory / "functions.sql").read_text()
     if functions.strip():
-        _container("clickhouse-client", "--multiquery", stdin=functions.encode())
+        _container("clickhouse-client", "--database", "system", "--multiquery", stdin=functions.encode())
     _query(f"RESTORE DATABASE {DATABASE} FROM Disk('{BACKUP_DISK}', '{BACKUP_NAME}')")
     # Restored dictionaries load lazily, and SYSTEM RELOAD DICTIONARIES skips those never loaded.
     # Load the ones the migrations loaded, so a broken one fails here rather than in a test.
@@ -405,7 +417,9 @@ def _rebuild() -> None:
 
 
 def main() -> None:
+    global DATABASE
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument("--database", default=DATABASE, help="The database to snapshot")
     commands = parser.add_subparsers(dest="command", required=True)
     fp = commands.add_parser("fingerprint", help="Write the checkout's fingerprint and print its digest")
     fp.add_argument("--epoch", required=True)
@@ -425,6 +439,7 @@ def main() -> None:
     sv.add_argument("--out", type=Path, required=True)
     commands.add_parser("reset", help="Drop the test database and SQL functions")
     args = parser.parse_args()
+    DATABASE = args.database
 
     if args.command == "fingerprint":
         payload = json.dumps(fingerprint(Path.cwd(), args.epoch, args.image), indent=1, sort_keys=True)

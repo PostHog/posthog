@@ -1,5 +1,5 @@
 // Auto-generated from OpenRouter API - Do not edit manually
-// Generated at: 2026-11-30 10:04:17 UTC
+// Generated at: 2026-11-30 20:02:20 UTC
 
 export type CanonicalProvider =
     | 'default'
@@ -78,6 +78,7 @@ export type CanonicalProvider =
     | 'deepinfra-us'
     | 'deepseek'
     | 'digitalocean'
+    | 'doubleword-fp8'
     | 'doubleword-mxfp4'
     | 'doubleword-nvfp4'
     | 'featherless'
@@ -156,8 +157,8 @@ export type CanonicalProvider =
     | 'nebius-bf16'
     | 'nebius-fp4'
     | 'nebius-fp8'
-    | 'nex-agi-bf16'
-    | 'nex-agi-fp8'
+    | 'nex-agi-fast'
+    | 'nex-agi-mxfp4'
     | 'nextbit-fp4'
     | 'nextbit-fp8'
     | 'nextbit-int4'
@@ -203,6 +204,7 @@ export type CanonicalProvider =
     | 'reka'
     | 'reka-fp8'
     | 'relace-bf16'
+    | 'relace-fast'
     | 'relace-fp4'
     | 'relace-fp8'
     | 'respan'
@@ -213,7 +215,7 @@ export type CanonicalProvider =
     | 'sail-research-us'
     | 'sakana'
     | 'sambanova'
-    | 'scaledown'
+    | 'scaledown-us'
     | 'seed-fp8'
     | 'siliconflow-fp8'
     | 'siliconflow-int4'

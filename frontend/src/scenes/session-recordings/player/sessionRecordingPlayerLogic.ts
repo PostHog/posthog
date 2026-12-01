@@ -1481,6 +1481,43 @@ function discardDebugHandoff(
     }
 }
 
+// Safari on iPhone has no Fullscreen API for elements, and an iframe without the fullscreen permission cannot use it.
+function canUseFullscreenApi(element: HTMLElement): boolean {
+    return !!document.fullscreenEnabled && typeof element.requestFullscreen === 'function'
+}
+
+// The popover attribute does not identify a player, because other code can use a popover.
+const PLAYER_FILLS_WINDOW_ATTRIBUTE = 'data-replay-player-fills-window'
+
+// The browser hides an element that has the popover attribute and is not shown, so only a shown element has it.
+function fillWindowWithElement(element: HTMLElement): void {
+    if (typeof element.showPopover !== 'function' || element.hasAttribute('popover')) {
+        return
+    }
+    element.setAttribute('popover', 'manual')
+    try {
+        element.showPopover()
+        element.setAttribute(PLAYER_FILLS_WINDOW_ATTRIBUTE, '')
+    } catch {
+        element.removeAttribute('popover')
+    }
+}
+
+function elementFillsWindow(element: HTMLElement): boolean {
+    return element.hasAttribute('popover')
+}
+
+function stopFillingWindowWithElement(element: HTMLElement): void {
+    element.removeAttribute('popover')
+    element.removeAttribute(PLAYER_FILLS_WINDOW_ATTRIBUTE)
+}
+
+// document.fullscreenElement stays null while a player fills the window as a popover, so a parent that must not
+// remount a full screen player calls this function too.
+export function isPlayerFillingWindow(): boolean {
+    return document.querySelector(`[${PLAYER_FILLS_WINDOW_ATTRIBUTE}]`) !== null
+}
+
 function debugReplayContextProviderId(props: SessionRecordingPlayerLogicProps): string {
     return `replay-debug-${props.playerKey}-${props.sessionRecordingId}`
 }
@@ -3900,19 +3937,25 @@ export const sessionRecordingPlayerLogic = kea<sessionRecordingPlayerLogicType>(
         },
 
         setIsFullScreen: async ({ isFullScreen }) => {
+            const playerElement = props.playerRef?.current
             if (isFullScreen) {
-                const playerElement = props.playerRef?.current
                 if (playerElement && document.fullscreenElement === playerElement) {
                     // The browser refuses a request without a user gesture even for the element it already shows in
                     // fullscreen, and auto-advance to the next recording has no gesture.
                     return
                 }
+                if (playerElement && !canUseFullscreenApi(playerElement)) {
+                    fillWindowWithElement(playerElement)
+                    return
+                }
                 try {
-                    await props.playerRef?.current?.requestFullscreen()
+                    await playerElement?.requestFullscreen()
                 } catch (e) {
                     console.warn('Failed to enable native full-screen mode:', e)
                 }
-            } else if (document.fullscreenElement === props.playerRef?.current) {
+            } else if (playerElement && elementFillsWindow(playerElement)) {
+                stopFillingWindowWithElement(playerElement)
+            } else if (document.fullscreenElement === playerElement) {
                 await document.exitFullscreen()
             }
         },
@@ -4088,12 +4131,15 @@ export const sessionRecordingPlayerLogic = kea<sessionRecordingPlayerLogicType>(
         // The browser sends no fullscreenchange event for an element that stays in fullscreen, so a new logic for
         // the next recording reads the state once. Comparing with the player's own element keeps a page that is
         // in fullscreen for another reason, such as a fullscreen dashboard, from turning the player fullscreen.
+        const playerElement = props.playerRef?.current
         if (
             props.keepFullScreenAcrossRecordings &&
-            props.playerRef?.current &&
-            document.fullscreenElement === props.playerRef.current
+            playerElement &&
+            (document.fullscreenElement === playerElement || elementFillsWindow(playerElement))
         ) {
             actions.setIsFullScreen(true)
+        } else if (playerElement && elementFillsWindow(playerElement)) {
+            stopFillingWindowWithElement(playerElement)
         }
 
         // Safety net: re-evaluate the buffering verdict at least this often. A recording stuck

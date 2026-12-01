@@ -4,7 +4,6 @@
 It replaces `posthog-cli` (in `cli/`), which keeps working until `hog` covers everything it does.
 
 `hog` is written in TypeScript and compiles to a single binary with [Bun](https://bun.sh).
-The first release is 0.1.0.
 
 ## Install
 
@@ -17,10 +16,23 @@ npx hog setup                                                 # run once without
 ```
 
 - The install script picks the build for your OS, processor and C library (glibc or musl), checks it against `SHA256SUMS`, and puts `hog` in `~/.local/bin`, with `hog-worker`, the program hog runs for `hog error-tracking`, next to it. It tells you when that folder isn't on your `PATH`.
-- `--version <version>` (or `HOG_VERSION`) installs another version, and `--dir <folder>` (or `HOG_INSTALL_DIR`) installs somewhere else: `curl -fsSL https://releases.posthog.com/hog/install.sh | sh -s -- --version 0.1.0`.
+- `--version <version>` (or `HOG_VERSION`) installs another version, and `--dir <folder>` (or `HOG_INSTALL_DIR`) installs somewhere else: `curl -fsSL https://releases.posthog.com/hog/install.sh | sh -s -- --version 1.0.0`.
 - Builds exist for macOS (Apple silicon and Intel), Linux (x64 and arm64, glibc and musl) and Windows (x64 and arm64).
 - On Alpine and other musl systems, hog needs `libstdc++` and `libgcc`. Install them first, as in `apk add libstdc++ libgcc`.
 - The npm package `hog` is a small launcher. npm, pnpm and bun install only the `@posthog/hog-<platform>` package with `hog` and `hog-worker` for your machine.
+
+### Shell completion
+
+`hog completion <shell>` prints a script that completes commands, options and their values when you press Tab, in bash, zsh and fish.
+Homebrew installs it for you. Otherwise, save it once:
+
+```bash
+echo 'eval "$(hog completion bash)"' >> ~/.bashrc                 # bash
+hog completion zsh > "${fpath[1]}/_hog"                          # zsh, or eval it in ~/.zshrc after compinit
+hog completion fish > ~/.config/fish/completions/hog.fish        # fish
+```
+
+The script asks hog for the suggestions on each Tab, so it stays current when hog updates.
 
 ### Updates
 
@@ -33,16 +45,23 @@ npx hog setup                                                 # run once without
 | npx, or a project dependency   | Changes nothing, and says which copy runs and how to update it                                                        |
 
 `--version <version>` installs that version instead of the latest one, except for Homebrew, which installs only the latest.
-`hog upgrade` refuses to run with `--skip-ssl-verification` or `HOG_SKIP_SSL_VERIFICATION`, because the manifest is the only check on what it installs.
-It downloads only over HTTPS, from `releases.posthog.com/hog/` (or the folder `HOG_RELEASES_URL` names) and PostHog's GitHub releases, and checks the size and checksum of each file against the manifest.
-On Windows, the running `hog.exe` can't be replaced, so hog renames it to `hog.old.exe` and the next run deletes it.
 
-hog reads the latest release from `https://releases.posthog.com/hog/latest/manifest.json` at most once a day, alongside the command it runs, and keeps the answer in hog's folder. After a failed request it waits an hour before it asks again. With TLS verification off it doesn't check at all.
+hog follows stable releases. `hog upgrade --channel beta` follows prereleases too, such as `1.2.0-beta.1`, and every stable release newer than them. `--channel stable` goes back.
 
-- A person at a terminal sees one line on stderr after the output when hog is a minor version or more behind, or when the latest release came out more than 30 days after this build. A few patch releases within a month show nothing.
+- hog remembers the channel in `channel.json` in hog's folder, for every later upgrade and update check. It's not a `posthog.json` setting, because one copy of hog serves every folder.
+- Going back to stable never installs an older version. hog stays on the prerelease until a newer stable release is out, or until you run `hog upgrade --version <version>`.
+- Homebrew gets only stable releases, so a Homebrew copy follows stable whatever the channel is.
+- On beta, npm, pnpm and bun install the exact version the beta manifest names, because npm's `beta` tag stays on the last prerelease when a newer stable release comes out.
+  `hog upgrade` refuses to run with `--skip-ssl-verification` or `HOG_SKIP_SSL_VERIFICATION`, because the manifest is the only check on what it installs.
+  It downloads only over HTTPS, from `releases.posthog.com/hog/` (or the folder `HOG_RELEASES_URL` names) and PostHog's GitHub releases, and checks the size and checksum of each file against the manifest.
+  On Windows, the running `hog.exe` can't be replaced, so hog renames it to `hog.old.exe` and the next run deletes it.
+
+hog reads the latest release from `https://releases.posthog.com/hog/latest/manifest.json`, or `hog/beta/manifest.json` on beta, at most once a day, alongside the command it runs, and keeps the answer in hog's folder. After a failed request it waits an hour before it asks again. With TLS verification off it doesn't check at all.
+
+- A person at a terminal sees one line on stderr after the output when hog is a minor version or more behind, when the latest release came out more than 30 days after this build, or when this build is a prerelease and any newer release is out. A few patch releases within a month show nothing.
 - Agents, pipes, `-o json`, CI, npx and runs from source never see that line.
 - `HOG_NO_UPDATE_CHECK=1` or `"cli": { "updateCheck": false }` in `posthog.json` stops every update request: no manifest, no notice and no `minimumVersion` warning. `hog setup` still checks, because setup needs the latest version.
-- `hog auth status` and `hog setup` give agents `hog: { version, latest, updateAvailable, command }`.
+- `hog auth status` and `hog setup` give agents `hog: { version, channel, latest, updateAvailable, command }`.
 - When a release has a problem bad enough to retire it, the manifest names a `minimumVersion`. Every hog below it warns on stderr on every command, for people and agents, unless update checks are off.
 - `hog setup` and `hog setup status` stop with `hog_outdated` when a newer release exists, even one patch newer, and the hint names the command for your install. Package managers can take a while to pick up a release, so for Homebrew, npm, pnpm and bun installs setup stops only once the release is a day old. They read the manifest fresh, accepting an answer up to 10 minutes old, and carry on when it can't be read.
 
@@ -141,13 +160,14 @@ The commands `posthog-cli` keeps under `exp` (`query`, `endpoints`, `logs`, `tas
 | `hog schema status`                       | Checks each generated SDK against PostHog. Exits with code 1 when one is missing or out of date.                                  |
 | `hog config check`, `hog config schema`   | Check `posthog.json` against its schema, or print the schema.                                                                     |
 | `hog commands`                            | Lists every command, its arguments, options and scopes.                                                                           |
-| `hog upgrade`                             | Updates hog. `--check` only reports, and `--version` picks a version. See [Updates](#updates).                                    |
+| `hog completion <shell>`                  | Prints the Tab completion script for bash, zsh or fish. See [Shell completion](#shell-completion).                                |
+| `hog upgrade`                             | Updates hog. `--check` only reports, `--version` picks a version, and `--channel` picks stable or beta. See [Updates](#updates).  |
 | `hog feedback [message]`                  | Sends feedback about hog or PostHog to the PostHog team. `-` reads it from stdin. See [Feedback](#feedback).                      |
 
 ## What's left
 
 The plan to replace posthog-cli with hog, and its calendar, is in the [posthog-cli deprecation RFC](https://github.com/PostHog/requests-for-comments-internal/pull/1378), which is internal to PostHog.
-[MIGRATING.md](MIGRATING.md) is the guide for moving from posthog-cli to hog, and lists the posthog-cli commands that don't come to hog.
+The [migration guide](https://posthog.com/docs/cli/migrating) moves a repository from posthog-cli to hog, and lists the posthog-cli commands that don't come to hog.
 
 ## Agents, people and pipes
 
@@ -161,7 +181,14 @@ The plan to replace posthog-cli with hog, and its calendar, is in the [posthog-c
 | A pipe or a script     | JSON                                      | Same as an agent                                                            |
 
 `-o text` or `-o json` overrides the default, and `--raw` prints a command's full result as JSON.
-Every error ends with the `hog feedback` command to report it, with `--area` set to the command that failed. Agents get it as `feedback` in the error JSON. Errors from `hog feedback` itself and a cancelled prompt don't have it.
+
+A person at a terminal with color also sees PostHog's colors:
+
+- `hog --version` starts with the logo's four colors. Scripts and pipes still get the version alone.
+- The spinners use them too: the colors rotate while hog waits for an approval, and a tiny bar chart moves while a query runs.
+- `hog` alone and the end of `hog setup` draw the logomark, 5 lines tall. It needs a terminal with millions of colors (`COLORTERM=truecolor`), and hog asks the terminal whether its background is dark or light (OSC 11, or `COLORFGBG` when it's set). A light terminal gets the full-color logomark, a dark one a cream version. A terminal that doesn't answer gets no logo.
+- `NO_COLOR` turns all of it off.
+  Every error ends with the `hog feedback` command to report it, with `--area` set to the command that failed. Agents get it as `feedback` in the error JSON. Errors from `hog feedback` itself and a cancelled prompt don't have it.
 
 The exit code says what happened, so a script or an agent can branch without reading stderr:
 
@@ -325,6 +352,7 @@ hog reads only the `HOG_` names. posthog-cli's `POSTHOG_CLI_` variables, `POSTHO
 hog sends usage events to PostHog, so the team can see who uses which commands and where they fail.
 
 - `posthog cli command run`, once per command, the same event posthog-cli sends: the command, exit code, duration, the names of the options passed, the detected agent, the CI provider and runner (such as GitHub Actions on Depot or Blacksmith), the OS, and counts from the result, such as rows returned or endpoints pushed.
+- `$mcp_tool_call`, once per `hog api call`, the event posthog-cli and PostHog's MCP server send for a tool call, so per-tool analytics count all three: the tool, its category, the duration, and whether it failed, with an error class and PostHog's error code. It never carries the input or the answer.
 - `$exception` when a command fails, with the error code, message, hint and HTTP status. A message can name a file, or quote part of a query or an API answer.
 - `error_tracking_cli_sourcemaps_upload_started`, `_finished` and `_endpoint_fallback`, as in posthog-cli.
 - `cli notice shown`, once for each notice hog shows, with its ID and level, where it came from and whether it was a GitHub Actions annotation.
@@ -335,6 +363,7 @@ hog looks them up once per key with `/api/users/@me/` and `/api/projects/<id>/`,
 A CI job that uses its OIDC token counts as its workload instead: events carry an ID hashed from the provider and the repository, the provider's name and your organization, and no person.
 Without a key, with a self-hosted PostHog, or with a key that can't read those, events belong to a random ID in `~/.posthog/hog-telemetry-id`.
 Usage events never carry argument or option values or API keys, except the setup answer above.
+`hog api call` adds the name of the tool it ran, also when the call fails.
 When you log in, hog ties the random ID's earlier events to your PostHog user, so what you did before logging in, such as the first `hog setup` answers, counts with your sign-up.
 `hog skills read` adds the names of the PostHog skills it served, how it read them, and whether each release came from the network or the saved copy. A name counts only once it matched a published skill, so the event never carries what you typed, such as a skill that doesn't exist. `hog skills search` adds only how many skills it found, never the keywords.
 
@@ -585,14 +614,16 @@ Merging the release pull request runs the workflow again, which:
 A release takes two merges, the change and then the release pull request, and one approval.
 
 - Re-run the failed jobs to finish a release that stopped. Files under a version never change: once a version's upload is complete, a rerun reuses its files instead of signing again. An upload that stopped halfway starts over. GitHub, npm and the formula skip what they already have.
-- Every release is the latest, prereleases included. A rerun of an older version never moves `hog/latest/manifest.json`, npm's `latest` tag or the formula back, and a manifest the workflow can't read stops the release instead.
+- A stable release moves `hog/latest/manifest.json`, npm's `latest` tag, the install scripts and the formula. A prerelease moves only `hog/beta/manifest.json` and npm's `beta` tag. Either moves the beta manifest when it's the newest release of any kind. A rerun of an older version never moves any of them back, and a manifest the workflow can't read stops the release instead.
+- To release prereleases, run `sampo pre enter beta --package npm/hog` in `hog/` and merge that change. It turns the version into `<version>-beta` without a release. From then on each release is a prerelease, such as `1.2.0-beta` and then `1.2.0-beta.1`, and sampo moves the changesets it uses to `.sampo/prerelease/`.
+- To go back to stable releases, run `sampo pre exit --package npm/hog`, then set `version` in `hog/package.json` to the last stable release before you merge. The next release applies every change since that release, so `1.2.0-beta.1` ends in `1.2.0`. Without that edit, sampo applies the prerelease changes again on top of `1.2.0` and releases a later version, such as `1.3.0`.
 - Changesets that merge while a release pull request waits start the next release when it merges.
 - To retire a broken release, set `minimumVersion` in `release/minimum-version.json`. The next release carries it in its manifest.
 - To send a message to installed hogs, such as an end of support, add a notice to `CLI_NOTICES` in `posthog/cli_notices.py`, as [Notices](#notices) describes.
-- Don't run `sampo publish` or push `hog/v*` tags by hand. The one exception comes before the first release: the approval check starts at the tag of the version in `hog/package.json`, so a maintainer tags the commit where the first release's check starts as `hog/v0.0.0`. The check runs as that tag has it, so the tag must be on a commit with `hog/release/check-approvers.sh`.
+- Don't run `sampo publish` or push `hog/v*` tags by hand.
 
 ```bash
-bun release/compile.ts --version 0.1.0 --target darwin-arm64   # a release build for this machine
-release/build-worker.sh --version 0.1.0 --target darwin-arm64  # its hog-worker, built in Docker
+bun release/compile.ts --version 1.0.0 --target darwin-arm64   # a release build for this machine
+release/build-worker.sh --version 1.0.0 --target darwin-arm64  # its hog-worker, built in Docker
 bun test release/                                              # the install script and launcher tests
 ```
