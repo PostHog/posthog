@@ -10,6 +10,7 @@ from celery.schedules import crontab
 from posthog.caching.warming import schedule_warming_for_teams_task
 from posthog.clickhouse.client.execute_async import QueryStatusManager
 from posthog.cloud_utils import is_hobby
+from posthog.integrations.mirror.reconcile import reconcile_enrolled_integration_kinds
 from posthog.models.async_deletion.celery_fallback import celery_sweeps_enabled
 from posthog.tasks.ai_observability_usage_report import send_ai_observability_usage_reports
 from posthog.tasks.auth_token_cache_verification import verify_and_fix_auth_token_cache_task
@@ -1523,4 +1524,12 @@ def setup_periodic_tasks(sender: Celery, **kwargs: Any) -> None:
         start_pending_aeo_passes_task.s(),
         name="AEO pending passes",
         expires_seconds=9 * 60,
+    )
+    # Counts only. A repair runs from `reconcile_integrations_with_service --repair`.
+    add_periodic_task_with_expiry(
+        sender,
+        crontab(minute="29"),
+        reconcile_enrolled_integration_kinds.s(),
+        name="reconcile integrations with the credentials service",
+        expires_seconds=50 * 60,
     )

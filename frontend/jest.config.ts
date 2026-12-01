@@ -86,6 +86,7 @@ function rootDirectories(): string[] {
     return [
         '<rootDir>/src',
         '<rootDir>/bin',
+        '<rootDir>/plugins',
         '<rootDir>/../products',
         '<rootDir>/../packages/quill/packages/charts/src',
         '<rootDir>/../packages/quill/packages/components/src',

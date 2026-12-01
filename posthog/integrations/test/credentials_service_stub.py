@@ -49,6 +49,8 @@ EVERY_ROW = RowScope(kinds=None, source_rows=SourceRows.INCLUDE)
 MIRROR_ORIGINS = frozenset({"write", "retry", "backfill", "repair"})
 MAX_MIRROR_ROWS = 100
 MAX_BODY_BYTES = 1024 * 1024
+# `MAX_ERRORS_LENGTH` of the service. A longer `errors` refuses the whole mirror request.
+MAX_MIRROR_ERRORS_LENGTH = 10_000
 
 STATUS = {
     "validation": 400,
@@ -431,6 +433,7 @@ class CredentialsServiceStub:
             or not 1 <= len(rows) <= MAX_MIRROR_ROWS
             or len(set(legacy_ids)) != len(legacy_ids)
             or len(json.dumps(body)) > MAX_BODY_BYTES
+            or any(len(row.get("errors") or "") > MAX_MIRROR_ERRORS_LENGTH for row in rows)
         ):
             raise StubError("validation")
         self.mirror_bodies.append(body)

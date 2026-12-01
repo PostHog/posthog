@@ -43,6 +43,7 @@ from ..facade.contracts import (
     SeasonalChecklist,
     SeasonalChecklistItem,
     SeasonalChoice,
+    SeasonalProgress,
     SignalPreview,
     SignalView,
 )
@@ -654,6 +655,29 @@ class SeasonalChecklistSerializer(DataclassSerializer):
     items = SeasonalChecklistItemSerializer(
         many=True, help_text="Items in order. Items with a broken action are left out."
     )
+    completed_keys = serializers.ListField(
+        child=serializers.CharField(),
+        help_text="Keys of the items the person ticked in this campaign, saved for them in this project.",
+    )
+    dismissed = serializers.BooleanField(help_text="Whether the person chose not to see this checklist again.")
 
     class Meta:
         dataclass = SeasonalChecklist
+
+
+MAX_SEASONAL_KEYS_IN_REQUEST = 20
+
+
+class SeasonalProgressSerializer(DataclassSerializer):
+    campaign = serializers.CharField(
+        max_length=100, help_text="Key of the active campaign. A request for another campaign returns 404."
+    )
+    completed_keys = serializers.ListField(
+        child=serializers.CharField(max_length=100),
+        max_length=MAX_SEASONAL_KEYS_IN_REQUEST,
+        help_text=f"Keys of every item the person ticked. Replaces the saved ticks; keys of items the campaign does not have are dropped. At most {MAX_SEASONAL_KEYS_IN_REQUEST} keys.",
+    )
+    dismissed = serializers.BooleanField(help_text="Whether the person chose not to see the checklist again.")
+
+    class Meta:
+        dataclass = SeasonalProgress
