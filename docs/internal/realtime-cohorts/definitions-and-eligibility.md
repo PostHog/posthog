@@ -137,13 +137,18 @@ The limits only gate turning realtime on.
 `cohort_enablement.py` refuses a turn-on that needs more slots than are left, or whose criteria look back further than the plan allows.
 The cohort API refuses the same for a criteria edit of a cohort that is on, when the request's user sees realtime cohorts.
 A cohort that is on keeps its switch while it is daily, static or deleted, so the API judges an edit that brings it back, such as a restore, like a turn-on.
-An edit through the API by a user who sees realtime cohorts can't make a cohort that is on daily, or give it criteria its backfill refuses: it gets a `400` with code `realtime_criteria_unsupported` and is captured as the `cohort realtime edit blocked` event.
-A calculation past the member cap, a resave, an edit by a user outside the rollout, and a restore that changes the criteria in the same request can still make it daily.
 It judges an edit in the transaction that saves it, under the same team lock as a turn-on.
 A cohort that is on keeps running when the plan changes or its start date ages past the limit, and a rename that resends the same criteria is not judged again.
 Such a save of a realtime cohort is not recompiled either, so the history limit and the size cap that the recompile applies are not checked again.
 Its stamps and its realtime type stay as they were, and the lock on cohorts that active flags use lets it through.
 The refusal is a `400` with code `realtime_limit_reached`, and it is captured as the `cohort realtime limit reached` event.
+
+Before that transaction, and after the check for active workflows, the cohort API refuses an edit that would make a cohort that is on daily, or a criteria edit that keeps it `realtime` with criteria its backfill refuses.
+It refuses only when the request's user sees realtime cohorts.
+The refusal is a `400` with code `realtime_criteria_unsupported`, and it is captured as the `cohort realtime edit blocked` event.
+A cohort that an active workflow relies on gets `cohort_used_by_workflows` instead.
+An edit of a cohort that is deleted or already daily, a delete that keeps the criteria, and a switch to static are not refused, so a restore that changes the criteria can still take a cohort out of realtime.
+A criteria edit that queues a behavioral backfill that can't read the cohort's flag calls gets the same code for every user, before the check for active workflows, and records no event.
 
 Other writers can take `realtime` away after a save.
 The batch recalculation clears it when a cohort's count grows past the size cap, and a resave management command clears it for some nested references.

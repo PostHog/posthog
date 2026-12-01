@@ -9485,6 +9485,12 @@ _REALTIME_PAGEVIEW_LEAF = {
     "conditionHash": "pageview00000000",
     "bytecode": _REALTIME_BYTECODE,
 }
+_HOURS_RANGE = {
+    "value": "performed_event_multiple",
+    "operator": "gte",
+    "operator_value": 2,
+    "explicit_datetime": "-24h",
+}
 _REALTIME_PERSON_LEAF = {
     "type": "person",
     "key": "email",
@@ -10086,14 +10092,24 @@ class TestCohortRealtimeSwitch(APIBaseTest):
                 expected=(400, "realtime_criteria_unsupported", "action_criteria"),
                 sentence="One of the criteria is an action, which realtime cohorts can't match on.",
             ),
-            # The save keeps the realtime type, and the backfill refuses the time range.
             param(
                 "time_range_the_backfill_refuses",
                 edit="time_range",
                 expected=(400, "realtime_criteria_unsupported", "unsupported_time_range"),
                 sentence="Use a range of whole days back from today",
             ),
+            param(
+                "negated_only_criterion_the_backfill_refuses",
+                edit="negation",
+                expected=(
+                    400,
+                    "realtime_criteria_unsupported",
+                    "has a shape the realtime catalog will not compose (excluded_top_level_negation)",
+                ),
+                sentence="Change that criterion, or turn realtime off first.",
+            ),
             param("test_account_filter_outside_the_realtime_gate", edit="test_account_filter", inside_gate=False),
+            param("time_range_outside_the_realtime_gate", edit="time_range", inside_gate=False, saved_type="realtime"),
             param(
                 "test_account_filter_of_a_cohort_an_active_workflow_relies_on",
                 edit="test_account_filter",
@@ -10117,13 +10133,25 @@ class TestCohortRealtimeSwitch(APIBaseTest):
             # A calculation past the member cap types a cohort that is on daily.
             param("rename_of_a_cohort_that_is_on_and_daily", edit="rename", stored="daily"),
             param(
+                "rename_of_a_cohort_whose_stored_time_range_the_backfill_refuses",
+                edit="rename",
+                stored="time_range",
+                saved_type="realtime",
+            ),
+            param(
                 "restore_that_changes_the_criteria",
                 edit="window",
                 stored="deleted",
                 deleted=False,
                 saved_type="realtime",
             ),
-            param("delete_that_changes_the_criteria", edit="test_account_filter", deleted=True),
+            param(
+                "delete_that_changes_the_criteria",
+                edit="test_account_filter",
+                deleted=True,
+                expected=(400, "realtime_criteria_unsupported", "test_account_filter"),
+                sentence='Realtime cohorts can\'t apply "Filter out internal and test users".',
+            ),
         ]
     )
     @patch("posthog.api.cohort.report_user_action")
@@ -10132,12 +10160,12 @@ class TestCohortRealtimeSwitch(APIBaseTest):
         _name: str,
         report_user_action: MagicMock,
         *,
-        edit: Literal["test_account_filter", "action", "time_range", "window", "cohort_type", "rename"],
+        edit: Literal["test_account_filter", "action", "time_range", "negation", "window", "cohort_type", "rename"],
         expected: tuple[int, str | None, str | None] = (200, None, None),
         sentence: str | None = None,
         inside_gate: bool = True,
         workflow: bool = False,
-        stored: Literal["daily", "deleted"] | None = None,
+        stored: Literal["daily", "deleted", "time_range"] | None = None,
         deleted: bool | None = None,
         saved_type: str | None = None,
     ) -> None:
@@ -10146,6 +10174,11 @@ class TestCohortRealtimeSwitch(APIBaseTest):
             Cohort.objects.filter(pk=cohort.pk).update(cohort_type=None)
         elif stored == "deleted":
             Cohort.objects.filter(pk=cohort.pk).update(deleted=True)
+        elif stored == "time_range":
+            Cohort.objects.filter(pk=cohort.pk).update(
+                filters={"properties": {"type": "AND", "values": [{**_REALTIME_PAGEVIEW_LEAF, **_HOURS_RANGE}]}}
+            )
+        cohort.refresh_from_db()
         stored_filters = cohort.filters
         if not inside_gate:
             RealtimeCohortTeamAccess.objects.filter(team=self.team).update(level=RealtimeCohortLevel.PROCESSING)
@@ -10165,13 +10198,9 @@ class TestCohortRealtimeSwitch(APIBaseTest):
             action = create_action(team=self.team, name="Signed up", steps_json=[{"event": "signed_up"}])
             leaf = {**leaf, "key": action.id, "event_type": "actions"}
         elif edit == "time_range":
-            leaf = {
-                **leaf,
-                "value": "performed_event_multiple",
-                "operator": "gte",
-                "operator_value": 2,
-                "explicit_datetime": "-24h",
-            }
+            leaf = {**leaf, **_HOURS_RANGE}
+        elif edit == "negation":
+            leaf = {**leaf, "negation": True}
         elif edit == "window":
             leaf = {**leaf, "time_value": 3}
         body: dict[str, Any] = {
@@ -10198,7 +10227,7 @@ class TestCohortRealtimeSwitch(APIBaseTest):
             call.args[2] for call in report_user_action.call_args_list if call.args[1] == "cohort realtime edit blocked"
         ]
         assert [(event["reason"], event["cohort_type"], event["cohort_id"]) for event in blocked] == (
-            [(reason, CohortType.REALTIME if edit == "time_range" else None, cohort.id)]
+            [(reason, CohortType.REALTIME if edit in ("time_range", "negation") else None, cohort.id)]
             if code == "realtime_criteria_unsupported"
             else []
         )
