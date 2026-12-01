@@ -250,7 +250,7 @@ describe('scrubUrlForLogs', () => {
         [
             'url_in_sentence',
             "Fetching 'https://user:pw@example.com/a?api_key=abc&page=2#x' failed",
-            "Fetching 'https://example.com/a?api_key=[REDACTED]&page=2' failed",
+            "Fetching 'https://example.com/a?api_key=[REDACTED]&page=2#x' failed",
         ],
         [
             'two_urls',
@@ -259,6 +259,13 @@ describe('scrubUrlForLogs', () => {
         ],
         ['secret_shape_outside_url', 'key phx_fakeSecret123 rejected', 'key [REDACTED] rejected'],
         ['posthog_key_after_bearer', 'Authorization: Bearer phx_fakeSecret123', 'Authorization: Bearer [REDACTED]'],
+        [
+            'credentials_in_fragment',
+            'redirect to https://example.com/cb#access_token=fake&state=s&next=https://u:pw@example.com/x done',
+            'redirect to https://example.com/cb#access_token=[REDACTED]&state=s&next=https://example.com/x done',
+        ],
+        ['backslash_user_info', 'GET https:\\\\user:pw@example.com/a failed', 'GET https:\\\\example.com/a failed'],
+        ['tab_in_scheme_user_info', 'GET ht\ttps://user:pw@example.com/a failed', 'GET ht\ttps://example.com/a failed'],
     ])('scrubLogText %s', (_name, text, expected) => {
         expect(scrubLogText(text)).toBe(expected)
     })
@@ -289,11 +296,16 @@ describe('scrubUrlForLogs', () => {
             'postgres://localhost:5432/posthog and redis://example.com:6379/0 and http://[::1]:8000/x',
         ],
         ['url_then_punctuation', 'Read the docs (see https://posthog.com/docs/cdp).'],
+        ['fragment_then_fields', 'Read (https://example.com/help#setup),status=failed'],
         ['non_url_schemes', 'mailto:someone@example.com and file:///build@cache/report.log'],
         ['unicode_and_emoji', '🦔 café 日本語 https://example.com/日本?q=café'],
         ['empty', ''],
     ])('scrubLogText keeps %s byte for byte', (_name, text) => {
         expect(scrubLogText(text)).toBe(text)
+    })
+
+    test.each([undefined, null, 42])('scrubLogText passes a non-string message %s through', (message) => {
+        expect(scrubLogText(message as unknown as string)).toBe(message)
     })
 
     test('scrubLogText keeps random text without credentials byte for byte', () => {
@@ -320,7 +332,7 @@ describe('scrubUrlForLogs', () => {
             const text = Array.from({ length: Math.floor(random() * 80) }, () => pick(random, CHAOS_ALPHABET)).join('')
             const once = scrubLogText(text)
             expect(scrubLogText(once)).toBe(once)
-            if (!/:\/\/|ph[sxarhe]_|gh[pousr]_|github_pat_|sk-|xox[bpa]-|bearer[\s+%]/i.test(text)) {
+            if (!/:[/\\]{2}|ph[sxarhe]_|gh[pousr]_|github_pat_|sk-|xox[bpa]-|bearer[\s+%]/i.test(text)) {
                 expect(once).toBe(text)
             }
         }

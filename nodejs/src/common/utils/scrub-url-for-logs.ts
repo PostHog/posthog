@@ -131,7 +131,6 @@ const clearParsedUserInfo = (text: string): string => {
     }
     url.username = ''
     url.password = ''
-    url.hash = ''
     return url.href
 }
 
@@ -155,22 +154,29 @@ const redactParam = (param: string): string => {
     return `${param.slice(0, equals)}=${REDACTED}`
 }
 
-export const scrubUrlForLogs = (value: unknown): string => {
-    const withoutFragment = clearParsedUserInfo(stripUserInfo(asText(value))).split('#', 1)[0]
-    const queryStart = withoutFragment.indexOf('?')
-    const head = queryStart < 0 ? withoutFragment : withoutFragment.slice(0, queryStart)
-    const query =
-        queryStart < 0
-            ? ''
-            : `?${withoutFragment
-                  .slice(queryStart + 1)
-                  .split('&')
-                  .map(redactParam)
-                  .join('&')}`
-    return redactSecretShapes(`${head}${query}`)
+const redactParams = (params: string): string => params.split('&').map(redactParam).join('&')
+
+const NESTED_USER_INFO = /([/\\]{2})[^/\\?#@]*@/g
+
+const scrubUrl = (value: unknown, keepFragment: boolean): string => {
+    const withoutUserInfo = clearParsedUserInfo(stripUserInfo(asText(value)))
+    const hash = withoutUserInfo.indexOf('#')
+    const beforeFragment = hash < 0 ? withoutUserInfo : withoutUserInfo.slice(0, hash)
+    const fragment =
+        keepFragment && hash >= 0
+            ? `#${redactParams(withoutUserInfo.slice(hash + 1).replace(NESTED_USER_INFO, '$1'))}`
+            : ''
+    const queryStart = beforeFragment.indexOf('?')
+    const head = queryStart < 0 ? beforeFragment : beforeFragment.slice(0, queryStart)
+    const query = queryStart < 0 ? '' : `?${redactParams(beforeFragment.slice(queryStart + 1))}`
+    return redactSecretShapes(`${head}${query}${fragment}`)
 }
 
-const URL_IN_TEXT = /\b[A-Za-z][A-Za-z0-9+.-]{0,31}:\/\/[^\s'"<>`]+/g
+export const scrubUrlForLogs = (value: unknown): string => scrubUrl(value, false)
 
+const URL_IN_TEXT = /\b[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2}[^\s'"<>`]+/g
+
+// A URL inside a sentence keeps its fragment, because the match runs to the next space and the
+// fragment can hold the rest of the line. Credential parameters in the fragment are still redacted.
 export const scrubLogText = (text: string): string =>
-    redactSecretShapes(text.replace(URL_IN_TEXT, (url) => scrubUrlForLogs(url)))
+    typeof text === 'string' ? redactSecretShapes(text.replace(URL_IN_TEXT, (url) => scrubUrl(url, true))) : text
