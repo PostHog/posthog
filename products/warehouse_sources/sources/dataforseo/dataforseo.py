@@ -429,7 +429,9 @@ def _next_page_offset(
 
     max_rows = PAGE_SIZE * (config.max_pages or MAX_PAGES_PER_TARGET)
     if next_offset >= max_rows:
-        logger.warning(
+        # An endpoint's own page cap is a deliberate per-value limit, so reaching it is expected.
+        log = logger.info if config.max_pages else logger.warning
+        log(
             f"DataForSEO: page cap reached, truncating results. endpoint={endpoint} value={value} "
             f"rows_fetched={next_offset} max_rows={max_rows}"
         )
@@ -445,12 +447,29 @@ def _keywords_within_limits(
         for keyword in keywords
         if (config.max_keyword_length is None or len(keyword) <= config.max_keyword_length)
         and (config.max_keyword_words is None or len(keyword.split()) <= config.max_keyword_words)
+        and not any(char in config.forbidden_keyword_chars for char in keyword)
+        and (config.allows_supplementary_chars or all(ord(char) <= 0xFFFF for char in keyword))
     ]
     if len(kept) < len(keywords):
         skipped = [keyword for keyword in keywords if keyword not in kept]
         logger.warning(
             f"DataForSEO: skipping keywords over the endpoint's limits. endpoint={endpoint} keywords={skipped}"
         )
+    return kept
+
+
+def _drop_seen(
+    rows: Iterator[dict[str, Any]], primary_keys: list[str], seen: set[tuple[Any, ...]]
+) -> list[dict[str, Any]]:
+    # Offset pages follow a sort that is not unique (relevance, backlink counts), so a row can move
+    # across a page boundary between two requests. Drop a key already handed over in this run. A
+    # resumed run starts with an empty set, so it can repeat one boundary row.
+    kept = []
+    for row in rows:
+        key = tuple(row.get(field) for field in primary_keys)
+        if key not in seen:
+            seen.add(key)
+            kept.append(row)
     return kept
 
 
@@ -482,8 +501,6 @@ def get_rows(
         if config.scope == "keyword_batch" and not keywords:
             return
         keyword_set = ",".join(keywords)
-        # Offset pages follow the vendor's relevance order, which is not unique, so a row can move
-        # across a page boundary between requests; drop repeats of a key within the run.
         seen_keys: set[tuple[Any, ...]] = set()
         offset = 0
         if config.paginated and resumable_source_manager.can_resume():
@@ -494,12 +511,7 @@ def get_rows(
         while True:
             payload = _payload(config, keywords, location_name, language_name, offset)
             results = _request_task(session, config.method, config.path, payload, logger)
-            rows = []
-            for row in parser(results, None):
-                key = tuple(row.get(field) for field in config.primary_keys)
-                if key not in seen_keys:
-                    seen_keys.add(key)
-                    rows.append(row)
+            rows = _drop_seen(parser(results, None), config.primary_keys, seen_keys)
             next_offset = _next_page_offset(config, results, offset, endpoint, "keyword batch", logger)
             if next_offset is not None:
                 resumable_source_manager.save_state(DataForSEOResumeConfig(offset=next_offset, keyword_set=keyword_set))
@@ -524,6 +536,7 @@ def get_rows(
         value = values[index]
         offset = start_offset if index == start_index else 0
         next_value = values[index + 1] if index + 1 < len(values) else None
+        value_seen_keys: set[tuple[Any, ...]] = set()
 
         while True:
             results = _request_task(
@@ -533,7 +546,7 @@ def get_rows(
                 _payload(config, value, location_name, language_name, offset),
                 logger,
             )
-            rows = list(parser(results, value))
+            rows = _drop_seen(parser(results, value), config.primary_keys, value_seen_keys)
             next_offset = _next_page_offset(config, results, offset, endpoint, value, logger)
             # Stage the cursor past this page before handing the page over, so a hand-off resumes
             # after it rather than writing it twice.

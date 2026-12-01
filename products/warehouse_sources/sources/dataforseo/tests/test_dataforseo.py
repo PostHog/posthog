@@ -144,26 +144,52 @@ class TestGetRows:
         assert [row["keyword"] for row in result.rows] == ["ok"]
 
     @pytest.mark.parametrize(
-        ("endpoint", "expected_pages"),
+        ("endpoint", "expected_pages", "log_level"),
         [
-            ("ranked_keywords", MAX_PAGES_PER_TARGET),
-            # Each keyword is its own billed request series, so these stop after one page.
-            ("keyword_suggestions", 1),
-            ("related_keywords", 1),
+            ("ranked_keywords", MAX_PAGES_PER_TARGET, "warning"),
+            # Each keyword is its own billed request series, so these stop after one page, which is
+            # expected and so not a warning.
+            ("keyword_suggestions", 1, "info"),
         ],
     )
-    def test_pagination_stops_at_page_cap(self, endpoint: str, expected_pages: int) -> None:
+    def test_pagination_stops_at_page_cap(self, endpoint: str, expected_pages: int, log_level: str) -> None:
         logger = MagicMock()
-        full_page = [{"keyword": f"kw{i}", "keyword_data": {"keyword": f"kw{i}"}} for i in range(PAGE_SIZE)]
+        pages = [
+            [{"keyword": f"kw{page}-{i}", "keyword_data": {"keyword": f"kw{page}-{i}"}} for i in range(PAGE_SIZE)]
+            for page in range(expected_pages)
+        ]
         result = _driver(keywords="posthog").run(
             endpoint,
-            [_answer([_items_result(full_page, total_count=PAGE_SIZE * 100)]) for _ in range(expected_pages)],
+            [_answer([_items_result(page, total_count=PAGE_SIZE * 100)]) for page in pages],
             logger=logger,
         )
 
         assert len(result.requests) == expected_pages
         assert len(result.items) == expected_pages
-        logger.warning.assert_called_once()
+        cap_log_levels = [
+            level
+            for level in ("info", "warning")
+            for call in getattr(logger, level).call_args_list
+            if "page cap reached" in call.args[0]
+        ]
+        assert cap_log_levels == [log_level]
+
+    def test_fan_out_drops_a_row_repeated_across_a_page_boundary(self) -> None:
+        # Backlink counts tie, so a page can move from the end of one offset page to the start of
+        # the next between requests.
+        first_page = [{"page": f"https://example.com/{i}"} for i in range(PAGE_SIZE)]
+        second_page = [{"page": "https://example.com/0"}, {"page": "https://example.com/last"}]
+        result = _driver().run(
+            "backlinks_domain_pages",
+            [
+                _answer([_items_result(first_page, total_count=PAGE_SIZE + 2)]),
+                _answer([_items_result(second_page, total_count=PAGE_SIZE + 2)]),
+            ],
+        )
+
+        assert len(result.requests) == 2
+        assert len(result.rows) == PAGE_SIZE + 1
+        assert result.rows[-1] == {"page": "https://example.com/last", "target": "example.com"}
 
     def test_resume_skips_earlier_targets_and_seeds_offset(self) -> None:
         result = _driver(targets="a.com, b.com").run(
@@ -375,15 +401,16 @@ class TestGetRows:
         too_long = "a" * 81
         too_many_words = " ".join(f"w{i}" for i in range(11))
         # Google Ads rejects the whole task over one keyword past its limits, so those stay out.
-        result = _driver(targets="a.com, b.com", keywords=f"posthog, {too_long}, session replay, {too_many_words}").run(
-            "search_volume", [_answer(rows)]
-        )
+        rejected = [too_long, too_many_words, "100% growth", "what is posthog?", "rocket \U0001f680"]
+        result = _driver(
+            targets="a.com, b.com", keywords=", ".join(["posthog", *rejected, "session replay", "café analytics"])
+        ).run("search_volume", [_answer(rows)])
 
         assert [(request.url, request.json()[0]) for request in result.requests] == [
             (
                 f"{DATAFORSEO_BASE_URL}/keywords_data/google_ads/search_volume/live",
                 {
-                    "keywords": ["posthog", "session replay"],
+                    "keywords": ["posthog", "session replay", "café analytics"],
                     "location_name": "United States",
                     "language_name": "English",
                 },

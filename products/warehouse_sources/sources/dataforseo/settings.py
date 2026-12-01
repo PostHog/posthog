@@ -53,6 +53,9 @@ class DataForSEOEndpointConfig:
     # because one rejected keyword fails a whole batched task.
     max_keyword_length: int | None = None
     max_keyword_words: int | None = None
+    forbidden_keyword_chars: frozenset[str] = frozenset()
+    # Whether keywords can hold characters outside the Basic Multilingual Plane (4-byte UTF-8).
+    allows_supplementary_chars: bool = True
     # Whether the request payload carries location_name/language_name (Labs endpoints do; the
     # Backlinks API has no location concept).
     localized: bool = True
@@ -208,8 +211,8 @@ DATAFORSEO_ENDPOINTS: dict[str, DataForSEOEndpointConfig] = {
         primary_keys=["target", "page"],
         paginated=True,
         localized=False,
-        # Both new backlinks sort values are the vendor docs' own examples; they were not checked
-        # against the live API.
+        # The backlinks sort values are the vendor docs' own examples; they were not checked against
+        # the live API.
         extra_payload={"include_subdomains": True, "order_by": ["page_summary.backlinks,desc"]},
         description="Pages of each target domain with their crawl metadata and a summary of the backlinks pointing at each page (one row per page). Only the pages with the most backlinks are synced. Requires an active DataForSEO Backlinks API subscription. Full refresh.",
         should_sync_default=False,
@@ -233,9 +236,13 @@ DATAFORSEO_ENDPOINTS: dict[str, DataForSEOEndpointConfig] = {
         # The endpoint takes up to 1,000 keywords per request, so every configured keyword fits in
         # one billed request.
         scope="keyword_batch",
-        # Google Ads limits each keyword to 80 characters and 10 words.
+        # Google Ads limits each keyword to 80 characters and 10 words, and rejects these symbols
+        # and every 4-byte Unicode character (DataForSEO help center: "Using symbols in keywords
+        # when setting a Google Ads API task"). Commas never reach here: they split the field.
         max_keyword_length=80,
         max_keyword_words=10,
+        forbidden_keyword_chars=frozenset("!@%^()={};~`<>?\\|\u2015"),
+        allows_supplementary_chars=False,
         description="Google Ads search volume, CPC, competition, and top-of-page bid ranges for each configured keyword, with the last 12 months of search volume (one row per keyword). Needs keywords configured on the source. Full refresh.",
         should_sync_default=False,
     ),
