@@ -111,6 +111,7 @@ import type {
     SyncFrequencyBoundsApi,
 } from 'products/data_warehouse/frontend/generated/api.schemas'
 import type { EndpointPlanClampApi } from 'products/endpoints/frontend/generated/api.schemas'
+import type { QueryUsageApi } from 'products/event_definitions/frontend/generated/api.schemas'
 import type { ExperimentFeatureFlagInputApi } from 'products/experiments/frontend/generated/api.schemas'
 import type { IntegrationConfigApi } from 'products/integrations/frontend/generated/api.schemas'
 import type { CommentSlackThreadRefApi } from 'products/platform_features/frontend/generated/api.schemas'
@@ -4722,6 +4723,8 @@ export interface EventDefinition {
     media_preview_urls?: string[]
     /** Name of a single property on this event to display alongside it in PostHog UI surfaces. */
     primary_property?: string | null
+    /** Only set when the request asked for `include=query_usage`. */
+    query_usage?: QueryUsageApi | null
 }
 
 export interface EventDefinitionMetrics {
@@ -4798,6 +4801,8 @@ export interface PropertyDefinition {
     virtual?: boolean
     // Provenance when a person property is populated from a data warehouse source. Read-only.
     warehouse_origin?: WarehousePropertyOrigin | null
+    /** Only set when the request asked for `include=query_usage` or sorted by query usage. */
+    query_usage?: QueryUsageApi | null
 }
 
 export interface WarehousePropertyOrigin {

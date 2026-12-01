@@ -1084,6 +1084,11 @@ class TestTransactionalEmail(APIBaseTest):
                 {"subject": "Welcome, Jane", "text": "Hi", "captureEngagement": True},
             ),
             ("null_copies_and_attachments", {"cc": None, "bcc": None, "attachments": None}, WELCOME_DELIVERED),
+            (
+                "custom_headers",
+                {"headers": {"X-Entity-Ref-ID": "order-1", "List-Id": "<orders.example.com>"}},
+                {**WELCOME_DELIVERED, "headers": {"X-Entity-Ref-ID": "order-1", "List-Id": "<orders.example.com>"}},
+            ),
             ("key_of_256_characters", {"template_key": "k" * 256}, WELCOME_DELIVERED),
             (
                 "cc_and_bcc",
@@ -1291,6 +1296,7 @@ class TestTransactionalEmail(APIBaseTest):
             ("tracking_kind_that_is_not_a_boolean", {"tracking": {"clicks": "sometimes"}}, "tracking"),
             ("tracking_beside_capture_engagement", {"tracking": True, "capture_engagement": True}, "tracking"),
             ("sensitive_that_is_not_a_boolean", {"sensitive": "sometimes"}, "sensitive"),
+            ("header_posthog_sets", {"headers": {"X-PostHog-Tracking-Code": "forged"}}, "headers"),
             ("field_this_server_lacks", {"tags": ["welcome"]}, "tags"),
             ("empty_key_beside_a_field_this_server_lacks", {"": "", "tags": ["welcome"]}, None),
             ("html_over_5_mib_in_utf8", {"html": "é" * (5 * 1024 * 1024 // 2 + 1)}, "html"),
@@ -2089,6 +2095,7 @@ class TestTransactionalEmail(APIBaseTest):
             ("cc", {"cc": ["copy@example.com"]}),
             ("bcc", {"bcc": "hidden@example.com"}),
             ("attachments", {"attachments": TWO_FILES}),
+            ("headers", {"headers": {"X-Entity-Ref-ID": "order-1"}}),
             ("category", {"category": "newsletter"}),
         ]
     )

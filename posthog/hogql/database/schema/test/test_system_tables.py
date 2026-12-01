@@ -1529,7 +1529,12 @@ class TestSystemAlertTablesReadPlatform(NonAtomicBaseTest):
     def test_alerts_shows_each_insight_alert_once_with_platform_settings_and_state(self):
         insight = Insight.objects.create(team=self.team, name="watched")
         own = AlertConfiguration.objects.create(
-            team=self.team, insight=insight, name="row alert", calculation_interval="daily"
+            team=self.team,
+            insight=insight,
+            name="row alert",
+            calculation_interval="daily",
+            detector_config={"type": "zscore"},
+            investigation_agent_enabled=True,
         )
         moved = AlertConfiguration.objects.create(
             team=self.team, insight=insight, name="stale row name", calculation_interval="daily", owner="platform"
@@ -1539,15 +1544,27 @@ class TestSystemAlertTablesReadPlatform(NonAtomicBaseTest):
             "source_config": {"insight_id": insight.id, "config": {"series_index": 0}},
         }
         copy = self._copy(moved.id, name="copy name", check_interval_minutes=60, owner="platform", **source)
+        first_group_fired_at = datetime(2026, 11, 2, 9, 0, tzinfo=UTC)
         with team_scope(self.team.pk):
-            alerts_platform_testing.start_firing(copy, team_id=self.team.pk, at=timezone.now())
+            alerts_platform_testing.start_firing(
+                copy, team_id=self.team.pk, at=datetime(2026, 11, 3, 9, 0, tzinfo=UTC), grouping_key="b"
+            )
+            alerts_platform_testing.start_firing(copy, team_id=self.team.pk, at=first_group_fired_at, grouping_key="a")
         self._copy(own.id, name="shadow copy", check_interval_minutes=60, owner="source", **source)
         native = self._platform_alert(
             name="native alert",
             check_interval_minutes=10080,
             owner="platform",
             snooze_until=timezone.now() + timedelta(days=1),
-            **source,
+            check_status="errored",
+            consecutive_failures=3,
+            source_kind="insight",
+            source_config={
+                "insight_id": insight.id,
+                "config": {"series_index": 0},
+                "condition": {"detector": {"type": "llm"}},
+                "investigation_agent_enabled": True,
+            },
         )
 
         hidden = Insight.objects.create(team=self.team, name="denied")
@@ -1574,13 +1591,25 @@ class TestSystemAlertTablesReadPlatform(NonAtomicBaseTest):
         )
 
         rows = self._rows(
-            "SELECT id, name, insight_id, state, calculation_interval, config.series_index FROM system.alerts"
+            "SELECT id, name, insight_id, state, calculation_interval, config.series_index, firing_started_at, "
+            "check_status, consecutive_failures, detector_type, investigation_agent_enabled FROM system.alerts"
         )
 
         assert rows == {
-            str(own.id): ("row alert", insight.id, "Not firing", "daily", None),
-            str(moved.id): ("copy name", insight.id, "Firing", "hourly", "0"),
-            str(native): ("native alert", insight.id, "Snoozed", "weekly", "0"),
+            str(own.id): ("row alert", insight.id, "Not firing", "daily", None, None, None, None, "zscore", True),
+            str(moved.id): (
+                "copy name",
+                insight.id,
+                "Firing",
+                "hourly",
+                "0",
+                first_group_fired_at,
+                "ok",
+                0,
+                "threshold",
+                False,
+            ),
+            str(native): ("native alert", insight.id, "Snoozed", "weekly", "0", None, "errored", 3, "llm", True),
         }
 
     def test_alerts_read_instances_only_for_runtime_columns_and_only_their_source(self):
@@ -1606,10 +1635,15 @@ class TestSystemAlertTablesReadPlatform(NonAtomicBaseTest):
             query, _ = prepare_and_print_ast(parse_select(sql), context, dialect="clickhouse")
             return query, [value for value in context.values.values() if isinstance(value, tuple)]
 
-        metadata_query, _ = printed("SELECT id, name FROM system.alerts")
+        metadata_query, _ = printed(
+            "SELECT id, name, check_status, consecutive_failures, detector_type, investigation_agent_enabled "
+            "FROM system.alerts"
+        )
+        firing_query, _ = printed("SELECT id, firing_started_at FROM system.alerts")
         _, pushed_down = printed("SELECT id, state FROM system.alerts")
 
         assert "system___platform_insight_alert_instances" not in metadata_query
+        assert "system___platform_insight_alert_instances" in firing_query
         assert pushed_down == [(str(insight_alert),)]
 
     def test_logs_alerts_shows_each_logs_alert_once_with_platform_settings_and_state(self):

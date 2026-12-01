@@ -1355,6 +1355,16 @@ class TestExistingSourceOnlyOutputs:
             content=Dismissal(state="suppressed", reason="already_fixed").model_dump_json(),
         )
 
+        open_dismissals = {}
+        for reason in ("other", "wontfix_intentional"):
+            open_dismissals[reason] = SignalReport.objects.create(team=team, status=SignalReport.Status.SUPPRESSED)
+            SignalReportArtefact.objects.create(
+                team=team,
+                report=open_dismissals[reason],
+                type=SignalReportArtefact.ArtefactType.DISMISSAL,
+                content=Dismissal(state="suppressed", reason=reason).model_dump_json(),
+            )
+
         merge_survivor = SignalReport.objects.create(team=team, status=SignalReport.Status.READY)
         merged_source = SignalReport.objects.create(team=team, status=SignalReport.Status.SUPPRESSED)
         SignalReportArtefact.objects.create(
@@ -1390,13 +1400,19 @@ class TestExistingSourceOnlyOutputs:
             {
                 str(resolved.id),
                 str(fixed_dismissal.id),
+                *(str(report.id) for report in open_dismissals.values()),
                 str(merged_source.id),
                 str(recurrence_parent.id),
                 str(failed.id),
             },
         )
 
-        assert closed == {str(resolved.id), str(fixed_dismissal.id), str(failed.id)}
+        assert closed == {
+            str(resolved.id),
+            str(fixed_dismissal.id),
+            str(open_dismissals["other"].id),
+            str(failed.id),
+        }
 
         direct_reports = SignalReport.objects.bulk_create(
             [SignalReport(team=team, status=SignalReport.Status.RESOLVED) for _ in range(20)]
