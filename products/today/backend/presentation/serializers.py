@@ -5,19 +5,28 @@ from typing import Any
 from rest_framework import serializers
 from rest_framework_dataclasses.serializers import DataclassSerializer
 
+from products.highlights.backend.facade.contracts import (
+    HighlightExperimentResult,
+    HighlightMetric,
+    HighlightMover,
+    HighlightValueFormat,
+)
+from products.highlights.backend.facade.enums import (
+    HighlightInterval,
+    HighlightLabel,
+    HighlightMetricReason,
+    HighlightUnit,
+)
+
 from ..facade.contracts import (
     CodeFile,
     FigureMark,
     FigureQuote,
     HiddenPulseNumber,
     HiddenPulseNumbers,
-    HighlightExperimentResult,
     HighlightItem,
-    HighlightMetric,
-    HighlightMover,
     HighlightPin,
     Highlights,
-    HighlightValueFormat,
     ImpactNumber,
     ImpactWorking,
     KeyClause,
@@ -40,13 +49,9 @@ from ..facade.enums import (
     CitedSource,
     FigureSourceKind,
     FigureText,
-    HighlightInterval,
-    HighlightLabel,
-    HighlightMetricReason,
     HighlightPinStatus,
     HighlightPriority,
     HighlightsStatus,
-    HighlightUnit,
     HogAccessory,
     ImpactNumberKey,
     KeyClauseRole,
