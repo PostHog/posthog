@@ -41,6 +41,13 @@ from products.workflows.backend.utils.rrule_utils import compute_next_occurrence
 BATCH_AUDIENCE = [{"key": "$browser", "type": "person", "value": ["Chrome"], "operator": "exact"}]
 BATCH_TRIGGER = {"type": "batch", "filters": {"properties": BATCH_AUDIENCE}}
 
+
+def _cdp_response(status_code: int) -> requests.Response:
+    response = requests.Response()
+    response.status_code = status_code
+    return response
+
+
 SCHEDULE_DATA = {
     "rrule": "FREQ=WEEKLY;INTERVAL=1;BYDAY=MO",
     "starts_at": "2030-01-01T09:00:00Z",
@@ -411,14 +418,16 @@ class TestProcessDueSchedules(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("rejected", requests.HTTPError(response=unittest.mock.Mock(status_code=400)), True),
-            ("never_connected", requests.ConnectTimeout(), True),
-            ("failed_after_the_enqueue", requests.HTTPError(response=unittest.mock.Mock(status_code=500)), False),
-            ("timed_out_after_sending", requests.ReadTimeout(), False),
+            ("rejected", {"return_value": _cdp_response(400)}, True),
+            ("never_connected", {"side_effect": requests.ConnectTimeout()}, True),
+            ("failed_after_the_enqueue", {"return_value": _cdp_response(500)}, False),
+            ("timed_out_after_sending", {"side_effect": requests.ReadTimeout()}, False),
         ]
     )
-    def test_failed_batch_dispatch_stays_due_only_when_it_queued_nothing(self, mock_dispatch, _name, error, stays_due):
-        mock_dispatch.side_effect = error
+    def test_failed_batch_dispatch_stays_due_only_when_it_queued_nothing(
+        self, mock_dispatch, _name, cdp_reply, stays_due
+    ):
+        mock_dispatch.configure_mock(**cdp_reply)
         claimed_run_at = timezone.now() - timedelta(minutes=5)
         _, schedule = self._create_workflow_with_schedule(next_run_at=claimed_run_at)
 
