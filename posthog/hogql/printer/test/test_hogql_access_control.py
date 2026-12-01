@@ -1,6 +1,6 @@
 from typing import cast
 
-from posthog.test.base import BaseTest
+from posthog.test.base import BaseTest, NonAtomicBaseTest
 from unittest.mock import Mock, patch
 
 from parameterized import parameterized
@@ -15,12 +15,15 @@ from posthog.hogql.database.schema.system import SystemTables
 from posthog.hogql.errors import QueryError, TableAccessDeniedError
 from posthog.hogql.printer import prepare_ast_for_printing, print_prepared_ast
 from posthog.hogql.printer.access_control import build_access_control_guard
+from posthog.hogql.query import execute_hogql_query
 
 from posthog.hogql_queries.query_runner import get_query_runner
 from posthog.models import OrganizationMembership, User
 from posthog.models.sharing_configuration import SharingConfiguration
 from posthog.shared_link_user import SharedLinkUser
 from posthog.synthetic_user import SyntheticUser
+
+from products.product_analytics.backend.facade.models import Insight
 
 
 class TestAccessControlSystemTables(BaseTest):
@@ -542,6 +545,31 @@ class TestRestParityForObjectGrants(BaseTest):
         assert f"ifNull(equals(system__{parent}.created_by_id, {self.user.pk}), 0)" in sql
         assert sql.count("or(") == 1
         assert len(self._id_list_placeholders(context)) == 1
+
+
+class TestObjectGuardExecution(NonAtomicBaseTest):
+    CLASS_DATA_LEVEL_SETUP = False
+
+    def test_renamed_id_column_does_not_bypass_object_denial(self) -> None:
+        from posthog.constants import AvailableFeature
+
+        from products.access_control.backend.models.access_control import AccessControl
+
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL},
+        ]
+        self.organization.save()
+        self.organization_membership.level = OrganizationMembership.Level.MEMBER
+        self.organization_membership.save()
+        denied = Insight.objects.create(team=self.team, name="denied")
+        allowed = Insight.objects.create(team=self.team, name="allowed")
+        AccessControl.objects.create(
+            team=self.team, resource="insight", resource_id=str(denied.id), access_level="none"
+        )
+
+        response = execute_hogql_query("SELECT x FROM system.insights AS i(x, id)", team=self.team, user=self.user)
+
+        assert {row[0] for row in response.results} == {allowed.id}
 
 
 class TestDeniedTableError(BaseTest):

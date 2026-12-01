@@ -1323,7 +1323,7 @@ class ClickHousePrinter(BasePrinter):
         if not table_type.table.primary_key:
             return None
 
-        return build_access_control_guard(table_type.table, node_type, self.context)
+        return build_access_control_guard(table_type.table, _table_filter_type(node_type), self.context)
 
     def _events_retention_floor(
         self,
