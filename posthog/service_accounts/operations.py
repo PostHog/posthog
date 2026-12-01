@@ -49,6 +49,13 @@ def rename_service_account(membership: OrganizationMembership, *, name: str) -> 
     return membership
 
 
+def api_keys(membership: OrganizationMembership) -> QuerySet[PersonalAPIKey]:
+    # Rolling discloses a secret, so membership alone cannot authorize keys usable in other organizations.
+    return PersonalAPIKey.objects.filter(
+        user_id=membership.user_id, scoped_organizations=[str(membership.organization_id)]
+    )
+
+
 def api_key_teams(membership: OrganizationMembership, team_ids: Sequence[int]) -> AccessibleTeams:
     """The project restriction for a key of this account. No ids means every project the account can access."""
     owner = membership.user

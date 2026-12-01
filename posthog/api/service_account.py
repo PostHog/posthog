@@ -204,7 +204,7 @@ class ServiceAccountViewSet(
     @action(methods=["GET"], detail=True, pagination_class=None)
     def api_keys(self, request: Request, **kwargs: Any) -> Response:
         membership = self.get_object()
-        keys = strict_fetch(PersonalAPIKey.objects.filter(user_id=membership.user_id).order_by("-created_at", "id"))
+        keys = strict_fetch(operations.api_keys(membership).order_by("-created_at", "id"))
         return Response(ServiceAccountAPIKeySerializer(keys, many=True).data)
 
     @api_keys.mapping.post
@@ -296,9 +296,7 @@ class ServiceAccountViewSet(
             raise PermissionDenied("Sign in with your own account to manage API keys.")
 
     def get_key_for_write(self, request: Request, membership: OrganizationMembership) -> PersonalAPIKey:
-        key = get_object_or_404(
-            PersonalAPIKey.objects.select_for_update(), user_id=membership.user_id, pk=self.kwargs["key_id"]
-        )
+        key = get_object_or_404(operations.api_keys(membership).select_for_update(), pk=self.kwargs["key_id"])
         organization_ids = [str(self.organization.id)]
         enforce_credential_ip_restrictions(request, organization_ids, key.scoped_teams)
         enforce_credential_two_factor(request, organization_ids, key.scoped_teams)

@@ -230,7 +230,7 @@ class TestServiceAccountAPI(APIBaseTest):
         assert self.client.post(self.url, {"name": "Forbidden"}).status_code == 403
 
     @parameterized.expand([False, True])
-    def test_api_keys_returns_only_selected_account_metadata(self, unrestricted: bool) -> None:
+    def test_api_keys_returns_only_selected_account_metadata(self, unrestricted_projects: bool) -> None:
         self.flag.return_value = False
         other = User.objects.create_and_join(
             self.organization, "another-bot@example.com", None, type=UserType.SERVICE_ACCOUNT
@@ -242,20 +242,23 @@ class TestServiceAccountAPI(APIBaseTest):
             secure_value=hash_key_value(token),
             mask_value="phx_...demo",
             scopes=["insight:read"],
-            scoped_teams=None if unrestricted else [self.team.id],
-            scoped_organizations=None if unrestricted else [str(self.organization.id)],
+            scoped_teams=None if unrestricted_projects else [self.team.id],
+            scoped_organizations=[str(self.organization.id)],
         )
         for user in (self.user, other):
             PersonalAPIKey.objects.create(
-                user=user, label="Other key", secure_value=hash_key_value(generate_random_token_personal())
+                user=user,
+                scoped_organizations=[str(self.organization.id)],
+                label="Other key",
+                secure_value=hash_key_value(generate_random_token_personal()),
             )
         response = self.client.get(f"{self.url}{self.account.uuid}/api_keys/")
         assert response.status_code == 200
         keys = response.json()
         assert [item["id"] for item in keys] == [str(key.id)]
         assert keys[0]["label"] == "Report reader"
-        assert keys[0]["scoped_teams"] == (None if unrestricted else [self.team.id])
-        assert keys[0]["scoped_organizations"] == (None if unrestricted else [str(self.organization.id)])
+        assert keys[0]["scoped_teams"] == (None if unrestricted_projects else [self.team.id])
+        assert keys[0]["scoped_organizations"] == [str(self.organization.id)]
         assert keys[0]["scopes"] == ["insight:read"]
         assert set(keys[0]) == {
             "id",
@@ -272,6 +275,45 @@ class TestServiceAccountAPI(APIBaseTest):
         }
         assert token not in response.content.decode()
         assert key.secure_value not in response.content.decode()
+
+    @parameterized.expand(
+        [
+            (action, scope)
+            for action in ("list", "edit", "delete", "roll")
+            for scope in ("other_org", "multiple_orgs", "unrestricted", "empty", "projects_only")
+        ]
+    )
+    def test_api_keys_exclude_keys_not_confined_to_url_organization(self, action: str, scope: str) -> None:
+        other_org = Organization.objects.create(name="Other")
+        self.account.join(organization=other_org)
+        organization_ids = {
+            "other_org": [str(other_org.id)],
+            "multiple_orgs": [str(self.organization.id), str(other_org.id)],
+            "unrestricted": None,
+            "empty": [],
+            "projects_only": None,
+        }[scope]
+        key = PersonalAPIKey.objects.create(
+            user=self.account,
+            label="Original",
+            scopes=["insight:read"],
+            scoped_organizations=organization_ids,
+            scoped_teams=[self.team.id] if scope == "projects_only" else None,
+            secure_value=hash_key_value(generate_random_token_personal()),
+        )
+        secret_hash = key.secure_value
+        if action == "list":
+            response = self.send(ACCOUNT_REQUESTS["list_keys"])
+            assert response.status_code == 200
+            assert response.json() == []
+        else:
+            response = self.send(KEY_REQUESTS[action], key=key)
+            assert response.status_code == 404, response.content
+        key.refresh_from_db()
+        assert key.label == "Original"
+        assert key.scoped_organizations == organization_ids
+        assert key.secure_value == secret_hash
+        assert key.last_rolled_at is None
 
     @parameterized.expand([False, True])
     def test_create_api_key_belongs_to_account_and_reveals_secret_once(self, restricted: bool) -> None:
@@ -399,7 +441,12 @@ class TestServiceAccountAPI(APIBaseTest):
             session = self.client.session
             session["loginas_from_user"] = str(self.user.id)
             session.save()
-        key = PersonalAPIKey.objects.create(user=self.account, label="Original", scopes=["insight:read"])
+        key = PersonalAPIKey.objects.create(
+            user=self.account,
+            scoped_organizations=[str(self.organization.id)],
+            label="Original",
+            scopes=["insight:read"],
+        )
         count = PersonalAPIKey.objects.count()
         response = self.send(KEY_REQUESTS[action], key=key, REMOTE_ADDR="198.51.100.7")
         assert response.status_code == 403, response.json()
@@ -457,6 +504,7 @@ class TestServiceAccountAPI(APIBaseTest):
     def test_key_writes_are_scoped_to_admin_session_and_selected_account(self, method: str, actor: str) -> None:
         key = PersonalAPIKey.objects.create(
             user=self.account,
+            scoped_organizations=[str(self.organization.id)],
             label="Original",
             scopes=["insight:read"],
             secure_value=hash_key_value(generate_random_token_personal()),
@@ -494,14 +542,23 @@ class TestServiceAccountAPI(APIBaseTest):
     def test_disabled_accounts_allow_key_cleanup_but_not_rotation(self, method: str, expected: int) -> None:
         self.account.is_active = False
         self.account.save(update_fields=["is_active"])
-        key = PersonalAPIKey.objects.create(user=self.account, label="Original", scopes=["insight:read"])
+        key = PersonalAPIKey.objects.create(
+            user=self.account,
+            scoped_organizations=[str(self.organization.id)],
+            label="Original",
+            scopes=["insight:read"],
+        )
         response = self.send(KEY_REQUESTS[method], key=key)
         assert response.status_code == expected, response.content
 
     def test_key_edits_keep_a_passed_expiry_and_drop_retired_scopes(self) -> None:
         expired = timezone.now() - timedelta(days=1)
         key = PersonalAPIKey.objects.create(
-            user=self.account, label="Original", scopes=["insight:read", "invented:write"], expires_at=expired
+            user=self.account,
+            scoped_organizations=[str(self.organization.id)],
+            label="Original",
+            scopes=["insight:read", "invented:write"],
+            expires_at=expired,
         )
         response = self.client.patch(
             f"{self.url}{self.account.uuid}/api_keys/{key.id}/",
@@ -525,7 +582,12 @@ class TestServiceAccountAPI(APIBaseTest):
         ]
     )
     def test_key_edits_reject_invalid_fields(self, _name: str, data: dict[str, object]) -> None:
-        key = PersonalAPIKey.objects.create(user=self.account, label="Original", scopes=["insight:read"])
+        key = PersonalAPIKey.objects.create(
+            user=self.account,
+            scoped_organizations=[str(self.organization.id)],
+            label="Original",
+            scopes=["insight:read"],
+        )
         response = self.client.patch(f"{self.url}{self.account.uuid}/api_keys/{key.id}/", data, format="json")
         assert response.status_code == 400, response.content
         key.refresh_from_db()
@@ -535,7 +597,12 @@ class TestServiceAccountAPI(APIBaseTest):
 
     @parameterized.expand(["other_org", "private", "missing"])
     def test_key_edits_reject_inaccessible_projects(self, target: str) -> None:
-        key = PersonalAPIKey.objects.create(user=self.account, label="Original", scopes=["insight:read"])
+        key = PersonalAPIKey.objects.create(
+            user=self.account,
+            scoped_organizations=[str(self.organization.id)],
+            label="Original",
+            scopes=["insight:read"],
+        )
         if target == "other_org":
             _, _, team = Organization.objects.bootstrap(self.user, name="Other")
             team_id = team.id
@@ -559,7 +626,11 @@ class TestServiceAccountAPI(APIBaseTest):
     def test_roll_preserves_expiry_by_default_and_can_remove_it(self) -> None:
         expiry = timezone.now() + timedelta(days=7)
         key = PersonalAPIKey.objects.create(
-            user=self.account, label="Original", scopes=["insight:read"], expires_at=expiry
+            user=self.account,
+            scoped_organizations=[str(self.organization.id)],
+            label="Original",
+            scopes=["insight:read"],
+            expires_at=expiry,
         )
         url = f"{self.url}{self.account.uuid}/api_keys/{key.id}/roll/"
         assert self.client.post(url, {}, format="json").status_code == 200
