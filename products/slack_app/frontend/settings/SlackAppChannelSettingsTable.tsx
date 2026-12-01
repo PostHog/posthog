@@ -110,7 +110,9 @@ export function SlackAppChannelSettingsTable({ integration }: { integration: Int
                                             Changed by {channel.updated_by_name} <TZLabel time={channel.updated_at} />
                                         </div>
                                     ) : null}
-                                    {slackChannel?.is_ext_shared ? <ChannelApproval channel={channel} /> : null}
+                                    {slackChannel?.is_ext_shared && !slackChannel.is_private_without_access ? (
+                                        <ChannelApproval channel={channel} />
+                                    ) : null}
                                 </div>
                             )
                         },

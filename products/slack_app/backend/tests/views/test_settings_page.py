@@ -424,6 +424,7 @@ class TestSlackAppSettings(APIBaseTest):
         )
 
         assert cleared.status_code == status.HTTP_200_OK
+        assert cleared.json()["approved_by_name"] == "Robin"
         assert not SlackChannelSettings.objects.filter(organization=self.organization).exists()
 
     @parameterized.expand([("connected", True), ("not_connected", False)])

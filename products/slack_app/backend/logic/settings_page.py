@@ -414,6 +414,10 @@ def _approvals(slack_workspace_id: str, slack_channel_ids: list[str]) -> dict[st
     return {row.slack_channel_id: row for row in rows}
 
 
+def _approver_name(approval: SlackChannel | None) -> str | None:
+    return approval.approved_by.first_name or None if approval and approval.approved_by else None
+
+
 def _channel_settings(row: SlackChannelSettingsRow, approval: SlackChannel | None) -> SlackChannelSettings:
     return SlackChannelSettings(
         slack_channel_id=row.slack_channel_id,
@@ -423,7 +427,7 @@ def _channel_settings(row: SlackChannelSettingsRow, approval: SlackChannel | Non
         updated_by_name=row.updated_by.first_name or None if row.updated_by else None,
         updated_at=row.updated_at,
         approved_at=approval.approved_at if approval else None,
-        approved_by_name=approval.approved_by.first_name or None if approval and approval.approved_by else None,
+        approved_by_name=_approver_name(approval),
     )
 
 
@@ -485,6 +489,7 @@ def update_channel_settings(
         "slack_channel_id": slack_channel_id,
         "organization_id": organization_id,
     }
+    approval = _approvals(slack_workspace_id, [slack_channel_id]).get(slack_channel_id)
     if default_integration_id is None and repository is None and untagged_question_mode is None:
         SlackChannelSettingsRow.objects.filter(**lookup).delete()
         result = SlackChannelSettings(
@@ -494,8 +499,8 @@ def update_channel_settings(
             untagged_question_mode=None,
             updated_by_name=None,
             updated_at=None,
-            approved_at=None,
-            approved_by_name=None,
+            approved_at=approval.approved_at if approval else None,
+            approved_by_name=_approver_name(approval),
         )
     else:
         if (
@@ -517,7 +522,7 @@ def update_channel_settings(
                 "updated_by": user,
             },
         )
-        result = _channel_settings(row, _approvals(slack_workspace_id, [slack_channel_id]).get(slack_channel_id))
+        result = _channel_settings(row, approval)
     _capture_change(
         integration,
         user,
