@@ -19,7 +19,6 @@ import { TodayPaneSkeleton } from './skeleton/TodayPaneSkeleton'
 import { TodayCustomizeRailDialog } from './TodayCustomizeRailDialog'
 import { TodayDesignChangelogCard } from './TodayDesignChangelogCard'
 import { TodayNavSwitchDialog } from './TodayNavSwitchDialog'
-import { TodayPaneIntro } from './TodayPaneIntro'
 import { TodayPhoneHeader } from './TodayPhoneHeader'
 import { TodayPreviewCardProvider } from './TodayPreviewCardProvider'
 import { TodayRail } from './TodayRail'
@@ -220,11 +219,11 @@ export function TodayShell({ className }: { className?: string }): JSX.Element {
                     </div>
                 }
                 actions={
-                    <div className="-me-2 flex items-center gap-2">
-                        {/* Keyed by pane, so one pane's open popover never carries over to the next pane. */}
-                        {!placeMode && <TodayPaneIntro key={shownPane} pane={shownPane} />}
-                        {PaneAction && <PaneAction />}
-                    </div>
+                    PaneAction && (
+                        <div className="-me-2 flex items-center gap-2">
+                            <PaneAction />
+                        </div>
+                    )
                 }
             />
             {paneContent}
@@ -320,13 +319,12 @@ export function TodayShell({ className }: { className?: string }): JSX.Element {
                         style={{ width: sidebarWidth }}
                     >
                         {pane}
-                        {/* The frame already draws the seam, so only the pill shows, centered on it. */}
                         <TodayResizeGrip
                             resizerProps={resizerLogicProps}
                             tooltipSide="inline-end"
                             aria-label="Resize sidebar"
                             data-attr="today-sidebar-resize"
-                            className="end-0 translate-x-1/2 rtl:-translate-x-1/2"
+                            placement="end-border"
                         />
                     </aside>
                 )

@@ -70,21 +70,21 @@ export function TodaySidePanel(): JSX.Element | null {
             />
             <div
                 ref={ref}
-                className="@container/side-panel absolute inset-y-0 right-0 flex min-h-0 flex-col px-1 pb-1"
+                className="@container/side-panel absolute inset-y-0 right-0 flex min-h-0 flex-col px-1"
                 // eslint-disable-next-line react/forbid-dom-props
                 style={{ width }}
             >
                 {activeTab && (
                     <>
-                        {/* Centered in the gap between the scene and the card, the panel's start padding. */}
                         <TodayResizeGrip
                             resizerProps={resizerLogicProps}
                             tooltipSide="inline-start"
                             aria-label="Resize side panel"
                             data-attr="today-side-panel-resize"
-                            className="start-0.5 -translate-x-1/2 rtl:translate-x-1/2"
+                            placement="start-gap"
                         />
-                        <TodayContextPanelCard docked tab={activeTab} className="h-full" />
+                        {/* Runs to the window's bottom edge like the scene, so it drops the bottom border and corners. */}
+                        <TodayContextPanelCard docked tab={activeTab} className="h-full rounded-b-none border-b-0" />
                     </>
                 )}
             </div>

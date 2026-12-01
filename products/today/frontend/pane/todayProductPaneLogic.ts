@@ -66,7 +66,7 @@ export interface todayProductPaneLogicValues {
         search: string
         hash: string
     } // router
-    shortcutData: FileSystemEntry[] // sidebarPinsLogic
+    pinnedRecords: FileSystemEntry[] // sidebarPinsLogic
     currentRecent: TodayRecent | null // todayRecentsLogic
     productPaneRecents: Record<TodayProductPaneKey, TodayRecent[]> // todayRecentsLogic
     activeRow: string | null
@@ -122,7 +122,7 @@ export interface todayProductPaneLogicMeta {
             isAdminOrOwner: boolean | null
         ) => TodayPaneProducts
         matching: (products: TodayPaneProducts, searchQuery: string) => TodayPaneProducts
-        pinnedRows: (config: TodayProductPaneConfig, shortcutData: FileSystemEntry[]) => HrefPin<string>[]
+        pinnedRows: (config: TodayProductPaneConfig, pinnedRecords: FileSystemEntry[]) => HrefPin<string>[]
         matchingPinnedRows: (pinnedRows: HrefPin<string>[], searchQuery: string) => HrefPin<string>[]
         recentRows: (
             productPaneRecents: Record<TodayProductPaneKey, TodayRecent[]>,
@@ -184,7 +184,7 @@ export const todayProductPaneLogic = kea<todayProductPaneLogicType>([
             router,
             ['location'],
             sidebarPinsLogic,
-            ['shortcutData'],
+            ['pinnedRecords'],
             todayRecentsLogic,
             ['currentRecent', 'productPaneRecents'],
         ],
@@ -238,9 +238,9 @@ export const todayProductPaneLogic = kea<todayProductPaneLogicType>([
                 filterPaneProducts(products, (product) => matchesPaneQuery(product.label, searchQuery)),
         ],
         pinnedRows: [
-            (s) => [s.config, s.shortcutData],
-            (config: TodayProductPaneConfig, shortcutData: FileSystemEntry[]): HrefPin<string>[] =>
-                hrefPinsFromShortcuts(shortcutData, config.recentTypes),
+            (s) => [s.config, s.pinnedRecords],
+            (config: TodayProductPaneConfig, pinnedRecords: FileSystemEntry[]): HrefPin<string>[] =>
+                hrefPinsFromShortcuts(pinnedRecords, config.recentTypes),
         ],
         matchingPinnedRows: [
             (s) => [s.pinnedRows, s.searchQuery],
