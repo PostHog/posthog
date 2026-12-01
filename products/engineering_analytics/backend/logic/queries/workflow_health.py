@@ -33,6 +33,7 @@ from products.engineering_analytics.backend.logic.queries._workflow_filters impo
     DECISIVE_FAILURE_CONCLUSIONS_SQL,
     LATEST_COMPLETED_RUN_FAILED,
     LATEST_RUN_ORDER,
+    NO_OP_RUN_FLAG,
     RUN_DURATION_PERCENTILE_CONDITION,
     SUCCESSFUL_RUN_CONDITION,
     UNPAGED_SCAN_LIMIT,
@@ -125,9 +126,10 @@ _BUCKET_SELECT = f"""
 """
 
 
-# A push round is every workflow run of one (repo, head_sha). Its time to green runs from the first
-# run start to the moment the last workflow first completed as success, skipped, or neutral. Each
-# workflow counts its first such completion, so a re-run after the round went green adds nothing.
+# A push round is every workflow run of one (repo, head_sha) except no-op runs, because a bot workflow
+# can skip on a review or label event hours after CI went green. Its time to green runs from the first
+# run start to the moment the last workflow first completed as success or neutral. Each workflow counts
+# its first such completion, so a re-run after the round went green adds nothing.
 # A round with any run that has no PR number drops out whole: fork-PR runs carry none, and a per-run
 # filter would read a fork push as green in seconds.
 # Known overstatement: marking a draft ready starts workflows the draft never ran, so the time then
@@ -142,7 +144,7 @@ _TIME_TO_GREEN_CTES = f"""
             min(pr_number > 0) AS attributed,
             min(run_started_at) AS first_start,
             min(if(
-                status = 'completed' AND coalesce(conclusion, '') IN ('success', 'skipped', 'neutral'),
+                status = 'completed' AND coalesce(conclusion, '') IN ('success', 'neutral'),
                 updated_at, NULL
             )) AS first_green_end,
             countIf({SUCCESSFUL_RUN_CONDITION}) > 0 AS has_success
@@ -150,6 +152,7 @@ _TIME_TO_GREEN_CTES = f"""
         WHERE run_started_at >= {{scan_from}} __DATE_TO__
           AND NOT r.is_merge_queue
           AND NOT {default_branch_predicate()}
+          AND NOT {NO_OP_RUN_FLAG}
         GROUP BY repo_owner, repo_name, head_sha, workflow_name
     ),
     green_rounds AS (
