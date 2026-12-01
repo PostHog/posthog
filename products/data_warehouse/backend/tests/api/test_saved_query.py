@@ -3846,6 +3846,54 @@ class TestSavedQuery(APIBaseTest):
         node.refresh_from_db()
         self.assertNotEqual(suspension_state(node), {})
 
+    @parameterized.expand(
+        [
+            ("resume", "team_rule", True),
+            ("resume", "own_rule", False),
+            ("resume_schedules", "team_rule", True),
+            ("resume_schedules", "own_rule", False),
+        ]
+    )
+    def test_resuming_follows_property_access(self, route: str, rule: str, resumes: bool) -> None:
+        set_member_property_access(
+            team=self.team,
+            membership=self.organization_membership,
+            access="restricted" if rule == "team_rule" else "granted",
+        )
+        if rule == "own_rule":
+            definition = PropertyDefinition.objects.create(
+                team=self.team, name="member_note", type=PropertyDefinition.Type.EVENT
+            )
+            PropertyAccessControl.objects.create(
+                team=self.team,
+                property_definition=definition,
+                organization_member=self.organization_membership,
+                access_level="none",
+            )
+        saved_query = DataWarehouseSavedQuery.objects.create(
+            team=self.team,
+            name="suspended_events",
+            query={"kind": "HogQLQuery", "query": "SELECT event FROM events"},
+            created_by=self.user,
+        )
+        node = Node.objects.create(
+            team=self.team, dag=DAG.get_or_create_default(self.team), saved_query=saved_query, type=NodeType.MAT_VIEW
+        )
+        mark_node_suspended(node, engine="clickhouse", reason="boom", job_id=str(uuid.uuid4()))
+        node.save()
+
+        base_url = f"/api/environments/{self.team.id}/warehouse_saved_queries/"
+        if route == "resume":
+            response = self.client.post(f"{base_url}{saved_query.id}/resume/")
+            self.assertEqual(response.status_code, 200 if resumes else 403, response.content)
+        else:
+            response = self.client.post(
+                f"{base_url}resume_schedules/", {"view_ids": [str(saved_query.id)]}, format="json"
+            )
+            self.assertEqual(response.status_code, 202, response.content)
+        node.refresh_from_db()
+        self.assertEqual(suspension_state(node) == {}, resumes)
+
     def test_resume_schedules_rejects_a_malformed_view_id(self):
         response = self.client.post(
             f"/api/environments/{self.team.id}/warehouse_saved_queries/resume_schedules/",

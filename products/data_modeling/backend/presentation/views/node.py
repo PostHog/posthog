@@ -1042,6 +1042,8 @@ class NodeViewSet(
 
         node = self.get_object()
         self._require_view_edit_access(node.saved_query)
+        if node.saved_query is not None:
+            assert_user_can_read_saved_query(node.saved_query, cast(User, req.user))
 
         resumed = unsuspend_nodes([node], by="api")
 
