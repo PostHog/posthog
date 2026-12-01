@@ -5,15 +5,7 @@ import { Form } from 'kea-forms'
 import { useId, useState } from 'react'
 
 import { IconChevronDown, IconPlusSmall } from '@posthog/icons'
-import {
-    LemonBanner,
-    LemonButton,
-    LemonCheckbox,
-    LemonDropdown,
-    LemonInput,
-    LemonModal,
-    LemonSwitch,
-} from '@posthog/lemon-ui'
+import { LemonBanner, LemonButton, LemonInput, LemonModal, LemonSwitch } from '@posthog/lemon-ui'
 
 import { LemonField } from 'lib/lemon-ui/LemonField'
 
@@ -32,6 +24,7 @@ import {
     ERROR_TRACKING_SOURCE,
     MAX_ALERT_COOLDOWN,
     MAX_ALERT_NAME_LENGTH,
+    alertCriteriaSummary,
 } from './errorTrackingAlertForm'
 
 export interface ErrorTrackingAlertEditorProps extends ErrorTrackingAlertEditorLogicProps {
@@ -41,7 +34,9 @@ export interface ErrorTrackingAlertEditorProps extends ErrorTrackingAlertEditorL
 export function ErrorTrackingAlertEditor({ onClose, ...props }: ErrorTrackingAlertEditorProps): JSX.Element {
     const { alert } = props
     const logic = errorTrackingAlertEditorLogic(props)
-    const { alertForm, alertFormChanged, saving, createdAlertId, saveError } = useValues(logic)
+    const { alertForm, alertFormAllErrors, showAlertFormErrors, alertFormChanged, saving, createdAlertId, saveError } =
+        useValues(logic)
+    const criteriaError = showAlertFormErrors ? alertFormAllErrors.triggers || alertFormAllErrors.properties : undefined
     const { setAlertFormValue, setTrigger } = useActions(logic)
     const { pendingDestinations, savingDestinations, deletingDestinationIds } = useValues(
         platformAlertDestinationsLogic({ alertId: alert?.id, sourceKind: ERROR_TRACKING_SOURCE })
@@ -126,87 +121,57 @@ export function ErrorTrackingAlertEditor({ onClose, ...props }: ErrorTrackingAle
                                 data-attr="error-tracking-platform-alert-name"
                             />
                         </LemonField>
-                        <LemonField name="triggers" label="Triggers" htmlFor={`${formId}-triggers`}>
-                            {() => (
-                                <LemonDropdown
-                                    matchWidth
-                                    closeOnClickInside={false}
-                                    overlay={
-                                        <div role="group" aria-label="Triggers" className="flex flex-col gap-2 p-2">
-                                            {ALERT_TRIGGERS.map((trigger) => (
-                                                <LemonCheckbox
-                                                    key={trigger}
-                                                    label={ALERT_TRIGGER_LABELS[trigger]}
-                                                    checked={alertForm.triggers.includes(trigger)}
-                                                    onChange={(checked) => setTrigger(trigger, checked)}
-                                                />
-                                            ))}
-                                        </div>
-                                    }
-                                >
-                                    <LemonButton
-                                        id={`${formId}-triggers`}
-                                        type="secondary"
-                                        fullWidth
-                                        sideIcon={<IconChevronDown />}
-                                    >
-                                        {alertForm.triggers.length
-                                            ? `${alertForm.triggers.length} selected`
-                                            : 'Select triggers'}
-                                    </LemonButton>
-                                </LemonDropdown>
-                            )}
-                        </LemonField>
-                        <LemonField name="properties" label="Filters">
-                            {() => (
-                                <LemonButton
-                                    type="secondary"
-                                    fullWidth
-                                    sideIcon={<IconChevronDown className="-rotate-90" />}
-                                    onClick={() => setPage('filters')}
-                                >
-                                    {alertForm.properties.length
-                                        ? `Edit filters (${alertForm.properties.length})`
-                                        : 'Add filters'}
-                                </LemonButton>
-                            )}
-                        </LemonField>
+                        <LemonField.Pure error={criteriaError}>
+                            <LemonButton
+                                type="secondary"
+                                fullWidth
+                                sideIcon={<IconChevronDown className="-rotate-90" />}
+                                onClick={() => setPage('filters')}
+                                data-attr="error-tracking-platform-alert-triggers-and-filters"
+                            >
+                                <span className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 w-full">
+                                    <span>{ALERT_EDITOR_PAGE_TITLES.filters}</span>
+                                    <span className="text-xs font-normal text-muted">
+                                        {alertCriteriaSummary(alertForm)}
+                                    </span>
+                                </span>
+                            </LemonButton>
+                        </LemonField.Pure>
                         <section aria-label="Destinations" className="space-y-2" {...(saving ? { inert: '' } : {})}>
                             <h3 className="text-sm font-semibold mb-0">Destinations</h3>
                             <PlatformAlertNotifications {...notificationProps} section="list" />
-                            <div className="flex flex-wrap items-start justify-between gap-2">
-                                <LemonButton
-                                    type="secondary"
-                                    size="small"
-                                    icon={<IconPlusSmall />}
-                                    onClick={() => setPage('destinations')}
-                                    disabledReason={busyReason}
-                                    data-attr="error-tracking-platform-alert-add-destination"
-                                >
-                                    Add destination
-                                </LemonButton>
-                                <LemonField name="cooldownMinutes" className="ml-auto items-end gap-1">
-                                    {() => (
-                                        <LemonButton
-                                            type="tertiary"
-                                            size="small"
-                                            sideIcon={<IconChevronDown className="-rotate-90" />}
-                                            onClick={() => setPage('advanced')}
-                                            data-attr="error-tracking-platform-alert-advanced-options"
-                                        >
-                                            <span className="flex items-center gap-2">
-                                                <span>Advanced options</span>
-                                                {cooldownMinutes > 0 && (
-                                                    <span className="text-xs font-normal text-muted">
-                                                        {`Cooldown: ${cooldownMinutes} min`}
-                                                    </span>
-                                                )}
-                                            </span>
-                                        </LemonButton>
-                                    )}
-                                </LemonField>
-                            </div>
+                            <LemonButton
+                                type="secondary"
+                                size="small"
+                                fullWidth
+                                icon={<IconPlusSmall />}
+                                onClick={() => setPage('destinations')}
+                                disabledReason={busyReason}
+                                data-attr="error-tracking-platform-alert-add-destination"
+                            >
+                                Add destination
+                            </LemonButton>
                         </section>
+                        <LemonField name="cooldownMinutes" className="items-end gap-1">
+                            {() => (
+                                <LemonButton
+                                    type="tertiary"
+                                    size="small"
+                                    sideIcon={<IconChevronDown className="-rotate-90" />}
+                                    onClick={() => setPage('advanced')}
+                                    data-attr="error-tracking-platform-alert-advanced-options"
+                                >
+                                    <span className="flex items-center gap-2">
+                                        <span>Advanced options</span>
+                                        {cooldownMinutes > 0 && (
+                                            <span className="text-xs font-normal text-muted">
+                                                {`Cooldown: ${cooldownMinutes} min`}
+                                            </span>
+                                        )}
+                                    </span>
+                                </LemonButton>
+                            )}
+                        </LemonField>
                     </fieldset>
                 )}
                 {view === 'advanced' && (
@@ -226,9 +191,24 @@ export function ErrorTrackingAlertEditor({ onClose, ...props }: ErrorTrackingAle
                     </LemonField>
                 )}
                 {view === 'filters' && (
-                    <LemonField name="properties" help="All filters must match.">
-                        {() => <ErrorTrackingAlertFilters {...props} />}
-                    </LemonField>
+                    <>
+                        <LemonField name="triggers" label="Triggers">
+                            {() => (
+                                <div role="group" aria-label="Triggers" className="flex flex-col gap-2">
+                                    {ALERT_TRIGGERS.map((trigger) => (
+                                        <LemonSwitch
+                                            key={trigger}
+                                            label={ALERT_TRIGGER_LABELS[trigger]}
+                                            checked={alertForm.triggers.includes(trigger)}
+                                            onChange={(checked) => setTrigger(trigger, checked)}
+                                            fullWidth
+                                        />
+                                    ))}
+                                </div>
+                            )}
+                        </LemonField>
+                        <LemonField name="properties">{() => <ErrorTrackingAlertFilters {...props} />}</LemonField>
+                    </>
                 )}
                 {view === 'destinations' && (
                     <section

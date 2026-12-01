@@ -2,7 +2,7 @@ import { useActions, useValues } from 'kea'
 import { useEffect } from 'react'
 
 import { LemonBanner } from '@posthog/lemon-ui'
-import { Button, Item, ItemActions, ItemContent, ItemDescription, Text } from '@posthog/quill'
+import { Button, Item, ItemActions, ItemContent, ItemDescription } from '@posthog/quill'
 
 import { slackIntegrationLogic } from 'lib/integrations/slackIntegrationLogic'
 import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
@@ -68,7 +68,7 @@ export function PlatformAlertNotifications({
     messageCustomization = false,
     section,
     onDestinationQueued,
-}: PlatformAlertNotificationsProps): JSX.Element {
+}: PlatformAlertNotificationsProps): JSX.Element | null {
     const logic = platformAlertDestinationsLogic({ alertId, sourceKind, api })
     const quillSurface = useQuillSurface()
     const {
@@ -188,8 +188,10 @@ export function PlatformAlertNotifications({
         )
     }
 
-    const empty =
-        section === 'list' && !destinationsLoading && !destinationsLoadFailed && !existing.length && !pending.length
+    if (section === 'list' && !destinationsLoading && !destinationsLoadFailed && !existing.length && !pending.length) {
+        return null
+    }
+
     const editorProps: AlertNotificationDestinationEditorProps<PlatformAlertDestinationTypeEnumApi> = {
         section,
         description,
@@ -263,13 +265,7 @@ export function PlatformAlertNotifications({
                         </ItemActions>
                     </Item>
                 ) : null}
-                {empty ? (
-                    <Text size="sm" variant="muted" render={<p className="m-0" />}>
-                        No destinations added yet.
-                    </Text>
-                ) : (
-                    <QuillAlertNotificationDestinationEditor {...editorProps} />
-                )}
+                <QuillAlertNotificationDestinationEditor {...editorProps} />
             </div>
         )
     }
@@ -281,11 +277,7 @@ export function PlatformAlertNotifications({
                     Could not load this alert's destinations. Retry before you add or remove any.
                 </LemonBanner>
             ) : null}
-            {empty ? (
-                <p className="text-sm text-muted m-0">No destinations added yet.</p>
-            ) : (
-                <AlertNotificationDestinationEditor {...editorProps} />
-            )}
+            <AlertNotificationDestinationEditor {...editorProps} />
         </div>
     )
 }

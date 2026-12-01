@@ -1,3 +1,5 @@
+import { pluralize } from 'lib/utils/strings'
+
 import { AnyPropertyFilter, EventPropertyFilter, PropertyFilterType, PropertyOperator } from '~/types'
 
 import {
@@ -45,7 +47,7 @@ export const MAX_ALERT_NAME_LENGTH = 255
 export const MAX_ALERT_COOLDOWN = 2147483647
 
 export const ALERT_EDITOR_PAGE_TITLES = {
-    filters: 'Filters',
+    filters: 'Triggers and filters',
     destinations: 'Add destination',
     advanced: 'Advanced options',
 }
@@ -57,6 +59,10 @@ export interface ErrorTrackingAlertForm {
     triggers: ErrorTrackingPlatformAlertTriggerApi[]
     properties: AnyPropertyFilter[]
     cooldownMinutes: number | undefined
+}
+
+export function alertCriteriaSummary(form: ErrorTrackingAlertForm): string {
+    return `${pluralize(form.triggers.length, 'trigger')} · ${pluralize(form.properties.length, 'filter')}`
 }
 
 export function alertTriggers(alert: PlatformAlertConfigurationApi): ErrorTrackingPlatformAlertTriggerApi[] {

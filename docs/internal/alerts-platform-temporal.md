@@ -65,7 +65,7 @@ In-app delivery uses the existing notification inbox, including its `real-time-n
 The Alerts list shows the types of enabled destinations configured directly on each alert.
 The alert editor puts the enabled switch beside the save controls.
 The editor overview lists the alert's saved and pending destinations. **Add destination** opens a separate view, then returns to the overview after you add one.
-**Filters** and **Advanced options** also open separate views. Configure the notification cooldown under **Advanced options**.
+**Triggers and filters** groups the trigger switches, issue filters, and exception filters in one view. Configure cooldown under **Advanced options**.
 Issue filters read the change snapshot, and exception filters read the triggering event. All configured filters must match.
 Source registration and configuration APIs alone do not evaluate alerts.
 An enabled configuration without its evaluation binding stays due and contributes to the overdue inventory.

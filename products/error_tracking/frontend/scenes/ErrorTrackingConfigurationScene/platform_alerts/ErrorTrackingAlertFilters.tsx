@@ -18,7 +18,8 @@ export function ErrorTrackingAlertFilters(props: ErrorTrackingAlertEditorLogicPr
     const exceptionFilters = alertForm.properties.filter(({ type }) => type !== PropertyFilterType.ErrorTrackingIssue)
 
     return (
-        <div className="space-y-5">
+        <div className="space-y-4">
+            <p className="text-sm text-muted mb-0">All filters must match.</p>
             <section aria-label="Issue filters" className="space-y-2">
                 <h3 className="text-sm font-semibold mb-0">Issue filters</h3>
                 <PropertyFilters

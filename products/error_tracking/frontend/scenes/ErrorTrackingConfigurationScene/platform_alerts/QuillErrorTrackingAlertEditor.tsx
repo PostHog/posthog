@@ -10,18 +10,14 @@ import {
     Dialog,
     DialogBody,
     DialogContent,
-    DialogDescription,
     DialogFooter,
     DialogHeader,
     DialogTitle,
-    DropdownMenu,
-    DropdownMenuCheckboxItem,
-    DropdownMenuContent,
-    DropdownMenuTrigger,
     Field,
     FieldDescription,
     FieldError,
     FieldLabel,
+    FieldLegend,
     FieldSet,
     Input,
     Item,
@@ -49,6 +45,7 @@ import {
     ERROR_TRACKING_SOURCE,
     MAX_ALERT_COOLDOWN,
     MAX_ALERT_NAME_LENGTH,
+    alertCriteriaSummary,
 } from './errorTrackingAlertForm'
 
 export function QuillErrorTrackingAlertEditor({ onClose, ...props }: ErrorTrackingAlertEditorProps): JSX.Element {
@@ -81,6 +78,7 @@ export function QuillErrorTrackingAlertEditor({ onClose, ...props }: ErrorTracki
     const canSubmit = view === 'overview' || !!createdAlertId
     const saveDisabledReason = busyReason ?? (alert && !alertFormChanged ? 'No changes to save' : undefined)
     const errors = showAlertFormErrors ? alertFormAllErrors : {}
+    const criteriaError = errors.triggers || errors.properties
 
     return (
         <Dialog
@@ -101,7 +99,6 @@ export function QuillErrorTrackingAlertEditor({ onClose, ...props }: ErrorTracki
             <DialogContent size="wide" className="max-w-160" showCloseButton={!busy}>
                 <DialogHeader>
                     <DialogTitle>{title}</DialogTitle>
-                    {view === 'filters' && <DialogDescription>All filters must match.</DialogDescription>}
                 </DialogHeader>
                 <DialogBody>
                     <Form
@@ -134,56 +131,20 @@ export function QuillErrorTrackingAlertEditor({ onClose, ...props }: ErrorTracki
                                     />
                                     <FieldError>{errors.name}</FieldError>
                                 </Field>
-                                <Field data-invalid={!!errors.triggers}>
-                                    <FieldLabel htmlFor={`${formId}-triggers`}>Triggers</FieldLabel>
-                                    <DropdownMenu modal={false}>
-                                        <DropdownMenuTrigger
-                                            render={
-                                                <Button
-                                                    id={`${formId}-triggers`}
-                                                    variant="outline"
-                                                    className="w-full justify-between"
-                                                />
-                                            }
-                                        >
-                                            <span>
-                                                {alertForm.triggers.length
-                                                    ? `${alertForm.triggers.length} selected`
-                                                    : 'Select triggers'}
-                                            </span>
-                                            <IconChevronDown className="size-3.5 text-muted-foreground" />
-                                        </DropdownMenuTrigger>
-                                        <DropdownMenuContent align="start">
-                                            {ALERT_TRIGGERS.map((trigger) => (
-                                                <DropdownMenuCheckboxItem
-                                                    key={trigger}
-                                                    checked={alertForm.triggers.includes(trigger)}
-                                                    closeOnClick={false}
-                                                    onCheckedChange={(checked) => setTrigger(trigger, checked)}
-                                                >
-                                                    {ALERT_TRIGGER_LABELS[trigger]}
-                                                </DropdownMenuCheckboxItem>
-                                            ))}
-                                        </DropdownMenuContent>
-                                    </DropdownMenu>
-                                    <FieldError>{errors.triggers}</FieldError>
-                                </Field>
-                                <Field data-invalid={!!errors.properties}>
-                                    <FieldLabel htmlFor={`${formId}-filters`}>Filters</FieldLabel>
+                                <Field data-invalid={!!criteriaError}>
                                     <Button
-                                        id={`${formId}-filters`}
                                         variant="outline"
                                         className="w-full justify-between"
                                         onClick={() => setPage('filters')}
+                                        data-attr="error-tracking-platform-alert-triggers-and-filters"
                                     >
-                                        <span>
-                                            {alertForm.properties.length
-                                                ? `Edit filters (${alertForm.properties.length})`
-                                                : 'Add filters'}
-                                        </span>
+                                        <span className="flex-1 text-left">{ALERT_EDITOR_PAGE_TITLES.filters}</span>
+                                        <Text size="xs" variant="muted" render={<span />}>
+                                            {alertCriteriaSummary(alertForm)}
+                                        </Text>
                                         <IconChevronDown className="size-3.5 -rotate-90 text-muted-foreground" />
                                     </Button>
-                                    <FieldError>{errors.properties}</FieldError>
+                                    <FieldError>{criteriaError}</FieldError>
                                 </Field>
                                 <section
                                     aria-label="Destinations"
@@ -194,39 +155,35 @@ export function QuillErrorTrackingAlertEditor({ onClose, ...props }: ErrorTracki
                                         Destinations
                                     </Text>
                                     <PlatformAlertNotifications {...notificationProps} section="list" />
-                                    <div className="flex flex-wrap items-start justify-between gap-2">
-                                        <Button
-                                            variant="outline"
-                                            size="sm"
-                                            onClick={() => setPage('destinations')}
-                                            disabledReason={busyReason}
-                                            data-attr="error-tracking-platform-alert-add-destination"
-                                        >
-                                            <IconPlusSmall />
-                                            <span>Add destination</span>
-                                        </Button>
-                                        <Field
-                                            data-invalid={!!errors.cooldownMinutes}
-                                            className="ml-auto w-auto items-end"
-                                        >
-                                            <Button
-                                                variant="default"
-                                                size="sm"
-                                                onClick={() => setPage('advanced')}
-                                                data-attr="error-tracking-platform-alert-advanced-options"
-                                            >
-                                                <span>Advanced options</span>
-                                                {cooldownMinutes > 0 && (
-                                                    <Text size="xs" variant="muted" render={<span />}>
-                                                        {`Cooldown: ${cooldownMinutes} min`}
-                                                    </Text>
-                                                )}
-                                                <IconChevronDown className="size-3.5 -rotate-90 text-muted-foreground" />
-                                            </Button>
-                                            <FieldError>{errors.cooldownMinutes}</FieldError>
-                                        </Field>
-                                    </div>
+                                    <Button
+                                        variant="outline"
+                                        size="sm"
+                                        className="w-full justify-start"
+                                        onClick={() => setPage('destinations')}
+                                        disabledReason={busyReason}
+                                        data-attr="error-tracking-platform-alert-add-destination"
+                                    >
+                                        <IconPlusSmall />
+                                        <span>Add destination</span>
+                                    </Button>
                                 </section>
+                                <Field data-invalid={!!errors.cooldownMinutes} className="ml-auto w-auto items-end">
+                                    <Button
+                                        variant="default"
+                                        size="sm"
+                                        onClick={() => setPage('advanced')}
+                                        data-attr="error-tracking-platform-alert-advanced-options"
+                                    >
+                                        <span>Advanced options</span>
+                                        {cooldownMinutes > 0 && (
+                                            <Text size="xs" variant="muted" render={<span />}>
+                                                {`Cooldown: ${cooldownMinutes} min`}
+                                            </Text>
+                                        )}
+                                        <IconChevronDown className="size-3.5 -rotate-90 text-muted-foreground" />
+                                    </Button>
+                                    <FieldError>{errors.cooldownMinutes}</FieldError>
+                                </Field>
                             </FieldSet>
                         )}
                         {view === 'advanced' && (
@@ -260,10 +217,35 @@ export function QuillErrorTrackingAlertEditor({ onClose, ...props }: ErrorTracki
                             </Field>
                         )}
                         {view === 'filters' && (
-                            <Field data-invalid={!!errors.properties}>
-                                <ErrorTrackingAlertFilters {...props} />
-                                <FieldError>{errors.properties}</FieldError>
-                            </Field>
+                            <>
+                                <FieldSet className="gap-2">
+                                    <FieldLegend variant="label">Triggers</FieldLegend>
+                                    {ALERT_TRIGGERS.map((trigger) => {
+                                        const triggerId = `${formId}-${trigger}`
+                                        return (
+                                            <Field key={trigger} orientation="horizontal" className="justify-between">
+                                                <FieldLabel htmlFor={triggerId}>
+                                                    {ALERT_TRIGGER_LABELS[trigger]}
+                                                </FieldLabel>
+                                                <Switch
+                                                    id={triggerId}
+                                                    checked={alertForm.triggers.includes(trigger)}
+                                                    onCheckedChange={(checked) => setTrigger(trigger, checked)}
+                                                />
+                                            </Field>
+                                        )
+                                    })}
+                                    {errors.triggers && (
+                                        <Field data-invalid>
+                                            <FieldError>{errors.triggers}</FieldError>
+                                        </Field>
+                                    )}
+                                </FieldSet>
+                                <Field data-invalid={!!errors.properties}>
+                                    <ErrorTrackingAlertFilters {...props} />
+                                    <FieldError>{errors.properties}</FieldError>
+                                </Field>
+                            </>
                         )}
                         {view === 'destinations' && (
                             <section
