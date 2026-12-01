@@ -5,6 +5,7 @@ and a late run sends the current row, not the one that was written.
 """
 
 import datetime as dt
+from collections.abc import Sequence
 
 from django.conf import settings
 from django.db import InterfaceError, OperationalError
@@ -24,6 +25,7 @@ from posthog.integrations.mirror.metrics import (
     MIRROR_TASK_RETRIES,
 )
 from posthog.integrations.mirror.snapshot import MirrorRow, MirrorUpsert, RefusedRow, read_snapshot
+from posthog.integrations.rollout import dual_write_enabled
 from posthog.scoping_audit import skip_team_scope_audit
 
 logger = structlog.get_logger(__name__)
@@ -172,3 +174,92 @@ def mirror_integration_row(
         factor=RETRY_BACKOFF_SECONDS, retries=attempt, maximum=MAX_RETRY_DELAY_SECONDS, full_jitter=True
     )
     raise self.retry(countdown=delay)
+
+
+NOT_ENROLLED = "not_enrolled"
+
+
+def mirror_rows(
+    *,
+    team_id: int,
+    kind: str,
+    legacy_ids: Sequence[int],
+    origin: MirrorOrigin,
+    client: MirrorClient | None = None,
+) -> dict[int, str]:
+    """Mirrors many rows of one team in one request, and returns the ids to try again later with the retry reason.
+
+    A row with a key conflict goes through `mirror_row`, which repairs the stale key holder first.
+    """
+    client = client or MirrorClient()
+    rows: list[MirrorRow] = []
+    for legacy_id in legacy_ids:
+        try:
+            rows.append(read_snapshot(team_id=team_id, kind=kind, legacy_id=legacy_id))
+        except RefusedRow as error:
+            MIRROR_ROWS.labels(kind=kind, outcome=error.outcome).inc()
+            logger.warning(
+                "integration_mirror_refused", team_id=team_id, kind=kind, legacy_id=legacy_id, outcome=error.outcome
+            )
+    if not rows:
+        return {}
+
+    pending: dict[int, str] = {}
+    for row, result in zip(rows, client.mirror(team_id, rows, origin=origin), strict=True):
+        MIRROR_ROWS.labels(kind=row.kind, outcome=result.outcome.value).inc()
+        if result.outcome == MirrorOutcome.CONFLICT and (result.retryable or result.conflicting_legacy_id is not None):
+            try:
+                result = mirror_row(
+                    team_id=team_id, kind=row.kind, legacy_id=row.legacy_id, origin=origin, client=client
+                )
+            except RefusedRow as error:
+                MIRROR_ROWS.labels(kind=row.kind, outcome=error.outcome).inc()
+                continue
+        retry = _retry_reason(result, {"team_id": team_id, "kind": row.kind, "legacy_id": row.legacy_id})
+        if retry is not None:
+            pending[row.legacy_id] = retry[0]
+    return pending
+
+
+@shared_task(bind=True, ignore_result=True, queue=CeleryQueue.INTEGRATIONS.value, max_retries=MAX_RETRIES)
+@skip_team_scope_audit
+def mirror_integration_rows_batch(self: Task, team_id: int, kind: str, legacy_ids: list[int]) -> None:
+    """Mirrors many rows of one team with origin `backfill`. A retry sends only the rows that are still pending."""
+    if not settings.CREDENTIALS_SERVICE_URL or not legacy_ids:
+        return
+    if not dual_write_enabled(team_id, kind):
+        MIRROR_ROWS.labels(kind=kind, outcome=NOT_ENROLLED).inc(len(legacy_ids))
+        return
+    attempt = self.request.retries
+    ids = {"team_id": team_id, "kind": kind, "rows": len(legacy_ids), "attempt": attempt}
+    code: str | None = None
+    try:
+        pending = mirror_rows(team_id=team_id, kind=kind, legacy_ids=legacy_ids, origin=MirrorOrigin.BACKFILL)
+    except IntegrationServiceUnavailable as error:
+        MIRROR_ROWS.labels(kind=kind, outcome=UNAVAILABLE).inc(len(legacy_ids))
+        pending, code = dict.fromkeys(legacy_ids, UNAVAILABLE), error.code
+    except (OperationalError, InterfaceError) as error:
+        MIRROR_ROWS.labels(kind=kind, outcome=DATABASE).inc(len(legacy_ids))
+        pending, code = dict.fromkeys(legacy_ids, DATABASE), type(error).__name__
+    except Exception as error:
+        MIRROR_ROWS.labels(kind=kind, outcome=FAILED).inc(len(legacy_ids))
+        logger.warning(
+            "integration_mirror_batch_failed",
+            **ids,
+            error_type=type(error).__name__,
+            error_code=getattr(error, "code", None),
+        )
+        return
+    if not pending:
+        return
+
+    reason = next(iter(pending.values()))
+    if attempt >= self.max_retries:
+        MIRROR_TASK_GIVE_UPS.labels(reason=reason, kind=kind, operation=MirrorOrigin.BACKFILL.value).inc(len(pending))
+        logger.warning("integration_mirror_batch_gave_up", **ids, reason=reason, code=code, legacy_ids=list(pending))
+        return
+    MIRROR_TASK_RETRIES.labels(reason=reason).inc()
+    delay = get_exponential_backoff_interval(
+        factor=RETRY_BACKOFF_SECONDS, retries=attempt, maximum=MAX_RETRY_DELAY_SECONDS, full_jitter=True
+    )
+    raise self.retry(args=(), kwargs={"team_id": team_id, "kind": kind, "legacy_ids": list(pending)}, countdown=delay)
