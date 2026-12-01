@@ -15,5 +15,6 @@ class AccountScoutReportLink(TeamScopedRootMixin, UUIDModel):
             models.UniqueConstraint(fields=["team", "account", "report_id"], name="unique_ca_account_scout_report")
         ]
         indexes = [
-            models.Index(fields=["team", "account", "-published_at", "-report_id"], name="ca_scout_report_page_idx")
+            models.Index(fields=["team", "account", "-published_at", "-report_id"], name="ca_scout_report_page_idx"),
+            models.Index(fields=["report_id"], name="ca_scout_report_id_idx"),
         ]

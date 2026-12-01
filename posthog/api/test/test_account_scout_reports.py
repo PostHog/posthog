@@ -1,6 +1,6 @@
 from datetime import datetime
 from urllib.parse import urlsplit
-from uuid import UUID, uuid4
+from uuid import UUID
 
 from posthog.test.base import APIBaseTest
 
@@ -34,7 +34,7 @@ class TestAccountScoutReportViewSet(APIBaseTest):
         linked = create_scout_report_for_test(team_id=self.team.id, title="Usage shifted")
         hidden = create_scout_report_for_test(team_id=self.team.id, title="Hidden", status="suppressed")
         create_scout_report_for_test(team_id=self.team.id, title="Report that mentions Cedar")
-        self._link_reports(account.id, (linked, hidden, uuid4()), timezone.now())
+        self._link_reports(account.id, (linked, hidden), timezone.now())
 
         response = self.client.get(self._endpoint(account.id), {"include_all_statuses": "true"})
         empty = self.client.get(self._endpoint(other_account.id))

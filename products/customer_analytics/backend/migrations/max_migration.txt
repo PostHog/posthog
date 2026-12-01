@@ -1,1 +1,1 @@
-0070_account_scout_report_link
+0073_validate_account_scout_report_fk
