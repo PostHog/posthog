@@ -325,14 +325,7 @@ const pullRequests = (): ToolBase<ReturnType<typeof PullRequestsSchema>, WithPos
 
 const WorkflowHealthSchema = () => {
     const EngineeringAnalyticsWorkflowHealthQueryParams = orvalSchemas.EngineeringAnalyticsWorkflowHealthQueryParams()
-    return EngineeringAnalyticsWorkflowHealthQueryParams.extend({
-        date_from: EngineeringAnalyticsWorkflowHealthQueryParams.shape['date_from'].describe(
-            "Window start: relative ('-24h', '-7d') or ISO8601. Defaults to -24h. Any other value returns 400."
-        ),
-        date_to: EngineeringAnalyticsWorkflowHealthQueryParams.shape['date_to'].describe(
-            'Window end: relative or ISO8601. Defaults to now. Any other value returns 400.'
-        ),
-    })
+    return EngineeringAnalyticsWorkflowHealthQueryParams
 }
 
 const workflowHealth = (): ToolBase<

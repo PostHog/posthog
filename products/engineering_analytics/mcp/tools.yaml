@@ -347,10 +347,5 @@ tools:
             successful run. Pass run_scope to report on one group of runs: default_branch, pull_request (PR branches
             only, same-repo PRs: fork PRs carry no PR attribution), merge_queue, or all. To get a trend, call this over
             two adjacent windows and compare.
-        param_overrides:
-            date_from:
-                description: "Window start: relative ('-24h', '-7d') or ISO8601. Defaults to -24h. Any other value returns 400."
-            date_to:
-                description: 'Window end: relative or ISO8601. Defaults to now. Any other value returns 400.'
         feature_flag: engineering-analytics
         url_prefix: /engineering-analytics/workflows
