@@ -1699,21 +1699,16 @@ export const dataNodeLogic = kea<dataNodeLogicType>([
                     }
 
                     try {
-                        const response = await performQuery(query, {
-                            captureQueryTelemetry: props.captureQueryTelemetry,
-                        })
+                        const options = { captureQueryTelemetry: props.captureQueryTelemetry }
+                        const response = await performQuery(query, options)
                         const [count, rawPersonIds] = response?.results?.[0] ?? []
-                        if (!isActorsQuery(values.query)) {
-                            return count || 0
+                        const isPersons = isActorsQuery(values.query)
+                        if (isPersons && !(rawPersonIds > PERSONS_EXACT_COUNT_LIMIT)) {
+                            const exactResponse = await performQuery(PERSONS_EXACT_COUNT_QUERY, options)
+                            return exactResponse?.results?.[0]?.[0] || 0
                         }
-                        if (rawPersonIds > PERSONS_EXACT_COUNT_LIMIT) {
-                            actions.setTotalCountIsApproximate(true)
-                            return count || 0
-                        }
-                        const exactResponse = await performQuery(PERSONS_EXACT_COUNT_QUERY, {
-                            captureQueryTelemetry: props.captureQueryTelemetry,
-                        })
-                        return exactResponse?.results?.[0]?.[0] || 0
+                        actions.setTotalCountIsApproximate(isPersons)
+                        return count || 0
                     } catch (error) {
                         if (props.captureQueryTelemetry !== false) {
                             posthog.captureException(error, { action: 'load total count in dataNodeLogic' })
