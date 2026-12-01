@@ -189,9 +189,9 @@ describe('scrubUrlForLogs', () => {
             'https://example.com/?a=phs_fake1&b=pha_fake2&c=phr_fake3&d=phh_fake4&e=phe_fake5',
             'https://example.com/?a=[REDACTED]&b=[REDACTED]&c=[REDACTED]&d=[REDACTED]&e=[REDACTED]',
         ],
-        ['bearer', 'https://example.com/?h=Bearer%20fake.jwt-token', 'https://example.com/?h=[REDACTED]'],
-        ['bearer_with_space', 'Bearer fake.jwt-token sent', '[REDACTED] sent'],
-        ['bearer_lowercase', 'https://example.com/?h=bearer%20fake.jwt-token', 'https://example.com/?h=[REDACTED]'],
+        ['bearer', 'https://example.com/?h=Bearer%20fake.jwt-token-1', 'https://example.com/?h=[REDACTED]'],
+        ['bearer_with_space', 'Bearer fake.jwt-token-1 sent', '[REDACTED] sent'],
+        ['bearer_lowercase', 'https://example.com/?h=bearer%20fake.jwt-token-1', 'https://example.com/?h=[REDACTED]'],
         [
             'bearer_encoded_token',
             'https://example.com/?h=Bearer%20fake%2Ejwt%2Dtoken&x=1',
@@ -208,7 +208,7 @@ describe('scrubUrlForLogs', () => {
             'https://example.com/keys/[REDACTED]/x',
         ],
         ['encoded_token_body', 'https://example.com/?a=phx_fake%31secret&b=1', 'https://example.com/?a=[REDACTED]&b=1'],
-        ['bearer_with_slash', 'Bearer fake/token+x= sent', '[REDACTED] sent'],
+        ['bearer_with_slash', 'Bearer fake/token+x=1 sent', '[REDACTED] sent'],
         [
             'anthropic_and_openai_keys',
             'https://example.com/?a=sk-ant-fake_key-1&b=sk-fakeFakeFakeFake1234',
@@ -282,6 +282,11 @@ describe('scrubUrlForLogs', () => {
             'hash_router_query',
             'open https://example.com/#/reset?token=fake&step=2 now',
             'open https://example.com/#/reset?token=[REDACTED]&step=2 now',
+        ],
+        [
+            'bearer_search_term_kept',
+            'GET https://example.com/search?q=bearer+bond done',
+            'GET https://example.com/search?q=bearer+bond done',
         ],
         [
             'bearer_in_url_without_digit',

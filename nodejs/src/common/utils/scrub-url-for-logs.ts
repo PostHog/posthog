@@ -61,13 +61,12 @@ const BEARER_TOKEN = new RegExp(
 )
 
 const looksLikeToken = (token: string): boolean => token.length >= 16 && /[0-9]/.test(token)
+const looksLikeTokenInUrl = (token: string): boolean => token.length >= 16 || /[0-9]/.test(token)
 
 const redactSecretShapes = (text: string, isToken: (token: string) => boolean): string =>
     text
         .replace(BEARER_TOKEN, (match, token: string) => (isToken(token) ? REDACTED : match))
         .replace(SECRET_SHAPES, REDACTED)
-
-const anyToken = (): boolean => true
 
 const asText = (value: unknown): string => {
     if (value === null || value === undefined) {
@@ -217,7 +216,7 @@ const scrubUrl = (value: unknown, inText: boolean): string => {
     const queryStart = beforeFragment.indexOf('?')
     const head = queryStart < 0 ? beforeFragment : beforeFragment.slice(0, queryStart)
     const query = queryStart < 0 ? '' : `?${redactParams(beforeFragment.slice(queryStart + 1), inText)}`
-    return redactSecretShapes(`${head}${query}${fragment}`, anyToken)
+    return redactSecretShapes(`${head}${query}${fragment}`, looksLikeTokenInUrl)
 }
 
 export const scrubUrlForLogs = (value: unknown): string => scrubUrl(value, false)
