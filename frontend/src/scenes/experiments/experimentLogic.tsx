@@ -86,13 +86,16 @@ import {
     type ExperimentHealthFinding,
     type ExperimentHealthFindingActionKind,
     type ExperimentHealthFindingOpenKind,
+    type ExperimentHealthFindingRating,
     type ExperimentHealthUi,
     captureExperimentHealthChecked,
     captureExperimentHealthCheckExpanded,
     captureExperimentHealthOverviewOpened,
     captureExperimentHealthChecksOpened,
     captureExperimentHealthFindingActedOn,
+    captureExperimentHealthFindingNoteSent,
     captureExperimentHealthFindingOpened,
+    captureExperimentHealthFindingRated,
     captureExperimentHealthFindingShown,
     captureExperimentHealthRechecked,
     experimentHealthUi,
@@ -791,12 +794,26 @@ export interface experimentLogicActions {
         actionKind: ExperimentHealthFindingActionKind
         finding: ExperimentHealthFinding
     }
+    reportHealthFindingNoteSent: (
+        finding: ExperimentHealthFinding,
+        note: string
+    ) => {
+        finding: ExperimentHealthFinding
+        note: string
+    }
     reportHealthFindingOpened: (
         finding: ExperimentHealthFinding,
         openKind: ExperimentHealthFindingOpenKind
     ) => {
         finding: ExperimentHealthFinding
         openKind: ExperimentHealthFindingOpenKind
+    }
+    reportHealthFindingRated: (
+        finding: ExperimentHealthFinding,
+        rating: ExperimentHealthFindingRating
+    ) => {
+        finding: ExperimentHealthFinding
+        rating: ExperimentHealthFindingRating
     }
     reportHealthFindingShown: (finding: ExperimentHealthFinding) => {
         finding: ExperimentHealthFinding
@@ -1118,6 +1135,11 @@ export const experimentLogic = kea<experimentLogicType>([
             finding: ExperimentHealthFinding,
             actionKind: ExperimentHealthFindingActionKind
         ) => ({ finding, actionKind }),
+        reportHealthFindingRated: (finding: ExperimentHealthFinding, rating: ExperimentHealthFindingRating) => ({
+            finding,
+            rating,
+        }),
+        reportHealthFindingNoteSent: (finding: ExperimentHealthFinding, note: string) => ({ finding, note }),
         reportHealthChecksOpened: (openedFrom: ExperimentHealthChecksOpenedFrom) => ({ openedFrom }),
         reportHealthCheckExpanded: (check: HealthPanelCheck) => ({ check }),
         reportHealthOverviewOpened: true,
@@ -1626,6 +1648,12 @@ export const experimentLogic = kea<experimentLogicType>([
         },
         reportHealthFindingActedOn: ({ finding, actionKind }) => {
             captureExperimentHealthFindingActedOn(values.experiment, finding, values.healthUi, actionKind)
+        },
+        reportHealthFindingRated: ({ finding, rating }) => {
+            captureExperimentHealthFindingRated(values.experiment, finding, values.healthUi, rating)
+        },
+        reportHealthFindingNoteSent: ({ finding, note }) => {
+            captureExperimentHealthFindingNoteSent(values.experiment, finding, values.healthUi, note)
         },
         reportHealthCheckExpanded: ({ check }) => {
             captureExperimentHealthCheckExpanded(values.experiment, check, values.healthUi)
