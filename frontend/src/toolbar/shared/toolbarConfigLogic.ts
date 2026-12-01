@@ -13,17 +13,19 @@ import {
 import type { PostHog } from 'posthog-js/dist/module'
 
 import { lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
+import { asToolbarProject, toolbarAppPath, ToolbarProject } from 'lib/toolbar/toolbarProject'
+import { registerToolbarRuntime } from 'lib/toolbar/toolbarRuntime'
 
 import { toolbarLogger } from '~/toolbar/shared/toolbarLogger'
 import { captureToolbarException, toolbarPosthogJS } from '~/toolbar/shared/toolbarPosthogJS'
 import { TOOLBAR_USER_INTENTS, ToolbarProps, ToolbarUserIntent } from '~/types'
 
 import type { ExperimentIdType } from '../../types'
-import { asToolbarProject, ToolbarProject } from './toolbarProject'
 import {
     asNonEmptyString,
     cleanToolbarAuthHash,
     generatePKCE,
+    joinWithUiHost,
     LOCALSTORAGE_KEY,
     OAUTH_LOCALSTORAGE_KEY,
     PKCE_STORAGE_KEY,
@@ -61,7 +63,6 @@ export interface toolbarConfigLogicValues {
     isTrustedUiHost: boolean
     ownsPageSession: boolean
     posthog: PostHog | null
-    productTourId: string | null
     project: ToolbarProject | null
     props: ToolbarProps
     refreshToken: string | null
@@ -219,7 +220,6 @@ export const toolbarConfigLogic = kea<toolbarConfigLogicType>([
         ],
         actionId: [props.actionId || null, { logout: () => null, clearUserIntent: () => null }],
         experimentId: [props.experimentId || null, { logout: () => null, clearUserIntent: () => null }],
-        productTourId: [asNonEmptyString(props.productTourId), { logout: () => null, clearUserIntent: () => null }],
         userIntent: [asUserIntent(props.userIntent), { logout: () => null, clearUserIntent: () => null }],
         buttonVisible: [true, { showButton: () => true, hideButton: () => false, logout: () => false }],
         authStatus: [
@@ -463,12 +463,11 @@ export const toolbarConfigLogic = kea<toolbarConfigLogicType>([
                 projectId: values.project?.projectId,
                 actionId: values.actionId ?? undefined,
                 experimentId: values.experimentId ?? undefined,
-                productTourId: values.productTourId ?? undefined,
                 userIntent: values.userIntent ?? undefined,
                 posthog: undefined,
             }
 
-            localStorage.setItem(LOCALSTORAGE_KEY, JSON.stringify(toolbarParams))
+            persistBestEffort(LOCALSTORAGE_KEY, JSON.stringify(toolbarParams))
 
             // Persist OAuth tokens separately so they survive posthog-js overwriting LOCALSTORAGE_KEY
             // when re-launching from a URL hash.
@@ -476,7 +475,7 @@ export const toolbarConfigLogic = kea<toolbarConfigLogicType>([
             // injecting a malicious uiHost via crafted hash params and silently exfiltrating
             // stored tokens to their domain.
             if (values.accessToken) {
-                localStorage.setItem(
+                persistBestEffort(
                     OAUTH_LOCALSTORAGE_KEY,
                     JSON.stringify({
                         accessToken: values.accessToken,
@@ -494,6 +493,13 @@ export const toolbarConfigLogic = kea<toolbarConfigLogicType>([
     })),
 
     afterMount(({ props, values, actions, cache }) => {
+        cache.unregisterRuntime = registerToolbarRuntime({
+            uiHost: () => values.uiHost,
+            posthog: () => values.posthog,
+            isAuthenticated: () => values.isAuthenticated,
+            authenticate: () => actions.authenticate(),
+            project: () => values.project,
+        })
         if (!values.ownsPageSession) {
             return
         }
@@ -540,6 +546,7 @@ export const toolbarConfigLogic = kea<toolbarConfigLogicType>([
     }),
 
     beforeUnmount(({ values, cache }) => {
+        cache.unregisterRuntime?.()
         if (cache.hashRetryTimeout !== undefined) {
             clearTimeout(cache.hashRetryTimeout)
         }
@@ -548,6 +555,12 @@ export const toolbarConfigLogic = kea<toolbarConfigLogicType>([
         }
     }),
 ])
+
+/** A PostHog app URL inside the project the toolbar session is scoped to. */
+export function toolbarAppUrl(path: string): string {
+    const values = toolbarConfigLogic.findMounted()?.values
+    return joinWithUiHost(values?.uiHost ?? '', toolbarAppPath(values?.project ?? null, path))
+}
 
 // Hostnames we trust enough to skip the authentication confirmation modal
 // and the reachability check, and to accept legacy (pre-uiHost-binding) tokens on.
@@ -655,6 +668,18 @@ type TokenActions = {
 type SessionValues = { accessToken: string | null; project: ToolbarProject | null }
 type CheckActions = TokenActions & {
     openUiHostConfigModal: () => void
+}
+
+/**
+ * The storage belongs to the customer's site and can be full. A failed write only costs a sign-in after a reload,
+ * so it must not throw into the token refresh or code exchange that dispatched the state change.
+ */
+function persistBestEffort(key: string, value: string): void {
+    try {
+        localStorage.setItem(key, value)
+    } catch (error) {
+        toolbarLogger.warn('config', 'Could not persist toolbar state to localStorage', { key, error: String(error) })
+    }
 }
 
 /** Restore OAuth tokens from a separate localStorage key that survives posthog-js overwrites. */

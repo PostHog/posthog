@@ -14,13 +14,28 @@ from typing import Any, TypeVar, overload
 from uuid import UUID
 
 from django.db import IntegrityError, router, transaction
-from django.db.models import BooleanField, ExpressionWrapper, Prefetch, Q, QuerySet
+from django.db.models import (
+    BooleanField,
+    Count,
+    Exists,
+    ExpressionWrapper,
+    F,
+    OuterRef,
+    Prefetch,
+    Q,
+    QuerySet,
+    Subquery,
+)
 from django.db.models.fields.json import KeyTextTransform, KeyTransform
 from django.utils import timezone
 
 import structlog
 
+from posthog.models.scoping.manager import resolve_effective_team_id
+
+from ..logic.change_summary import ReviewedSummary, split_clauses
 from ..logic.installations import reset_unverified_review_policy
+from ..logic.merge_approval import approved_at_head, retained_at_head
 from ..logic.review_trigger import derive_review_trigger
 from ..logic.reviewer import parse_reviewer_output
 from ..logic.routing.claims import is_stale_claim
@@ -28,6 +43,9 @@ from ..logic.routing.fork_labels import fork_labels
 from ..logic.routing.owners_file import owners_file_status
 from ..logic.scrubbing import neutralize_active_markdown, scrub_credentials
 from ..models import (
+    BroadcastRequest,
+    BroadcastRequestDelivery,
+    BroadcastRequestParticipant,
     DigestRun,
     PullRequest,
     ReviewRun,
@@ -39,6 +57,9 @@ from ..models import (
 from . import contracts
 from .enums import (
     TERMINAL_STATUSES,
+    BroadcastRequestDeliveryKind,
+    BroadcastRequestSource,
+    BroadcastRequestStatus,
     ChannelResolutionSource,
     DigestRunStatus,
     LlmSkipReason,
@@ -52,6 +73,7 @@ from .enums import (
     RoutingMode,
     RoutingOwnerOutcome,
     RoutingOwnerReason,
+    RoutingRunOrdering,
     RoutingScope,
     RoutingStatus,
 )
@@ -107,6 +129,9 @@ def _repo_config_to_dto(obj: StamphogRepoConfig) -> contracts.RepoConfigDTO:
         routing_mode=obj.routing_mode,
         routing_fork_labels=fork_labels(obj),
         review_on_clean_external_review=obj.review_on_clean_external_review,
+        broadcast_enabled=obj.broadcast_enabled,
+        broadcast_slack_channel_id=obj.broadcast_slack_channel_id,
+        broadcast_slack_channel_name=obj.broadcast_slack_channel_name,
         created_at=obj.created_at,
         updated_at=obj.updated_at,
     )
@@ -147,6 +172,70 @@ def _routing_to_dto(record: object) -> contracts.PullRequestRoutingDTO | None:
     )
 
 
+# The attribute that _with_broadcast_requests prefetches onto each pull request. It holds only the newest request.
+_BROADCAST_REQUESTS_ATTR = "prefetched_broadcast_requests"
+
+
+def _broadcast_request_to_dto(obj: BroadcastRequest) -> contracts.BroadcastRequestDTO:
+    """Expects the looking participants and the posted deliveries that _with_broadcast_requests prefetches."""
+    return contracts.BroadcastRequestDTO(
+        id=obj.id,
+        status=BroadcastRequestStatus(obj.status),
+        head_sha=obj.head_sha,
+        requested_via=BroadcastRequestSource(obj.requested_via),
+        note=obj.note,
+        looking=[participant.display_name or participant.slack_user_id for participant in obj.participants.all()],
+        approved_by_login=obj.approved_by_login,
+        deliveries=[
+            contracts.BroadcastRequestDeliveryDTO(
+                kind=BroadcastRequestDeliveryKind(delivery.kind), url=delivery.permalink or None
+            )
+            for delivery in obj.deliveries.all()
+        ],
+        requester_card_count=obj.requester_card_count,
+        created_at=obj.created_at,
+        updated_at=obj.updated_at,
+    )
+
+
+def _broadcast_request_reads(team_id: int) -> QuerySet[BroadcastRequest]:
+    team_id = resolve_effective_team_id(team_id)
+    participants = BroadcastRequestParticipant.objects.for_team(team_id, canonical=True).filter(looking=True)
+    deliveries = (
+        BroadcastRequestDelivery.objects.for_team(team_id, canonical=True)
+        .filter(state=BroadcastRequestDelivery.State.POSTED)
+        .exclude(message_ts="")
+    )
+    return (
+        BroadcastRequest.objects.for_team(team_id, canonical=True)
+        .prefetch_related(Prefetch("participants", queryset=participants.order_by("created_at")))
+        .prefetch_related(Prefetch("deliveries", queryset=deliveries.order_by("created_at")))
+    )
+
+
+def _with_broadcast_requests(qs: _QS, team_id: int, pull_request_path: str) -> _QS:
+    """Prefetch the newest Broadcast request of each row's pull request, so a page of rows reads them in three queries."""
+    return qs.prefetch_related(
+        Prefetch(
+            pull_request_path,
+            queryset=_broadcast_request_reads(team_id).order_by("-created_at")[:1],
+            to_attr=_BROADCAST_REQUESTS_ATTR,
+        )
+    )
+
+
+def _latest_broadcast_request(pull_request: PullRequest) -> contracts.BroadcastRequestDTO | None:
+    """The newest Broadcast request of a pull request, or None when there is none or the read did not prefetch them."""
+    requests = getattr(pull_request, _BROADCAST_REQUESTS_ATTR, None)
+    return _broadcast_request_to_dto(requests[0]) if requests else None
+
+
+def broadcast_request_to_dto(team_id: int, broadcast_request_id: UUID) -> contracts.BroadcastRequestDTO:
+    """One Broadcast request with its participants and deliveries, from the writer, so it includes a request just made."""
+    obj = _broadcast_request_reads(team_id).using(router.db_for_write(BroadcastRequest)).get(id=broadcast_request_id)
+    return _broadcast_request_to_dto(obj)
+
+
 def _pull_request_to_dto(obj: PullRequest) -> contracts.PullRequestDTO:
     return contracts.PullRequestDTO(
         id=obj.id,
@@ -167,6 +256,7 @@ def _pull_request_to_dto(obj: PullRequest) -> contracts.PullRequestDTO:
         posted_comment_id=obj.posted_comment_id,
         routing_mode=RoutingMode(obj.repo_config.routing_mode),
         routing=_routing_to_dto(obj.routing),
+        broadcast_request=_latest_broadcast_request(obj),
         created_at=obj.created_at,
         updated_at=obj.updated_at,
     )
@@ -200,9 +290,16 @@ _BOT_ADMISSION = Q(output__has_key="bot_admission")
 # A silent run has no provenance dict. Its stamped trigger is the only record. Containment, not key
 # equality: equality is NULL for a run without the key, and an exclude() would then drop that run.
 _SILENT = Q(output__contains={"review_trigger": ReviewTrigger.REVIEWHOG_CLEAN.value})
+# A run stamped at creation keeps the mode that admitted it. In ALL mode a trigger label still starts a
+# run, stamped LABEL, and a later review_mode change must not relabel older runs either.
+_STAMPED_LABEL = Q(output__contains={"review_trigger": ReviewTrigger.LABEL.value})
+_STAMPED_ALL = Q(output__contains={"review_trigger": ReviewTrigger.ALL.value})
+# Stamps that _derive_trigger reads when the run has no provenance dict.
+_STAMPED_WITHOUT_PROVENANCE = frozenset({ReviewTrigger.REVIEWHOG_CLEAN, ReviewTrigger.LABEL, ReviewTrigger.ALL})
 
 # Preserves the caller's queryset type, so a team-scoped queryset stays team-scoped through the filter.
 _RunQS = TypeVar("_RunQS", bound=QuerySet)
+_QS = TypeVar("_QS", bound=QuerySet)
 
 
 def _derive_trigger(
@@ -216,12 +313,13 @@ def _derive_trigger(
     """Why stamphog looked at this PR. The rule itself lives in logic/review_trigger.py, because
     the reviewer invocation has to answer the same question before a run exists to read.
 
-    Of the stamped triggers only a silent one is read, because ``_SILENT`` matches it in SQL. Every
-    other trigger is derived, for the reason ``trigger_for_run`` gives.
+    A run without a provenance dict reads its stamped silent, label or all trigger, which
+    ``_filter_by_trigger`` matches in SQL. A run created before the stamp existed falls back to the
+    repo's current review_mode.
     """
     has_provenance = has_inbox_review or has_bot_admission or has_manual_review
-    if not has_provenance and stamped_trigger == ReviewTrigger.REVIEWHOG_CLEAN:
-        return ReviewTrigger.REVIEWHOG_CLEAN
+    if not has_provenance and stamped_trigger in _STAMPED_WITHOUT_PROVENANCE:
+        return ReviewTrigger(stamped_trigger)
     return derive_review_trigger(
         has_inbox_review=has_inbox_review,
         has_manual_review=has_manual_review,
@@ -248,9 +346,11 @@ def _filter_by_trigger(qs: _RunQS, trigger: str) -> _RunQS:
     if trigger == ReviewTrigger.REVIEWHOG_CLEAN:
         return qs.exclude(provenance).filter(_SILENT)
     if trigger == ReviewTrigger.LABEL:
-        return qs.exclude(provenance | _SILENT).filter(pull_request__repo_config__review_mode=ReviewMode.LABEL)
+        unstamped_label = ~_STAMPED_ALL & Q(pull_request__repo_config__review_mode=ReviewMode.LABEL)
+        return qs.exclude(provenance | _SILENT).filter(_STAMPED_LABEL | unstamped_label)
     if trigger == ReviewTrigger.ALL:
-        return qs.exclude(provenance | _SILENT).filter(pull_request__repo_config__review_mode=ReviewMode.ALL)
+        unstamped_all = ~_STAMPED_LABEL & Q(pull_request__repo_config__review_mode=ReviewMode.ALL)
+        return qs.exclude(provenance | _SILENT).filter(_STAMPED_ALL | unstamped_all)
     return qs.none()
 
 
@@ -276,6 +376,7 @@ def _build_review_run_dto(obj: ReviewRun, *, output: dict[str, Any], trigger: Re
         posted_review_id=obj.posted_review_id,
         verdict_posted_at=obj.verdict_posted_at,
         approval_dismissed_at=obj.approval_dismissed_at,
+        broadcast_request=_latest_broadcast_request(obj.pull_request),
         created_at=obj.created_at,
         updated_at=obj.updated_at,
         completed_at=obj.completed_at,
@@ -369,9 +470,41 @@ def has_reviewable_repo_config(team_id: int) -> bool:
     )
 
 
+def reviewable_repositories(team_id: int) -> frozenset[str]:
+    """Lowercased names of the repositories with a config that hosted reviews can run on, as in `has_reviewable_repo_config`.
+
+    The Code review scene shows a repository's Deep review switch only for these, because the switch reads the
+    repository's approval rules.
+    """
+    names = (
+        StamphogRepoConfig.objects.for_team(team_id)
+        .filter(provider="github", enabled=True, connected_by_user_id__isnull=False)
+        .exclude(installation_id="")
+        .values_list("repository", flat=True)
+    )
+    return frozenset(name.lower() for name in names)
+
+
+def check_approval_gates(
+    *, team_id: int, repository: str, pr_number: int, head_sha: str
+) -> contracts.ApprovalGateCheck | None:
+    """Whether stamphog's gates send this PR head to a person, or None when that is unknown. Never raises.
+
+    PostHog Review asks before it starts an automatic review, to choose how deep that review goes.
+    The check runs the engine's gate pre-check on the PR as GitHub shows it at ``head_sha``. It
+    writes nothing to GitHub, creates no run and starts no review.
+    """
+    # Imported here so the engine runner and the Temporal constants it reads stay out of the
+    # import graph of every product that imports this facade.
+    from ..logic.approval_gates import check_approval_gates as run_check  # noqa: PLC0415
+
+    return run_check(team_id=team_id, repository=repository, pr_number=pr_number, head_sha=head_sha)
+
+
 def get_review_run(team_id: int, review_run_id: str) -> contracts.ReviewRunDTO | None:
     """One run for the API. Its `output` carries only the summary keys and `reviewer_raw`."""
     qs = ReviewRun.objects.for_team(team_id).filter(id=review_run_id).select_related("pull_request__repo_config")
+    qs = _with_broadcast_requests(qs, team_id, "pull_request__broadcast_requests")
     obj = _slim_review_runs(qs, _RETRIEVE_OUTPUT_KEYS).first()
     return _slim_review_run_to_dto(obj, _RETRIEVE_OUTPUT_KEYS) if obj is not None else None
 
@@ -431,7 +564,8 @@ def get_digest_run(team_id: int, digest_run_id: str) -> contracts.DigestRunDTO |
 
 
 def get_pull_request(team_id: int, pull_request_id: str) -> contracts.PullRequestDTO | None:
-    obj = PullRequest.objects.for_team(team_id).filter(id=pull_request_id).select_related("repo_config").first()
+    qs = PullRequest.objects.for_team(team_id).filter(id=pull_request_id).select_related("repo_config")
+    obj = _with_broadcast_requests(qs, team_id, "broadcast_requests").first()
     return _pull_request_to_dto(obj) if obj is not None else None
 
 
@@ -455,6 +589,9 @@ def create_repo_config(
     routing_mode: str | None = None,
     routing_fork_labels: dict[str, str] | None = None,
     review_on_clean_external_review: bool | None = None,
+    broadcast_enabled: bool | None = None,
+    broadcast_slack_channel_id: str | None = None,
+    broadcast_slack_channel_name: str | None = None,
 ) -> contracts.RepoConfigDTO:
     """Create a repo config, refusing a repository another team already owns.
 
@@ -475,6 +612,12 @@ def create_repo_config(
         fields["routing_fork_labels"] = routing_fork_labels
     if review_on_clean_external_review is not None:
         fields["review_on_clean_external_review"] = review_on_clean_external_review
+    if broadcast_enabled is not None:
+        fields["broadcast_enabled"] = broadcast_enabled
+    if broadcast_slack_channel_id is not None:
+        fields["broadcast_slack_channel_id"] = broadcast_slack_channel_id
+    if broadcast_slack_channel_name is not None:
+        fields["broadcast_slack_channel_name"] = broadcast_slack_channel_name
     # unique_stamphog_installation_repo backs this at the DB level, so a race that slips past the
     # read still fails closed on the create below and surfaces as the same domain error.
     try:
@@ -671,6 +814,7 @@ def list_review_runs(
         qs = qs.filter(status=status)
     if trigger:
         qs = _filter_by_trigger(qs, trigger)
+    qs = _with_broadcast_requests(qs, team_id, "pull_request__broadcast_requests")
     return LazyDTOList(_slim_review_runs(qs, contracts.REVIEW_RUN_OUTPUT_SUMMARY_KEYS), _review_run_list_row_to_dto)
 
 
@@ -685,7 +829,7 @@ def list_pull_requests(
         qs = qs.filter(pr_number=pr_number)
     if merged is not None:
         qs = qs.filter(merged_at__isnull=not merged)
-    return LazyDTOList(qs, _pull_request_to_dto)
+    return LazyDTOList(_with_broadcast_requests(qs, team_id, "broadcast_requests"), _pull_request_to_dto)
 
 
 # --- Reviewer routing runs ---
@@ -708,8 +852,33 @@ _ROUTING_RUN_COLUMNS = (
     "created_at",
 )
 
+_ROUTING_PULL_REQUEST_COLUMNS = (
+    "pr_number",
+    "title",
+    "author_login",
+    "pr_url",
+    "merged_at",
+    "additions",
+    "deletions",
+    "changed_files",
+)
 
-def _routing_owner_to_dto(row: RoutingRunOwner, *, with_files: bool) -> contracts.RoutingRunOwnerDTO:
+
+def _routing_file_to_dto(file: dict[str, Any]) -> contracts.RoutingFileDTO:
+    return contracts.RoutingFileDTO(
+        path=file["path"],
+        previous_path=file["previous_path"],
+        status=file["status"],
+        additions=file["additions"],
+        deletions=file["deletions"],
+        # Runs recorded before the field have no entry.
+        owners_source=file.get("owners_source"),
+    )
+
+
+def _routing_owner_to_dto(
+    row: RoutingRunOwner, *, with_files: bool, reviewed: ReviewedSummary
+) -> contracts.RoutingRunOwnerDTO:
     return contracts.RoutingRunOwnerDTO(
         owner=row.owner,
         kind=OwnerKind(row.kind),
@@ -717,29 +886,36 @@ def _routing_owner_to_dto(row: RoutingRunOwner, *, with_files: bool) -> contract
         reason=RoutingOwnerReason(row.reason),
         model_reason=row.model_reason,
         pins=[contracts.RoutingPinDTO(reason=PinReason(pin["reason"]), path=pin["path"]) for pin in row.pins],
-        files=[
-            contracts.RoutingFileDTO(
-                path=file["path"],
-                previous_path=file["previous_path"],
-                status=file["status"],
-                additions=file["additions"],
-                deletions=file["deletions"],
-                # Runs recorded before the field have no entry.
-                owners_source=file.get("owners_source"),
-            )
-            for file in (row.files if with_files else [])
-        ],
+        files=[_routing_file_to_dto(file) for file in row.files] if with_files else [],
+        # Annotated by _routing_runs.
         lines=row.lines,
         file_count=row.file_count,
+        # Clauses are keyed by team slug, which is how owners.yaml spells a team owner.
+        summary=reviewed.clauses.get(row.owner.casefold()),
     )
 
 
 def _routing_run_to_dto(row: RoutingRun, *, with_files: bool = False) -> contracts.RoutingRunDTO:
+    # The stored size is 0 until the merge, which would read as an empty pull request.
+    merged = row.pull_request.merged_at is not None
+    # Annotated by _routing_runs. Cleaned before the split, so the whole summary and every clause are.
+    reviewed = split_clauses(_clean_reviewer_text(row.change_summary or ""))  # type: ignore[attr-defined]
     return contracts.RoutingRunDTO(
         id=row.id,
         team_id=row.team_id,
         repository=row.pull_request.repo_config.repository,
         pr_number=row.pull_request.pr_number,
+        pull_request=contracts.RoutingPullRequestDTO(
+            title=row.pull_request.title,
+            author=row.pull_request.author_login,
+            url=row.pull_request.pr_url,
+            merged_at=row.pull_request.merged_at,
+            additions=row.pull_request.additions if merged else None,
+            deletions=row.pull_request.deletions if merged else None,
+            changed_files=row.pull_request.changed_files if merged else None,
+            summary=reviewed.whole_change or None,
+            auto_approved=row.auto_approved,  # type: ignore[attr-defined]
+        ),
         head_sha=row.head_sha,
         mode=RoutingMode(row.mode),
         trigger=row.trigger,
@@ -750,7 +926,7 @@ def _routing_run_to_dto(row: RoutingRun, *, with_files: bool = False) -> contrac
         files_truncated=row.files_truncated,
         additions_resolved=row.additions_resolved,
         owners_sha=row.owners_sha,
-        owners=[_routing_owner_to_dto(owner, with_files=with_files) for owner in row.owners.all()],
+        owners=[_routing_owner_to_dto(owner, with_files=with_files, reviewed=reviewed) for owner in row.owners.all()],
         created_at=row.created_at,
     )
 
@@ -760,13 +936,57 @@ def _routing_runs(team_id: int, *, with_files: bool) -> QuerySet[RoutingRun]:
     if not with_files:
         # A large pull request gives every owner a long file list, which only the single-run read returns.
         owners = owners.defer("files")
+    review_runs = ReviewRun.objects.for_team(team_id, canonical=True).filter(
+        pull_request_id=OuterRef("pull_request_id")
+    )
+    # Head-independent on purpose: a summary from an earlier head still says what the change does,
+    # and the merged head is not stored to match it against.
+    change_summary = (
+        review_runs.filter(status=ReviewRunStatus.COMPLETED)
+        .exclude(change_summary="")
+        .order_by("-created_at")
+        .values("change_summary")[:1]
+    )
+    approval = review_runs.filter(approved_at_head(OuterRef("head_sha")) | retained_at_head(OuterRef("head_sha")))
     return (
         RoutingRun.objects.for_team(team_id, canonical=True)
         .select_related("pull_request__repo_config")
         # The pull request row carries the routing record and the description, which the reads never use.
-        .only(*_ROUTING_RUN_COLUMNS, "pull_request__pr_number", "pull_request__repo_config__repository")
+        .only(
+            *_ROUTING_RUN_COLUMNS,
+            *(f"pull_request__{column}" for column in _ROUTING_PULL_REQUEST_COLUMNS),
+            "pull_request__repo_config__repository",
+        )
+        .annotate(change_summary=Subquery(change_summary), auto_approved=Exists(approval))
         .prefetch_related(Prefetch("owners", queryset=owners))
     )
+
+
+def _filter_by_merge(
+    qs: QuerySet[RoutingRun], *, merged: bool | None, merged_after: datetime | None, merged_before: datetime | None
+) -> QuerySet[RoutingRun]:
+    if merged is not None:
+        qs = qs.filter(pull_request__merged_at__isnull=not merged)
+    if merged_after is not None:
+        qs = qs.filter(pull_request__merged_at__gte=merged_after)
+    if merged_before is not None:
+        qs = qs.filter(pull_request__merged_at__lt=merged_before)
+    return qs
+
+
+def _runs_deciding_about(
+    team_id: int, *, owner: str | None, outcomes: list[RoutingOwnerOutcome] | None, reason: RoutingOwnerReason | None
+) -> QuerySet:
+    # One subquery on the owners table, so a run that cut one owner and requested another never
+    # matches `owner` plus `outcome` across two rows. The (team_id, owner) index answers `owner`.
+    owners = RoutingRunOwner.objects.for_team(team_id, canonical=True)
+    if owner:
+        owners = owners.filter(owner=owner)
+    if outcomes:
+        owners = owners.filter(outcome__in=outcomes)
+    if reason:
+        owners = owners.filter(reason=reason)
+    return owners.values("run_id")
 
 
 def list_routing_runs(
@@ -775,20 +995,41 @@ def list_routing_runs(
     repository: str | None = None,
     pr_number: int | None = None,
     owner: str | None = None,
-    outcome: RoutingOwnerOutcome | None = None,
+    outcome: list[RoutingOwnerOutcome] | None = None,
     reason: RoutingOwnerReason | None = None,
     head_sha: str | None = None,
     created_after: datetime | None = None,
     created_before: datetime | None = None,
+    latest_per_pr: bool = False,
+    merged: bool | None = None,
+    merged_after: datetime | None = None,
+    merged_before: datetime | None = None,
+    ordering: RoutingRunOrdering = RoutingRunOrdering.NEWEST_RUN,
 ) -> LazyDTOList[contracts.RoutingRunDTO]:
-    """The team's reviewer routing runs, newest first, each with its decision for every owner but no file lists.
+    """The team's reviewer routing runs with their decision for every owner but no file lists.
+
+    Newest run first by default, or newest merge first with `ordering`.
 
     `owner` keeps the runs that decided about that owner, as owners.yaml spells it (`team-devex`, `@alice`).
-    `outcome` and `reason` keep the runs where one owner row has them, the same row as `owner` when it is set.
+    `outcome` (any of several) and `reason` keep the runs where one owner row has them, the same row as `owner` when it is set.
+    `latest_per_pr` keeps one run per pull request, its newest, and the other filters judge that run.
     `team_id` must be canonical, as every view passes it, so the reads skip the team lookup.
     """
+    qs = _routing_runs(team_id, with_files=False)
     # Run ids are uuid7, so the id breaks a created_at tie in time order and a page boundary never splits a tie.
-    qs = _routing_runs(team_id, with_files=False).order_by("-created_at", "-id")
+    if ordering == RoutingRunOrdering.NEWEST_MERGE:
+        qs = qs.order_by(F("pull_request__merged_at").desc(nulls_last=True), "-created_at", "-id")
+    else:
+        qs = qs.order_by("-created_at", "-id")
+    if latest_per_pr:
+        # The subquery carries none of the other filters, so they judge the newest run instead of choosing it.
+        newest_run = (
+            RoutingRun.objects.for_team(team_id, canonical=True)
+            .filter(pull_request_id=OuterRef("pull_request_id"))
+            .order_by("-created_at", "-id")
+            .values("id")[:1]
+        )
+        qs = qs.filter(id=Subquery(newest_run))
     if repository:
         qs = qs.filter(pull_request__repo_config__repository=repository)
     if pr_number is not None:
@@ -799,17 +1040,9 @@ def list_routing_runs(
         qs = qs.filter(created_at__gte=created_after)
     if created_before is not None:
         qs = qs.filter(created_at__lt=created_before)
+    qs = _filter_by_merge(qs, merged=merged, merged_after=merged_after, merged_before=merged_before)
     if owner or outcome or reason:
-        # One subquery on the owners table, so a run that cut one owner and requested another never
-        # matches `owner` plus `outcome` across two rows. The (team_id, owner) index answers `owner`.
-        owners = RoutingRunOwner.objects.for_team(team_id, canonical=True)
-        if owner:
-            owners = owners.filter(owner=owner)
-        if outcome:
-            owners = owners.filter(outcome=outcome)
-        if reason:
-            owners = owners.filter(reason=reason)
-        qs = qs.filter(id__in=owners.values("run_id"))
+        qs = qs.filter(id__in=_runs_deciding_about(team_id, owner=owner, outcomes=outcome, reason=reason))
     return LazyDTOList(qs, _routing_run_to_dto)
 
 
@@ -817,6 +1050,25 @@ def get_routing_run(team_id: int, routing_run_id: str) -> contracts.RoutingRunDT
     """One routing run with the changed files each owner owns. `team_id` must be canonical."""
     row = _routing_runs(team_id, with_files=True).filter(id=routing_run_id).first()
     return _routing_run_to_dto(row, with_files=True) if row is not None else None
+
+
+def list_routing_owners(team_id: int, *, created_after: datetime) -> list[contracts.RoutingOwnerCountDTO]:
+    """Every owner a routing run decided about since `created_after`, most pull requests first.
+
+    `pr_count` counts distinct pull requests, so a pull request routed several times counts once.
+    `team_id` must be canonical.
+    """
+    rows = (
+        RoutingRunOwner.objects.for_team(team_id, canonical=True)
+        .filter(run__created_at__gte=created_after)
+        .values("owner", "kind")
+        .annotate(pr_count=Count("run__pull_request_id", distinct=True))
+        .order_by("-pr_count", "owner")
+    )
+    return [
+        contracts.RoutingOwnerCountDTO(owner=row["owner"], kind=OwnerKind(row["kind"]), pr_count=row["pr_count"])
+        for row in rows
+    ]
 
 
 # --- Digest runs ---

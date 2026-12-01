@@ -111,20 +111,29 @@ class TestSecretSettingsCoverage(unittest.TestCase):
         self.assertEqual(_redact_if_secret("EMAIL_HOST", value), value)
 
 
-class TestNewEventsSchemaTeamsValidation(SimpleTestCase):
+class TestListSettingValidation(SimpleTestCase):
     @parameterized.expand(
         [
-            ("", True),
-            ("2", True),
-            (" 2, 44 ,123 ", True),
-            ("2;44", False),
-            ("team 2", False),
-            ([2], False),
+            ("CLICKHOUSE_HOGQL_USE_NEW_EVENTS_SCHEMA_TEAMS", "", True),
+            ("CLICKHOUSE_HOGQL_USE_NEW_EVENTS_SCHEMA_TEAMS", "2", True),
+            ("CLICKHOUSE_HOGQL_USE_NEW_EVENTS_SCHEMA_TEAMS", " 2, 44 ,123 ", True),
+            ("CLICKHOUSE_HOGQL_USE_NEW_EVENTS_SCHEMA_TEAMS", "2;44", False),
+            ("CLICKHOUSE_HOGQL_USE_NEW_EVENTS_SCHEMA_TEAMS", "team 2", False),
+            ("CLICKHOUSE_HOGQL_USE_NEW_EVENTS_SCHEMA_TEAMS", [2], False),
+            ("CLICKHOUSE_HOGQL_USE_NEW_EVENTS_SCHEMA_TEAMS", ",".join(["1234567"] * 128), False),
+            ("TRENDS_RANKED_BREAKDOWN_QUERY_SIGNATURES", "", True),
+            ("TRENDS_RANKED_BREAKDOWN_QUERY_SIGNATURES", " 0123456789abcdef , fedcba9876543210 ", True),
+            ("TRENDS_RANKED_BREAKDOWN_QUERY_SIGNATURES", ",".join([f"{i:016x}" for i in range(60)]), True),
+            ("TRENDS_RANKED_BREAKDOWN_QUERY_SIGNATURES", ",".join([f"{i:016x}" for i in range(61)]), False),
+            ("TRENDS_RANKED_BREAKDOWN_QUERY_SIGNATURES", "0123456789abcdef" * 4, False),
+            ("TRENDS_RANKED_BREAKDOWN_QUERY_SIGNATURES", "0123456789ABCDEF", False),
         ]
     )
-    def test_project_list_accepts_comma_separated_ids_only(self, value: object, valid: bool) -> None:
+    def test_list_settings_accept_only_storable_comma_separated_values(
+        self, key: str, value: object, valid: bool
+    ) -> None:
         serializer = InstanceSettingsSerializer(
-            instance=InstanceSettingHelper(key="CLICKHOUSE_HOGQL_USE_NEW_EVENTS_SCHEMA_TEAMS"),
+            instance=InstanceSettingHelper(key=key),
             data={"value": value},
             partial=True,
         )
@@ -154,7 +163,7 @@ class TestInstanceSettings(APIBaseTest):
 
         # Check an editable attribute
         for item in json_response["results"]:
-            if item["key"] == "AUTO_START_ASYNC_MIGRATIONS":
+            if item["key"] == "GROWTH_SIGNUP_ENRICHMENT_ENABLED":
                 self.assertEqual(item["editable"], True)
 
             if item["key"] == "EMAIL_HOST_PASSWORD":
@@ -162,15 +171,15 @@ class TestInstanceSettings(APIBaseTest):
                 self.assertEqual(item["value"], "")
 
     def test_can_retrieve_setting(self):
-        response = self.client.get(f"/api/instance_settings/AUTO_START_ASYNC_MIGRATIONS")
+        response = self.client.get(f"/api/instance_settings/GROWTH_SIGNUP_ENRICHMENT_ENABLED")
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         json_response = response.json()
 
-        self.assertEqual(json_response["key"], "AUTO_START_ASYNC_MIGRATIONS")
+        self.assertEqual(json_response["key"], "GROWTH_SIGNUP_ENRICHMENT_ENABLED")
         self.assertEqual(json_response["value"], False)
         self.assertEqual(
             json_response["description"],
-            "Whether the earliest unapplied async migration should be triggered automatically on server startup.",
+            "Kill switch for signup enrichment (products/growth/backend/enrichment): dispatch at signup, the daily re-enrichment sweep, and the recovery backfill. Every pod reads this row, so it is the one per-region toggle.",
         )
         self.assertEqual(json_response["value_type"], "bool")
         self.assertEqual(json_response["editable"], True)
@@ -206,7 +215,7 @@ class TestInstanceSettings(APIBaseTest):
             self.permission_denied_response("You are not a staff user, contact your instance admin."),
         )
 
-        response = self.client.get(f"/api/instance_settings/AUTO_START_ASYNC_MIGRATIONS")
+        response = self.client.get(f"/api/instance_settings/GROWTH_SIGNUP_ENRICHMENT_ENABLED")
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
         self.assertEqual(
             response.json(),
@@ -215,7 +224,7 @@ class TestInstanceSettings(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("AUTO_START_ASYNC_MIGRATIONS", False, True),
+            ("GROWTH_SIGNUP_ENRICHMENT_ENABLED", False, True),
             ("CLICKHOUSE_HOGQL_USE_NEW_EVENTS_SCHEMA_TEAMS", "", "2"),
         ]
     )
@@ -252,12 +261,12 @@ class TestInstanceSettings(APIBaseTest):
 
     def test_update_integer_setting(self):
         response = self.client.patch(
-            f"/api/instance_settings/ASYNC_MIGRATIONS_ROLLBACK_TIMEOUT",
+            f"/api/instance_settings/GROWTH_ICP_REENRICH_DAILY_CAP",
             {"value": 48343943943},
         )
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(response.json()["value"], 48343943943)
-        self.assertEqual(get_instance_setting("ASYNC_MIGRATIONS_ROLLBACK_TIMEOUT"), 48343943943)
+        self.assertEqual(get_instance_setting("GROWTH_ICP_REENRICH_DAILY_CAP"), 48343943943)
 
     def test_update_list_int_setting(self):
         valid_cases = [
@@ -265,6 +274,11 @@ class TestInstanceSettings(APIBaseTest):
             ("comma_separated", "4, 5, 6", [4, 5, 6]),
             ("json_string", "[7, 8, 9]", [7, 8, 9]),
             ("empty_string", "", []),
+            (
+                "indented_json_string_that_fits_once_stored",
+                json.dumps(list(range(100000, 100100)), indent=2),
+                list(range(100000, 100100)),
+            ),
         ]
         for name, input_value, expected in valid_cases:
             with self.subTest(name):
@@ -279,6 +293,7 @@ class TestInstanceSettings(APIBaseTest):
         invalid_cases = [
             ("non_int_items", "1, two, 3"),
             ("invalid_json", "[1, 2"),
+            ("comma_string_too_long_once_stored", ",".join(["1"] * 511)),
         ]
         for name, input_value in invalid_cases:
             with self.subTest(name):
@@ -305,7 +320,7 @@ class TestInstanceSettings(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("AUTO_START_ASYNC_MIGRATIONS", False, True),
+            ("GROWTH_SIGNUP_ENRICHMENT_ENABLED", False, True),
             ("CLICKHOUSE_HOGQL_USE_NEW_EVENTS_SCHEMA_TEAMS", "", "2"),
         ]
     )
@@ -325,8 +340,8 @@ class TestInstanceSettings(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("bool", "AUTO_START_ASYNC_MIGRATIONS", False, True),
-            ("int", "ASYNC_MIGRATIONS_ROLLBACK_TIMEOUT", 30, 60),
+            ("bool", "GROWTH_SIGNUP_ENRICHMENT_ENABLED", False, True),
+            ("int", "GROWTH_ICP_REENRICH_DAILY_CAP", 500, 600),
             ("string", "GITHUB_APP_SLUG", "", "posthog-app"),
         ]
     )
@@ -447,8 +462,8 @@ class TestInstanceSettings(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("bool", "AUTO_START_ASYNC_MIGRATIONS", True),
-            ("int", "ASYNC_MIGRATIONS_ROLLBACK_TIMEOUT", 30),
+            ("bool", "GROWTH_SIGNUP_ENRICHMENT_ENABLED", True),
+            ("int", "GROWTH_ICP_REENRICH_DAILY_CAP", 500),
             ("string", "GITHUB_APP_SLUG", "posthog-app"),
         ]
     )
@@ -471,7 +486,7 @@ class TestInstanceSettings(APIBaseTest):
 
     @patch("posthog.api.instance_settings.is_impersonated", return_value=True)
     def test_update_logs_impersonation(self, _mock_is_impersonated):
-        response = self.client.patch(f"/api/instance_settings/AUTO_START_ASYNC_MIGRATIONS", {"value": True})
+        response = self.client.patch(f"/api/instance_settings/GROWTH_SIGNUP_ENRICHMENT_ENABLED", {"value": True})
         self.assertEqual(response.status_code, status.HTTP_200_OK)
 
         log = self._instance_setting_logs().order_by("-created_at").first()
@@ -485,7 +500,7 @@ class TestInstanceSettings(APIBaseTest):
         self._clear_user_org()
         initial_count = self._instance_setting_logs().count()
 
-        response = self.client.patch(f"/api/instance_settings/AUTO_START_ASYNC_MIGRATIONS", {"value": True})
+        response = self.client.patch(f"/api/instance_settings/GROWTH_SIGNUP_ENRICHMENT_ENABLED", {"value": True})
         self.assertEqual(response.status_code, status.HTTP_200_OK)
 
         logs = self._instance_setting_logs()
@@ -500,9 +515,9 @@ class TestInstanceSettings(APIBaseTest):
         self.user.organization_memberships.all().delete()
         initial_count = self._instance_setting_logs().count()
 
-        response = self.client.patch(f"/api/instance_settings/AUTO_START_ASYNC_MIGRATIONS", {"value": True})
+        response = self.client.patch(f"/api/instance_settings/GROWTH_SIGNUP_ENRICHMENT_ENABLED", {"value": True})
         self.assertEqual(response.status_code, status.HTTP_200_OK)
 
         # The setting itself must still be persisted; only the audit row is skipped.
-        self.assertEqual(get_instance_setting("AUTO_START_ASYNC_MIGRATIONS"), True)
+        self.assertEqual(get_instance_setting("GROWTH_SIGNUP_ENRICHMENT_ENABLED"), True)
         self.assertEqual(self._instance_setting_logs().count(), initial_count)

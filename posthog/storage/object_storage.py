@@ -20,6 +20,13 @@ class ObjectStorageError(Exception):
     pass
 
 
+@frozen
+class StoredObjectSummary:
+    key: str
+    etag: str | None
+    size: int
+
+
 class ObjectStorageClient(metaclass=abc.ABCMeta):
     """Just because the full S3 API is available doesn't mean we should use it all"""
 
@@ -63,6 +70,11 @@ class ObjectStorageClient(metaclass=abc.ABCMeta):
         pass
 
     @abc.abstractmethod
+    def list_object_summaries(self, bucket: str, prefix: str, *, limit: int | None = None) -> list[StoredObjectSummary]:
+        """Every object under `prefix`, or the first `limit`: empty for an empty prefix, ObjectStorageError on failure."""
+        pass
+
+    @abc.abstractmethod
     def iter_keys(self, bucket: str, prefix: str, *, page_size: int = 1000) -> Iterator[str]:
         """Yield every key under the prefix, one listing page at a time. Raises ObjectStorageError on any failure."""
         pass
@@ -78,6 +90,11 @@ class ObjectStorageClient(metaclass=abc.ABCMeta):
     @abc.abstractmethod
     def read_object(self, bucket: str, key: str, *, missing_ok: bool = False) -> Optional[tuple[bytes, Optional[str]]]:
         pass
+
+    def read_bytes_tail(self, bucket: str, key: str, max_bytes: int) -> Optional[bytes]:
+        """The last `max_bytes` of an object, or None when it does not exist."""
+        content = self.read_bytes(bucket, key, missing_ok=True)
+        return None if content is None else content[-max_bytes:]
 
     @abc.abstractmethod
     def tag(self, bucket: str, key: str, tags: dict[str, str]) -> None:
@@ -152,6 +169,9 @@ class UnavailableStorage(ObjectStorageClient):
 
     def list_objects(self, bucket: str, prefix: str) -> Optional[list[str]]:
         pass
+
+    def list_object_summaries(self, bucket: str, prefix: str, *, limit: int | None = None) -> list[StoredObjectSummary]:
+        raise ObjectStorageError("object storage is unavailable")
 
     def iter_keys(self, bucket: str, prefix: str, *, page_size: int = 1000) -> Iterator[str]:
         # This raises instead of yielding nothing, because an empty listing tells the caller that the prefix holds no keys.
@@ -307,6 +327,27 @@ class ObjectStorage(ObjectStorageClient):
             capture_exception(e)
             return None
 
+    def list_object_summaries(self, bucket: str, prefix: str, *, limit: int | None = None) -> list[StoredObjectSummary]:
+        summaries: list[StoredObjectSummary] = []
+        request: dict[str, Any] = {"Bucket": bucket, "Prefix": prefix}
+        try:
+            while True:
+                response = self.aws_client.list_objects_v2(**request)
+                summaries.extend(
+                    StoredObjectSummary(key=obj["Key"], etag=obj.get("ETag"), size=int(obj.get("Size", 0)))
+                    for obj in response.get("Contents") or []
+                )
+                if limit is not None and len(summaries) >= limit:
+                    return summaries[:limit]
+                token = response.get("NextContinuationToken")
+                if not response.get("IsTruncated") or not token:
+                    return summaries
+                request["ContinuationToken"] = token
+        except Exception as e:
+            logger.exception("object_storage.list_object_summaries_failed", bucket=bucket, prefix=prefix, error=e)
+            capture_exception(e)
+            raise ObjectStorageError("list_objects failed") from e
+
     def iter_keys(self, bucket: str, prefix: str, *, page_size: int = 1000) -> Iterator[str]:
         pages = self.aws_client.get_paginator("list_objects_v2").paginate(
             Bucket=bucket, Prefix=prefix, PaginationConfig={"PageSize": page_size}
@@ -330,6 +371,17 @@ class ObjectStorage(ObjectStorageClient):
     def read_bytes(self, bucket: str, key: str, *, missing_ok: bool = False) -> Optional[bytes]:
         result = self.read_object(bucket, key, missing_ok=missing_ok)
         return None if result is None else result[0]
+
+    def read_bytes_tail(self, bucket: str, key: str, max_bytes: int) -> Optional[bytes]:
+        from botocore.exceptions import ClientError  # noqa: PLC0415 — keeps the heavy dep off the import path
+
+        try:
+            # A suffix range returns the whole object when it is shorter than max_bytes.
+            return self.aws_client.get_object(Bucket=bucket, Key=key, Range=f"bytes=-{max_bytes}")["Body"].read()
+        except ClientError as e:
+            if e.response.get("Error", {}).get("Code") == "NoSuchKey":
+                return None
+            raise ObjectStorageError("read failed") from e
 
     def read_object(self, bucket: str, key: str, *, missing_ok: bool = False) -> Optional[tuple[bytes, Optional[str]]]:
         from botocore.exceptions import ClientError  # noqa: PLC0415 — keeps the heavy dep off the import path
@@ -686,6 +738,10 @@ def read_bytes(file_name: str, bucket: str | None = None, *, missing_ok: bool = 
     return object_storage_client().read_bytes(bucket, file_name, missing_ok=missing_ok)
 
 
+def read_bytes_tail(file_name: str, max_bytes: int, bucket: str | None = None) -> Optional[bytes]:
+    return object_storage_client().read_bytes_tail(bucket or settings.OBJECT_STORAGE_BUCKET, file_name, max_bytes)
+
+
 def read_object(
     file_name: str, bucket: str | None = None, *, missing_ok: bool = False
 ) -> Optional[tuple[bytes, Optional[str]]]:
@@ -695,6 +751,14 @@ def read_object(
 
 def list_objects(prefix: str, bucket: str | None = None) -> Optional[list[str]]:
     return object_storage_client().list_objects(bucket=bucket or settings.OBJECT_STORAGE_BUCKET, prefix=prefix)
+
+
+def list_object_summaries(
+    prefix: str, bucket: str | None = None, *, limit: int | None = None
+) -> list[StoredObjectSummary]:
+    return object_storage_client().list_object_summaries(
+        bucket=bucket or settings.OBJECT_STORAGE_BUCKET, prefix=prefix, limit=limit
+    )
 
 
 def iter_keys(prefix: str, bucket: str | None = None, *, page_size: int = 1000) -> Iterator[str]:

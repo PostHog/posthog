@@ -11,7 +11,7 @@ surface is intentionally small and grows as consumers migrate to data reads.
 """
 
 import dataclasses
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any, Literal, Optional
 from uuid import UUID
 
@@ -83,6 +83,70 @@ class Dependent:
 
 
 @frozen
+class ModelRenameRewrite:
+    """A model whose query reads the renamed model, with its query before and after the rename."""
+
+    saved_query_id: UUID
+    name: str
+    before: str
+    after: str
+
+
+@frozen
+class ModelRenameBlocked:
+    """A model whose query cannot be rewritten for a rename, and why."""
+
+    saved_query_id: UUID
+    name: str
+    reason: str
+
+
+@frozen
+class ModelRenameJoin:
+    """A saved join that names the renamed model on either side, with its table names before and after the rename."""
+
+    join_id: UUID
+    field_name: str
+    source_table_name_before: str
+    source_table_name_after: str
+    joining_table_name_before: str
+    joining_table_name_after: str
+
+
+@frozen
+class ModelRenamePlan:
+    """What a rename changes in the models that read the renamed model and in the joins that name it.
+
+    The token identifies the queries and joins the plan was computed from. A rename applies only the plan it was shown.
+    """
+
+    rewrites: tuple[ModelRenameRewrite, ...]
+    blocked: tuple[ModelRenameBlocked, ...]
+    joins: tuple[ModelRenameJoin, ...]
+    token: str
+
+
+class ModelRenameBlockedError(Exception):
+    """A model that reads the renamed model cannot be rewritten, so the rename changes nothing."""
+
+    def __init__(self, plan: ModelRenamePlan) -> None:
+        super().__init__("A model that reads this model cannot be rewritten.")
+        self.plan = plan
+
+
+class ModelRenamePlanStaleError(Exception):
+    """The models that read the renamed model changed after the plan was computed."""
+
+
+class ModelRenameRefusedError(Exception):
+    """The model is not one a person renames: what made it owns its name. The message says why."""
+
+
+class ModelRenameTooLargeError(ModelRenameRefusedError):
+    """Checking the rewrites ran out of the plan's compilation budget, so nothing about the rename is known."""
+
+
+@frozen
 class NodeLineageCounts:
     """How many nodes sit upstream and downstream of one node."""
 
@@ -91,10 +155,29 @@ class NodeLineageCounts:
 
 
 @frozen
+class NodeLineage:
+    node_ids: frozenset[str]
+    counts: dict[str, NodeLineageCounts]
+
+
+@frozen
 class UpstreamTableRef:
     name: str
     warehouse_table_id: str | None = None
     is_posthog_table: bool = False
+
+
+@frozen
+class DescribedColumn:
+    name: str
+    ch_type: str
+
+
+@frozen
+class DescribeProbe:
+    sql: str
+    globalized_positions: frozenset[int]
+    printed_names: dict[int, str]
 
 
 @dataclass(frozen=True)
@@ -107,11 +190,21 @@ class SuspensionMarker:
 
 
 @dataclass(frozen=True)
+class PlanFloorClamp:
+    """A DAG run slowed a saved query's refresh cadence to the fastest one its organization's plan allows."""
+
+    previous_target: timedelta | None
+    plan_floor: timedelta
+    at: datetime
+
+
+@dataclass(frozen=True)
 class SavedQueryNodeState:
     """What a saved query's DAG nodes record about its schedule."""
 
     declared_target: timedelta | None
     suspended: dict[str, SuspensionMarker]
+    plan_clamp: PlanFloorClamp | None
 
 
 @dataclass(frozen=True)
@@ -154,6 +247,23 @@ class ManagedWarehouseUnavailableError(MaterializationForbiddenError):
 
 class MaterializationAlreadyRunningError(Exception):
     pass
+
+
+@dataclass(frozen=True)
+class SkippedRunNode:
+    """A node that a manual run selected but left out, and the reason it gives the caller."""
+
+    node_id: str
+    name: str
+    reason: str
+
+
+@dataclass(frozen=True)
+class StartedNodeRun:
+    """The nodes a manual run started, and the selected nodes it left out."""
+
+    node_ids: list[str]
+    skipped: list[SkippedRunNode]
 
 
 class MaterializationRanRecentlyError(Exception):
@@ -276,6 +386,13 @@ class UnsatisfiableFrequencyError(ValueError):
     """A declared target falls outside the node's legal [source_floor, consumer_ceiling] range."""
 
 
+class PlanFloorRefusalError(UnsatisfiableFrequencyError):
+    def __init__(self, message: str, *, target: timedelta, plan_floor: timedelta) -> None:
+        super().__init__(message)
+        self.target = target
+        self.plan_floor = plan_floor
+
+
 class UnsupportedFrequencyTargetError(ValueError):
     """A declared target is not one of the cadences a person may pick (SCHEDULABLE_BUCKETS)."""
 
@@ -293,7 +410,7 @@ class Bound:
     blocker: str | None  # None when nothing set it (a derived node with no parents)
 
 
-BlockedBy = Literal["source", "consumer"]
+BlockedBy = Literal["source", "plan", "consumer"]
 
 
 @dataclasses.dataclass(frozen=True, kw_only=True, slots=True)
@@ -303,20 +420,21 @@ class TargetOption:
     value: timedelta
     allowed: bool
     blocked_by: BlockedBy | None = None
-    blocker: str | None = None  # node id of the source or consumer that withholds it
+    blocker: str | None = None  # node id of the source or consumer that withholds it; None for the plan
 
 
 @dataclasses.dataclass(frozen=True, kw_only=True, slots=True)
 class TargetBounds:
     """Every selectable cadence for one node, each marked allowed or blocked with its cause.
 
-    `floor` and `ceiling` are reported only when they actually withhold an option. A 5min source
-    delivers faster than any tier runs, so it withholds nothing, and reporting it would explain a
-    restriction the person cannot see.
+    `floor`, `plan_floor` and `ceiling` are reported only when they actually withhold an option. A
+    5min source delivers faster than any tier runs, so it withholds nothing, and reporting it would
+    explain a restriction the person cannot see.
     """
 
     options: tuple[TargetOption, ...]  # ascending by cadence
     floor: Bound | None = None
+    plan_floor: timedelta | None = None
     ceiling: Bound | None = None
 
     @property
@@ -356,6 +474,7 @@ class SavedQueryFrequencyBounds:
     max_data_age: timedelta
     speeds_up: dict[timedelta, set[str]]  # cadence -> upstream nodes that would run more often if this were set to it
     pinned: bool
+    floor_pinned: bool  # an upstream view held at its pinned cadence sets the floor, not a source sync
 
 
 def _nameless_refusal(view_name: str) -> str:
@@ -407,6 +526,9 @@ class SchedulingUnavailableError(Exception):
 
 
 DEFAULT_LOOKBACK_SECONDS = 0
+
+# A value of an incremental key: the watermark, or a window bound.
+IncrementalKeyValue = datetime | date | int | float | str
 
 
 @dataclasses.dataclass(frozen=True, kw_only=True, slots=True)
@@ -585,3 +707,37 @@ class ViewEngine:
         if self.target == ViewEngineTarget.CONNECTION:
             return ViewCapability(available=False, reason=connection)
         return _AVAILABLE
+
+
+@frozen
+class ViewCadenceSnapshot:
+    """The cadence each node runs at, per DAG, in the DAGs that read one warehouse table."""
+
+    team_id: int
+    cadences_by_dag: dict[str, dict[str, timedelta | None]]
+
+
+class LineageResyncOutcome(LabeledStrEnum):
+    CHANGED = "changed", "Changed"
+    SKIPPED_SUSPENDED = "skipped_suspended", "Skipped, suspended"
+    FAILED = "failed", "Failed"
+
+
+@frozen
+class LineageResyncLine:
+    saved_query_id: UUID
+    saved_query_name: str
+    outcome: LineageResyncOutcome
+    detail: str
+
+
+@frozen
+class TeamLineageResync:
+    team_id: int
+    checked: int
+    lines: tuple[LineageResyncLine, ...]
+    load_error: str | None = None
+    reconcile_error: str | None = None
+
+    def count(self, outcome: LineageResyncOutcome) -> int:
+        return sum(1 for line in self.lines if line.outcome == outcome)
