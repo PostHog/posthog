@@ -90,6 +90,7 @@ describe('RerunPaginatorService replay fidelity (hog_flow)', () => {
                 resumeResult: { key: 'old-key', status: 'failed' },
                 cohortLookupAttempts: 2,
                 cohortLookupFailed: true,
+                abTestAttempts: 2,
                 hogFunctionState: {
                     globals: { event: { uuid: 'evt-1' }, source: { name: 'Email', url: '' } },
                     timings: [],

@@ -893,7 +893,7 @@ export class RerunPaginatorService {
             // with "No recipient identifier found". Dropping it makes the
             // action re-enter fresh, so inputs re-render against the current
             // config, which is what a rerun intends anyway.
-            // Drop the cohort lookup and render timeout state too, so the rerun gets fresh retries and a
+            // Drop the cohort lookup, render timeout and A/B test retry state too, so the rerun gets fresh retries and a
             // stale cohortLookupFailed flag can't turn an unrelated error on that step into an abort.
             const {
                 hogFunctionState: _stripped,
@@ -902,6 +902,7 @@ export class RerunPaginatorService {
                 cohortLookupAttempts: _cohortLookupAttempts,
                 cohortLookupFailed: _cohortLookupFailed,
                 renderTimeoutAttempts: _renderTimeoutAttempts,
+                abTestAttempts: _abTestAttempts,
                 sandboxEmail,
                 sandboxEmailRetries: _sandboxEmailRetries,
                 ...resumableCurrentAction
