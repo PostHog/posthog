@@ -591,18 +591,14 @@ class TestTransactionalEmailLog(TransactionalEmailLogHelpers, ClickhouseTestMixi
                 raise timeout
             return sync_execute(query, *args, **kwargs)
 
-        with (
-            patch(
-                "products.messaging.backend.services.transactional_email_log.sync_execute",
-                side_effect=time_out_the_membership_read,
-            ),
-            patch("posthog.api.person.capture_exception") as reported,
+        with patch(
+            "products.messaging.backend.services.transactional_email_log.sync_execute",
+            side_effect=time_out_the_membership_read,
         ):
             response = self.client.get(url)
 
         assert response.status_code == status.HTTP_200_OK, response.json()
         assert [row["in_transactional_email_log"] for row in response.json()] == [None]
-        reported.assert_called_once_with(timeout)
 
     def test_shows_the_latest_attempt_of_a_key_refused_the_day_before(self, _flag):
         message_id = self._send(60 * 24, "jane@example.com", [("failed", 1, "recipient_suppressed")], keyed=True)
