@@ -1456,9 +1456,7 @@ class HogFunctionFiltersSerializer(serializers.Serializer):
             data["source"] = "internal-events"
 
         if function_type == "transformation_log":
-            # Filter bytecode is compiled against event-shaped globals, which log records
-            # don't have — silently accepting filters would mis-evaluate at ingestion time.
-            # Log transformations express conditions in Hog code instead.
+            # Event filters compile against event-shaped globals, which log records lack; use filter_group.
             disallowed = [
                 key
                 for key in ("events", "actions", "properties", "data_warehouse", "filter_test_accounts")
