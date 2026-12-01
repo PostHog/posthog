@@ -4,10 +4,10 @@ Each run executes in Temporal, so a long provider list does not hit the request 
 Customer.io import in `customerio.py` stays available next to it.
 """
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import field
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
 from django.utils import timezone
@@ -40,12 +40,23 @@ PROVIDER_IMPORT_STATUS_CHOICES: list[tuple[str, str]] = [
 ]
 IMPORT_STEP_STATUS_CHOICES: list[tuple[str, str]] = [(value, str(label)) for value, label in ImportStepStatus.choices]
 
+TEMPLATE_IMAGES_FLAG = "workflows-import-template-images"
+
 # Steps that write people and cohorts, so starting one needs the rights the people upload needs.
 CONTACT_STEPS = frozenset({"contacts", NEW_PEOPLE_STEP, "contact_properties"})
 
 
+RejectionReason = Literal[
+    "unknown_provider", "invalid_steps", "invalid_settings", "missing_credentials", "invalid_credentials"
+]
+
+
 class ProviderImportRejected(Exception):
     """The request can't start an import: unknown provider or step, or missing or invalid credentials."""
+
+    def __init__(self, message: str, reason: RejectionReason) -> None:
+        super().__init__(message)
+        self.reason = reason
 
 
 class ProviderImportConflict(Exception):
@@ -163,15 +174,7 @@ def list_import_providers(team_uuid: str, organization_id: str) -> list[ImportPr
             api_key_help=provider.api_key_help,
             api_key_url=provider.api_key_url,
             not_imported=_not_imported(provider, team_uuid, organization_id),
-            next_steps=(
-                *provider.next_steps,
-                *(
-                    step
-                    for spec in provider.steps
-                    if _flag_enabled(spec.feature_flag, team_uuid, organization_id)
-                    for step in spec.next_steps
-                ),
-            ),
+            next_steps=_next_steps(provider, team_uuid, organization_id),
             settings=tuple(
                 ImportSettingOption(
                     key=spec.key,
@@ -186,6 +189,21 @@ def list_import_providers(team_uuid: str, organization_id: str) -> list[ImportPr
         for provider in PROVIDERS.values()
         if _flag_enabled(provider.feature_flag, team_uuid, organization_id)
     ]
+
+
+def _next_steps(provider: ImportProvider, team_uuid: str, organization_id: str) -> tuple[str, ...]:
+    provider_steps = provider.next_steps
+    if provider.hosted_images_next_step is not None and _flag_enabled(TEMPLATE_IMAGES_FLAG, team_uuid, organization_id):
+        provider_steps = tuple(step for step in provider_steps if step != provider.hosted_images_next_step)
+    return (
+        *provider_steps,
+        *(
+            step
+            for spec in provider.steps
+            if _flag_enabled(spec.feature_flag, team_uuid, organization_id)
+            for step in spec.next_steps
+        ),
+    )
 
 
 def _not_imported(provider: ImportProvider, team_uuid: str, organization_id: str) -> str:
@@ -209,6 +227,15 @@ def _flag_enabled(feature_flag: str | None, team_uuid: str, organization_id: str
     )
 
 
+def template_image_access(
+    team_uuid: str, organization_id: str, *, can_upload: Callable[[], bool]
+) -> runs.ImageAccess | None:
+    """Whether an import copies the images its emails show. None while that is off for the team."""
+    if not _flag_enabled(TEMPLATE_IMAGES_FLAG, team_uuid, organization_id):
+        return None
+    return runs.COPY_IMAGES if can_upload() else runs.NO_IMAGE_ACCESS
+
+
 def start_provider_import(
     team_id: int,
     provider: str,
@@ -216,15 +243,18 @@ def start_provider_import(
     api_key: str | None,
     created_by_id: int | None,
     settings: Mapping[str, str] | None = None,
+    image_access: runs.ImageAccess | None = None,
 ) -> ProviderImportRunState:
     """Check the credentials and start a background import of the selected steps.
+
+    `image_access` comes from `template_image_access`.
 
     Raises ProviderImportRejected for a request that can't work as sent, ProviderImportConflict when an import is
     already running or a different key is stored, and ProviderImportUnavailable when the provider can't check the
     key.
     """
     try:
-        run = runs.start_run(team_id, provider, steps, api_key, created_by_id, settings)
+        run = runs.start_run(team_id, provider, steps, api_key, created_by_id, settings, image_access)
     except (
         UnknownImportProvider,
         runs.InvalidImportSteps,
@@ -232,7 +262,7 @@ def start_provider_import(
         ImportCredentialsMissing,
         ImportCredentialsInvalid,
     ) as e:
-        raise ProviderImportRejected(_rejection_message(e)) from e
+        raise ProviderImportRejected(_rejection_message(e), _rejection_reason(e)) from e
     except (runs.ProviderImportAlreadyRunning, ImportCredentialsConflict) as e:
         raise ProviderImportConflict(str(e)) from e
     except ImportProviderUnavailable as e:
@@ -255,6 +285,18 @@ def _rejection_message(error: Exception) -> str:
     if isinstance(error, UnknownImportProvider):
         return f"Unknown import provider: {error}."
     return str(error)
+
+
+def _rejection_reason(error: Exception) -> RejectionReason:
+    if isinstance(error, UnknownImportProvider):
+        return "unknown_provider"
+    if isinstance(error, runs.InvalidImportSteps):
+        return "invalid_steps"
+    if isinstance(error, runs.InvalidImportSettings):
+        return "invalid_settings"
+    if isinstance(error, ImportCredentialsMissing):
+        return "missing_credentials"
+    return "invalid_credentials"
 
 
 def _to_state(run: ProviderImportRun, with_items: bool = True) -> ProviderImportRunState:

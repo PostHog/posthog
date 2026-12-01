@@ -268,14 +268,15 @@ class TestBatchAudience(ClickhouseTestMixin, BaseTest):
 
     @parameterized.expand(
         [
-            ("same_audience_cached", FILTERS, None, True, (2, 2)),
-            ("uncached_caller_counts_again", FILTERS, None, False, (3, 3)),
-            ("other_filters_count_again", {"properties": []}, None, True, (3, 3)),
-            ("other_dedupe_key_counts_again", FILTERS, "email", True, (3, 3)),
+            ("same_audience_cached", True, FILTERS, None, True, (2, 2)),
+            ("fresh_count_reused_by_next_preview", False, FILTERS, None, True, (2, 2)),
+            ("uncached_caller_counts_again", True, FILTERS, None, False, (3, 3)),
+            ("other_filters_count_again", True, {"properties": []}, None, True, (3, 3)),
+            ("other_dedupe_key_counts_again", True, FILTERS, "email", True, (3, 3)),
         ]
     )
     def test_audience_size_reuses_a_recent_count_only_for_the_same_audience(
-        self, _name, filters, dedupe_key, use_cached_counts, expected
+        self, _name, first_use_cached_counts, filters, dedupe_key, use_cached_counts, expected
     ):
         self._create_audience(["a@x.com", "b@x.com"])
         get_audience_size(
@@ -284,7 +285,7 @@ class TestBatchAudience(ClickhouseTestMixin, BaseTest):
             group_type_index=None,
             dedupe_key=None,
             sends_email=True,
-            use_cached_counts=True,
+            use_cached_counts=first_use_cached_counts,
         )
         _create_person(team=self.team, distinct_ids=["user-3"], uuid=_uuid(3), properties={"subscribed": "true"})
         flush_persons_and_events()
@@ -299,6 +300,25 @@ class TestBatchAudience(ClickhouseTestMixin, BaseTest):
         )
 
         assert (size.affected, size.total) == expected
+
+    def test_cached_preview_shows_the_count_a_fresh_check_just_made(self):
+        self._create_audience(["a@x.com", "b@x.com"])
+
+        def affected(use_cached_counts: bool) -> int:
+            return get_audience_size(
+                team_id=self.team.pk,
+                filters=FILTERS,
+                group_type_index=None,
+                dedupe_key=None,
+                sends_email=True,
+                use_cached_counts=use_cached_counts,
+            ).affected
+
+        stale = affected(True)
+        _create_person(team=self.team, distinct_ids=["user-3"], uuid=_uuid(3), properties={"subscribed": "true"})
+        flush_persons_and_events()
+
+        assert (stale, affected(False), affected(True)) == (2, 3, 3)
 
     def test_audience_size_counts_again_after_the_test_account_filters_change(self):
         self._create_audience(["a@example.com", "b@internal.example.com"])

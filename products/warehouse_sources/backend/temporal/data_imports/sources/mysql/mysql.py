@@ -60,6 +60,7 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.mix
     DATABASE_HOST_NOT_ALLOWED_ERROR,
     DATABASE_HOST_NOT_ALLOWED_GUIDANCE,
     HostNotAllowedError,
+    SSHTunnelConnectError,
     check_oob_domain,
     check_resolved_addresses,
     host_lookup_is_skipped,
@@ -1386,7 +1387,7 @@ class MySQLImplementation(SQLSourceImplementation[MySQLSourceConfig, pymysql.Con
             try:
                 host, port = stack.enter_context(open_ssh_tunnel(config, team_id))
             except EOFError as e:
-                raise Exception(_SSH_HANDSHAKE_EOF_ERROR) from e
+                raise SSHTunnelConnectError(_SSH_HANDSHAKE_EOF_ERROR) from e
             yield host, port
 
     # ------------------------------------------------------------------

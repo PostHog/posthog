@@ -451,12 +451,6 @@ impl PersonHogService for MockPersonHogService {
     ) -> Result<Response<SetPersonDistinctIdVersionFloorResponse>, Status> {
         Err(Status::unimplemented(""))
     }
-    async fn set_person_version_floor(
-        &self,
-        _: Request<SetPersonVersionFloorRequest>,
-    ) -> Result<Response<SetPersonVersionFloorResponse>, Status> {
-        Err(Status::unimplemented(""))
-    }
 
     async fn ensure_person_version_floors(
         &self,

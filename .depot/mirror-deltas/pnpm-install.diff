@@ -1,0 +1,72 @@
+--- .github/actions/pnpm-install/action.yml
++++ .depot/actions/pnpm-install/action.yml
+@@
++# Depot mirror of .github/actions/pnpm-install. .depot/mirror-deltas/pnpm-install.diff lists the
++# differences. The mirror saves its own caches on master, because actions/cache routes to Depot
++# Cache and pnpm-store-cache.yml writes only GitHub's. The restores set timeout-minutes, which
++# GitHub Actions rejects in a composite step.
+ name: Install pnpm dependencies
+ description: |
+     Sets up pnpm + Node via `setup-pnpm`, restores the shared pnpm store cache,
+-    and installs.
++    installs, and saves the cache only on the default branch.
+ 
+     Single source of truth for the pnpm cache key. Every node workflow shares
+     one namespace (`pnpm-<os>-<lockfile-hash>`), so the store is cached once
+     instead of fragmenting across runner-arch casings or per-workflow keys.
+-    Restore only: .github/workflows/pnpm-store-cache.yml writes the entry on
+-    master from a cold install, and explains why no consumer may save it.
+-    A job that installs a small part of the workspace can set `store-key-prefix`
+-    to restore a smaller store, which pnpm-store-cache.yml writes from a cold install.
+ 
+     Deliberately does NOT use setup-node's `cache: pnpm`: that auto-saves on
+@@
+     steps:
+         - name: Set up pnpm and Node
+-          uses: ./.github/actions/setup-pnpm
++          uses: ./.depot/actions/setup-pnpm
+           with:
+               node-version-file: ${{ inputs.node-version-file }}
+@@
+           id: restore
+           if: inputs.cache == 'true'
++          timeout-minutes: 2
+           continue-on-error: true
+           uses: actions/cache/restore@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+@@
+         # on every install, and the check fetches registry metadata even when the store is warm.
+         # pnpm records a passed check in lockfile-verified.jsonl, keyed by lockfile path, content
+-        # and policy, and skips the check when the record matches. pnpm-store-cache.yml writes
+-        # this file on master. No restore-keys: a record for another lockfile cannot match.
++        # and policy, and skips the check when the record matches. No restore-keys: a record for
++        # another lockfile cannot match.
+         - name: Get pnpm cache path
+           id: pnpm-cache
+@@
+           id: restore-verdict
+           if: inputs.cache == 'true'
++          timeout-minutes: 2
+           continue-on-error: true
+           uses: actions/cache/restore@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+@@
+           run: eval "$INSTALL_COMMAND"
+ 
++        # Save only on the default branch. Caches written on a PR/branch ref are
++        # scoped to that ref alone — no other branch can read them, they evict
++        # the shared master cache, and they only ever help that one PR's re-runs.
++        # `depot ci run` (event `api`) runs a local patch on the master ref, so it must not save.
++        - name: Save pnpm store
++          if: inputs.cache == 'true' && github.ref == 'refs/heads/master' && github.event_name != 'api' && steps.restore.outputs.cache-hit != 'true'
++          uses: actions/cache/save@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
++          with:
++              path: ${{ steps.pnpm-store.outputs.path }}
++              key: ${{ inputs.store-key-prefix }}-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
++
++        # On a verdict miss the install above ran the check itself, so the record is pnpm's own.
++        - name: Save pnpm lockfile verdict
++          if: inputs.cache == 'true' && github.ref == 'refs/heads/master' && github.event_name != 'api' && steps.restore-verdict.outputs.cache-hit != 'true'
++          uses: actions/cache/save@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
++          with:
++              path: ${{ steps.pnpm-cache.outputs.path }}/lockfile-verified.jsonl
++              key: pnpm-verdict-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml', 'package.json') }}
++

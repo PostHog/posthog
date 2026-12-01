@@ -10,6 +10,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from posthog.dataclasses import frozen
+
 from products.feature_flags.backend.facade.sdk_calls import FLAG_SDK_CALLS
 
 if TYPE_CHECKING:
@@ -38,7 +40,7 @@ def variant_keys(variants: list[dict]) -> list[str]:
 
 
 def _fully_rolled_out_variant(variants: list[dict]) -> str | None:
-    """After "ship a variant", the winner sits at 100% — return it if exactly one does."""
+    """After "ship a variant", the shipped variant sits at 100%. Return it if exactly one does."""
     at_100 = [v["key"] for v in variants if v.get("rollout_percentage") == 100 and v.get("key")]
     return at_100[0] if len(at_100) == 1 else None
 
@@ -46,9 +48,10 @@ def _fully_rolled_out_variant(variants: list[dict]) -> str | None:
 def cleanup_plan(conclusion: str, variants: list[dict]) -> CleanupPlan:
     """Decide which variant's code path to keep, from the outcome and the flag's variants.
 
-    "won" keeps the shipped variant (the one rolled out to 100%); a plain win with nothing
-    shipped falls back to the single non-control variant as a best guess. Every other
-    outcome rolls back to the baseline ("control"). Anything uncertain is marked so the
+    A shipped variant (the one rolled out to 100%) is kept whatever the conclusion, because
+    the flag already serves it and removing its code path would undo the release. With nothing
+    shipped, a win falls back to the single non-control variant as a best guess, and every
+    other outcome rolls back to the baseline ("control"). Anything uncertain is marked so the
     operator (and the PR) flag it for human review rather than guessing silently.
     """
     keys = variant_keys(variants)
@@ -63,14 +66,15 @@ def cleanup_plan(conclusion: str, variants: list[dict]) -> CleanupPlan:
             confident=confident,
         )
 
+    shipped = _fully_rolled_out_variant(variants)
+    if shipped:
+        return plan(
+            shipped,
+            f'Variant "{shipped}" was shipped (100% rollout) when the experiment ended as {CONCLUSION_LABELS.get(conclusion, conclusion)}. Keep it as the new default.',
+            True,
+        )
+
     if conclusion == "won":
-        shipped = _fully_rolled_out_variant(variants)
-        if shipped:
-            return plan(
-                shipped,
-                f'The experiment won and variant "{shipped}" was shipped (100% rollout). Keep it as the new default.',
-                True,
-            )
         if len(non_control) == 1:
             return plan(
                 non_control[0],
@@ -97,8 +101,15 @@ def cleanup_plan(conclusion: str, variants: list[dict]) -> CleanupPlan:
     )
 
 
-def build_cleanup_prompt(experiment: Experiment, flag_key: str, plan: CleanupPlan) -> tuple[str, str]:
-    """Return (title, description) — the task title and the agent's full instructions."""
+@frozen
+class CleanupPrompt:
+    title: str
+    description: str
+
+
+def build_cleanup_prompt(
+    experiment: Experiment, flag_key: str, plan: CleanupPlan, assignee_login: str | None = None
+) -> CleanupPrompt:
     title = f"Clean up feature flag {flag_key} after experiment {experiment.id}"
     remove = ", ".join(f'"{k}"' for k in plan.remove_variants) or "(none)"
     keep_line = (
@@ -107,6 +118,14 @@ def build_cleanup_prompt(experiment: Experiment, flag_key: str, plan: CleanupPla
         else "- Keep the winning variant's code path (decide per site — see the note below)."
     )
     variants = ", ".join(variant_keys(experiment.feature_flag.variants or [])) or "(boolean / none)"
+    assign_lines = (
+        [
+            f'After opening the pull request, assign it to the GitHub user "{assignee_login}", who ended the experiment: `gh pr edit --add-assignee {assignee_login}`.',
+            "If that command fails, leave the pull request unassigned.",
+        ]
+        if assignee_login
+        else []
+    )
 
     description = "\n".join(
         [
@@ -143,6 +162,7 @@ def build_cleanup_prompt(experiment: Experiment, flag_key: str, plan: CleanupPla
             "## Output",
             f'Open a draft pull request titled "{title}". In the description, summarise what you removed and anything you left for manual review.',
             'Describe the outcome accurately: when the baseline is kept because the experiment lost or was inconclusive, say the change was rolled back. Do not describe the kept variant as having "won".',
+            *assign_lines,
         ]
     )
-    return title, description
+    return CleanupPrompt(title=title, description=description)
