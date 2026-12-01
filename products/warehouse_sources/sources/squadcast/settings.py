@@ -13,8 +13,18 @@ from products.warehouse_sources.sources.sdk import IncrementalField, Incremental
 # - "schedule_rotations": walks each team's v4 schedules and lists the rotations of every schedule.
 # - "audit_logs": required `startDate`/`endDate` date window, chunked client-side, with
 #   `pageNumber`/`pageSize` pages and a `metadata.totalCount` counter inside each window.
+# - "incident_children": walks the incident export windows and reads one child list per incident.
+# - "schedule_overrides": walks each team's v4 schedules and pages the overrides of every schedule.
 PaginationStyle = Literal[
-    "none", "offset", "cursor", "incident_export", "postmortems", "schedule_rotations", "audit_logs"
+    "none",
+    "offset",
+    "cursor",
+    "incident_export",
+    "postmortems",
+    "schedule_rotations",
+    "audit_logs",
+    "incident_children",
+    "schedule_overrides",
 ]
 
 
@@ -33,6 +43,8 @@ class SquadcastEndpointConfig:
     # Credential-bearing row fields dropped before rows are yielded, so live keys never
     # land in warehouse tables readable by any PostHog user.
     sensitive_fields: tuple[str, ...] = ()
+    # Extra incident export filters for "incident_children" endpoints, as (param, value) pairs.
+    export_filters: tuple[tuple[str, str], ...] = ()
 
 
 _CREATED_AT_INCREMENTAL: list[IncrementalField] = [
@@ -49,6 +61,17 @@ _TIMESTAMP_INCREMENTAL: list[IncrementalField] = [
         "label": "timestamp",
         "type": IncrementalFieldType.DateTime,
         "field": "timestamp",
+        "field_type": IncrementalFieldType.DateTime,
+    },
+]
+
+# Stamped onto incident child rows from the parent incident. The fan-out windows key on incident
+# creation, so this is the only field a server-side filter can resume from.
+_INCIDENT_CREATED_AT_INCREMENTAL: list[IncrementalField] = [
+    {
+        "label": "incident_created_at",
+        "type": IncrementalFieldType.DateTime,
+        "field": "incident_created_at",
         "field_type": IncrementalFieldType.DateTime,
     },
 ]
@@ -127,6 +150,38 @@ SQUADCAST_ENDPOINTS: dict[str, SquadcastEndpointConfig] = {
         pagination="audit_logs",
         partition_key="timestamp",
         incremental_fields=_TIMESTAMP_INCREMENTAL,
+    ),
+    "incident_notes": SquadcastEndpointConfig(
+        # The war room notes of each incident. The export's `notes=present` filter skips the
+        # incidents with no notes, so the fan-out reads only incidents that have some. Notes added
+        # later to incidents created before the watermark are only picked up by a full refresh.
+        path="/v3/incidents/{incident_id}/warroom",
+        pagination="incident_children",
+        team_param="owner_id",
+        export_filters=(("notes", "present"),),
+        primary_keys=("incident_id", "id"),
+        partition_key="created_at",
+        incremental_fields=_INCIDENT_CREATED_AT_INCREMENTAL,
+    ),
+    "incident_additional_responders": SquadcastEndpointConfig(
+        # One request per exported incident: the export has no filter for incidents with
+        # additional responders. A responder id is a user or squad id, so it repeats across incidents.
+        path="/v3/incidents/{incident_id}/additional-responders",
+        pagination="incident_children",
+        team_param="owner_id",
+        envelope=("data", "additional_responders"),
+        primary_keys=("incident_id", "type", "id"),
+        partition_key="incident_created_at",
+        incremental_fields=_INCIDENT_CREATED_AT_INCREMENTAL,
+    ),
+    "schedule_overrides": SquadcastEndpointConfig(
+        # Full refresh: the required `startTime`/`endTime` filter keys on when the override
+        # applies, not on when it was changed.
+        path="/v4/schedules/{schedule_id}/overrides",
+        pagination="schedule_overrides",
+        team_param="teamID",
+        # Override ids are only documented within their schedule.
+        primary_keys=("scheduleID", "id"),
     ),
 }
 

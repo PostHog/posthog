@@ -46,6 +46,9 @@ INCIDENT_EXPORT_WINDOW_DAYS = 30
 # window pages and gives natural resume checkpoints.
 AUDIT_LOG_WINDOW_DAYS = 90
 
+# How far past now the schedule override window reaches, so planned overrides are synced too.
+OVERRIDE_LOOKAHEAD_DAYS = 365
+
 # Window start used on full refresh / first sync (predates Squadcast's launch).
 FULL_REFRESH_START = datetime(2015, 1, 1, tzinfo=UTC)
 
@@ -248,6 +251,39 @@ def _iter_cursor_pages(
         resumable_source_manager.save_state(SquadcastResumeConfig(team_id=team_id, cursor=cursor))
 
 
+def _export_window_start(start_cursor: str | None, db_incremental_field_last_value: Any) -> datetime:
+    if start_cursor:
+        return _parse_datetime(start_cursor)
+    if db_incremental_field_last_value is not None:
+        return _parse_datetime(db_incremental_field_last_value)
+    return FULL_REFRESH_START
+
+
+def _get_incident_export_rows(
+    client: SquadcastClient,
+    team_id: str,
+    window_start: datetime,
+    window_end: datetime,
+    extra_params: tuple[tuple[str, str], ...] = (),
+) -> list[Any]:
+    data = client.get(
+        SQUADCAST_ENDPOINTS["incidents"].path,
+        {
+            "owner_id": team_id,
+            "type": "json",
+            "start_time": format_datetime(window_start),
+            "end_time": format_datetime(window_end),
+            **dict(extra_params),
+        },
+    )
+
+    # The JSON export's envelope isn't documented; accept both a bare list and the
+    # `{"data": [...]}` / `{"incidents": [...]}` wrappers used elsewhere in the API.
+    if isinstance(data, list):
+        return [row for row in data if isinstance(row, dict)]
+    return _extract_rows(data, ("data",)) or _extract_rows(data, ("incidents",))
+
+
 def _iter_incident_export_windows(
     client: SquadcastClient,
     config: SquadcastEndpointConfig,
@@ -256,33 +292,12 @@ def _iter_incident_export_windows(
     resumable_source_manager: ResumableSourceManager[SquadcastResumeConfig],
     db_incremental_field_last_value: Any,
 ) -> Iterator[list[dict[str, Any]]]:
-    if start_cursor:
-        window_start = _parse_datetime(start_cursor)
-    elif db_incremental_field_last_value is not None:
-        window_start = _parse_datetime(db_incremental_field_last_value)
-    else:
-        window_start = FULL_REFRESH_START
+    window_start = _export_window_start(start_cursor, db_incremental_field_last_value)
 
     now = datetime.now(UTC)
     while window_start < now:
         window_end = min(window_start + timedelta(days=INCIDENT_EXPORT_WINDOW_DAYS), now)
-        assert config.team_param is not None
-        data = client.get(
-            config.path,
-            {
-                config.team_param: team_id,
-                "type": "json",
-                "start_time": format_datetime(window_start),
-                "end_time": format_datetime(window_end),
-            },
-        )
-
-        # The JSON export's envelope isn't documented; accept both a bare list and the
-        # `{"data": [...]}` / `{"incidents": [...]}` wrappers used elsewhere in the API.
-        if isinstance(data, list):
-            rows = [row for row in data if isinstance(row, dict)]
-        else:
-            rows = _extract_rows(data, ("data",)) or _extract_rows(data, ("incidents",))
+        rows = _get_incident_export_rows(client, team_id, window_start, window_end)
 
         if rows:
             yield _prepare_rows(rows, config, team_id)
@@ -292,6 +307,60 @@ def _iter_incident_export_windows(
             resumable_source_manager.save_state(
                 SquadcastResumeConfig(team_id=team_id, cursor=format_datetime(window_start))
             )
+
+
+def _iter_incident_children(
+    client: SquadcastClient,
+    config: SquadcastEndpointConfig,
+    team_id: str,
+    start_cursor: str | None,
+    logger: FilteringBoundLogger,
+    resumable_source_manager: ResumableSourceManager[SquadcastResumeConfig],
+    db_incremental_field_last_value: Any,
+) -> Iterator[list[dict[str, Any]]]:
+    window_start = _export_window_start(start_cursor, db_incremental_field_last_value)
+
+    now = datetime.now(UTC)
+    while window_start < now:
+        window_end = min(window_start + timedelta(days=INCIDENT_EXPORT_WINDOW_DAYS), now)
+        # Stage the start of the current window, not the next one: a resume re-reads this
+        # window's incidents, and merge dedupes their child rows on the primary key.
+        resumable_source_manager.save_state(
+            SquadcastResumeConfig(team_id=team_id, cursor=format_datetime(window_start))
+        )
+
+        incidents = _get_incident_export_rows(client, team_id, window_start, window_end, config.export_filters)
+        if not incidents:
+            resumable_source_manager.safe_point()
+
+        for incident in incidents:
+            incident_id = incident.get("id")
+            if not incident_id:
+                continue
+            try:
+                rows = _extract_rows(client.get(config.path.format(incident_id=incident_id)), config.envelope)
+            except requests.HTTPError as exc:
+                # 404: the incident was deleted after the export. 403: the role can't read it.
+                if exc.response is not None and exc.response.status_code in (403, 404):
+                    logger.warning(
+                        f"Squadcast: cannot read '{config.path}' of incident {incident_id} for team {team_id} "
+                        f"(status={exc.response.status_code}), skipping"
+                    )
+                    rows = []
+                else:
+                    raise
+
+            for row in rows:
+                if isinstance(row, dict):
+                    row.setdefault("incident_id", incident_id)
+                    row["incident_created_at"] = incident.get("created_at")
+
+            if rows:
+                yield _prepare_rows(rows, config, team_id)
+            else:
+                resumable_source_manager.safe_point()
+
+        window_start = window_end
 
 
 def _get_postmortem_rows(
@@ -337,7 +406,35 @@ def _get_postmortem_rows(
         yield _prepare_rows(rows, config, team_id)
 
 
-def _iter_schedule_rotations(
+def _iter_schedule_child_pages(
+    client: SquadcastClient, config: SquadcastEndpointConfig, schedule_id: Any
+) -> Iterator[list[Any]]:
+    path = config.path.format(schedule_id=schedule_id)
+    if config.pagination != "schedule_overrides":
+        yield _extract_rows(client.get(path), config.envelope)
+        return
+
+    # The required window filters on when an override applies. It spans all history plus a
+    # look-ahead, so overrides planned for coming shifts are synced too.
+    window = {
+        "startTime": format_datetime(FULL_REFRESH_START),
+        "endTime": format_datetime(datetime.now(UTC) + timedelta(days=OVERRIDE_LOOKAHEAD_DAYS)),
+    }
+    cursor: str | None = None
+    while True:
+        params: dict[str, Any] = {**window, "pageSize": PAGE_SIZE}
+        if cursor:
+            params["cursor"] = cursor
+        data = client.get(path, params)
+        yield _extract_rows(data, config.envelope)
+
+        page_info = data.get("pageInfo", {}) if isinstance(data, dict) else {}
+        cursor = page_info.get("nextCursor") if page_info.get("hasNext") else None
+        if not cursor:
+            return
+
+
+def _iter_schedule_children(
     client: SquadcastClient,
     config: SquadcastEndpointConfig,
     team_id: str,
@@ -358,7 +455,7 @@ def _iter_schedule_rotations(
         next_cursor = page_info.get("nextCursor") if page_info.get("hasNext") else None
 
         # Stage the cursor of the current schedules page, not the next one: a resume re-reads
-        # this page's rotations, and merge dedupes them on the primary key.
+        # this page's child rows, and merge dedupes them on the primary key.
         resumable_source_manager.save_state(SquadcastResumeConfig(team_id=team_id, cursor=cursor))
 
         for schedule in _extract_rows(data, schedules_config.envelope):
@@ -366,27 +463,25 @@ def _iter_schedule_rotations(
             if schedule_id is None:
                 continue
             try:
-                rotations = _extract_rows(client.get(config.path.format(schedule_id=schedule_id)), config.envelope)
+                for rows in _iter_schedule_child_pages(client, config, schedule_id):
+                    for row in rows:
+                        if isinstance(row, dict):
+                            row.setdefault("scheduleID", schedule_id)
+
+                    if rows:
+                        yield _prepare_rows(rows, config, team_id)
+                    else:
+                        resumable_source_manager.safe_point()
             except requests.HTTPError as exc:
                 # 404: the schedule was deleted after the list request. 403: the role can't read this
                 # schedule. Either way skip only this schedule, so the team's other schedules still sync.
                 if exc.response is not None and exc.response.status_code in (403, 404):
                     logger.warning(
-                        f"Squadcast: cannot read rotations of schedule {schedule_id} for team {team_id} "
+                        f"Squadcast: cannot read '{config.path}' of schedule {schedule_id} for team {team_id} "
                         f"(status={exc.response.status_code}), skipping"
                     )
-                    rotations = []
                 else:
                     raise
-
-            for rotation in rotations:
-                if isinstance(rotation, dict):
-                    rotation.setdefault("scheduleID", schedule_id)
-
-            if rotations:
-                yield _prepare_rows(rotations, config, team_id)
-            else:
-                resumable_source_manager.safe_point()
 
         if not next_cursor:
             break
@@ -509,8 +604,12 @@ def _iter_team_rows(
         )
     elif config.pagination == "postmortems":
         yield from _get_postmortem_rows(client, config, team_id, logger, db_incremental_field_last_value)
-    elif config.pagination == "schedule_rotations":
-        yield from _iter_schedule_rotations(client, config, team_id, start_cursor, logger, resumable_source_manager)
+    elif config.pagination in ("schedule_rotations", "schedule_overrides"):
+        yield from _iter_schedule_children(client, config, team_id, start_cursor, logger, resumable_source_manager)
+    elif config.pagination == "incident_children":
+        yield from _iter_incident_children(
+            client, config, team_id, start_cursor, logger, resumable_source_manager, db_incremental_field_last_value
+        )
     else:
         assert config.team_param is not None
         data = client.get(config.path, {config.team_param: team_id})

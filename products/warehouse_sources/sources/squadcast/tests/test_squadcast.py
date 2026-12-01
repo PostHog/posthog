@@ -521,26 +521,30 @@ class TestScheduleRotations:
         assert result.items == [[{"id": 30, "scheduleID": 3, "team_id": "t1"}]]
 
     @pytest.mark.parametrize(
-        "failing_status,expect_raised",
+        "endpoint,child,failing_status,expect_raised",
         [
-            (404, False),
-            (403, False),
-            (400, True),
+            ("schedule_rotations", "rotations", 404, False),
+            ("schedule_rotations", "rotations", 403, False),
+            ("schedule_rotations", "rotations", 400, True),
+            ("schedule_overrides", "overrides", 404, False),
+            ("schedule_overrides", "overrides", 400, True),
         ],
     )
-    def test_rotation_fetch_error_for_one_schedule(self, failing_status: int, expect_raised: bool) -> None:
+    def test_child_fetch_error_for_one_schedule(
+        self, endpoint: str, child: str, failing_status: int, expect_raised: bool
+    ) -> None:
         pages: dict[str | None, dict[str, Any]] = {
             None: {"data": [{"id": 1}, {"id": 2}], "pageInfo": {"hasNext": False}},
         }
-        rotations = {
-            "1": _json({"error": {"code": "x", "message": "boom"}}, status_code=failing_status),
-            "2": _json({"data": [{"id": 20}]}),
+        responses: dict[str, Handler] = {
+            "/v4/schedules": _schedules_handler(pages),
+            f"/v4/schedules/1/{child}": _constant(
+                _json({"error": {"code": "x", "message": "boom"}}, status_code=failing_status)
+            ),
+            f"/v4/schedules/2/{child}": _constant(_json({"data": [{"id": 20}]})),
         }
 
-        result = _run(
-            "schedule_rotations",
-            _standard_handler(teams=[{"id": "t1"}], endpoint_responses=self._endpoint_responses(pages, rotations)),
-        )
+        result = _run(endpoint, _standard_handler(teams=[{"id": "t1"}], endpoint_responses=responses))
 
         if expect_raised:
             assert isinstance(result.raised, requests.HTTPError)
@@ -548,6 +552,130 @@ class TestScheduleRotations:
         else:
             assert result.raised is None
             assert result.items == [[{"id": 20, "scheduleID": 2, "team_id": "t1"}]]
+
+
+class TestScheduleOverrides:
+    def test_pages_each_schedule_with_the_required_window(self) -> None:
+        pages: dict[str | None, dict[str, Any]] = {None: {"data": [{"id": 1}], "pageInfo": {"hasNext": False}}}
+
+        def overrides(request: RecordedRequest) -> ScriptedResponse:
+            params = _params(request)
+            assert params["startTime"] == FULL_REFRESH_START.strftime("%Y-%m-%dT%H:%M:%SZ")
+            assert datetime.fromisoformat(params["endTime"].replace("Z", "+00:00")) > datetime.now(UTC)
+            assert params["pageSize"] == str(PAGE_SIZE)
+            if "cursor" not in params:
+                return _json({"data": [{"id": 7, "scheduleID": 1}], "pageInfo": {"hasNext": True, "nextCursor": "o_2"}})
+            assert params["cursor"] == "o_2"
+            return _json({"data": [{"id": 8}], "pageInfo": {"hasNext": False}})
+
+        result = _run(
+            "schedule_overrides",
+            _standard_handler(
+                teams=[{"id": "t1"}],
+                endpoint_responses={"/v4/schedules": _schedules_handler(pages), "/v4/schedules/1/overrides": overrides},
+            ),
+        )
+
+        assert result.raised is None
+        assert result.items == [
+            [{"id": 7, "scheduleID": 1, "team_id": "t1"}],
+            [{"id": 8, "scheduleID": 1, "team_id": "t1"}],
+        ]
+
+
+class TestIncidentChildren:
+    @pytest.mark.parametrize(
+        "endpoint,child,child_body,empty_body,expected_filters,expected_row",
+        [
+            (
+                "incident_notes",
+                "warroom",
+                {"data": [{"id": "n_1", "incident_id": "inc_1", "message": "Rolled back the deploy"}]},
+                {"data": []},
+                {"notes": "present"},
+                {"id": "n_1", "incident_id": "inc_1", "message": "Rolled back the deploy"},
+            ),
+            (
+                "incident_additional_responders",
+                "additional-responders",
+                {"data": {"additional_responders": [{"id": "sq_1", "type": "squad", "name": "Database"}]}},
+                {"data": {"additional_responders": []}},
+                {},
+                {"id": "sq_1", "type": "squad", "name": "Database", "incident_id": "inc_1"},
+            ),
+        ],
+    )
+    def test_fans_out_over_exported_incidents_from_the_watermark(
+        self,
+        endpoint: str,
+        child: str,
+        child_body: dict[str, Any],
+        empty_body: dict[str, Any],
+        expected_filters: dict[str, str],
+        expected_row: dict[str, Any],
+    ) -> None:
+        last_value = datetime.now(UTC) - timedelta(days=2)
+        incidents = [
+            {"id": "inc_1", "created_at": "2026-07-14T00:00:00Z"},
+            {"id": "inc_2", "created_at": "2026-07-15T00:00:00Z"},
+            {"title": "row without an id"},
+        ]
+
+        result = _run(
+            endpoint,
+            _standard_handler(
+                teams=[{"id": "t1"}],
+                endpoint_responses={
+                    "/v3/incidents/export": _constant(_json({"data": incidents})),
+                    f"/v3/incidents/inc_1/{child}": _constant(_json(child_body)),
+                    f"/v3/incidents/inc_2/{child}": _constant(_json(empty_body)),
+                },
+            ),
+            should_use_incremental_field=True,
+            db_incremental_field_last_value=last_value,
+        )
+
+        assert result.raised is None
+        assert result.items == [[{**expected_row, "incident_created_at": "2026-07-14T00:00:00Z", "team_id": "t1"}]]
+        export_calls = _calls_to(result.requests, "/v3/incidents/export")
+        assert len(export_calls) == 1
+        params = _params(export_calls[0])
+        assert params["owner_id"] == "t1"
+        assert params["start_time"] == last_value.strftime("%Y-%m-%dT%H:%M:%SZ")
+        assert {key: params[key] for key in ("notes",) if key in params} == expected_filters
+        # The window start is staged before its rows, so a resume re-reads the window.
+        assert [(s.team_id, s.cursor) for s in result.saved_states] == [
+            ("t1", last_value.strftime("%Y-%m-%dT%H:%M:%SZ"))
+        ]
+
+    @pytest.mark.parametrize("failing_status,expect_raised", [(404, False), (403, False), (400, True)])
+    def test_child_fetch_error_for_one_incident(self, failing_status: int, expect_raised: bool) -> None:
+        incidents = [{"id": "inc_1", "created_at": "2026-07-14T00:00:00Z"}, {"id": "inc_2"}]
+
+        result = _run(
+            "incident_notes",
+            _standard_handler(
+                teams=[{"id": "t1"}],
+                endpoint_responses={
+                    "/v3/incidents/export": _constant(_json({"data": incidents})),
+                    "/v3/incidents/inc_1/warroom": _constant(
+                        _json({"meta": {"status": failing_status, "error_message": "boom"}}, status_code=failing_status)
+                    ),
+                    "/v3/incidents/inc_2/warroom": _constant(_json({"data": [{"id": "n_2"}]})),
+                },
+            ),
+            should_use_incremental_field=True,
+            db_incremental_field_last_value=datetime.now(UTC) - timedelta(days=1),
+        )
+
+        if expect_raised:
+            assert isinstance(result.raised, requests.HTTPError)
+            assert result.items == []
+        else:
+            assert result.raised is None
+            assert result.items == [
+                [{"id": "n_2", "incident_id": "inc_2", "incident_created_at": None, "team_id": "t1"}]
+            ]
 
 
 class TestAuditLogs:
