@@ -2,11 +2,16 @@ import re
 import json
 from typing import Any, Optional, Union, cast, get_args, get_origin
 
-import structlog
-from rest_framework import exceptions, mixins, permissions, serializers, viewsets
-from rest_framework.request import Request
+from django.conf import settings
+from django.db import models
 
-from posthog.email import is_email_available
+import structlog
+from drf_spectacular.utils import extend_schema
+from rest_framework import exceptions, mixins, permissions, serializers, viewsets
+from rest_framework.decorators import action
+from rest_framework.request import Request
+from rest_framework.response import Response
+
 from posthog.helpers.impersonation import is_impersonated
 from posthog.models import User
 from posthog.models.activity_logging.activity_log import Change, Detail, log_activity
@@ -16,8 +21,13 @@ from posthog.models.instance_setting import (
     set_instance_setting as set_instance_setting_raw,
 )
 from posthog.permissions import IsStaffUser
-from posthog.settings import CONSTANCE_CONFIG, SECRET_SETTINGS, SETTINGS_ALLOWING_API_OVERRIDE
-from posthog.tasks.email import send_canary_email
+from posthog.settings import (
+    CONSTANCE_CONFIG,
+    CONSTANCE_DATABASE_PREFIX,
+    SECRET_SETTINGS,
+    SETTINGS_ALLOWING_API_OVERRIDE,
+    SETTINGS_MOVED_TO_ENV,
+)
 from posthog.utils import str_to_bool
 
 logger = structlog.get_logger(__name__)
@@ -173,12 +183,6 @@ class InstanceSettingsSerializer(serializers.Serializer):
         if request is not None:
             self._log_setting_change(request, instance.key, before_value, new_value_parsed)
 
-            if instance.key.startswith("EMAIL_"):
-                # Partial EMAIL_* updates (e.g. setting EMAIL_HOST_PASSWORD before EMAIL_HOST)
-                # would otherwise raise ImproperlyConfigured and fail the request with a 500.
-                if is_email_available(with_absolute_urls=True):
-                    send_canary_email.apply_async(kwargs={"user_email": request.user.email})
-
         return instance
 
     def _log_setting_change(self, request: Request, key: str, before_value: Any, new_value: Any) -> None:
@@ -219,6 +223,44 @@ class InstanceSettingsSerializer(serializers.Serializer):
         )
 
 
+class MovedSettingStatus(models.TextChoices):
+    ENV_VAR_NOT_SET = "env_var_not_set", "Env var not set"
+    ENV_VAR_DIFFERS = "env_var_differs", "Env var differs"
+
+
+class MovedInstanceSettingSerializer(serializers.Serializer):
+    key = serializers.CharField(help_text="Name of the setting and of the env var to set.")
+    status = serializers.ChoiceField(
+        choices=MovedSettingStatus.choices,
+        help_text="Whether the env var is missing, or set to a value other than the one stored in the database.",
+    )
+
+
+def _same_value(current: Any, stored: Any) -> bool:
+    if isinstance(current, bool):
+        return str(current).lower() == str(stored).lower()
+    return str(current) == str(stored)
+
+
+def moved_settings_needing_env_vars() -> list[dict[str, str]]:
+    rows = InstanceSetting.objects.filter(key__in=[CONSTANCE_DATABASE_PREFIX + key for key in SETTINGS_MOVED_TO_ENV])
+    results = []
+    for row in rows:
+        stored = row.value
+        if stored is None or stored == "":
+            continue
+        key = row.key.removeprefix(CONSTANCE_DATABASE_PREFIX)
+        current = getattr(settings, key, None)
+        if current is None or current == "":
+            status = MovedSettingStatus.ENV_VAR_NOT_SET
+        elif not _same_value(current, stored):
+            status = MovedSettingStatus.ENV_VAR_DIFFERS
+        else:
+            continue
+        results.append({"key": key, "status": status})
+    return sorted(results, key=lambda result: result["key"])
+
+
 class InstanceSettingsViewset(
     viewsets.GenericViewSet,
     mixins.ListModelMixin,
@@ -244,3 +286,8 @@ class InstanceSettingsViewset(
             raise exceptions.NotFound(f"Setting with key `{key}` does not exist.")
 
         return get_instance_setting(key)
+
+    @extend_schema(responses=MovedInstanceSettingSerializer(many=True))
+    @action(methods=["GET"], detail=False, pagination_class=None)
+    def moved(self, request: Request) -> Response:
+        return Response(MovedInstanceSettingSerializer(moved_settings_needing_env_vars(), many=True).data)

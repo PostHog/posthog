@@ -57,6 +57,12 @@ with workflow.unsafe.imports_passed_through():
         MetricsInvestigationRun,
         requested_investigation,
     )
+    from products.alerts.backend.platform_series_values_shadow_detail import (
+        SERIES_VALUES_SHADOW_WORKFLOW,
+        SHADOW_EXECUTION_TIMEOUT,
+        SeriesValuesShadowInputs,
+        without_shadow_requests,
+    )
     from products.alerts_platform.backend.facade.contracts import (
         RECORD_OUTCOMES_ACTIVITY,
         AlertDeliveryRequest,
@@ -541,6 +547,7 @@ class InsightAlertPlatformEvaluateWorkflow(PostHogWorkflow):
         # A record's investigation claims and inbox signals, which the batch waits for before it ends.
         self._after_record: list[asyncio.Task[None]] = []
         self._late_charts: dict[str, str] = {}
+        self._one_shadow_start_at_a_time = asyncio.Lock()
         if workflow.patched(_PATCH_READMISSION) and workflow.patched(_PATCH_RECORD_AS_FINISHED):
             return await self._evaluate_and_record_in_rounds(inputs, expires_at)
         if workflow.patched(_PATCH_READMISSION):
@@ -886,12 +893,14 @@ class InsightAlertPlatformEvaluateWorkflow(PostHogWorkflow):
         """Records the waiting outcomes chunk by chunk, and takes each chunk that recorded out of
         `waiting`. A chunk that fails stays for the next poll, unless this is the last chance.
         Returns how many outcomes it recorded."""
-        outcomes = tuple(outcome for evaluation in waiting for outcome in evaluation.outcomes)
+        outcomes, shadows = without_shadow_requests(
+            inputs.batch_key.team_id, tuple(outcome for evaluation in waiting for outcome in evaluation.outcomes)
+        )
         deliveries = tuple(delivery for evaluation in waiting for delivery in evaluation.deliveries)
         recorded = 0
         for chunk in outcome_chunks(outcomes) if outcomes else []:
             try:
-                await self._record_chunk(inputs, chunk, deliveries)
+                await self._record_chunk(inputs, chunk, deliveries, shadows)
             except ActivityError:
                 if last_chance:
                     raise
@@ -910,12 +919,14 @@ class InsightAlertPlatformEvaluateWorkflow(PostHogWorkflow):
         self, inputs: SourceEvaluationInputs, evaluations: list[SourceBatchEvaluation], *, chunked: bool
     ) -> int:
         """Records the outcomes, then starts their deliveries. Returns how many outcomes it recorded."""
-        outcomes = tuple(outcome for evaluation in evaluations for outcome in evaluation.outcomes)
+        outcomes, shadows = without_shadow_requests(
+            inputs.batch_key.team_id, tuple(outcome for evaluation in evaluations for outcome in evaluation.outcomes)
+        )
         if not outcomes:
             return 0
         deliveries = tuple(delivery for evaluation in evaluations for delivery in evaluation.deliveries)
         for chunk in outcome_chunks(outcomes) if chunked else [outcomes]:
-            await self._record_chunk(inputs, chunk, deliveries)
+            await self._record_chunk(inputs, chunk, deliveries, shadows)
         return len(outcomes)
 
     async def _record_chunk(
@@ -923,6 +934,7 @@ class InsightAlertPlatformEvaluateWorkflow(PostHogWorkflow):
         inputs: SourceEvaluationInputs,
         chunk: tuple[PlatformAlertOutcome, ...],
         deliveries: tuple[AlertDeliveryRequest, ...],
+        shadows: tuple[SeriesValuesShadowInputs, ...],
     ) -> None:
         # Each check's result fits a payload on its own, but the batch's together may not. A chunk's
         # deliveries start after its own record, so a later chunk that fails cannot strand them.
@@ -954,6 +966,10 @@ class InsightAlertPlatformEvaluateWorkflow(PostHogWorkflow):
         if workflow.patched(_PATCH_FIRING_SIGNALS) and signals:
             # Beside the claim and inside its share of the budget, so a slow send holds back nothing.
             self._after_record.append(asyncio.create_task(self._emit_firing_signals(signals)))
+        recorded_shadows = tuple(shadow for shadow in shadows if shadow.configuration_id in recorded)
+        if recorded_shadows:
+            # A task, so starting them holds back neither the next record nor the next round.
+            self._after_record.append(asyncio.create_task(self._start_series_values_shadows(recorded_shadows)))
 
     async def _emit_firing_signals(self, requests: tuple[FiringSignalRequest, ...]) -> None:
         try:
@@ -1012,6 +1028,23 @@ class InsightAlertPlatformEvaluateWorkflow(PostHogWorkflow):
                 id=f"{LATE_CHART_WORKFLOW}-{late.deliveries[0].configuration_id}-{late.deliveries[0].evaluation_key}",
                 parent_close_policy=workflow.ParentClosePolicy.ABANDON,
                 execution_timeout=late_chart_execution_timeout(late),
+            )
+        except WorkflowAlreadyStartedError:
+            pass
+
+    async def _start_series_values_shadows(self, shadows: tuple[SeriesValuesShadowInputs, ...]) -> None:
+        for shadow in shadows:
+            async with self._one_shadow_start_at_a_time:
+                await self._start_series_values_shadow(shadow)
+
+    async def _start_series_values_shadow(self, shadow: SeriesValuesShadowInputs) -> None:
+        try:
+            await workflow.start_child_workflow(
+                SERIES_VALUES_SHADOW_WORKFLOW,
+                shadow,
+                id=f"{SERIES_VALUES_SHADOW_WORKFLOW}-{shadow.configuration_id}-{shadow.evaluation_key}",
+                parent_close_policy=workflow.ParentClosePolicy.ABANDON,
+                execution_timeout=SHADOW_EXECUTION_TIMEOUT,
             )
         except WorkflowAlreadyStartedError:
             pass

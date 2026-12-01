@@ -1,10 +1,16 @@
+import time_machine
+from unittest.mock import patch
+
 from parameterized import parameterized
 from requests.exceptions import HTTPError
 
 from products.warehouse_sources.sources.sdk import RESTClientRetryableError
 from products.warehouse_sources.sources.sdk.testing import RecordedRequest, ScriptedResponse, SourceDriver, always
+from products.warehouse_sources.sources.shortio import shortio
 from products.warehouse_sources.sources.shortio._config import ShortioSourceConfig
 from products.warehouse_sources.sources.shortio.shortio import (
+    CLICKS_PAGE_SIZE,
+    CLICKS_START_DATE,
     DOMAIN_TOP_DIMENSIONS,
     SHORTIO_BASE_URL,
     TOP_DIMENSIONS,
@@ -141,6 +147,7 @@ class TestShortioSource:
             )
             assert result.rows == [{"domain_id": 1, "link_id": "lnk_b", "x": "2026-01-01T00:00:00Z", "y": 12}]
 
+    @time_machine.travel("2026-02-01T00:00:00Z", tick=False)
     def test_last_clicks_paginate_and_reset_for_each_domain(self) -> None:
         result = _driver().run(
             "last_clicks",
@@ -155,16 +162,23 @@ class TestShortioSource:
 
         assert result.raised is None
         assert [row["domain_id"] for row in result.rows] == [1, 1]
+        period = {
+            "period": "custom",
+            "startDate": CLICKS_START_DATE,
+            "endDate": "2026-02-01T00:00:00.000Z",
+            "tz": "UTC",
+            "limit": CLICKS_PAGE_SIZE,
+        }
         assert [request.json() for request in result.requests[1:]] == [
-            {"period": "total", "tz": "UTC", "limit": 30},
-            {"period": "total", "tz": "UTC", "limit": 30, "beforeDate": "2026-01-02T00:00:00Z"},
-            {"period": "total", "tz": "UTC", "limit": 30, "beforeDate": "2026-01-01T00:00:00Z"},
-            {"period": "total", "tz": "UTC", "limit": 30},
+            period,
+            {**period, "beforeDate": "2026-01-02T00:00:00Z"},
+            {**period, "beforeDate": "2026-01-01T00:00:00Z"},
+            period,
         ]
         assert result.committed_states
         assert result.completed_state is None
 
-    @parameterized.expand([(30,), (60,)])
+    @parameterized.expand([(CLICKS_PAGE_SIZE,), (CLICKS_PAGE_SIZE * 2,)])
     def test_last_clicks_resume_before_date(self, limit: int) -> None:
         result = _driver().run(
             "last_clicks",
@@ -184,13 +198,14 @@ class TestShortioSource:
     @parameterized.expand([(0, False), (10, False), (0, True), (10, True)])
     def test_last_clicks_preserve_clicks_sharing_page_boundary(self, newer_count: int, inclusive: bool) -> None:
         newer = [{"dt": "2026-01-02T00:00:00Z", "path": "/newer"} for _ in range(newer_count)]
-        boundary = [{"dt": "2026-01-01T00:00:00Z", "path": "/same"} for _ in range(31)]
+        boundary = [{"dt": "2026-01-01T00:00:00Z", "path": "/same"} for _ in range(CLICKS_PAGE_SIZE + 1)]
 
         def respond(request: RecordedRequest) -> ScriptedResponse:
             if request.path == "/api/domains":
                 return ScriptedResponse(json=[{"id": 1}])
             body = request.json()
-            before_date = body.get("beforeDate")
+            # Short.io ignores the cursor under the "total" period.
+            before_date = body.get("beforeDate") if body["period"] != "total" else None
             rows = [
                 row
                 for row in newer + boundary
@@ -205,7 +220,24 @@ class TestShortioSource:
 
         assert result.raised is None
         assert result.rows == [{**row, "domain_id": 1} for row in newer + boundary]
-        assert any(request.json()["limit"] == 60 for request in result.requests[1:])
+        assert any(request.json()["limit"] == CLICKS_PAGE_SIZE * 2 for request in result.requests[1:])
+
+    def test_last_clicks_stop_at_page_cap(self) -> None:
+        clicks = [{"dt": f"2026-01-0{day}T00:00:00Z", "path": "/a"} for day in (3, 2, 1)]
+
+        def respond(request: RecordedRequest) -> ScriptedResponse:
+            if request.path == "/api/domains":
+                return ScriptedResponse(json=[{"id": 1}])
+            before_date = request.json().get("beforeDate")
+            return ScriptedResponse(json=[row for row in clicks if before_date is None or row["dt"] < before_date][:1])
+
+        with patch.object(shortio, "MAX_CLICK_PAGES", 2):
+            result = _driver().run("last_clicks", respond)
+
+        assert result.raised is None
+        assert [row["dt"] for row in result.rows] == ["2026-01-03T00:00:00Z", "2026-01-02T00:00:00Z"]
+        assert len(result.requests) == 3
+        assert result.completed_state is None
 
     @parameterized.expand([(False,), (True,)])
     def test_last_clicks_reject_unsafe_pagination(self, oversized_group: bool) -> None:
