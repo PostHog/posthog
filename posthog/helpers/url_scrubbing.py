@@ -75,6 +75,7 @@ _NESTED_USER_INFO = re.compile(r"(\b[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2})[^/\\?
 _ENCODED_URL = re.compile(r"[A-Za-z][A-Za-z0-9+.-]{0,31}%3[Aa]%2[Ff]%2[Ff]")
 _WHITESPACE = re.compile(r"\s")
 _CLOSING_QUOTE_FOLLOWER = re.compile(r"[\s,;)\]}>\"]|\Z")
+_JOINED_URL = re.compile(r",(?=[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2})")
 _AUTHORITY_ENDED = re.compile(r"[^:]*:[/\\]{2}[^/\\?#]*[/\\?#]")
 _ANSI_RESET = "\x1b[0m"
 _MAX_NESTED_URLS = 4
@@ -238,9 +239,9 @@ def _ends_in_credential(url: str) -> bool:
 def _scrub_url(text: str, in_text: bool, nesting: int = 0) -> str:
     before_fragment, hash_sign, fragment = _strip_user_info(text).partition("#")
     head, separator, query = before_fragment.partition("?")
-    scrubbed = _NESTED_USER_INFO.sub(r"\1", head) + separator + _redact_credential_params(query, nesting)
+    scrubbed = _NESTED_USER_INFO.sub(r"\1", head) + separator + _redact_credential_params(query, nesting, in_text)
     if in_text and hash_sign:
-        scrubbed += hash_sign + _redact_credential_params(fragment, nesting)
+        scrubbed += hash_sign + _redact_credential_params(fragment, nesting, in_text)
     return _redact_secret_shapes(scrubbed, _any_token)
 
 
@@ -312,14 +313,14 @@ def _strip_user_info(text: str) -> str:
     return text if at < 0 else text[:start] + text[at + 1 :]
 
 
-def _redact_credential_params(params: str, nesting: int) -> str:
+def _redact_credential_params(params: str, nesting: int, in_text: bool) -> str:
     if not params:
         return params
     params = _NESTED_USER_INFO.sub(r"\1", params)
-    return "&".join(_redact_field(field, nesting) for field in params.split("&"))
+    return "&".join(_redact_field(field, nesting, in_text) for field in params.split("&"))
 
 
-def _redact_field(field: str, nesting: int) -> str:
+def _redact_field(field: str, nesting: int, in_text: bool) -> str:
     parts = []
     position = 0
     equals = field.find("=")
@@ -339,7 +340,11 @@ def _redact_field(field: str, nesting: int) -> str:
         name = field[position:equals]
         if _is_credential_name(name):
             parts.append(f"{name}={REDACTED}")
-            break
+            joined = _JOINED_URL.search(field, equals + 1) if in_text else None
+            if joined is None:
+                break
+            position = joined.start()
+            continue
         value_start = equals + 1
         if _ENCODED_URL.match(field, value_start):
             parts += [field[position:value_start], _scrub_encoded_url(field[value_start:], nesting)]

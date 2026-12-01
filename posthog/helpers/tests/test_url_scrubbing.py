@@ -382,6 +382,16 @@ class TestScrubUrlForLogs(SimpleTestCase):
                 "GET https://example.com/a',b?token=[REDACTED] failed",
             ),
             (
+                "credential_then_comma_joined_url",
+                "hosts https://a.example.com/?token=fake,https://u:pw@b.example.com/?event=signup done",
+                "hosts https://a.example.com/?token=[REDACTED],https://b.example.com/?event=signup done",
+            ),
+            (
+                "comma_inside_credential_value",
+                "GET https://example.com/?token=fake,part&page=2 failed",
+                "GET https://example.com/?token=[REDACTED]&page=2 failed",
+            ),
+            (
                 "quoted_credential_url_then_fields",
                 "url='https://example.com/?token=fake',status=failed",
                 "url='https://example.com/?token=[REDACTED]',status=failed",
