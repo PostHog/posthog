@@ -619,7 +619,6 @@ class TestPullRequestEndpointsWarehouse(_EndpointsWarehouseMixin, BaseTest):
                 _run_row(9402, "Deploy", "sha80", "completed", None, _ago(1), _ago(1), pr_number=80),
                 _run_row(9403, "Build", "sha80", "in_progress", None, _ago(0), _ago(0), pr_number=80),
                 _run_row(9410, "CI", "sha81", "completed", "success", _ago(3), _ago(3), pr_number=81),
-                # The webhook that settles this run never arrived, so the row stopped reporting.
                 _run_row(9411, "Lint", "sha81", "in_progress", None, _ago(3), _ago(3), pr_number=81),
             ],
         )

@@ -164,7 +164,6 @@ def gate_attempts_sql(
             r.head_branch AS attempt,
             min(r.run_started_at) AS started_at,
             max(r.updated_at) AS completed_at,
-            -- A run with no update time gives the attempt no known end, so it keeps the attempt open.
             countIf({run_pending_expr("r.status", "r.stopped_reporting")} OR r.updated_at IS NULL) AS unfinished,
             max({failed}) AS failed,
             any(pr.merged_at) AS merged_at
