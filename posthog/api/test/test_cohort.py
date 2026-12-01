@@ -3232,6 +3232,23 @@ email@example.org,
         self.assertEqual(response.status_code, 200, response.json())
         self.assertEqual(len(response.json()["results"]), 1, response)
 
+    @parameterized.expand(
+        [
+            ("without_query_read", ["cohort:read", "person:read"], 403),
+            ("with_query_read", ["cohort:read", "person:read", "query:read"], 200),
+        ]
+    )
+    def test_hogql_property_filter_needs_query_read_scope(self, _name: str, scopes: list[str], expected_status: int):
+        cohort = Cohort.objects.create(team=self.team, is_static=True)
+        key = self.create_personal_api_key_with_scopes(scopes)
+        properties = json.dumps([{"type": "hogql", "key": "1 = 1"}])
+
+        response = self.client.get(
+            f"/api/cohort/{cohort.pk}/persons", {"properties": properties}, headers={"authorization": f"Bearer {key}"}
+        )
+
+        self.assertEqual(response.status_code, expected_status, response.content)
+
     def test_filter_by_cohort_prop_from_clickhouse(self):
         for i in range(5):
             _create_person(
@@ -7418,6 +7435,25 @@ email@example.org,
         response = self.client.get(f"/api/projects/{self.team.id}/cohorts/{cohort.id}/calculation_history/?{query}")
 
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_calculation_history_returns_recorded_queries(self) -> None:
+        cohort = Cohort.objects.create(team=self.team, name="Test Cohort")
+        recorded_queries = [{"query": "SELECT 1", "query_id": "q-1", "query_ms": 12}]
+        CohortCalculationHistory.objects.create(
+            cohort=cohort,
+            team=self.team,
+            filters={},
+            started_at=timezone.now() - timedelta(hours=1),
+            queries=recorded_queries,
+        )
+        CohortCalculationHistory.objects.create(
+            cohort=cohort, team=self.team, filters={}, started_at=timezone.now() - timedelta(hours=2), queries=None
+        )
+
+        response = self.client.get(f"/api/projects/{self.team.id}/cohorts/{cohort.id}/calculation_history/")
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual([row["queries"] for row in response.json()["results"]], [recorded_queries, None])
 
     def test_cohort_last_error_message_clears_after_subsequent_success(self):
         """Test that a subsequent completed successful calculation clears last_error_message in detail, list, and fallback paths"""

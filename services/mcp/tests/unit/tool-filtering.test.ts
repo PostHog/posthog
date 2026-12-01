@@ -1150,6 +1150,7 @@ describe('Tool Filtering - Feature Flags', () => {
             'workflows-email-activity',
             'scout-trials',
             'scout-scratchpad-discard-mcp',
+            'scout-config-retrieve-mcp',
             'signals-report-monitoring',
             'inbox-report-actions-mcp',
             'inbox-reports-create-mcp',
@@ -1182,9 +1183,11 @@ describe('Tool Filtering - Feature Flags', () => {
             'platform-alerts-source-warehouse',
             'dwh-custom-source-ai-builder',
             'workflows-bulk-suppressions-mcp',
+            'data-warehouse-rename-saved-view',
             'signals-source-filters',
             'error-tracking-issue-tags',
             'inbox-plan-edits-mcp',
+            'scout-send-message',
         ]
         expect(allFlags).toEqual(expect.arrayContaining(branchFlags))
         // The flags branches add are asserted on the line above and held out of the list and
@@ -1207,7 +1210,6 @@ describe('Tool Filtering - Feature Flags', () => {
                 'product-business-knowledge',
                 'field-notes',
                 'mcp-analytics-intent-routing',
-                'metrics',
                 'engineering-analytics',
                 'web-analytics-path-cleaning-suggestions',
                 'stamphog',
@@ -1234,7 +1236,7 @@ describe('Tool Filtering - Feature Flags', () => {
         expect(flags).toContain('ai-observability-composite-validation')
         expect(allFlags).not.toContain('dashboard-widgets')
         expect(allFlags).not.toContain('self-driving-usage-mcp')
-        expect(flags).toHaveLength(39)
+        expect(flags).toHaveLength(38)
     })
 
     it('keeps human and task context wiki tools on separate scopes', () => {

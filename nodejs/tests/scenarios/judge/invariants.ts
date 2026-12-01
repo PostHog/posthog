@@ -323,18 +323,27 @@ export const bouncedSuppressed: InvariantDefinition = {
     },
 }
 
+export const truthGapOf = (truth: readonly TruthRecord[], truthFrom: number): string | undefined => {
+    const gap = truth.findIndex(({ seq }, i) => seq !== truthFrom + i + 1)
+    return gap < 0 ? undefined : `the truth skips from seq ${truth[gap - 1]?.seq ?? truthFrom} to ${truth[gap].seq}`
+}
+
 const runOf = (unitId: string): string => unitId.slice(0, unitId.lastIndexOf('-'))
 
-function unjudgedNoLoss({ journal, truth, boundary }: JudgeEvidence): string | undefined {
+export function unjudgedNoLossOf(
+    journal: readonly JournalEntry[],
+    truth: readonly TruthRecord[],
+    boundary: Pick<RunBoundary, 'truthFrom' | 'unread' | 'unsettled' | 'unobserved'>
+): string | undefined {
     if (boundary.unread !== undefined) {
         return `the truth could not be read: ${boundary.unread}`
     }
     if (boundary.unsettled !== undefined) {
         return boundary.unsettled
     }
-    const gap = truth.findIndex(({ seq }, i) => seq !== boundary.truthFrom + i + 1)
-    if (gap >= 0) {
-        return `the truth skips from seq ${truth[gap - 1]?.seq ?? boundary.truthFrom} to ${truth[gap].seq}`
+    const gap = truthGapOf(truth, boundary.truthFrom)
+    if (gap !== undefined) {
+        return gap
     }
     if (boundary.unobserved.length > 0) {
         return boundary.unobserved.join('; ')
@@ -440,7 +449,7 @@ export const noLoss: InvariantDefinition = {
                 `the run reached no recovery horizon: the last convergence read failed: ${horizon.unread}`
             )
         }
-        const unjudged = unjudgedNoLoss(evidence)
+        const unjudged = unjudgedNoLossOf(evidence.journal, evidence.truth, evidence.boundary)
         if (unjudged !== undefined) {
             return unjudgedOf(unjudged)
         }

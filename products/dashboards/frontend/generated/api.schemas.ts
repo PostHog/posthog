@@ -312,6 +312,191 @@ export interface CopyDashboardTemplateApi {
 }
 
 /**
+ * * `native` - Native
+ * * `builtin` - Built-in
+ * * `iac` - Infrastructure as code
+ */
+export type BoardManagedByEnumApi = (typeof BoardManagedByEnumApi)[keyof typeof BoardManagedByEnumApi]
+
+export const BoardManagedByEnumApi = {
+    Native: 'native',
+    Builtin: 'builtin',
+    Iac: 'iac',
+} as const
+
+export interface BoardSummaryApi {
+    /** The board's row id. Object access rules on the `dashboard` resource use it. */
+    id: string
+    /** Identifier of the board in URLs. Unique among the project's live boards. */
+    uid: string
+    /** The document's `title` when it was last saved. */
+    title: string
+    /** The document's `tags` when it was last saved. */
+    tags: string[]
+    /** The document's `folder`: folder titles separated by `/`. Empty for the top level. */
+    folder: string
+    /** Counts saves: starts at 1, and each save adds 1. Send it as `base_version` to refuse a save over a newer one. Not the document's schema version, which is `spec.version`. */
+    version: number
+    /** `native` boards are saved through this API. Other boards are read-only here.
+     *
+     * * `native` - Native
+     * * `builtin` - Built-in
+     * * `iac` - Infrastructure as code */
+    managed_by: BoardManagedByEnumApi
+    /**
+     * The template the board was made from, or null.
+     * @nullable
+     */
+    template_id: string | null
+    /**
+     * The version of `template_id` the board was made from, or null.
+     * @nullable
+     */
+    template_version: number | null
+    /** When the board was first saved. */
+    created_at: string
+    /**
+     * ID of the user who created the board.
+     * @nullable
+     */
+    created_by_id: number | null
+    /** When the board was last saved. */
+    last_modified_at: string
+    /**
+     * ID of the user who last saved the board.
+     * @nullable
+     */
+    last_modified_by_id: number | null
+}
+
+export interface PaginatedBoardSummaryListApi {
+    count: number
+    /** @nullable */
+    next?: string | null
+    /** @nullable */
+    previous?: string | null
+    results: BoardSummaryApi[]
+}
+
+/**
+ * The board document, at most 1000000 bytes. `version` is its schema version, currently 2. It is upgraded to the current schema version before it is saved. Tiles are not checked, so a broken tile shows as an error tile, and unknown fields are kept.
+ */
+export type BoardCreateApiSpec = { [key: string]: unknown }
+
+export interface BoardCreateApi {
+    /** The board document, at most 1000000 bytes. `version` is its schema version, currently 2. It is upgraded to the current schema version before it is saved. Tiles are not checked, so a broken tile shows as an error tile, and unknown fields are kept. */
+    spec: BoardCreateApiSpec
+}
+
+/**
+ * The whole board document, upgraded to the current schema version.
+ */
+export type BoardDetailApiSpec = { [key: string]: unknown }
+
+export interface BoardDetailApi {
+    /** The board's row id. Object access rules on the `dashboard` resource use it. */
+    id: string
+    /** Identifier of the board in URLs. Unique among the project's live boards. */
+    uid: string
+    /** The document's `title` when it was last saved. */
+    title: string
+    /** The document's `tags` when it was last saved. */
+    tags: string[]
+    /** The document's `folder`: folder titles separated by `/`. Empty for the top level. */
+    folder: string
+    /** Counts saves: starts at 1, and each save adds 1. Send it as `base_version` to refuse a save over a newer one. Not the document's schema version, which is `spec.version`. */
+    version: number
+    /** `native` boards are saved through this API. Other boards are read-only here.
+     *
+     * * `native` - Native
+     * * `builtin` - Built-in
+     * * `iac` - Infrastructure as code */
+    managed_by: BoardManagedByEnumApi
+    /**
+     * The template the board was made from, or null.
+     * @nullable
+     */
+    template_id: string | null
+    /**
+     * The version of `template_id` the board was made from, or null.
+     * @nullable
+     */
+    template_version: number | null
+    /** When the board was first saved. */
+    created_at: string
+    /**
+     * ID of the user who created the board.
+     * @nullable
+     */
+    created_by_id: number | null
+    /** When the board was last saved. */
+    last_modified_at: string
+    /**
+     * ID of the user who last saved the board.
+     * @nullable
+     */
+    last_modified_by_id: number | null
+    /** The whole board document, upgraded to the current schema version. */
+    spec: BoardDetailApiSpec
+}
+
+/**
+ * The board document, at most 1000000 bytes. `version` is its schema version, currently 2. It is upgraded to the current schema version before it is saved. Tiles are not checked, so a broken tile shows as an error tile, and unknown fields are kept.
+ */
+export type BoardUpdateApiSpec = { [key: string]: unknown }
+
+export interface BoardUpdateApi {
+    /** The board document, at most 1000000 bytes. `version` is its schema version, currently 2. It is upgraded to the current schema version before it is saved. Tiles are not checked, so a broken tile shows as an error tile, and unknown fields are kept. */
+    spec: BoardUpdateApiSpec
+    /**
+     * A note on what changed, kept in the history.
+     * @maxLength 1000
+     */
+    message?: string
+    /**
+     * The `version` this save is based on. When the board is at another version, nothing is saved and the response is a 409. Leave it out to save over any version.
+     * @minimum 1
+     */
+    base_version?: number
+}
+
+export interface BoardRestoreApi {
+    /**
+     * The saved version whose document to restore.
+     * @minimum 1
+     */
+    version: number
+    /**
+     * The `version` this restore is based on. A board at another version answers 409.
+     * @minimum 1
+     */
+    base_version?: number
+}
+
+export interface BoardVersionApi {
+    /** The board's `version` after this save. */
+    version: number
+    /** A note on what the save changed. Often empty. */
+    message: string
+    /** When this version was saved. */
+    created_at: string
+    /**
+     * ID of the user who saved this version.
+     * @nullable
+     */
+    created_by_id: number | null
+}
+
+export interface PaginatedBoardVersionListApi {
+    count: number
+    /** @nullable */
+    next?: string | null
+    /** @nullable */
+    previous?: string | null
+    results: BoardVersionApi[]
+}
+
+/**
  * * `query` - Query
  * * `insight` - Insight
  * * `hogql` - HogQL
@@ -5080,6 +5265,8 @@ export interface WebAnalyticsSamplingApi {
 export interface WebAnalyticsQueryModifiersApi {
     /** Serve web overview and stats table queries from the dimensional precompute tables when they hold ready data for the whole date range. Falls back to the normal path otherwise. */
     useDimensionalTables?: boolean | null
+    /** Serve the Page, Entry page and Exit page breakdowns from the dimensional tables by first picking the paths with the most views, then computing the metrics for those paths only. Unset, a per-project flag decides. */
+    useDimensionalTopKPaths?: boolean | null
 }
 
 export interface WebStatsTableQueryApi {
@@ -5690,6 +5877,8 @@ export interface Response8Api {
 }
 
 export interface WebVitalsPathBreakdownResultItemApi {
+    /** Number of `$web_vitals` samples for this metric and page in the period. Unset when served from precomputed buckets. */
+    count?: number | null
     path: string
     value: number
 }
@@ -5948,6 +6137,7 @@ export const IntegrationKindApi = {
     AppleAds: 'apple-ads',
     Postgresql: 'postgresql',
     AwsS3: 'aws-s3',
+    AwsWarehouseSources: 'aws-warehouse-sources',
     AwsRedshift: 'aws-redshift',
     S3Compatible: 's3-compatible',
     Snowflake: 'snowflake',
@@ -6004,7 +6194,23 @@ export const ErrorTrackingIssueStatusApi = {
     Suppressed: 'suppressed',
 } as const
 
+export type ErrorTrackingIssueTagColorApi =
+    (typeof ErrorTrackingIssueTagColorApi)[keyof typeof ErrorTrackingIssueTagColorApi]
+
+export const ErrorTrackingIssueTagColorApi = {
+    Blue: 'blue',
+    Teal: 'teal',
+    Green: 'green',
+    Yellow: 'yellow',
+    Orange: 'orange',
+    Red: 'red',
+    Pink: 'pink',
+    Purple: 'purple',
+} as const
+
 export interface ErrorTrackingIssueTagApi {
+    /** Named color of the tag, or null for a color picked from the label. */
+    color?: ErrorTrackingIssueTagColorApi | null
     /** What the tag means, for a tooltip. */
     description: string
     /** Key of the tag definition. */
@@ -7366,7 +7572,7 @@ export interface ExperimentBreakdownResultApi {
 export type ExperimentWarehouseNativeRowsLeftOutApiExposedWithoutRows = { [key: string]: number } | null
 
 /**
- * Exposure rows whose variant is not one the flag serves, counted by the value seen.
+ * Exposure rows whose variant is not one the flag serves, counted by the value seen. At most the 50 most common values.
  */
 export type ExperimentWarehouseNativeRowsLeftOutApiUnknownVariants = { [key: string]: number } | null
 
@@ -7375,7 +7581,9 @@ export interface ExperimentWarehouseNativeRowsLeftOutApi {
     empty_id?: number | null
     /** Exposed entities with no row of the metric query that counted, by variant. */
     exposed_without_rows?: ExperimentWarehouseNativeRowsLeftOutApiExposedWithoutRows
-    /** Exposure rows whose variant is not one the flag serves, counted by the value seen. */
+    /** Exposure rows whose variant is not one the flag serves, in total, including the values that `unknown_variants` leaves out. */
+    unknown_variant_rows?: number | null
+    /** Exposure rows whose variant is not one the flag serves, counted by the value seen. At most the 50 most common values. */
     unknown_variants?: ExperimentWarehouseNativeRowsLeftOutApiUnknownVariants
 }
 
@@ -8066,6 +8274,8 @@ export interface WebVitalsPathBreakdownQueryApi {
     interval?: IntervalTypeApi | null
     kind?: 'WebVitalsPathBreakdownQuery'
     metric: WebVitalsMetricApi
+    /** Drop pages with fewer samples than this in the period, so a page with a handful of slow loads does not outrank a busy page with a real problem. No floor when omitted. */
+    minSamples?: number | null
     /** Modifiers used when performing the query */
     modifiers?: HogQLQueryModifiersApi | null
     orderBy?: (WebAnalyticsOrderByFieldsApi | WebAnalyticsOrderByDirectionApi)[] | null
@@ -10485,6 +10695,11 @@ export interface FrameMetaApi {
     date_to: string | null
     /** Whether the frame is the compared period. Its dates are that period's dates. */
     previous: boolean
+    /**
+     * A Metric tile's number for the whole period, which summing the values can't always give. Null or absent for other displays.
+     * @nullable
+     */
+    total?: number | null
 }
 
 /**
@@ -11865,6 +12080,30 @@ export const DashboardTemplatesListScope = {
     Organization: 'organization',
     Team: 'team',
 } as const
+
+export type DashboardV2BoardsListParams = {
+    /**
+     * Number of results to return per page.
+     * @maximum 1000
+     */
+    limit?: number
+    /**
+     * The initial index from which to return the results.
+     */
+    offset?: number
+}
+
+export type DashboardV2BoardsVersionsListParams = {
+    /**
+     * Number of results to return per page.
+     * @maximum 1000
+     */
+    limit?: number
+    /**
+     * The initial index from which to return the results.
+     */
+    offset?: number
+}
 
 export type DashboardsListParams = {
     /**

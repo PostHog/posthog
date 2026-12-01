@@ -80,8 +80,8 @@ def _child_params(
     db_incremental_field_last_value: Any,
 ) -> dict[str, Any]:
     params = _account_params(account_id)
-    if endpoint == "elastigroup_costs":
-        # `costs/detailed` requires fromDate/toDate on every request and its rows carry no
+    if endpoint in ("elastigroup_costs", "stateful_node_costs"):
+        # Both cost endpoints require fromDate/toDate on every request and their rows carry no
         # per-row timestamp to track a real watermark from, so this is always a fixed rolling
         # window rather than an incremental cursor (see settings.py).
         params.update({"fromDate": _cost_window_start(), "toDate": _cost_window_end()})
