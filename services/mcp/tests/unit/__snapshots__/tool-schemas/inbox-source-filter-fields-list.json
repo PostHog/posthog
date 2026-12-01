@@ -1,0 +1,18 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+        "source_product": {
+            "description": "List one source by its product, for example `linear`. Send it with `source_type`. Without both, the response lists the project's configured sources.",
+            "maxLength": 100,
+            "minLength": 1,
+            "type": "string"
+        },
+        "source_type": {
+            "description": "Type of the one source to list, for example `issue`. Send it with `source_product`.",
+            "maxLength": 100,
+            "minLength": 1,
+            "type": "string"
+        }
+    },
+    "type": "object"
+}

@@ -13724,6 +13724,76 @@ export interface SourceFilterCatalogListApi {
     results: SourceFilterCatalogApi[]
 }
 
+/**
+ * * `string` - string
+ * * `integer` - integer
+ * * `float` - float
+ * * `decimal` - decimal
+ * * `boolean` - boolean
+ * * `datetime` - datetime
+ * * `date` - date
+ * * `array` - array
+ * * `json` - json
+ * * `unknown` - unknown
+ */
+export type SourceFilterFieldTypeEnumApi =
+    (typeof SourceFilterFieldTypeEnumApi)[keyof typeof SourceFilterFieldTypeEnumApi]
+
+export const SourceFilterFieldTypeEnumApi = {
+    String: 'string',
+    Integer: 'integer',
+    Float: 'float',
+    Decimal: 'decimal',
+    Boolean: 'boolean',
+    Datetime: 'datetime',
+    Date: 'date',
+    Array: 'array',
+    Json: 'json',
+    Unknown: 'unknown',
+} as const
+
+export interface SourceFilterFieldApi {
+    /** Name to use as the `key` of a `data_warehouse` property, or inside a `hogql` expression. */
+    name: string
+    /** Type of the value. `json` is a JSON string: read inside it with a dotted key such as `state.type`, or with a JSON function. `unknown` when the type cannot be read, for example before the source has synced.
+     *
+     * * `string` - string
+     * * `integer` - integer
+     * * `float` - float
+     * * `decimal` - decimal
+     * * `boolean` - boolean
+     * * `datetime` - datetime
+     * * `date` - date
+     * * `array` - array
+     * * `json` - json
+     * * `unknown` - unknown */
+    type: SourceFilterFieldTypeEnumApi
+    /** True for a field the source reads for every record. It exists before the first sync and on every table. False for a column that only this project's synced tables have. */
+    read_by_source: boolean
+}
+
+export interface FilterableSourceApi {
+    /** Source product the filters apply to, for example `linear`. */
+    source_product: string
+    /** Source type the filters apply to, for example `issue`. */
+    source_type: string
+    /** Names a filter on this source can read. */
+    filter_fields: SourceFilterFieldApi[]
+    /** HogQL expressions that are valid for this source, to use as the `key` of a `hogql` property. */
+    example_expressions: string[]
+    /** Synced warehouse tables the listed columns come from. Empty before the first sync, when only the fields the source reads are known. */
+    tables: string[]
+}
+
+export interface SourceFilterFieldsResponseApi {
+    /** One entry per listed source that takes filters. A source that is missing takes none. */
+    results: FilterableSourceApi[]
+    /** Functions a `hogql` property can call. An expression can also use comparisons, `AND`, `OR`, `NOT`, `IN`, `LIKE` and lambdas. Subqueries, cohorts, aggregates and joined tables are refused. */
+    functions: string[]
+    /** Operators a `data_warehouse` property can use. */
+    operators: string[]
+}
+
 export interface SourceFilterPreviewRequestApi {
     /**
      * Source product of the filter, as listed by `inbox-source-filter-catalogs-list`.
@@ -15492,6 +15562,21 @@ export type SignalsSourceConfigsListParams = {
      * The initial index from which to return the results.
      */
     offset?: number
+}
+
+export type SignalsSourceConfigsFilterFieldsRetrieveParams = {
+    /**
+     * List one source by its product, for example `linear`. Send it with `source_type`. Without both, the response lists the project's configured sources.
+     * @minLength 1
+     * @maxLength 100
+     */
+    source_product?: string
+    /**
+     * Type of the one source to list, for example `issue`. Send it with `source_product`.
+     * @minLength 1
+     * @maxLength 100
+     */
+    source_type?: string
 }
 
 export type SignalsMonthlyUsageParams = {

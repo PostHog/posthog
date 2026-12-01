@@ -388,6 +388,8 @@ from products.signals.backend.serializers import (
     SignalUserAutonomyConfigSerializer,
     SourceFilterCatalogListSerializer,
     SourceFilterExpressionRequestSerializer,
+    SourceFilterFieldsQuerySerializer,
+    SourceFilterFieldsResponseSerializer,
     SourceFilterPreviewRequestSerializer,
     SourceFilterPreviewResponseSerializer,
     SourceFilterValidateResponseSerializer,
@@ -404,8 +406,10 @@ from products.signals.backend.slack_notification_targets import (
     saved_notification_integration,
     validate_slack_notification_target,
 )
+from products.signals.backend.source_filter_fields import filterable_sources
+from products.signals.backend.source_filter_guard import COLUMN_OPERATORS, SOURCE_FILTER_FUNCTIONS
 from products.signals.backend.source_filter_preview import preview_source_filter, preview_supported
-from products.signals.backend.source_filters import validate_source_filter, writable_sources
+from products.signals.backend.source_filters import SourceKey, validate_source_filter, writable_sources
 from products.signals.backend.source_issues import source_issues_by_report
 from products.signals.backend.source_suggestions import current_source_suggestion
 from products.signals.backend.spend_reporting import SpendReporting
@@ -771,6 +775,46 @@ class SignalSourceConfigViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
             for source in writable_sources(str(self.team.organization_id))
         ]
         return Response(SourceFilterCatalogListSerializer({"results": catalogs}).data)
+
+    @validated_request(
+        query_serializer=SourceFilterFieldsQuerySerializer,
+        responses={200: OpenApiResponse(response=SourceFilterFieldsResponseSerializer)},
+        summary="List source filter fields",
+        description=(
+            "List what the filters of each source can read: the fields the source reads from its records, and the "
+            "columns of its synced warehouse tables that you can read. Filters are saved in a source config's "
+            "`config.filters` and exclude records before any AI processing. Lists the project's configured sources, "
+            "or the one source named by `source_product` and `source_type`."
+        ),
+    )
+    @action(
+        detail=False,
+        methods=["get"],
+        url_path="filter_fields",
+        # The response names warehouse columns, so the caller needs the query read scope too.
+        required_scopes=["inbox:read", "query:read"],
+        pagination_class=None,
+    )
+    def filter_fields(self, request: ValidatedRequest, **kwargs: Any) -> Response:
+        query = request.validated_query_data
+        if "source_product" in query:
+            identities = [SourceKey(source_product=query["source_product"], source_type=query["source_type"])]
+        else:
+            identities = [
+                SourceKey(source_product=source_product, source_type=source_type)
+                for source_product, source_type in SignalSourceConfig.objects.filter(team_id=self.team.pk).values_list(
+                    "source_product", "source_type"
+                )
+            ]
+        user = request.user
+        sources = filterable_sources(
+            team=self.team, user=user if isinstance(user, User) else None, identities=identities
+        )
+        return Response(
+            SourceFilterFieldsResponseSerializer(
+                {"results": sources, "functions": SOURCE_FILTER_FUNCTIONS, "operators": sorted(COLUMN_OPERATORS)}
+            ).data
+        )
 
     @validated_request(
         request_serializer=SourceFilterPreviewRequestSerializer,

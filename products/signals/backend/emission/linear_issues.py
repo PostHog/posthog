@@ -148,6 +148,11 @@ LINEAR_ISSUES_CONFIG = SignalSourceTableConfig(
     scope_config_key=SCOPE_CONFIG_KEYS[(SignalSourceProduct.LINEAR, SignalSourceType.ISSUE)],
     max_records=1000,
     cursor_id_field="id",
+    filter_examples=(
+        "priority IN (1, 2)",
+        "JSONExtractString(state, 'type') IN ('triage', 'unstarted')",
+        "NOT arrayExists(label -> JSONExtractString(label, 'name') = 'internal', JSONExtractArrayRaw(labels, 'nodes'))",
+    ),
     first_sync_lookback_days=1,  # 24 hours
     actionability_prompt=LINEAR_ACTIONABILITY_PROMPT,
     summarization_prompt=LINEAR_SUMMARIZATION_PROMPT,

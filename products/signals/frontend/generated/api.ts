@@ -208,12 +208,14 @@ import type {
     SignalsScoutRunsRecentEmissionsParams,
     SignalsScoutRunsRecentPerScoutParams,
     SignalsScoutScratchpadSearchParams,
+    SignalsSourceConfigsFilterFieldsRetrieveParams,
     SignalsSourceConfigsListParams,
     SlackChannelScoutCreateApi,
     SlackChannelScoutCreateResponseApi,
     SlackScoutChannelSourcesApi,
     SourceFilterCatalogListApi,
     SourceFilterExpressionRequestApi,
+    SourceFilterFieldsResponseApi,
     SourceFilterPreviewRequestApi,
     SourceFilterPreviewResponseApi,
     SourceFilterValidateResponseApi,
@@ -3892,6 +3894,43 @@ export const signalsSourceConfigsFilterCatalogsRetrieve = async (
         ...options,
         method: 'GET',
     })
+}
+
+export const getSignalsSourceConfigsFilterFieldsRetrieveUrl = (
+    projectId: string,
+    params?: SignalsSourceConfigsFilterFieldsRetrieveParams
+) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/signals/source_configs/filter_fields/?${stringifiedParams}`
+        : `/api/projects/${projectId}/signals/source_configs/filter_fields/`
+}
+
+/**
+ * List what the filters of each source can read: the fields the source reads from its records, and the columns of its synced warehouse tables that you can read. Filters are saved in a source config's `config.filters` and exclude records before any AI processing. Lists the project's configured sources, or the one source named by `source_product` and `source_type`.
+ * @summary List source filter fields
+ */
+export const signalsSourceConfigsFilterFieldsRetrieve = async (
+    projectId: string,
+    params?: SignalsSourceConfigsFilterFieldsRetrieveParams,
+    options?: RequestInit
+): Promise<SourceFilterFieldsResponseApi> => {
+    return apiMutator<SourceFilterFieldsResponseApi>(
+        getSignalsSourceConfigsFilterFieldsRetrieveUrl(projectId, params),
+        {
+            ...options,
+            method: 'GET',
+        }
+    )
 }
 
 export const getSignalsSourceConfigsFilterPreviewCreateUrl = (projectId: string) => {

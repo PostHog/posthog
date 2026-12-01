@@ -106,6 +106,7 @@ from products.signals.backend.report_search import (
 from products.signals.backend.reviewer_rules import ReviewerRules
 from products.signals.backend.scout_harness.tags import slugify_tag
 from products.signals.backend.scout_harness.tools.report import is_self_improvement_title
+from products.signals.backend.source_filter_fields import SourceFilterFieldType
 from products.signals.backend.source_filter_preview import PREVIEW_MAX_CONDITIONS
 from products.signals.backend.source_filters import (
     SourceFilterPreviewStatus,
@@ -765,6 +766,80 @@ class SourceFilterCatalogListSerializer(serializers.Serializer):
         help_text=(
             "One entry per source whose filter this project can set. A source that is missing does not take a filter."
         ),
+    )
+
+
+class SourceFilterFieldsQuerySerializer(serializers.Serializer):
+    source_product = serializers.CharField(
+        required=False,
+        max_length=100,
+        help_text=(
+            "List one source by its product, for example `linear`. Send it with `source_type`. Without both, "
+            "the response lists the project's configured sources."
+        ),
+    )
+    source_type = serializers.CharField(
+        required=False,
+        max_length=100,
+        help_text="Type of the one source to list, for example `issue`. Send it with `source_product`.",
+    )
+
+    def validate(self, attrs: dict) -> dict:
+        if ("source_product" in attrs) != ("source_type" in attrs):
+            raise serializers.ValidationError("Send source_product and source_type together.")
+        return attrs
+
+
+class SourceFilterFieldSerializer(serializers.Serializer):
+    name = serializers.CharField(
+        help_text="Name to use as the `key` of a `data_warehouse` property, or inside a `hogql` expression."
+    )
+    type = serializers.ChoiceField(
+        choices=SourceFilterFieldType.choices,
+        help_text=(
+            "Type of the value. `json` is a JSON string: read inside it with a dotted key such as `state.type`, or "
+            "with a JSON function. `unknown` when the type cannot be read, for example before the source has synced."
+        ),
+    )
+    read_by_source = serializers.BooleanField(
+        help_text=(
+            "True for a field the source reads for every record. It exists before the first sync and on every "
+            "table. False for a column that only this project's synced tables have."
+        )
+    )
+
+
+class FilterableSourceSerializer(serializers.Serializer):
+    source_product = serializers.CharField(help_text="Source product the filters apply to, for example `linear`.")
+    source_type = serializers.CharField(help_text="Source type the filters apply to, for example `issue`.")
+    filter_fields = SourceFilterFieldSerializer(many=True, help_text="Names a filter on this source can read.")
+    example_expressions = serializers.ListField(
+        child=serializers.CharField(),
+        help_text="HogQL expressions that are valid for this source, to use as the `key` of a `hogql` property.",
+    )
+    tables = serializers.ListField(
+        child=serializers.CharField(),
+        help_text=(
+            "Synced warehouse tables the listed columns come from. Empty before the first sync, when only the "
+            "fields the source reads are known."
+        ),
+    )
+
+
+class SourceFilterFieldsResponseSerializer(serializers.Serializer):
+    results = FilterableSourceSerializer(
+        many=True,
+        help_text="One entry per listed source that takes filters. A source that is missing takes none.",
+    )
+    functions = serializers.ListField(
+        child=serializers.CharField(),
+        help_text=(
+            "Functions a `hogql` property can call. An expression can also use comparisons, `AND`, `OR`, `NOT`, "
+            "`IN`, `LIKE` and lambdas. Subqueries, cohorts, aggregates and joined tables are refused."
+        ),
+    )
+    operators = serializers.ListField(
+        child=serializers.CharField(), help_text="Operators a `data_warehouse` property can use."
     )
 
 

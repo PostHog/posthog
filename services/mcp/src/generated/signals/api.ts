@@ -3,7 +3,7 @@
  * MCP service uses these Zod schemas for generated tool handlers.
  * To regenerate: hogli build:openapi
  *
- * PostHog API - MCP 99 enabled ops
+ * PostHog API - MCP 100 enabled ops
  * OpenAPI spec version: 1.0.0
  */
 import * as zod from 'zod'
@@ -6696,6 +6696,39 @@ export const SignalsSourceConfigsFilterCatalogsRetrieveParams = () => zod.object
         .describe(
             "Project ID of the project you're trying to access. To find the ID of the project, make a call to \/api\/projects\/."
         ),
+})
+
+/**
+ * List what the filters of each source can read: the fields the source reads from its records, and the columns of its synced warehouse tables that you can read. Filters are saved in a source config's `config.filters` and exclude records before any AI processing. Lists the project's configured sources, or the one source named by `source_product` and `source_type`.
+ * @summary List source filter fields
+ */
+export const SignalsSourceConfigsFilterFieldsRetrieveParams = () => zod.object({
+    project_id: zod
+        .string()
+        .describe(
+            "Project ID of the project you're trying to access. To find the ID of the project, make a call to \/api\/projects\/."
+        ),
+})
+
+export const signalsSourceConfigsFilterFieldsRetrieveQuerySourceProductMax = 100
+
+export const signalsSourceConfigsFilterFieldsRetrieveQuerySourceTypeMax = 100
+
+export const SignalsSourceConfigsFilterFieldsRetrieveQueryParams = () => zod.object({
+    source_product: zod
+        .string()
+        .min(1)
+        .max(signalsSourceConfigsFilterFieldsRetrieveQuerySourceProductMax)
+        .optional()
+        .describe(
+            "List one source by its product, for example `linear`. Send it with `source_type`. Without both, the response lists the project's configured sources."
+        ),
+    source_type: zod
+        .string()
+        .min(1)
+        .max(signalsSourceConfigsFilterFieldsRetrieveQuerySourceTypeMax)
+        .optional()
+        .describe('Type of the one source to list, for example `issue`. Send it with `source_product`.'),
 })
 
 /**
