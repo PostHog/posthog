@@ -9597,6 +9597,35 @@ export const ChatTypeEnumApi = {
     RecentSignals: 'recent_signals',
 } as const
 
+export interface SlackScoutChatApi {
+    /** Id of the Slack data warehouse source the scout reads. */
+    source_id: string
+    /**
+     * Ids of the channels the scout reads, at most 20. Every channel must already have synced its message table.
+     * @minItems 1
+     * @maxItems 20
+     * @items.maxLength 64
+     */
+    channel_ids: string[]
+    /**
+     * What the person typed in the form's 'What to look for' field, if anything.
+     * @maxLength 4000
+     */
+    steer?: string
+    /**
+     * The scout name the person typed in the form, if any.
+     * @maxLength 200
+     */
+    display_name?: string
+    /**
+     * The schedule picked in the form, as a five-field cron expression. Null for the daily default.
+     * @maxLength 100
+     * @nullable
+     * @pattern ^[0-9*\/,\- ]+$
+     */
+    run_cron_schedule?: string | null
+}
+
 export interface ScoutChatTaskCreateApi {
     /** Which scout chat to start: `author_scout` (guided scout authoring), `fleet_overview` (health of the scout fleet), or `recent_signals` (walk through recently emitted signals). The prompt template is owned server-side.
      *
@@ -9614,6 +9643,8 @@ export interface ScoutChatTaskCreateApi {
      * @maxLength 2000
      */
     user_prompt?: string
+    /** Optional Slack source and channels from the Slack channel scout form. The chat then samples recent messages in those channels, drafts the scout with the user, and creates it with the Slack source as owner. `author_scout` only, and not together with `suggestion_id` or `user_prompt`. */
+    slack_channels?: SlackScoutChatApi
 }
 
 export interface ScoutChatTaskApi {
@@ -13424,10 +13455,20 @@ export interface SlackChannelScoutCreateApi {
      */
     channel_ids: string[]
     /**
-     * What the scout looks for in the messages, in plain words. Blank uses a default focus on bug reports, repeated requests, and complaints.
+     * What the scout looks for in the messages, in plain words. Blank uses a default focus on bug reports, repeated requests, and complaints. Ignored when `instructions` is set.
      * @maxLength 4000
      */
     steer?: string
+    /**
+     * Optional drafted instructions, in markdown, that replace the default 'What to look for' and 'Each run' sections of the scout. Write what to look for in the messages, how to group them, and when to file a report. Do not list the channel tables: the scout text always lists them, and always keeps the rule against copying Slack user ids, names, or emails into a report. Blank uses the default sections.
+     * @maxLength 20000
+     */
+    instructions?: string
+    /**
+     * Optional one-sentence summary of what the scout reports, shown in the scout list. Blank uses a default that names the channels.
+     * @maxLength 1000
+     */
+    description?: string
     /**
      * Optional five-field cron expression evaluated in the project timezone, e.g. '0 9 * * 1-5'. Occurrences must be at least 30 minutes apart. Omit for the daily default.
      * @maxLength 100

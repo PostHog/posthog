@@ -3,7 +3,7 @@
  * MCP service uses these Zod schemas for generated tool handlers.
  * To regenerate: hogli build:openapi
  *
- * PostHog API - MCP 99 enabled ops
+ * PostHog API - MCP 100 enabled ops
  * OpenAPI spec version: 1.0.0
  */
 import * as zod from 'zod'
@@ -5993,6 +5993,73 @@ export const SignalsScoutScratchpadForgetBody = () => zod
         key: zod.string().max(signalsScoutScratchpadForgetBodyKeyMax).describe('Memory key to delete.'),
     })
     .describe('Request body for `forget`.')
+
+/**
+ * Create a scout that reads the messages of the given Slack channels from the data warehouse and files inbox reports about them. By default it reports the problems and requests people raise there; pass `instructions` to set what it reports instead. The scout records the Slack source as its owner, and a scheduled run is skipped when none of the channels has a new message.
+ * @summary Create a Slack channel scout
+ */
+export const SignalsSlackChannelScoutsCreateParams = () => zod.object({
+    project_id: zod
+        .string()
+        .describe(
+            "Project ID of the project you're trying to access. To find the ID of the project, make a call to \/api\/projects\/."
+        ),
+})
+
+export const signalsSlackChannelScoutsCreateBodyDisplayNameMax = 200
+
+export const signalsSlackChannelScoutsCreateBodyChannelIdsItemMax = 64
+
+export const signalsSlackChannelScoutsCreateBodyChannelIdsMax = 20
+
+export const signalsSlackChannelScoutsCreateBodySteerMax = 4000
+
+export const signalsSlackChannelScoutsCreateBodyInstructionsMax = 20000
+
+export const signalsSlackChannelScoutsCreateBodyDescriptionMax = 1000
+
+export const signalsSlackChannelScoutsCreateBodyRunCronScheduleMax = 100
+
+export const SignalsSlackChannelScoutsCreateBody = () => zod.object({
+    display_name: zod
+        .string()
+        .max(signalsSlackChannelScoutsCreateBodyDisplayNameMax)
+        .describe("Name shown wherever people identify this scout. The scout's skill name is generated from it."),
+    source_id: zod.string().describe('Id of the Slack data warehouse source to read.'),
+    channel_ids: zod
+        .array(zod.string().max(signalsSlackChannelScoutsCreateBodyChannelIdsItemMax))
+        .min(1)
+        .max(signalsSlackChannelScoutsCreateBodyChannelIdsMax)
+        .describe('Ids of the channels to read, at most 20. Every channel must already have synced its message table.'),
+    steer: zod
+        .string()
+        .max(signalsSlackChannelScoutsCreateBodySteerMax)
+        .optional()
+        .describe(
+            'What the scout looks for in the messages, in plain words. Blank uses a default focus on bug reports, repeated requests, and complaints. Ignored when `instructions` is set.'
+        ),
+    instructions: zod
+        .string()
+        .max(signalsSlackChannelScoutsCreateBodyInstructionsMax)
+        .optional()
+        .describe(
+            "Optional drafted instructions, in markdown, that replace the default 'What to look for' and 'Each run' sections of the scout. Write what to look for in the messages, how to group them, and when to file a report. Do not list the channel tables: the scout text always lists them, and always keeps the rule against copying Slack user ids, names, or emails into a report. Blank uses the default sections."
+        ),
+    description: zod
+        .string()
+        .max(signalsSlackChannelScoutsCreateBodyDescriptionMax)
+        .optional()
+        .describe(
+            'Optional one-sentence summary of what the scout reports, shown in the scout list. Blank uses a default that names the channels.'
+        ),
+    run_cron_schedule: zod
+        .string()
+        .max(signalsSlackChannelScoutsCreateBodyRunCronScheduleMax)
+        .nullish()
+        .describe(
+            "Optional five-field cron expression evaluated in the project timezone, e.g. '0 9 \* \* 1-5'. Occurrences must be at least 30 minutes apart. Omit for the daily default."
+        ),
+})
 
 export const SignalsSourceConfigsListParams = () => zod.object({
     project_id: zod

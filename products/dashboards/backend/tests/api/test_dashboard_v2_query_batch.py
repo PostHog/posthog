@@ -1475,6 +1475,27 @@ class TestResolveQuery(SimpleTestCase):
         assert resolved_node.filters is not None
         self.assertEqual(resolved_node.filters["properties"], [own, browser])
 
+    @parameterized.expand(
+        [
+            (
+                "insight_keeps_its_saved_range",
+                QueryBatchLanguage.INSIGHT,
+                json.dumps({"query": _events_node("$pageview")}),
+            ),
+            ("hogql_has_no_date_filter", QueryBatchLanguage.HOGQL, "select 1"),
+            ("promql_covers_the_last_hour", QueryBatchLanguage.PROMQL, "up"),
+        ]
+    )
+    def test_a_query_without_time(self, name: str, language: QueryBatchLanguage, query: str) -> None:
+        resolved = resolve_query(QueryBatchInput(target=QueryBatchTarget(ref_id="a", language=language, query=query)))
+
+        if language == QueryBatchLanguage.INSIGHT:
+            self.assertEqual(resolved.filters, {})
+        elif language == QueryBatchLanguage.HOGQL:
+            self.assertEqual(resolved.query["filters"], {})
+        else:
+            self.assertEqual(resolved.query["dateRange"], {"date_from": "-1h", "date_to": None})
+
     def test_a_hogql_target_reads_up_to_the_chart_row_limit(self) -> None:
         target = QueryBatchTarget(ref_id="a", language=QueryBatchLanguage.HOGQL, query="select 1")
 

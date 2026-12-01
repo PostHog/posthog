@@ -254,6 +254,7 @@ const WorkflowsSendEmailSchema = () => {
         bcc: true,
         attachments: true,
         headers: true,
+        tags: true,
         scheduled_at: true,
         category: true,
     }).extend({
@@ -377,6 +378,7 @@ const WorkflowsSendEmailTemplateSchema = () => {
         capture_engagement: true,
         tracking: true,
         headers: true,
+        tags: true,
         scheduled_at: true,
         sensitive: true,
         category: true,

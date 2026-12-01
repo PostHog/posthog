@@ -32,6 +32,7 @@ from posthog.hogql_queries.query_runner import AnalyticsQueryResponseProtocol, A
 from posthog.hogql_queries.utils.query_compare_to_date_range import QueryCompareToDateRange
 from posthog.hogql_queries.utils.query_date_range import QueryDateRange
 from posthog.hogql_queries.utils.query_previous_period_date_range import QueryPreviousPeriodDateRange
+from posthog.hogql_queries.utils.timestamp_utils import get_earliest_timestamp_unfiltered
 from posthog.models.team.team import DEFAULT_CURRENCY
 
 from products.analytics_platform.backend.lazy_computation.lazy_computation_executor import (
@@ -310,12 +311,22 @@ class MarketingAnalyticsBaseQueryRunner(
             logger.exception("Failed to capture marketing analytics telemetry event", event_name=event)
 
     @cached_property
-    def query_date_range(self):
+    def _all_time_start(self) -> Optional[datetime]:
+        # Cost rows are dated at midnight, so "All time" starts at the first event's day rather than
+        # its timestamp, or every cost reader drops that first day.
+        if self.query.dateRange is None or self.query.dateRange.date_from != "all":
+            return None
+        earliest = get_earliest_timestamp_unfiltered(self.team).astimezone(self.team.timezone_info)
+        return earliest.replace(hour=0, minute=0, second=0, microsecond=0)
+
+    @cached_property
+    def query_date_range(self) -> QueryDateRange:
         return QueryDateRange(
             date_range=self.query.dateRange,
             team=self.team,
             interval=None,
             now=datetime.now(),
+            earliest_timestamp_fallback=self._all_time_start,
         )
 
     @cached_property
@@ -1036,7 +1047,7 @@ class MarketingAnalyticsBaseQueryRunner(
         return conditions
 
     @cached_property
-    def query_compare_to_date_range(self):
+    def query_compare_to_date_range(self) -> Optional[QueryDateRange]:
         """Get the compare date range if compare filter is enabled"""
         if self.query.compareFilter is not None:
             if isinstance(self.query.compareFilter.compare_to, str):
@@ -1046,6 +1057,7 @@ class MarketingAnalyticsBaseQueryRunner(
                     interval=None,
                     now=datetime.now(),
                     compare_to=self.query.compareFilter.compare_to,
+                    earliest_timestamp_fallback=self._all_time_start,
                 )
             elif self.query.compareFilter.compare:
                 return QueryPreviousPeriodDateRange(
@@ -1053,15 +1065,18 @@ class MarketingAnalyticsBaseQueryRunner(
                     team=self.team,
                     interval=None,
                     now=datetime.now(),
+                    earliest_timestamp_fallback=self._all_time_start,
                 )
         return None
 
     def _create_previous_period_date_range(self) -> QueryDateRange:
         """Create the date range for the previous period comparison"""
+        compare_range = self.query_compare_to_date_range
+        assert compare_range is not None
         return QueryDateRange(
             date_range=DateRange(
-                date_from=self.query_compare_to_date_range.date_from().isoformat(),
-                date_to=self.query_compare_to_date_range.date_to().isoformat(),
+                date_from=compare_range.date_from().isoformat(),
+                date_to=compare_range.date_to().isoformat(),
             ),
             team=self.team,
             interval=None,
