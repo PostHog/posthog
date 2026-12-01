@@ -49,11 +49,7 @@ def workflow_saved(sender: type, instance: HogFlow, **kwargs: object) -> None:
         and HogFlowOptimization.objects.unscoped().filter(hog_flow_id=instance.id, enabled=True).exists()
     ):
         _sync_after_commit(instance.team_id)
-
-
-@receiver(post_save, sender=HogFlow, dispatch_uid="workflows_live_workflow_starts_ab_tests")
-def live_workflow_starts_ab_tests(sender: type, instance: HogFlow, **kwargs: object) -> None:
-    # Inside the workflow's own write, so a save that fails leaves its tests in draft.
+    # Inside the workflow's own write, so a save that fails leaves its A/B tests in draft.
     if instance.status == HogFlow.State.ACTIVE and isinstance(instance.actions, list):
         start_ab_tests(instance.team_id, instance.actions)
 
