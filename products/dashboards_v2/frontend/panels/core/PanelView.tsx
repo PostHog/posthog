@@ -60,7 +60,8 @@ export function PanelLoading(): JSX.Element {
 
 /**
  * A title and an optional line of detail in place of a panel's content, such as when it is empty, fails or can't be
- * shown. A narrow tile gets smaller text and a smaller picture, so the title is never cut off.
+ * shown. A narrow tile gets smaller text and a smaller picture, and a short one drops the picture, so the title is
+ * never cut off.
  */
 export function PanelMessage({
     problem,
@@ -72,13 +73,13 @@ export function PanelMessage({
     description?: string
 }): JSX.Element {
     return (
-        <Empty className="@container min-h-0 flex-1 overflow-hidden border-none p-2 @min-[20rem]:px-4 @min-[20rem]:py-6">
+        <Empty className="@container [container-type:size] min-h-0 flex-1 overflow-hidden border-none p-2 @min-[20rem]:px-4 @min-[20rem]:py-6">
             <EmptyHeader>
-                {problem && ILLUSTRATIONS[problem]}
+                {problem && <div className="[@container(max-height:8rem)]:hidden">{ILLUSTRATIONS[problem]}</div>}
                 <EmptyTitle className="text-sm @min-[20rem]:text-lg">{title}</EmptyTitle>
                 {description && (
                     <EmptyDescription
-                        className="line-clamp-2 text-xs @min-[20rem]:line-clamp-3 @min-[20rem]:text-sm"
+                        className="line-clamp-2 text-xs [overflow-wrap:anywhere] @min-[20rem]:line-clamp-3 @min-[20rem]:text-sm"
                         title={description}
                     >
                         {description}
