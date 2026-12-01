@@ -2528,6 +2528,7 @@ export const broadcastWizardLogic = kea<broadcastWizardLogicType>([
                 }
                 let broadcastId = values.broadcastId
                 let activated: HogFlowApi | null = null
+                let launchScheduleId: string | null = null
                 try {
                     // Save the latest edits (creating the draft if the user skipped ahead).
                     const saved = await saves.run(() =>
@@ -2606,7 +2607,7 @@ export const broadcastWizardLogic = kea<broadcastWizardLogicType>([
                             await deleteSchedule(projectId, broadcastId, id)
                         }
                         activated = await activate()
-                        await removeSchedulesSavedDuringLaunch(projectId, broadcastId, null)
+                        await keepOnlyLaunchSchedule(projectId, broadcastId, null)
                         const batchJob = await hogFlowsBatchJobsCreate(projectId, broadcastId, {
                             hog_flow: broadcastId,
                             variables: {},
@@ -2618,19 +2619,20 @@ export const broadcastWizardLogic = kea<broadcastWizardLogicType>([
                                 : 'Broadcast is sending'
                         )
                     } else {
-                        const created = await hogFlowsSchedulesCreate(
-                            projectId,
-                            broadcastId,
-                            wizardSchedule(values) as any
-                        )
+                        const schedule = wizardSchedule(values)
+                        launchScheduleId = (await hogFlowsSchedulesCreate(projectId, broadcastId, schedule as any)).id
                         for (const id of oldScheduleIds) {
                             await deleteSchedule(projectId, broadcastId, id)
                         }
                         activated = await activate()
-                        await removeSchedulesSavedDuringLaunch(projectId, broadcastId, created.id)
+                        await keepOnlyLaunchSchedule(projectId, broadcastId, { id: launchScheduleId, schedule })
                         lemonToast.success('Broadcast scheduled')
                     }
                 } catch (error: any) {
+                    if (!activated && launchScheduleId && broadcastId) {
+                        // Another tab may have launched first, and this schedule would fire on top of its send.
+                        await deleteSchedule(projectId, broadcastId, launchScheduleId).catch(() => {})
+                    }
                     if (error instanceof EditedElsewhereError) {
                         captureLaunchFailed(broadcastId, 'edited_elsewhere')
                         actions.applyExternalEdit(error.latest, values.broadcast)
@@ -3121,17 +3123,23 @@ async function deleteSchedule(projectId: string, broadcastId: string, scheduleId
     }
 }
 
-/** Removes schedules another tab saved while this launch swapped them, keeping only the launch's own. */
-async function removeSchedulesSavedDuringLaunch(
+/**
+ * Another tab's autosave can add or replace a schedule while launch swaps them, so once the broadcast is live this
+ * leaves exactly the launch's own schedule, restoring it if that tab deleted it.
+ */
+async function keepOnlyLaunchSchedule(
     projectId: string,
     broadcastId: string,
-    keepId: string | null
+    keep: { id: string; schedule: ReturnType<typeof wizardSchedule> } | null
 ): Promise<void> {
     const { schedules } = await hogFlowsRetrieve(projectId, broadcastId)
-    for (const schedule of schedules ?? []) {
-        if (schedule.id !== keepId) {
-            await deleteSchedule(projectId, broadcastId, schedule.id)
+    for (const existing of schedules ?? []) {
+        if (existing.id !== keep?.id) {
+            await deleteSchedule(projectId, broadcastId, existing.id)
         }
+    }
+    if (keep && !(schedules ?? []).some((existing) => existing.id === keep.id)) {
+        await hogFlowsSchedulesCreate(projectId, broadcastId, keep.schedule as any)
     }
 }
 
