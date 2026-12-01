@@ -478,6 +478,7 @@ export const FEATURE_FLAGS = {
     NOTEBOOK_APP_BUILDER: 'notebook-app-builder', // owner: #team-data-tools
     NOTEBOOK_SANDBOX_FREE_COMPUTE: 'notebook-sandbox-free-compute', // owner: #team-data-tools, shows the notebook sandbox rate crossed out at $0.00 / h
     NOTEBOOK_SHARING: 'notebook-sharing', // owner: @reecejones #team-platform-features
+    OAUTH_SIGNUP_SHORT_ORG_STEP: 'oauth-signup-short-org-step', // owner: @MattBro multivariate=control,test, for a signup with a pending OAuth connection the create organization step names the organization after the person and leaves out the role question; gate on === 'test'
     OPEN_INBOX_BUTTON: 'open-inbox-button', // owner: #team-growth multivariate=control,test, shows a "Check your Gmail inbox"-style link on the verify email page and the login code step; gate on === 'test'
     OWNER_ONLY_BILLING: 'owner-only-billing', // owner: @pawelcebula #team-billing
     PAGE_REPORTS_AVERAGE_PAGE_VIEW: 'page-reports-average-page-view', // owner: @jordanm-posthog #team-analytics

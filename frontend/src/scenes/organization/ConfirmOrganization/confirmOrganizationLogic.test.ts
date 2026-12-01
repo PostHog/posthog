@@ -1,6 +1,14 @@
+import {
+    PENDING_OAUTH_CONNECTION_FIXTURE,
+    setPendingOAuthConnectionCookie,
+} from 'scenes/authentication/shared/pendingOAuthConnection.mock'
+
 import { router } from 'kea-router'
 import { expectLogic } from 'kea-test-utils'
 import posthog, { PostHog } from 'posthog-js'
+
+import { FEATURE_FLAGS } from 'lib/constants'
+import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 
 import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
@@ -186,6 +194,148 @@ describe('confirmOrganizationLogic', () => {
             await expectLogic(logic, () => {
                 logic.actions.submitConfirmOrganization()
             }).toDispatchActions(['submitConfirmOrganizationRequest'])
+        })
+    })
+
+    describe('short step for a signup with a pending OAuth connection', () => {
+        const SHORT_STEP_FLAG = FEATURE_FLAGS.OAUTH_SIGNUP_SHORT_ORG_STEP
+        const originalLocation = window.location
+
+        function remount({ variant, pendingConnection }: { variant: string; pendingConnection: boolean }): void {
+            logic.unmount()
+            setPendingOAuthConnectionCookie(pendingConnection ? PENDING_OAUTH_CONNECTION_FIXTURE : null)
+            featureFlagLogic.mount()
+            featureFlagLogic.actions.setFeatureFlags([], { [SHORT_STEP_FLAG]: variant })
+            jest.mocked(posthog.capture).mockClear()
+            logic.mount()
+        }
+
+        function captured(eventPrefix: string): [string, Record<string, any>, Record<string, any> | undefined][] {
+            return jest
+                .mocked(posthog.capture)
+                .mock.calls.filter(([event]) => event.startsWith(eventPrefix))
+                .map(([event, properties, options]) => [event, properties as Record<string, any>, options])
+        }
+
+        beforeEach(() => {
+            Object.defineProperty(window, 'location', {
+                configurable: true,
+                value: {
+                    ...originalLocation,
+                    search: '',
+                    href: `${originalLocation.origin}/organization/confirm-creation`,
+                },
+            })
+        })
+
+        afterEach(() => {
+            Object.defineProperty(window, 'location', { configurable: true, value: originalLocation })
+            setPendingOAuthConnectionCookie(null)
+        })
+
+        // featureFlagLogic reports a flag once per page, so this has to be the first test that reports it
+        it('counts as exposed only a person with a pending OAuth connection', () => {
+            remount({ variant: 'test', pendingConnection: false })
+            expect(captured('$feature_flag_called')).toEqual([])
+
+            remount({ variant: 'test', pendingConnection: true })
+            expect(captured('$feature_flag_called')).toEqual([
+                ['$feature_flag_called', { $feature_flag: SHORT_STEP_FLAG, $feature_flag_response: 'test' }, undefined],
+            ])
+        })
+
+        it.each([
+            { variant: 'test', pendingConnection: true, shortStep: true },
+            { variant: 'control', pendingConnection: true, shortStep: false },
+            { variant: 'test', pendingConnection: false, shortStep: false },
+        ])(
+            'asks only for a name when short step is $shortStep, for $variant with a pending connection $pendingConnection',
+            ({ variant, pendingConnection, shortStep }) => {
+                remount({ variant, pendingConnection })
+                logic.actions.setConfirmOrganizationValue('first_name', 'Jane Doe')
+
+                expect(logic.values.isShortStep).toEqual(shortStep)
+                expect(logic.values.isConfirmOrganizationValid).toEqual(shortStep)
+            }
+        )
+
+        it.each([
+            ['Jane Doe', "Jane Doe's Organization"],
+            ['A'.repeat(60), `${'A'.repeat(60)}'s O`],
+        ])('names the organization after %p and sends no role', async (firstName, organizationName) => {
+            const request: { body: Record<string, any> | null } = { body: null }
+            useMocks({
+                post: {
+                    '/api/social_signup/': async (info) => {
+                        request.body = (await info.request.clone().json()) as Record<string, any>
+                        return [201, {}]
+                    },
+                },
+            })
+            remount({ variant: 'test', pendingConnection: true })
+            logic.actions.setConfirmOrganizationValue('first_name', firstName)
+
+            await expectLogic(logic, () => logic.actions.submitConfirmOrganization()).toDispatchActions([
+                'submitConfirmOrganizationSuccess',
+            ])
+
+            expect(request.body).toMatchObject({
+                first_name: firstName,
+                organization_name: organizationName,
+                role_at_organization: '',
+            })
+        })
+
+        it('reports the step, every submit, each invalid field and the success', async () => {
+            let apiRejectsOrganizationName = true
+            useMocks({
+                post: {
+                    '/api/social_signup/': () =>
+                        apiRejectsOrganizationName
+                            ? [
+                                  400,
+                                  {
+                                      type: 'validation_error',
+                                      code: 'invalid_input',
+                                      detail: 'This name is not allowed.',
+                                      attr: 'organization_name',
+                                  },
+                              ]
+                            : [201, {}],
+                },
+            })
+            remount({ variant: 'control', pendingConnection: true })
+
+            await expectLogic(logic, () => logic.actions.submitConfirmOrganization()).toFinishAllListeners()
+            logic.actions.setConfirmOrganizationValues({
+                first_name: 'Jane Doe',
+                organization_name: 'Hogflix',
+                role_at_organization: 'engineering',
+            })
+            await expectLogic(logic, () => logic.actions.submitConfirmOrganization()).toFinishAllListeners()
+            apiRejectsOrganizationName = false
+            await expectLogic(logic, () => logic.actions.submitConfirmOrganization()).toDispatchActions([
+                'submitConfirmOrganizationSuccess',
+            ])
+
+            const step = { short_step: false, oauth_client_name: 'Claude' }
+            const submitted = ['auth create organization submitted', expect.objectContaining(step), undefined]
+            const invalid = (field: string, source: string): unknown[] => [
+                'auth create organization validation failed',
+                expect.objectContaining({ field, source, ...step }),
+                undefined,
+            ]
+            expect(captured('auth ')).toEqual([
+                ['auth step viewed', expect.objectContaining({ step: 'create_organization', ...step }), undefined],
+                submitted,
+                invalid('first_name', 'form'),
+                invalid('organization_name', 'form'),
+                invalid('role_at_organization', 'form'),
+                submitted,
+                invalid('organization_name', 'api'),
+                submitted,
+                ['auth create organization succeeded', expect.objectContaining(step), { transport: 'sendBeacon' }],
+            ])
         })
     })
 })

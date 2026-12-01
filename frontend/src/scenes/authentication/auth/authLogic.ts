@@ -16,8 +16,8 @@ import { PendingInvite, maintenanceSignupRedirectUrl, signupLogic } from './sign
 
 export type AuthAccountPath = 'login' | 'signup'
 
-/** `verify_email` is its own scene, so this page never shows it. */
-export type AuthPageStep = Exclude<AuthStep, 'verify_email'>
+/** `verify_email` and `create_organization` are their own scenes, so this page never shows them. */
+export type AuthPageStep = Exclude<AuthStep, 'verify_email' | 'create_organization'>
 
 /** Whether a person without an account may create one with email and password on this page. */
 export function canSignUpWithEmail(precheck: PrecheckResponseType, preflight: PreflightStatus | null): boolean {
