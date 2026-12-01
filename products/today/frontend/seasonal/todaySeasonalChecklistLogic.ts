@@ -81,9 +81,6 @@ export interface todaySeasonalChecklistLogicActions {
     restoreChecklist: () => {
         value: true
     }
-    toggleChoices: (key: string) => {
-        key: string
-    }
     setItemDone: (
         key: string,
         done: boolean,
@@ -92,6 +89,9 @@ export interface todaySeasonalChecklistLogicActions {
         done: boolean
         key: string
         source: 'checkbox'
+    }
+    toggleChoices: (key: string) => {
+        key: string
     }
 }
 
