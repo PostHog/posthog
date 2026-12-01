@@ -465,6 +465,11 @@ export class RequestStateResolver {
                 taskOriginProduct: props.taskOriginProduct,
             }),
         })
+        // OpenAI caches the exec schema, which carries the inbox line, across accounts of its PostHog app, so a
+        // person's own count must not reach it. The client id has its own cache entry, so an OAuth token whose
+        // client id is gone counts as that app.
+        const mayBeOpenAiApp =
+            classifyAuthMethod(props.apiToken) === 'oauth' && (!oauthClientId || isChatGptAppConnection(oauthClientId))
         // Every surface that shows a tool description reads it from `allTools`, so the note reaches tools mode and exec `info` and `search` alike.
         const [allTools, businessKnowledgeContent, metricCatalog, inboxWaitingCount] = await Promise.all([
             withSelfDrivingStatusNotes(this.redis, context, toolFeatureFlags, filteredTools, caller),
@@ -474,9 +479,7 @@ export class RequestStateResolver {
             filteredTools.some(({ name }) => name === METRIC_LIST_TOOL)
                 ? timed('metric_catalog', () => this.resolveMetricCatalog(context))
                 : undefined,
-            // OpenAI caches the exec schema, which carries the inbox line, across accounts of its PostHog app, so a
-            // person's own count must not reach that schema.
-            inboxNudgeShown && !isChatGptAppConnection(oauthClientId || undefined)
+            inboxNudgeShown && !mayBeOpenAiApp
                 ? timed('inbox_waiting_count', () => this.resolveInboxWaitingCount(context))
                 : undefined,
         ])
