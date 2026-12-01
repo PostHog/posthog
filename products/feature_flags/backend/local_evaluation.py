@@ -1007,7 +1007,7 @@ def team_deleted(sender, instance: Team, **kwargs) -> None:
 
 
 @receiver(post_save, sender=Team)
-def team_timezone_saved(sender, instance: Team, created: bool, **kwargs) -> None:
+def team_timezone_saved(sender: type[Team], instance: Team, created: bool, **kwargs: Any) -> None:
     # Verification repairs what this misses: QuerySet.update, bulk writes and a failed enqueue.
     update_fields = kwargs.get("update_fields")
     if created or (update_fields is not None and "timezone" not in update_fields):
