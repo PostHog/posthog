@@ -81,6 +81,7 @@ describe('workflowLogic load errors', () => {
 
     const functionStep = (id: string, templateId: string): Record<string, unknown> => ({
         id,
+        name: id,
         type: 'function',
         config: { template_id: templateId, inputs: {} },
     })
@@ -340,6 +341,8 @@ describe('workflowLogic load errors', () => {
         let answerWorkflow: () => void = () => {}
         const workflowAnswered = new Promise<void>((resolve) => (answerWorkflow = resolve))
         let catalogRequests = 0
+        let answerSlackDm: () => void = () => {}
+        const slackDmAnswered = new Promise<void>((resolve) => (answerSlackDm = resolve))
         useMocks({
             get: {
                 '/api/environments/:team_id/hog_flows/:id/': async () => {
@@ -373,10 +376,10 @@ describe('workflowLogic load errors', () => {
                     id: 'template-native-push',
                     name: 'Push notification',
                 },
-                '/api/projects/:team_id/hog_function_templates/template-posthog-slack-dm-team-member/': () => [
-                    503,
-                    { detail: 'Service unavailable' },
-                ],
+                '/api/projects/:team_id/hog_function_templates/template-posthog-slack-dm-team-member/': async () => {
+                    await slackDmAnswered
+                    return [503, { detail: 'Service unavailable' }]
+                },
             },
         })
         initKeaTests()
@@ -386,5 +389,10 @@ describe('workflowLogic load errors', () => {
         answerWorkflow()
 
         await waitFor(() => expect(templateIds(logic)).toEqual(['template-native-push', 'template-slack']))
+        expect(logic.values.hogFunctionTemplateIdsLoading).toEqual(['template-posthog-slack-dm-team-member'])
+        answerSlackDm()
+
+        await waitFor(() => expect(logic.values.hogFunctionTemplateIdsLoading).toEqual([]))
+        expect(templateIds(logic)).toEqual(['template-native-push', 'template-slack'])
     })
 })
