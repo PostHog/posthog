@@ -20,7 +20,11 @@ from temporalio.testing import ActivityEnvironment, WorkflowEnvironment
 from temporalio.worker import UnsandboxedWorkflowRunner, Worker
 
 from products.data_catalog.backend.logic.metric_suggestions import SuggestionRun
-from products.data_catalog.backend.logic.proposed_metrics_capture import RUN_FINISHED_EVENT, TEAM_SUGGESTED_EVENT
+from products.data_catalog.backend.logic.proposed_metrics_capture import (
+    RUN_FINISHED_EVENT,
+    TEAM_SUGGESTED_EVENT,
+    ProposedMetricsRunTotals,
+)
 from products.data_catalog.backend.logic.proposed_metrics_gate import ComputeListUnavailable
 from products.data_catalog.backend.temporal.proposed_metrics.activities import (
     list_proposed_metrics_teams,
@@ -256,6 +260,40 @@ async def test_a_proposed_metrics_run_with_no_eligible_team_reports_even_when_th
             "failed_error_types": {},
         }
     ]
+
+
+@pytest.mark.asyncio
+async def test_a_proposed_metrics_run_returns_its_totals_when_the_report_step_itself_fails(
+    environment: WorkflowEnvironment,
+) -> None:
+    @activity.defn(name="data-catalog-proposed-metrics-list-teams")
+    async def list_teams() -> list[int]:
+        return [2]
+
+    @activity.defn(name="data-catalog-proposed-metrics-suggest-for-team")
+    async def suggest(input: SuggestTeamInput) -> SuggestionRun:
+        return SuggestionRun(skipped=False, drafted=1, proposals=1)
+
+    @activity.defn(name="data-catalog-proposed-metrics-report-run")
+    async def report(totals: ProposedMetricsRunTotals) -> None:
+        raise ApplicationError("The worker lost the capture client.", non_retryable=True)
+
+    async with Worker(
+        environment.client,
+        task_queue=QUEUE,
+        workflows=[DataCatalogProposedMetricsWorkflow],
+        activities=[list_teams, suggest, report],
+        workflow_runner=UnsandboxedWorkflowRunner(),
+    ):
+        result = await environment.client.execute_workflow(
+            DataCatalogProposedMetricsWorkflow.run,
+            ProposedMetricsInput(team_ids=[2]),
+            id=f"test-{uuid.uuid4()}",
+            task_queue=QUEUE,
+            execution_timeout=timedelta(days=1),
+        )
+
+    assert (result["suggested"], result["failed"]) == (1, 0)
 
 
 @pytest.mark.parametrize(
