@@ -1687,8 +1687,9 @@ class CommentViewSet(TeamAndOrgViewSetMixin, ForbidDestroyModel, viewsets.ModelV
         """
         if mirror.created_by_id is not None and mirror.created_by_id == self.request.user.id:
             return True
-        level = self.user_permissions.current_team.effective_membership_level
-        return level is not None and level >= OrganizationMembership.Level.ADMIN
+        # The organization level itself: an access control grant can make a member an admin of one project.
+        membership = self.user_access_control.organization_membership
+        return membership is not None and membership.level >= OrganizationMembership.Level.ADMIN
 
     @staticmethod
     def _require_full_slack_member(slack: SlackIntegration, user: User) -> None:

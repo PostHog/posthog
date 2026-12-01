@@ -1131,17 +1131,31 @@ class TestLinkSlackThread(APIBaseTest):
     ):
         mock_profile.return_value = self.slack_profile
         self._mock_slack(mock_slack, _thread_page(ROOT_MESSAGE))
+        self.organization.available_product_features = [{"key": "access_control", "name": "Access control"}]
+        self.organization.save()
         linked = self._link().json()
         mock_slack.reset_mock()
 
-        def try_to_unlink(email: str, level: OrganizationMembership.Level) -> tuple[bool, int]:
-            self.client.force_login(User.objects.create_and_join(self.organization, email, "password", level=level))
+        def try_to_unlink(email: str, level: OrganizationMembership.Level, project_admin: bool = False):
+            user = User.objects.create_and_join(self.organization, email, "password", level=level)
+            if project_admin:
+                AccessControl.objects.create(
+                    resource="project",
+                    resource_id=str(self.team.id),
+                    organization_member=user.organization_memberships.get(organization=self.organization),
+                    team=self.team,
+                    access_level="admin",
+                )
+            self.client.force_login(user)
             can_unlink = self._listed_root(linked["id"])["slack_thread"]["can_unlink"]
             res = self.client.post(f"/api/projects/{self.team.id}/comments/{linked['id']}/unlink_slack_thread/")
             return can_unlink, res.status_code
 
         assert linked["slack_thread"]["can_unlink"] is True
         assert try_to_unlink("teammate@example.com", OrganizationMembership.Level.MEMBER) == (False, 403)
+        # An admin of just this project isn't an organization admin.
+        member = OrganizationMembership.Level.MEMBER
+        assert try_to_unlink("project-admin@example.com", member, project_admin=True) == (False, 403)
         assert try_to_unlink("admin@example.com", OrganizationMembership.Level.ADMIN) == (True, 204)
         mock_slack.assert_not_called()
 
