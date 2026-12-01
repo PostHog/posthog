@@ -17,6 +17,7 @@ import { slackAppSettingsLogic } from './slackAppSettingsLogic'
 import { slackChannelLabel } from './slackChannelLabel'
 
 const QUESTION_MODE_TAGS: Record<SlackChannelQuestionModeEnumApi, string> = {
+    auto: 'Answers automatically',
     ask: 'Asks before answering',
     never: '@-mentions only',
 }
