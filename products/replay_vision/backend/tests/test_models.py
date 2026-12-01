@@ -8,10 +8,13 @@ from django.utils import timezone
 
 from parameterized import parameterized
 
+from posthog.models.team import Team
+
 from products.replay_vision.backend.models import ReplayObservation, ReplayScanner
 from products.replay_vision.backend.models.replay_observation import ObservationStatus, ObservationTrigger
 from products.replay_vision.backend.models.replay_scanner import ScannerModel, ScannerProvider, ScannerType
 from products.replay_vision.backend.models.replay_scanner_sweep_state import SWEEP_STATE_FIELDS, ReplayScannerSweepState
+from products.replay_vision.backend.queries.filter_errors import record_filter_error
 from products.replay_vision.backend.tests.helpers import snapshot_for as _snapshot_for
 
 
@@ -290,6 +293,8 @@ class TestSweepStateMirror(BaseTest):
             ("targeted_save", _targeted_save),
             ("reenabled", _reenable),
             ("filter_edited", _edit_the_filter),
+            # Goes through `all_origins`, the manager the by-pk writers use.
+            ("filter_error_recorded", lambda scanner: record_filter_error(scanner, "bad filter")),
         ]
     )
     def test_every_write_path_copies_the_sweep_state(self, _name: str, write) -> None:
@@ -314,6 +319,15 @@ class TestSweepStateMirror(BaseTest):
 
         assert moved == 0
         assert self._state(scanner).last_swept_at == scanner.last_swept_at
+
+    def test_a_child_environments_sweep_state_is_found_through_its_own_team(self) -> None:
+        # The row is stored under the project's main environment, so a lookup by the scanner's own team must resolve to it.
+        child = Team.objects.create(organization=self.organization, project=self.team.project, parent_team=self.team)
+        scanner = _make_scanner(child)
+
+        state = ReplayScannerSweepState.objects.for_team(child.id).get(pk=scanner.pk)
+
+        assert state.team_id == self.team.id
 
     def test_deleting_a_scanner_deletes_its_sweep_state(self) -> None:
         scanner = _make_scanner(self.team)

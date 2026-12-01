@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING, Any
 
 from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models, transaction
+from django.db.models import F
 from django.db.models.fields.json import KeyTransform
 from django.utils import timezone
 from django.utils.functional import Promise
@@ -162,6 +163,11 @@ class ReplayScannerQuerySet(models.QuerySet["ReplayScanner"]):
         mirrored = {name: value for name, value in kwargs.items() if name in SWEEP_STATE_FIELDS}
         if not mirrored:
             return super().update(**kwargs)
+        if any(isinstance(value, F) for value in mirrored.values()):
+            # An F() names a scanner column, which the sweep-state row may not have.
+            raise TypeError("Sweep-state columns cannot be updated from an F() expression while they are copied.")
+        # Set before `self.db` is read, or the transaction opens on the read replica when one is routed.
+        self._for_write = True
         with transaction.atomic(using=self.db):
             # The update takes these row locks anyway; taking them first names the rows a conditional update hit.
             locked = self.order_by("pk").select_for_update(no_key=True, of=("self",))
