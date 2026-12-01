@@ -28,16 +28,12 @@ from .customerio_client import REDIRECT_STATUSES, CustomerIOAPIError, CustomerIO
 
 logger = logging.getLogger(__name__)
 
-# Customer.io suppression lists to import, with the suppression source and reason each one maps to. A bounced or
-# invalid address can't receive mail, so it blocks every email. A spam report blocks marketing email only. Blocks
-# are not imported, because a provider block is often temporary.
 CUSTOMERIO_SUPPRESSION_TYPES: dict[str, tuple[SuppressionSource, str]] = {
     "bounces": (SuppressionSource.BOUNCE, "Imported from Customer.io (bounced)"),
     "invalid_emails": (SuppressionSource.BOUNCE, "Imported from Customer.io (invalid address)"),
     "spam_reports": (SuppressionSource.COMPLAINT, "Imported from Customer.io (spam report)"),
 }
 SUPPRESSION_PAGE_SIZE = 1000
-# Customer.io allows 10 App API requests per second.
 SUPPRESSION_PAGE_DELAY_SECONDS = 0.2
 PAGE_LOCK_ATTEMPTS = 3
 PAGE_LOCK_RETRY_SECONDS = 0.5
@@ -45,29 +41,23 @@ PAGE_LOCK_RETRY_SECONDS = 0.5
 
 @frozen
 class _ImportedSuppression:
-    # When Customer.io suppressed the address, or None when the entry has no time.
     suppressed_at: datetime | None
-    # The bounce status code and Mailgun's reason, for example "550 Mailbox full". None for spam reports.
     diagnostic: str | None
 
 
 @frozen
 class SuppressionPage:
     suppression_type: str
-    # How many entries Customer.io returned, including any without a usable address.
     entries: int
     addresses: dict[str, _ImportedSuppression]
-    # The offset of the next page in the same suppression list.
     next_offset: int
     is_last: bool
 
 
 @frozen
 class GlobalUnsubscribePage:
-    # How many customers Customer.io returned, including any without an email address.
     customers: int
     emails: tuple[str, ...]
-    # The cursor of the next page, or None on the last page.
     next_start: str | None
 
 
@@ -85,9 +75,9 @@ class CustomerIOImportService:
         self.created_by_id = created_by_id
         self.client: Optional[CustomerIOClient] = None
         self.api_key = api_key
-        self.topic_mapping: dict[str, str] = {}  # Maps Customer.io topic IDs to PostHog MessageCategory IDs
-        self.topic_names: dict[str, str] = {}  # Maps topic IDs to their display names
-        self.all_processed_users: set[str] = set()  # Track ALL unique users across API and CSV
+        self.topic_mapping: dict[str, str] = {}
+        self.topic_names: dict[str, str] = {}
+        self.all_processed_users: set[str] = set()
         self.skipped_suppression_pages = False
         self.progress: dict[str, Any] = {
             "status": "initializing",
@@ -115,7 +105,6 @@ class CustomerIOImportService:
             try:
                 client.get_subscription_topics()
             except CustomerIOAPIError as e:
-                # A key from the other region gets a redirect there.
                 if e.status_code not in (*REDIRECT_STATUSES, 401, 403):
                     unavailable = e
                 continue
@@ -134,11 +123,8 @@ class CustomerIOImportService:
             return self.progress
 
         try:
-            # Step 1: Validate credentials
-            # Try US region first
             self.client = CustomerIOClient(self.api_key, region="us")
             if not self.client.validate_credentials():
-                # Try EU region
                 self.client = CustomerIOClient(self.api_key, region="eu")
                 if not self.client.validate_credentials():
                     self.progress["status"] = "failed"
@@ -147,19 +133,14 @@ class CustomerIOImportService:
                     )
                     return self.progress
 
-            # Step 2: Import subscription topics as categories
-            assert self.client is not None  # We validated credentials above
+            assert self.client is not None
             topics = self.client.get_subscription_topics()
 
             self.progress["topics_found"] = len(topics)
             self.import_categories(topics)
 
-            # Step 3: Import addresses Customer.io's email provider suppressed. They go before the global
-            # unsubscribes because those can run to hundreds of pages, past the request timeout, and each page
-            # saves on its own, so the shorter suppression lists finish first.
             self._import_suppressions()
 
-            # Step 4: Process globally unsubscribed users
             self._process_globally_unsubscribed_users()
 
             self.progress["status"] = "failed" if self.skipped_suppression_pages else "completed"
@@ -173,7 +154,6 @@ class CustomerIOImportService:
 
     def process_preferences_csv(self, csv_file) -> dict[str, Any]:
         """Process CSV file with customer preferences"""
-        # Reset progress for CSV processing
         csv_progress: dict[str, Any] = {
             "status": "processing_csv",
             "total_rows": 0,
@@ -184,15 +164,13 @@ class CustomerIOImportService:
             "preferences_updated": 0,
             "current_batch": 0,
             "details": "Starting CSV processing...",
-            "failed_imports": [],  # List of failed imports with email and error
+            "failed_imports": [],
         }
         email_has_optouts: dict[str, bool] = {}
 
         try:
-            # Load topic mapping from existing categories
             self._load_topic_mapping()
 
-            # Read CSV content
             if hasattr(csv_file, "read"):
                 content = csv_file.read()
                 if isinstance(content, bytes):
@@ -200,7 +178,6 @@ class CustomerIOImportService:
             else:
                 content = csv_file
 
-            # Parse CSV
             csv_reader = csv.DictReader(io.StringIO(content))
 
             if not self.topic_mapping and "unsubscribed" not in (csv_reader.fieldnames or []):
@@ -208,7 +185,6 @@ class CustomerIOImportService:
                 csv_progress["details"] = "No categories found. Please run API import first."
                 return csv_progress
 
-            # Process in batches
             batch_size = 1000
             current_batch = []
 
@@ -216,12 +192,9 @@ class CustomerIOImportService:
                 csv_progress["total_rows"] = row_num
                 csv_progress["rows_processed"] = row_num
 
-                # Process row
                 result = self._process_csv_row(row)
 
-                # Track unique users (only for successful rows with valid emails)
                 if result["status"] == "success" and result.get("email"):
-                    # Add to our global set of processed users (combines with API users)
                     self.all_processed_users.add(result["email"])
 
                 if result["status"] == "success":
@@ -235,18 +208,15 @@ class CustomerIOImportService:
                         {"email": result.get("email", "unknown"), "error": result["error"]}
                     )
 
-                # Process batch when it reaches batch_size
                 if len(current_batch) >= batch_size:
                     prefs_count = self._save_csv_batch(current_batch)
                     csv_progress["preferences_updated"] += prefs_count
                     current_batch = []
 
-            # Process remaining batch
             if current_batch:
                 prefs_count = self._save_csv_batch(current_batch)
                 csv_progress["preferences_updated"] += prefs_count
 
-            # Return the total unique users across API and CSV
             csv_progress["total_unique_users"] = len(self.all_processed_users)
 
             csv_progress["status"] = "completed"
@@ -266,11 +236,10 @@ class CustomerIOImportService:
     def _process_csv_row(self, row: dict) -> dict:
         """Process a single CSV row and return the result"""
         email = (row.get("email") or "").strip()
-        cio_id = (row.get("id") or "").strip()  # Get Customer.io ID
+        cio_id = (row.get("id") or "").strip()
         preferences_json = (row.get("cio_subscription_preferences") or "").strip()
 
         if not email:
-            # Use Customer.io ID if email is missing
             identifier = f"Customer.io ID: {cio_id}" if cio_id else "unknown"
             return {"status": "error", "email": identifier, "error": "Missing email"}
 
@@ -282,13 +251,11 @@ class CustomerIOImportService:
 
         error = ""
         try:
-            # Parse JSON preferences
             prefs = json.loads(preferences_json)
             topics = prefs.get("topics", {})
 
-            # Collect opted-out categories (where value is false)
             for topic_key, is_subscribed in topics.items():
-                if is_subscribed is False:  # Only process opt-outs
+                if is_subscribed is False:
                     if not self.topic_mapping and not globally_unsubscribed:
                         return {
                             "status": "error",
@@ -296,16 +263,13 @@ class CustomerIOImportService:
                             "error": "No categories found. Please run API import first.",
                         }
 
-                    # Extract topic ID (handle both "topic_1" and "1" formats)
                     topic_id = topic_key.replace("topic_", "")
 
-                    # Map to PostHog category ID
                     category_id = self.topic_mapping.get(topic_id) or self.topic_mapping.get(f"topic_{topic_id}")
 
                     if category_id:
                         opted_out_categories.append(category_id)
                     else:
-                        # Unknown topic, but don't fail the whole row
                         logger.warning(f"Unknown topic ID '{topic_key}' for {email}")
 
         except json.JSONDecodeError as e:
@@ -331,14 +295,12 @@ class CustomerIOImportService:
 
         try:
             with transaction.atomic():
-                # Group by email for efficient processing
                 email_to_categories: dict[str, list[str]] = {}
                 for email, categories in batch:
                     if email not in email_to_categories:
                         email_to_categories[email] = []
                     email_to_categories[email].extend(categories)
 
-                # Fetch existing preferences
                 emails = list(email_to_categories.keys())
                 existing_prefs = {
                     pref.identifier: pref
@@ -349,17 +311,14 @@ class CustomerIOImportService:
                 to_update = []
 
                 for email, category_ids in email_to_categories.items():
-                    # Remove duplicates
                     unique_categories = list(set(category_ids))
 
                     if email in existing_prefs:
-                        # Update existing preference
                         pref = existing_prefs[email]
                         for category_id in unique_categories:
                             pref.preferences[str(category_id)] = PreferenceStatus.OPTED_OUT.value
                         to_update.append(pref)
                     else:
-                        # Create new preference
                         preferences_dict = {
                             str(category_id): PreferenceStatus.OPTED_OUT.value for category_id in unique_categories
                         }
@@ -373,7 +332,6 @@ class CustomerIOImportService:
 
                     preferences_count += len(unique_categories)
 
-                # Bulk operations
                 if to_create:
                     MessageRecipientPreference.objects.bulk_create(to_create, batch_size=500)
 
@@ -384,7 +342,6 @@ class CustomerIOImportService:
 
         except Exception as e:
             logger.exception(f"Error saving CSV batch: {e}")
-            # Could track individual failures here if needed
 
         return preferences_count
 
@@ -399,12 +356,10 @@ class CustomerIOImportService:
                 description = topic.get("description", "")
                 public_description = topic.get("public_description", description)
 
-                # Determine category type
                 category_type = MessageCategoryType.MARKETING
                 if topic.get("transactional", False):
                     category_type = MessageCategoryType.TRANSACTIONAL
 
-                # Create or update the MessageCategory
                 with transaction.atomic():
                     category, _ = MessageCategory.objects.update_or_create(
                         team_id=self.team_id,
@@ -419,7 +374,6 @@ class CustomerIOImportService:
                         },
                     )
 
-                # Store mappings for both identifier and numeric ID
                 self.topic_mapping[topic_identifier] = str(category.id)
                 self.topic_mapping[str(topic_id)] = str(category.id)
                 self.topic_names[str(topic_id)] = topic_name
@@ -451,11 +405,9 @@ class CustomerIOImportService:
                 self.progress["details"] = (
                     f"Processing batch {batch_num} of globally unsubscribed users ({page.customers} users)..."
                 )
-                # Add to our global set of processed users
                 self.all_processed_users.update(page.emails)
 
                 if page.emails:
-                    # Bulk update: opt out these users from all marketing
                     self._bulk_update_all_preferences(list(page.emails), [ALL_MESSAGE_PREFERENCE_CATEGORY_ID])
 
                     batch_processed = len(page.emails)
@@ -554,7 +506,6 @@ class CustomerIOImportService:
         if not page.addresses:
             return 0
         source, reason = CUSTOMERIO_SUPPRESSION_TYPES[page.suppression_type]
-        # bulk_create skips the save() that moves a child environment's rows to its parent project.
         return self._add_suppressions(resolve_effective_team_id(self.team_id), page.addresses, source, reason)
 
     def _add_suppressions(
@@ -599,8 +550,6 @@ class CustomerIOImportService:
                 suppressed_at=details.suppressed_at or now,
                 last_bounce_at=details.suppressed_at if is_bounce else None,
                 last_bounce_diagnostic=details.diagnostic,
-                # Customer.io lists an address under bounces or invalid emails only when it can't receive
-                # mail, so these block transactional email the way our own hard bounces do.
                 hard_bounced_at=(details.suppressed_at or now) if is_bounce else None,
                 created_by_id=self.created_by_id,
             )
@@ -635,8 +584,6 @@ class CustomerIOImportService:
             self.save_opt_outs(emails, category_ids)
         except Exception as e:
             logger.exception(f"Error bulk updating all preferences: {e}")
-            # Don't fall back to individual updates - it would make performance worse
-            # Instead, record the batch failure and continue
             self.progress["errors"].append(f"Failed to update batch of {len(emails)} users: {str(e)[:200]}")
 
     def save_opt_outs(self, emails: list[str], category_ids: list[str]) -> int:
@@ -644,12 +591,9 @@ class CustomerIOImportService:
 
         Returns how many recipients were not already opted out of every category.
         """
-        # Customer.io can return several profiles with one email. A repeated address would add two rows for one
-        # recipient and fail the whole batch on the unique (team, identifier) constraint.
         emails = list(dict.fromkeys(emails))
         changed = 0
         with transaction.atomic():
-            # Fetch existing preferences
             existing_prefs = {
                 pref.identifier: pref
                 for pref in MessageRecipientPreference.objects.filter(team_id=self.team_id, identifier__in=emails)
@@ -660,7 +604,6 @@ class CustomerIOImportService:
 
             for email in emails:
                 if email in existing_prefs:
-                    # Update existing preference
                     pref = existing_prefs[email]
                     if any(
                         pref.preferences.get(str(category_id)) != PreferenceStatus.OPTED_OUT.value
@@ -671,7 +614,6 @@ class CustomerIOImportService:
                         pref.preferences[str(category_id)] = PreferenceStatus.OPTED_OUT.value
                     to_update.append(pref)
                 else:
-                    # Create new preference with all categories opted out
                     preferences_dict = {
                         str(category_id): PreferenceStatus.OPTED_OUT.value for category_id in category_ids
                     }
@@ -684,10 +626,7 @@ class CustomerIOImportService:
                         )
                     )
 
-            # Bulk operations
             if to_create:
-                # No ignore_conflicts: a row inserted between the read and this write must fail the batch, so a retry
-                # merges the opt-out into it instead of silently skipping the recipient.
                 MessageRecipientPreference.objects.bulk_create(to_create, batch_size=500)
 
             if to_update:
@@ -700,12 +639,9 @@ class CustomerIOImportService:
         categories = MessageCategory.objects.filter(team_id=self.team_id, key__startswith="customerio_", deleted=False)
 
         for category in categories:
-            # Extract topic identifier from key (e.g., "customerio_topic_1" -> "topic_1")
             topic_identifier = category.key.replace("customerio_", "")
-            # Also extract numeric ID (e.g., "topic_1" -> "1")
             topic_id = topic_identifier.replace("topic_", "")
 
-            # Store both mappings
             self.topic_mapping[topic_identifier] = str(category.id)
             self.topic_mapping[topic_id] = str(category.id)
             self.topic_names[topic_id] = category.name

@@ -76,7 +76,7 @@ class TestTemplateInputUsage(BaseTest):
 
     def test_scopes_to_team(self):
         flow = self._create_flow(name="ours", status="active", actions=[_account_property_action({"def-a": "1"})])
-        assert flow  # created for self.team
+        assert flow
 
         usage = get_hog_flows_referencing_template_input_keys(self.team.id + 1, TEMPLATE_ID, "properties")
 

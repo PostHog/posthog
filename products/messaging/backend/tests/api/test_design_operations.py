@@ -60,7 +60,6 @@ class TestApplyDesignOperations:
         )
         content = _content_by_id(result, "txt1")
         assert content["values"]["text"] == "<p>Bye</p>"
-        # Untouched siblings survive the deep-merge.
         assert content["values"]["containerPadding"] == "10px"
         assert content["values"]["_meta"]["htmlID"] == "u_content_text_1"
 
@@ -115,8 +114,7 @@ class TestApplyDesignOperations:
         contents = result["body"]["rows"][0]["columns"][0]["contents"]
         assert len(contents) == 2
         added = contents[1]
-        assert added["id"]  # server-assigned
-        # counter bumped from 1 -> 2 and _meta numbered to match
+        assert added["id"]
         assert result["counters"]["u_content_text"] == 2
         assert added["values"]["_meta"]["htmlID"] == "u_content_text_2"
         assert added["values"]["_meta"]["htmlClassNames"] == "u_content_text"
@@ -199,8 +197,6 @@ class TestApplyDesignOperations:
         assert original == snapshot
 
     def test_operations_apply_in_order(self):
-        # add then update the just-added block by the id we can't predict — instead update an existing
-        # block, remove it, and confirm the later op sees the earlier op's result.
         with pytest.raises(serializers.ValidationError):
             apply_design_operations(
                 _sample_design(),
@@ -220,7 +216,7 @@ class TestValidateDesign:
 
     def test_duplicate_id_raises(self):
         design = _sample_design()
-        design["body"]["rows"][0]["columns"][0]["id"] = "row1"  # collide with the row id
+        design["body"]["rows"][0]["columns"][0]["id"] = "row1"
         with pytest.raises(serializers.ValidationError):
             validate_design(design)
 

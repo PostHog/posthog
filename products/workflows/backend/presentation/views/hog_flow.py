@@ -429,8 +429,6 @@ logger = structlog.get_logger(__name__)
 _LookupResult = TypeVar("_LookupResult", Workflow, WorkflowRef, WorkflowEditState)
 
 
-# Compiled from the author's filters rather than written by them, and only present once a condition has
-# been through validation. Comparing them would make an unchanged condition look edited.
 _DERIVED_FILTER_KEYS = ("bytecode", "bytecode_error", "bytecode_contract", "source")
 
 WORKFLOWS_COHORT_CONDITIONS_FLAG = "workflows-cohort-conditions"
@@ -610,10 +608,6 @@ def _reject_clock_based_wait(config: dict, team: Team) -> None:
     try:
         expr = compile_filters_expr(filters, team)
     except Exception as e:
-        # Fail closed. Nothing else inspects a wait's condition at save time, so swallowing this would
-        # let an unwakeable wait through whenever compilation trips on something the shape serializer
-        # doesn't check - a condition referencing a deleted action raises Action.DoesNotExist here, for
-        # instance. If we can't read the condition we can't claim a stream will wake it.
         logger.warning("workflows.wait_condition_uncompilable", error=str(e))
         raise serializers.ValidationError(
             {
@@ -657,8 +651,6 @@ def live_secret_map(instance: WorkflowEditState, template_cache: Optional[Templa
 
 
 def existing_secret_map(instance: WorkflowEditState, template_cache: Optional[TemplateCache] = None) -> dict[str, dict]:
-    # Every stored secret a masked re-save may need to recover, later sources winning: legacy
-    # plaintext (live, then draft), then the encrypted live map, then the encrypted draft map.
     result = plaintext_secret_map(instance.actions, template_cache)
     result = merge_secret_maps(result, plaintext_secret_map((instance.draft or {}).get("actions"), template_cache))
     result = merge_secret_maps(result, instance.encrypted_inputs)
@@ -714,10 +706,6 @@ def _first_error_string(detail: Any) -> Optional[str]:
     return None
 
 
-# The literal template_id each fixed-template node type requires. A saved library template
-# (from workflows-list-email-templates) is referenced via config.template_uuid, never here -
-# putting its UUID in template_id is the dominant authoring mistake on these nodes.
-# A trigger config's `type` doubles as its filter source, so the two vocabularies are the same set.
 DATA_WAREHOUSE_TRIGGER_TYPES = DATA_WAREHOUSE_SOURCES
 
 _FIXED_TEMPLATE_IDS = {
@@ -726,27 +714,13 @@ _FIXED_TEMPLATE_IDS = {
     "function_push": "template-native-push",
 }
 
-# The "Create AI task" step. Its inputs name things (connectors, a model, a repository) that
-# only make sense checked against live state, so it gets extra save-time checks beyond the
-# generic input-shape validation every function step goes through.
 _CREATE_TASK_TEMPLATE_ID = "template-posthog-create-task"
 
-# The "Run scout" step. Scouts belong to the project's main environment, and the runtime dispatch
-# in start_workflow_scout_run refuses a child environment's workflow with no human credential to
-# re-authorize against it. That refusal is otherwise invisible until the step first runs: the
-# build panel only hides the node, and the catalog still advertises it to a child-environment
-# workflow built through the API or MCP.
 _RUN_SCOUT_TEMPLATE_ID = "template-posthog-run-scout"
 
-# The "Classify with AI" step. The classification endpoint refuses categories outside its limits with a
-# 400, which fails the step on every run, so a strict save applies the same limits.
 _CLASSIFY_TEMPLATE_ID = "template-posthog-classify"
 
-# The scan runs as the workflow's owner, but whoever saves the step chooses which sessions it reads and
-# where the answers go, so the editor needs recording access too.
 _REPLAY_VISION_TEMPLATE_ID = "template-posthog-replay-vision"
-# Each group lists the scopes that grant one thing the step needs: reading recordings, and starting scans,
-# which the scan APIs gate on scanner write.
 _REPLAY_VISION_STEP_SCOPES = (
     ("session_recording:read", "session_recording:write"),
     ("replay_scanner:write",),
@@ -754,8 +728,6 @@ _REPLAY_VISION_STEP_SCOPES = (
 
 
 def _fill_default_push_title(inputs: Any, input_schema: list[dict[str, Any]] | None) -> None:
-    # The title stopped being required so silent pushes can omit it, and the inputs serializer only fills defaults
-    # for required inputs. API callers that leave it out of a visible push still get the template's default title.
     if not isinstance(inputs, dict) or "title" in inputs:
         return
     delivery = inputs.get("delivery")
@@ -781,8 +753,6 @@ def _validate_push_action(inputs: Any) -> None:
 
 
 def _strip_replay_vision_code(inputs: Any) -> None:
-    # A draft keeps its raw inputs when they fail validation, so client-compiled code or a Liquid template can still
-    # be there. The engine would render those instead of the literal value the access checks read.
     analysis = inputs.get("analysis") if isinstance(inputs, dict) else None
     if isinstance(analysis, dict):
         for key in ("bytecode", "transpiled", "templating"):
@@ -816,9 +786,7 @@ def _replay_vision_step_error(request: Request | None, team: Team, inputs: Any) 
         try:
             scanner_id = uuid_mod.UUID(str(setup.get("scanner_id")))
         except ValueError:
-            # A strict save refuses the incomplete setup; a draft may keep it.
             return None
-    # One save or run can hold several Replay Vision steps; each distinct scanner is checked once per request.
     cache: dict[uuid_mod.UUID | None, str | None] = request.__dict__.setdefault("_replay_vision_editor_errors", {})
     if scanner_id not in cache:
         cache[scanner_id] = workflow_scan_editor_error(user=user, team=team, scanner_id=scanner_id)
@@ -850,13 +818,6 @@ class _TriggerSourceTemplate(NamedTuple):
     distinct_id: str
 
 
-# Non-event trigger types are each backed by one fixed built-in "source" template. These live outside
-# the destination template catalog (cdp-function-templates-list is type=destination), so callers told to
-# "discover the template like a function node" never find them and loop on a bare "Template not found".
-# Name the exact literal instead, along with the event/distinct_id inputs that template needs: the
-# request reaching it differs per trigger type, and a webhook-shaped mapping on the other two saves
-# fine and only fails once triggered (manual 400s every run; a pixel silently drops the hit and still
-# returns its 200 GIF), which just moves the authoring loop one step later.
 _FIXED_TRIGGER_TEMPLATES = {
     "webhook": _TriggerSourceTemplate("template-source-webhook", "{request.body.event}", "{request.body.distinct_id}"),
     "manual": _TriggerSourceTemplate("template-source-webhook", "$workflow_triggered", "{request.body.user_id}"),
@@ -899,11 +860,6 @@ def _apply_fixed_template_id(config: dict, template_id: str, fixed_template_id: 
     library_uuid = _parse_uuid_or_none(template_id)
     if library_uuid is None:
         if strict:
-            # A different literal template on a fixed-template step is never legitimate: the worker
-            # executes by template, so a mislabeled step (an sms step carrying template-email) would
-            # run the other channel's send and dodge that channel's checks, like the email tier cap.
-            # Non-strict (internal re-save) passes through so a legacy stored mismatch cannot brick
-            # unrelated edits; it is rejected the next time a person saves the step.
             raise serializers.ValidationError(
                 {
                     "template_id": (
@@ -924,22 +880,13 @@ def _apply_fixed_template_id(config: dict, template_id: str, fixed_template_id: 
                 )
             }
         )
-    # Persist the canonical hyphenated form: uuid.UUID also accepts 32-hex, braced, and URN
-    # forms, but the CDP worker validates function_push's template_uuid with a strict UUID
-    # schema, so a non-canonical form would save fine and then fail the worker's parse.
     config["template_uuid"] = str(library_uuid)
     config["template_id"] = fixed_template_id
     return fixed_template_id
 
 
-# Email-body keys a saved library template can supply. `from`/`to` are deliberately absent:
-# sender identity and the recipient expression are step-level decisions, so they always come
-# from the caller.
 _TEMPLATE_EMAIL_BODY_KEYS = ("subject", "text", "html", "design")
 
-# Materialization must not persist more content than the request-body ceiling lets a caller
-# send inline: many tiny steps referencing one large template would otherwise amplify a small
-# request into an oversized write. Cumulative across all steps in one save.
 MATERIALIZED_TEMPLATE_CONTENT_MAX_BYTES = settings.DATA_UPLOAD_MAX_MEMORY_SIZE
 
 
@@ -963,10 +910,6 @@ def _apply_email_template_content(config: dict, team: Team, strict: bool, contex
         parsed_uuid = uuid_mod.UUID(str(template_uuid))
     except (ValueError, AttributeError, TypeError):
         parsed_uuid = None
-    # Memoized per request: a drip sequence reuses one template across steps, and the actions
-    # list validates one action at a time, so without this each step re-queries the same row.
-    # The context dict is shared across the many=True action list, so the memo (and the
-    # materialized-bytes counter below) span all steps in one request.
     template_cache: dict[str, Optional[dict]] = context.setdefault("_message_template_cache", {})
     cache_key = str(parsed_uuid)
     if parsed_uuid is None:
@@ -990,8 +933,6 @@ def _apply_email_template_content(config: dict, team: Team, strict: bool, contex
         return
 
     body = {key: email_content[key] for key in _TEMPLATE_EMAIL_BODY_KEYS if email_content.get(key)}
-    # Applies on lenient saves too: the lenient path is caller-selectable (a request header),
-    # so a strict-only cap would leave the amplification open.
     materialized_bytes = context.get("_materialized_template_bytes", 0) + len(json.dumps(body))
     if materialized_bytes > MATERIALIZED_TEMPLATE_CONTENT_MAX_BYTES:
         raise serializers.ValidationError(
@@ -1003,8 +944,6 @@ def _apply_email_template_content(config: dict, team: Team, strict: bool, contex
             }
         )
     context["_materialized_template_bytes"] = materialized_bytes
-    # Body keys are template-sourced once materialization is decided: a falsy placeholder the
-    # detection above just ignored (subject: null) must not clobber the template's content.
     carried_over = (
         {key: item for key, item in value.items() if key not in _TEMPLATE_EMAIL_BODY_KEYS}
         if isinstance(value, dict)
@@ -1013,7 +952,6 @@ def _apply_email_template_content(config: dict, team: Team, strict: bool, contex
     merged_value = {**body, **carried_over}
     merged_input = dict(email_input) if isinstance(email_input, dict) else {}
     merged_input["value"] = merged_value
-    # Library template content is always Liquid; only default it, never override the caller.
     merged_input.setdefault("templating", "liquid")
     if not isinstance(inputs, dict):
         inputs = {}
@@ -1052,9 +990,6 @@ def _describe_unknown_template(action: dict, template_id: str) -> str:
 
 
 def _describe_action_errors(errors: list[Any], actions: list[dict], blocked: str = "enable this workflow") -> str:
-    # The many=True error list mirrors the actions list, with {} entries for valid actions. Raising it
-    # as-is gets flattened by the exception handler to that first empty dict, so the client sees "{}".
-    # Name each offending step instead so the error points at what to fix.
     failures = []
     for action_data, error in zip(actions, errors):
         if not error:
@@ -1066,7 +1001,6 @@ def _describe_action_errors(errors: list[Any], actions: list[dict], blocked: str
         return f"Can't {blocked}. Fix the invalid steps and try again."
     steps = " ".join(f"Step '{name}': {message}{'' if message.endswith('.') else '.'}" for name, message in failures)
     if all(getattr(message, "code", None) == COHORT_NOT_READY_CODE for _, message in failures):
-        # Nothing in the workflow needs a fix, so the message says to wait rather than to fix a step.
         return f"Can't {blocked} yet. {steps}"
     return f"Can't {blocked}. {steps}"
 
@@ -1075,8 +1009,6 @@ _EVENT_TRIGGER_NEEDS_A_TARGET = "Pick at least one event or property filter, or 
 
 
 def _event_trigger_targets_something(filters: Any) -> bool:
-    # Checked on the filters the serializer hands back, after it drops the keys a source does not
-    # support, so a person-updates trigger that only named events counts as empty.
     if not isinstance(filters, dict):
         return False
     entries = [*(filters.get("events") or []), *(filters.get("actions") or [])]
@@ -1086,8 +1018,6 @@ def _event_trigger_targets_something(filters: Any) -> bool:
 
 
 def _reject_empty_required_lists(input_schema: list[dict] | None, inputs: dict) -> None:
-    # The shared input check skips every falsy value, so {}, 0 and false pass as well as []. A live push step with no
-    # channel fails every send.
     for schema in input_schema or []:
         if not schema.get("required") or schema.get("type") != "integration_multi":
             continue
@@ -1108,7 +1038,6 @@ WORKFLOW_SAVE_ACTIONS = frozenset({"create", "update", "partial_update", "graph"
 
 def _with_default_senders_on_new_email_steps(data: Any, instance: Any, context: dict) -> Any:
     actions = data.get("actions") if isinstance(data, dict) else None
-    # The move to the test sender drops this field, so a bad value must be refused before it can be dropped.
     if isinstance(actions, list):
         _refuse_a_non_boolean_run_link_tag(actions)
     get_team = context.get("get_team")
@@ -1293,12 +1222,6 @@ def _reject_unmatchable_time_window_days(day: Any) -> None:
 
 
 def _should_validate_strictly(context: dict, is_draft: Optional[bool]) -> bool:
-    # Non-draft saves always validate fully. Drafts stay lenient for the web UI builder (which saves
-    # incomplete graphs mid-edit) and for internal re-saves (e.g. the refresh management command), which
-    # only re-persist already-accepted data. Programmatic authoring clients (MCP, posthog-code, raw API)
-    # validate drafts fully too, so an unsupported config is rejected at create rather than silently stored
-    # and surfacing only at enable. The viewset sets event_source; absent it (internal/no request), drafts
-    # stay lenient.
     if not is_draft:
         return True
     source = context.get("event_source")
@@ -1325,11 +1248,6 @@ def _normalize_slack_channel_filters(filters: dict) -> None:
             prop["value"] = [item.split("|")[0] if isinstance(item, str) else item for item in value]
 
 
-# Lowercasing only preserves meaning for an operator that compares the value as a literal
-# string. `str.lower()` is not a case transform for a pattern - it turns "\D" into "\d", which
-# inverts what the pattern matches, and "(?P<name>" into "(?p<name>", which RE2 refuses - and a
-# presence operator carries the operator string rather than a repository name. The property
-# compiler treats a missing operator as exact, as `_has_exact_string_filter` does below.
 _LITERAL_REPOSITORY_OPERATORS = frozenset({"exact", "is_not"})
 
 
@@ -1363,11 +1281,6 @@ def _normalize_github_repository_filters(filters: dict) -> None:
             _lowercase_repository_properties(event.get("properties"))
 
 
-# Exact is the only operator that names channels. Channel ids are opaque (C0...), so
-# substring and regex matching can't narrow meaningfully and patterns like ".*" or "C"
-# match every channel; presence operators match every message and carry the operator
-# string as their value, so a value check alone can't catch them; negations exclude
-# channels rather than pick any. The property compiler treats a missing operator as exact.
 _CHANNEL_RESTRICTING_OPERATORS = frozenset({"exact"})
 
 
@@ -1464,22 +1377,15 @@ def _live_run_scout_notes_by_action(instance: WorkflowEditState) -> dict[str, st
 
 
 def _event_config_has_event_or_action(event_config: dict) -> bool:
-    # An "events to wait for" / conversion entry that targets neither events nor actions compiles to
-    # always-true bytecode and would fire on every incoming event. Action-based entries (events empty,
-    # actions set) are real and kept. Shared by the wait_until_condition and conversion strips so the
-    # rule lives in one place (mirrors hasEventOrActionTarget in the matcher consumer).
     filters = event_config.get("filters") or {}
     return bool(filters.get("events") or filters.get("actions"))
 
 
 UTM_APPLY_BATCH_SIZE = 100
-# (workflow id, edited at) pairs for the realtime "edited" signal. An alias, because `list` is a method on the viewset.
 EditedWorkflows = list[tuple[str, str]]
 
 
 def _edited_at(updated_at: datetime, draft_updated_at: Optional[datetime]) -> str:
-    # Draft writes don't touch the live updated_at, so broadcast the newer of the two stamps;
-    # otherwise an open builder never hears about content staged from another channel.
     if draft_updated_at and draft_updated_at > updated_at:
         return draft_updated_at.isoformat()
     return updated_at.isoformat()
@@ -1525,17 +1431,12 @@ class HogFlowEmailSendingRateLimitSerializer(serializers.Serializer):
     )
 
     def validate(self, data):
-        # A PATCH propagates partial=True into nested serializers, which would let a lone
-        # {"period": ...} skip the required count and store a shape the worker can't enforce.
-        # The value is atomic: replace it whole or clear it with null.
         missing = [field for field in ("count", "period") if field not in data]
         if missing:
             raise serializers.ValidationError(f"Both count and period are required, missing: {', '.join(missing)}.")
         return data
 
     def to_representation(self, value):
-        # Pass stored JSON through untouched so a legacy or hand-written row that doesn't match
-        # the declared fields can still render (and be fixed) instead of crashing the read.
         return value
 
 
@@ -1742,7 +1643,6 @@ class HogFlowConfigFunctionInputsSerializer(serializers.Serializer):
     inputs = InputsSerializer(required=False)
 
     def to_internal_value(self, data):
-        # Weirdly nested serializers don't get this set...
         self.initial_data = data
         return super().to_internal_value(data)
 
@@ -1772,19 +1672,11 @@ class HogFlowEdgeSerializer(serializers.Serializer):
     )
 
     def get_fields(self):
-        # 'from' is a Python keyword so it can't be a class attribute. Inject it here
-        # so DRF / drf-spectacular still see a typed field on the wire.
         fields = super().get_fields()
         fields["from"] = serializers.CharField(help_text="Source action id.")
         return fields
 
 
-# Schema-only typing for the polymorphic action config. The MCP tool schema is generated from this
-# (via zod), the MCP server parses tool input with that zod schema, and handlers receive the PARSED
-# result — a matched zod object branch strips keys it doesn't declare. The free-form branch is
-# deliberately FIRST so it wins union parsing for every config shape: the typed
-# wait_until_condition branch exists purely as shape guidance for agents and never strips or
-# rejects anything.
 _HOG_FLOW_WAIT_UNTIL_EVENT_SCHEMA = {
     "type": "object",
     "properties": {
@@ -1852,13 +1744,10 @@ HOG_FLOW_ACTION_CONFIG_SCHEMA = {
 
 @extend_schema_field(HOG_FLOW_ACTION_CONFIG_SCHEMA)
 class HogFlowActionConfigField(serializers.JSONField):
-    # Runtime stays a lenient JSONField: per-type validation lives in HogFlowActionSerializer.validate.
     pass
 
 
 class HogFlowActionSerializer(serializers.Serializer):
-    # max_length bounds every downstream copy of the id (edges, action_redirects, worker cache);
-    # real ids are short generated slugs, so 200 is generous.
     id = serializers.CharField(max_length=200, help_text="Unique node ID within the workflow.")
     name = serializers.CharField(max_length=400, help_text="Display name.")
     description = serializers.CharField(allow_blank=True, default="", help_text="Optional description.")
@@ -1964,9 +1853,6 @@ class HogFlowActionSerializer(serializers.Serializer):
     )
 
     def validate_output_variable(self, value):
-        # The worker only parses {key, ...} objects; anything else stored here makes the whole flow
-        # row unparseable for the worker. Coerce a bare key string to the canonical shape and reject
-        # the rest at write time.
         if value is None:
             return value
 
@@ -1985,7 +1871,6 @@ class HogFlowActionSerializer(serializers.Serializer):
         return coerce(value)
 
     def to_internal_value(self, data):
-        # Weirdly nested serializers don't get this set...
         self.initial_data = data
         return super().to_internal_value(data)
 
@@ -2022,7 +1907,6 @@ class HogFlowActionSerializer(serializers.Serializer):
             raise serializers.ValidationError({"cohort_id": "Choose a cohort for this trigger."})
         if config.get("transition") not in COHORT_TRIGGER_TRANSITIONS:
             raise serializers.ValidationError({"transition": "Must be 'entered' or 'left'."})
-        # The flag polices new adoption only, so an active flow keeps saving after a dial-down.
         stored = (self.context.get("stored_cohort_triggers") or {}).get(action.get("id"))
         unchanged = stored == {"cohort_id": cohort_id, "transition": config.get("transition")}
         if not unchanged and not self._cohort_conditions_enabled():
@@ -2035,11 +1919,6 @@ class HogFlowActionSerializer(serializers.Serializer):
             raise serializers.ValidationError({"cohort_id": error.detail})
 
     def _reject_behavioral_cohorts_in_audience(self, filters: dict, *, allow_realtime: bool) -> None:
-        # Batch/schedule audiences resolve offline by precalculated membership and can't evaluate event
-        # behavior the way it's intended; the UI hides behavioral cohorts from the audience picker. Mirror
-        # that for API/MCP callers. Static cohorts are exempt regardless of how they were built — their
-        # membership is frozen and precalculated — matching the audience-picker exemption in
-        # _build_cohort_dependency_graph in products/cohorts/backend/models/dependencies.py.
         properties = filters.get("properties")
         if not isinstance(properties, list):
             return
@@ -2052,10 +1931,6 @@ class HogFlowActionSerializer(serializers.Serializer):
             return
         project_id = self.context["get_team"]().project_id
 
-        # Behind the cohort-conditions flag, a realtime cohort can be a batch trigger's whole audience:
-        # the batch resolver then pages its members from the realtime pipeline's Postgres table, which
-        # holds no person properties. A schedule trigger starts one run with no person, so it never
-        # reads the audience this way. An active flow keeps an audience it saved under the flag.
         realtime_cohort = find_realtime_behavioral_cohort(project_id, cohort_ids) if allow_realtime else None
         if realtime_cohort is not None and (
             realtime_cohort.id in (self.context.get("stored_realtime_audience_cohort_ids") or set())
@@ -2071,12 +1946,10 @@ class HogFlowActionSerializer(serializers.Serializer):
                         )
                     }
                 )
-            # A stored audience stays editable after its team leaves the realtime pipeline; its runs are refused.
             if not realtime_cohort.can_finish and realtime_cohort.id not in (
                 self.context.get("stored_realtime_audience_cohort_ids") or set()
             ):
                 raise serializers.ValidationError({"filters": realtime_cohort_cant_finish_error(realtime_cohort)})
-            # A cohort that is still calculating is accepted: a batch run waits until it is ready.
             return
 
         cohort_name = find_behavioral_cohort_name(project_id, cohort_ids)
@@ -2098,8 +1971,6 @@ class HogFlowActionSerializer(serializers.Serializer):
         connectors = (inputs.get("connectors") or {}).get("value")
         if connectors:
             get_team = self.context.get("get_team")
-            # No team to check against outside a request (internal re-saves) - nothing new is
-            # being authored there, so there is nothing to validate.
             if get_team is not None:
                 try:
                     resolve_connectors(get_team().id, connectors)
@@ -2159,9 +2030,6 @@ class HogFlowActionSerializer(serializers.Serializer):
 
         max_parallel_tasks = (inputs.get("max_parallel_tasks") or {}).get("value")
         if max_parallel_tasks is not None:
-            # Matches the runtime IntegerField's own leniency (a "5.0" from an API client
-            # coerces to 5 there) while still catching a fractional value or a bool, neither
-            # of which the runtime field accepts.
             is_whole_number = (isinstance(max_parallel_tasks, int) and not isinstance(max_parallel_tasks, bool)) or (
                 isinstance(max_parallel_tasks, float) and max_parallel_tasks.is_integer()
             )
@@ -2191,7 +2059,6 @@ class HogFlowActionSerializer(serializers.Serializer):
         get_team = self.context.get("get_team")
         if get_team is None:
             return
-        # The scan refuses a child environment on every run, so a step saved for one fails at save instead.
         if strict and get_team().parent_team_id:
             raise serializers.ValidationError(
                 {"template_id": "Replay Vision is only available in the project's main environment."}
@@ -2210,8 +2077,6 @@ class HogFlowActionSerializer(serializers.Serializer):
             if strict:
                 raise serializers.ValidationError({"inputs": {"cohort_id": "Choose a static cohort."}})
             return
-        # Someone already passed this check for a cohort the saved workflow names, so other editors can keep
-        # saving the workflow.
         if cohort_id in (self.context.get("stored_static_cohort_ids") or set()):
             return
         get_team = self.context.get("get_team")
@@ -2254,8 +2119,6 @@ class HogFlowActionSerializer(serializers.Serializer):
             return
         team = get_team()
         user = getattr(self.context.get("request"), "user", None)
-        # Same resource-level check as the opt-out list API: access to one workflow isn't access to the team's list.
-        # Someone already passed it for a category the saved workflow names, so other editors can keep saving.
         if (
             category_id not in (self.context.get("stored_opt_out_category_ids") or set())
             and user is not None
@@ -2286,8 +2149,6 @@ class HogFlowActionSerializer(serializers.Serializer):
         the runtime refusal in start_workflow_scout_run, so a broken step fails at save instead of
         on every run."""
         get_team = self.context.get("get_team")
-        # No team to check against outside a request (internal re-saves) - nothing new is being
-        # authored there, so there is nothing to validate.
         if get_team is None:
             return
         if get_team().parent_team_id:
@@ -2299,7 +2160,6 @@ class HogFlowActionSerializer(serializers.Serializer):
         data = {key: (inputs.get(key) or {}).get("value") for key in ("question", "categories", "model")}
         if data["model"] is None:
             del data["model"]
-        # Reuses the endpoint's serializer so the save-time and runtime limits cannot drift apart.
         serializer = WorkflowClassificationRequestSerializer(data=data, partial=True)
         if not serializer.is_valid():
             raise serializers.ValidationError({"inputs": serializer.errors})
@@ -2315,7 +2175,6 @@ class HogFlowActionSerializer(serializers.Serializer):
         if note == (self.context.get("live_run_scout_notes") or {}).get(action_id):
             return
         get_team = self.context.get("get_team")
-        # No team outside a request (internal re-saves), so nothing new is being authored.
         if get_team is None:
             return
         request = self.context.get("request")
@@ -2366,9 +2225,6 @@ class HogFlowActionSerializer(serializers.Serializer):
 
     def validate(self, data):
         is_draft = self.context.get("is_draft")
-        # Drafts from the web builder stay lenient (incomplete graphs save fine); programmatic callers
-        # (MCP/API) get full validation even on drafts so a broken or unsupported config fails at create
-        # time rather than being silently stored and surfacing only at enable.
         strict = _should_validate_strictly(self.context, is_draft)
 
         if data.get("type") == SANDBOX_EMAIL_ACTION_TYPE:
@@ -2383,7 +2239,6 @@ class HogFlowActionSerializer(serializers.Serializer):
                 if filters is not None and not isinstance(filters, dict):
                     raise serializers.ValidationError({"filters": "Filters must be a dictionary."})
                 filters = filters or {}
-                # Move filter_test_accounts into filters for bytecode compilation
                 if data.get("config", {}).get("filter_test_accounts") is not None:
                     filters["filter_test_accounts"] = data["config"].pop("filter_test_accounts")
                 if filters:
@@ -2393,10 +2248,6 @@ class HogFlowActionSerializer(serializers.Serializer):
                             data["config"]["filters"] = serializer.validated_data
                     else:
                         serializer.is_valid(raise_exception=True)
-                        # The builder refuses this; the API and MCP paths did not. Stored without a
-                        # target the trigger has no bytecode and fails on every event, or compiles to
-                        # match-all once the serializer drops what its source does not support. A
-                        # draft is not running yet, so an agent can still build the flow up in steps.
                         if not is_draft and not _event_trigger_targets_something(serializer.validated_data):
                             raise serializers.ValidationError({"filters": _EVENT_TRIGGER_NEEDS_A_TARGET})
                         data["config"]["filters"] = serializer.validated_data
@@ -2421,10 +2272,6 @@ class HogFlowActionSerializer(serializers.Serializer):
                         raise serializers.ValidationError(
                             {"filters": {"audience_type": "Must be 'persons' or 'accounts'."}}
                         )
-                    # The audience targets who a person/account is (properties / cohort membership), not what
-                    # they did. Event/action filters are silently dropped by the person-based blast radius
-                    # (resolving to "everyone"), so reject them outright — same rejection as a behavioral
-                    # cohort below.
                     if filters.get("events") or filters.get("actions"):
                         raise serializers.ValidationError(
                             {
@@ -2446,8 +2293,6 @@ class HogFlowActionSerializer(serializers.Serializer):
                                     )
                                 }
                             )
-                        # Resolution runs under a service principal, so account access is
-                        # enforced here, when a person configures the audience.
                         request = self.context.get("request")
                         user = getattr(request, "user", None)
                         if (
@@ -2468,22 +2313,13 @@ class HogFlowActionSerializer(serializers.Serializer):
                             reject_unusable_audience_conditions(self.context["get_team"](), filters)
                         self._reject_behavioral_cohorts_in_audience(filters, allow_realtime=True)
             elif data.get("config", {}).get("type") == "api":
-                # A transactional email's trigger: the authenticated send endpoint runs the workflow once
-                # per call, so the trigger has nothing to configure.
                 pass
             elif data.get("config", {}).get("type") == "schedule":
-                # The schedule definition lives on a separate HogFlowSchedule row, but a schedule trigger
-                # resolves the same offline audience as batch — guard its cohort refs the same way.
                 if strict:
                     filters = data.get("config", {}).get("filters", {})
                     if isinstance(filters, dict):
                         self._reject_behavioral_cohorts_in_audience(filters, allow_realtime=False)
             elif data.get("config", {}).get("type") in DATA_WAREHOUSE_TRIGGER_TYPES:
-                # Warehouse-triggered workflows are person-less ("row-scoped"): one workflow run
-                # per synced row, filtering only against the row payload. The table_name must match
-                # the string the Python CDPProducer emits — dot-notated for a source table, the
-                # saved query's own name for a materialized view — so producer gating and trigger
-                # config use identical strings.
                 config = data.get("config", {})
                 trigger_type = config.get("type")
                 table_name = config.get("table_name")
@@ -2492,8 +2328,6 @@ class HogFlowActionSerializer(serializers.Serializer):
                         {"table_name": "A data warehouse table name is required for this trigger."}
                     )
 
-                # Compile the row-property filters to bytecode so the executor can evaluate them.
-                # We force the warehouse source so only row properties are considered.
                 filters = config.get("filters", {}) or {}
                 if not isinstance(filters, dict):
                     raise serializers.ValidationError({"filters": "Filters must be a dictionary."})
@@ -2510,14 +2344,7 @@ class HogFlowActionSerializer(serializers.Serializer):
                 if not isinstance(filters, dict):
                     raise serializers.ValidationError({"filters": "Filters must be a dictionary."})
                 filters["source"] = "internal-events"
-                # HogFunctionFiltersSerializer below rejects a non-list events with a 400. Guard the
-                # scan so a malformed value (null, a number) reaches that check instead of raising
-                # TypeError here, which would escape DRF and 500 the request.
                 events = filters.get("events")
-                # Starting a workflow needs only hog_flow:write, while the events on this stream
-                # carry data their own products gate behind narrower scopes. Allowlist rather than
-                # blocklist, so a newly emitted internal event is unreachable until someone decides
-                # it is safe to expose.
                 disallowed = sorted(
                     {
                         event["id"]
@@ -2540,8 +2367,6 @@ class HogFlowActionSerializer(serializers.Serializer):
                         isinstance(event, dict) and event.get("id") == event_id for event in events
                     )
 
-                # Each internal event keeps the scoping invariant its own product needs. Without it
-                # the trigger fires on everything that product emits, for every workspace it reaches.
                 if _subscribes_to("$slack_message_received"):
                     _normalize_slack_channel_filters(filters)
                     if not is_draft and not _has_slack_channel_filter(filters):
@@ -2583,16 +2408,10 @@ class HogFlowActionSerializer(serializers.Serializer):
                         config.pop("click_tracking_enabled")
                     elif not isinstance(click_tracking, bool):
                         raise serializers.ValidationError({"config": {"click_tracking_enabled": "Must be a boolean."}})
-            # After the fixed-id coercion, so a library UUID sent as template_id (the dominant
-            # authoring mistake) lands in template_uuid first and still gets materialized.
             if data.get("type") == "function_email" and config.get("template_uuid"):
-                # get_team is absent when the serializer runs outside a request (internal
-                # re-saves, direct construction) - no team to resolve against, so skip.
                 get_team = self.context.get("get_team")
                 if get_team is not None:
                     _apply_email_template_content(config, get_team(), strict, self.context)
-            # Before template resolution, because a lenient save of a gated or unknown template skips input
-            # validation but still stores the cohort ID that the callback later trusts.
             if data.get("type") == "function" and template_id == ADD_TO_STATIC_COHORT_TEMPLATE_ID:
                 self._validate_add_to_static_cohort_action(config.get("inputs") or {}, strict=strict)
             if data.get("type") == "function" and template_id == OPT_OUT_OF_MESSAGES_TEMPLATE_ID:
@@ -2601,8 +2420,6 @@ class HogFlowActionSerializer(serializers.Serializer):
             gating_flag = FLAG_GATED_TEMPLATE_IDS.get(template_id)
             already_stored = data.get("id") in (self.context.get("stored_gated_template_action_ids") or set())
             if template is not None and gating_flag is not None and not already_stored:
-                # Outside a request (internal re-saves, direct construction) there is no team to
-                # evaluate the flag against, and the flow was already allowed to hold this step.
                 get_team = self.context.get("get_team")
                 if get_team is not None and not gated_template_enabled(gating_flag, get_team()):
                     template = None
@@ -2619,17 +2436,10 @@ class HogFlowActionSerializer(serializers.Serializer):
                     "function_type": template.type,
                     "in_workflow": True,
                     "is_dwh_source": self.context.get("is_dwh_source", False),
-                    # The existing (decrypted) secret inputs for this action, so a resent
-                    # {"secret": true} marker recovers the stored value instead of wiping it.
                     "encrypted_inputs": (self.context.get("existing_encrypted_inputs") or {}).get(data.get("id")) or {},
-                    # Team plus this action's stored sender override, so a literal custom
-                    # sender address is checked against the integration's verified domain at
-                    # save time, while an unchanged stored value is grandfathered.
                     "get_team": self.context.get("get_team"),
                     "existing_email_from": (self.context.get("existing_action_email_from") or {}).get(data.get("id")),
                     "live_email_from": (self.context.get("live_action_email_from") or {}).get(data.get("id")),
-                    # Request-scoped: a drip sequence's steps share senders, and the actions
-                    # list validates one action at a time (mirrors _message_template_cache).
                     "email_integration_domain_cache": self.context.setdefault("_email_integration_domain_cache", {}),
                 }
                 function_config_serializer = HogFlowConfigFunctionInputsSerializer(
@@ -2669,10 +2479,6 @@ class HogFlowActionSerializer(serializers.Serializer):
                 if template_id == _RUN_SCOUT_TEMPLATE_ID:
                     self._validate_run_scout_note(data.get("id"), data["config"].get("inputs"))
 
-        # Branch types fan out via 'branch' edges indexed into these arrays; a node stored without
-        # its array crashes the editor panel and assigns nothing at runtime. Presence is only
-        # enforceable here (the config field is a lenient JSONField), so strict callers fail at
-        # write time. Web drafts stay lenient for mid-edit saves.
         if strict:
             branch_array_keys = {"conditional_branch": "conditions", "random_cohort_branch": "cohorts"}
             branch_key = branch_array_keys.get(data.get("type", ""))
@@ -2691,8 +2497,6 @@ class HogFlowActionSerializer(serializers.Serializer):
                     }
                 )
             if branch_key == "cohorts":
-                # A cohort without a numeric percentage contributes NaN to the runtime's cumulative
-                # sum, silently routing every person to the last cohort instead of splitting.
                 for cohort in data["config"]["cohorts"]:
                     if not isinstance(cohort, dict) or not isinstance(cohort.get("percentage"), (int, float)):
                         raise serializers.ValidationError(
@@ -2718,11 +2522,6 @@ class HogFlowActionSerializer(serializers.Serializer):
             for condition in conditions:
                 filters = condition.get("filters")
                 if filters is None:
-                    # A conditional_branch condition without a 'filters' wrapper (e.g. a bare {properties: [...]})
-                    # has nothing to compile, so it silently becomes always-false and the branch never matches.
-                    # Reject it for strict callers with a fixable message; web-builder drafts stay lenient
-                    # (incomplete mid-edit). wait_until_condition waits on `events` instead, so a null condition
-                    # filter is legitimate there — only enforce this for conditional_branch.
                     if strict and is_conditional_branch:
                         raise serializers.ValidationError(
                             {
@@ -2752,8 +2551,6 @@ class HogFlowActionSerializer(serializers.Serializer):
                     groups_already_stored = _branch_condition_already_stored(
                         data, condition, self.context, "stored_grouped_branch_conditions"
                     )
-                    # Refused on lenient web drafts too: a draft that kept the group would count as
-                    # already stored on activation and slip past the flag.
                     if uses_filter_groups and not (groups_already_stored or self._condition_filter_groups_enabled()):
                         raise serializers.ValidationError(
                             {"config": "Filter groups in branch conditions aren't available for this organization."}
@@ -2777,17 +2574,8 @@ class HogFlowActionSerializer(serializers.Serializer):
         if data.get("type") == "wait_until_condition":
             config = data.get("config")
             if isinstance(config, dict) and config.get("condition") is None:
-                # The visual editor seeds every wait node with a condition object ({filters: null}) and
-                # StepWaitUntilCondition assumes it's present. MCP/API callers can author an events-only
-                # wait with no condition; default it so the stored shape matches what the editor renders.
-                # An empty condition is ignored at runtime (isEvaluableCondition), so this is behaviour-neutral.
                 config["condition"] = {"filters": None}
             wait_events = data.get("config", {}).get("events") or []
-            # Drop "events to wait for" entries that target neither events nor actions. An empty
-            # event filter compiles to always-true bytecode, which would wake the job on every
-            # incoming event and bypass the property condition. The UI can leave such an entry
-            # behind when the last event is removed; "nothing targeted" must mean "nothing wakes
-            # this", not "everything". Action-based entries (events empty, actions set) are kept.
             wait_events = [ec for ec in wait_events if _event_config_has_event_or_action(ec)]
             data["config"]["events"] = wait_events
             for event_config in wait_events:
@@ -2803,15 +2591,8 @@ class HogFlowActionSerializer(serializers.Serializer):
             if strict and not _wait_condition_already_stored(data, self.context):
                 _reject_clock_based_wait(data["config"], self.context["get_team"]())
             max_wait_duration = data.get("config", {}).get("max_wait_duration")
-            # Absent or empty never reaches the parser: conditional_branch.ts skips the re-park and
-            # continues to the next action, so only a value the parser sees needs the format. It does
-            # not wait indefinitely, whatever the field name suggests. Test emptiness rather than
-            # truthiness, because {} and [] are falsy here and truthy in the worker, which would hand
-            # the parser a container and throw on every run.
             if strict and max_wait_duration not in (None, "") and not is_duration(max_wait_duration):
                 raise serializers.ValidationError({"config": duration_error("max_wait_duration")})
-            # Checked on lenient saves too: the builder caps the field, so only an over-cap value from
-            # another client lands here, and grandfathering stored values relies on every write being checked.
             _reject_over_cap_duration(data, "max_wait_duration", self.context)
 
         if (
@@ -2820,9 +2601,6 @@ class HogFlowActionSerializer(serializers.Serializer):
             and data.get("config", {}).get("delay_duration") not in (None, "")
             and not _branch_delay_duration_already_stored(data, self.context)
         ):
-            # The worker borrows this name to carry a wait's ceiling once a wait is normalised into a
-            # branch, which is why it used to be accepted here. A branch never parks, so a value set
-            # on one does nothing.
             raise serializers.ValidationError(
                 {
                     "config": (
@@ -2861,18 +2639,14 @@ class HogFlowActionSerializer(serializers.Serializer):
         if not isinstance(delay_until, dict):
             raise serializers.ValidationError({"config": "delay_until must be an object with an 'expression'."})
 
-        # Client bytecode is dropped on every path, strict or not, as the executor runs whatever it finds.
         stored = {k: v for k, v in delay_until.items() if k not in ("bytecode", "bytecode_error")}
         data["config"]["delay_until"] = stored
-        # Checked before the half-configured draft return, because a stored value is exempt from this check later.
         _reject_over_cap_duration(data, "max_delay_duration", self.context)
 
         expression = delay_until.get("expression")
         if not isinstance(expression, str) or not expression.strip():
             if strict:
                 raise serializers.ValidationError({"config": "delay_until.expression is required and must be SQL."})
-            # The builder writes the mode before the date is picked, so a draft can legitimately be
-            # half-configured. Nothing further is checkable without an expression.
             return
 
         offset = delay_until.get("offset")
@@ -2892,12 +2666,8 @@ class HogFlowActionSerializer(serializers.Serializer):
 
         use_person_timezone = delay_until.get("use_person_timezone")
         if strict and use_person_timezone is not None and not isinstance(use_person_timezone, bool):
-            # The executor only checks whether this is truthy, so a string like "no" would switch the
-            # person's timezone on rather than off.
             raise serializers.ValidationError({"config": "delay_until.use_person_timezone must be true or false."})
 
-        # An unknown zone would silently fall back to UTC in the executor, which is the wrong local day
-        # for most of the world - the mistake this setting exists to prevent.
         for field in ("timezone", "fallback_timezone"):
             value = delay_until.get(field)
             if not strict or value is None:
@@ -2909,8 +2679,6 @@ class HogFlowActionSerializer(serializers.Serializer):
                     {"config": f"delay_until.{field} must be an IANA timezone name, e.g. 'Europe/Berlin'."}
                 )
 
-        # Compiled here rather than trusted from the client. Compiling also surfaces a broken expression
-        # at save time instead of at the first run that reaches it.
         try:
             stored["bytecode"] = create_bytecode(
                 parse_expr(expression), context=HogQLContext(team_id=self.context["get_team"]().id)
@@ -2922,8 +2690,6 @@ class HogFlowActionSerializer(serializers.Serializer):
 
 @extend_schema_field(HogFunctionFiltersSerializer)
 class HogFlowConversionEventFiltersField(serializers.JSONField):
-    # Schema-typed as HogFunctionFilters for codegen, but runtime-lenient: drafts may hold invalid
-    # filters, and HogFlowSerializer.validate compiles/validates these with draft leniency.
     pass
 
 
@@ -2957,8 +2723,6 @@ class HogFlowConversionSerializer(serializers.Serializer):
     )
     window = serializers.RegexField(
         regex=DURATION_PATTERN,
-        # A real window is a handful of characters ('365d', '31536000s'); the cap keeps the regex and the
-        # float parse off arbitrarily long input and flows a bound into the generated client schemas.
         max_length=32,
         required=False,
         allow_null=True,
@@ -2968,10 +2732,6 @@ class HogFlowConversionSerializer(serializers.Serializer):
             "and at most '365d'. Omit it to use the default of 90 days."
         ),
     )
-    # Not DRF read_only: drf-spectacular puts readOnly fields in the component's `required` list
-    # (shared by request and response schemas), which would make generated write schemas demand a
-    # server-computed field. Instead it's optional here and stripped in to_internal_value, so a
-    # client-supplied value still never reaches validated_data.
     bytecode = serializers.JSONField(
         required=False, allow_null=True, help_text="Compiled server-side from 'filters'. Do not set; ignored if sent."
     )
@@ -2980,8 +2740,6 @@ class HogFlowConversionSerializer(serializers.Serializer):
         if value is None:
             return value
         minutes = duration_minutes(value)
-        # A zero window measures nothing. The worker cannot honor it either, so it would fall back to
-        # the default and give the workflow a 90-day window nobody asked for.
         if minutes is None or minutes <= 0:
             raise serializers.ValidationError("The conversion window must be longer than zero.")
         if minutes > MAX_CONVERSION_WINDOW_MINUTES:
@@ -2989,20 +2747,13 @@ class HogFlowConversionSerializer(serializers.Serializer):
         return value
 
     def to_internal_value(self, data):
-        # bytecode is server-computed; never trust a client-supplied value (the matcher executes it).
         if isinstance(data, dict) and "bytecode" in data:
             data = {k: v for k, v in data.items() if k != "bytecode"}
-        # Legacy shape guard (mirrors the one-time backfill in migration 0009): some clients sent an
-        # event-based goal as an object in 'filters' (e.g. {"events": [...], "source": "events"}).
-        # That belongs in 'events' — relocate it before field validation so the old shape is still
-        # accepted and compiled (filters only takes an array of property conditions) instead of 400ing.
         if isinstance(data, dict) and isinstance(data.get("filters"), dict) and data["filters"].get("events"):
             data = {**data, "events": [*(data.get("events") or []), {"filters": data["filters"]}], "filters": []}
         return super().to_internal_value(data)
 
     def to_representation(self, value):
-        # Pass stored JSON through untouched — rows written before the 'events' slot existed may hold
-        # legacy shapes (object in 'filters') that field-level coercion would mangle on read.
         return value
 
 
@@ -3032,7 +2783,6 @@ class HogFlowScheduleSerializer(serializers.Serializer):
     updated_at = serializers.DateTimeField(read_only=True)
 
     def validate(self, data):
-        # For partial updates, fall back to instance values
         instance = self.instance
         rrule_str = data.get("rrule", getattr(instance, "rrule", None))
         starts_at = data.get("starts_at", getattr(instance, "starts_at", None))
@@ -3152,8 +2902,6 @@ class HogFlowRunResponseSerializer(serializers.Serializer):
     invocation_id = serializers.CharField(help_text="ID of the queued hog flow invocation.")
 
 
-# Same window the GitHub webhook delivery dedup uses (posthog/urls.py) — long enough to cover a
-# client retrying a slow or timed-out call well after the fact.
 HOG_FLOW_RUN_IDEMPOTENCY_TTL_SECONDS = 24 * 60 * 60
 HOG_FLOW_RUN_IDEMPOTENCY_IN_PROGRESS = "in_progress"
 
@@ -3163,11 +2911,6 @@ def _hog_flow_run_idempotency_cache_key(team_id: int, hog_flow_id: str, idempote
 
 
 def _email_sending_rates(sent: int, bounced: int, complained: int) -> dict[str, float | int]:
-    # Sends are counted at send time but bounces/complaints at webhook time, so feedback arriving
-    # just inside the window for sends just outside it can push the ratio past 1 (worst case: a
-    # workflow that recently stopped sending, with trailing feedback from a prior blast). Clamp to
-    # 100% — the counter metrics can't attribute feedback to its send date, and past 100% the
-    # number stops meaning anything.
     return {
         "bounce_rate": min(1.0, bounced / sent) if sent else 0.0,
         "complaint_rate": min(1.0, complained / sent) if sent else 0.0,
@@ -3179,11 +2922,8 @@ def _email_sending_rates(sent: int, bounced: int, complained: int) -> dict[str, 
 class IspDomains:
     """Which of this project's sending domains the breakdown may cover, and what to say about them."""
 
-    # Domains whose metrics the caller may read.
     readable: tuple[str, ...]
-    # Domains hidden because a project behind them is one the caller cannot open.
     withheld: tuple[str, ...]
-    # Readable domains another project also sends from, so their counts include its email.
     shared: tuple[str, ...]
 
 
@@ -3206,16 +2946,9 @@ def _isp_domains(team: Team, user_access_control: UserAccessControl, user_permis
     if not any(sharers.values()):
         return IspDomains(readable=tuple(domains), withheld=(), shared=())
 
-    # A sharer outside this organization is never visible, so a cross-organization domain fails
-    # closed through the same subset test rather than needing a branch of its own. Not dead code:
-    # the guard in EmailIntegration.create_native_integration matches config__domain exactly, so a
-    # subdomain of a domain another organization verified is not blocked from being added.
     visible = set(
         visible_teams_for_user(team.organization, user_access_control, user_permissions).values_list("id", flat=True)
     )
-    # Partitioned in one pass so the two lists stay complements. Set comparison is a partial order,
-    # not a total one, so a domain whose sharers are neither a subset nor a superset of the visible
-    # teams would fall through a pair of independent tests and be reported as neither.
     readable: list[str] = []
     withheld: list[str] = []
     for domain in domains:
@@ -3733,7 +3466,6 @@ def _test_sender_live_warning(team_id: int, steps: list[dict]) -> dict[str, str]
 
 
 def _test_sender_next_step(steps: list[dict]) -> str:
-    # The sender switch refuses a step written in Hog, so those steps need a replacement instead.
     hog_steps = sum(1 for step in steps if not written_in_liquid(step))
     if hog_steps == 0:
         return "switch those steps to a verified sender"
@@ -3745,13 +3477,10 @@ def _test_sender_next_step(steps: list[dict]) -> str:
     )
 
 
-# Each tag costs get_or_create round trips in set_tags_on_object, so cap the list.
 _MAX_WORKFLOW_TAGS = 10
 
 
 class HogFlowMinimalSerializer(UserAccessControlSerializerMixin, serializers.Serializer):
-    # The fields the model used to supply. Each is read-only here; the full serializer declares the
-    # writable ones again, so those are typed as any field.
     id = serializers.UUIDField(read_only=True)
     name = serializers.CharField(read_only=True, allow_null=True)
     description = serializers.CharField(read_only=True)
@@ -3801,7 +3530,6 @@ class HogFlowMinimalSerializer(UserAccessControlSerializerMixin, serializers.Ser
     )
 
     class Meta:
-        # The fields each serializer returns, in this order. get_fields applies it.
         fields = [
             "id",
             "name",
@@ -3820,8 +3548,6 @@ class HogFlowMinimalSerializer(UserAccessControlSerializerMixin, serializers.Ser
             "email_sending_rate_limit",
             "edges",
             "actions",
-            # Search matches pending draft content too, so the list carries the draft for the row to
-            # show which staged step matched.
             "draft",
             "abort_action",
             "variables",
@@ -3843,7 +3569,6 @@ class HogFlowMinimalSerializer(UserAccessControlSerializerMixin, serializers.Ser
     def get_last_run(self, instance: Workflow) -> dict | None:
         if instance.origin_product != HogFlowOriginProduct.LOOPS:
             return None
-        # The list view batches this lookup for the whole page; other responses carry one flow.
         last_runs: dict[uuid_mod.UUID, WorkflowLastRunDTO] | None = self.context.get("workflow_last_runs")
         if last_runs is None:
             request = self.context.get("request")
@@ -3854,12 +3579,10 @@ class HogFlowMinimalSerializer(UserAccessControlSerializerMixin, serializers.Ser
 
     @extend_schema_field(serializers.IntegerField(allow_null=True))
     def get_pending_suggestions(self, hog_flow: Workflow) -> int | None:
-        # Annotated on the list queryset only; the detail serializer leaves it out.
         return getattr(hog_flow, "pending_suggestions", None)
 
     @extend_schema_field(serializers.BooleanField(allow_null=True))
     def get_suggestions_enabled(self, hog_flow: Workflow) -> bool | None:
-        # A workflow with suggestions on but none waiting is still worth telling apart in the list.
         return getattr(hog_flow, "suggestions_enabled", None)
 
     @extend_schema_field(HogFlowWarningSerializer(many=True))
@@ -3869,26 +3592,18 @@ class HogFlowMinimalSerializer(UserAccessControlSerializerMixin, serializers.Ser
 
     def validate(self, attrs: dict) -> dict:
         if isinstance(self.instance, WorkflowEditState):
-            # The access-control mixin reads field-level rules off a model class. The workflow model
-            # declares none, so there is nothing to check for an edit state.
             return attrs
         return super().validate(attrs)
 
     def get_user_access_level(self, obj: Any) -> Optional[str]:
         if isinstance(obj, Workflow):
-            # The service resolved the level when it built the contract.
             return obj.user_access_level
         return super().get_user_access_level(obj)
 
     def to_representation(self, instance):
         data = super().to_representation(instance)
         if isinstance(instance, Workflow):
-            # The service masked the secret inputs when it built the contract.
             return data
-        # Never return secret function inputs. Replace each set secret with the {"secret": True}
-        # presence marker in the live actions, the trigger and, when present, the staged draft's
-        # actions. Values come from the encrypted columns (or legacy plaintext).
-        # The template cache lives on the context so a list render dedupes lookups across flows.
         mask_workflow_fields(
             data,
             live_actions=None,
@@ -3902,10 +3617,6 @@ class HogFlowMinimalSerializer(UserAccessControlSerializerMixin, serializers.Ser
 
 
 class HogFlowSummarySerializer(HogFlowMinimalSerializer):
-    # Metadata-only listing view. Deliberately omits the action graph (actions/edges) and other
-    # detail-only fields: an action's `config` can hold credential-like values (e.g. a webhook
-    # Authorization header), and a workflow *listing* must not broaden their visibility. Full
-    # definitions stay behind retrieve. Used for MCP list requests; see get_serializer_class.
     class Meta(HogFlowMinimalSerializer.Meta):
         fields = [
             "id",
@@ -3954,7 +3665,7 @@ class HogFlowSerializer(HogFlowMinimalSerializer):
     )
     description = serializers.CharField(required=False, allow_blank=True, default="", help_text="Optional description.")
     tags = serializers.ListField(
-        child=serializers.CharField(max_length=255),  # Tag.name column limit.
+        child=serializers.CharField(max_length=255),
         required=False,
         max_length=_MAX_WORKFLOW_TAGS,
         help_text=(
@@ -4106,22 +3817,14 @@ class HogFlowSerializer(HogFlowMinimalSerializer):
     )
 
     def _stages_draft(self) -> bool:
-        # stage_draft rides the raw request body rather than being a serializer field, mirroring
-        # base_updated_at (see perform_update, which does the actual draft routing off it).
-        # Only perform_update honors the flag; every other action writes the live row whatever the body says.
         if getattr(self.context.get("view"), "action", None) not in ("update", "partial_update"):
             return False
         request = self.context.get("request")
         return bool(request is not None and getattr(request, "data", None) and request.data.get("stage_draft"))
 
     def to_internal_value(self, data):
-        # When used as a nested field (the `configuration` override on test invocations) DRF never
-        # binds `self.instance`, so fall back to the flow passed in via context so recovery still works.
         instance = cast(Optional[WorkflowEditState], self.instance) or self.context.get("instance")
 
-        # Who a "Create AI task" step runs as: the existing creator for an update, or the
-        # requesting user for a brand-new flow (matches the `created_by` a create() actually
-        # writes). None outside a request (internal re-saves), where the skills check is skipped.
         owner = instance.created_by if instance else None
         if owner is None:
             request = self.context.get("request")
@@ -4130,11 +3833,6 @@ class HogFlowSerializer(HogFlowMinimalSerializer):
                 owner = user
         self.context["workflow_owner_id"] = owner.id if owner else None
 
-        # Wait conditions the live flow already carries, so per-action validation can tell a newly
-        # introduced clock condition from one we have been storing all along. Seeded here because
-        # nested action validation runs during field processing, before validate() is reached.
-        # Only an active flow's conditions count: a draft's actions come from lenient builder saves,
-        # so exempting them would let enabling a draft skip the check.
         self.context["stored_wait_conditions"] = {
             action["id"]: (action.get("config") or {}).get("condition")
             for action in ((instance.actions if instance and instance.status == HogFlowState.ACTIVE else None) or [])
@@ -4147,26 +3845,14 @@ class HogFlowSerializer(HogFlowMinimalSerializer):
             if isinstance(action, dict) and action.get("id") and action.get("type") == "wait_until_time_window"
         }
 
-        # Durations the flow already stores, so the cap check refuses new over-cap values only.
         self.context["stored_durations"] = _stored_durations(instance)
 
-        # delay_duration values a branch already carries, so the rejection below polices new writes
-        # only. Unlike the flag-gated set this does not require an active flow: enabling a draft that
-        # stores one is the case that would otherwise be refused, and the field is inert at runtime,
-        # so there is no gate to bypass by smuggling it through a lenient draft save.
         self.context["stored_branch_delay_durations"] = {
             action["id"]: (action.get("config") or {}).get("delay_duration")
             for action in ((instance.actions if instance else None) or [])
             if isinstance(action, dict) and action.get("id") and action.get("type") == "conditional_branch"
         }
 
-        # Action ids already stored with a flag-gated template, so the gate only polices new
-        # adoption: a flow that was allowed to hold the step keeps validating after a flag
-        # dial-down or eval blip (the gate fails closed), instead of becoming un-editable and
-        # failing refresh_hog_flows. Only an active flow's steps count - active means the step
-        # passed the gate at activation, whereas a draft can hold the step without ever passing
-        # it (lenient web saves skip strict validation), so grandfathering a draft would let an
-        # unflagged team activate the step.
         self.context["stored_gated_template_action_ids"] = {
             action["id"]
             for action in ((instance.actions if instance and instance.status == HogFlowState.ACTIVE else None) or [])
@@ -4208,8 +3894,6 @@ class HogFlowSerializer(HogFlowMinimalSerializer):
             and (action.get("config") or {}).get("type") == "cohort"
         }
 
-        # Realtime cohorts an active flow's batch or schedule audience already sends to, so a flag
-        # dial-down polices new adoption only, like stored_branch_conditions below.
         self.context["stored_realtime_audience_cohort_ids"] = {
             cohort_id
             for action in ((instance.actions if instance and instance.status == HogFlow.State.ACTIVE else None) or [])
@@ -4232,9 +3916,6 @@ class HogFlowSerializer(HogFlowMinimalSerializer):
             if isinstance(action, dict) and action.get("id") and action.get("type") == "conditional_branch"
         }
 
-        # Grouped conditions stored in any status, not only active. Resuming a disabled workflow
-        # revalidates its stored actions, and a Canvas resume has no request to evaluate the flag
-        # against, so an active-only list would refuse a workflow that already holds groups.
         self.context["stored_grouped_branch_conditions"] = {
             action["id"]: [
                 _authored_condition(stored_condition)
@@ -4259,21 +3940,9 @@ class HogFlowSerializer(HogFlowMinimalSerializer):
             and bool(set(data.keys()) & set(DRAFT_CONTENT_FIELDS))
             and self._stages_draft()
         ):
-            # A stage_draft content save writes the draft blob, not the live row (perform_update
-            # routes it there), so it validates like any other draft: the web builder saves
-            # incomplete steps mid-edit, and publish revalidates strictly before promoting
-            # anything. _should_validate_strictly keeps programmatic callers strict regardless.
             self.context["is_draft"] = True
 
-        # Existing decrypted secrets, keyed by action id, so child action validation can recover a
-        # resent {"secret": true} marker. Includes legacy plaintext still inside the stored actions
-        # (rows written before encryption shipped) as the base, then the encrypted live and draft
-        # maps (draft wins) so an in-progress draft edit recovers the value the client actually saw.
-        # Status-only activation revalidates live actions and must exclude draft values.
-        # Must be set before super() runs, since the nested action serializers validate inside it.
         if instance is not None:
-            # A server-side rewrite of the live actions sets live_secrets_only, so a staged credential
-            # rotation stays in the draft until someone publishes it.
             status_only_activation = (
                 status == HogFlowState.ACTIVE and instance.status != HogFlowState.ACTIVE and "actions" not in data
             )
@@ -4282,16 +3951,10 @@ class HogFlowSerializer(HogFlowMinimalSerializer):
             self.context["existing_encrypted_inputs"] = secret_map(
                 instance, template_cache=self.context.setdefault("_hogflow_template_cache", {})
             )
-            # Stored sender overrides, keyed by action id, so child action validation only holds
-            # newly written custom sender addresses to the verified-domain rule. Draft wins over
-            # live for the same reason as secrets: it is the value the client last saw.
             self.context["existing_action_email_from"] = _existing_email_from_by_action(instance)
             self.context["live_action_email_from"] = _existing_email_from_by_action(instance, include_draft=False)
-            # Live "Run scout" notes, so only a new or changed note needs skill editor access.
             self.context["live_run_scout_notes"] = _live_run_scout_notes_by_action(instance)
 
-        # Warehouse-table triggers are row-scoped: step inputs may use the `{record.x}` alias for the
-        # synced row. Flag it before child action validation so function-input compilation rewrites it.
         actions = data.get("actions")
         if actions is None and instance:
             actions = instance.actions
@@ -4348,16 +4011,14 @@ class HogFlowSerializer(HogFlowMinimalSerializer):
             "created_at",
             "created_by",
             "updated_at",
-            "trigger",  # Derived from the trigger action in the actions array
+            "trigger",
             "abort_action",
-            "billable_action_types",  # Computed field, not user-editable
-            "schedules",  # Managed via the schedules sub-resource, surfaced read-only here
+            "billable_action_types",
+            "schedules",
             "user_access_level",
-            "draft",  # Written by draft routing (see perform_update / graph), never directly
+            "draft",
             "draft_updated_at",
-            "action_redirects",  # Computed from graph diffs at save time (see _refresh_action_redirects)
-            # Set by the deliverability detector; only resume_email_sending clears a pause, so a
-            # workflow update, publish or draft promotion can't be used to lift one.
+            "action_redirects",
             "email_sending_paused_at",
             "email_sending_paused_reason",
             "email_sending_paused_by",
@@ -4375,10 +4036,6 @@ class HogFlowSerializer(HogFlowMinimalSerializer):
         instance = cast(Optional[WorkflowEditState], self.instance)
         is_draft = self.context.get("is_draft")
 
-        # Reject duplicate action ids on any client-submitted actions array (create/update/graph), on
-        # every path - not just the surgical /graph endpoint where validate_graph enforces it. Secret
-        # recovery is keyed by action id, so a forged duplicate id could otherwise pull another action's
-        # secret into an attacker-controlled step. Rejecting here blocks it before anything is written.
         submitted_actions = data.get("actions")
         if isinstance(submitted_actions, list):
             submitted_ids = [a.get("id") for a in submitted_actions if isinstance(a, dict)]
@@ -4423,11 +4080,8 @@ class HogFlowSerializer(HogFlowMinimalSerializer):
             )
 
         get_team = self.context.get("get_team")
-        # The bulk apply writes the defaults it read once, so a newer team default must not mark them as custom edits.
         if isinstance(submitted_actions, list) and get_team is not None and not self.context.get("utm_defaults_apply"):
-            # A test invocation passes the workflow through the context rather than as the instance.
             stored_actions = stored.actions if stored and isinstance(stored.actions, list) else []
-            # A step saved only in the staged draft of an active workflow already exists too, so it is never seeded.
             draft_actions = (stored.draft or {}).get("actions") if stored else None
             existing_ids = [
                 str(a["id"])
@@ -4445,40 +4099,29 @@ class HogFlowSerializer(HogFlowMinimalSerializer):
                     saving_draft=stored.status == HogFlowState.ACTIVE,
                 )
 
-        # A Replay Vision step can read its session from a variable, so changing variables alone changes what
-        # it scans. Submitted actions get this check through HogFlowActionSerializer.
         if instance and "variables" in data and "actions" not in data:
-            # A content edit on an active workflow can land in its staged draft, whose steps may differ.
             draft_actions = (instance.draft or {}).get("actions")
             for stored in (instance.actions, draft_actions):
                 _require_replay_vision_editor_access(self.context.get("request"), self.context, stored)
 
-        # When activating a draft, re-validate actions from the instance with full (non-draft) checks
         status = data.get("status", instance.status if instance else "draft")
         if status == "active" and instance and instance.status != "active" and "actions" not in data:
             action_serializer = HogFlowActionSerializer(data=instance.actions, many=True, context=self.context)
             if not action_serializer.is_valid():
-                # many=True yields a list of per-action errors despite the ReturnDict annotation
                 action_errors = cast(list[Any], action_serializer.errors)
                 raise serializers.ValidationError(
                     {"actions": _describe_action_errors(action_errors, cast(list[dict], instance.actions))}
                 )
             actions = action_serializer.validated_data
-            # Re-validation recovers stripped secret inputs back into these actions (mutating the
-            # instance's in place). Route them through validated_data so the write re-strips them into
-            # encrypted_inputs rather than persisting recovered secrets to the live actions blob.
             data["actions"] = actions
 
         if status == HogFlowState.ACTIVE and not is_draft and get_team is not None:
             live_flow = instance or self.context.get("instance")
             activating = live_flow is None or live_flow.status != HogFlowState.ACTIVE
-            # Internal rewrites (UTM apply, refresh command) must not fail on a sender that broke after going live,
-            # and an MCP edit that stages a draft gets this check when it's published.
             user_save = getattr(self.context.get("view"), "action", None) in WORKFLOW_SAVE_ACTIONS
             if activating or ("actions" in data and user_save and not self.context.get("stages_draft")):
                 _refuse_unusable_email_senders(actions, team_id=get_team().id)
 
-        # The trigger is derived from the actions. We can trust the action level validation and pull it out
         trigger_actions = [action for action in actions if action.get("type") == "trigger"]
 
         if len(trigger_actions) != 1:
@@ -4486,20 +4129,11 @@ class HogFlowSerializer(HogFlowMinimalSerializer):
 
         data["trigger"] = trigger_actions[0]["config"]
 
-        # Store the exit condition that actually runs rather than reject one that never fires. The builder
-        # shows the exit options only for event triggers, so a value kept from before a trigger change has
-        # no control the author could use to clear it, and a rejection would block every save.
         exit_condition = data.get("exit_condition", instance.exit_condition if instance else None)
         runs = exit_condition_that_runs(data["trigger"].get("type"), exit_condition)
         if runs != exit_condition:
             data["exit_condition"] = runs
 
-        # Some triggers are person-less ("row-scoped"): a synced warehouse row, a materialized view row,
-        # and a Slack poster are all things no PostHog person is attached to. Person-dependent steps and
-        # person-aware exit conditions would silently assume person data, so we block them here — the
-        # serializer is the source of truth, so the API, MCP, and frontend can't bypass it. We force
-        # exit_only_at_end since the other exit conditions re-evaluate trigger/conversion filters that
-        # may reference person properties.
         if data["trigger"].get("type") in ROW_SCOPED_TRIGGER_TYPES:
             data["exit_condition"] = HogFlowExitCondition.ONLY_AT_END
             if not is_draft:
@@ -4526,24 +4160,13 @@ class HogFlowSerializer(HogFlowMinimalSerializer):
                         }
                     )
 
-        # Compute and store unique billable action types for efficient quota checking
-        # Only track billable actions defined in BILLABLE_ACTION_TYPES
         billable_action_types = sorted(
             {action.get("type", "") for action in actions if action.get("type") in BILLABLE_ACTION_TYPES}
         )
         data["billable_action_types"] = billable_action_types
 
-        # Web-builder drafts stay lenient; programmatic (MCP/API) callers get full validation even on
-        # drafts — same posture as HogFlowActionSerializer, so a conversion filter that can't compile
-        # (e.g. a cohort reference) fails at create rather than being silently stored.
         strict = _should_validate_strictly(self.context, self.context.get("is_draft"))
 
-        # Graph wiring (dangling edges, branch-index range, abort_action, reachability) is enforced only on
-        # the surgical /graph endpoint (which sets enforce_graph_structure and builds a clean graph by
-        # construction). On every other save it's advisory: existing workflows carry pre-existing structural
-        # corruption (stale branch edges from removed conditions, legacy null endpoints), and a normal edit —
-        # even an unrelated one — must not be blocked by graph state the caller didn't introduce. We log it
-        # for telemetry instead. The web builder's incomplete drafts (not strict) skip the check entirely.
         enforce_graph = self.context.get("enforce_graph_structure", False)
         if strict or enforce_graph:
             edges = data.get("edges", instance.edges if instance else [])
@@ -4583,10 +4206,6 @@ class HogFlowSerializer(HogFlowMinimalSerializer):
             if "bytecode" not in data["conversion"]:
                 data["conversion"]["bytecode"] = []
 
-            # Drop conversion "events" entries that target neither events nor actions, for the same
-            # always-true reason as the wait_until_condition guard above: an empty entry would mark
-            # every incoming event as a conversion. Action-based entries (events empty, actions set)
-            # are kept.
             conversion_events = [ec for ec in (conversion.get("events") or []) if _event_config_has_event_or_action(ec)]
             data["conversion"]["events"] = conversion_events
             for event_config in conversion_events:
@@ -4597,10 +4216,6 @@ class HogFlowSerializer(HogFlowMinimalSerializer):
                         if event_serializer.is_valid():
                             event_config["filters"] = event_serializer.validated_data
                         elif isinstance(event_filters, dict):
-                            # Draft with invalid filters: never keep client-supplied bytecode.
-                            # Conversion isn't revalidated on a status-only activation, so stored
-                            # bytecode would activate unvalidated and the matcher would execute it.
-                            # Strip it so the filter fails closed (no bytecode = never matches).
                             event_filters.pop("bytecode", None)
                     else:
                         event_serializer.is_valid(raise_exception=True)
@@ -4618,7 +4233,6 @@ class HogFlowUpdateSerializer(HogFlowSerializer):
     )
 
     class Meta(HogFlowSerializer.Meta):
-        # Set on create only.
         fields = [
             field for field in HogFlowSerializer.Meta.fields if field not in ("source_record", "entry_attempt_id")
         ]
@@ -4686,8 +4300,6 @@ GRAPH_OPERATION_TYPES = [
     "replace_action_edges",
 ]
 
-# Per-op required fields, validated in HogFlowGraphOperationSerializer.validate so a malformed op is
-# rejected before any are applied (the whole batch is atomic).
 _GRAPH_OPERATION_REQUIRED_FIELDS: dict[str, list[str]] = {
     "update_action": ["id", "patch"],
     "add_action": ["action"],
@@ -4865,12 +4477,9 @@ def _email_step_sender_ids(action: dict) -> list[str | None]:
     sender = value.get("from") if isinstance(value, dict) else None
     if not isinstance(sender, dict):
         return []
-    # The send path picks from the rotation alone when one is set.
     rotation = sender.get("integrationIds")
     configured = rotation if isinstance(rotation, list) and rotation else [sender.get("integrationId")]
-    # JSON can carry an id as 42.0, which the send path reads as sender 42.
     configured = [int(value) if isinstance(value, float) and value.is_integer() else value for value in configured]
-    # The send path loads a sender only from a JSON number, so an id stored as text, such as "42", names none.
     return [
         str(sender_id) if isinstance(sender_id, int) else None
         for sender_id in configured
@@ -4879,7 +4488,6 @@ def _email_step_sender_ids(action: dict) -> list[str | None]:
 
 
 def _refuse_unusable_email_senders(actions: list[dict], *, team_id: int) -> None:
-    # The opt-out keeps a senderless step off the test sender, so without this every send of it would fail.
     problems: list[str] = [
         f'The "{step_action.get("name") or "Email"}" step has no sender, so its emails would fail. Choose a verified sender.'
         for step_action in actions
@@ -4945,7 +4553,6 @@ def _locate_action_email_value(actions: list[dict], action_id: str) -> dict:
 
 @dataclasses.dataclass(frozen=True, kw_only=True)
 class _RenderedActionEmailDesign:
-    # The design the ops were applied to, kept so the in-lock apply can detect a concurrent edit.
     base_design: dict
     design: dict
     html: str
@@ -4954,9 +4561,6 @@ class _RenderedActionEmailDesign:
 def _render_action_email_operations(
     actions: list[dict], action_id: str, operations: list[dict]
 ) -> _RenderedActionEmailDesign:
-    # The design half of an email edit: ops applied to the step's design and the result rendered to
-    # HTML. Split from _apply_action_email_edit because rendering is a synchronous Unlayer HTTP call
-    # (up to 30s) that must run before the caller takes the row lock, never under it.
     value = _locate_action_email_value(actions, action_id)
     design = value.get("design")
     if not isinstance(design, dict):
@@ -4997,8 +4601,6 @@ def _apply_action_email_edit(
     sender: Optional[str] = None,
     drop_own_sender_settings: bool = False,
 ) -> list[dict]:
-    # Twin of apply_graph_operations for one email step: returns a new actions list with the step's
-    # email value patched (the pre-rendered design installed, then the field merge).
     new_actions = deepcopy(actions)
     _locate_action_email_value(new_actions, action_id)
     index = next(i for i, a in enumerate(new_actions) if isinstance(a, dict) and a.get("id") == action_id)
@@ -5023,9 +4625,6 @@ def _apply_action_email_edit(
     value = _locate_action_email_value(new_actions, action_id)
 
     if rendered is not None:
-        # The render ran before the caller took the row lock, against the state read back then. A
-        # design that moved in between means the ops were applied to a stale tree, so conflict and
-        # let the caller re-read rather than silently overwrite the concurrent edit.
         if value.get("design") != rendered.base_design:
             raise StaleWorkflowUpdateError()
         value["design"] = rendered.design
@@ -5067,8 +4666,6 @@ def _switched_to_sandbox(action: dict, drop_own_sender_settings: bool) -> dict:
 
 
 class HogFlowTestConfigurationSerializer(HogFlowSerializer):
-    # Generated clients validate this override against its schema, and a response-only field there would
-    # make them reject an override that omits it.
     class Meta(HogFlowSerializer.Meta):
         fields = [name for name in HogFlowSerializer.Meta.fields if name not in ("warnings", "entry_attempt_id")]
 
@@ -5260,8 +4857,6 @@ class HogFlowPublishResponseSerializer(serializers.Serializer):
 class HogFlowRevisionBasicSerializer(serializers.Serializer):
     version = serializers.IntegerField(read_only=True, help_text="Workflow version this snapshot was published as.")
     created_at = serializers.DateTimeField(read_only=True, help_text="When this version was published.")
-    # allow_null: the first tracked write bootstraps a snapshot of the pre-existing live content,
-    # which has no author.
     created_by = UserBasicSerializer(read_only=True, allow_null=True)
 
 
@@ -5291,14 +4886,11 @@ class HogFlowRevisionRestoreRequestSerializer(serializers.Serializer):
     )
 
 
-# `trigger` and `abort_action` are read-only on the workflow serializer, so publish would drop them.
 PROPOSAL_CONTENT_FIELDS = tuple(field for field in DRAFT_CONTENT_FIELDS if field not in ("trigger", "abort_action"))
 
 
-# Their items reach helpers that read each item as a mapping, so anything else has to fail here as a 400.
 PROPOSAL_LIST_OF_OBJECT_FIELDS = ("actions", "edges", "variables")
 
-# 1.0 is either every message or one of them; only the producer knows which.
 EVIDENCE_UNITS = ("rate", "count")
 
 WORKFLOW_PROPOSAL_CONTENT_SCHEMA = {
@@ -5313,8 +4905,6 @@ WORKFLOW_PROPOSAL_CONTENT_SCHEMA = {
 
 @extend_schema_field(WORKFLOW_PROPOSAL_CONTENT_SCHEMA)
 class WorkflowProposalContentField(serializers.JSONField):
-    # Lenient at write time, like a restored revision: publish is what revalidates the staged
-    # content strictly and recompiles bytecode.
     pass
 
 
@@ -5419,7 +5009,6 @@ class HogFlowOptimizationSerializer(serializers.Serializer):
     )
 
 
-# Why turning suggestions on would leave the project without a scout, worded for the person who tried.
 SUGGESTIONS_REFUSAL_MESSAGES: dict[str, str] = {
     "at_limit": "This project already runs as many scouts as it can. Turn one off in scout settings, then try again.",
     "no_skill_access": "You need editor access to skills to turn on suggestions. Ask a project admin for access.",
@@ -5484,7 +5073,6 @@ class WorkflowProposalSerializer(serializers.Serializer):
         hog_flow = self.context["hog_flow"]
         if (hog_flow.version or 0) <= proposal.base_version:
             return False
-        # One revision read per base version, shared across the page.
         cache = self.context.setdefault("proposal_conflicts", {})
         key = (hog_flow.id, proposal.base_version, json.dumps(proposal.content, sort_keys=True))
         if key not in cache:
@@ -5545,7 +5133,6 @@ class WorkflowProposalCreateSerializer(serializers.Serializer):
             )
         if not value:
             return {}
-        # The panel reads these back by name; a producer's own key would render as "no data".
         if not isinstance(value.get("metric"), str) or not value["metric"].strip():
             raise exceptions.ValidationError(
                 "Include `metric`, the name of the metric this suggestion is about, as a string."
@@ -5823,9 +5410,6 @@ class DraftExistsError(exceptions.APIException):
     default_code = "draft_exists"
 
 
-# The confirm token makes the publish preview structurally unskippable: only the preview mints it,
-# and it signs the exact draft it previewed — so a valid token proves the caller saw the impact
-# summary for the draft being published. Short max-age keeps the previewed counts fresh.
 PUBLISH_CONFIRM_TOKEN_MAX_AGE = timedelta(minutes=15)
 IN_FLIGHT_CACHE_SECONDS = 30
 _PUBLISH_CONFIRM_SALT = "hogflow-publish"
@@ -5837,9 +5421,6 @@ def mint_publish_confirm_token(hog_flow: WorkflowEditState) -> str:
     )
 
 
-# Same structural-unskippability pattern for batch dispatch: only the blast-radius preview mints
-# this token, and it signs the exact audience filters it sized - so a valid token proves the
-# caller saw the recipient count for the filters being dispatched. Short max-age keeps it fresh.
 AUDIENCE_CONFIRM_TOKEN_MAX_AGE = timedelta(minutes=15)
 _AUDIENCE_CONFIRM_SALT = "hogflow-batch-audience"
 
@@ -5847,9 +5428,6 @@ _AUDIENCE_CONFIRM_SALT = "hogflow-batch-audience"
 def _audience_confirm_value(
     team_id: int, filters: dict, group_type_index: Optional[int] = None, dedupe_key: Optional[str] = None
 ) -> str:
-    # group_type_index and dedupe_key change the previewed count, so they're part of what the
-    # caller confirmed. Dispatch always runs person-scope without a caller-chosen dedupe, so
-    # tokens minted under other semantics must not authorize it.
     canonical = json.dumps(filters, sort_keys=True, separators=(",", ":"))
     return f"{team_id}:{group_type_index}:{dedupe_key}:{hashlib.sha256(canonical.encode()).hexdigest()[:32]}"
 
@@ -5878,7 +5456,6 @@ class HogFlowVersionMetricsRequestSerializer(AppMetricsRequestSerializer):
     )
 
 
-# Broadcasts are hog flows too, so these operations also show on the broadcasts API docs page.
 _BROADCAST_DOCS = {"x-product": "workflows", "x-swagger-tag": ["workflows", "broadcasts"]}
 
 
@@ -5976,7 +5553,6 @@ _BROADCAST_DOCS = {"x-product": "workflows", "x-swagger-tag": ["workflows", "bro
         ],
         extensions=_BROADCAST_DOCS,
     ),
-    # The mixin action's default schema documents integer ids; workflows are keyed by UUID.
     bulk_update_tags=extend_schema(
         request=BulkUpdateTagsUUIDRequestSerializer,
         responses={200: BulkUpdateTagsUUIDResponseSerializer},
@@ -6047,7 +5623,6 @@ class HogFlowViewSet(
     app_source = "hog_flow"
     function_kind = "hog_flow"
     _workflow_last_runs: dict[uuid_mod.UUID, WorkflowLastRunDTO] | None = None
-    # WorkflowProposalSerializer reads the workflow to tell whether each proposal is stale.
     _proposals_hog_flow: WorkflowEditState | None = None
 
     @extend_schema(parameters=[HogFlowVersionMetricsRequestSerializer], responses=AppMetricResponseSerializer)
@@ -6082,31 +5657,19 @@ class HogFlowViewSet(
         return Response(AppMetricResponseSerializer(instance=data).data)
 
     def dangerously_get_required_scopes(self, request, view) -> Optional[list[str]]:
-        # Dual-method custom actions need method-aware scopes — the action-name-based read/write
-        # lists above can't distinguish GET (read) from POST (write) on the same action. Without
-        # this, these actions declare no scope and reject all personal-API-key (MCP) access.
         if self.action == "optimization":
-            # Reading the opt-in is workflow-read; flipping it decides whether an agent may read the workflow, so it is a write.
             if request.method in ("GET", "HEAD", "OPTIONS"):
                 return ["hog_flow:read"]
             return ["hog_flow:write"]
         if self.action == "proposals":
-            # Listing is workflow-read. Authoring takes its own narrow scope, so a producer can suggest without
-            # being able to publish.
             if request.method in ("GET", "HEAD", "OPTIONS"):
                 return ["hog_flow:read"]
             return ["hog_flow_proposal:write"]
         if self.action in ("batch_jobs", "schedules"):
-            # Dispatching (or scheduling) fans out to persons and renders person properties into
-            # outbound messages, so it's person-data access on top of the workflow write.
-            # Listing jobs/schedules stays workflow-read.
             if request.method in ("GET", "HEAD", "OPTIONS"):
                 return ["hog_flow:read"]
             return ["hog_flow:write", "person:read"]
-        # Sizing an audience reads person or group data through caller-supplied filters, so the scopes depend
-        # on the request. The web builder uses session auth, so live sizing while editing is unaffected.
         if self.action == "user_blast_radius":
-            # A body that fails validation gets the strictest scopes, and the handler then rejects it.
             serializer = BlastRadiusRequestSerializer(data=request.data)
             if not serializer.is_valid():
                 return ["hog_flow:read", "person:read", "group:read", "query:read"]
@@ -6115,33 +5678,15 @@ class HogFlowViewSet(
                 "hog_flow:read",
                 *audience_sizing_data_scopes(params["filters"], is_group=params.get("group_type_index") is not None),
             ]
-        # Invocation inspection returns distinct_id / person_id and the raw triggering payload
-        # (invocation_globals: event/person/groups), so it's person-data access — require person:read
-        # on top of workflow read. A hog_flow:read-only token must not be
-        # able to enumerate who a workflow ran for. The count endpoint returns no person data but
-        # accepts a distinct_id filter, so without person:read it would be a person-existence oracle.
         if self.action in ("invocation_results", "invocation_result", "invocation_results_count"):
             return ["hog_flow:read", "person:read"]
-        # Assets expose recipient/distinct_id/person_id and the message bytes — require
-        # person:read so a hog_flow:read-only token can't enumerate who got emailed.
         if self.action in ("assets", "asset_content"):
             return ["hog_flow:read", "person:read"]
-        # A test invocation resolves the event's $groups into real group properties server-side, so a
-        # hog_flow:write-only token could branch on group_0.properties and read the returned logs/variables
-        # as a group-property oracle. Require group:read on top. The web builder uses session auth, so
-        # running tests while editing is unaffected.
         if self.action == "invocations":
             scopes = ["hog_flow:write", "group:read"]
             if self._test_invocation_may_read_cohort_membership(request):
                 scopes.append("person:read")
             return scopes
-        # Rerun re-executes stored invocations — it replays up to 30 days of
-        # persisted event/person/group data through the current (possibly
-        # reconfigured) workflow. A `hog_flow:write`-only token could use that to
-        # route historical data it can't otherwise read to a destination it
-        # controls, so gate rerun on person:read + group:read on top of write —
-        # the same data-read scopes invocation inspection requires. (`hog_flow:read`
-        # would be a no-op since :write already satisfies it.)
         if self.action == "rerun":
             return ["hog_flow:write", "person:read", "group:read"]
         return None
@@ -6177,10 +5722,6 @@ class HogFlowViewSet(
 
     def get_serializer_class(self) -> type[BaseSerializer]:
         if self.action == "list":
-            # MCP list ("workflows-list") is a discovery/summary tool — return metadata only so it
-            # never exposes action config bodies (which can hold credential-like values). The web app
-            # and raw API keep the full graph, which they legitimately need (e.g. client-side
-            # duplication); MCP callers drill into a single workflow via retrieve instead.
             if self.request is not None and self._is_mcp_request(self.request):
                 return HogFlowSummarySerializer
             return HogFlowMinimalSerializer
@@ -6189,10 +5730,6 @@ class HogFlowViewSet(
         return HogFlowSerializer
 
     def get_serializer_context(self) -> dict:
-        # Drives draft strictness in the serializers: web-builder drafts stay lenient, programmatic
-        # (MCP/API) drafts validate fully. Set here so the decision is tied to the request entry point,
-        # not inferred deep in the serializer (which would also catch internal re-saves like the refresh
-        # command). See _should_validate_strictly.
         context = super().get_serializer_context()
         context["event_source"] = get_event_source(self.request)
         context["default_new_email_steps_to_sandbox"] = self.action in WORKFLOW_SAVE_ACTIONS
@@ -6245,8 +5782,6 @@ class HogFlowViewSet(
         if workflow_type:
             types = {value for value in workflow_type.split(",") if value}
             unknown = sorted(types - set(WORKFLOW_TYPES))
-            # A value of only separators names no type. Filtering on nothing would answer with an
-            # empty list, so it is rejected the way any other unusable value is.
             if unknown or not types:
                 named = f"Unknown: {', '.join(unknown)}. " if unknown else ""
                 raise exceptions.ValidationError({"type": f"{named}Must be one of: {', '.join(WORKFLOW_TYPES)}"})
@@ -6294,9 +5829,7 @@ class HogFlowViewSet(
                 page = list_workflows(
                     team_id=self.team_id,
                     query=query,
-                    # Service credentials are synthetic users that UserAccessControl cannot evaluate.
                     user_access_control=None if is_service_auth(request) else self.user_access_control,
-                    # Half implemented: admins may want to list workflows they cannot open.
                     include_all_if_admin=request.GET.get("admin_include_all") == "true",
                     page=page_request,
                 )
@@ -6308,9 +5841,7 @@ class HogFlowViewSet(
                     }
                 )
 
-            # The MCP summary serializer has no last_run, so only the full list row pays for the lookup.
             if self.get_serializer_class() is HogFlowMinimalSerializer:
-                # One lookup for every loop on the page, so each row does not query tasks on its own.
                 loop_ids = [flow.id for flow in page.results if flow.origin_product == HogFlowOriginProduct.LOOPS]
                 self._workflow_last_runs = list_workflow_last_runs(self.team_id, request.user.id, loop_ids)
             return page
@@ -6334,18 +5865,15 @@ class HogFlowViewSet(
             start=request.validated_query_data["start"],
             end=request.validated_query_data["end"],
             workflow_ids=request.validated_query_data.get("ids"),
-            # Service credentials are synthetic users that UserAccessControl cannot evaluate.
             user_access_control=None if is_service_auth(request) else self.user_access_control,
         )
         return Response(SendCalendarFlowSerializer(flows, many=True).data)
 
     def safely_get_object(self, queryset):
-        # TODO(team-workflows): Somehow implement version lookups
         return super().safely_get_object(queryset)
 
     def _object_access(self) -> tuple[UserAccessControl | None, str | None]:
         """The access control and level that `AccessControlPermission.has_object_permission` would check."""
-        # Service credentials are synthetic users that UserAccessControl cannot evaluate.
         if is_service_auth(self.request):
             return None, None
         return self.user_access_control, AccessControlPermission()._get_required_access_level(self.request, self)
@@ -6410,11 +5938,6 @@ class HogFlowViewSet(
         serializer.is_valid(raise_exception=True)
         self._require_replay_vision_caller_access(request, self._edit_state().actions)
 
-        # `serializer.data` runs `to_representation`, which converts the
-        # `DateTimeField`s on `filter.window_start` / `filter.window_end` to
-        # ISO-8601 strings — `requests.post(json=...)` can't serialize raw
-        # `datetime` objects, so passing `validated_data` would 500 every
-        # filter-mode rerun before the request even left Django.
         res = rerun_hog_invocations(
             team_id=self.team_id,
             function_kind="hog_flow",
@@ -6444,18 +5967,11 @@ class HogFlowViewSet(
         the next step boundary for runs mid-execution. Steps that already
         executed are not undone. Canceled runs can be re-run later via `rerun`.
         """
-        # Workflow deletes are hard deletes, so a flow deleted with runs still parked has no row
-        # here while its jobs live on. Cancel must still reach those jobs: fall back to the URL id,
-        # which is safe because the service JWT pins team + flow and the sweep filters on both, so
-        # an id that never belonged to this team matches nothing.
         try:
             hog_flow = self._workflow_ref()
             hog_flow_id = str(hog_flow.id)
         except exceptions.NotFound:
             hog_flow = None
-            # The row is gone, so get_object's per-object access check never ran. Require
-            # project-wide workflow editor access instead - without this, a member whose editor
-            # access came from per-object grants could cancel any deleted flow's runs by UUID.
             if not self.user_access_control.check_access_level_for_resource("hog_flow", "editor"):
                 raise exceptions.NotFound()
             try:
@@ -6471,12 +5987,6 @@ class HogFlowViewSet(
             {"invocation_ids": [str(i) for i in invocation_ids]} if invocation_ids is not None else {"all": True}
         )
 
-        # One CDP call flags a bounded chunk of rows, so a very large workflow needs several.
-        # Two stopping conditions keep one request from pinning a worker on a pathological
-        # backlog: a cap on the number of calls, and a wall-clock budget so that a
-        # slow-but-responsive CDP cannot stack several near-timeout (30s each) calls into a
-        # multi-minute hold. Either way the response's `done: false` tells the caller to
-        # request again for the rest.
         sweep_deadline = monotonic() + 20
         data: dict = {"marked": 0, "remaining": 0, "done": False}
         for _ in range(5):
@@ -6501,9 +6011,6 @@ class HogFlowViewSet(
         return Response(data)
 
     def _emit_resource_edited(self, instance: Workflow) -> None:
-        # Realtime "edited elsewhere" signal so an open builder (or another tab) can refresh instead of
-        # clobbering edits made via a different channel (UI/MCP/API). Fires for every channel; the
-        # frontend dedupes its own echo by comparing updated_at. Transient — no inbox notification.
         self._publish_resource_edited(instance.id, instance.updated_at, instance.draft_updated_at)
 
     def _publish_resource_edited(
@@ -6524,8 +6031,6 @@ class HogFlowViewSet(
         instance: "Workflow | WorkflowRef | WorkflowEditState | _DeletedWorkflow",
         extra_properties: Optional[dict] = None,
     ) -> None:
-        # report_user_action injects source and MCP-client properties from the request, so usage is
-        # attributable per channel (web builder vs MCP vs raw API). Capture must never break the request.
         try:
             report_user_action(
                 self.request.user,
@@ -6533,7 +6038,6 @@ class HogFlowViewSet(
                 {
                     "workflow_id": str(instance.id),
                     "workflow_name": instance.name,
-                    # A WorkflowRef or a deleted workflow carries no origin.
                     "origin_product": getattr(instance, "origin_product", None),
                     "team_id": str(self.team_id),
                     "organization_id": str(self.organization.id),
@@ -6575,27 +6079,18 @@ class HogFlowViewSet(
         )
 
     def perform_update(self, serializer):
-        # Guardrails for MCP/LLM callers (gated on x-posthog-client: mcp; the frontend and raw API are
-        # unaffected). We check the raw request payload, not serializer.validated_data — HogFlowSerializer.validate
-        # injects derived fields like 'trigger' and 'billable_action_types' which would otherwise make every
-        # status-only PATCH look like a mixed edit.
         route_to_draft = False
         if self._is_mcp_request(self.request):
             keys = set(self.request.data.keys())
             has_status = "status" in keys
             has_non_status = bool(keys - {"status"})
 
-            # Status transitions must go through the dedicated lifecycle tools (status-only PATCHes); a mixed
-            # status + field payload is rejected so MCP can't sneak a transition through a field update.
             if has_status and has_non_status:
                 raise exceptions.ValidationError(
                     "Status changes via MCP must use workflows-enable / workflows-disable / "
                     "workflows-archive — they can't be combined with other field updates."
                 )
 
-            # Whole-graph replacement through a plain update wipes any step the payload omits - a
-            # partial actions list has destroyed live graphs. MCP edits the graph exclusively through
-            # the id-addressed patch endpoint; the web builder keeps full-save semantics.
             if keys & {"actions", "edges"}:
                 raise exceptions.ValidationError(
                     "actions/edges can't be replaced via workflows-update - a partial list silently "
@@ -6603,16 +6098,11 @@ class HogFlowViewSet(
                     "changes steps by id and leaves the rest of the graph untouched."
                 )
 
-            # Content edits on active workflows, and workflows disabled from active, stage a draft.
-            # Status-only lifecycle PATCHes and metadata-only edits apply straight to the live row.
             if (
                 serializer.instance.status == HogFlowState.ACTIVE or serializer.instance.disabled_from_active
             ) and has_non_status:
                 route_to_draft = bool(keys & set(DRAFT_CONTENT_FIELDS))
         elif serializer.instance.status == HogFlowState.ACTIVE and self.request.data.get("stage_draft"):
-            # The web builder opts into the same draft routing per request ("stage_draft" rides the
-            # raw body like "base_updated_at"). Callers that don't send it keep deploy-on-save, so
-            # existing raw-API automation is unaffected.
             route_to_draft = bool(set(self.request.data.keys()) & set(DRAFT_CONTENT_FIELDS))
 
         try:
@@ -6624,7 +6114,6 @@ class HogFlowViewSet(
                 route_to_draft=route_to_draft,
                 base_updated_at=self.request.data.get("base_updated_at"),
                 base_live_updated_at=self.request.data.get("base_live_updated_at"),
-                # Raw body like "base_updated_at": the web builder says whether it warned about the test sender.
                 sandbox_sender_warned=self._sandbox_sender_warned(),
                 includes_staged_draft=bool(self.request.data.get("includes_staged_draft"))
                 and WRITABLE_DRAFT_CONTENT_FIELDS <= self.request.data.keys(),
@@ -6646,7 +6135,6 @@ class HogFlowViewSet(
         )
         self._emit_resource_edited(serializer.instance)
 
-        # A workflow that kept suggestions on while it was off needs its scout back when it goes live again.
         if (
             result.previous.get("status") != HogFlowState.ACTIVE
             and serializer.instance.status == HogFlowState.ACTIVE
@@ -6654,7 +6142,6 @@ class HogFlowViewSet(
         ):
             self._sync_suggestions_scout(self.request)
 
-        # PostHog capture for hog_flow activated (draft -> active)
         if result.previous.get("status") == HogFlowState.DRAFT and serializer.instance.status == HogFlowState.ACTIVE:
             self._report_workflow_action(
                 "hog_flow_activated",
@@ -6678,9 +6165,6 @@ class HogFlowViewSet(
         return Response(status=status.HTTP_204_NO_CONTENT)
 
     def perform_destroy(self, instance: WorkflowRef) -> None:
-        # Workflow deletes are hard deletes; without this override they leave no trail at all.
-        # The audit row shares the delete's transaction so a failed delete rolls it back; the
-        # usage event fires only after commit.
         with transaction.atomic():
             self._log_activity(instance.id, instance.name, "deleted")
             destroy_workflow(team_id=self.team_id, hog_flow_id=instance.id)
@@ -6733,11 +6217,8 @@ class HogFlowViewSet(
     def _validate_locked_content(
         self, state: WorkflowEditState, data: dict, enforce_graph_structure: bool = False, stages_draft: bool = False
     ) -> dict:
-        # Runs inside the write's row lock, against the locked row the service passes in.
         serializer = self.get_serializer(state, data=data, partial=True)
         if enforce_graph_structure:
-            # The surgical endpoints are the paths where structural corruption would be newly introduced,
-            # so they enforce graph validation as a hard error (unlike the lenient full-save path).
             serializer.context["enforce_graph_structure"] = True
         serializer.context["stages_draft"] = stages_draft
         serializer.is_valid(raise_exception=True)
@@ -6745,13 +6226,11 @@ class HogFlowViewSet(
         return serializer.validated_data
 
     def _stages_surgical_edit(self, state: WorkflowEditState) -> bool:
-        # Mirrors the routing in edit_workflow_content, which stages these edits with stage_if_protected.
         return self._is_mcp_request(self.request) and (
             state.status == HogFlowState.ACTIVE or state.disabled_from_active is True
         )
 
     def _sandbox_sender_warned(self) -> Optional[bool]:
-        # A form body sends "false" as a string, which an identity check against False would skip.
         value = self.request.data.get("sandbox_sender_warned")
         if value is None or isinstance(value, bool):
             return value
@@ -6817,14 +6296,10 @@ class HogFlowViewSet(
     @extend_schema(request=HogFlowGraphUpdateSerializer, responses={200: HogFlowSerializer})
     @action(detail=True, methods=["PATCH"])
     def graph(self, request: Request, *args, **kwargs):
-        # Surgical graph editing: apply a small, id-addressed op list to the stored graph instead of
-        # re-transmitting every action and edge. Reads, applies, validates, and saves atomically so a
-        # rejected batch leaves the workflow untouched (and concurrent edits can't interleave).
         op_serializer = HogFlowGraphUpdateSerializer(data=request.data)
         op_serializer.is_valid(raise_exception=True)
         operations = op_serializer.validated_data["operations"]
 
-        # Authorize + team-scope via the normal lookup; the service re-reads FOR UPDATE inside the transaction.
         workflow_ref = self._workflow_ref()
 
         def edit(state: WorkflowEditState, base_actions: list[dict], base_edges: list[dict]) -> dict:
@@ -6851,8 +6326,6 @@ class HogFlowViewSet(
         instance = self._written_workflow(result)
 
         self._report_schedules_paused(result, instance)
-        # Explicit "updated" (the action name "graph" isn't in ACTIVITY_TYPES, which would fall back to
-        # the indistinct "changed" and miss the describer's per-field rendering).
         self._log_activity(instance.id, instance.name, "updated", previous=result.previous, current=result.current)
         self._emit_resource_edited(instance)
         self._report_workflow_action(
@@ -6877,9 +6350,6 @@ class HogFlowViewSet(
     )
     @action(detail=True, methods=["PATCH"], url_path=r"actions/(?P<action_id>[^/.]+)/email")
     def action_email(self, request: Request, *args, **kwargs):
-        # Surgical email editing for one step: the library template patch's design ops applied to the
-        # email embedded in a workflow action, with html re-rendered server-side so the design and the
-        # sent content can't diverge. Rides the graph endpoint's draft/staleness/revision machinery.
         op_serializer = HogFlowActionEmailUpdateSerializer(data=request.data)
         op_serializer.is_valid(raise_exception=True)
         operations = op_serializer.validated_data.get("operations") or []
@@ -6888,7 +6358,6 @@ class HogFlowViewSet(
         drop_own_sender_settings = op_serializer.validated_data["drop_own_sender_settings"]
         action_id = kwargs["action_id"]
 
-        # Authorize + team-scope via the normal lookup; the service re-reads FOR UPDATE inside the transaction.
         unlocked = self._edit_state()
         if sender == "sandbox":
             self._check_sandbox_sender_available(request)
@@ -6902,10 +6371,6 @@ class HogFlowViewSet(
                 }
             )
 
-        # Rendering is a synchronous Unlayer HTTP call, so it runs before the transaction, against the
-        # unlocked row — it must not extend the select_for_update hold. Draft routing is predicted the
-        # same way the locked section decides it; if the routing or the design moves before the lock,
-        # the apply conflicts.
         rendered: Optional[_RenderedActionEmailDesign] = None
         if operations:
             predicts_draft = self._stages_surgical_edit(unlocked)
@@ -6933,8 +6398,6 @@ class HogFlowViewSet(
                 stages_draft=self._stages_surgical_edit(state),
             )
 
-        # Same staleness and draft contract as /graph, but no action-redirect refresh or timing
-        # reschedule: an email edit can't delete steps or change timing config.
         try:
             result = edit_workflow_content(
                 team_id=self.team_id,
@@ -7001,10 +6464,6 @@ class HogFlowViewSet(
             raise exceptions.ValidationError(
                 {"confirm_token": "Invalid - get one from a workflows-blast-radius preview."}
             )
-        # The dispatch always fans out to the flow's stored trigger audience (the resolver reads the
-        # trigger's filters; request filters are never forwarded), so the token must sign exactly
-        # that - a token minted for other filters, or for an audience edited since the preview,
-        # forces a re-preview of the real recipient set.
         if previewed != _audience_confirm_value(self.team_id, hog_flow.trigger_filters):
             raise exceptions.ValidationError(
                 {
@@ -7016,14 +6475,10 @@ class HogFlowViewSet(
             )
 
     def _get_in_flight_counts(self, hog_flow: WorkflowEditState) -> Optional[dict]:
-        # Best-effort: publish must not fail because the counting service is unreachable — the counts
-        # are advisory ("N runs in flight will follow the new config"), not a gate. by_action and
-        # position_unknown are None when the plugin server predates the per-action breakdown.
         try:
             res = get_hog_flow_in_flight_count(team_id=self.team_id, hog_flow_id=str(hog_flow.id))
             if res.status_code == 200:
                 body = res.json()
-                # The preview goes through its serializer, so a malformed count degrades instead of failing it.
                 return {
                     "count": _int_or_none(body.get("count")),
                     "by_action": _step_counts_or_none(body.get("by_action")),
@@ -7055,8 +6510,6 @@ class HogFlowViewSet(
     )
     @action(detail=True, methods=["POST"])
     def publish(self, request: Request, *args, **kwargs):
-        # Promote the staged draft to the live config. Two-step by design: a call without confirm only
-        # echoes impact (how many runs are in flight), so callers — especially agents — never publish blind.
         param_serializer = HogFlowPublishRequestSerializer(data=request.data)
         param_serializer.is_valid(raise_exception=True)
         confirm = param_serializer.validated_data["confirm"]
@@ -7107,7 +6560,6 @@ class HogFlowViewSet(
                 }
             )
 
-        # A valid token names a draft that existed at the preview, so a missing one was published or discarded since.
         if not instance.draft:
             raise StaleWorkflowUpdateError()
 
@@ -7117,7 +6569,6 @@ class HogFlowViewSet(
             except exceptions.ValidationError as error:
                 action_errors: Any = error.detail.get("actions") if isinstance(error.detail, dict) else None
                 actions = content.get("actions")
-                # ListField reports child errors keyed by index rather than as a list.
                 if isinstance(action_errors, dict) and isinstance(actions, list):
                     errors_by_index = [action_errors.get(index) for index in range(len(actions))]
                     raise exceptions.ValidationError(
@@ -7182,16 +6633,11 @@ class HogFlowViewSet(
             counts = self._get_in_flight_counts(instance)
             if counts is not None:
                 cache.set(cache_key, counts, IN_FLIGHT_CACHE_SECONDS)
-        # An unreachable counting service yields nulls, not an error. A failed count is not cached.
         return Response(HogFlowInFlightSerializer(counts or dict.fromkeys(HogFlowInFlightSerializer().fields)).data)
 
     @extend_schema(responses={200: HogFlowRevisionBasicSerializer(many=True)})
-    # filter_backends=[]: don't inherit the viewset's HogFlow filterset — its fields would be
-    # advertised as query params in the generated contract but silently ignored here.
     @action(detail=True, methods=["GET"], filter_backends=[])
     def revisions(self, request: Request, *args, **kwargs):
-        # Version history: one snapshot per live-content change, newest first. Content is fetched
-        # per-version via the detail endpoint — the list stays light.
         instance = self._workflow_ref()
         return facade_page_response(
             self,
@@ -7220,9 +6666,6 @@ class HogFlowViewSet(
     )
     @action(detail=True, methods=["POST"], url_path=r"revisions/(?P<version>\d+)/restore")
     def restore_revision(self, request: Request, version: Optional[str] = None, *args, **kwargs):
-        # Rollback (or roll-forward) = copy the revision's content into the draft, then go through
-        # the normal publish preview + confirm. Nothing here touches the live config, so the impact
-        # of the rollback is always previewed and confirmed like any other publish.
         param_serializer = HogFlowRevisionRestoreRequestSerializer(data=request.data)
         param_serializer.is_valid(raise_exception=True)
 
@@ -7275,7 +6718,6 @@ class HogFlowViewSet(
         """
         instance = self._edit_state()
 
-        # DRF routes HEAD to the GET handler, and the scope gate reads it as a read.
         if request.method in ("GET", "HEAD"):
             requested_status = request.query_params.get("status")
             if requested_status and requested_status not in WorkflowProposalStatus.values:
@@ -7295,7 +6737,6 @@ class HogFlowViewSet(
 
         source_id = params.get("source_id") or None
 
-        # A retry names the suggestion it already made, which is still in someone's queue whatever the switch says now.
         retry_of = get_proposal_by_source_id(hog_flow_id=instance.id, source_id=source_id) if source_id else None
         if retry_of:
             self._notify_proposal_filed(retry_of.id)
@@ -7303,26 +6744,22 @@ class HogFlowViewSet(
                 WorkflowProposalSerializer(retry_of, context={"hog_flow": instance}).data, status=status.HTTP_200_OK
             )
 
-        # A version the workflow has not reached names nothing, and the outcome read spans versions.
         if params["base_version"] > instance.version:
             raise exceptions.ValidationError(
                 {"base_version": f"This workflow is on version {instance.version}, so there is nothing later to read."}
             )
 
-        # Reading the queue stays open while the flag is on; the workflow's opt-in only gates producing a new one.
         if instance.status != HogFlowState.ACTIVE:
             raise WorkflowNotLiveError()
         if not is_optimization_enabled(instance.id):
             raise WorkflowNotOptimisedError()
 
         live_content = snapshot_flow_content(instance)
-        # Proposal content is stored in plaintext like a revision snapshot, so secrets are stripped.
         content = strip_proposal_secrets(dict(params["content"]), live_content)
 
         if "actions" in content or "edges" in content:
             merged = merge_proposal_content(live_content, content)
             try:
-                # Warnings are fine to ignore; only raised errors mean the graph could not run.
                 validate_graph(merged.get("actions") or [], merged.get("edges") or [], merged.get("abort_action"))
             except serializers.ValidationError as error:
                 raise exceptions.ValidationError(
@@ -7335,9 +6772,6 @@ class HogFlowViewSet(
                         ]
                     }
                 )
-            # Publish revalidates the draft with the workflow serializer; run it here, where the producer can fix what it refuses.
-            # Validation recovers stored secrets into the inputs it is given, and the merge shares
-            # the dicts of steps the proposal adds, so a shallow copy would leak a draft secret.
             draft_serializer = self.get_serializer(instance, data=deepcopy(merged), partial=True)
             if not draft_serializer.is_valid():
                 raise exceptions.ValidationError(
@@ -7352,7 +6786,6 @@ class HogFlowViewSet(
 
         step_id = params.get("step_id") or None
         if step_id:
-            # The reading and the outcome are keyed on this step, so it has to exist.
             known_steps = {item_id(item) for item in snapshot_flow_content(instance).get("actions") or []}
             added_steps = {item_id(item) for item in content.get("actions") or []}
             if step_id not in known_steps and step_id not in added_steps:
@@ -7360,8 +6793,6 @@ class HogFlowViewSet(
                     {"step_id": "Name a step this workflow has, or one the suggestion adds."}
                 )
 
-        # The producer's numbers are its own claim; PostHog's reading of the same step and version sits beside them.
-        # `measured` is the server's word, so a producer's own copy of that key never survives a failed read.
         evidence = dict(params.get("evidence") or {})
         evidence.pop("measured", None)
         conversion_error = conversion_evidence_error(
@@ -7416,11 +6847,9 @@ class HogFlowViewSet(
         )
 
     def _notify_proposal_filed(self, proposal_id: uuid_mod.UUID) -> None:
-        # Retries call this too, so a failed delivery is repaired; per-proposal keys stop a second send.
         try:
             notify_proposal_filed(team_id=self.team_id, proposal_id=proposal_id, filed_by_user_id=self._actor_id())
         except Exception as error:
-            # A failed notification must not fail the filing: the suggestion is already stored and listed.
             capture_exception(error)
 
     @extend_schema(
@@ -7462,7 +6891,6 @@ class HogFlowViewSet(
         filter_backends=[],
     )
     def approve_proposal(self, request: Request, proposal_id: Optional[str] = None, *args, **kwargs):
-        # Approval only stages into the draft, like restore_revision; publish still previews and confirms.
         param_serializer = WorkflowProposalApproveRequestSerializer(data=request.data)
         param_serializer.is_valid(raise_exception=True)
 
@@ -7536,7 +6964,6 @@ class HogFlowViewSet(
         """
         instance = self._workflow_ref()
         proposal = self._get_proposal_or_404(instance, proposal_id)
-        # The read below goes to ClickHouse, which refuses an untagged query.
         tag_queries(product=ProductKey.WORKFLOWS, feature=Feature.QUERY)
         return Response(
             WorkflowProposalOutcomeSerializer(
@@ -7632,8 +7059,6 @@ class HogFlowViewSet(
             enabled = param_serializer.validated_data["enabled"]
             if enabled and instance.status != HogFlowState.ACTIVE:
                 raise WorkflowNotLiveError()
-            # Suggestions judge email opens and clicks. Turning it off stays open, so a workflow already
-            # on can still be switched off after it loses its email step.
             if enabled and not instance.has_email_step:
                 raise WorkflowHasNoEmailStepError()
             if enabled and not is_optimization_enabled(instance.id):
@@ -7656,14 +7081,11 @@ class HogFlowViewSet(
 
         scout_status = suggestions_scout_status(self.team)
         sample = None
-        # Off, the sample tells the person what to expect before they turn it on. On, only a running scout is
-        # held back by it, so the metrics read is skipped while the scout is paused or in dry run.
         if not enabled or scout_status == SuggestionsScoutStatus.RUNNING:
             tag_queries(product=ProductKey.WORKFLOWS, feature=Feature.QUERY)
             try:
                 sample = suggestions_sample(team_id=self.team_id, hog_flow_id=instance.id)
             except Exception as error:
-                # The sample only adds a line of copy, so a failed metrics read must not fail the setting.
                 capture_exception(error)
         schedule = suggestions_scout_schedule(self.team) if scout_status == SuggestionsScoutStatus.RUNNING else None
         return Response(
@@ -7673,18 +7095,14 @@ class HogFlowViewSet(
         )
 
     def _may_grant_scout(self, request: Request) -> bool:
-        # Switching the scout on grants a write scope that its runs use as this person, so a scoped API
-        # key has to carry that scope itself, whichever way it toggles.
         token_scopes = get_authenticator_scopes(request.successful_authenticator)
         scoped_team_ids = get_authenticator_scoped_team_ids(request.successful_authenticator)
-        # The scout lives on the project, so a key limited to one of its environments may not grant it.
         project_id = self.team.parent_team_id or self.team.id
         return (token_scopes is None or "*" in token_scopes or PROPOSAL_WRITE_SCOPE in token_scopes) and (
             scoped_team_ids is None or project_id in scoped_team_ids
         )
 
     def _sync_suggestions_scout(self, request: Request) -> None:
-        # A failure never fails the toggle.
         try:
             sync_suggestions_scout(
                 self.team, acting_user=cast(User, request.user), may_grant=self._may_grant_scout(request)
@@ -7693,8 +7111,6 @@ class HogFlowViewSet(
             capture_exception(error)
 
     def _require_replay_vision_caller_access(self, request: Request, actions: Any) -> None:
-        # A live test or a manual run starts the Replay Vision step as the workflow's owner, on sessions the caller
-        # can pick, so the caller needs the access that saving the step needs.
         missing_scopes = _replay_vision_missing_scopes(request)
         for step in actions if isinstance(actions, list) else []:
             config = (step.get("config") or {}) if isinstance(step, dict) else {}
@@ -7713,10 +7129,6 @@ class HogFlowViewSet(
         try:
             hog_flow = self._edit_state()
         except exceptions.NotFound:
-            # Only a genuinely missing workflow lands here (e.g. testing from the builder before first
-            # save) — fall back to testing the submitted payload. Permission failures never reach this
-            # fallback: a resource-level denial 403s upstream before this method runs, and an object-level
-            # PermissionDenied from the lookup is deliberately not caught, so it surfaces as a 403.
             hog_flow = None
 
         serializer = HogFlowInvocationSerializer(
@@ -7726,8 +7138,6 @@ class HogFlowViewSet(
 
         payload = dict(serializer.validated_data)
         if payload.pop("use_draft", False):
-            # The staged draft was validated when written, so it goes to the executor inline exactly
-            # like an explicit configuration override — workers never read (or cache) the draft column.
             if payload.get("configuration"):
                 raise exceptions.ValidationError(
                     {"use_draft": "Pass either use_draft or an explicit configuration override, not both."}
@@ -7741,8 +7151,6 @@ class HogFlowViewSet(
                         )
                     }
                 )
-            # The draft's actions are stripped of secrets, and this inline path bypasses the worker's
-            # manager (which normally decrypts), so fold the draft's secrets back in before dispatch.
             draft = dict(hog_flow.draft)
             draft_secrets = merge_secret_maps(hog_flow.encrypted_inputs, hog_flow.draft_encrypted_inputs)
             if isinstance(draft.get("actions"), list):
@@ -7750,7 +7158,6 @@ class HogFlowViewSet(
             payload["configuration"] = draft
 
         configuration = payload.get("configuration") or {}
-        # The worker runs `{...stored, ...configuration}`, so a field the request omits runs as stored.
         actions = configuration["actions"] if "actions" in configuration else (hog_flow.actions if hog_flow else [])
         require_sandbox_runtime(actions)
 
@@ -7786,14 +7193,12 @@ class HogFlowViewSet(
             return Response({"status": "error", "message": res.json()["error"]}, status=res.status_code)
 
         body = res.json()
-        # A reported host can hold a stored secret. The audit row keeps the redacted origins.
         body.pop("request_origins", None)
         return Response(body)
 
     @extend_schema(request=ApplyUtmDefaultsRequestSerializer, responses=ApplyUtmDefaultsResponseSerializer)
     @action(methods=["POST"], detail=False)
     def apply_utm_defaults(self, request: Request, **kwargs):
-        # Rewrites every workflow in the project, so object-level access to one workflow is not enough.
         if not self.user_access_control.check_access_level_for_resource("hog_flow", "editor"):
             raise exceptions.PermissionDenied("You need edit access to workflows to update their emails.")
 
@@ -7820,12 +7225,9 @@ class HogFlowViewSet(
             "workflows_failed": 0,
             "workflows_without_access": 0,
         }
-        # Workflows that share an email template look it up once for the whole apply.
         template_cache: TemplateCache = {}
         edits: EditedWorkflows = []
-        # Workers reload once at the end instead of once per saved workflow.
         with defer_hog_flow_reloads():
-            # Full rows hold every live and staged graph, so read them in bounded batches.
             for start in range(0, len(flow_ids), UTM_APPLY_BATCH_SIZE):
                 batch = HogFlow.objects.filter(
                     team_id=self.team_id, id__in=flow_ids[start : start + UTM_APPLY_BATCH_SIZE]
@@ -7863,7 +7265,6 @@ class HogFlowViewSet(
         all_on = plan_flow_utm_update(flow.actions or [], flow.draft, defaults, enable_where_off=True)
         if all_on is None:
             return
-        # Edit access to workflows in general can be narrowed on a single workflow.
         if not self.user_access_control.check_access_level_for_object(flow, "editor"):
             result["workflows_without_access"] += 1
             return
@@ -7880,12 +7281,10 @@ class HogFlowViewSet(
                 result["workflows_failed"] += 1
                 return
             except Exception as e:
-                # The failed workflow rolled back, and the ones already saved stay saved, so report it and go on.
                 logger.exception("utm_defaults_apply_failed", hog_flow_id=str(flow.id))
                 capture_exception(e)
                 result["workflows_failed"] += 1
                 return
-            # Another request changed the workflow after the scan, so count what was saved under the lock.
             if applied is None:
                 return
             plan = applied.plan
@@ -7893,7 +7292,6 @@ class HogFlowViewSet(
         result["emails_updated"] += plan.emails_updated
         result["emails_turned_on"] += plan.emails_turned_on
         result["workflows_updated"] += 1
-        # A change only to the staged draft reaches live sends when someone publishes the draft.
         if status == HogFlow.State.ACTIVE and plan.actions is not None:
             result["active_workflows_updated"] += 1
 
@@ -7931,7 +7329,6 @@ class HogFlowViewSet(
         )
         if result is None:
             return None
-        # The bulk apply needs only the identity and timestamps, so it skips the full workflow read.
         current = result.write.current
         edits.append(
             (
@@ -7950,7 +7347,6 @@ class HogFlowViewSet(
                 current=current,
             )
         except Exception as e:
-            # The write already committed, so it still counts as updated.
             logger.exception("utm_defaults_apply_side_effect_failed", hog_flow_id=str(flow.id))
             capture_exception(e)
         return result
@@ -7965,7 +7361,6 @@ class HogFlowViewSet(
                 ac_resource_type=self.scope_object,
             )
         except Exception as e:
-            # The writes already committed, so a failed signal only means open builders do not refresh.
             logger.exception("utm_defaults_apply_publish_failed")
             capture_exception(e)
 
@@ -7986,10 +7381,6 @@ class HogFlowViewSet(
     @extend_schema(request=BlastRadiusRequestSerializer, responses=BlastRadiusSerializer, extensions=_BROADCAST_DOCS)
     @action(methods=["POST"], detail=False)
     def user_blast_radius(self, request: Request, **kwargs):
-        # detail=False, so there's no workflow object for AccessControlPermission to check — it falls back to
-        # "has access to any one workflow" (has_any_specific_access_for_resource). That's too weak for a
-        # project-wide person/group count: require resource-level workflow access so an object-level grant on
-        # a single workflow can't be used as a project-wide audience oracle.
         if not self.user_access_control.check_access_level_for_resource("hog_flow", "viewer"):
             raise exceptions.PermissionDenied("You do not have access to workflows.")
 
@@ -8002,9 +7393,6 @@ class HogFlowViewSet(
         dedupe_key = params.get("dedupe_key")
 
         if is_account_audience(filters):
-            # Account audiences never touch person data or flag conditions; the parse inside
-            # the count rejects anything but account filters. Sizing the audience reads account
-            # data, so it requires the same access the audience editor requires.
             if not self.user_access_control.check_access_level_for_resource("account", "viewer"):
                 raise exceptions.PermissionDenied("You do not have access to customer analytics accounts.")
             size = get_account_audience_size(
@@ -8038,8 +7426,6 @@ class HogFlowViewSet(
             use_cached_counts=not params["refresh"],
             user=cast(Optional[User], request.user),
         )
-        # The cohort API denies a scoped token without cohort:read, so this response withholds the
-        # cohort's name and build state from it too.
         token_scopes = get_authenticator_scopes(request.successful_authenticator)
         reads_cohorts = token_scopes is None or bool({"*", "cohort:read", "cohort:write"} & set(token_scopes))
         realtime_cohort = size.realtime_cohort if reads_cohorts else None
@@ -8216,7 +7602,6 @@ class HogFlowViewSet(
     )
     @action(detail=True, methods=["GET"], url_path="assets/content", pagination_class=None, filter_backends=[])
     def asset_content(self, request: Request, *args, **kwargs):
-        # Ownership-check the HogFlow first so other teams' assets can't be probed.
         obj = self._workflow_ref()
 
         param_serializer = MessageAssetContentRequestSerializer(data=request.query_params)
@@ -8235,10 +7620,6 @@ class HogFlowViewSet(
         if html is None:
             raise exceptions.NotFound("Asset content is no longer available.")
         response = HttpResponse(html, content_type="text/html; charset=utf-8")
-        # Enforce sandboxing at the response layer so direct navigation to the asset URL
-        # (bypassing the iframe with `sandbox=""` on the frontend) still can't execute
-        # scripts or make same-origin requests as the viewer. `sandbox` (no allow-list)
-        # is the most restrictive CSP mode; the other directives are defense-in-depth.
         response["Content-Security-Policy"] = (
             "sandbox; default-src 'none'; img-src https: data:; style-src 'unsafe-inline'"
         )
@@ -8270,10 +7651,6 @@ class HogFlowViewSet(
             after=after_date,
             before=before_date,
         )
-        # The ClickHouse query is only team-scoped, so intersect with the workflows the caller can
-        # actually see. Keeps the aggregate consistent with workflows-list/-get access control (hog
-        # flows aren't an access-control resource today, so this is a no-op now but won't silently
-        # become a bypass if they become one), and drops orphaned metrics for since-deleted workflows.
         accessible_ids = {
             str(pk)
             for pk in self.user_access_control.filter_queryset_by_access_level(self.get_queryset()).values_list(
@@ -8289,7 +7666,6 @@ class HogFlowViewSet(
             for workflow_id, counts in totals.items()
             if workflow_id in accessible_ids
         ]
-        # Surface the most-failing workflows first — this is the at-a-glance triage view.
         rows.sort(key=lambda row: cast(int, row["failed"]), reverse=True)
         return Response(WorkflowStatsRowSerializer(rows, many=True).data)
 
@@ -8310,7 +7686,6 @@ class HogFlowViewSet(
             user_access_control=self.user_access_control,
             actor=self._activity_actor(),
         )
-        # Usage events fire only after the delete commits.
         for flow_id, name in deleted:
             self._report_workflow_action(
                 "hog_flow_deleted", _DeletedWorkflow(id=flow_id, name=name), {"via": "bulk_delete"}
@@ -8319,11 +7694,7 @@ class HogFlowViewSet(
         deleted_count = len(deleted)
         return Response({"deleted": deleted_count})
 
-    # Cap the per-workflow breakdown to bound the response; worst-first sorting means the cut
-    # tail is the healthiest workflows, and search reaches past the cap.
     WORKFLOW_REPUTATION_LIMIT = 50
-    # Window for the on-the-fly rates. 30 days matches how the industry quotes bounce/complaint
-    # thresholds (e.g. "0.1% complaints per 30 days").
     REPUTATION_WINDOW_DAYS = 30
 
     @extend_schema(
@@ -8350,15 +7721,10 @@ class HogFlowViewSet(
         """
         tag_queries(product=ProductKey.WORKFLOWS, feature=Feature.QUERY)
 
-        # The project-wide aggregate pools ALL workflows' email (that's its point), so it can't be
-        # filtered per object grant — only members with project-wide workflow read access get it.
-        # Members holding just object-level grants still get their (filtered) per-workflow rows.
         can_read_all_workflows = self.user_access_control.check_access_level_for_resource("hog_flow", "viewer")
 
         totals_by_source = fetch_email_totals_by_source(self.team_id, self.REPUTATION_WINDOW_DAYS)
 
-        # email_blocked is how SES complaint events are recorded (see the plugin server's SES
-        # webhook handler), hence "complained".
         team_sent = sum(counts.get("email_sent", 0) for counts in totals_by_source.values())
         team_bounced = sum(counts.get("email_bounced_hard", 0) for counts in totals_by_source.values())
         team_complained = sum(counts.get("email_blocked", 0) for counts in totals_by_source.values())
@@ -8368,8 +7734,6 @@ class HogFlowViewSet(
             else None
         )
 
-        # Mirror metrics_global: only surface workflows the caller can see, so reputation doesn't
-        # leak names/volumes of access-controlled workflows the list endpoint hides.
         team_queryset = self.get_queryset()
         accessible_ids = {
             str(flow_id)
@@ -8378,16 +7742,11 @@ class HogFlowViewSet(
             )
         }
 
-        # Sources matching neither a workflow nor a batch job (deleted workflows, non-UUID ids)
-        # still count toward the team aggregate above. Unnamed flows come back as "" to keep
-        # hog_flow_name a plain string in the generated types.
         folded_totals = fold_email_totals(
             team_id=self.team_id, totals_by_source=totals_by_source, flow_ids=accessible_ids
         )
         counts_by_flow = folded_totals.counts_by_flow
         names_by_flow_id = folded_totals.names_by_flow_id
-        # Server-side by necessity: the response is capped to the worst 50 workflows, so filtering
-        # client-side could never find a healthy workflow beyond the cap.
         search = (request.query_params.get("search") or "").strip().lower()
         workflow_rows: list[dict[str, Any]] = [
             {
@@ -8400,15 +7759,9 @@ class HogFlowViewSet(
             and counts.sent > 0
             and (not search or search in names_by_flow_id[flow_id].lower())
         ]
-        # Complaint rate breaks ties first: it's the more dangerous SES signal, with thresholds
-        # ~20x lower than bounce.
         workflow_rows.sort(key=lambda row: (-row["complaint_rate"], -row["bounce_rate"], -row["emails_sent"]))
         workflow_rows = workflow_rows[: self.WORKFLOW_REPUTATION_LIMIT]
 
-        # Whether we paused each row's sending ourselves. Without it this tab reports only AWS's
-        # verdict, so a workflow we paused for complaints can read as healthy here, which is the
-        # wrong thing to show while someone is working out why their email stopped. Read after the
-        # cap so it stays one small lookup.
         pause_state = {
             str(flow_id): (paused_at, reason)
             for flow_id, paused_at, reason in team_queryset.filter(
@@ -8421,14 +7774,10 @@ class HogFlowViewSet(
             row["email_sending_paused_at"] = paused_at
             row["email_sending_paused_reason"] = reason if paused_at is not None else ""
 
-        # Shown to every project member regardless of per-object grants: a suspension stops
-        # everyone's email, so hiding it would just leave silent send failures unexplained.
         suspension = get_email_sending_state(self.team_id)
         suspended_at = suspension.suspended_at if suspension else None
         suspension_reason = suspension.suspension_reason if suspension else ""
 
-        # Same project-wide gate as `reputation`: the breakdown pools every workflow's email for a
-        # sending domain, so object-level grants alone don't earn it.
         isp_domains = (
             _isp_domains(self.team, self.user_access_control, self.user_permissions)
             if can_read_all_workflows
@@ -8438,23 +7787,16 @@ class HogFlowViewSet(
         return Response(
             TeamEmailReputationResponseSerializer(
                 {
-                    # Same gate as `reputation`: the tenant verdict pools ALL workflows' email,
-                    # so members holding only object-level grants don't get it.
                     "aws": fetch_aws_tenant_reputation(self.team_id) if can_read_all_workflows else None,
                     "reputation": reputation,
                     "workflows": workflow_rows,
-                    # Same project-wide gate as `reputation`: the breakdown pools every workflow's
-                    # email for a sending domain, so object-level grants alone don't earn it.
                     "isps": fetch_isp_metrics(self.team_id, self.REPUTATION_WINDOW_DAYS, list(isp_domains.readable)),
                     "isp_shared_domains": list(isp_domains.shared),
                     "isp_withheld_domains": list(isp_domains.withheld),
                     "email_sending_suspended": suspended_at is not None,
                     "email_sending_suspended_at": suspended_at,
                     "email_sending_suspension_reason": suspension_reason if suspended_at is not None else "",
-                    # Same gate again: the allowance is project-wide, so an object-level grant is
-                    # not enough to read it.
                     "sending_allowance": team_email_sending_allowance(self.team_id) if can_read_all_workflows else None,
-                    # Not project data, so no access gate: it covers every project in the region.
                     "infrastructure": (
                         fetch_email_infrastructure_health(self.REPUTATION_WINDOW_DAYS)
                         if email_infrastructure_health_enabled(self.team)
@@ -8547,7 +7889,6 @@ class HogFlowViewSet(
         List the workflows that could become broadcasts: one email to a batch audience, with nothing the
         broadcast editor would drop. Only workflows the caller may edit are listed.
         """
-        # One past the cap tells whether more exist without loading them all.
         candidates = list_broadcast_conversion_candidates(
             team_id=self.team_id,
             user_access_control=None if is_service_auth(request) else self.user_access_control,
@@ -8593,29 +7934,17 @@ class HogFlowViewSet(
         responses=HogFlowBatchJobSerializer,
         extensions=_BROADCAST_DOCS,
     )
-    # GET returns a bare list (no pagination) and ignores the viewset's HogFlow filterset; disable both so the
-    # generated schema matches the actual response shape.
     @action(detail=True, methods=["GET", "POST"], pagination_class=None, filter_backends=[])
     def batch_jobs(self, request: Request, *args, **kwargs):
         try:
             hog_flow = self._workflow_ref()
         except (Http404, exceptions.NotFound):
-            # A PermissionDenied from the object-level access check propagates as a 403; only a genuine
-            # missing workflow becomes a friendly 404.
             raise exceptions.NotFound(f"Workflow {kwargs.get('pk')} not found")
 
         if request.method == "POST":
-            # A batch run sends real messages, so only fire for an enabled workflow. The scheduler applies the
-            # same gate (see internal_process_due_schedules) and the UI disables the manual trigger for non-active
-            # workflows; enforce it here too so API/MCP callers can't start a run the consumer would only drop.
             if hog_flow.status != HogFlowState.ACTIVE:
                 raise exceptions.ValidationError("Workflow must be active to run a batch. Enable it first.")
 
-            # A batch run is an irreversible mass send: interactive agent surfaces must prove they
-            # previewed the audience, because only the blast-radius preview mints this token and it
-            # signs the exact filters being dispatched. The web builder has its own confirmation UI,
-            # and headless callers (raw API keys, Terraform) are professional surfaces where the
-            # two-step would be ceremony with no human to read the count - they stay token-free.
             if get_event_source(request) in AGENT_EVENT_SOURCES:
                 self._require_audience_confirm_token(request, hog_flow)
             reject_launch_reading_restricted_properties(
@@ -8650,13 +7979,9 @@ class HogFlowViewSet(
                     created_by_id=cast(User, request.user).id,
                     variables=serializer.validated_data.get("variables", {}),
                     status=serializer.validated_data.get("status"),
-                    # The consumer fans out to the trigger's stored filters, so snapshot those on the job -
-                    # caller-supplied filters are never what actually runs.
                     filters=hog_flow.trigger_filters,
                 )
             except Exception as error:
-                # Saving dispatches the run, and a dispatch that times out after the plugin server queued it
-                # raises here while the run still sends.
                 if batch_run_may_send_after_failed_dispatch(
                     team_id=self.team_id, hog_flow_id=hog_flow.id, batch_job_id=batch_job_id, dispatch_error=error
                 ):
@@ -8700,8 +8025,6 @@ class HogFlowViewSet(
                 team_id=self.team_id, hog_flow_id=hog_flow.id, batch_job_id=kwargs["batch_job_id"]
             )
         except WorkflowBatchJobNotFound:
-            # An id that is not a parseable UUID lands here too, as a 404 rather than a 500
-            # reported to error tracking.
             raise exceptions.NotFound("Batch job not found")
 
         non_terminal = {
@@ -8711,9 +8034,6 @@ class HogFlowViewSet(
         }
         if batch_job.status not in non_terminal:
             return Response({"status": batch_job.status, "marked": 0, "remaining": 0, "done": True})
-        # One CDP call flags a bounded chunk of rows; a large batch needs several. Same
-        # shape as cancel_invocations — `done: false` after the cap tells the caller to
-        # request again for the rest.
         data: dict = {"marked": 0, "remaining": 0, "done": False}
         for _ in range(5):
             res = cancel_hog_flow_batch_job(
@@ -8730,8 +8050,6 @@ class HogFlowViewSet(
             if data["done"]:
                 break
 
-        # Conditional so a completion that landed mid-cancel wins over the flip; the
-        # resolver's own terminal write absorbs the reverse race.
         if data["done"] and set_batch_job_status(
             team_id=self.team_id,
             batch_job_id=batch_job.id,
@@ -8762,23 +8080,14 @@ class HogFlowViewSet(
         responses=HogFlowScheduleSerializer,
         extensions=_BROADCAST_DOCS,
     )
-    # GET returns a bare list (no pagination) and ignores the viewset's HogFlow filterset; disable both so the
-    # generated schema matches the actual response shape.
     @action(detail=True, methods=["GET", "POST"], pagination_class=None, filter_backends=[])
     def schedules(self, request: Request, *args, **kwargs):
         hog_flow = self._workflow_ref()
 
         if request.method == "POST":
-            # A schedule on a batch trigger is a recurring batch dispatch - without this, an agent
-            # could sidestep the batch_jobs token gate by scheduling the send instead. Same scoping:
-            # the web builder keeps its own confirm UI, headless callers stay token-free. A schedule
-            # trigger runs once per firing with no person audience, so there is nothing to size.
             if get_event_source(request) in AGENT_EVENT_SOURCES and trigger_has_audience(
                 {"type": hog_flow.trigger_type}
             ):
-                # A draft's trigger can still be edited after the audience was sized, so a schedule
-                # staged on a draft could fire on a broadened audience once enabled. Same rule the
-                # MCP tool enforces, applied at the API boundary.
                 if hog_flow.status != HogFlowState.ACTIVE:
                     raise exceptions.ValidationError(
                         "Workflow must be active before scheduling - a draft's audience can still be "
@@ -8877,8 +8186,6 @@ class HogFlowViewSet(
             raise exceptions.ValidationError(
                 f"Only workflows with a 'schedule' or 'manual' trigger can be run this way (this one has '{trigger_type}')."
             )
-        # A manual run's event belongs to the user who started it, so a caller without an email
-        # (a service credential) has no person to run it for.
         user_email = getattr(request.user, "email", None)
         if trigger_type == "manual" and not user_email:
             raise exceptions.ValidationError("A manual trigger runs for a user. Call this endpoint as a user.")
@@ -8929,11 +8236,6 @@ class HogFlowViewSet(
                     team_id=self.team_id, hog_flow_id=str(hog_flow.id), variables=variables
                 )
         except requests.exceptions.ReadTimeout:
-            # CDP already had the request when the timeout fired, so it may already have
-            # queued the invocation — unlike a connection failure below, nothing here rules
-            # that out. Keep the reservation in place instead of releasing it: a retry with
-            # the same key gets a 409 rather than risking a second invocation for a run that
-            # already fired. The reservation still expires on its own TTL if CDP never processed it.
             logger.exception(
                 "CDP did not respond in time for hog flow run", hog_flow_id=str(hog_flow.id), team_id=self.team_id
             )
@@ -8977,8 +8279,6 @@ def _manual_run_refusal(response: requests.Response) -> Response:
         return Response(
             {"detail": "This workflow was disabled after too many failed or slow runs. Check its logs."}, status=429
         )
-    # A 401 or 403 here is a fault between Django and CDP, not the user's. Passed through, the
-    # frontend would read it as an expired session.
     if response.status_code in (401, 403):
         return Response(
             {"detail": "The workflow engine refused the call. Try again, and contact support if it keeps happening."},
@@ -8999,7 +8299,6 @@ class InternalHogFlowViewSet(TeamAndOrgViewSetMixin, LogEntryMixin, AppMetricsMi
     serializer_class = _FallbackSerializer
     authentication_classes = [InternalAPIAuthentication]
 
-    # Internal service-to-service endpoints (authenticated with INTERNAL_API_SECRET)
     def internal_user_blast_radius(self, request: Request, team_id: str) -> Response:
         """
         Internal endpoint for Node.js services to query user blast radius.
@@ -9208,7 +8507,6 @@ class InternalHogFlowViewSet(TeamAndOrgViewSetMixin, LogEntryMixin, AppMetricsMi
         try:
             batch_job = get_batch_job(team_id=team.id, batch_job_id=batch_job_id)
         except WorkflowBatchJobNotFound:
-            # An unparseable `batch_job_id` lands here too: surface as 404, not 500.
             return Response({"error": "Batch job not found"}, status=404)
 
         terminal_states = {
@@ -9218,7 +8516,6 @@ class InternalHogFlowViewSet(TeamAndOrgViewSetMixin, LogEntryMixin, AppMetricsMi
             HogFlowBatchJobState.CANCELLED,
         }
         if batch_job.status in terminal_states:
-            # Idempotent no-op: already in a terminal state.
             return Response(
                 InternalBatchJobStatusSerializer(
                     {
@@ -9231,8 +8528,6 @@ class InternalHogFlowViewSet(TeamAndOrgViewSetMixin, LogEntryMixin, AppMetricsMi
 
         try:
             if new_status == HogFlowBatchJobState.COMPLETED:
-                # The child runs send after completed, so a later check sets failed or partially_failed. It is
-                # queued before the write, so the resolver's retry queues it again if queueing fails.
                 schedule_batch_run_settle(team_id=team.id, batch_job_id=str(batch_job.id))
             set_batch_job_status(team_id=team.id, batch_job_id=batch_job.id, status=HogFlowBatchJobState(new_status))
             return Response(

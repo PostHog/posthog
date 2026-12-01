@@ -12,7 +12,6 @@ from products.workflows.backend.providers import SESProvider
 
 logger = logging.getLogger(__name__)
 
-# SES rate-limits identity updates per account, and other app traffic shares that limit.
 PACE_SECONDS = 0.5
 THROTTLE_BACKOFF_SECONDS = [2, 4, 8, 16, 32, 64]
 
@@ -39,8 +38,6 @@ class Command(BaseCommand):
         if domains_opt is None:
             requested: list[str] = []
         else:
-            # An omitted option updates every domain. An explicit but empty value is a mistake,
-            # not a request to update every domain, so reject it instead of widening the scope.
             requested = [d.strip().lower() for d in domains_opt.split(",") if d.strip()]
             if not requested:
                 raise CommandError("--domains was empty. Omit it to update every domain.")
@@ -59,7 +56,6 @@ class Command(BaseCommand):
             try:
                 self._disable_with_backoff(provider, domain)
             except ClientError as e:
-                # The integration can outlive its SES identity. Nothing forwards for a missing identity.
                 if e.response["Error"]["Code"] == "NotFoundException":
                     self.stdout.write(f"Skipped {domain}: no SES identity")
                     continue

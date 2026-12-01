@@ -44,15 +44,10 @@ logger = get_logger(__name__)
 
 MAX_FILE_BYTES = 20 * 1024 * 1024
 BATCH_SIZE = MAX_SUBSCRIPTIONS_PER_REQUEST
-# One task run sends this many batches and then queues the next run, so a worker restart loses little.
 BATCHES_PER_TASK = 20
-# The result lists this many failed lines. The counts cover every line.
 MAX_STORED_FAILURES = 1000
-# Devices of people who don't exist yet stay stored this long, so they can be imported with new persons.
 UNKNOWN_PERSON_DEVICES_KEPT_FOR = timedelta(hours=24)
-# Counted from the upload, so it covers the time the import itself takes.
 EXPIRY_MARGIN = timedelta(hours=1)
-# A task run takes seconds, so this much quiet means the worker stopped, for example in a deploy.
 STALL_CHECK_EVERY = timedelta(minutes=5)
 DELETE_RETRY_AFTER = timedelta(hours=1)
 NOT_STORED_ATTEMPTS = 3
@@ -60,7 +55,6 @@ NOT_STORED_RETRY_SECONDS = 2
 STALLED_AFTER = timedelta(minutes=5)
 MAX_RESUMES = 3
 
-# Blank lines are a byte each, so this bounds the work a file within the size limit can cause.
 MAX_FILE_LINES = 400_000
 MAX_DEVICE_TOKEN_LENGTH = 4096
 _DISTINCT_ID_COLUMN = "distinct_id"
@@ -95,7 +89,6 @@ class _DeviceCipher(EncryptedFieldMixin):
 
 def parse_push_token_csv(content: bytes) -> ParsedPushTokenFile:
     """Reads a CSV with a header row into devices. Raises `PushTokenImportInvalid` when the file can't be used."""
-    # Decoding while reading keeps a second, wider copy of the whole file out of memory.
     reader = csv.reader(io.TextIOWrapper(io.BytesIO(content), encoding="utf-8-sig", newline=""), strict=True)
     devices: list[StagedDevice] = []
     rejected: list[PushTokenImportRowFailure] = []
@@ -106,7 +99,6 @@ def parse_push_token_csv(content: bytes) -> ParsedPushTokenFile:
     columns: _Columns | None = None
     try:
         for cells in reader:
-            # A quoted value can span lines, so the record's line is where it started.
             line = reader.line_num - sum(cell.count("\n") for cell in cells)
             if reader.line_num > MAX_FILE_LINES:
                 raise PushTokenImportInvalid(
@@ -207,7 +199,6 @@ def import_unknown_persons(*, team: Team, user: User | None, import_id: uuid.UUI
         raise PushTokenImportInvalid(
             "These devices can't be imported again. Upload the file again to import them with new persons."
         )
-    # Only one import per channel runs at a time, so a second click fails here instead of importing twice.
     record = _create_import(
         team=team,
         user=user,
@@ -218,7 +209,6 @@ def import_unknown_persons(*, team: Team, user: User | None, import_id: uuid.UUI
         rejected_lines=0,
         duplicate_lines=0,
     )
-    # Cleared before the delete, so a failed delete can't let these devices be imported a second time.
     PushTokenImport.objects.for_team(team.id).filter(id=import_id).update(
         unknown_person_lines=[], updated_at=timezone.now()
     )
@@ -281,7 +271,6 @@ def run_push_token_import_batches(team_id: int, import_id: uuid.UUID) -> bool:
             batch,
             api_token,
             create_missing_persons=job.create_missing_persons,
-            # A batch sent again after a worker restart reuses its event IDs, so its copies can be deduplicated.
             import_id=uuid.uuid5(job.id, str(start)),
             timestamp=job.created_at,
         )
@@ -304,7 +293,6 @@ def run_push_token_import_batches(team_id: int, import_id: uuid.UUID) -> bool:
         job.processed_devices = start + len(batch)
         job.imported_devices += imported
         job.failed_devices += len(failed)
-        # Matching the progress read at the start means a cancel or a second worker stops this one.
         saved = (
             PushTokenImport.objects.for_team(team_id)
             .filter(id=import_id, status=PushTokenImportStatus.RUNNING, processed_devices=start)
@@ -318,7 +306,6 @@ def run_push_token_import_batches(team_id: int, import_id: uuid.UUID) -> bool:
             )
         )
         if not saved:
-            # A stop that lands mid-batch leaves the batch's devices stored, so the stopped import still counts them.
             PushTokenImport.objects.for_team(team_id).filter(
                 id=import_id, status=PushTokenImportStatus.CANCELLED, processed_devices=start
             ).update(
@@ -406,14 +393,12 @@ def check_stalled_push_token_import(team_id: int, import_id: uuid.UUID) -> bool:
         return False
     logger.warning("push_token_import_stalled", team_id=team_id, import_id=str(import_id))
     if job.resumed_times < MAX_RESUMES:
-        # Progress is saved after each batch and a batch sent again keeps its event IDs, so resuming is safe.
         resumed = (
             PushTokenImport.objects.for_team(team_id)
             .filter(id=import_id, status=PushTokenImportStatus.RUNNING, updated_at=job.updated_at)
             .update(resumed_times=job.resumed_times + 1, updated_at=timezone.now())
         )
         if resumed:
-            # The task module imports this one, so a module-level import would be circular.
             from products.workflows.backend.tasks.push_token_import import run_push_token_import  # noqa: PLC0415
 
             run_push_token_import.delay(team_id=team_id, import_id=str(import_id))
@@ -450,7 +435,6 @@ def _create_import(
     rejected_lines: int,
     duplicate_lines: int,
 ) -> PushTokenImportRecord:
-    # The task module imports this one, so a module-level import would be circular.
     from products.workflows.backend.tasks.push_token_import import (  # noqa: PLC0415
         check_push_token_import_stalled,
         expire_push_token_import_devices,
@@ -480,7 +464,6 @@ def _create_import(
             "An import into this channel is already running. Wait for it to finish, or stop it, and try again."
         )
     except Exception:
-        # No import row exists yet, so nothing else would ever delete the stored devices.
         _delete_object(storage_key)
         raise
     try:
@@ -488,7 +471,6 @@ def _create_import(
         check_push_token_import_stalled.apply_async(
             kwargs={"team_id": team.id, "import_id": str(job.id)}, countdown=int(STALL_CHECK_EVERY.total_seconds())
         )
-        # Scheduled with the import, so devices kept for unknown people can't outlive it if a later step fails.
         expire_push_token_import_devices.apply_async(
             kwargs={"team_id": team.id, "import_id": str(job.id)},
             countdown=int((UNKNOWN_PERSON_DEVICES_KEPT_FOR + EXPIRY_MARGIN).total_seconds()),
@@ -592,14 +574,12 @@ def _read_devices(storage_key: str) -> list[StagedDevice]:
 
 
 def _encrypt_devices(devices: list[StagedDevice]) -> bytes:
-    # Compressing first keeps the copies the cipher makes of a full-size file small.
     return _DeviceCipher().f.encrypt(zlib.compress(json.dumps(devices, separators=(",", ":")).encode(), 1))
 
 
 def _release_devices(team_id: int, import_id: uuid.UUID, storage_key: str) -> None:
     """Deletes the stored devices, and forgets the key only once they are gone, so a failed delete is tried again."""
     if not _delete_object(storage_key):
-        # The task module imports this one, so a module-level import would be circular.
         from products.workflows.backend.tasks.push_token_import import expire_push_token_import_devices  # noqa: PLC0415
 
         expire_push_token_import_devices.apply_async(

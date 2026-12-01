@@ -4,16 +4,11 @@ from posthog.enums import LabeledIntEnum, LabeledStrEnum
 
 
 class EmailTrackingConsentMode(StrEnum):
-    # No consent enforcement: tracking follows the email step's own setting only.
     OFF = "off"
-    # Track by default; suppress tracking for recipients who have opted out.
     OPT_OUT = "opt_out"
-    # Do not track unless the recipient has explicitly opted in.
     OPT_IN = "opt_in"
 
 
-# The labels Django's TextChoices derived from the member names, so the model field and the API
-# schema keep the same choices.
 EMAIL_TRACKING_CONSENT_MODE_CHOICES = [
     (mode.value, mode.name.replace("_", " ").title()) for mode in EmailTrackingConsentMode
 ]
@@ -39,10 +34,8 @@ class HogFlowBatchJobState(LabeledStrEnum):
     QUEUED = "queued"
     ACTIVE = "active"
     COMPLETED = "completed"
-    # Set after a completed run settles with some of its sends errored, and the rest sent.
     PARTIALLY_FAILED = "partially_failed", "Partially failed"
     CANCELLED = "cancelled"
-    # The run could not fan out to its audience, or it settled with every send errored.
     FAILED = "failed"
 
 
@@ -55,7 +48,7 @@ class HogFlowBatchJobAudienceStatus(LabeledStrEnum):
 class HogFlowScheduleStatus(LabeledStrEnum):
     ACTIVE = "active"
     PAUSED = "paused"
-    COMPLETED = "completed"  # RRULE exhausted (COUNT/UNTIL reached)
+    COMPLETED = "completed"
 
 
 class WorkflowProposalStatus(LabeledStrEnum):
@@ -86,11 +79,8 @@ class WorkflowImportRequestSource(LabeledStrEnum):
 
 
 class WorkflowImportNoteLevel(LabeledStrEnum):
-    # The step behaves differently in PostHog, and the note says how.
     APPROXIMATED = "approximated", "Approximated"
-    # The setting has no PostHog equivalent and was left out.
     UNSUPPORTED = "unsupported", "Unsupported"
-    # The step is imported but needs a setting only the team can give, like an email sender.
     NEEDS_INPUT = "needs_input", "Needs input"
 
 
@@ -135,8 +125,6 @@ class HogFlowEmailSendingPausedBy(LabeledStrEnum):
 
 
 class HogFlowExitCondition(LabeledStrEnum):
-    # The same choices as HogFlowTemplateExitCondition, kept as a separate class so each owner keeps its
-    # own enum and the shared OpenAPI component name does not change.
     CONVERSION = "exit_on_conversion"
     TRIGGER_NOT_MATCHED = "exit_on_trigger_not_matched"
     TRIGGER_NOT_MATCHED_OR_CONVERSION = "exit_on_trigger_not_matched_or_conversion"

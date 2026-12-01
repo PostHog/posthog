@@ -34,7 +34,6 @@ def _token(team_id: int, hog_flow_id: str, *, audience: PosthogJwtAudience) -> s
     )
 
 
-# Both settings share a value so the audience is the only thing that differs in the wrong-audience case.
 @override_settings(WORKFLOW_VISION_REQUEST_JWT_SECRETS=[SECRET], WORKFLOW_SCOUT_RUN_JWT_SECRETS=[SECRET])
 class TestWorkflowVisionRequestsAPI(APIBaseTest):
     def setUp(self) -> None:

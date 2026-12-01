@@ -7,13 +7,8 @@ from posthog.models.utils import UUIDModel
 
 
 class SuppressionSource(models.TextChoices):
-    # Added automatically after an address repeatedly soft-bounced (see the transient
-    # bounce handling in the SES webhook path).
     BOUNCE = "BOUNCE"
-    # Added by a user via the Suppression list tab / API.
     MANUAL = "MANUAL"
-    # Added automatically after the recipient reported a message as spam (a mailbox provider
-    # complaint relayed through the SES webhook path).
     COMPLAINT = "COMPLAINT"
 
 
@@ -36,8 +31,6 @@ class MessageSuppression(TeamScopedRootMixin, UUIDModel):
     run of soft bounces (for example a full inbox) still lets transactional messages through.
     """
 
-    # db_constraint=False on these hot-table FKs so CreateModel takes no lock on
-    # posthog_team / posthog_user (see HotTableAlterPolicy / safe-django-migrations).
     team = models.ForeignKey("posthog.Team", on_delete=models.CASCADE, db_constraint=False, related_name="+")
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -46,25 +39,17 @@ class MessageSuppression(TeamScopedRootMixin, UUIDModel):
     )
     deleted = models.BooleanField(default=False)
 
-    # Lower-cased recipient email address.
     identifier = models.CharField(max_length=512)
 
     source = models.CharField(max_length=16, choices=SuppressionSource.choices, default=SuppressionSource.BOUNCE)
     reason = models.TextField(null=True, blank=True)
 
-    # Rolling count of consecutive soft bounces with no successful delivery in between.
-    # Reset to 0 whenever the address successfully delivers. Ignored for manual entries.
     transient_bounce_count = models.IntegerField(default=0)
     last_bounce_at = models.DateTimeField(null=True, blank=True)
     transient_bounce_event_ids = ArrayField(models.CharField(max_length=128), null=True, blank=True)
-    # Last SMTP diagnostic we saw, kept for visibility in the UI (e.g. the "Message expired" text).
     last_bounce_diagnostic = models.TextField(null=True, blank=True)
-    # When the address last hard-bounced. Set on every row, manual entries included, and cleared when a
-    # user removes the suppression. A suppressed row with this set also blocks transactional messages.
     hard_bounced_at = models.DateTimeField(null=True, blank=True)
 
-    # Whether the address is actively suppressed. A row can exist while still only counting
-    # bounces (suppressed=False) before it crosses the threshold.
     suppressed = models.BooleanField(default=False)
     suppressed_at = models.DateTimeField(null=True, blank=True)
 
@@ -75,10 +60,6 @@ class MessageSuppression(TeamScopedRootMixin, UUIDModel):
         )
         db_table = "posthog_messagesuppression"
         indexes = [
-            # Partial index for the Suppression list UI query:
-            # WHERE team_id = ? AND suppressed = true AND deleted = false ORDER BY updated_at DESC
-            # Small (only actively-suppressed rows) and sorted the way we read, so it also serves
-            # the paginator COUNT without a full team scan.
             models.Index(
                 fields=["team", "-updated_at"],
                 name="pmsg_supp_active_by_updated",

@@ -19,8 +19,6 @@ from products.messaging.backend.presentation.views.push_identity_tokens import (
 )
 
 
-# A fresh EC P-256 keypair as (private PEM, public PEM): the customer's signing key and the public
-# half they register with PostHog.
 def _es256_keypair() -> tuple[str, str]:
     private_key = ec.generate_private_key(ec.SECP256R1())
     private_pem = private_key.private_bytes(
@@ -36,8 +34,6 @@ def _es256_keypair() -> tuple[str, str]:
     return private_pem, public_pem
 
 
-# Hand-roll an HS256 JWT: PyJWT refuses to sign HMAC with a PEM public key (it blocks alg confusion at
-# the encode step), so an attacker crafting this token wouldn't use PyJWT either.
 def _forge_hs256(secret: str, claims: dict) -> str:
     def b64(raw: bytes) -> str:
         return base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
@@ -64,7 +60,6 @@ class TestPushIdentityTokens(SimpleTestCase):
         ]
     )
     def test_rejects_a_token_whose_claims_do_not_match_the_registration(self, _name, sub, app_id):
-        # The rebind guard: a token minted for one (distinct_id, app_id) cannot authorize a different one.
         private_pem, public_pem = _es256_keypair()
         token = sign_push_identity_token_es256(private_pem, sub, app_id)
         assert verify_push_identity_token(token, DISTINCT_ID, APP_ID, public_keys=[public_pem]) is False
@@ -81,8 +76,6 @@ class TestPushIdentityTokens(SimpleTestCase):
         assert verify_push_identity_token(token, DISTINCT_ID, APP_ID, public_keys=[public_pem]) is False
 
     def test_rejects_a_token_with_no_exp_claim(self):
-        # An external signer could omit exp; without requiring it a token would never expire, so the
-        # verifier must reject it even though the signature is valid.
         private_pem, public_pem = _es256_keypair()
         token = jwt.encode(
             {"sub": DISTINCT_ID, "app_id": APP_ID, "aud": PUSH_IDENTITY_TOKEN_AUDIENCE},
@@ -101,8 +94,6 @@ class TestPushIdentityTokens(SimpleTestCase):
         assert verify_push_identity_token(token, DISTINCT_ID, APP_ID) is False
 
     def test_returns_false_without_crashing_for_a_mismatched_curve_public_key(self):
-        # A registered key on the wrong curve makes jwt.decode raise InvalidKeyError, which is not an
-        # InvalidTokenError. verify must treat it as unverified rather than let it crash the endpoint.
         private_pem, _ = _es256_keypair()
         token = sign_push_identity_token_es256(private_pem, DISTINCT_ID, APP_ID)
         p384_public = (
@@ -114,8 +105,6 @@ class TestPushIdentityTokens(SimpleTestCase):
         assert verify_push_identity_token(token, DISTINCT_ID, APP_ID, public_keys=[p384_public]) is False
 
     def test_rejects_a_token_signed_with_a_project_secret(self):
-        # The shared-secret scheme this endpoint used to accept. A project that still signs that way
-        # gets a 401 rather than a silent downgrade to a weaker check.
         _, public_pem = _es256_keypair()
         forged = _forge_hs256(
             secrets.token_hex(32),
@@ -129,9 +118,6 @@ class TestPushIdentityTokens(SimpleTestCase):
         assert verify_push_identity_token(forged, DISTINCT_ID, APP_ID, public_keys=[public_pem]) is False
 
     def test_rejects_hs256_token_forged_with_the_public_key_as_the_hmac_secret(self):
-        # JWT algorithm confusion: the public key is public, so an attacker can sign an HS256 token
-        # using it as the HMAC secret. Verifying a public key only under ES256 rejects this; allowing
-        # both algorithms per key would let anyone forge an identity for any distinct_id.
         _, public_pem = _es256_keypair()
         forged = _forge_hs256(
             public_pem,

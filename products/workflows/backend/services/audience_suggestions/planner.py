@@ -86,7 +86,6 @@ def suggest_audiences(
             source="event names sent by this project's app",
         ),
         excluded_values=frozenset(),
-        # The list is too long for an enum in the schema, so the service drops a name that is not an event.
         analytics_client=analytics_client,
     )
     return answer.ideas if answer else []

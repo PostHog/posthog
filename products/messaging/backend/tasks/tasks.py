@@ -12,7 +12,7 @@ from products.messaging.backend.services.customerio_sync_service import sync_pre
 
 
 @shared_task(ignore_result=True, name="products.messaging.backend.tasks.sync_preferences_to_customerio_task")
-@skip_team_scope_audit  # MessageRecipientPreference is still on the default manager
+@skip_team_scope_audit
 def sync_preferences_to_customerio_task(team_id: int, identifier: str) -> None:
     """Push a recipient's current preference state to Customer.io off the request path.
 
@@ -26,8 +26,6 @@ def sync_preferences_to_customerio_task(team_id: int, identifier: str) -> None:
     sync_preferences_to_customerio(team_id, identifier, preference.preferences)
 
 
-# Stays under the Redis broker's one-hour visibility timeout, because a longer countdown makes the broker deliver
-# the waiting retry a second time.
 SOURCE_DETECTION_RETRY_SECONDS = 3000
 
 
@@ -45,5 +43,4 @@ def close_stale_provider_import_runs() -> None:
     try:
         close_stale_runs()
     finally:
-        # Each closed run reports how it finished, and the worker can exit before the client's background flush.
         posthoganalytics.flush()

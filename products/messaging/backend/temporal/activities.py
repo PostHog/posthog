@@ -30,7 +30,6 @@ from products.workflows.backend.facade.people_import import (
 @activity.defn(name="messaging-provider-import.run_step")
 @asyncify
 def run_provider_import_step_activity(inputs: ProviderImportStepInputs) -> ProviderImportStepResult | None:
-    # Histories from before the step returned its contact lists hold None here.
     with HeartbeaterSync():
         plans = run_step(inputs.team_id, UUID(inputs.run_id), inputs.step, activity.info().attempt)
     return ProviderImportStepResult(people_imports=plans)
@@ -66,7 +65,6 @@ def import_contact_chunk_activity(inputs: ContactChunkInputs) -> ContactChunkRes
                 wait_for_people=inputs.wait_for_people,
             )
         except ContactsCaptureFailed as error:
-            # The workflow reads the details to count the people capture did take from a part that failed.
             raise ApplicationError(
                 str(error), error.acknowledged, error.new_people, type="ContactsCaptureFailed"
             ) from error

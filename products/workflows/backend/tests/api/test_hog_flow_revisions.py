@@ -86,8 +86,6 @@ class TestHogFlowRevisions(APIBaseTest):
         )
 
     def _stage_draft(self, flow_id: str, url: str = "https://changed.example.com"):
-        # Graph content edits over MCP go through the surgical graph endpoint (a plain update
-        # rejects actions/edges outright), so drafts are staged the way real agents stage them.
         response = self.client.patch(
             f"/api/projects/{self.team.id}/hog_flows/{flow_id}/graph",
             {
@@ -118,8 +116,6 @@ class TestHogFlowRevisions(APIBaseTest):
         return response
 
     def _list_revisions(self, flow_id: str) -> list[dict]:
-        # Assert through the endpoint, not the ORM, so these exercise its team scoping, ordering
-        # (newest-first), and serialization (content omitted).
         response = self.client.get(f"/api/projects/{self.team.id}/hog_flows/{flow_id}/revisions")
         assert response.status_code == 200, response.json()
         return response.json()["results"]
@@ -174,8 +170,6 @@ class TestHogFlowRevisions(APIBaseTest):
         assert resave.json()["version"] == 1
         assert [r["version"] for r in self._list_revisions(flow_id)] == [1]
 
-    # ── Appending on live-content writes ─────────────────────────────
-
     def test_publish_appends_revision_and_bumps_version(self):
         flow_id = self._create_active_flow()
         self._stage_draft(flow_id)
@@ -183,7 +177,6 @@ class TestHogFlowRevisions(APIBaseTest):
         assert published.json()["workflow"]["version"] == 2
 
         revisions = self._list_revisions(flow_id)
-        # Newest-first: v2 (this user's publish) then the v1 snapshot the create wrote
         assert [r["version"] for r in revisions] == [2, 1]
         assert revisions[0]["created_by"]["id"] == self.user.id
         assert revisions[1]["created_by"]["id"] == self.user.id
@@ -196,7 +189,6 @@ class TestHogFlowRevisions(APIBaseTest):
         v2_content = self._revision_content(flow_id, 2)
         v2_urls = [a["config"]["inputs"]["url"]["value"] for a in v2_content["actions"] if a["type"] == "function"]
         assert v2_urls == ["https://changed.example.com"]
-        # Content is exactly the draft-cycle content fields — no system bookkeeping
         assert set(v2_content.keys()) == set(DRAFT_CONTENT_FIELDS)
 
     def test_web_live_edit_appends_revision(self):
@@ -219,7 +211,6 @@ class TestHogFlowRevisions(APIBaseTest):
 
     @parameterized.expand(
         [
-            # MCP graph edits go through the graph endpoint (a plain update rejects actions/edges)
             (
                 "draft_staging",
                 "/graph",
@@ -262,8 +253,6 @@ class TestHogFlowRevisions(APIBaseTest):
         assert [r["version"] for r in self._list_revisions(flow_id)] == [1]
 
     def test_an_authored_key_named_like_the_stamp_still_versions_the_flow(self):
-        # The stamp is stripped from the comparison only where it sits beside a bytecode. A person's
-        # own JSON body can carry a key with the same name, and editing it is a real change.
         flow_id = self._create_active_flow()
 
         def body_action(marker: str) -> dict:
@@ -284,8 +273,6 @@ class TestHogFlowRevisions(APIBaseTest):
         assert second.json()["version"] == version_after_first + 1
 
     def test_no_op_live_edit_does_not_append_revision(self):
-        # Two identical saves in a row: the first may change stored shape (create vs update
-        # serializer defaults differ), but the second must not append a junk revision.
         flow_id = self._create_active_flow()
         first = self.client.patch(
             f"/api/projects/{self.team.id}/hog_flows/{flow_id}",
@@ -300,8 +287,6 @@ class TestHogFlowRevisions(APIBaseTest):
         )
         assert second.status_code == 200, second.json()
         assert [r["version"] for r in self._list_revisions(flow_id)] == revisions_after_first
-
-    # ── Listing and fetching ─────────────────────────────────────────
 
     def test_list_and_retrieve_revisions(self):
         flow_id = self._create_active_flow()
@@ -329,8 +314,6 @@ class TestHogFlowRevisions(APIBaseTest):
         response = self.client.get(f"/api/projects/{self.team.id}/hog_flows/{flow_id}/revisions/99")
         assert response.status_code == 404, response.json()
 
-    # ── Restore (rollback) ───────────────────────────────────────────
-
     def test_restore_copies_revision_into_draft_without_touching_live(self):
         flow_id = self._create_active_flow()
         self._live_edit(flow_id)
@@ -346,13 +329,10 @@ class TestHogFlowRevisions(APIBaseTest):
         draft_urls = [a["config"]["inputs"]["url"]["value"] for a in flow.draft["actions"] if a["type"] == "function"]
         assert draft_urls == ["https://example.com"]
 
-        # Restore must stay distinguishable from a plain edit in the audit trail
         entry = ActivityLog.objects.filter(scope="HogFlow", item_id=flow_id).order_by("-created_at").first()
         assert entry is not None and entry.activity == "revision_restored"
 
     def test_rollback_round_trip_restores_live_and_prunes_redirects(self):
-        # Publish v2 deleting a step (parked runs get a redirect), then roll back to v1: the step
-        # comes back, its redirect entry is pruned, and the rollback is recorded as a new revision.
         flow_id = self._create_active_three_step_flow()
         self._stage_draft_delete_action_1(flow_id)
         self._publish(flow_id)

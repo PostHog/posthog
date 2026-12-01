@@ -22,7 +22,6 @@ from products.workflows.backend.services.workflow_proposals import unstage_propo
 
 
 def list_revisions(hog_flow_id: UUID, page: PageRequest) -> Page[WorkflowRevisionSummary]:
-    # Content is fetched per version via get_revision, so the list stays light.
     revisions = (
         HogFlowRevision.objects.filter(hog_flow_id=hog_flow_id)
         .order_by("-version")
@@ -59,9 +58,6 @@ def restore_revision(
             raise WorkflowRevisionNotFound()
         if locked.draft and not overwrite:
             raise WorkflowDraftExists()
-        # Overwrite fencing: the client confirms against the draft stamp it saw. A draft staged
-        # or edited between the confirmation dialog and this call carries a different stamp, and
-        # overwriting it would lose unpublished content that no revision snapshots.
         if (
             locked.draft
             and expected_draft_updated_at is not None
@@ -71,9 +67,6 @@ def restore_revision(
         locked.draft = dict(revision.content)
         locked.draft_updated_at = timezone.now()
         unstage_proposals_for_flow(locked)
-        # Revision snapshots carry no secrets (they're stripped before snapshotting), so the
-        # restored draft re-attaches from the live encrypted_inputs on the follow-up publish.
-        # Clear any stale draft secrets from a prior draft so they can't bleed into this one.
         locked.draft_encrypted_inputs = None
         locked.save(update_fields=["draft", "draft_updated_at", "draft_encrypted_inputs"])
     return WorkflowWriteResult(previous=previous, current=field_values(locked))

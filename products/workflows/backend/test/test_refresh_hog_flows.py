@@ -21,10 +21,8 @@ class TestRefreshHogFlows(BaseTest):
     def setUp(self):
         super().setUp()
 
-        # Create additional teams for testing
         self.team2 = Team.objects.create(organization=self.organization, name="Test Team 2")
 
-        # Create HogFlows for testing with proper trigger actions
         with patch("products.workflows.backend.models.hog_flow.hog_flow.reload_hog_flows_on_workers"):
             trigger_config_1 = {
                 "type": "event",
@@ -80,7 +78,6 @@ class TestRefreshHogFlows(BaseTest):
                 version=1,
             )
 
-            # Create archived flow - should also be processed
             trigger_config_archived = {
                 "type": "event",
                 "filters": {
@@ -109,7 +106,6 @@ class TestRefreshHogFlows(BaseTest):
         with self.captureOnCommitCallbacks(execute=True):
             call_command("refresh_hog_flows", stdout=out)
 
-        # Should have refreshed all 4 flows (including archived)
         assert mock_reload.call_count == 4
 
         output = out.getvalue()
@@ -126,7 +122,6 @@ class TestRefreshHogFlows(BaseTest):
         with self.captureOnCommitCallbacks(execute=True):
             call_command("refresh_hog_flows", team_id=self.team.id, stdout=out)
 
-        # Should have refreshed flows from team1 (hog_flow1, hog_flow2, archived_flow)
         assert mock_reload.call_count == 3
 
         output = out.getvalue()
@@ -142,7 +137,6 @@ class TestRefreshHogFlows(BaseTest):
         with self.captureOnCommitCallbacks(execute=True):
             call_command("refresh_hog_flows", hog_flow_id=str(self.hog_flow1.id), stdout=out)
 
-        # Should have refreshed only the specific flow
         assert mock_reload.call_count == 1
 
         output = out.getvalue()
@@ -169,7 +163,6 @@ class TestRefreshHogFlows(BaseTest):
         """Test handling of nonexistent HogFlow ID."""
 
         out = StringIO()
-        # Use a valid UUID format that doesn't exist
         nonexistent_uuid = "00000000-0000-0000-0000-000000000000"
         with self.captureOnCommitCallbacks(execute=True):
             call_command("refresh_hog_flows", hog_flow_id=nonexistent_uuid, stdout=out)
@@ -185,15 +178,12 @@ class TestRefreshHogFlows(BaseTest):
         """Test that the page_size option works correctly."""
 
         out = StringIO()
-        # Set page size to 2, should process all flows but in multiple pages
         with self.captureOnCommitCallbacks(execute=True):
             call_command("refresh_hog_flows", page_size=2, stdout=out)
 
-        # Should still refresh all 4 flows
         assert mock_reload.call_count == 4
 
         output = out.getvalue()
-        # Should see multiple page processing messages
         self.assertIn("Processing page 1/2", output)
         self.assertIn("Processing page 2/2", output)
         self.assertIn("Processed: 4", output)
@@ -203,31 +193,25 @@ class TestRefreshHogFlows(BaseTest):
     def test_error_handling(self, mock_reload):
         """Test error handling when a flow fails to save."""
 
-        # Track which save calls we've seen
         save_call_count = [0]
         original_save = HogFlow.save
         test_instance = self
 
         def mock_save_method(self):
             save_call_count[0] += 1
-            # Raise exception only for the first flow
             if self.id == test_instance.hog_flow1.id:
                 raise Exception("Test exception")
-            # Call original save for other flows
             return original_save(self)
 
-        # Patch the save method
         with patch.object(HogFlow, "save", mock_save_method):
             out = StringIO()
             call_command("refresh_hog_flows", stdout=out)
 
-            # Should have attempted to process all 4 flows
-            # But only 3 should succeed
             output = out.getvalue()
             self.assertIn("Found 4 HogFlows to process", output)
             self.assertIn("Processed: 4", output)
-            self.assertIn("Updated: 3", output)  # 3 successful
-            self.assertIn("Errors: 1", output)  # 1 failure
+            self.assertIn("Updated: 3", output)
+            self.assertIn("Errors: 1", output)
             self.assertIn("Check logs for details on 1 errors encountered", output)
 
     def test_keeps_an_edit_made_to_a_workflow_while_the_run_is_in_progress(self):
@@ -248,7 +232,6 @@ class TestRefreshHogFlows(BaseTest):
 
     @patch("products.workflows.backend.models.hog_flow.hog_flow.reload_hog_flows_on_workers")
     def test_refuses_a_conditional_branch_carrying_event_filters(self, mock_reload):
-        # Create a HogFlow with conditional branch that has filters but no bytecode
         actions = [
             {
                 "id": "trigger_node",
@@ -274,7 +257,6 @@ class TestRefreshHogFlows(BaseTest):
                             "filters": {
                                 "events": [{"id": "$pageview", "name": "$pageview", "type": "events"}],
                                 "source": "events",
-                                # Intentionally missing bytecode - should be regenerated
                                 "properties": [
                                     {"key": "$browser", "type": "event", "value": "is_set", "operator": "is_set"}
                                 ],
@@ -301,7 +283,6 @@ class TestRefreshHogFlows(BaseTest):
             },
         }
 
-        # Create the flow with missing bytecode in conditional branch
         test_flow = HogFlow.objects.create(
             team=self.team,
             name="Test Flow with Missing Bytecode",
@@ -312,7 +293,6 @@ class TestRefreshHogFlows(BaseTest):
             version=1,
         )
 
-        # Verify that the conditional branch initially has no bytecode
         initial_actions = test_flow.actions
         conditional_branch = next(a for a in initial_actions if a["type"] == "conditional_branch")
         self.assertNotIn("bytecode", conditional_branch["config"]["conditions"][0]["filters"])
@@ -320,10 +300,8 @@ class TestRefreshHogFlows(BaseTest):
         out = StringIO()
         call_command("refresh_hog_flows", hog_flow_id=str(test_flow.id), stdout=out)
 
-        # Refresh the flow from database
         test_flow.refresh_from_db()
 
-        # The validator refuses event filters in a conditional, so the flow cannot be re-saved.
         branch = next(a for a in test_flow.actions if a["type"] == "conditional_branch")
         assert branch["config"]["conditions"][0]["filters"]["events"] == [
             {"id": "$pageview", "name": "$pageview", "type": "events"}
@@ -379,7 +357,6 @@ class TestRefreshHogFlows(BaseTest):
 
     @patch("products.workflows.backend.models.hog_flow.hog_flow.reload_hog_flows_on_workers")
     def test_names_a_workflow_that_no_longer_validates(self, mock_reload):
-        # A count alone cannot be acted on: the run has to say which workflow to look at.
         flow = self._unstamped({"properties": [{"type": "hogql", "key": "nosuch.thing"}]})
 
         out = StringIO()
@@ -392,9 +369,7 @@ class TestRefreshHogFlows(BaseTest):
 
     @parameterized.expand(
         [
-            # The draft secret must not reach the live store before a publish.
             ("active_flow_with_a_draft_secret", HogFlow.State.ACTIVE, "https://example.com", True),
-            # Lenient validation keeps the invalid input, and nothing restores the stripped secret.
             ("draft_flow_with_an_invalid_input", HogFlow.State.DRAFT, "", False),
         ]
     )

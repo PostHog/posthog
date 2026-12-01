@@ -21,7 +21,6 @@ from urllib.parse import parse_qsl, unquote, urlsplit
 
 FIXTURES = json.loads((Path(__file__).parent / "fixtures" / "mailchimp_account.json").read_text())
 
-# Shaped unlike a real key, so secret scanners leave them alone, but still ending in a data center.
 FULL_KEY = "fake-full-access-key-us21"
 EMPTY_KEY = "fake-empty-account-key-us21"
 
@@ -49,9 +48,7 @@ class Failure:
     status: int
     times: int = 1
     headers: dict[str, str] = field(default_factory=dict)
-    # Fail only from this offset on, so earlier pages of the same list still answer.
     from_offset: int = 0
-    # Fail only reads of contacts with this status.
     status_filter: str | None = None
 
 
@@ -107,7 +104,6 @@ class FakeMailchimp:
         if route == "ping":
             return 200, {"health_status": "Everything's Chimpy!"}, {}
         if route == "lists":
-            # A key of a user without access to an audience doesn't list it.
             rows = [{k: v for k, v in row.items() if k not in _NESTED} for row in lists if not row.get("hidden")]
             return 200, self._page("lists", rows, query), {}
         if route == "list":
@@ -177,7 +173,6 @@ class FakeMailchimp:
             segment = next((row for row in audience.get("segments", []) if str(row["id"]) == params["segment"]), None)
             if segment is None:
                 return 404, {"title": "Resource Not Found", "status": 404}, {}
-            # Mailchimp leaves out everyone but subscribed members unless the request asks for them.
             rows = [
                 row
                 for row in audience["members"]

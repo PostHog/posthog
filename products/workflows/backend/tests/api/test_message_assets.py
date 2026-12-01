@@ -183,10 +183,6 @@ class TestMessageAssets(ClickhouseTestMixin, APIBaseTest):
         assert res.status_code == status.HTTP_200_OK
         assert res["Content-Type"] == "text/html; charset=utf-8"
         assert res.content == b"<html><body>Hello Bob</body></html>"
-        # Sandbox at the response layer so direct navigation to this URL still can't
-        # run scripts as the viewer — the iframe's `sandbox=""` alone doesn't protect
-        # someone who opens the asset URL in a new tab. Regressing this reintroduces
-        # stored-XSS in captured email HTML.
         assert "sandbox" in res["Content-Security-Policy"]
         assert res["X-Content-Type-Options"] == "nosniff"
 
@@ -256,8 +252,6 @@ class TestPersonEmails(ClickhouseTestMixin, APIBaseTest):
         assert row["subject"] == "Hello"
         assert row["recipient"] == "p@example.com"
         assert row["function_id"] == str(self.hog_flow.pk)
-        # Workflow name is enriched from Postgres so the tab shows "Test Flow" instead of a UUID.
-        # A regression here would put raw workflow IDs in front of users.
         assert row["function_name"] == self.hog_flow.name
         assert "html" not in row
 
@@ -269,8 +263,6 @@ class TestPersonEmails(ClickhouseTestMixin, APIBaseTest):
             person_id=str(self.person.uuid),
         )
         row = self._emails().json()[0]
-        # No HogFlow row → the frontend falls back to function_id for display, so this must be blank
-        # rather than a stale name or a database lookup error.
         assert row["function_name"] == ""
 
     @parameterized.expand(

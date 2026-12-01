@@ -47,7 +47,6 @@ IMPORT_TAG = "imported-from-customerio"
 KEY_PREFIX = "customerio-transactional-"
 MESSAGES_PER_PAGE = 20
 _KEY_UNSAFE = re.compile(r"[^A-Za-z0-9_-]")
-# Reading the sender identities and snippets with the stored key, once per step.
 LOOKUP_SECONDS = 60
 CONTENT_READ_INTERVAL_SECONDS = 0.125
 CONTENT_READ_ATTEMPTS = 3
@@ -121,9 +120,7 @@ def _save_messages(
         )
     )
     existing = {key: (template_id, flow_id is not None) for key, template_id, deleted, flow_id in rows if not deleted}
-    # Held until the page commits, so a send can't add a code email key between this check and the creates below.
     lock_team_keys(context.team_id)
-    # A deleted template counts too: importing again must not bring back one someone deleted.
     taken = {row[0] for row in rows} | code_email_keys(context.team_id, keys)
 
     counts: Counter[str] = Counter()
@@ -148,7 +145,6 @@ def _save_messages(
                 counts["already_present"] += 1
                 items.append(ImportItem(label=name, status="skipped", notes=_skipped_notes(key, existing.get(key))))
                 continue
-            # Two language codes can turn into one key, such as `pt.BR` and `pt-BR`.
             taken.add(key)
             translated = translate_transactional_email({**content, "name": name}, options, room)
             item, count_key = _import_one(context, message, content, key, name, translated, fallback_sender, languages)
@@ -188,11 +184,9 @@ def _import_one(
     }
     if translated.text:
         email["text"] = translated.text
-    # The transactional email service imports the import runner through its tasks.
     from products.messaging.backend.services.transactional_email import make_transactional
 
     try:
-        # A savepoint, so a template that can't be made transactional leaves nothing behind.
         with transaction.atomic():
             template = create_template(
                 context.team_id,

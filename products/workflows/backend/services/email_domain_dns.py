@@ -65,15 +65,9 @@ class PublishedRecords:
         return not self.unanswered
 
 
-# The zone's own nameservers answer first because public resolvers cache a negative answer for the
-# zone's SOA minimum TTL, which hides a record the customer just added for up to an hour. A public
-# resolver then checks what they could not confirm, because they cannot follow a CNAME to another
-# zone, such as a DMARC record hosted by a DMARC reporting service.
 def find_published_records(domain: str, records: Sequence[EmailDomainStatusRecord]) -> PublishedRecords:
     if is_cloud() and (oob_domain := matched_oob_domain(domain)) is not None:
         logger.info("security.oob_domain_seen domain=%s guard=email_domain_dns", oob_domain)
-        # The lookup alone confirms the path to whoever runs the collaborator, so the name is
-        # refused rather than resolved. No record is published for it, so the domain never verifies.
         return PublishedRecords(records=frozenset())
     authoritative = _authoritative_resolver(domain)
     from_zone = _published_with(authoritative, records) if authoritative else PublishedRecords(records=frozenset())
@@ -164,7 +158,6 @@ def _authoritative_resolver(domain: str) -> dns.resolver.Resolver | None:
     return authoritative
 
 
-# The customer controls the zone's NS records, so they could point our queries at internal addresses.
 def _is_public_address(address: str) -> bool:
     ip = ipaddress.ip_address(address)
     return ip.is_global and not ip.is_multicast
@@ -202,7 +195,6 @@ def _is_published(record: EmailDomainStatusRecord, answers: list[str]) -> bool:
     answers = [answer.strip().strip('"') for answer in answers]
     match record.kind, record.type:
         case Kind.SPF | Kind.MAIL_FROM_SPF, _:
-            # A second SPF record at the same name makes SPF fail for all mail from it (RFC 7208, 4.5).
             spf_records = [answer for answer in answers if _is_spf(answer)]
             return len(spf_records) == 1 and _spf_includes(spf_records[0], record.value)
         case _, RecordType.CNAME:
@@ -247,8 +239,6 @@ def _is_spf(answer: str) -> bool:
     return version == "v=spf1" or version.startswith("v=spf1 ")
 
 
-# A domain can publish only one SPF record, so SES's mechanism usually sits next to another
-# sender's. The record counts as published when it carries every include the expected one does.
 def _spf_includes(published: str, expected: str) -> bool:
     expected_includes = {term for term in expected.lower().split() if term.startswith("include:")}
     return expected_includes.issubset(published.lower().split())

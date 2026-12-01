@@ -60,7 +60,6 @@ def log_workflow_activity(
             detail=Detail(name=name or _SCOPE, type=detail_type, changes=changes),
         )
     except Exception:
-        # A failed audit write must not fail the change it describes.
         pass
 
 
@@ -95,11 +94,9 @@ def log_workflow_schedule_activity(
             ),
         )
     except Exception:
-        # A failed audit write must not fail the change it describes.
         pass
 
 
-# `ActivityDetailEncoder` serializes a context through `__dict__`, which a slotted class leaves empty.
 @frozen(slots=False)
 class WorkflowBatchRunContext(ActivityContextBase):
     batch_job_id: str
@@ -161,16 +158,11 @@ def bulk_delete_archived_workflows(
 ) -> list[tuple[UUID, Optional[str]]]:
     """Delete the archived workflows among `workflow_ids` that the caller may edit, and log each one.
     Returns the id and name of each deleted workflow."""
-    # Deleting needs object-level editor access, as the single delete does. An access filter only drops
-    # invisible workflows, so an object-specific viewer override would otherwise be bulk-deletable.
     candidates = list(HogFlow.objects.filter(team_id=team_id, id__in=workflow_ids, status=HogFlow.State.ARCHIVED))
     user_access_control.preload_object_access_controls(cast("list[models.Model]", candidates))
     deletable = [
         flow for flow in candidates if user_access_control.check_access_level_for_object(flow, required_level="editor")
     ]
-    # Lock the rows so the audit entries match exactly what this call deletes (a row another request removes
-    # or restores first gets no entry), and share the delete's transaction so a failed delete rolls its audit
-    # rows back.
     with transaction.atomic():
         deleted_ids = set(
             HogFlow.objects.select_for_update()

@@ -27,7 +27,6 @@ def pin_conversion_goal(conversion: Any) -> Optional[dict]:
         event_filters = event_config.get("filters") if isinstance(event_config, dict) else None
         if not isinstance(event_filters, dict):
             continue
-        # An entry that targets neither events nor actions compiles to always-true bytecode, so runs drop it too.
         if not (event_filters.get("events") or event_filters.get("actions")):
             continue
         event_bytecode = event_filters.get("bytecode")
@@ -53,7 +52,6 @@ def goal_event_names(conversion: Any) -> Optional[list[str]]:
         event_filters = event_config.get("filters") if isinstance(event_config, dict) else None
         if not isinstance(event_filters, dict) or not (event_filters.get("events") or event_filters.get("actions")):
             continue
-        # A run drops entries without bytecode when it saves its goal, so they cannot match any event.
         bytecode = event_filters.get("bytecode")
         if not isinstance(bytecode, list) or not bytecode:
             continue
@@ -109,14 +107,11 @@ def backfill_conversion_goals(*, team_id: Optional[int], batch_size: int, live_r
     """Record the goals of every workflow's live conversion and of its revisions, for runs that started before
     saves recorded goals. Running it again changes nothing. Without `live_run` it only counts."""
     flows = HogFlow.objects.filter(conversion__isnull=False)
-    # Only the conversion key, so Postgres sends the goal rather than each whole snapshot.
     revisions = HogFlowRevision.objects.unscoped().filter(content__conversion__isnull=False)
     if team_id is not None:
         flows = flows.filter(team_id=team_id)
         revisions = revisions.filter(team_id=team_id)
 
-    # A goal stopped being live no later than its workflow's last change, unless it is the current goal of an
-    # active workflow.
     now = timezone.now()
     read = {"workflows": 0, "revisions": 0}
     goals = 0
@@ -139,7 +134,6 @@ def backfill_conversion_goals(*, team_id: Optional[int], batch_size: int, live_r
                 live_at = now if status_field and status == HogFlow.State.ACTIVE else updated_at
                 if live_run:
                     with transaction.atomic():
-                        # Lock the workflow first, as a save does, so the two cannot deadlock on each other.
                         if not HogFlow.objects.select_for_update().filter(pk=hog_flow_id, team_id=row_team_id).exists():
                             continue
                         goals += record_conversion_goals(row_team_id, hog_flow_id, [conversion], live_at=live_at)

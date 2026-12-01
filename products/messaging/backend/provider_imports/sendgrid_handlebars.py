@@ -14,12 +14,9 @@ from typing import Literal
 from posthog.dataclasses import frozen
 
 _OPENING = re.compile(r"\{[{%]")
-# The email renderer treats a backslash or an HTML entity inside a filter argument differently from SendGrid.
 _UNSAFE_IN_LIQUID_STRING = re.compile(r"\\|&(?:\w+|#\d+|#[xX][0-9a-fA-F]+);")
 _MAX_TAG_LENGTH = 2000
 _LONG_COMMENT_CLOSE = re.compile(r"--~?\}\}")
-# Handlebars identifiers never hold these, and the converter writes identifiers into Liquid.
-# The renderer decodes HTML entities inside a tag, so `&` is refused too.
 _UNSAFE_IN_IDENTIFIER = re.compile(r"[{}%|\"'\\<>&]")
 _MAX_DEPTH = 50
 _EXPRESSION_TOKEN = re.compile(
@@ -36,9 +33,6 @@ _EXPRESSION_TOKEN = re.compile(
 
 
 def liquid_literal(tag: str) -> str:
-    # A raw block ends at the first `endraw` and needs a close of its own, so these print their openings another way.
-    # The renderer also decodes entities and `%20` inside every tag, raw blocks included, so a tag holding either
-    # prints its openings that way too and keeps the rest as text.
     if "endraw" in tag or tag in ("{{", "{%") or "&" in tag or "%20" in tag:
         return _OPENING.sub(lambda opening: f'{{{{ "{opening.group(0)}" }}}}', tag)
     return f"{{% raw %}}{tag}{{% endraw %}}"
@@ -62,9 +56,6 @@ class _Malformed(Exception):
     """The template doesn't parse as Handlebars, so none of its tags can be trusted."""
 
 
-# Parse tree -----------------------------------------------------------------------------------------------------------
-
-
 @frozen
 class _Text:
     text: str
@@ -73,7 +64,6 @@ class _Text:
 @frozen
 class _Liquid:
     liquid: str
-    # What Handlebars prints, which the HTML around the next value sees. `liquid` can spell it differently.
     printed: str = ""
 
 
@@ -95,10 +85,8 @@ class _Block:
     inverted: bool
     body: tuple[object, ...]
     inverse: tuple[object, ...] = ()
-    # Written as `{{else if x}}`, so it sits in the block before it.
     chained: bool = False
     source_else: str = ""
-    # False when the opening tag is outside the grammar, so only its name is known.
     parsed: bool = True
 
 
@@ -122,13 +110,11 @@ def _tokenize(source: str, is_html: bool) -> list[_Tag]:
             tags.append(_Tag(kind="text", source=source[position:]))
             break
         if start - 2 >= position and source[start - 2 : start] == "\\\\":
-            # Two backslashes print as one, and the tag after them still runs.
             tags.append(_Tag(kind="text", source=source[position : start - 1]))
             tag, position = _read_tag(source, start, is_html)
             tags.append(tag)
             continue
         if start > position and source[start - 1] == "\\":
-            # Handlebars prints an escaped tag as it's written, without the backslash.
             end = source.find("}}", start)
             end = len(source) if end == -1 else end + 2
             tags.append(_Tag(kind="text", source=source[position : start - 1]))
@@ -162,7 +148,6 @@ def _read_tag(source: str, start: int, is_html: bool) -> tuple[_Tag, int]:
     raw_tag = source[start:end]
     body = source[start + len(closer) : close].strip()
     if is_html:
-        # An HTML editor can save the quotes inside a tag as entities.
         body = html_lib.unescape(body)
     strip_before = body.startswith("~")
     strip_after = body.endswith("~")
@@ -185,14 +170,12 @@ def _strip_whitespace(tags: list[_Tag]) -> list[_Tag]:
     """`~` removes the whitespace beside a tag. So does Handlebars for a block tag alone on its line, and leaving that
     in would add blank lines to every plain text email."""
     texts = {i: tag.source for i, tag in enumerate(tags) if tag.kind == "text"}
-    # Handlebars decides whether a tag stands alone from the template as written, before any `~` trims it.
     alone = {
         i
         for i, tag in enumerate(tags)
         if tag.kind in ("open", "close", "else", "comment")
         and _alone_on_line(i, texts.get(i - 1), texts.get(i + 1), len(tags))
     }
-    # The closing tag of an `{{else if}}` chain stands alone only when the first branch also ends its line.
     chains: list[int | None] = []
     for i, tag in enumerate(tags):
         if tag.kind == "open":
@@ -289,7 +272,6 @@ def _parse_block(
         expression.hash_args,
         expression.block_params,
     )
-    # `{{#if a}}{{else equals b c}}{{/if}}` closes with the name of the block that opened the chain.
     closes_with = close_name or name
     parsed = _parse_until(tags, position, depth + 1)
     body, position, stop = parsed.nodes, parsed.position, parsed.stop
@@ -338,13 +320,9 @@ def _block(
     )
 
 
-# Expressions ----------------------------------------------------------------------------------------------------------
-
-
 @frozen
 class _Literal:
     liquid: str
-    # The text the value compares as, for a format or a default.
     text: str | None = None
 
 
@@ -391,7 +369,6 @@ def _parse_expression(body: str) -> _Expression:
     position = 1
     while position < len(tokens):
         if position + 1 < len(tokens) and tokens[position + 1].kind == "equals":
-            # Handlebars only takes a name before `=`.
             if tokens[position].kind != "path":
                 raise _Unconvertible(body)
             key = tokens[position].value
@@ -424,7 +401,6 @@ def _parse_param(tokens: list[_Token], position: int, depth: int = 0) -> tuple[o
         raise _Unconvertible("nested groups")
     kind, value = tokens[position].kind, tokens[position].value
     if kind == "string":
-        # Handlebars only turns an escaped quote into a quote and keeps every other backslash.
         quote = value[0]
         text = value[1:-1].replace("\\" + quote, quote)
         return _Literal(liquid=_required_string(text), text=text), position + 1

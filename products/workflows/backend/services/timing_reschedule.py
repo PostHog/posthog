@@ -6,18 +6,12 @@ from products.workflows.backend.utils.durations import SECONDS_PER_DURATION_UNIT
 
 logger = structlog.get_logger(__name__)
 
-# Steps whose parked runs a timing edit can strand: delays park up to a year out and time
-# windows up to a week. A wait_until_condition parks for its whole max_wait_duration, so the
-# sweep is what stops a shortened one stranding runs.
 TIMING_ACTION_TYPES = {"delay", "wait_until_time_window", "wait_until_condition"}
 
-# Only jobs parked on this many steps or fewer get swept; a diff touching more than this is
-# pathological (the sweep endpoint caps action_ids at 100 too).
 MAX_RESCHEDULE_ACTION_IDS = 100
 
 
 _TIME_WINDOW_CONFIG_KEYS = ("day", "time", "timezone", "use_person_timezone", "fallback_timezone")
-# delay_until holds the expression, offset and timezone fields; any edit to it or its cap can move a wake earlier.
 _DELAY_UNTIL_CONFIG_KEYS = ("delay_until", "max_delay_duration")
 
 

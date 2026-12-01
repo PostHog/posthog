@@ -9,8 +9,6 @@ from products.workflows.backend.models import HogFlow, HogFlowRevision
 
 class TestHogFlowRevisionModel(BaseTest):
     def test_save_derives_team_from_workflow(self):
-        # A revision written with a mismatched team must not leak into that team's history — the
-        # fail-closed manager filters on the revision's own team_id, so save() pins it to the flow's.
         other_org = Organization.objects.create(name="other")
         other_team = Team.objects.create(organization=other_org, name="other team")
         flow = HogFlow.objects.create(team=self.team, name="Flow")

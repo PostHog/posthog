@@ -36,7 +36,6 @@ class FakePostmark:
     def __init__(self, data: dict[str, Any] | None = None) -> None:
         self.data = data if data is not None else json.loads(FIXTURE.read_text())
         self.requests: list[dict[str, Any]] = []
-        # Each entry answers matching requests, for `times` requests, before the normal response.
         self.failures: list[dict[str, Any]] = []
         self._lock = threading.Lock()
 

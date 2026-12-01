@@ -36,8 +36,6 @@ class TestDelayUntil(APIBaseTest):
         return response.status_code, response.json()
 
     def test_compiles_the_expression_and_stores_only_server_bytecode(self):
-        # The executor runs whatever bytecode it finds on the action, so a client-supplied value must never
-        # survive. Compiling at save time also surfaces a broken expression before any run reaches it.
         status, body = self._post(
             {
                 "delay_until": {
@@ -73,10 +71,7 @@ class TestDelayUntil(APIBaseTest):
                 {"delay_until": {"expression": "person.properties.x"}, "max_delay_duration": "forever"},
             ),
             ("expression_not_sql", {"delay_until": {"expression": "this is not sql ("}}),
-            # An unknown zone reaches the executor and silently reads dates in UTC, which is the wrong
-            # local day for most of the world - the mistake the setting exists to prevent.
             ("timezone_unknown", {"delay_until": {"expression": "person.properties.x", "timezone": "Mars/Olympus"}}),
-            # The executor only checks truthiness, so a string would switch the person's timezone on.
             (
                 "use_person_timezone_not_a_bool",
                 {"delay_until": {"expression": "person.properties.x", "use_person_timezone": "yes"}},
@@ -130,8 +125,6 @@ class TestDelayUntil(APIBaseTest):
         assert stored["fallback_timezone"] == "America/New_York"
 
     def test_a_draft_saves_the_date_mode_before_a_date_is_picked(self):
-        # The builder writes the mode as soon as it is chosen, so the editor autosaves this exact state
-        # every time someone starts a date delay. Client bytecode is still dropped on this path.
         status, body = self._post(
             {"delay_until": {"expression": "", "bytecode": ["_H", 1, 32, "malicious"]}}, status="draft"
         )
@@ -141,7 +134,6 @@ class TestDelayUntil(APIBaseTest):
         assert stored == {"expression": ""}
 
     def test_a_draft_can_be_saved_without_a_usable_delay(self):
-        # Drafts from the builder stay lenient so a half-built graph saves; the checks apply on activation.
         response = self.client.post(
             f"/api/projects/{self.team.id}/hog_flows",
             {"name": "Test Flow", "status": "draft", "actions": [TRIGGER, delay({}), EXIT]},

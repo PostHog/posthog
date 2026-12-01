@@ -49,17 +49,11 @@ from products.messaging.backend.models import TransactionalEmailKey
 
 logger = structlog.get_logger(__name__)
 
-# Target it by organization: detection checks it for a team with no person, and the picker's button for a person.
 SOURCE_DETECTION_FLAG = "workflows-code-email-source-detection"
 SOURCE_DETECTED_EVENT = "transactional email source detected"
-# After this, the picker's search starts no new GitHub request. One already running finishes, so a slow GitHub can add
-# that request's timeout and its retry.
 SOURCE_SEARCH_SECONDS = 15
 
-# "kept" means the search found one call site, but a person linked or unlinked the key before detection could write it.
 SourceDetectionOutcome = Literal["linked", "kept", "several", "none", "incomplete", "budget"]
-# Outcomes another search can change: code pushed minutes before the first send, an index GitHub had not finished,
-# or a budget that has refilled.
 RETRIED_OUTCOMES: frozenset[SourceDetectionOutcome] = frozenset({"none", "incomplete", "budget"})
 
 _SKIPPED_DIRECTORIES = frozenset(
@@ -82,8 +76,6 @@ _SKIPPED_DIRECTORIES = frozenset(
 _SKIPPED_FILE_NAME_PARTS = (".test.", ".spec.", "_test.", ".stories.")
 _SKIPPED_FILE_NAME_PREFIXES = ("test_",)
 _SKIPPED_FILE_NAME_SUFFIXES = ("_spec.rb",)
-# The send calls of PostHog's SDKs, and the raw API route. A matched line's context holds up to five lines on
-# either side, so a key passed a few lines below the call still counts.
 _SEND_CALL = re.compile(
     r"emails\.send|emails\(\)(?:\.|->)send|Emails\(\)\.Send|Emails\.SendAsync|Emails\.send|send/email"
 )
@@ -107,13 +99,11 @@ class CallSite:
 
 
 def _file_url(repository: str, path: str, line: int) -> str:
-    # GitHub resolves HEAD to the repository's default branch, which is the branch code search indexes.
     return f"https://github.com/{repository}/blob/HEAD/{quote(path)}#L{line}"
 
 
 @frozen
 class _InstallationSearches:
-    # A failed or timed-out installation is in ``results`` as an empty, incomplete search. A shed one is left out.
     results: list[ExactCodeSearchResult]
     shed: bool
     answered: int
@@ -139,7 +129,6 @@ def rank_call_sites(results: Sequence[ExactCodeSearchResult], key: str, *, shed:
         for line in match.lines
         if _sends_key(line, key_argument)
     ]
-    # The link names a file, so a key passed twice in one send block still has one source.
     if len({(site.repository, site.path) for site in call_sites}) > 1:
         outcome: SourceDetectionOutcome = "several"
     elif shed:
@@ -160,8 +149,6 @@ def _kept_matches(results: Sequence[ExactCodeSearchResult]) -> list[ExactCodeMat
 
 
 def _key_argument(key: str) -> re.Pattern[str]:
-    # The matched line must pass the key as the template key's value. Without this, a key used for something else
-    # near or inside a send call, such as the subject of a send of another key, links that other email's file.
     return re.compile(rf"""{_TEMPLATE_KEY_NAME}\s*['"`]{re.escape(key)}['"`]""")
 
 
@@ -173,7 +160,6 @@ def _sends_key(line: MatchedLine, key_argument: re.Pattern[str]) -> bool:
     """
     argument = key_argument.search(line.text)
     context = line.context.split("\n")
-    # By position, not text: an identical line above it, such as the key in a tags object, would shadow it.
     position = min(line.number - 1, CONTEXT_LINES)
     if argument is None or position >= len(context) or context[position] != line.text or _COMMENT_LINE.match(line.text):
         return False
@@ -213,7 +199,6 @@ def detect_code_email_source(team_id: int, key_id: UUID, *, attempt: int) -> Sou
     searches = _search_installations(team_id, integrations, key, priority=Priority.BATCH)
     detection = rank_call_sites(searches.results, key, shed=searches.shed)
     if detection.call_site is not None:
-        # A person may link or unlink the key while the search runs, and their choice wins.
         written = keys.filter(_UNTOUCHED, id=key_id, team_id=team_id).update(
             source_url=detection.call_site.url, source_origin=CodeEmailSourceOrigin.DETECTED
         )

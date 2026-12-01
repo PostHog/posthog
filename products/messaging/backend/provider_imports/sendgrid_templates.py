@@ -33,7 +33,6 @@ _MAX_NOTED_TAGS = 5
 _UNSUBSCRIBE_VARIABLES = {"unsubscribe", "unsubscribe_preferences"}
 _SENDER_VARIABLES = {"Sender_Name", "Sender_Address", "Sender_City", "Sender_State", "Sender_Zip"}
 
-# https://www.twilio.com/docs/sendgrid/ui/sending-email/group-unsubscribes
 _ASM_TAG = re.compile(r"(?:<|&lt;)%\s*([\w.]+)\s*%(?:>|&gt;)")
 _ASM_URLS = {"asm_group_unsubscribe_raw_url", "asm_global_unsubscribe_raw_url", "asm_preferences_raw_url"}
 _ASM_LINKS = {
@@ -49,11 +48,7 @@ class ConvertedSendGridTemplate:
     html: str
     text: str
     notes: tuple[str, ...]
-    # About values the app passes when it sends.
     send_notes: tuple[str, ...] = ()
-
-
-# Conversion -----------------------------------------------------------------------------------------------------------
 
 
 class _Found:
@@ -77,7 +72,6 @@ class _Found:
         return None
 
 
-# A tag for an unsubscribe link that is still in the converted text, so it prints as it stands.
 _LEFT_UNSUBSCRIBE_TAG = re.compile(
     r"(?:<|&lt;|%3C)(?:%25|%)\s{0,5}\w{0,50}(?:unsubscribe|asm_preferences)"
     r"|(?:\{\{|%7B%7B)\s{0,5}(?:\{|%7B)?\s{0,5}unsubscribe(?:_preferences)?\s{0,5}(?:&nbsp;)?\s{0,5}(?:\}|%7D)"
@@ -102,8 +96,6 @@ def _split_asm_tags(text: str, is_html: bool) -> Iterator[str | TextValue]:
     yield text[position:]
 
 
-# One word between hyphens that no letter, digit or hyphen touches. SendGrid lets an app choose any other delimiter too,
-# and nothing in a template tells those from text.
 _SUBSTITUTION = re.compile(r"(?<![\w-])-([A-Za-z_]\w{0,99})-(?![\w-])")
 _LEGACY_SLOTS = {"subject", "body"}
 _LEGACY_TAG = re.compile(f"{_ASM_TAG.pattern}|{_SUBSTITUTION.pattern}")
@@ -114,7 +106,6 @@ def _split_legacy_tags(text: str, is_html: bool) -> Iterator[str | TextValue]:
     for match in _LEGACY_TAG.finditer(text):
         yield text[position : match.start()]
         slot, substitution = match.group(1), match.group(2)
-        # Liquid reads `.size` as how many variables there are.
         if substitution == "size":
             yield TextValue(source=match.group(0), in_attribute=True)
         elif substitution:
@@ -178,7 +169,6 @@ def _convert_handlebars(source: str | None, is_html: bool, contact_fields: bool)
         split_text=lambda text: _split_asm_tags(text, is_html),
         root_path="person.properties" if contact_fields else "variables",
         variable_names=_SENDER_VARIABLES,
-        # Anyone can set their own person properties, so their HTML never goes into an email.
         allows_raw=not contact_fields,
     )
     try:
@@ -188,7 +178,6 @@ def _convert_handlebars(source: str | None, is_html: bool, contact_fields: bool)
     except OutputTooLarge:
         return _kept_as_text(source, "make a template too large to convert")
     found.unsupported = converter.unsupported
-    # Only the links that converted open PostHog's preferences page.
     found.uses_unsubscribe = any(
         tag in _UNSUBSCRIBE_VARIABLES or _ASM_TAG.fullmatch(tag) for tag in converter.converted
     )
@@ -204,7 +193,6 @@ def _kept_as_text(source: str, reason: str) -> tuple[str, _Found]:
     return _ANY_LIQUID_OPENING.sub(lambda match: liquid_literal(match.group(0)), source), found
 
 
-# Tag bodies are capped and stop at the next opening, so text full of unclosed braces scans in linear time.
 _ANY_LIQUID_OPENING = re.compile(r"\{\{(?:(?!\{\{).){0,2000}?\}\}|\{%(?:(?!\{%).){0,2000}?%\}|\{\{|\{%", re.DOTALL)
 
 
@@ -221,7 +209,6 @@ class _Span:
 def _not_content_spans(html: str) -> Iterator[_Span]:
     """Where the style, script and comment blocks are. Each closing tag is looked for once, so an unclosed opening
     repeated many times can't make this quadratic."""
-    # str.lower() can change the length of a string (`İ` becomes two code points), and these offsets slice `html`.
     lowered = html.translate(_ASCII_LOWER)
     position = 0
     closed: set[str] = set()
@@ -247,14 +234,11 @@ _HTML_LINK = re.compile(
 )
 _HTML_LINE_BREAK = re.compile(r"<br\s*/?>|</(?:p|div|tr|li|h[1-6]|table|ul|ol)\s*>", re.IGNORECASE)
 _HTML_TAG = re.compile(r"<[^<>]*>")
-# A quoted string is one piece, so the `{{` inside `{{ "{{" }}` doesn't start a tag of its own. Atomic groups keep
-# a quote from being retried as a plain character, which would make long runs of quotes slow.
 _LIQUID_TAG = re.compile(
     r"\{\{(?>\"[^\"]{0,2000}\"|'[^']{0,2000}'|(?!\{\{).){0,2000}?\}\}"
     r"|\{%(?>\"[^\"]{0,2000}\"|'[^']{0,2000}'|(?!\{%).){0,2000}?%\}",
     re.DOTALL,
 )
-# A string is one piece here too. Entities make a tag up to six times longer than what `_LIQUID_TAG` reads after them.
 _ATTRIBUTE_LIQUID = re.compile(
     r"\{\{(?>&quot;(?:(?!&quot;).){0,2000}&quot;|[^{}]){0,2000}\}\}|\{%(?>&quot;(?:(?!&quot;).){0,2000}&quot;|[^{}]){0,2000}%\}",
     re.DOTALL,
@@ -284,10 +268,8 @@ def _without_raw_filter(tag: str) -> str:
     if not body.endswith("raw") or not (head := body[:-3].rstrip()).endswith("|"):
         return tag
     head = head[:-1].rstrip()
-    # The HTML part escapes what it prints, and plain text shows characters as they are.
     if head.endswith(HTML_ESCAPE):
         return f"{{{{{head.removesuffix(HTML_ESCAPE)} }}}}"
-    # A value the HTML part prints as HTML reads as text once its markup is gone, as SendGrid builds plain text.
     return f"{{{{{head} | strip_html }}}}"
 
 
@@ -331,16 +313,11 @@ def plain_text_from_html(html: str) -> str:
         tags.append(match.group(0))
         return f"\x01{len(tags) - 1}\x01"
 
-    # In a double-quoted attribute the converter writes a tag's quotes as entities.
     html = _ATTRIBUTE_LIQUID.sub(lambda match: match.group(0).replace("&quot;", '"'), html)
-    # Source text can't hold the slot marker, or it could stand in for a tag held here.
     text = _hold_raw_blocks(html.replace("\x01", ""), tags)
     text = _LIQUID_TAG.sub(hold, text)
-    # A `<%...%>` tag in a template kept as text holds `<` and `>`, which would read as HTML below.
     text = _ASM_TAG.sub(hold, text)
     spans = list(_not_content_spans(text))
-    # A condition can open inside a title or head and close after it, so its control tags stay when the block goes.
-    # Values and text in the block go with it.
     text = "".join(
         text[start:end] + ("".join(_control_tags(text, span, tags)) if span else "")
         for start, end, span in zip(
@@ -349,8 +326,6 @@ def plain_text_from_html(html: str) -> str:
     )
 
     def link(match: re.Match[str]) -> str:
-        # A condition can guard the URL. Expanding the link would print the URL outside that condition, unless each
-        # condition is whole inside the URL or inside the label.
         around_url = (_Span(start=match.start(), end=match.start(1)), _Span(start=match.end(1), end=match.start(2)))
         if any(slot for span in around_url for slot in _control_tags(match.string, span, tags)) or not all(
             _opens_and_closes(_control_tags(match.string, span, tags), tags)
@@ -368,18 +343,13 @@ def plain_text_from_html(html: str) -> str:
     text = html_lib.unescape(_without_html_tags(text, tags))
     lines = [re.sub(r"[ \t\r\f\v]+", " ", line).strip() for line in text.split("\n")]
     text = re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
-    # Decoded entities and removed HTML tags can leave braces that read as Liquid, like `&#123;&#123; x &#125;&#125;`.
-    # Only between held tags: a span across one would put that tag's raw block inside a new one, which ends early.
     text = "".join(
         part
         if _LIQUID_SLOT.fullmatch(part)
         else _ANY_LIQUID_OPENING.sub(lambda match: liquid_literal(match.group(0)), part)
         for part in _LIQUID_SLOT_SPLIT.split(text)
     )
-    # A `{` left beside a held tag would join it into `{{{` or `{{%`.
     text = text.replace("{\x01", '{{ "{" }}\x01')
-    # Plain text has no escaping, so `| raw` has nothing to do in it. Only an output's last filter goes, so a tag kept
-    # literally can't turn into another one.
     return _LIQUID_SLOT.sub(lambda match: _without_raw_filter(tags[int(match.group(1))]), text)
 
 
@@ -464,5 +434,4 @@ def convert_version(
 
 
 def _as_text(value: object) -> str:
-    # NUL and \x01 mark the converter's own placeholders, and an email holds neither, so a source can't fake one.
     return value.replace("\x00", "").replace("\x01", "") if isinstance(value, str) else ""

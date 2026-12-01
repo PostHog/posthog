@@ -30,9 +30,7 @@ from products.workflows.backend.facade.people_import import (
 )
 
 NEW_PEOPLE_STEP = "new_people"
-# Person properties hold short values, so a provider's longer custom field is left out rather than cut.
 MAX_PROPERTY_VALUE_LENGTH = 1000
-# Contacts plus list memberships one step reads. Every list's contacts stay in memory until the step saves.
 MAX_CONTACT_MEMBERSHIPS = 250_000
 MAX_CONTACT_BYTES = 200 * 1024 * 1024
 MAX_PROPERTY_NAME_LENGTH = 200
@@ -40,7 +38,6 @@ TOO_MANY_CONTACTS_MESSAGE = (
     "This account has more contacts, list memberships or contact data than one import takes. Upload your people as "
     "a CSV file instead."
 )
-# The people import reads these names as the person to write to, so a provider field can't use them.
 _IDENTITY_NAMES = frozenset({"email", "id", "distinct_id"})
 _NAME_SEPARATORS = re.compile(r"[^a-z0-9]+")
 
@@ -61,14 +58,10 @@ class ContactList:
     """One list or segment of contacts, and the cohort its contacts go into."""
 
     cohort_name: str
-    # Finds the cohort again on a rerun, so it must stay the same for the same list.
     cohort_description: str
-    # Names the list in a note, such as 'the Resend segment "VIPs"'.
     source: str
     rows: tuple[dict[str, str], ...]
-    # Said instead when the list has no contacts to import.
     empty_note: str = "No contacts to import."
-    # Lowercased addresses whose people stay out of the cohort, such as contacts who unsubscribed.
     non_members: frozenset[str] = frozenset()
     repeats_merged: int = 0
     invalid_skipped: int = 0
@@ -98,7 +91,6 @@ class ContactCollector:
 
     def __init__(self) -> None:
         self._rows: dict[str, dict[str, str]] = {}
-        # Addresses the provider spelled more than one way, by lowercased address.
         self._spellings: dict[str, set[str]] = {}
         self._memberships = 0
         self._bytes = 0
@@ -166,7 +158,6 @@ def _add_properties(row: dict[str, str], properties: Mapping[str, Any]) -> int:
 
 
 def _row_bytes(row: Mapping[str, str]) -> int:
-    # Measured the way the people import measures a row, so an accented value counts the bytes its escapes take.
     return len(json.dumps(row).encode())
 
 
@@ -186,9 +177,6 @@ def save_contact_lists(
     create_people = NEW_PEOPLE_STEP in context.steps
     result = _import(context, everyone, 0, create_people=create_people, send_events=True)
     saved = _save_lists(context, everyone, lists, result, create_people=create_people)
-    # A send matches an opt-out by exact address, and the person may spell it differently from the provider. Last,
-    # because it locks preferences until the save commits, and someone unsubscribing then waits. No one becomes a
-    # person or joins a cohort before the commit.
     import_opt_outs(context.team_id, opt_outs, context.created_by_id)
     carry_opt_outs(
         context.team_id,
@@ -207,7 +195,6 @@ def _save_lists(
     create_people: bool,
 ) -> SavedPage:
     if result.status == "failed":
-        # The lists' contacts never became people, so the step fails rather than leave every list empty.
         return SavedPage(
             imported=0,
             error=f"{everyone.cohort_name} couldn't be imported, so no list was filled. {' '.join(result.notes)}",
@@ -240,7 +227,6 @@ def _save_lists(
     items = [_item(everyone, result, tuple(notes))]
     plans = [_plan(result, send_events=True)]
     for index, contact_list in enumerate(lists, start=1):
-        # A list waits on people the import above creates, so it can't have people that import left out.
         list_result = _import(context, contact_list, index, create_people=create_people, send_events=False)
         plans.append(_plan(list_result, send_events=False))
         list_notes = _notes(contact_list, list_result)
@@ -295,7 +281,6 @@ def _import(
 
 
 def _plan(result: ProviderContactsResult, *, send_events: bool) -> PeopleImportPlan | None:
-    # A list with no people left still empties its cohort, unless staging failed.
     if result.status == "failed" or result.cohort_id is None:
         return None
     return PeopleImportPlan(

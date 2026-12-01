@@ -37,7 +37,6 @@ def _step(category_id: str) -> dict[str, Any]:
     }
 
 
-# Both settings share a value so the audience is the only thing that differs in the wrong-audience case.
 @override_settings(WORKFLOW_MESSAGE_OPT_OUT_JWT_SECRETS=[SECRET], WORKFLOW_ADD_TO_STATIC_COHORT_JWT_SECRETS=[SECRET])
 class TestWorkflowMessageOptOutsAPI(APIBaseTest):
     def setUp(self) -> None:
@@ -84,7 +83,6 @@ class TestWorkflowMessageOptOutsAPI(APIBaseTest):
             first = self._post(category_id=category_id)
             second = self._post(category_id=category_id)
 
-        # The repeat still writes, so a retry after a failed Customer.io sync queues the sync again.
         assert opt_out.call_count == 2
 
         assert first.status_code == status.HTTP_200_OK, first.json()

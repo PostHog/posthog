@@ -82,8 +82,6 @@ def suspend_email_sending(
     team = Team.objects.get(pk=team_id)
     logger.info("staff_suspend_email_sending", team_id=team_id, reason=reason, user_id=user_id)
     _log_activity(team, "email_sending_suspended", reason, user_id, was_impersonated)
-    # The suspension already committed, and a retry would find the team suspended and skip the messages.
-    # So a failure here is reported to the caller instead of raised.
     try:
         send_email_sending_suspended.delay(team_id=team_id, reason=reason, suspended_at=change.changed_at.isoformat())
         _notify_in_app(team_id, suspended=True, reason=reason)

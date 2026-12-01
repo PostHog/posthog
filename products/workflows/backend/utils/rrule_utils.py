@@ -29,22 +29,18 @@ def compute_next_occurrences(
     """
     tz = ZoneInfo(timezone_str)
 
-    # Convert starts_at to naive local time for RRULE expansion
     starts_local = starts_at.astimezone(tz).replace(tzinfo=None)
 
     rule = rrulestr(rrule_string, dtstart=starts_local, ignoretz=True)
 
-    # Convert after to naive local time (default: now in target tz)
     after_local = (after or datetime.now(UTC)).astimezone(tz).replace(tzinfo=None)
 
     occurrences: list[datetime] = []
     current = after_local
-    for _ in range(count * 10):  # Safety limit
+    for _ in range(count * 10):
         next_dt = rule.after(current, inc=False)
         if next_dt is None:
             break
-        # Attach the target timezone (zoneinfo picks the correct DST offset
-        # for this date), then convert to UTC for storage
         occurrences.append(next_dt.replace(tzinfo=tz).astimezone(UTC))
         if len(occurrences) >= count:
             break

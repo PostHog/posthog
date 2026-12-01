@@ -57,10 +57,6 @@ logger = logging.getLogger(__name__)
 AWS_ACCOUNT_ID_CACHE_KEY = "workflows:ses:aws_account_id"
 AWS_ACCOUNT_ID_CACHE_SECONDS = 24 * 60 * 60
 
-# DELIVERY_COMPLAINT is the complaint denominator rather than SEND, because AWS defines it as
-# deliveries excluding recipients at ISPs it has no feedback-loop agreement with.
-# TRANSIENT_BOUNCE is queried because without it a provider that defers rather than rejects reads
-# as a low delivery rate with no bounces, and nothing accounts for the difference.
 ISP_METRICS: tuple[str, ...] = (
     "SEND",
     "DELIVERY",
@@ -70,40 +66,23 @@ ISP_METRICS: tuple[str, ...] = (
     "DELIVERY_COMPLAINT",
 )
 
-# Subject for the identity-wide queries, which carry no ISP dimension. They give the denominator
-# the per-provider rows are subtracted from.
 ISP_IDENTITY_TOTAL = "__identity_total__"
 
-# Reported provider name for that subtraction. SES has a catch-all bucket for recipients it cannot
-# attribute, and rejects its name ("Unknown ISP") as a dimension value with BadRequestException, so
-# the only way to show that volume is to derive it.
 ISP_OTHER = "__other__"
 
-# Account-wide queries carry no dimension, so they count every email this SES account sent.
 ACCOUNT_TOTAL = "__account_total__"
 
-# SES caps a BatchGetMetricData request at ten queries.
 METRIC_QUERY_BATCH_SIZE = 10
 
-# Bounds one metric call. Also the amount of budget a call needs before it may start, below.
 METRIC_CONNECT_TIMEOUT_SECONDS = 2
 METRIC_READ_TIMEOUT_SECONDS = 5
 METRIC_CALL_WORST_CASE_SECONDS = METRIC_CONNECT_TIMEOUT_SECONDS + METRIC_READ_TIMEOUT_SECONDS
 
-# The breakdown runs inside a web request, and the fan-out is one query per domain, provider and
-# metric, issued in sequence. Without a ceiling an unresponsive SES holds a worker for minutes on
-# boto3's 60 second default. Past the budget the caller gets no breakdown, which is the same
-# degradation as any other SES failure and better than partial counts, whose rates would be wrong.
-# The budget covers every call the breakdown makes, ranking included, and a call starts only with
-# its worst case still inside it — so the ceiling holds even when SES answers slowly.
 METRIC_QUERY_BUDGET_SECONDS = 20
 
 RECOMMENDATIONS_PAGE_SIZE = 100
 
-# The account findings walk runs in a background task, so it can wait out SES throttling. Adaptive
-# mode adds a client-side rate limiter that slows the following pages after a throttle response.
 RECOMMENDATIONS_RETRY_CONFIG = Config(retries={"mode": "adaptive", "max_attempts": 8})
-# The status endpoint is polled and holds a request worker, so its reads fail fast and the next poll retries.
 STATUS_READ_CONFIG = Config(connect_timeout=2, read_timeout=5, retries={"mode": "standard", "max_attempts": 2})
 
 
@@ -111,21 +90,11 @@ STATUS_READ_CONFIG = Config(connect_timeout=2, read_timeout=5, retries={"mode": 
 class IspSendingMetrics:
     isp: str
     emails_sent: int
-    # None when the metric behind the rate could not be loaded. A failed query returns an empty
-    # series, which is arithmetically indistinguishable from a real zero — and a 0% complaint rate
-    # reads as a healthy provider. Unknown is reported as unknown rather than as a number.
     delivery_rate: float | None
     bounce_rate: float | None
     transient_bounce_rate: float | None
-    # Also None when the provider runs no feedback loop, or when nothing was delivered to measure
-    # complaints against: both are "no rate exists", as against "we could not load it".
     complaint_rate: float | None
-    # The deliveries complaint_rate divides by, which is far smaller than emails_sent. A caller
-    # judging whether the rate rests on enough volume has to weigh it against this, not against
-    # what was sent.
     complaint_base: int
-    # Rates whose metric AWS did not return, so the reader can be told the number is missing rather
-    # than shown one. A null rate that is not listed here has no value to state at all.
     unavailable: tuple[str, ...] = ()
 
 
@@ -209,8 +178,6 @@ def _sending_metrics_row(isp: str, series: IspMetricSeries) -> IspSendingMetrics
     """The rates for one subject of the series, or None when it sent nothing or its volume is unknown."""
     buckets, failed = series.buckets, series.failed
     if IspMetric(isp=isp, metric="SEND") in failed:
-        # Without the denominator there is no row to build: volume is unknown and every
-        # rate divides by it. This is the one case where the provider is dropped.
         return None
     sent_by_date = buckets.get(IspMetric(isp=isp, metric="SEND"), {})
     emails_sent = sum(sent_by_date.values())
@@ -229,8 +196,6 @@ def _sending_metrics_row(isp: str, series: IspMetricSeries) -> IspSendingMetrics
     return IspSendingMetrics(
         isp=isp,
         emails_sent=emails_sent,
-        # Feedback can arrive after the window closes, so a rate can exceed its
-        # denominator at the boundary. Clamp, as the project-wide rates do.
         delivery_rate=None if delivery_failed else min(1.0, sum(delivered_by_date.values()) / emails_sent),
         bounce_rate=None if bounce_failed else min(1.0, sum(bounced_by_date.values()) / emails_sent),
         transient_bounce_rate=(None if transient_failed else min(1.0, sum(deferred_by_date.values()) / emails_sent)),
@@ -276,8 +241,6 @@ def _other_provider_row(isps: Sequence[str], series: IspMetricSeries) -> IspSend
         for isp in isps:
             for date, value in series.buckets.get(IspMetric(isp=isp, metric=metric), {}).items():
                 left[date] = left.get(date, 0) - value
-        # A negative remainder means the named rows already cover the day, so there is nothing left
-        # to report. Feedback arriving late can also push one past its own total.
         return {date: value for date, value in left.items() if value > 0}
 
     sent_by_date = remainder("SEND")
@@ -363,8 +326,6 @@ class _SESIdentityState:
             mail_from_domain=None,
         )
 
-    # SES keeps one MAIL FROM domain per identity, and senders on the same domain can ask for
-    # different ones. The status SES reports belongs to whichever was set last.
     def for_mail_from_domain(self, mail_from_domain: str) -> "_SESIdentityState":
         if self.mail_from_domain == mail_from_domain:
             return self
@@ -399,7 +360,6 @@ class _SESIdentityState:
                 return self.dkim_status == "Success"
             case EmailDomainSetupRecordKind.MAIL_FROM_MX:
                 return self.mail_from_status == "Success"
-            # SES checks only the MX record of the MAIL FROM domain, so its success says nothing about the SPF record.
             case EmailDomainSetupRecordKind.MAIL_FROM_SPF:
                 return published and self.mail_from_status == "Success"
             case EmailDomainSetupRecordKind.DMARC:
@@ -408,13 +368,10 @@ class _SESIdentityState:
                 return False
 
 
-# Throttling is SES pacing a busy account. The next poll retries it, so reporting it adds only noise.
 def _is_throttling(error: Exception) -> bool:
     return isinstance(error, ClientError) and error.response["Error"]["Code"] in ("Throttling", "ThrottlingException")
 
 
-# SES answers AccessDenied when the account's permissions block a write to this identity.
-# A retry gets the same answer, so the user needs a next step instead of a server error.
 def _raise_if_domain_setup_denied(error: ClientError, domain: str) -> None:
     if error.response["Error"]["Code"] in ("AccessDenied", "AccessDeniedException"):
         logger.warning("SES denied setting up email domain '%s'", domain, exc_info=error)
@@ -432,7 +389,6 @@ class SESProvider:
     ses_v2_status_client: "SESV2Client"
 
     def __init__(self):
-        # Initialize the boto3 clients
         self.sts_client = boto3.client(
             "sts",
             aws_access_key_id=settings.SES_ACCESS_KEY_ID,
@@ -452,8 +408,6 @@ class SESProvider:
             aws_secret_access_key=settings.SES_SECRET_ACCESS_KEY,
             region_name=settings.SES_REGION,
         )
-        # Separate client for the metric fan-out only, so bounding it cannot slow identity and
-        # tenant calls, which are allowed to take longer.
         self.ses_v2_metrics_client = boto3.client(
             "sesv2",
             aws_access_key_id=settings.SES_ACCESS_KEY_ID,
@@ -537,16 +491,12 @@ class SESProvider:
                     ReputationEntityReference=tenant_arn, ReputationEntityType="RESOURCE"
                 )["ReputationEntity"]
             except ClientError as e:
-                # A tenant with no attributed sends yet has no reputation entity.
                 if e.response["Error"]["Code"] != "NotFoundException":
                     raise
                 entity = {}
             reputation_impact = entity.get("ReputationImpact")
-            # The aggregate folds in both AWS-managed and customer-managed pauses.
             sending_status = entity.get("SendingStatusAggregate", sending_status)
 
-            # RESOURCE_ARN is the only filter key AWS documents as usable on its own with this
-            # scoping (see _iter_open_recommendations for why STATUS is filtered locally).
             findings.extend(
                 {
                     "finding_type": recommendation.get("Type", ""),
@@ -590,8 +540,6 @@ class SESProvider:
         Account-level SES verdict from a single GetAccount call, so that it stays cheap enough
         to poll often and cannot fail because of the paged findings listing.
         """
-        # Strict access on purpose: a response without EnforcementStatus must fail the poll
-        # (surfacing via the staleness alert) rather than be reported as healthy.
         return self.ses_v2_client.get_account()["EnforcementStatus"]
 
     def get_account_reputation_findings(self) -> list[dict[str, str]]:
@@ -614,16 +562,12 @@ class SESProvider:
 
     @staticmethod
     def _finding_scope(resource_arn: str) -> str:
-        # Tenant and identity findings are a customer's sender health; anything else
-        # (configuration sets, the account itself, an unrecognized or missing ARN) is
-        # treated as shared infrastructure so classification errs toward alerting us.
         if ":tenant/" in resource_arn:
             return "tenant"
         if ":identity/" in resource_arn:
             return "identity"
         return "account"
 
-    # The cache only saves an STS call, so a cache outage falls back to STS instead of failing SES calls.
     @cached_property
     def _aws_account_id(self) -> str:
         try:
@@ -660,9 +604,6 @@ class SESProvider:
             if e.response["Error"]["Code"] == "NotFoundException":
                 return set()
             raise
-        # `ResourceTenants` is a required field on the response shape — read it with
-        # subscript access so a future SDK rename fails the type checker, not prod.
-        # `TenantName` per the SDK is `NotRequired`, so `.get()` is the correct access.
         return {name for t in resp["ResourceTenants"] if (name := t.get("TenantName"))}
 
     def create_email_domain(
@@ -686,18 +627,13 @@ class SESProvider:
                 "Please contact support if you believe this is a mistake."
             )
 
-        # NOTE: For sesv1, domain Identity creation is done through verification
         self.verify_email_domain(domain, mail_from_subdomain, team_id, keep_existing_mail_from=keep_existing_mail_from)
 
-        # Bounces and complaints already reach the SES webhook through the configuration sets,
-        # so a forwarding failure must not fail the add-domain request. The backfill command
-        # disable_ses_feedback_forwarding repairs a missed identity.
         try:
             self.disable_feedback_forwarding(domain)
         except (ClientError, BotoCoreError):
             logger.exception("Failed to disable SES feedback forwarding for '%s'", domain)
 
-        # Create a tenant for the domain if not exists
         try:
             self.ses_v2_client.create_tenant(
                 TenantName=expected_tenant, Tags=[{"Key": "team_id", "Value": str(team_id)}]
@@ -706,14 +642,8 @@ class SESProvider:
             if e.response["Error"]["Code"] != "AlreadyExistsException":
                 raise
 
-        # Associate the new domain identity with the tenant, plus the configuration sets sends
-        # reference — an attributed send fails unless EVERY resource it uses is associated.
         self._associate_tenant_resource(expected_tenant, self._identity_arn(domain))
         for config_set in settings.SES_TENANT_CONFIGURATION_SETS:
-            # Unlike the identity (created moments ago in this same call), config sets are
-            # provisioned externally — a missing or drifted one must not fail the customer's
-            # add-domain request. The gap is caught by migrate_ses_tenants / at attributed send
-            # time instead.
             try:
                 self._associate_tenant_resource(expected_tenant, self._configuration_set_arn(config_set))
             except (ClientError, BotoCoreError):
@@ -743,23 +673,19 @@ class SESProvider:
     def verify_email_domain(
         self, domain: str, mail_from_subdomain: str, team_id: int, *, keep_existing_mail_from: bool = False
     ) -> EmailDomainVerification:
-        # Validate the domain contains valid characters for a domain name
         DOMAIN_REGEX = r"(?i)^([a-z0-9]+(-[a-z0-9]+)*\.)+[a-z]{2,}$"
         if not re.match(DOMAIN_REGEX, domain):
             raise exceptions.ValidationError("Please enter a valid domain or subdomain name.")
 
-        # Start/ensure domain verification (TXT at _amazonses.domain) ---
         verification_token: str | None = None
         try:
             verify_resp = self.ses_client.verify_domain_identity(Domain=domain)
             verification_token = verify_resp["VerificationToken"]
         except ClientError as e:
             _raise_if_domain_setup_denied(e, domain)
-            # If already requested/exists, carry on; SES v1 is idempotent-ish here
             if e.response["Error"]["Code"] not in ("InvalidParameterValue",):
                 raise
 
-        #  Start/ensure DKIM (three CNAMEs) ---
         dkim_tokens: list[str] = []
         try:
             dkim_resp = self.ses_client.verify_domain_dkim(Domain=domain)
@@ -769,7 +695,6 @@ class SESProvider:
             if e.response["Error"]["Code"] not in ("InvalidParameterValue",):
                 raise
 
-        # Start/ensure MAIL FROM setup (MX + TXT) ---
         mail_from = self._read_mail_from_attributes(domain, self.ses_client) if keep_existing_mail_from else None
         ses_mail_from_subdomain = self._mail_from_subdomain_in(mail_from, domain)
         setup_expired = mail_from is not None and mail_from.get("MailFromDomainStatus") == "Failed"
@@ -787,8 +712,6 @@ class SESProvider:
                 if e.response["Error"]["Code"] not in ("InvalidParameterValue",):
                     raise
 
-        # DMARC is in the list too: AWS SES has no method to check its presence, so we do a direct
-        # DNS lookup further below and include the result in the overall status.
         records = build_email_domain_records(
             domain=domain,
             mail_from_subdomain=mail_from_subdomain,
@@ -803,7 +726,6 @@ class SESProvider:
         dkim_status = identity.dkim_status
         mail_from_status = identity.mail_from_status
 
-        # One flag for every lookup below, so the SPF, DMARC and DKIM statuses stay pending together.
         refuses_lookups = is_cloud() and matched_oob_domain(domain) is not None
         if refuses_lookups:
             logger.info("security.oob_domain_seen guard=ses_domain_status")
@@ -822,7 +744,6 @@ class SESProvider:
             (record for record in published.records if record.kind == EmailDomainSetupRecordKind.DMARC), None
         )
 
-        # Normalize overall status
         overall: EmailDomainVerificationStatus
         if identity.is_ready(dmarc_published=dmarc_record is not None):
             overall = "success"
@@ -834,14 +755,10 @@ class SESProvider:
         if overall == "success" and not self._is_associated_with_team(domain, team_id):
             overall = "pending"
 
-        # Upgrade per-record statuses if SES reports success
-        # - Domain verification TXT is considered verified when VerificationStatus == Success
-        # - DKIM CNAMEs considered verified when DkimVerificationStatus == Success
         if verification_status == "Success":
             for record, r in zip(records, dns_records):
                 if record.kind == EmailDomainSetupRecordKind.VERIFICATION:
                     r["status"] = "success"
-        # SES checks only the _amazonses token, so its success says nothing about the apex SPF record.
         if any(record.kind == EmailDomainSetupRecordKind.SPF for record in published.records):
             for record, r in zip(records, dns_records):
                 if record.kind == EmailDomainSetupRecordKind.SPF:
@@ -851,9 +768,6 @@ class SESProvider:
                 if r["type"] == "dkim":
                     r["status"] = "success"
         elif not refuses_lookups:
-            # SES reports aggregate DKIM status, but individual CNAMEs may already
-            # be present.  Do per-record DNS lookups so the UI can show which
-            # specific records are still missing.
             resolver = dns.resolver.Resolver()
             resolver.lifetime = 5
             for r in dns_records:
@@ -863,7 +777,6 @@ class SESProvider:
                     answers = resolver.resolve(r["recordHostname"], "CNAME")
                     expected = dns.name.from_text(r["recordValue"])
                     for rdata in answers:
-                        # Use dnspython Name comparison, case-insensitive per RFC 1035
                         if rdata.target == expected:
                             r["status"] = "success"
                             break
@@ -1077,8 +990,6 @@ class SESProvider:
             logger.exception("Could not rank sending domains by volume; keeping the first few")
             return list(domains)[:limit]
 
-        # Volume first, then the caller's order, so the choice is stable between refreshes when two
-        # domains sent the same amount.
         order = {domain: index for index, domain in enumerate(domains)}
         ranked = sorted(domains, key=lambda domain: (-totals[domain], order[domain]))
         if ranked[limit:]:
@@ -1103,21 +1014,15 @@ class SESProvider:
         window are omitted rather than shown as a row of zeros.
         """
         isps = list(isps) if isps is not None else list(settings.SES_ISP_DIMENSIONS)
-        # Several senders can share one domain. A duplicate would query the same series twice and
-        # sum it in twice, inflating volume.
         domains = list(dict.fromkeys(domains))
         if not domains or not isps:
             return []
 
         deadline = monotonic() + METRIC_QUERY_BUDGET_SECONDS
 
-        # VDM rejects the whole batch if either bound is a partial day, so the window is whole UTC
-        # days ending at the last midnight. Today is therefore excluded.
         end = datetime.now(tz=UTC).replace(hour=0, minute=0, second=0, microsecond=0)
         start = end - timedelta(days=window_days)
 
-        # Bounding the fan-out by taking an arbitrary slice drops whichever domains sort last, which
-        # can be the only one sending today. One cheap query each says which ones actually sent.
         if max_domains is not None and len(domains) > max_domains:
             domains = self._busiest_domains(domains, start=start, end=end, limit=max_domains, deadline=deadline)
 
@@ -1156,9 +1061,6 @@ class SESProvider:
         failed: set[IspMetric] = set()
         for batch in batched(plan.queries, METRIC_QUERY_BATCH_SIZE, strict=False):
             if monotonic() + METRIC_CALL_WORST_CASE_SECONDS > deadline:
-                # Raises rather than returning the batches that did answer: a rate built from a
-                # partial fan-out is wrong, not merely incomplete. The caller turns this into an
-                # absent breakdown, the same degradation as any other SES failure.
                 raise TimeoutError(
                     f"SES metric queries exceeded {METRIC_QUERY_BUDGET_SECONDS}s for {domain_count} domain(s)"
                 )
@@ -1196,7 +1098,6 @@ class SESProvider:
         for query in batch:
             by_provider.setdefault(plan.subjects[query["Id"]].isp, []).append(query)
         if len(by_provider) == 1:
-            # The one group is the request SES just refused, so sending it again only repeats the refusal.
             rejected_subjects = frozenset(plan.subjects[query["Id"]] for query in batch)
             logger.warning(
                 "SES rejected a metric query; dropping the provider", extra={"provider": next(iter(by_provider))}
@@ -1230,21 +1131,12 @@ class SESProvider:
         """Fold one response into the running series, recording the queries it could not answer."""
         for result in response.get("Results", []):
             buckets = buckets_by_subject[plan.subjects[result["Id"]]]
-            # AWS documents Values as "cumulative / sum" without saying which, so this reads
-            # them as per-bucket counts. If they are running totals, summed deliveries overshoot
-            # sends and every provider pins to a 100% delivery rate against the clamp.
             for timestamp, value in zip(result.get("Timestamps", []), result.get("Values", []), strict=False):
                 buckets[timestamp.date().isoformat()] += value
         for error in response.get("Errors", []):
             subject = plan.subjects.get(error.get("Id", ""))
             if subject is not None:
                 failed.add(subject)
-            # A per-query failure leaves that metric at zero, which understates a rate rather
-            # than breaking the panel. Log it so a systematic failure stays visible. A malformed
-            # ISP name is different: SES rejects the request rather than the query, which
-            # _answer_metric_batch narrows down to the one provider it names.
-            # "message" is reserved: LogRecord already has one, and passing it in `extra`
-            # raises KeyError inside makeRecord, turning a logged warning into a lost breakdown.
             logger.warning(
                 "SES metric query failed",
                 extra={

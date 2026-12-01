@@ -51,7 +51,6 @@ class ContactChunkInputs:
 class ContactChunkResult:
     people: int
     found: int
-    # The activity attempt that finished the part, so the run can count retried parts.
     attempt: int
     new_people: int = 0
 
@@ -72,7 +71,6 @@ class ContactsImportOutcome:
     removed: int = 0
     failed_lists: int = 0
     retried_chunks: int = 0
-    # None from a workflow that didn't count what capture took.
     sent: int | None = None
     new_people: int | None = None
 

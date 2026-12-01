@@ -38,7 +38,6 @@ class EmailDomainApi(_PostHogTest):
         cache.clear()
         self.organization_membership.level = OrganizationMembership.Level.ADMIN
         self.organization_membership.save()
-        # Polls and verifies run as an admin's token, the way the setup agent calls them.
         PersonalAPIKey.objects.create(
             label="Admin", user=self.user, secure_value=hash_key_value("admin_key"), scopes=["integration:write"]
         )

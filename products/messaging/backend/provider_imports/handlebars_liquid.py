@@ -36,32 +36,21 @@ from products.messaging.backend.provider_imports.sendgrid_handlebars import (
     liquid_string,
 )
 
-# Liquid reads `size`, `first` and `last` as properties of any list or object, where Handlebars finds nothing.
 _SEGMENT = re.compile(r"(?!(?:size|first|last)$)[^\W\d][\w-]*")
-# Names the send already defines, so a loop variable can't hide them.
 _TAKEN_NAMES = frozenset(
     {"variables", "person", "event", "groups", "project", "source", "inputs", "now", "record", "forloop"}
     | {"unsubscribe_url", "unsubscribe_url_one_click", "empty", "blank", "nil", "true", "false"}
-    # Liquid reads these as operators inside a condition.
     | {"and", "or", "contains", "in"}
 )
-# Names the converter assigns for a loop's values. A loop variable of the same name would hide them.
 _LIST_NAME = re.compile(r"(?:values|shape|string|raw)\d+")
-# Names the converter assigns before a comparison. A loop variable of the same name would hide them.
 _ASSIGNED_NAME = re.compile(r"(?:text|length|truthy|probe)\d+")
-# An HTML editor can save a tag's quotes and other characters as entities. Which text a provider then compares or
-# prints is unclear, so a tag holding one stays as written.
 _ENTITY = re.compile(r"&(?:#\d+|#x[0-9a-f]+|[a-z][a-z0-9]*);", re.IGNORECASE)
 _LOOP_DATA = {"@index": "forloop.index0", "@first": "forloop.first", "@last": "forloop.last"}
-# Each provider adds its own helpers to Handlebars:
-# https://www.twilio.com/docs/sendgrid/for-developers/sending-email/using-handlebars and
-# https://documentation.mailgun.com/docs/mailgun/user-manual/sending-messages/send-templates.
 Dialect = Literal["sendgrid", "mailgun"]
 _COMPARISONS: dict[Dialect, dict[str, str]] = {
     "sendgrid": {"equals": "==", "notEquals": "!=", "greaterThan": ">", "lessThan": "<"},
     "mailgun": {"equal": "=="},
 }
-# SendGrid's formatDate takes Moment-style tokens. Each maps to the strftime code Liquid's `date` filter takes.
 _DATE_TOKENS = {
     "YYYY": "%Y",
     "YY": "%y",
@@ -84,10 +73,8 @@ _DATE_TOKENS = {
     "A": "%p",
     "a": "%P",
 }
-# A run of one letter is one token, so a run with no strftime code, such as DDD (day of the year), stays as written.
 _DATE_TOKEN = re.compile(r"([A-Za-z])\1*|[^A-Za-z]+")
 _MAX_OUTPUT_CHARS = 5_000_000
-# The entities are written escaped, because an editor that parses the HTML decodes it once, and so does a send.
 HTML_ESCAPE = ' | escape | replace: "=", "&amp;#x3D;" | replace: "`", "&amp;#x60;"'
 
 
@@ -96,14 +83,10 @@ class TextValue:
     """A provider tag found in plain text, such as SendGrid's `<%asm_group_unsubscribe_raw_url%>`."""
 
     source: str
-    # A link URL may sit in a quoted attribute, and a whole link may only sit in page text.
     in_attribute: bool
     liquid: str | None = None
-    # A variable the app passes, printed like a Handlebars value.
     value_path: str | None = None
-    # Prints HTML unescaped, so it's only valid in page text.
     raw: bool = False
-    # Prints the tag itself when the app passes no value.
     stays_when_missing: bool = False
 
 
@@ -147,7 +130,6 @@ class HandlebarsToLiquid:
         self._root_value = root_value
         self._split_text = split_text
         self._root_path = root_path
-        # Stay under `variables` when `root_path` is something else.
         self._variable_names = variable_names
         self._allows_raw = allows_raw
         self.read_root = False
@@ -165,12 +147,9 @@ class HandlebarsToLiquid:
 
     @staticmethod
     def _within_limit(liquid: str) -> str:
-        # Liquid counts length in UTF-16 units, so a character outside the basic plane counts twice.
         if len(liquid.encode("utf-16-le")) // 2 > _MAX_OUTPUT_CHARS:
             raise OutputTooLarge
         return liquid
-
-    # Nodes ------------------------------------------------------------------------------------------------------------
 
     def _nodes(self, nodes: tuple[object, ...], frames: tuple[_Frame, ...]) -> str:
         out: list[str] = []
@@ -294,15 +273,12 @@ class HandlebarsToLiquid:
 
     def _print(self, value: str, raw: bool, *, may_be_a_list: bool = True) -> str:
         if may_be_a_list:
-            # Handlebars prints a list with commas between its items, and Liquid runs them together.
             value = f'{value} | join: ","'
         if not self.is_html:
             return f"{{{{ {value} }}}}"
         if raw:
             return f"{{{{ {value} | raw }}}}"
         if self._after_raw_html:
-            # Raw HTML can leave a tag open, so this value could land in an unquoted attribute. Handlebars also encodes
-            # = and ` there, so the value can't add an attribute of its own.
             return f"{{{{ {value}{HTML_ESCAPE} | raw }}}}"
         return f"{{{{ {value} }}}}"
 
@@ -317,8 +293,6 @@ class HandlebarsToLiquid:
         kept = liquid if '"' in printed else self._attribute_safe(liquid)
         self._feed(printed)
         return kept
-
-    # Blocks -----------------------------------------------------------------------------------------------------------
 
     def _block(self, block: _Block, frames: tuple[_Frame, ...]) -> str:
         try:
@@ -339,7 +313,6 @@ class HandlebarsToLiquid:
         ends: list[Place | None] = []
         current: _Block | None = block
         keyword = "if"
-        # A comparison may first assign a value as text, and Liquid only allows that before the whole chain.
         setup: list[str] = []
         in_double_quotes = self._html is not None and self._html.state == "dq"
         while current is not None:
@@ -383,7 +356,6 @@ class HandlebarsToLiquid:
         params, hash_args = block.params, block.hash_args
         if not block.parsed or block.block_params:
             raise _Unsupported
-        # `{{^x}}` skips "" and 0, unlike `{{#unless x}}`, and Liquid has no test that tells "" from an empty list.
         if block.inverted:
             raise _Unsupported
         include_zero = _include_zero(hash_args)
@@ -396,15 +368,12 @@ class HandlebarsToLiquid:
         if block.name in comparisons and len(params) == 2:
             operator = comparisons[block.name]
             if operator in ("==", "!="):
-                # A missing value prints as "undefined" and null as "null" when compared as text, and Liquid can't
-                # tell them apart or from "". Against a literal that is neither, all three compare unequal anyway.
                 if all(isinstance(param, _Path) for param in params):
                     raise _Unsupported
                 left, right = self._as_text(params[0], frames, setup), self._as_text(params[1], frames, setup)
             else:
                 left, right = self._operand(params[0], frames, setup), self._operand(params[1], frames, setup)
             return f"{left} {operator} {right}"
-        # Liquid reads `and` and `or` right to left with no brackets, so only `and` keeps each test whole.
         if self._dialect == "sendgrid" and block.name == "and" and len(params) >= 2:
             return " and ".join(
                 self._whole(self._truthy(param, frames, setup, include_zero=False), setup) for param in params
@@ -428,19 +397,12 @@ class HandlebarsToLiquid:
         )
         untrusted = self._html is not None and self._html.untrusted
         before = (len(self.unsupported), len(self.converted), self._written, self._assigned, self._after_raw_html)
-        # The second pass of the body follows whatever raw HTML the first pass printed.
         self._after_raw_html = self._after_raw_html or (self.is_html and _has_raw_output(block.body))
         start = self._snapshot()
-        # A loop body that runs zero times or many times has to leave the HTML where it found it.
         ends: list[Place | None] = [start]
         self._lists += 1
         n = self._lists
         values, shape, string, raw = f"values{n}", f"shape{n}", f"string{n}", f"raw{n}"
-        # Handlebars loops over a list's items and an object's values, and over nothing else. Liquid loops over an
-        # object's key and value pairs and over a string once. `slice: 0, 0` gives an empty list for a list or
-        # nothing, and "" for anything else. `slice` reads anything else as text, and an object reads as
-        # "[object Object]" whatever its keys, though an object never equals that text. Neither reads past the start
-        # of the value, so a large list costs the renderer nothing.
         guard = self._spend(
             f"{{% assign {values} = {source} | slice: 0, 0 %}}{{% assign {string} = {source} | slice: 0, 16 %}}"
             f'{{% assign {shape} = "" %}}{{% if {values} != "" %}}{{% assign {shape} = "list" %}}'
@@ -459,9 +421,6 @@ class HandlebarsToLiquid:
         finally:
             self._loop_names.pop()
         if ends[-1] != start or (self._html is not None and self._html.untrusted and not untrusted):
-            # Each pass after the first starts where the last one ended, so values converted for the first pass
-            # could land somewhere else, such as an unquoted attribute. A condition in the body whose branches end
-            # in different places hides where that is.
             unsupported, converted, self._written, self._assigned, self._after_raw_html = before
             del self.unsupported[unsupported:], self.converted[converted:]
             if self._html is not None and start is not None:
@@ -483,14 +442,11 @@ class HandlebarsToLiquid:
         if not isinstance(target, _Path):
             raise _Unsupported
         this = self._value_path(target, frames)
-        # Handlebars adds no level for a context that is already the current one, so `../` inside would point
-        # one level further up than the frames say.
         if this == frames[-1].this:
             raise _Unsupported
         frame = _Frame(this=this, item_name=block.block_params[0] if block.block_params else None)
         start = self._snapshot()
         ends: list[Place | None] = []
-        # Handlebars `with` skips its body only for an empty value, and 0 isn't one.
         opening = self._spend(f"{{% if {self._truthy(target, frames, [], include_zero=True)} %}}")
         body = self._branch(start, ends, block.body, (*frames, frame))
         parts = [opening, body]
@@ -509,7 +465,6 @@ class HandlebarsToLiquid:
         if block.inverse:
             chained = block.inverse[0] if len(block.inverse) == 1 and isinstance(block.inverse[0], _Block) else None
             if chained is not None and chained.chained:
-                # The rest of the chain stays as written, so each `{{else if}}` prints where it was.
                 parts.append(self._literal_block(chained))
             else:
                 parts.append(self._literal(block.source_else, noted=False))
@@ -535,8 +490,6 @@ class HandlebarsToLiquid:
             elif isinstance(node, _Block):
                 _append(out, self._literal_block(node))
         return "".join(out)
-
-    # Expressions ------------------------------------------------------------------------------------------------------
 
     def _path(self, source: str, frames: tuple[_Frame, ...]) -> str:
         if source in _LOOP_DATA:
@@ -595,7 +548,6 @@ class HandlebarsToLiquid:
     def _value_path(self, param: object, frames: tuple[_Frame, ...]) -> str:
         if not isinstance(param, _Path):
             raise _Unsupported
-        # It isn't a value of the recipient's, so nothing can test, count or format it.
         if self._special(param.source, frames) is not None:
             self._converted_root = ""
             raise _Unsupported
@@ -603,7 +555,6 @@ class HandlebarsToLiquid:
 
     def _operand(self, param: object, frames: tuple[_Frame, ...], setup: list[str]) -> str:
         if isinstance(param, _Literal):
-            # JavaScript reads null as 0 in a comparison, and Liquid's nil compares false with everything.
             if param.liquid == "nil":
                 raise _Unsupported
             return param.liquid
@@ -638,7 +589,6 @@ class HandlebarsToLiquid:
             if literal is None:
                 raise _Unsupported
             return literal
-        # A list compares as its items joined by commas, as JavaScript turns it into text.
         return self._assign(f'{self._operand(param, frames, setup)} | join: "," | append: ""', "text", setup)
 
     def _whole(self, condition: str, setup: list[str]) -> str:
@@ -648,7 +598,6 @@ class HandlebarsToLiquid:
             return condition
         self._assigned += 1
         name = f"truthy{self._assigned}"
-        # An assign, unlike a capture, holds no text, so the plain text part keeps it when it drops text from tags.
         setup.append(f"{{% assign {name} = false %}}{{% if {condition} %}}{{% assign {name} = true %}}{{% endif %}}")
         return f"{name} == true"
 
@@ -663,7 +612,6 @@ class HandlebarsToLiquid:
             return "true" if _literal_truthy(param, include_zero) else "false"
         if isinstance(param, _Call):
             if include_zero:
-                # A length is always a number, so with includeZero only the check that it is one is left.
                 self._length(param, frames)
                 return "true"
             return f"{self._operand(param, frames, setup)} > 0"
@@ -700,8 +648,6 @@ class HandlebarsToLiquid:
         while not self._free_name(name := "item" if count == 1 else f"item{count}"):
             count += 1
         return name
-
-    # HTML context -----------------------------------------------------------------------------------------------------
 
     def _value_fits(self, *, raw: bool, in_attribute: bool) -> bool:
         """Whether a value sits where Liquid escapes it the way Handlebars does: page text, the page title, or a quoted
@@ -787,8 +733,6 @@ def _number_text(text: str) -> str:
     if number.is_integer() and abs(number) < 2**53:
         return str(int(number))
     shown = repr(number)
-    # Past 2**53, in exponent form, or too large to hold (Python prints "inf", JavaScript "Infinity"), the two
-    # print a number differently.
     if not math.isfinite(number) or number.is_integer() or "e" in shown:
         raise _Unsupported
     return shown
@@ -820,7 +764,6 @@ def _date_format(param: object) -> str:
 
 
 def _literal_text(text: str) -> str:
-    # Handlebars prints `{%` as it stands. Liquid would read it as a tag.
     return text.replace("{%", '{{ "{%" }}')
 
 

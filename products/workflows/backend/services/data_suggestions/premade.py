@@ -22,7 +22,6 @@ from products.workflows.backend.services.data_suggestions.builder import PUSH_SE
 
 
 def premade_suggestions(team: Team) -> tuple[DataSuggestion, ...]:
-    # A stored workflow can be large, and the cards only need the metadata.
     rows = _waiting(team.id).defer("definition").order_by("created_at")
     return tuple(premade_card(row) for row in rows)
 
@@ -45,7 +44,6 @@ def store_premade_ideas(*, team: Team, built: Sequence[tuple[DataSuggestion, Bui
                 continue
             _, created = WorkflowIdea.objects.for_team(team.id).get_or_create(
                 team_id=team.id,
-                # Event names can be longer than the key column.
                 key="event:" + hashlib.sha256(suggestion.trigger_event.encode()).hexdigest()[:32],
                 defaults={
                     "title": suggestion.name,
@@ -84,7 +82,6 @@ def waiting_premade_idea(team_id: int, idea_id: str) -> WorkflowIdea | None:
 
 def mark_accepted(row: WorkflowIdea, *, team_id: int, hog_flow_id: str, user: User) -> None:
     row.status = WorkflowIdeaStatus.ACCEPTED
-    # The draft is not committed yet, so a replica read would not find it.
     row.hog_flow = HogFlow.objects.using("default").get(team_id=team_id, id=hog_flow_id)
     row.resolved_at = timezone.now()
     row.resolved_by = user
@@ -138,8 +135,6 @@ def with_push_channels(workflow: dict[str, Any], integration_ids: Sequence[int])
 
 
 def _premade(team_id: int) -> QuerySet[WorkflowIdea]:
-    # for_team() also matches the parent project's ideas from a child environment, which an environment-scoped key
-    # must not read.
     return WorkflowIdea.objects.for_team(team_id).filter(team_id=team_id).exclude(definition={})
 
 

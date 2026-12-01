@@ -46,7 +46,6 @@ class FakeSesEndpoint:
         self.requests: list[SesRequest] = []
         self.tenants: dict[str, dict[str, str]] = {}
         self.reputation_aggregates: dict[str, str] = {}
-        # Account-wide VDM totals per metric, answered for queries that carry no dimension.
         self.account_metrics: dict[str, int] = {}
         self.failing_metrics: set[str] = set()
         self.rejects_metric_batches = False

@@ -46,7 +46,6 @@ class TestDisableSesFeedbackForwarding(BaseTest):
 
     @patch("products.workflows.backend.management.commands.disable_ses_feedback_forwarding.SESProvider")
     def test_rejects_an_explicitly_empty_domains_value(self, mock_provider_cls: MagicMock) -> None:
-        # An empty value must not fall through to updating every domain.
         with pytest.raises(CommandError, match="empty"):
             call_command("disable_ses_feedback_forwarding", "--domains", ",")
 

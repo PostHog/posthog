@@ -73,8 +73,6 @@ class Command(BaseCommand):
         team_ids: Optional[list[int]] = options.get("team_ids")
 
         after = timezone.now() - timedelta(days=days)
-        # A management command inherits the online workload, but this fleet-wide 90-day scan belongs
-        # on the offline pool, away from customer queries. The daily Celery sweep already runs offline.
         histories = self._without_deleted_teams(
             build_sending_histories(after=after, team_ids=team_ids, workload=Workload.OFFLINE)
         )
@@ -85,9 +83,6 @@ class Command(BaseCommand):
         self._report(decisions=decisions, histories=histories, days=days, applied=apply_changes, written=written)
 
     def _without_deleted_teams(self, histories: dict[int, TeamSendingHistory]) -> dict[int, TeamSendingHistory]:
-        # app_metrics2 lives in ClickHouse and is not cleared when a team is deleted from Postgres,
-        # so its history can name teams that no longer exist. Drop them so a defunct team_id does not
-        # inflate the distribution, the denominator, or the written count.
         existing = set(Team.objects.filter(id__in=list(histories)).values_list("id", flat=True))
         return {team_id: history for team_id, history in histories.items() if team_id in existing}
 
@@ -115,12 +110,7 @@ class Command(BaseCommand):
             history = histories.get(team_id)
             if history is None:
                 if state is None or state["email_sending_suspended_at"] is None:
-                    # No sending in the window and no suspension owed, so there is nothing to earn a
-                    # tier with. Tier 0 is right for a new team and harmless for a dormant one,
-                    # which will not hit a cap anyway.
                     continue
-                # A suspended team must land on tier 0 even with no sends in the window, or the
-                # backfill would leave its elevated allowance in place for reinstatement.
                 history = TeamSendingHistory(
                     team_id=team_id, sent=0, hard_bounced=0, complained=0, auto_paused=False, daily_sends={}
                 )
@@ -150,10 +140,6 @@ class Command(BaseCommand):
             if team is None:
                 continue
             get_or_create_team_extension(team, TeamWorkflowsConfig)
-            # Compare-and-set against the state the decision was computed from, like the daily
-            # sweep's write: a staff pin, suspension, or manual tier set landing during the fleet
-            # scan must not be overwritten by a stale decision. A no-op here is left for the next
-            # sweep, which recomputes from the new state.
             updated = TeamWorkflowsConfig.objects.filter(
                 team_id=decision.team_id,
                 email_sending_tier=decision.previous_tier,
@@ -202,9 +188,6 @@ class Command(BaseCommand):
         current_tiers = self._current_tiers(histories.keys())
         distribution: Counter[int] = Counter()
         for team_id in histories:
-            # Report the tier the team would actually hold: the new tier if it moved, otherwise its
-            # stored tier, or the default 0 when it has no stored row yet. An unchanged or pinned
-            # team keeps its stored tier, so a re-run must not count it back down to tier 0.
             effective_tier = moved_to.get(team_id, current_tiers.get(team_id, MIN_EMAIL_SENDING_TIER))
             distribution[effective_tier] += 1
 

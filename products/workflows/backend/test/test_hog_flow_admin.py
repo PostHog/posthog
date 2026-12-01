@@ -30,9 +30,7 @@ class TestHogFlowAdminEmailAudit(TestCase):
     def _request(self) -> HttpRequest:
         request = RequestFactory().post("/")
         request.user = self.user
-        # Admin actions call message_user, which needs a message store on the request.
         request.session = SessionStore()
-        # Set on the raw request only in tests; MessageMiddleware owns the attribute at runtime.
         request._messages = FallbackStorage(request)  # type: ignore[attr-defined]
         return request
 
@@ -65,7 +63,5 @@ class TestHogFlowAdminEmailAudit(TestCase):
 
 @pytest.mark.parametrize("model", [HogFlow, HogFlowTemplate, HogFlowBatchJob], ids=lambda m: m.__name__)
 def test_workflows_models_are_registered_in_admin(model):
-    # The admin classes register only when autodiscovery imports this product's admin package.
-    # Tests skip the lazy admin registry, so trigger registration explicitly.
     register_all_admin()
     assert admin.site.is_registered(model), f"{model.__name__} is not registered in Django admin"

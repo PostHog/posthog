@@ -177,7 +177,6 @@ class TestHogFlowActionEmailAPI(APIBaseTest):
         email = _stored_email_value(HogFlow.objects.get(pk=flow_id))
         contents = email["design"]["body"]["rows"][0]["columns"][0]["contents"]
         assert contents[0]["values"]["text"] == "<p>New copy</p>"
-        # html is re-rendered from the patched design so the sent email can't go stale.
         assert email["html"] == RENDERED_HTML
         assert "emailDocument" not in email["design"]
         assert email["subject"] == "Old subject"
@@ -194,9 +193,7 @@ class TestHogFlowActionEmailAPI(APIBaseTest):
         email = _stored_email_value(HogFlow.objects.get(pk=flow_id))
         assert email["subject"] == "New subject"
         assert email["text"] == "New text"
-        # A null leaf deletes the key, mirroring the design ops' merge semantics.
         assert "preheader" not in email
-        # No design change, so the stored html must be preserved, not re-rendered.
         assert email["html"] == "<p>Hello</p>"
         mock_render.assert_not_called()
 
@@ -232,8 +229,6 @@ class TestHogFlowActionEmailAPI(APIBaseTest):
     @patch(RENDER_PATH, return_value=RENDERED_HTML)
     def test_operations_without_design_rejected(self, _mock_render):
         flow_id = self._create_flow(with_design=False)
-        # New saves auto-wrap html into a design; strip it to simulate a row saved before that,
-        # which design operations must still reject rather than partially apply.
         flow = HogFlow.objects.get(id=flow_id)
         for flow_action in flow.actions:
             if flow_action["id"] == "email_1":
@@ -257,7 +252,6 @@ class TestHogFlowActionEmailAPI(APIBaseTest):
             },
         )
         assert response.status_code == 400, response.json()
-        # Atomicity: the rejected batch leaves the stored email untouched, including the merge half.
         email = _stored_email_value(HogFlow.objects.get(pk=flow_id))
         assert email["subject"] == "Old subject"
 
@@ -277,8 +271,6 @@ class TestHogFlowActionEmailAPI(APIBaseTest):
         flow_id = self._create_flow()
 
         def concurrent_edit_lands_during_render(design: dict) -> str:
-            # Stand in for another writer committing between the pre-lock render and the locked
-            # apply: the render call is the last thing that runs before the transaction opens.
             flow = HogFlow.objects.get(pk=flow_id)
             email = next(a for a in flow.actions if a["id"] == "email_1")
             text_block = email["config"]["inputs"]["email"]["value"]["design"]["body"]["rows"][0]["columns"][0][
@@ -296,14 +288,11 @@ class TestHogFlowActionEmailAPI(APIBaseTest):
 
         assert response.status_code == 409, response.json()
         email = _stored_email_value(HogFlow.objects.get(pk=flow_id))
-        # The concurrent edit survives, and the stale pre-rendered html never lands.
         assert (
             email["design"]["body"]["rows"][0]["columns"][0]["contents"][0]["values"]["text"]
             == "<p>Concurrent copy</p>"
         )
         assert email["html"] == "<p>Hello</p>"
-
-    # ── Draft routing (mirrors the /graph endpoint's contract) ────────
 
     @patch(RENDER_PATH, return_value=RENDERED_HTML)
     def test_mcp_patch_on_active_flow_lands_in_draft(self, _mock_render):
@@ -321,7 +310,6 @@ class TestHogFlowActionEmailAPI(APIBaseTest):
 
     @patch(RENDER_PATH, return_value=RENDERED_HTML)
     def test_mcp_patch_composes_on_existing_draft(self, _mock_render):
-        # A graph patch stages a draft first; the email patch must apply on that draft, not reset it.
         flow_id = self._create_flow(status="active")
         graph = self.client.patch(
             f"/api/projects/{self.team.id}/hog_flows/{flow_id}/graph",
@@ -342,8 +330,6 @@ class TestHogFlowActionEmailAPI(APIBaseTest):
     @parameterized.expand([("active", False), ("disabled", True)])
     @patch(RENDER_PATH, return_value=RENDERED_HTML)
     def test_design_ops_compose_on_a_drafted_design(self, _name, disabled, _mock_render):
-        # Two consecutive draft design edits: the second must render against the draft's design,
-        # not the live one, or the apply reads it as a concurrent edit and conflicts.
         flow_id = self._create_flow(status="active")
         if disabled:
             response = self.client.patch(f"/api/projects/{self.team.id}/hog_flows/{flow_id}", {"status": "draft"})
@@ -382,7 +368,6 @@ class TestHogFlowActionEmailAPI(APIBaseTest):
         flow = HogFlow.objects.get(pk=flow_id)
         assert flow.draft is None
         assert _stored_email_value(flow)["subject"] == "Live subject"
-        # A live content change must land in the revision history so it can be rolled back to.
         latest = HogFlowRevision.objects.for_team(self.team.id).filter(hog_flow_id=flow_id).order_by("-version").first()
         assert latest is not None
         latest_email = next(a for a in latest.content["actions"] if a["id"] == "email_1")
@@ -422,9 +407,6 @@ class TestHogFlowEmailTemplateReference(APIBaseTest):
 
     @patch(RENDER_PATH, return_value=RENDERED_HTML)
     def test_template_uuid_materializes_body_at_create_and_step_is_patchable(self, _mock_render):
-        # The incremental authoring path: reference a saved template plus the two step-level
-        # keys, get a complete email step, then iterate with the surgical patch endpoint —
-        # previously the whole email object had to be authored in a single graph operation.
         template_id = self._create_library_template()
         response = self._post_flow(
             {
@@ -452,9 +434,6 @@ class TestHogFlowEmailTemplateReference(APIBaseTest):
         assert patch_response.status_code == 200, patch_response.json()
 
     def test_uuid_in_template_id_is_coerced_and_then_materialized(self):
-        # The dominant authoring mistake puts the library UUID in template_id. The fixed-id
-        # coercion moves it into template_uuid; materialization must run after that move so
-        # the mistaken-but-resolvable reference still produces a complete step in one save.
         template_id = self._create_library_template()
         response = self._post_flow(
             {
@@ -472,9 +451,6 @@ class TestHogFlowEmailTemplateReference(APIBaseTest):
         assert config["inputs"]["email"]["value"]["subject"] == "Library subject"
 
     def test_falsy_body_placeholders_do_not_clobber_template_content(self):
-        # Agents emit explicit null/empty placeholders for fields they aren't setting. The
-        # materialization decision ignores falsy body keys, so the merge must too - otherwise
-        # a subject: null placeholder erases the template's subject it just resolved.
         template_id = self._create_library_template()
         response = self._post_flow(
             {
@@ -499,8 +475,6 @@ class TestHogFlowEmailTemplateReference(APIBaseTest):
         assert stored["html"] == "<p>Library html</p>"
 
     def test_caller_authored_body_wins_over_template_reference(self):
-        # Any caller-supplied body key means the caller owns the whole body; merging template
-        # content underneath it would mix two different emails.
         template_id = self._create_library_template()
         response = self._post_flow(
             {
@@ -522,7 +496,6 @@ class TestHogFlowEmailTemplateReference(APIBaseTest):
         assert response.status_code == 201, response.json()
         stored = _stored_email_value(HogFlow.objects.get(pk=response.json()["id"]))
         assert stored["subject"] == "Caller subject"
-        # The stored design wraps the caller's html - the library template's design must not leak in
         contents = stored["design"]["body"]["rows"][0]["columns"][0]["contents"]
         assert contents[0]["values"]["html"] == "<p>Caller html</p>"
 
@@ -544,8 +517,6 @@ class TestHogFlowEmailTemplateReference(APIBaseTest):
             assert "workflows-list-email-templates" in response.json()["detail"], (_name, response.json())
 
     def test_template_reference_still_requires_from_and_to(self):
-        # The template supplies only the body; the step-level keys stay the caller's job and
-        # the validator names exactly what's left to add.
         template_id = self._create_library_template()
         response = self._post_flow({"template_id": "template-email", "template_uuid": str(template_id)})
 
@@ -553,8 +524,6 @@ class TestHogFlowEmailTemplateReference(APIBaseTest):
         assert "'from'" in response.json()["detail"], response.json()
 
     def test_lenient_web_save_skips_unresolvable_template_reference(self):
-        # Web drafts (and internal re-saves) stay storable mid-edit: a dangling reference is
-        # only an error on the strict programmatic path.
         response = self._post_flow(
             {"template_id": "template-email", "template_uuid": "0199aabb-ccdd-0000-1122-334455667788", "inputs": {}},
             mcp=False,
@@ -562,9 +531,6 @@ class TestHogFlowEmailTemplateReference(APIBaseTest):
         assert response.status_code == 201, response.json()
 
     def test_materialized_template_content_is_capped_per_save(self):
-        # Each body-less reference expands server-side, so without a cumulative cap a small
-        # request with many steps referencing one large template amplifies into an oversized
-        # write. Each step here is under the cap on its own; only the running total crosses it.
         template_id = self._create_library_template(html="<p>" + "x" * 5000 + "</p>")
         email_config = {
             "template_id": "template-email",

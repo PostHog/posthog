@@ -23,7 +23,6 @@ from products.workflows.backend.services.hog_flow_writes import create_workflow,
 from products.workflows.backend.services.transactional_email_workflows import EXIT_ACTION_ID, TRIGGER_ACTION_ID
 
 PUSH_CHANNEL_KINDS = ("firebase", "apns")
-# The send endpoint passes the recipient as the event's distinct ID.
 RECIPIENT_EXPRESSION = "{{ event.distinct_id }}"
 
 
@@ -48,11 +47,9 @@ def transactional_push_actions(content: TransactionalPushContent) -> list[dict]:
         "template_id": "template-native-push",
         "template_uuid": str(content.message_template_id),
         "sensitive": content.sensitive,
-        # Skips marketing opt-outs and frequency caps.
         "message_category_type": "transactional",
         "inputs": inputs,
     }
-    # The workflow editor rejects a null category on a push step, which blocks turning the workflow back on.
     if content.message_category_id:
         push_config["message_category_id"] = str(content.message_category_id)
     return [
@@ -68,7 +65,6 @@ def transactional_push_actions(content: TransactionalPushContent) -> list[dict]:
             "name": content.name,
             "description": "",
             "type": "function_push",
-            # Nothing comes after the push, so a failed send must fail the run.
             "on_error": "abort",
             "config": push_config,
         },
@@ -100,13 +96,11 @@ def _content_fields(team_id: int, content: TransactionalPushContent) -> dict:
             {"from": TRIGGER_ACTION_ID, "to": TRANSACTIONAL_PUSH_ACTION_ID, "type": "continue"},
             {"from": TRANSACTIONAL_PUSH_ACTION_ID, "to": EXIT_ACTION_ID, "type": "continue"},
         ],
-        # The API serializer derives these two from the actions on every save.
         "trigger": actions[0]["config"],
         "billable_action_types": ["function_push"],
     }
 
 
-# Callers run outside a workflows request, so the revision writes need the team scope set here.
 @with_team_scope()
 def create_transactional_push_workflow(
     *, team_id: int, user_id: Optional[int], content: TransactionalPushContent
@@ -130,7 +124,6 @@ def update_transactional_push_workflow(
 ) -> None:
     fields = _content_fields(team_id, content)
     with transaction.atomic():
-        # The lock keeps the status read here current, so update_workflow can't find it changed.
         flow = HogFlow.objects.select_for_update().only("status").filter(team_id=team_id, pk=hog_flow_id).first()
         if flow is None:
             raise WorkflowNotFound()

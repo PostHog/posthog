@@ -116,6 +116,5 @@ class TestNotifyEmailSendingTierChanges(BaseTest):
         assert [n.title for n in stored_notifications_for_team(other_team.id)] == [
             "Workflow email sending limit raised"
         ]
-        # The demotion email must survive the in-app failure: it reaches the admins who can act.
         assert len(mail.outbox) == 1
         assert "5,000 emails per day" in self._delivered_html()

@@ -19,8 +19,6 @@ _RECONCILE_MIN_SECONDS_PER_TEAM = 1.5
 @shared_task(
     ignore_result=True,
     queue=CeleryQueue.DEFAULT.value,
-    # The sync hits the SES API; transient throttling/outages should retry with backoff instead
-    # of dropping the event (the daily sweep would catch it, but a day late).
     autoretry_for=(Exception,),
     retry_backoff=60,
     retry_backoff_max=600,
@@ -40,7 +38,6 @@ def reconcile_ses_tenant_states() -> None:
     tenant (i.e. a verified email integration) and apply the authoritative state. The transition
     logic dedupes against stored state, so overlap with webhook-triggered syncs is harmless.
     """
-    # Read in pages, so the sweep never holds every SES credential row at once.
     found: set[int] = set()
     after_id: int | None = None
     while True:
@@ -52,8 +49,6 @@ def reconcile_ses_tenant_states() -> None:
             break
         after_id = page[-1].id
     team_ids = sorted(found)
-    # One provider for the whole sweep: a fresh SESProvider per team would rebuild its boto3
-    # clients (and re-resolve credentials) thousands of times.
     provider = SESProvider()
     synced = 0
     failed = 0

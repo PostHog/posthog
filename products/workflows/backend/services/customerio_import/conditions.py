@@ -42,11 +42,8 @@ _SECONDS_PER_DAY = 86400
 class Condition:
     """One Customer.io condition array, translated."""
 
-    # Person and event property filters, all of which must match.
     properties: tuple[dict[str, Any], ...] = ()
-    # Events to wait for. Each is a PostHog event filter that can carry its own properties.
     events: tuple[dict[str, Any], ...] = ()
-    # Readable descriptions of the parts that have no PostHog equivalent and were left out.
     skipped: tuple[str, ...] = ()
 
 
@@ -58,8 +55,6 @@ def decode(encoded: str | None) -> list[dict[str, Any]] | None:
         raw = base64.b64decode(encoded, validate=False).decode("utf-8")
     except (binascii.Error, UnicodeDecodeError, ValueError):
         return None
-    # Conditions saved through the app are URL-encoded before base64, older ones are not. Plain JSON is read
-    # first, so a value that holds a percent escape, like a URL, keeps it.
     for candidate in (raw, unquote(raw)):
         try:
             parsed = json.loads(candidate)
@@ -146,7 +141,6 @@ def property_filters(leaf: dict[str, Any], property_type: str, *, negate: bool =
         return result
 
     if negate and operator in ("bw", "timestamp_bw", "timestamp_gt", "timestamp_lt", "timestamp_gta", "timestamp_lta"):
-        # A negated range is an OR of two filters, which a flat AND list cannot hold.
         return None
     if operator in _OPERATORS:
         posthog_operator = _OPERATORS[operator]
@@ -206,7 +200,6 @@ def describe(condition: Any) -> str:
 def _cohort_filters(condition: dict[str, Any], segment_cohorts: dict[str, int]) -> list[dict[str, Any]] | None:
     segments = [str(segment) for segment in condition.get("segments") or []]
     if len(segments) != 1 or segments[0] not in segment_cohorts:
-        # Membership in any of several segments is an OR, which a flat AND list cannot hold.
         return None
     operator = "not_in" if condition.get("negate") else "in"
     return [{"key": "id", "type": "cohort", "operator": operator, "value": segment_cohorts[segments[0]]}]

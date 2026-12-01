@@ -13,9 +13,6 @@ from products.workflows.backend.providers.ses import SESProvider
 
 logger = get_logger(__name__)
 
-# Each push replaces every metric previously pushed under its job name, so each poll and its
-# failure marker get their own job. The enforcement poll keeps the original job name: pushgateway
-# never expires a group, so a renamed job would leave the old timestamp frozen and alerting forever.
 ENFORCEMENT_JOB = "ses_account_reputation"
 FINDINGS_JOB = "ses_reputation_findings"
 
@@ -44,12 +41,6 @@ def _record_poll_failure(poll: str, job_name: str, error: Exception) -> None:
             registry=registry,
             multiprocess_mode="mostrecent",
         ).labels(poll=poll, reason=reason).set(time.time())
-
-
-# multiprocess_mode="mostrecent" everywhere: the celery workers run prometheus_client in
-# multiprocess mode, which re-exports these gauges on the pod's own /metrics regardless of
-# the private registry. Without it, every worker process exposes its own copy frozen at the
-# last value that pid set, and alerts evaluating those fossil series flap.
 
 
 @shared_task(ignore_result=True, queue=CeleryQueue.DEFAULT.value)

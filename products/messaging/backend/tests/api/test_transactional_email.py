@@ -223,7 +223,6 @@ class TestTransactionalEmail(APIBaseTest):
     @parameterized.expand(
         [
             ("with_distinct_id", "template", {"identifiers": {"distinct_id": "user-1"}}, "user-1"),
-            # Without a distinct_id the recipient's address is the person the send is tracked against.
             ("email_only", "template", {}, "user@example.com"),
             ("with_distinct_id_on_send_email", "send_email", {"distinct_id": "user-1"}, "user-1"),
             ("email_only_on_send_email", "send_email", {}, "user@example.com"),
@@ -270,10 +269,8 @@ class TestTransactionalEmail(APIBaseTest):
     ):
         self._cdp_accepts(mock_post)
         client = self._psak_client(["hog_flow:write"])
-        # The first send also records when the key was last used.
         assert self._send(client, route, self.body).status_code == status.HTTP_202_ACCEPTED
 
-        # The key with its team and organization, the template, and the template's workflow.
         with self.assertNumQueries(3):
             response = self._send(client, route, self.body)
 
@@ -2739,7 +2736,6 @@ class TestTransactionalEmail(APIBaseTest):
         email_content = {
             "subject": "A new subject",
             "html": "<p>New</p>",
-            # A templated address is only known at send time, so publish accepts it.
             "from": {"integrationId": security.id, "name": "PostHog Security", "email": "{{ variables.alias }}"},
             "replyTo": "security@example.com",
         }
@@ -2752,7 +2748,6 @@ class TestTransactionalEmail(APIBaseTest):
             reload.assert_not_called()
 
         assert response.status_code == status.HTTP_200_OK, response.json()
-        # Workers reload once the new version is committed, not only from inside the transaction.
         reload.assert_called_once_with(team_id=self.team.id, hog_flow_ids=[str(self.hog_flow_id)])
         workflow = self._workflow(self.hog_flow_id)
         assert workflow["version"] == 2
@@ -2767,7 +2762,6 @@ class TestTransactionalEmail(APIBaseTest):
         assert response.json()["draft_content"] is None
 
     def test_saving_a_draft_leaves_the_sent_email_unchanged(self, mock_post, _flag, _capture):
-        # A draft is work in progress, so one the send path would reject still saves.
         draft = {"templating": "liquid", "email": {"subject": "", "html": "<p>Half written</p>"}}
 
         response = self.client.patch(

@@ -24,7 +24,6 @@ logger = structlog.get_logger(__name__)
 
 
 def _secret_values(secrets: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
-    # Compare secrets by value only. The save recompiles each input, so its bytecode can change.
     return {
         action_id: {key: value.get("value") if isinstance(value, dict) else value for key, value in inputs.items()}
         for action_id, inputs in secrets.items()
@@ -97,8 +96,6 @@ class Command(BaseCommand):
             for flow_id in page.object_list:
                 hog_flow = None
                 try:
-                    # Reload and lock each flow just before its save. A copy loaded with the page goes
-                    # stale, and a full save of it overwrites any edit made while the page runs.
                     with transaction.atomic():
                         flows = HogFlow.objects if dry_run else HogFlow.objects.select_for_update()
                         hog_flow = flows.filter(id=flow_id).first()
@@ -106,7 +103,6 @@ class Command(BaseCommand):
                             continue
                         total_processed += 1
 
-                        # Create a mock request context for the serializer
                         request = RequestFactory().post("/")
                         if hog_flow.created_by:
                             request.user = hog_flow.created_by
@@ -120,8 +116,6 @@ class Command(BaseCommand):
                             "get_team": get_team_func,
                         }
 
-                        # Stored actions hold no secret inputs. Resend each live secret as the
-                        # {"secret": true} marker, so validation recovers it as it does for an editor save.
                         template_cache: TemplateCache = {}
                         live_secrets = merge_secret_maps(
                             plaintext_secret_map(hog_flow.actions, template_cache), hog_flow.encrypted_inputs
@@ -130,7 +124,6 @@ class Command(BaseCommand):
                             deepcopy(hog_flow.actions or []), live_secrets, template_cache
                         )
 
-                        # Get the current data from the HogFlow
                         data = {
                             "name": hog_flow.name,
                             "description": hog_flow.description,
@@ -144,13 +137,10 @@ class Command(BaseCommand):
                             "variables": hog_flow.variables,
                         }
 
-                        # Process through serializer to regenerate bytecode
                         serializer = HogFlowSerializer(
                             instance=hog_flow, data=data, context=serializer_context, partial=True
                         )
 
-                        # Validation recovers secrets with the draft first, because an editor saw the
-                        # draft. A refresh writes the live store, so it must recover the live secrets.
                         draft_secrets = hog_flow.draft_encrypted_inputs
                         hog_flow.draft_encrypted_inputs = None
                         try:
@@ -163,8 +153,6 @@ class Command(BaseCommand):
                                 serializer.validated_data.get("actions") or [], template_cache
                             )
                             if _secret_values(written_secrets) != _secret_values(live_secrets):
-                                # A save that changes a secret can delete a credential that nobody can
-                                # enter again. Skip the workflow and name it.
                                 self.stdout.write(
                                     self.style.WARNING(
                                         f"Secrets would change: team {hog_flow.team_id}, workflow {hog_flow.id} ({hog_flow.name!r})"
@@ -188,8 +176,6 @@ class Command(BaseCommand):
                                 dry_run=dry_run,
                             )
                         else:
-                            # A workflow that no longer validates cannot be re-saved, so it keeps whatever
-                            # it was last compiled against. Name it: the owner has to fix it or turn it off.
                             self.stdout.write(
                                 self.style.WARNING(
                                     f"Does not validate: team {hog_flow.team_id}, workflow {hog_flow.id} ({hog_flow.name!r})"
@@ -210,7 +196,6 @@ class Command(BaseCommand):
                     )
                     self.stdout.write(self.style.ERROR(f"Error processing flow {flow_id}: {str(e)}"))
 
-        # Output summary
         duration = time.time() - start_time
         self.stdout.write(
             self.style.SUCCESS(

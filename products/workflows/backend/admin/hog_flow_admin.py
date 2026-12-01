@@ -16,9 +16,6 @@ from products.workflows.backend.services.workflow_email_health import (
 
 logger = structlog.get_logger(__name__)
 
-# What the customer is told when staff pause a workflow by hand rather than the detector doing it.
-# Deliberately vague about the trigger: staff reach for this for reasons the detector cannot see,
-# such as a report from a mailbox provider.
 STAFF_PAUSE_REASON = "PostHog staff paused this workflow's email to protect delivery for everyone."
 
 
@@ -47,7 +44,6 @@ class HogFlowAdmin(admin.ModelAdmin):
     actions = ("pause_email_sending", "resume_email_sending")
     readonly_fields = (
         "id",
-        # Status changes go through the workflow write service, which tells workers and records conversion goals.
         "status",
         "version",
         "team",
@@ -121,9 +117,6 @@ class HogFlowAdmin(admin.ModelAdmin):
                     hog_flow_id=str(hog_flow.id),
                     triggered_by=getattr(request.user, "email", None),
                 )
-                # Durable audit trail in the object's admin history: the bulk action bypasses
-                # save_model, so without this the acting staff user is recorded only in the log
-                # aggregator, not anywhere an audit view can show.
                 self.log_change(request, hog_flow, "Paused email sending")
         self.message_user(
             request,

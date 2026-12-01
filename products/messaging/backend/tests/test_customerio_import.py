@@ -47,7 +47,6 @@ class _CustomerIOTestCase(BaseTest):
         self.workspace = fake.workspace
         for target, value in (
             ("products.messaging.backend.services.customerio_client.CustomerIOClient.EU_BASE_URL", fake.url),
-            # The US host sends a key of the EU region there.
             ("products.messaging.backend.services.customerio_client.CustomerIOClient.US_BASE_URL", f"{fake.url}/us"),
             (f"{EXPORTS}.POLL_FIRST_DELAY_SECONDS", 0),
         ):
@@ -145,7 +144,6 @@ class TestCustomerIOContacts(ClickhouseTestMixin, _CustomerIOTestCase):
 
     def test_people_match_by_email_and_only_fill_in_what_they_lack(self) -> None:
         _create_person(team=self.team, distinct_ids=["app-id"], properties={"email": "Ada@Example.com"})
-        # Customer.io's ID for someone else, so matching on it would write to the wrong person.
         _create_person(team=self.team, distinct_ids=["user-2"], properties={"email": "other@example.com"})
         flush_persons_and_events()
         self.workspace.people = [
@@ -194,7 +192,6 @@ class TestCustomerIOContacts(ClickhouseTestMixin, _CustomerIOTestCase):
         self.workspace.topics = [
             {"id": 1, "identifier": "news", "name": "News", "subscribed_by_default": True},
             {"id": 2, "identifier": "topic_2", "name": "Offers", "subscribed_by_default": False},
-            # An identifier that reads like another topic's key doesn't take that topic's choices.
             {"id": 3, "identifier": "topic_1", "name": "Odd", "subscribed_by_default": True},
         ]
 
@@ -209,7 +206,6 @@ class TestCustomerIOContacts(ClickhouseTestMixin, _CustomerIOTestCase):
             person(5, "unreadable@example.com", cio_subscription_preferences="{topics"),
             person(8, "malformed@example.com", **choices(topics=["topic_1"])),
             person(9, "bare@example.com", **choices(topics={"1": "0"})),
-            # Two people share an address, and one of them left.
             person(6, "shared@example.com"),
             person(7, "SHARED@example.com", unsubscribed=True),
         ]
@@ -240,7 +236,6 @@ class TestCustomerIOContacts(ClickhouseTestMixin, _CustomerIOTestCase):
         with self.captureOnCommitCallbacks(execute=True):
             for step in CONTACT_RUN[:3]:
                 runs.run_step(self.team.id, run.id, step, attempt=1)
-            # Unsubscribes after the opt-out step read who left.
             self.workspace.people = [person(1), person(2, unsubscribed=True)]
             for step in CONTACT_RUN[3:]:
                 runs.run_step(self.team.id, run.id, step, attempt=1)
@@ -304,7 +299,6 @@ class TestCustomerIOContacts(ClickhouseTestMixin, _CustomerIOTestCase):
                 "person-2@example.com": False,
                 "person-4@example.com": True,
             },
-            # The automation import's realtime cohort stays, and the static copy sits next to it.
             "Rules (from Customer.io)": {
                 "person-1@example.com": True,
                 "person-2@example.com": False,
@@ -322,7 +316,6 @@ class TestCustomerIOContacts(ClickhouseTestMixin, _CustomerIOTestCase):
         assert Cohort.objects.filter(team=self.team, name="Rules", cohort_type="realtime").exists()
 
         runs.finish_run(self.team.id, first.id)
-        # A renamed segment keeps its cohort, and one that lost everyone empties it.
         self.workspace.segments[1]["name"] = "Renamed"
         self.workspace.members["2"] = set()
         second = self._run_contacts()
@@ -387,7 +380,6 @@ class TestCustomerIOContacts(ClickhouseTestMixin, _CustomerIOTestCase):
         run.refresh_from_db()
         assert not Cohort.objects.filter(team=self.team).exists()
         assert "people_imports" not in run.progress["contacts"]
-        # The link grants access to everyone's data, so no message repeats it.
         assert message in run.progress["contacts"]["last_error"]
         assert "http" not in run.progress["contacts"]["last_error"].lower().replace("http 4", "")
 
@@ -400,7 +392,6 @@ class TestCustomerIOContacts(ClickhouseTestMixin, _CustomerIOTestCase):
 
         downloads = [auth for _, path, auth in self.customerio.requests if "/files/" in path]
         assert downloads == ["", "", ""]
-        # The last request is a download, because no redirect was followed.
         assert "/files/" in self.customerio.requests[-1][1]
 
     def test_a_retry_reads_the_export_the_first_try_started(self) -> None:

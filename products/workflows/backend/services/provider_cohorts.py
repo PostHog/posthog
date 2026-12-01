@@ -12,12 +12,10 @@ from products.cohorts.backend.facade.api import (
 )
 from products.workflows.backend.services.resend_import.translator import SegmentCohort
 
-# Cohort names hold up to 400 characters, and the name gets a suffix such as " (from Resend)".
 MAX_SOURCE_NAME_LENGTH = 380
 
 
 def resend_segment_description(segment_id: str) -> str:
-    # The automation and contact imports both find a segment's cohort by this text, so it must not change.
     return f"Imported from Resend segment {segment_id}."
 
 

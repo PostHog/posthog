@@ -111,7 +111,6 @@ class RealtimeAudienceCohort:
     id: int
     name: str
     ready: bool
-    # False when the realtime pipeline doesn't run for the cohort's project, so it never becomes ready.
     can_finish: bool
 
 
@@ -207,9 +206,7 @@ class WorkflowReplayTarget:
     team_id: int
     name: str
     status: str
-    # Templates of the workflow's function steps, so template filters can match a workflow.
     template_ids: tuple[str, ...]
-    # The rerun worker skips runs of these workflows, because their message data was not stored. Push counts too.
     sends_sensitive_email: bool
 
 
@@ -269,7 +266,6 @@ class RealtimeCohortStatus:
 
     id: int
     name: str
-    # A CohortRealtimeState value: "ready", "building", "rebuilding" or "needs_attention".
     state: str
     percent_complete: int | None
 
@@ -278,10 +274,8 @@ class RealtimeCohortStatus:
 class RateLimitedAudienceAllowance:
     """How far a sending rate limit can raise an email batch audience above its tier's cap."""
 
-    # The fastest rate that qualifies. A faster rate keeps the tier's cap.
     max_emails_per_hour: int
     max_days: int
-    # The audience a send at max_emails_per_hour reaches in max_days.
     limit: int
 
 
@@ -293,13 +287,9 @@ class AudienceSize:
     total: int
     limit: int
     dedupe_key: str | None
-    # Set when the audience is one realtime cohort. A send waits until that cohort is ready.
     realtime_cohort: RealtimeCohortStatus | None = None
-    # Set when a realtime cohort shares the audience with other conditions, which a save rejects.
     realtime_cohort_with_other_conditions: RealtimeAudienceCohort | None = None
-    # Set when a sending rate limit can raise this audience's limit. None when no rate can.
     rate_limited: RateLimitedAudienceAllowance | None = None
-    # Keys of the project's test account filters the audience leaves out because they only apply to events.
     skipped_test_account_filters: list[str] = field(default_factory=list)
 
 
@@ -326,9 +316,7 @@ class PeopleImportSummary:
     dropped_invalid_email: int
     dropped_duplicate_email: int
     dropped_too_large: int
-    # Rows no person matched, left out because the import doesn't create new people.
     skipped_new_people: int = 0
-    # How the people that rows matched by email spell that email in PostHog.
     person_emails: tuple[str, ...] = ()
 
 
@@ -339,16 +327,12 @@ class ProviderContactsResult:
     status: Literal["created", "skipped", "failed"]
     cohort_id: int | None = None
     cohort_name: str = ""
-    # Contacts sent to become or update a person. Ingestion adds them to the cohort a few minutes later.
     people: int = 0
     new_people: int = 0
     skipped_new_people: int = 0
-    # Contacts without a valid email address, or repeating an earlier one.
     dropped: int = 0
     notes: tuple[str, ...] = ()
-    # How the people the contacts matched spell their email in PostHog, which can differ from the provider's.
     person_emails: tuple[str, ...] = ()
-    # Where the people wait to be sent, in `chunks` parts, for `import_contact_chunk` and `fill_contacts_cohort`.
     storage_prefix: str = ""
     chunks: int = 0
 
@@ -358,7 +342,6 @@ class ContactsCaptureFailed(Exception):
 
     def __init__(self, message: str, *, acknowledged: int = 0, new_people: int = 0) -> None:
         super().__init__(message)
-        # The part's people whose events capture did take, and how many of them are new.
         self.acknowledged = acknowledged
         self.new_people = new_people
 
@@ -384,9 +367,7 @@ class ContactChunkOutcome:
     """What sending one stored part of a provider list did."""
 
     people: int
-    # Of them, the people PostHog had once ingestion caught up.
     found: int
-    # Of them, the people PostHog didn't have when the list was stored.
     new_people: int = 0
 
 
@@ -395,7 +376,6 @@ class ContactsCohortFilled:
     """How a provider list's cohort changed once every part was in."""
 
     members: int
-    # Members not on the list anymore, such as contacts who left it or unsubscribed.
     removed: int
 
 
@@ -464,7 +444,6 @@ class EmailSendingNextTier:
     daily_target: int
     days_required: int
     days_reached: int
-    # The tier check does not promote a project before this, however much it sends.
     not_before: datetime
 
 
@@ -479,7 +458,6 @@ class EmailSendingRecentRates:
     complaints: int
     max_bounce_rate: float
     max_complaint_rate: float
-    # The daily check's verdicts on these numbers, which also apply its minimum-volume rules.
     bounces_within_limits: bool
     complaints_within_limits: bool
 
@@ -489,7 +467,6 @@ class EmailSendingAllowanceChange:
     changed_at: datetime
     previous_emails_per_day: int
     emails_per_day: int
-    # The tier decision reason the change was logged with, or staff_set for a hand-set tier.
     reason: str
 
 
@@ -503,13 +480,9 @@ class EmailSendingAllowance:
     max_batch_audience: int
     emails_sent_last_day: int
     enforced: bool
-    # The largest batch a slow enough sending rate limit allows. None when no rate raises the cap.
     rate_limited_max_batch_audience: int | None = None
-    # None at the top tier and for a tier staff pinned, which the daily check never moves.
     next_tier: EmailSendingNextTier | None = None
-    # None for a tier staff pinned, which the daily check never moves.
     recent_rates: EmailSendingRecentRates | None = None
-    # Newest first.
     recent_changes: tuple[EmailSendingAllowanceChange, ...] = ()
 
 
@@ -517,10 +490,6 @@ class StaffPausedError(Exception):
     """A customer tried to resume a pause only staff may clear."""
 
 
-# The app metric names the deliverability signals are read from. A Complaint (the recipient's
-# "report spam" relayed through the provider's feedback loop) is recorded as `email_blocked`, and
-# only permanent bounces count as `email_bounced_hard`, matching how AWS counts its bounce rate.
-# See the SES webhook handler in nodejs/src/cdp/services/messaging/helpers/ses.ts.
 SENT_METRIC: Final[str] = "email_sent"
 HARD_BOUNCE_METRIC: Final[str] = "email_bounced_hard"
 COMPLAINT_METRIC: Final[str] = "email_blocked"
@@ -590,9 +559,6 @@ class FunctionTemplateSchema:
     inputs_schema: list[dict[str, Any]] | None
 
 
-# The provider payloads below are TypedDicts, not frozen dataclasses: the email-verify endpoint
-# returns them as JSON without a serializer, so the keys are the API response keys.
-
 EmailDomainVerificationStatus = Literal["success", "failed", "pending"]
 
 
@@ -641,7 +607,6 @@ class EmailDomainCheck:
     def is_verified(self) -> bool:
         return self.status == EmailDomainSetupStatus.VERIFIED
 
-    # The Django cache pickles what it stores, so the check goes in as a JSON string of plain values.
     def to_json(self) -> str:
         return json.dumps(
             {
@@ -743,8 +708,6 @@ class MessageAsset:
     subject: str
     status: str
     sent_at: datetime
-    # Human-readable workflow name; enriched by the endpoint before serialization.
-    # Left blank when the workflow no longer exists so the frontend falls back to function_id.
     function_name: str = ""
 
 
@@ -828,9 +791,7 @@ class Workflow:
     email_sending_paused_by: str
     email_sending_resumed_at: datetime | None
     user_access_level: str | None
-    # Tag names, sorted.
     tags: tuple[str, ...] = ()
-    # Read on the list only. A single-workflow read leaves both None and ``schedules`` filled.
     pending_suggestions: int | None = None
     suggestions_enabled: bool | None = None
 
@@ -840,11 +801,8 @@ class SuggestionsSample:
     """Whether the live version has sent enough email for the suggestions scout to judge it."""
 
     reached: bool
-    # Tracked sends (sent minus untracked) from the live version's busiest email step in the window.
     tracked_sends: int
-    # All sends, tracked or not, from the live version's busiest email step in the window.
     sends: int
-    # A readable conversion goal lets untracked sends count toward the floor.
     reads_conversion: bool
     required_sends: int
     version_live_since: datetime
@@ -866,13 +824,11 @@ class WorkflowRef:
     trigger_type: str | None
     trigger_filters: dict[str, Any]
     variables: list[dict[str, Any]] | None
-    # Read from the published steps, not the draft.
     has_email_step: bool
 
 
 EMAIL_FROM_CODE_FLAG: Final[str] = "workflows-email-from-code"
 
-# Engagement tracking and message assets key on this id, so it stays stable across versions.
 TRANSACTIONAL_EMAIL_ACTION_ID: Final[str] = "transactional_email"
 
 
@@ -886,13 +842,10 @@ class TransactionalEmailContent:
     preheader: str
     html: str
     text: str
-    # None uses the project's default sender on create, and keeps the workflow's sender on update.
     from_integration_id: int | None
     message_category_id: UUID | None
-    # Sends keep a placeholder instead of the body, and clicks drop the link's query string.
     sensitive: bool = False
     click_tracking_enabled: bool | None = None
-    # Empty values use the sender's own address, name and default reply-to.
     from_email: str = ""
     from_name: str = ""
     reply_to: str = ""
@@ -941,13 +894,11 @@ class TransactionalPushContent:
     name: str
     title: str
     body: str
-    # The Firebase and APNs integrations the push goes out through.
     channel_ids: tuple[int, ...]
     message_category_id: UUID | None
     image: str = ""
     link: str = ""
     data: Mapping[str, str] = field(default_factory=dict)
-    # Sends keep a placeholder instead of the title and body.
     sensitive: bool = False
 
 
@@ -983,7 +934,6 @@ class WorkflowListQuery:
     broadcast_eligible: bool = False
     broadcast_statuses: frozenset[str] = frozenset()
     suggestions_first: bool = False
-    # A workflow matches when it carries at least one of these tags.
     tags: frozenset[str] = frozenset()
     latest_send_first: bool = False
     field_filters: Mapping[str, str] = field(default_factory=dict)
@@ -1120,7 +1070,6 @@ class WorkflowProposalRecord:
 @frozen
 class CreatedWorkflowProposal:
     proposal: WorkflowProposalRecord
-    # False when a retry with the same source_id returned the proposal it already made.
     created: bool
 
 
@@ -1140,7 +1089,6 @@ class EmailDesignRenderFailed(Exception):
 
 # pinned: analytics property values for the `workflows data suggestion*` events - renaming breaks dashboards
 LifecycleStage = Literal["signup", "onboarding", "trial", "purchase", "churn_risk", "failure", "support", "other"]
-# The step chips a suggestion card shows.
 OutlineKind = Literal["email", "sms", "push", "slack", "webhook", "delay", "wait_until", "branch", "split", "action"]
 DataSuggestionsStatus = Literal["ready", "generating", "ai_not_approved", "unavailable"]
 
@@ -1155,7 +1103,6 @@ class DataSuggestion:
     weekly_count: int
     stage: LifecycleStage
     step_outline: tuple[OutlineKind, ...]
-    # Prepared ahead of time with its workflow already built, so a click creates the draft without a model call.
     premade: bool = False
 
 
@@ -1163,9 +1110,7 @@ class DataSuggestion:
 class DataSuggestionsResult:
     status: DataSuggestionsStatus
     suggestions: tuple[DataSuggestion, ...]
-    # The project's events that a build can wait on. Kept with the cards, so a build does not count events again.
     events: tuple[str, ...] = ()
-    # Whether most of the project's app events come from its mobile SDKs. Kept with the cards for the same reason.
     mobile_first: bool = False
 
 
@@ -1184,10 +1129,8 @@ class MissingInput:
 @frozen
 class BuiltSuggestion:
     status: DataSuggestionBuildStatus
-    # Set only when the status is ready.
     workflow: dict[str, Any] | None = None
     uses_saved_template: bool = False
-    # Set only when the build saved the draft itself.
     workflow_id: str | None = None
     missing_inputs: tuple[MissingInput, ...] = ()
 
@@ -1197,7 +1140,6 @@ class EventWorkflowsBuild:
     """Draft workflows built in the background for events a team picked, one per event at most."""
 
     status: DataSuggestionBuildStatus
-    # Set only when the status is ready. Each id is a saved draft that never runs until enabled.
     workflow_ids: tuple[str, ...] = ()
 
 
@@ -1214,7 +1156,6 @@ class DataSuggestionNotFound(Exception):
     """The suggestion id is unknown, usually because the cached suggestions expired."""
 
 
-# not_yet: did one event but not the next one. regulars: did one event often. lapsed: did it before, not lately.
 AudienceKind = Literal["not_yet", "regulars", "lapsed"]
 
 
@@ -1226,12 +1167,9 @@ class AudienceSuggestion:
     reason: str
     kind: AudienceKind
     event: str
-    # The event the audience has not done yet. Set only for not_yet.
     missing_event: str | None
     window_days: int
-    # How many times the event must happen in the window. Set only for regulars.
     min_count: int | None
-    # Roughly how many people in the audience have an email address. None until counted, or when the count failed.
     reachable_count: int | None
     cohort_filters: dict[str, Any]
 
@@ -1280,7 +1218,6 @@ class ImportNote:
 
     level: WorkflowImportNoteLevel
     message: str
-    # The workflow step the note is about, or None for the whole workflow.
     step_id: str | None = None
     step_name: str | None = None
 
@@ -1294,13 +1231,10 @@ class TranslatedTransactionalEmail:
     html: str
     text: str
     reply_to: str
-    # The team's PostHog sender with the message's from address, when it has one.
     from_integration_id: int | None
     from_name: str
     notes: tuple[str, ...]
-    # The `message_data` keys the email reads, as `{{ variables.<name> }}`.
     variables: tuple[str, ...]
-    # The Customer.io profile attributes it read, which the send now passes in `message_data.customer`.
     customer_attributes: tuple[str, ...]
 
 
@@ -1321,16 +1255,11 @@ class ImportedEmail:
     text: str = ""
     from_email: str = ""
     from_name: str = ""
-    # The team's PostHog sender with that address, when it has one.
     sender_integration_id: int | None = None
     reply_to: str = ""
-    # What to review about the email.
     notes: tuple[str, ...] = ()
-    # Variables the tool fills from the contact by itself, when a step doesn't set them.
     contact_variables: tuple[str, ...] = ()
-    # What to review about the sender, which doesn't apply when a step sets its own.
     sender_notes: tuple[str, ...] = ()
-    # What to review about the subject, which doesn't apply when a step sets its own.
     subject_notes: tuple[str, ...] = ()
 
 
@@ -1349,7 +1278,6 @@ class ImportedStepEmail:
 
 @frozen
 class ProviderAutomationResult:
-    # `skipped` when an earlier import of it still has its workflow.
     status: Literal["created", "skipped", "failed"]
     workflow_id: str | None
     notes: tuple[str, ...]
@@ -1384,9 +1312,7 @@ class ImportCategory:
 @frozen
 class ImportSegment:
     name: str
-    # Customer.io's segment type: `dynamic`, or `static`/`manual` for a list people are added to by hand.
     type: str
-    # The segment's rules, from `GET /v1/environments/{environment_id}/segments/{segment_id}`. Never its members.
     conditions: dict[str, Any] | None = None
 
 
@@ -1400,21 +1326,13 @@ class SegmentCohortFilters:
 
 @frozen
 class ImportOptions:
-    # Customer.io snippet name to its content, inlined wherever a message includes the snippet.
     snippets: dict[str, str]
-    # Customer.io segment id to the PostHog cohort that stands in for it.
     segment_cohorts: dict[str, int]
-    # Customer.io layout id to its HTML, which wraps the email body at `{{ content }}`.
     layouts: dict[str, str] = field(default_factory=dict)
-    # Customer.io sender identity id to its email address.
     sender_addresses: dict[str, str] = field(default_factory=dict)
-    # Lower-cased email address to the team's PostHog sender for it.
     senders: dict[str, ImportSender] = field(default_factory=dict)
-    # Customer.io subscription topic id to the PostHog category made from it.
     topic_categories: dict[str, ImportCategory] = field(default_factory=dict)
-    # Customer.io segment id to its name and type.
     segments: dict[str, ImportSegment] = field(default_factory=dict)
-    # In a preview, the Customer.io segments a real import would turn into cohorts.
     pending_segment_cohorts: frozenset[str] = frozenset()
 
 
@@ -1424,7 +1342,6 @@ class ImportContent:
 
     sources: list[CampaignSource]
     options: ImportOptions
-    # Per campaign id, what went wrong reading its content from Customer.io.
     fetch_notes: dict[str, tuple[ImportNote, ...]]
     fetched: bool
 
@@ -1452,11 +1369,9 @@ class RehostedWorkflow:
 class EmailImageSource:
     """An email tool that hosts the images of the emails built in it."""
 
-    # Starts the file name of every copy, so importing again finds it.
     key: str
     label: str
     hosts: tuple[str, ...] = ()
-    # Every subdomain of these is an image host too.
     host_suffixes: tuple[str, ...] = ()
 
 
@@ -1473,9 +1388,7 @@ class ImageBudget:
     """How many more email images one import request may copy, and until when, shared by every automation in it."""
 
     remaining: int = 100
-    # A `time.monotonic()` value. Downloads still running then are dropped, so a slow host can't hold the request.
     deadline: float = field(default_factory=lambda: time.monotonic() + 60)
-    # False when the caller's token can't write to the media library, so nothing is copied.
     can_upload: bool = True
 
 

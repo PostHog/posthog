@@ -58,16 +58,12 @@ def invoke_structured(
             model=model,
             user=user,
             team=team,
-            # PostHog covers these calls, so they do not count toward the customer's AI credits. The gateway still
-            # refuses them once the team has used up its credits.
             billable=False,
             inject_context=False,
             streaming=False,
             disable_streaming=True,
             stream_usage=False,
             max_tokens=_MAX_OUTPUT_TOKENS,
-            # Current Claude models only think adaptively, and a forced tool call (langchain's structured output)
-            # does not work with thinking. The API's own JSON schema output does.
             thinking={"type": "adaptive"},
             model_kwargs={
                 "output_config": {
@@ -79,14 +75,12 @@ def invoke_structured(
                 }
             },
             default_request_timeout=_TIMEOUT_SECONDS,
-            # Retries would outlast the three minutes the frontend polls for, so a failed call fails the run.
             max_retries=0,
             posthog_properties=properties,
         )
         response = llm.invoke([("system", system), ("human", human)], config=RunnableConfig(callbacks=callbacks))
         return schema.model_validate_json(_response_text(response.content))
     except ValidationError as error:
-        # The error's input holds model output, which can carry project content, so only types and paths are logged.
         logger.warning(
             "workflows.data_suggestions.llm_malformed",
             team_id=team.id,
@@ -102,8 +96,6 @@ def invoke_structured(
 
 
 def _is_gateway_credit_refusal(error: Exception) -> bool:
-    # The gateway marks its own credit refusals with X-PostHog-Denial. A team that is out of credits gets these by
-    # design, so they are not errors. A 402 without that header is the provider refusing the gateway's account.
     return (
         isinstance(error, anthropic.APIStatusError)
         and error.status_code == 402
@@ -114,10 +106,6 @@ def _is_gateway_credit_refusal(error: Exception) -> bool:
 def strict_schema(
     schema: type[BaseModel], excluded_values: frozenset[str], allowed_values: Mapping[str, Sequence[str]]
 ) -> dict[str, Any]:
-    # The API's JSON schema output requires every object to forbid properties the schema does not list.
-    # Removing a value from every enum means the model cannot pick a channel the team has not connected.
-    # A property in `allowed_values` only accepts those strings, so the model cannot make up an event name. It is
-    # restricted after the exclusions, so an event named like a channel stays available.
     def close_objects(node: Any) -> None:
         if isinstance(node, dict):
             if node.get("type") == "object":
@@ -149,7 +137,6 @@ def strict_schema(
 
 
 def _restrict_strings(property_schema: dict[str, Any], values: list[str]) -> None:
-    # A nullable string is `anyOf: [{type: string}, {type: null}]`, so the enum goes on the string branch.
     branches = property_schema.get("anyOf", [property_schema])
     for branch in branches:
         if branch.get("type") == "string":
@@ -157,7 +144,6 @@ def _restrict_strings(property_schema: dict[str, Any], values: list[str]) -> Non
 
 
 def _response_text(content: str | list[Any]) -> str:
-    # With thinking on, the answer is the text blocks after the thinking blocks.
     if isinstance(content, str):
         return content
     return "".join(

@@ -12,20 +12,16 @@ from typing import Any
 
 from posthog.dataclasses import frozen
 
-# The same token pattern as Mustachio's tokenizer, so text splits at the same places.
 _TOKEN = re.compile(r"(\{\{[^{}]+?\}\})|(\{\{\{[^{}]+?\}\}\})")
-# Mustachio refuses these paths when a template is saved.
 _INVALID_PATH = re.compile(r"([.]{3,})|([^\w./_]+)|((?<![.]{2})/)|([.]{2,}($|[^/]))")
 _PATH_ELEMENT = re.compile(r"(\.\.[\\/])|([^.]+)")
 _PLAIN_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _OPENING = re.compile(r"\{[{%]")
 _UNSUBSCRIBE = re.compile(r"\s*pm:unsubscribe\s*")
 _HREF_OPENING = re.compile(r"""href\s*=\s*\\?["']?$""", re.IGNORECASE)
-# Postmark's pages show the placeholder both ways.
 _CONTENT_PLACEHOLDER = re.compile(r"\{\{\{\s*@?content\s*\}\}\}|\{\{\s*@content\s*\}\}")
 _STYLE_BLOCK = re.compile(r"<style[\s>]", re.IGNORECASE)
 _MAX_NOTED_TAGS = 5
-# Each name inside a section prints the section's whole path, so deep nesting grows the output much faster than the input.
 _MIN_OUTPUT_BUDGET = 1_000_000
 _OUTPUT_GROWTH_LIMIT = 20
 _TOO_NESTED = "a part whose sections nest too deeply"
@@ -33,7 +29,6 @@ _TOO_NESTED = "a part whose sections nest too deeply"
 
 @frozen
 class _Scope:
-    # The Liquid expression for this scope's value. None when Mustachio always finds nothing there.
     expression: str | None
     parent: "_Scope | None" = None
     is_list: bool = False
@@ -41,7 +36,6 @@ class _Scope:
 
 @frozen
 class _Block:
-    # What closes the block, compared the way Mustachio compares it.
     token: str
     scope: _Scope
     outer_scope: _Scope
@@ -102,7 +96,6 @@ class _Converter:
             self._token(match.group(0), preceding=text[position : match.start()])
             position = match.end()
         self._emit(_literal(text[position:]))
-        # Postmark refuses an unclosed block when it saves a template, so this only protects the Liquid parse.
         while self._blocks:
             self._unsupported.append(f"unclosed {self._blocks[-1].token}")
             self._close()
@@ -159,7 +152,6 @@ class _Converter:
         if _INVALID_PATH.search(path):
             self._not_converted(token)
             return
-        # `{{#a}}...{{^a}}...{{/a}}` is Mustachio's if and else: opening the same path again closes the block.
         if self._blocks and self._blocks[-1].token == path:
             self._close()
         scope = self._resolve(path)
@@ -201,7 +193,6 @@ class _Converter:
         self._close()
 
     def _open_if(self, token: str) -> None:
-        # Postmark's syntax page has no `{{#if}}` but its migration guides show one, with names read in the same scope.
         path = token[2:-2][3:].strip()
         if _INVALID_PATH.search(path):
             self._not_converted(token)
@@ -225,12 +216,10 @@ class _Converter:
         for match in _PATH_ELEMENT.finditer(path):
             element = match.group(0)
             if element.startswith(".."):
-                # Going above the top stays at the top, as in Mustachio.
                 scope = scope.parent or scope
             else:
                 self._uses_this = self._uses_this or (first and element == "this")
                 expression = _child(scope, element)
-                # Each step of a long path copies the whole path so far, so the work counts against the budget too.
                 self._spend(len(expression or ""))
                 scope = _Scope(expression=expression, parent=scope)
             first = False
@@ -260,7 +249,6 @@ def _truthy(scope: _Scope) -> str:
 def _literal(text: str) -> str:
     """Text that Mustachio prints as is, written so that Liquid does too."""
     escaped = _OPENING.sub(lambda opening: f'{{{{ "{opening.group(0)}" }}}}', text)
-    # A `{` right before a printed value would read as a longer tag.
     return f'{escaped[:-1]}{{{{ "{{" }}}}' if escaped.endswith("{") else escaped
 
 

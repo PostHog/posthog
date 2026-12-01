@@ -47,12 +47,9 @@ from products.workflows.backend.services.provider_cohorts import import_cohort
 
 logger = get_logger(__name__)
 
-# People per part. Each part is one capture batch and one Temporal activity.
 CONTACT_CHUNK_SIZE = 1000
 EVENT_SOURCE = "workflows_provider_contacts"
 CAPTURE_ATTEMPTS = 3
-# Ingestion usually creates people within seconds. A part stops waiting after this, and the cohort reports the rest
-# as unmatched.
 WAIT_FOR_PEOPLE_SECONDS = 600
 WAIT_FIRST_DELAY_SECONDS = 2
 WAIT_MAX_DELAY_SECONDS = 30
@@ -80,7 +77,6 @@ def stage_provider_contacts(
     such as contacts who unsubscribed. `import_key` names the import run and list, so a retried save overwrites its
     own parts. `source` names the list in a note, such as 'the Resend segment "VIPs"'.
     """
-    # An empty list empties the cohort an earlier import filled, and makes no new one.
     if not rows and find_cohort_ref_by_description(team_id=team_id, description=cohort_description) is None:
         return ProviderContactsResult(status="skipped", notes=("No contacts to import.",))
     creator = _check_creator(team_id, user_id)
@@ -96,7 +92,6 @@ def stage_provider_contacts(
     skipped_new_people = dropped = 0
     person_emails: set[str] = set()
     try:
-        # Each part of the lookup is bounded, so a long list doesn't hold one huge query.
         for start in range(0, len(rows), MAX_PEOPLE_IMPORT_ROWS):
             prepared = prepare_people(
                 team,
@@ -192,7 +187,6 @@ def _check_creator(team_id: int, user_id: int | None) -> _Creator | ProviderCont
     if user is None:
         return ProviderContactsResult(status="failed", notes=("The person who started this import no longer exists.",))
     access = UserAccessControl(user=user, team=team)
-    # The import runs in the background, so the person who started it may have lost access since.
     if not user.is_active or not access.has_project_access:
         return ProviderContactsResult(
             status="failed", notes=("The person who started this import can't access this project anymore.",)
@@ -236,7 +230,6 @@ def import_contact_chunk(
 
 
 def _send(team: Team, people: list[StagedPerson], key: str) -> None:
-    # Capture ingests an acknowledged event again when it's resent, so what it acknowledged outlasts a retry.
     acknowledged_key = f"{key.removesuffix('.json')}.acknowledged.json"
     acknowledged = set(json.loads(object_storage.read(acknowledged_key, missing_ok=True) or "[]"))
     events = [event for event in set_events(people, key) if event["event_uuid"] not in acknowledged]
@@ -246,8 +239,6 @@ def _send(team: Team, people: list[StagedPerson], key: str) -> None:
         result = capture_batch_internal(
             events=events, token=team.api_token, event_source=EVENT_SOURCE, process_person_profile=True
         )
-        # Capture can ack part of a batch, so the next try sends only the rest. A dropped event can't be delivered,
-        # and the cohort reports its person as unmatched.
         unacknowledged = {*result.retried, *result.unaccounted}
         sent = {str(event["event_uuid"]) for event in events} - unacknowledged
         if sent and unacknowledged:
@@ -271,13 +262,11 @@ def fill_contacts_cohort(
     if isinstance(creator, ProviderContactsResult):
         raise ContactsImportAccessLost(" ".join(creator.notes))
     cohort = get_cohort_ref(team_id=team_id, cohort_id=cohort_id)
-    # Someone can delete the cohort while the parts are sent, and a deleted cohort stays as it was left.
     if cohort is None or cohort.deleted or not cohort.is_static:
         raise ContactsCohortGone("The cohort for this list was deleted or isn't static anymore.")
     ref = ObjectAccessRef(
         resource="cohort", id=str(cohort.id), team_id=cohort.team_id, created_by_id=cohort.created_by_id
     )
-    # Replacing the members removes people too, so the creator must still be able to edit this cohort.
     if not creator.access.check_access_level_for_ref(ref, "editor"):
         raise ContactsImportAccessLost("The person who started this import can't edit this cohort anymore.")
     members = [
@@ -317,7 +306,6 @@ def staged_contact_imports() -> set[tuple[int, str]]:
 
 def _read_chunk(key: str) -> list[StagedPerson]:
     people = read_people(key)
-    # A stored part is never empty. Reading a missing one as no people would remove its people from their cohort.
     if not people:
         raise ContactsPartMissing("A stored part of this contact list is missing.")
     return people

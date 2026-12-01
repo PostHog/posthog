@@ -18,7 +18,6 @@ from products.messaging.backend.facade.contracts import EmailTemplateSummary, Me
 from products.messaging.backend.models import MessageCategory, MessageTemplate
 from products.messaging.backend.services.design_operations import EMAIL_DOCUMENT_DESIGN_KEY, without_email_document
 
-# Turns on sending templates over the API, and making them transactional.
 TRANSACTIONAL_EMAIL_API_FLAG = "workflows-transactional-email-api"
 
 
@@ -61,7 +60,6 @@ def find_team_ids_containing(text: str) -> set[int]:
 
 
 def _containing(queryset: models.QuerySet[MessageTemplate], text: str) -> models.QuerySet[MessageTemplate]:
-    # The text casts stay in the WHERE clause, so the scan never returns a full copy of each content blob.
     return queryset.annotate(
         _text_content=Cast("content", models.TextField()),
         _text_draft=Cast("draft_content", models.TextField()),
@@ -75,7 +73,6 @@ def rewrite_content(
         template = _templates(team_ids).get(pk=template_id)
         return sum(rewrite(getattr(template, field))[1] for field in _CONTENT_FIELDS)
 
-    # Read the row again under a row lock, so a concurrent save is not overwritten with a stale blob.
     with transaction.atomic():
         template = _templates(team_ids).select_for_update().get(pk=template_id)
         changed: list[str] = []
@@ -91,17 +88,14 @@ def rewrite_content(
                 occurrences += found
         if not occurrences:
             return 0
-        # updated_at is auto_now, so listing it bumps it. The editor's stale-write check reads it.
         template.save(update_fields=[*changed, "updated_at"])
     return occurrences
 
 
-# An unpublished draft becomes the sent content when it is published, so it is rewritten too.
 _CONTENT_FIELDS = ("content", "draft_content")
 
 
 def _with_tags(queryset: models.QuerySet[MessageTemplate]) -> models.QuerySet[MessageTemplate]:
-    # The contract reads prefetched_tags, so a page costs one tag query rather than one per row.
     return queryset.prefetch_related(
         models.Prefetch("tagged_items", queryset=TaggedItem.objects.select_related("tag"), to_attr="prefetched_tags")
     )
@@ -109,7 +103,6 @@ def _with_tags(queryset: models.QuerySet[MessageTemplate]) -> models.QuerySet[Me
 
 def team_templates(team_id: int, filters: MessageTemplateListFilter) -> models.QuerySet[MessageTemplate]:
     queryset = _filtered(MessageTemplate.objects.filter(team_id=team_id, deleted=False), filters)
-    # The pk tiebreak keeps pages stable, as the mixin ordering did for the queryset view.
     return _with_tags(queryset).order_by("-created_at", "-pk")
 
 
@@ -146,7 +139,6 @@ def team_template(team_id: int, template_id: UUID | str) -> MessageTemplate:
 
 
 def category_id_for_team(team_id: int, category_id: Any) -> UUID:
-    # Not filtered on deleted, as the related field this serves never was.
     return MessageCategory.objects.get(team_id=team_id, pk=category_id).pk
 
 
@@ -212,10 +204,7 @@ def update_template(team_id: int, template_id: UUID | str, fields: dict[str, Any
     tags = fields.pop("tags", None)
     with transaction.atomic():
         template = team_template(team_id, template_id)
-        # The editor sends the tags with every save, so only write them when they change.
         tags_changed = tags is not None and {tagify(tag) for tag in tags} != current_tag_names(template)
-        # Tags live on their own rows. Saving the template too would write back every column this
-        # read saw, so a tag edit would overwrite content a concurrent publish had just committed.
         if fields:
             if (
                 "sensitive" in fields
@@ -231,7 +220,6 @@ def update_template(team_id: int, template_id: UUID | str, fields: dict[str, Any
 
 
 def save_draft(team_id: int, template_id: UUID | str, draft: dict[str, Any] | None) -> MessageTemplate:
-    # Writes only the draft, so a draft save that races a publish, a delete or a conversion can't undo it.
     MessageTemplate.objects.filter(team_id=team_id, deleted=False, pk=template_id).update(
         draft_content=draft, updated_at=timezone.now()
     )

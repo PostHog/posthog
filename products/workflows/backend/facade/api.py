@@ -198,7 +198,6 @@ def can_edit_media(*, team_id: int, user_id: int | None) -> bool:
 def _can_edit(team_id: int, user_id: int | None, resource_type: ResourceType) -> bool:
     user = User.objects.filter(id=user_id, is_active=True).first() if user_id else None
     team = Team.objects.get(id=team_id)
-    # Access rules alone don't say whether the person is still in the organization.
     if (
         user is None
         or not OrganizationMembership.objects.filter(organization_id=team.organization_id, user=user).exists()
@@ -250,7 +249,6 @@ def get_workflow_vision_scan_daily_limits(*, team_id: int) -> WorkflowVisionScan
 
 
 def is_email_workflow_run_link_tag_enabled(*, team_id: int) -> bool:
-    # `Team.workflows_config` creates the settings row when it is missing, so a read-only caller uses this instead.
     enabled = (
         TeamWorkflowsConfig.objects.filter(team_id=team_id)
         .values_list("email_workflow_run_link_tag_enabled", flat=True)
@@ -263,7 +261,6 @@ def is_email_workflow_run_link_tag_enabled(*, team_id: int) -> bool:
 
 def accept_github_event(delivery: WebhookDelivery) -> None:
     """The inbound GitHub App webhook enters workflows here, so its consumer needs no internal import."""
-    # Deferred to keep the Kafka producer off the facade import path.
     from products.workflows.backend.github_workflow_events import emit_github_event  # noqa: PLC0415
 
     emit_github_event(delivery.event_type, dict(delivery.payload), delivery.delivery_id or "")
@@ -271,7 +268,6 @@ def accept_github_event(delivery: WebhookDelivery) -> None:
 
 def accept_ses_event(delivery: WebhookDelivery) -> None:
     """The inbound SES events SNS topic enters workflows here, so its consumer needs no internal import."""
-    # Deferred to keep the Celery task and the SNS callback client off the facade import path.
     from products.workflows.backend.services.ses_tenant_events import handle_ses_tenant_event  # noqa: PLC0415
 
     handle_ses_tenant_event(delivery)
@@ -456,7 +452,6 @@ def get_active_workflows_using_integration(*, team_id: int, integration_id: int)
 def get_active_workflows_using_realtime_cohort(
     *, team_id: int, cohort_ids: Collection[int]
 ) -> list[CohortDependentWorkflow]:
-    # Deferred to keep the cdp filter compiler, and the HogQL schema it loads, off the django.setup() path.
     from products.workflows.backend.services.cohort_usage import (  # noqa: PLC0415
         get_active_hog_flows_using_realtime_cohort,
     )
@@ -469,7 +464,6 @@ def get_active_workflows_using_realtime_cohort(
 
 def team_has_active_workflows_using_cohorts(*, team_id: int) -> bool:
     """Cheap pre-check: False means no active workflow in the team can rely on any cohort."""
-    # Deferred for the same reason as get_active_workflows_using_realtime_cohort.
     from products.workflows.backend.services.cohort_usage import (  # noqa: PLC0415
         team_has_active_hog_flows_mentioning_cohorts,
     )
@@ -480,7 +474,6 @@ def team_has_active_workflows_using_cohorts(*, team_id: int) -> bool:
 def recompute_email_sending_tier(
     team_id: int, *, user_id: int | None = None, was_impersonated: bool = False
 ) -> TierDecision | None:
-    # Deferred to keep the ClickHouse metrics client off the facade import path.
     from products.workflows.backend.services.email_sending_tier import (  # noqa: PLC0415
         recompute_email_sending_tier_for_team,
     )
@@ -492,7 +485,6 @@ def suspend_email_sending(
     team_id: int, reason: str, *, user_id: int | None = None, was_impersonated: bool = False
 ) -> EmailSendingSuspensionChange:
     """Suspends the team's workflow email, writes the audit row, and tells the team by email and in the app."""
-    # Deferred because the facade loads while Django loads models, and the email tasks need the models loaded.
     from products.workflows.backend.services import email_sending_suspension  # noqa: PLC0415
 
     return email_sending_suspension.suspend_email_sending(
@@ -504,14 +496,9 @@ def unsuspend_email_sending(
     team_id: int, *, user_id: int | None = None, was_impersonated: bool = False
 ) -> EmailSendingSuspensionChange:
     """Re-enables the team's workflow email, writes the audit row, and tells the team by email and in the app."""
-    # Deferred for the same reason as suspend_email_sending.
     from products.workflows.backend.services import email_sending_suspension  # noqa: PLC0415
 
     return email_sending_suspension.unsuspend_email_sending(team_id, user_id=user_id, was_impersonated=was_impersonated)
-
-
-# The provider helpers look the provider class up on the providers package at call time, which
-# also keeps boto3 and the Twilio client off the facade import path.
 
 
 def create_ses_email_domain(
@@ -534,7 +521,6 @@ def create_ses_email_domain(
         unverified_claimant_team_ids=unverified_claimant_team_ids,
         keep_existing_mail_from=keep_existing_mail_from,
     )
-    # AWS sends no event for a new tenant, and a trusted account's floor waits on the first sync.
     transaction.on_commit(lambda: sync_ses_tenant_state_task.delay(team_id), robust=True)
 
 

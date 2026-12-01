@@ -40,7 +40,6 @@ class EmailTemplateSummary:
 class EmailTemplateContent:
     id: UUID
     name: str
-    # The template's email body: subject, html, text and the editor design.
     email: dict[str, Any]
 
 
@@ -49,7 +48,6 @@ class TransactionalEmailError(Exception):
 
     code = "invalid"
     attr: str | None = None
-    # The total size of the files the CDP service verified before it refused, or None when it didn't verify them all.
     attachment_bytes: int | None = None
 
 
@@ -303,13 +301,10 @@ class QueuedEmailStatus(LabeledStrEnum):
 @frozen
 class QueuedEmail:
     message_id: str
-    # True when an earlier request with the same idempotency key already queued this email.
     replayed: bool = False
     warnings: tuple[SendWarning, ...] = ()
-    # The total size of the email's files, as the CDP service verified them. None when it didn't say.
     attachment_bytes: int | None = None
     status: QueuedEmailStatus = QueuedEmailStatus.QUEUED
-    # The CDP service's answer as it sent it, so a replay returns the first request's time unchanged.
     scheduled_at: str | None = None
     sent_from_sandbox: bool = False
 
@@ -361,9 +356,7 @@ class SupabaseEmailActionType(LabeledStrEnum):
 @frozen
 class SupabaseAuthEmailSettings:
     supabase_url: str
-    # The secret is write-only, so callers only learn whether one is stored.
     has_hook_secret: bool
-    # Supabase email action type -> message template id.
     templates: dict[str, UUID]
 
 
@@ -383,11 +376,8 @@ class SupabaseHookResult:
     status: int
     message: str = ""
     email_action_type: str = ""
-    # True when no email went out on purpose, such as an unmapped notification.
     skipped: bool = False
-    # Why a send failed, for tracking. The user only sees `message`, which stays neutral.
     error_code: str = ""
-    # How many emails went out. Email change can send two.
     sent_count: int = 0
 
 
@@ -416,13 +406,11 @@ class EmailStatus:
     status: EmailSendStatus
     created_at: datetime
     status_at: datetime
-    # Why a send failed, or the bounce type of a bounced email.
     reason: str | None = None
 
 
 @frozen
 class SentMessageMatch:
-    # The Message-ID as the reply named it, which SES set on the wire in place of ours.
     wire_message_id: str
     send_id: str
 
@@ -449,12 +437,10 @@ class TransactionalEmailLogEntry:
     created_at: datetime
     status: EmailDeliveryStatus
     status_at: datetime
-    # Why a send failed, or the bounce type of a bounced email.
     reason: str | None
     recipient: str
     workflow_id: str
     template_id: str | None
-    # Empty when the template was deleted.
     template_name: str
     code_email_id: str | None
     sending_domain: str
@@ -479,18 +465,14 @@ class TransactionalEmailTracking:
 class TransactionalEmailLogDetail:
     entry: TransactionalEmailLogEntry
     timeline: list[TransactionalEmailLogEvent]
-    # Empty when the send never reached the provider, so nothing was rendered.
     subject: str
     distinct_id: str
-    # The step that sent the email, which the rendered email is stored under. Empty when none was stored.
     action_id: str
-    # True when the template keeps no rendered body.
     sensitive: bool
     tracking: TransactionalEmailTracking
 
 
 class EmailStatsInterval(LabeledStrEnum):
-    # One bucket spans five minutes.
     MINUTE = "minute", "Minute"
     HOUR = "hour", "Hour"
     DAY = "day", "Day"
@@ -516,13 +498,11 @@ class TransactionalEmailStatsOverTime:
     interval: EmailStatsInterval
     timezone: str
     buckets: list[TransactionalEmailStatsBucket]
-    # The same stretch of time just before this one. None when retention no longer covers all of it.
     previous: TransactionalEmailStatsCounts | None
 
 
 @frozen
 class TransactionalEmailStatsRow:
-    # The template id or the sending domain.
     key: str
     label: str
     template_id: str | None
@@ -541,7 +521,6 @@ class TransactionalEmailResults:
     recipients: int
     converted: int
     revenue: float
-    # Hours from the send to the first conversion, for the median converted recipient. None when nobody converted.
     median_hours_to_convert: float | None
 
 
@@ -642,9 +621,7 @@ class TransactionalEmailActivityEvent:
     current_url: str | None
     pathname: str | None
     session_id: str | None
-    # Set on autocaptured events, such as `click` or `submit`.
     event_type: str | None
-    # The clicked element and its parents, empty unless the event is autocaptured.
     elements_chain: str
 
 
@@ -654,7 +631,6 @@ class TransactionalEmailActivitySession:
     first_event_at: datetime
     last_event_at: datetime
     event_count: int
-    # True when none of the session's events came before the send, so the person started it after the email.
     started_after_send: bool
 
 
@@ -662,9 +638,7 @@ class TransactionalEmailActivitySession:
 class TransactionalEmailActivity:
     distinct_id: str
     sent_at: datetime
-    # Oldest first, ending just before the send.
     before: list[TransactionalEmailActivityEvent]
-    # Oldest first, starting at the send.
     after: list[TransactionalEmailActivityEvent]
     has_more_before: bool
     has_more_after: bool
@@ -675,13 +649,11 @@ class TransactionalEmailActivity:
 class WorkflowEmailSend:
     """One email a workflow or broadcast step sent, read from the `$workflows_email_*` events."""
 
-    # A run can send several emails, so a send is its run and the step that sent it.
     invocation_id: str
     action_id: str
     workflow_id: str
     distinct_id: str
     recipient: str
-    # Empty for a sensitive template, whose events leave the subject out.
     subject: str
     sent_at: datetime
     status: EmailDeliveryStatus
@@ -693,7 +665,6 @@ class WorkflowEmailSend:
 class WorkflowEmailPage:
     sends: list[WorkflowEmailSend]
     has_more: bool
-    # The events only exist while the team records engagement events.
     engagement_events_enabled: bool
 
 

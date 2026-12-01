@@ -38,7 +38,6 @@ def create_hog_invocation_result(
     is_retry: int = 0,
     invocation_globals: str = "{}",
 ) -> None:
-    # Default to "now" so rows land inside the endpoint's default -7d window.
     scheduled = scheduled_at or datetime.now(tz=UTC)
     params: dict[str, Any] = {
         "team_id": team_id,
@@ -110,7 +109,6 @@ class TestHogFlowInvocationResults(ClickhouseTestMixin, APIBaseTest):
         assert "invocation_globals" not in row
 
     def test_collapses_lifecycle_rows_to_latest_version(self):
-        # A started row (v1) and a finished row (v2) for the same invocation collapse to the latest.
         self._seed("inv-1", invocation_status="started", version=1, finished_at=None)
         self._seed(
             "inv-1",
@@ -155,11 +153,7 @@ class TestHogFlowInvocationResults(ClickhouseTestMixin, APIBaseTest):
         assert {r["invocation_id"] for r in results} == {"inv-match", "inv-match-case"}
 
     def test_count_matches_list_filters(self):
-        # The count endpoint must apply the same filters as the list endpoint, on the
-        # collapsed latest state - drifting filters would make the incident banner show
-        # a count the rerun wouldn't actually target.
         self._seed("inv-match", invocation_status="failed", error_message="The custom sender address is invalid")
-        # Replayed since: latest status succeeded, must not count.
         self._seed("inv-replayed", invocation_status="failed", error_message="The custom sender address is invalid")
         self._seed("inv-replayed", invocation_status="success", version=2)
         self._seed("inv-other", invocation_status="failed", error_message="Some unrelated error")
@@ -178,7 +172,6 @@ class TestHogFlowInvocationResults(ClickhouseTestMixin, APIBaseTest):
         ]
     )
     def test_filters_by_time_range(self, params: dict, expected_ids: set):
-        # Relative to now, since the endpoint defaults `after` to -7d.
         now = datetime.now(tz=UTC)
         self._seed("inv-early", scheduled_at=now - timedelta(days=20))
         self._seed("inv-mid", scheduled_at=now - timedelta(days=10))
@@ -187,7 +180,6 @@ class TestHogFlowInvocationResults(ClickhouseTestMixin, APIBaseTest):
         assert {r["invocation_id"] for r in results} == expected_ids
 
     def test_default_window_excludes_rows_older_than_7d(self):
-        # No `after` → default -7d window bounds the partition scan, so older runs drop out.
         now = datetime.now(tz=UTC)
         self._seed("recent", scheduled_at=now - timedelta(days=2))
         self._seed("old", scheduled_at=now - timedelta(days=30))
@@ -195,9 +187,6 @@ class TestHogFlowInvocationResults(ClickhouseTestMixin, APIBaseTest):
         assert {r["invocation_id"] for r in results} == {"recent"}
 
     def test_after_filter_respects_team_timezone(self):
-        # PT is UTC-7 in June, so after='2026-06-08T00:00:00' (no offset) resolves to 07:00 UTC.
-        # The row at 06:00 UTC must be excluded and the one at 08:00 UTC included — a naive
-        # conversion that read the bound as 00:00 UTC would wrongly include both.
         self.team.timezone = "America/Los_Angeles"
         self.team.save()
         self._seed("before-bound", scheduled_at=datetime(2026, 6, 8, 6, 0, 0, tzinfo=UTC))
@@ -207,7 +196,6 @@ class TestHogFlowInvocationResults(ClickhouseTestMixin, APIBaseTest):
 
     def test_isolated_from_other_flow_and_function_kind(self):
         self._seed("inv-mine", invocation_status="success")
-        # Same team, but a hog_function invocation and a different flow id must not leak in.
         create_hog_invocation_result(
             team_id=self.team.pk,
             function_id=str(self.hog_flow.pk),
@@ -225,7 +213,6 @@ class TestHogFlowInvocationResults(ClickhouseTestMixin, APIBaseTest):
         assert len(results) == 2
 
     def test_detail_returns_invocation_globals(self):
-        # Legacy rows predate compression and are stored as raw JSON.
         self._seed("inv-1", invocation_status="failed", invocation_globals='{"event": {"event": "$pageview"}}')
         res = self._detail("inv-1")
         assert res.status_code == status.HTTP_200_OK
@@ -235,7 +222,6 @@ class TestHogFlowInvocationResults(ClickhouseTestMixin, APIBaseTest):
         assert body["invocation_globals"] == {"event": {"event": "$pageview"}}
 
     def test_detail_decodes_gzip_base64_invocation_globals(self):
-        # Current rows are gzip-compressed then base64-encoded by the producer.
         payload = {"event": {"event": "$pageview"}, "person": {"id": "p1"}, "groups": {}}
         encoded = base64.b64encode(gzip.compress(json.dumps(payload).encode("utf-8"))).decode("utf-8")
         self._seed("inv-1", invocation_globals=encoded)
@@ -250,9 +236,6 @@ class TestHogFlowInvocationResults(ClickhouseTestMixin, APIBaseTest):
         assert self._detail("nope").status_code == status.HTTP_404_NOT_FOUND
 
     def test_personal_api_key_requires_person_read_scope(self):
-        # Invocation inspection exposes distinct_id / person_id and the triggering payload, so a
-        # hog_flow:read-only token must not be able to enumerate who a workflow ran for — person:read
-        # is also required.
         self._seed("inv-1")
         key = generate_random_token_personal()
         PersonalAPIKey.objects.create(

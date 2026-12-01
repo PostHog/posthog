@@ -92,8 +92,6 @@ class MessagingErrorSerializer(serializers.Serializer):
 
 
 class OptOutsListQuerySerializer(serializers.Serializer):
-    # allow_blank preserves the pre-serializer behavior: an empty category_key reads as "no
-    # category" (the global list) rather than a 400.
     category_key = serializers.CharField(
         required=False,
         allow_blank=True,
@@ -151,8 +149,6 @@ class BulkAddOptOutsResultSerializer(serializers.Serializer):
     total = serializers.IntegerField(help_text="Number of opt-out entries received.")
     opted_out = serializers.IntegerField(help_text="Number of recipient and category pairs recorded as opted out.")
     skipped = serializers.IntegerField(help_text="Number of entries skipped because their category_key doesn't exist.")
-    # The metaclass pops declared fields off the class, so this doesn't actually shadow
-    # Serializer.errors at runtime — mypy just can't see that.
     errors = serializers.ListField(  # type: ignore[assignment]
         child=serializers.CharField(),
         help_text="The first few entry-level problems, so the caller can fix their list.",
@@ -170,20 +166,11 @@ class MessagePreferencesViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
     """
 
     scope_object = "hog_flow"
-    # Every action here is a custom @action, so none of them match the default read/write action
-    # names — an action listed in neither gets no scope mapping and APIScopePermission rejects
-    # personal API key requests for it. Only the opt-out list endpoints are reachable with API
-    # keys (and therefore MCP); webhook_url and generate_link stay session-only by being listed
-    # in neither.
     scope_object_read_actions = ["opt_outs", "export_opt_outs_csv"]
     scope_object_write_actions = ["add_opt_out", "bulk_add_opt_outs", "remove_opt_out"]
     serializer_class = _FallbackSerializer
 
     def _require_resource_access(self, required_level: Literal["viewer", "editor"], message: str) -> None:
-        # Resource-level check: `AccessControlPermission` only guarantees the caller has some
-        # hog_flow object access. These endpoints act on team-wide data with no per-workflow
-        # object, so require project-wide hog_flow access — otherwise a member granted access to
-        # a single workflow could read or rewrite the whole team's opt-out list.
         if not self.user_access_control.check_access_level_for_resource("hog_flow", required_level):
             raise PermissionDenied(message)
 
@@ -213,15 +200,12 @@ class MessagePreferencesViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         except MessageCategoryNotFound:
             return Response({"error": "Category not found"}, status=404)
 
-        # Apply pagination
         paginator = OptOutsPagination()
-        # The paginator only needs len() and slicing, which the facade's sequence provides.
         page: list[RecipientPreferences] | None = paginator.paginate_queryset(opt_outs, request)  # type: ignore[arg-type]
         if page is not None:
             serializer = MessagePreferencesSerializer(page, many=True)
             return paginator.get_paginated_response(serializer.data)
 
-        # Fallback if pagination fails for some reason
         serializer = MessagePreferencesSerializer(opt_outs, many=True)
         return Response(serializer.data)
 
@@ -359,8 +343,6 @@ class MessagePreferencesViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
     @action(detail=False, methods=["post"])
     def generate_link(self, request: Request, **kwargs: Any) -> Response:
         """Generate an unsubscribe link for the current user's email address"""
-        # The minted token lets whoever holds it rewrite that recipient's preferences, so this
-        # action is gated as a write despite being read-shaped.
         self._require_resource_access("editor", "You need hog_flow editor access to generate a preferences link.")
 
         user_email = getattr(request.user, "email", None)
@@ -373,7 +355,6 @@ class MessagePreferencesViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
 
         token = plugin_server_api.generate_messaging_preferences_token(self.team_id, identifier)
 
-        # Build the full URL
         preferences_url = f"{request.build_absolute_uri('/')[:-1]}/messaging-preferences/{token}/"
 
         return Response(

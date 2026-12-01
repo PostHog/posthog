@@ -14,8 +14,6 @@ from products.messaging.backend.temporal.inputs import ProviderImportWorkflowInp
 
 PROVIDER_IMPORT_WORKFLOW = "messaging-provider-import"
 
-# Bounds the whole run, so a run stranded on a queue with no pollers closes instead of blocking new imports forever.
-# Long enough for the steps that read contacts one at a time to get through the largest account an import takes.
 RUN_EXECUTION_TIMEOUT = timedelta(days=4)
 
 
@@ -28,6 +26,5 @@ async def start_provider_import_workflow(team_id: int, run_id: UUID, steps: list
         id=f"{PROVIDER_IMPORT_WORKFLOW}-{run_id}",
         task_queue=settings.MESSAGING_IMPORT_TASK_QUEUE,
         execution_timeout=RUN_EXECUTION_TIMEOUT,
-        # Retries live on the activities. A workflow retry would run steps that already completed again.
         retry_policy=RetryPolicy(maximum_attempts=1),
     )

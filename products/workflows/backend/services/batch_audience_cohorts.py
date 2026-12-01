@@ -27,14 +27,13 @@ def find_behavioral_cohort_name(project_id: int, cohort_ids: list[int | str]) ->
         try:
             cohort = Cohort.objects.get(pk=cohort_id, team__project_id=project_id, deleted=False)
         except (Cohort.DoesNotExist, ValueError, TypeError):
-            continue  # missing/invalid cohort surfaces during audience resolution, not here
+            continue
         if cohort.is_static:
             continue
         for dep in [cohort, *get_all_cohort_dependencies(cohort)]:
             if dep.is_static:
                 continue
             if any(p.type == "behavioral" for p in dep.properties.flat):
-                # Cohort.name is nullable, and the caller reads None as "no behavioral cohort".
                 return str(dep.name)
     return None
 
@@ -46,8 +45,6 @@ def _filters_on_behavior(cohort: Cohort) -> bool:
     return False
 
 
-# The filter kinds the realtime pipeline keys a cohort's membership on. A cohort with none of its own,
-# such as one that only references other cohorts, never gets a membership or a readiness stamp.
 _REALTIME_LEAF_TYPES = {"behavioral", "person", "person_metadata"}
 
 
@@ -152,7 +149,6 @@ def realtime_cohort_is_ready(cohort: Cohort) -> bool:
     return cohort.is_flag_compatible and realtime_cohort_can_finish(cohort)
 
 
-# The states the size response declares. Any other state of a cohort that isn't ready yet is building.
 _REPORTED_PENDING_STATES = {CohortRealtimeState.REBUILDING, CohortRealtimeState.NEEDS_ATTENTION}
 
 

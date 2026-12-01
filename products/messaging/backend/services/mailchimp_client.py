@@ -22,13 +22,11 @@ import requests
 from posthog.dataclasses import frozen
 
 PAGE_SIZE = 1000
-# Mailchimp documents no request rate, only the limit on requests in flight, so this only keeps a long import gentle.
 REQUESTS_PER_SECOND = 10
 MAX_RATE_LIMIT_WAITS = 6
 MAX_TRANSIENT_RETRIES = 3
 TRANSIENT_RETRY_BASE_SECONDS = 2
 MAX_WAIT_SECONDS = 60
-# Mailchimp stops a request after 120 seconds, and a page of 1,000 members can take a while to build.
 DEFAULT_TIMEOUT_SECONDS = 120
 USER_AGENT = "posthog-messaging-import/1.0"
 _DATA_CENTER = re.compile(r"[a-z]{2,4}[0-9]{1,3}")
@@ -95,7 +93,6 @@ class MailchimpClient:
         if not isinstance(items, list):
             raise MailchimpAPIError("Mailchimp sent an unexpected response.")
         total = body.get("total_items")
-        # Without the total, paging can't tell the last page, so a short read would pass as the whole list.
         if not isinstance(total, int) or isinstance(total, bool):
             raise MailchimpAPIError("Mailchimp sent an unexpected response.")
         return MailchimpPage(items=[item for item in items if isinstance(item, dict)], total=total)
@@ -120,7 +117,6 @@ class MailchimpClient:
     def get(self, path: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
         headers = {"User-Agent": USER_AGENT, "Authorization": f"Bearer {self._api_key}"}
         waits = 0
-        # A client that doesn't wait out a rate limit, like the key check, doesn't retry either.
         retries_left = MAX_TRANSIENT_RETRIES if self._max_rate_limit_waits else 0
         while True:
             self._pace()
@@ -137,7 +133,6 @@ class MailchimpClient:
                     time.sleep(TRANSIENT_RETRY_BASE_SECONDS ** (MAX_TRANSIENT_RETRIES - retries_left + 1))
                     retries_left -= 1
                     continue
-                # The exception text can hold the request's details, so only its type leaves this function.
                 raise MailchimpAPIError(f"Couldn't reach Mailchimp ({type(e).__name__}).") from None
             if response.status_code == 429:
                 if waits >= self._max_rate_limit_waits:
@@ -159,7 +154,6 @@ class MailchimpClient:
 
 
 def _retry_after_seconds(response: requests.Response) -> float | None:
-    # Mailchimp doesn't document Retry-After, so it's read only when a proxy in front of the API sends it.
     try:
         seconds = float(response.headers.get("Retry-After", ""))
     except ValueError:

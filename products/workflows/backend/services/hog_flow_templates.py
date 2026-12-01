@@ -62,8 +62,6 @@ def _to_template(template: HogFlowTemplate) -> WorkflowTemplate:
 
 
 def _visible_templates(team_id: int, organization_id: UUID) -> QuerySet[HogFlowTemplate]:
-    # A team sees its own templates plus the organization-scoped templates of every team in the
-    # organization. Global templates live in code, so a global row in the table is never served.
     return (
         HogFlowTemplate.objects.filter(
             Q(team_id=team_id) | Q(scope=HogFlowTemplateScope.ORGANIZATION, team__organization_id=organization_id)
@@ -74,9 +72,6 @@ def _visible_templates(team_id: int, organization_id: UUID) -> QuerySet[HogFlowT
 
 
 def _drop_secret_inputs(template: HogFlowTemplate, template_cache: TemplateCache) -> None:
-    # Other team or organization members read a template, and it has no encrypted column like a
-    # workflow, so the value of a secret input is dropped rather than stored. Reads drop it too,
-    # so a row that still holds a secret value never serves it.
     stripped = strip_content_secrets({"actions": template.actions, "trigger": template.trigger}, template_cache)
     template.actions = stripped["actions"]
     template.trigger = stripped["trigger"]
@@ -134,7 +129,6 @@ def delete_template(*, template_id: UUID, team_id: int, organization_id: UUID) -
 
 
 def list_global_templates() -> list[dict[str, Any]]:
-    # A copy, so a caller that sorts the list cannot reorder the shared cache.
     return list(load_global_templates())
 
 
@@ -160,10 +154,6 @@ class StepTemplate:
     description: str
 
 
-# The editor offers these as built-in steps, so they are in the step catalog although their status is hidden.
-# Keep in sync with the step nodes the editor's build panel lists in
-# products/workflows/frontend/Workflows/hogflows/panel/HogFlowEditorPanelBuild.tsx. Flag-gated steps still drop out
-# through hidden_gated_template_ids.
 _BUILT_IN_STEP_TEMPLATE_IDS = frozenset(
     {
         "template-slack",
@@ -179,7 +169,6 @@ _BUILT_IN_STEP_TEMPLATE_IDS = frozenset(
     }
 )
 
-# Email, SMS and push have step types of their own, so they are not catalog steps.
 _OWN_STEP_TYPE_TEMPLATE_IDS = frozenset({"template-email", "template-twilio", "template-native-push"})
 
 
@@ -187,7 +176,6 @@ def list_step_templates(team: Team) -> list[StepTemplate]:
     """The function templates a workflow step can use, as the editor's step picker offers them."""
     excluded_ids = set(hidden_gated_template_ids(team)) | _OWN_STEP_TYPE_TEMPLATE_IDS
     latest: dict[str, HogFunctionTemplate] = {}
-    # DISTINCT ON keeps the newest version of each template in the query, so old versions never reach the worker.
     for template in (
         HogFunctionTemplate.objects.filter(type="destination")
         .exclude(status__in=["deprecated", "coming_soon"])
@@ -198,7 +186,6 @@ def list_step_templates(team: Team) -> list[StepTemplate]:
     ):
         if template.status == "hidden" and template.template_id not in _BUILT_IN_STEP_TEMPLATE_IDS:
             continue
-        # The worker does not apply mappings, so a mapping destination with a secret input cannot run as a step.
         if template.mapping_templates and any(item.get("secret") for item in template.inputs_schema or []):
             continue
         latest[template.template_id] = template

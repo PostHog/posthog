@@ -38,7 +38,6 @@ class TestCustomerIOWebhook(APIBaseTest):
         )
         self.url = f"/api/environments/{self.team.id}/messaging/customerio/webhook/"
 
-        # Create categories that mimic a Customer.io import (key = "customerio_topic_{id}")
         self.cat_7 = MessageCategory.objects.create(team=self.team, key="customerio_topic_7", name="Product updates")
         self.cat_8 = MessageCategory.objects.create(
             team=self.team, key="customerio_topic_8", name="Marketing newsletter"
@@ -66,8 +65,6 @@ class TestCustomerIOWebhook(APIBaseTest):
             content_type="application/json",
             headers={"x-cio-signature": signature, "x-cio-timestamp": timestamp},
         )
-
-    # ── HMAC verification ──
 
     def test_bad_signature_rejected(self):
         body = {"metric": "unsubscribed", "data": {"email_address": "user@example.com"}}
@@ -188,14 +185,10 @@ class TestCustomerIOWebhook(APIBaseTest):
 
     @patch("posthog.rate_limit.is_rate_limit_enabled", return_value=True)
     def test_throttle_does_not_500_when_session_absent(self, _mock):
-        # Regression: webhook auth used to return (None, ...) which crashed the
-        # default DRF throttles when they read request.user.is_authenticated.
         self.client.logout()
         body = {"metric": "unsubscribed", "data": {"email_address": "throttled@example.com"}}
         response = self._post_webhook(body)
         self.assertEqual(response.status_code, 200)
-
-    # ── customer_unsubscribed ──
 
     def test_customer_unsubscribed_records_global_opt_out(self):
         body = {
@@ -229,8 +222,6 @@ class TestCustomerIOWebhook(APIBaseTest):
         self.assertEqual(recipient.preferences[ALL_MESSAGE_PREFERENCE_CATEGORY_ID], PreferenceStatus.OPTED_OUT.value)
         self.assertEqual(recipient.preferences[str(self.cat_7.id)], PreferenceStatus.OPTED_IN.value)
 
-    # ── subscribed (re-subscribe) ──
-
     def test_subscribed_clears_global_opt_out(self):
         MessageRecipientPreference.objects.create(
             team=self.team,
@@ -252,8 +243,6 @@ class TestCustomerIOWebhook(APIBaseTest):
         recipient = MessageRecipientPreference.objects.get(team=self.team, identifier="newuser@example.com")
         self.assertNotIn(ALL_MESSAGE_PREFERENCE_CATEGORY_ID, recipient.preferences)
 
-    # ── cio_subscription_preferences_changed ──
-
     def test_preferences_changed_opts_out_specific_topics(self):
         body = {
             "metric": "cio_subscription_preferences_changed",
@@ -273,7 +262,6 @@ class TestCustomerIOWebhook(APIBaseTest):
         recipient = MessageRecipientPreference.objects.get(team=self.team, identifier="test@example.com")
         self.assertEqual(recipient.preferences[str(self.cat_7.id)], PreferenceStatus.OPTED_OUT.value)
         self.assertEqual(recipient.preferences[str(self.cat_8.id)], PreferenceStatus.OPTED_IN.value)
-        # Not all opted out → no global opt-out
         self.assertNotIn(ALL_MESSAGE_PREFERENCE_CATEGORY_ID, recipient.preferences)
 
     def test_preferences_changed_all_false_does_not_set_global_opt_out(self):
@@ -327,7 +315,6 @@ class TestCustomerIOWebhook(APIBaseTest):
         }
         response = self._post_webhook(body)
         self.assertEqual(response.status_code, 200)
-        # No recipient created since no known topics matched
         self.assertFalse(
             MessageRecipientPreference.objects.filter(team=self.team, identifier="test@example.com")
             .exclude(preferences={})

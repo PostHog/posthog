@@ -39,9 +39,6 @@ from products.workflows.backend.services.sandbox_email.provisioning import (
 TRIGGER_ACTION_ID = "trigger_node"
 EXIT_ACTION_ID = "exit_node"
 
-# The send endpoint passes the recipient as an event property. Liquid output is never parsed again, so an
-# address that contains Liquid markup is sent as typed. `raw` skips the HTML escaping that would turn a
-# valid address like o'brien@example.com into a different one.
 RECIPIENT_EXPRESSION = "{{ event.properties.to | raw }}"
 
 
@@ -106,12 +103,10 @@ def _actions(*, name: str, step_config: dict, email: dict) -> list[dict]:
             "name": name,
             "description": "",
             "type": "function_email",
-            # Nothing comes after the email, so a failed send must fail the run.
             "on_error": "abort",
             "config": {
                 "template_id": "template-email",
                 **step_config,
-                # Puts the send on the email queue's fast lane and skips marketing opt-outs.
                 "message_category_type": "transactional",
                 "inputs": {
                     "email": {
@@ -145,7 +140,6 @@ def _flow_fields(name: str, actions: list[dict]) -> dict:
             {"from": TRIGGER_ACTION_ID, "to": TRANSACTIONAL_EMAIL_ACTION_ID, "type": "continue"},
             {"from": TRANSACTIONAL_EMAIL_ACTION_ID, "to": EXIT_ACTION_ID, "type": "continue"},
         ],
-        # The API serializer derives these two from the actions on every save.
         "trigger": actions[0]["config"],
         "billable_action_types": ["function_email"],
     }
@@ -228,14 +222,12 @@ def sending_domain_setup(team_id: int) -> SendingDomainSetup:
 
 
 def _current_sender(flow: HogFlow) -> int | None:
-    # The email step is missing when someone edited the workflow directly. The update writes it back.
     email = next((action for action in flow.actions if action.get("id") == TRANSACTIONAL_EMAIL_ACTION_ID), None)
     if email is None:
         return None
     return email["config"]["inputs"]["email"]["value"]["from"].get("integrationId")
 
 
-# Callers run outside a workflows request, so the revision writes need the team scope set here.
 @with_team_scope()
 def create_transactional_email_workflow(
     *, team_id: int, user_id: Optional[int], content: TransactionalEmailContent
@@ -259,7 +251,6 @@ def update_transactional_email_workflow(
     *, team_id: int, user_id: Optional[int], hog_flow_id: UUID, content: TransactionalEmailContent
 ) -> None:
     with transaction.atomic():
-        # The lock keeps the status read here current, so update_workflow can't find it changed.
         flow = (
             HogFlow.objects.select_for_update()
             .only("status", "actions")
@@ -348,6 +339,4 @@ def update_code_email_labels(
         if description is None and not tags_changed:
             return
         labels = {} if description is None else {"description": description}
-        # An update, not a save, so a label edit never rewrites the steps a send reads. It still moves
-        # updated_at, which the workflow API compares to reject a save based on older labels.
         _code_email_flows(team_id).filter(id=workflow_id).update(**labels, updated_at=timezone.now())

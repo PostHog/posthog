@@ -8,7 +8,6 @@ from products.workflows.backend.utils.email_sending_tiers import (
     resolve_team_email_sending_tier,
 )
 
-# Kept in sync with _FIXED_TEMPLATE_IDS["function_email"] in products/workflows/backend/presentation/views/hog_flow.py.
 _EMAIL_TEMPLATE_ID = "template-email"
 
 
@@ -17,9 +16,6 @@ def _action_sends_email(action: object) -> bool:
         return False
     if action.get("type") == "function_email":
         return True
-    # The worker executes function steps by template, not by declared type, so any step carrying
-    # the email template sends email regardless of what its type claims. Keying on the template id
-    # closes the whole class of mislabeled-step bypasses at once.
     config = action.get("config")
     return isinstance(config, dict) and config.get("template_id") == _EMAIL_TEMPLATE_ID
 

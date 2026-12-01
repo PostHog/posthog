@@ -118,7 +118,6 @@ class WorkflowEmailLogViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
     scope_object_read_actions = ["list", "retrieve", "activity"]
 
     def dangerously_get_required_scopes(self, request: Any, view: Any) -> list[str] | None:
-        # Sends name their recipients and distinct IDs, and activity reads the recipient's events.
         if self.action in ("list", "retrieve"):
             return ["hog_flow:read", "person:read"]
         if self.action == "activity":
@@ -143,7 +142,6 @@ class WorkflowEmailLogViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         return get_workflow_view_access(team_id=self.team_id, user_access_control=self.user_access_control)
 
     def _require_access(self, *resources: APIScopeObject) -> None:
-        # Session users skip API scopes, and access control checks only the hog_flow scope_object.
         for resource in resources:
             if not self.user_access_control.check_access_level_for_resource(resource, "viewer"):
                 raise PermissionDenied(f"You need access to {resource} data to see workflow email recipients.")

@@ -4,9 +4,6 @@ from collections.abc import Callable
 
 from products.workflows.backend.facade.contracts import LifecycleStage
 
-# For a team with no workflows yet, welcome and onboarding flows convert best, but their events fire far less
-# often than product usage events. These weights let a quiet sign-up event outrank a busy usage event. Volume
-# counts within a stage only when events are picked for the prompt.
 STAGE_WEIGHTS: dict[LifecycleStage, float] = {
     "signup": 5.0,
     "onboarding": 4.0,
@@ -19,13 +16,8 @@ STAGE_WEIGHTS: dict[LifecycleStage, float] = {
 }
 
 MIN_WEEKLY_COUNT = 3
-# A busy project can have hundreds of names that match one pattern, like `error`. The cap stops one pattern from
-# taking every place in the list Jev classifies.
 MAX_GUESSED_PER_STAGE = 15
 
-# Only pick which events Jev gets to classify, so lifecycle-looking names are not cut by the limit. Checked in
-# order. Deletion counts only for accounts and their owners, because most `*_deleted` events are routine product
-# actions, not churn.
 _STAGE_REGEXES: tuple[tuple[LifecycleStage, str], ...] = (
     ("signup", r"sign.?up|signed.?up|regist|(account|user|workspace|organi[sz]ation|team).?created"),
     ("onboarding", r"onboard|activat|welcome|invite"),

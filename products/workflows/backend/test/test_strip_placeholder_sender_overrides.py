@@ -33,9 +33,6 @@ class TestStripPlaceholderSenderOverrides(BaseTest):
         assert flow.actions[0]["config"]["inputs"]["email"]["value"]["from"]["email"] == "default@example.com"
 
     def test_live_run(self, mock_publish):
-        # The old sender picker wrote email: 'default@example.com' into from on every sender pick.
-        # The live-run must remove exactly that key, everywhere it sits (live actions and the draft
-        # blob), keep every other from key, and never touch an address a customer actually typed.
         placeholder_from = {
             "integrationId": 1,
             "integrationIds": [1, 2],
@@ -83,27 +80,20 @@ class TestStripPlaceholderSenderOverrides(BaseTest):
         assert draft_only_draft is not None
         assert "email" not in draft_only_draft["actions"][0]["config"]["inputs"]["email"]["value"]["from"]
 
-        # The editor's stale-write fence compares against these timestamps. Without the bump, a
-        # tab opened before the cleanup passes the fence and saves the placeholder straight back.
         assert affected.updated_at > affected_updated_at_before
         assert draft_only.updated_at == draft_only_updated_at_before
         assert draft_only.draft_updated_at is not None
 
-        # Workers cache the live flow config, so a flow whose live actions changed must be
-        # reloaded; a draft-only change runs nothing and must not be.
         mock_publish.assert_called_once_with(
             "reload-hog-flows", {"teamId": self.team.id, "hogFlowIds": [str(affected.id)]}
         )
 
-        # Idempotent: a second live-run finds nothing to strip.
         mock_publish.reset_mock()
         with self.captureOnCommitCallbacks(execute=True):
             call_command("strip_placeholder_sender_overrides", "--live-run")
         mock_publish.assert_not_called()
 
     def test_live_run_preserves_a_save_landing_between_scan_and_write(self, _mock_publish):
-        # The command must write the row it re-reads under lock, not the blob its scan saw.
-        # Writing the scanned blob silently discards any workflow save that commits in between.
         flow = HogFlow.objects.create(
             team=self.team,
             name="legacy",

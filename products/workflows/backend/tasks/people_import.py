@@ -20,7 +20,6 @@ logger = get_logger(__name__)
 
 EVENT_SOURCE = "workflows_people_import"
 CAPTURE_MAX_RETRIES = 3
-# Ingestion usually creates the people within seconds. The waits add up to about 25 minutes.
 WAIT_MAX_ATTEMPTS = 8
 WAIT_FIRST_DELAY_SECONDS = 15
 WAIT_MAX_DELAY_SECONDS = 300
@@ -56,14 +55,12 @@ def capture_people_import(
             unaccounted=len(result.unaccounted),
             error=result.error,
         )
-    # Capture can ack part of a batch, and it ingests a resent acked event twice, so a retry sends only the rest.
     unacknowledged = {*result.retried, *result.unaccounted}
     if unacknowledged:
         retry = [str(event["distinct_id"]) for event in events if event["event_uuid"] in unacknowledged]
         everything_again = pending_distinct_ids is None and len(retry) == len(events)
         _retry_or_fail(self, team_id, cohort_id, storage_key, None if everything_again else retry)
         return
-    # A retry can't deliver a dropped event. The cohort import reports those people as unmatched.
     _schedule_fill(team_id, cohort_id, storage_key, attempt=0)
 
 
@@ -87,7 +84,6 @@ def fill_people_import_cohort(*, team_id: int, cohort_id: int, storage_key: str,
         _schedule_fill(team_id, cohort_id, storage_key, attempt=attempt + 1)
         return
     if missing:
-        # The cohort import records the people it can't find, so the cohort shows the shortfall.
         logger.warning("people_import_people_missing", team_id=team_id, cohort_id=cohort_id, missing=missing)
     calculate_cohort_from_list.delay(cohort_id, distinct_ids, team_id=team_id, id_type="distinct_id")
     delete_people(storage_key)

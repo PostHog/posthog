@@ -42,8 +42,6 @@ from products.workflows.backend.models.workflow_proposal import WorkflowProposal
 from products.workflows.backend.services.hog_flow_content import deep_merge, snapshot_flow_content
 from products.workflows.backend.utils.durations import duration_minutes
 
-# Fields a proposal replaces wholesale. `actions` merges per step instead, since steps carry stable
-# ids; edges have no id, and a variable list is short enough to carry whole.
 PROPOSAL_WHOLE_LIST_FIELDS = ("edges", "variables")
 
 
@@ -70,9 +68,6 @@ def _to_record(proposal: WorkflowProposal) -> WorkflowProposalRecord:
 
 
 def _proposals(hog_flow_id: UUID, status: str | None) -> QuerySet[WorkflowProposal]:
-    # Applied ones order by the version that shipped them and rejected ones by when they were rejected,
-    # since either can happen long after filing; the rest read as a queue, newest first.
-    # `-pk` breaks ties so OFFSET/LIMIT pages neither repeat nor skip a proposal.
     if status == WorkflowProposal.Status.APPLIED:
         ordering: tuple[str, ...] = ("-applied_version", "-created_at", "-pk")
     elif status == WorkflowProposal.Status.REJECTED:
@@ -159,17 +154,12 @@ def resolve_proposal(
     return _to_record(proposal)
 
 
-# Matches DEFAULT_CONVERSION_WINDOW_MINUTES in the worker.
 DEFAULT_CONVERSION_WINDOW = timedelta(days=90)
-# The worker starts a run's window at its first execution, which can come after the hour the run was queued.
 QUEUE_DELAY_ALLOWANCE = timedelta(hours=1)
-# Metrics expire after 90 days, so a longer window leaves too few settled runs to compare versions.
 MAX_MEASURABLE_CONVERSION_WINDOW = timedelta(days=30)
 
-# How far past the applied version the after side will look for versions that kept the change.
 OUTCOME_VERSION_LIMIT = 20
 
-# Written by the serializer on publish, not by whoever edited the workflow.
 DERIVED_STEP_KEYS = frozenset({"bytecode", "order", "transpiled"})
 
 
@@ -193,7 +183,6 @@ def _merge_by_id(live_items: list, changed_items: list) -> list:
     for item in live_items:
         patch = changed_by_id.pop(item_id(item), None)
         merged.append(deep_merge(copy.deepcopy(item), patch) if patch is not None else item)
-    # Anything left names a step the workflow does not have yet, so the proposal is adding it whole.
     merged.extend(changed_by_id.values())
     return merged
 
@@ -230,10 +219,8 @@ def conflicting_parts(hog_flow: HogFlow, proposal: WorkflowProposal, content: Op
         if field not in PROPOSAL_MERGE_BY_ID_FIELDS and field not in PROPOSAL_WHOLE_LIST_FIELDS
     ]
     if touched_lists:
-        # A whole-list field replaces the list, so any publish since counts.
         return sorted({*touched_steps, *touched_lists, *touched_fields})
     if base_content is None:
-        # Without the snapshot the proposal read, "changed since" is unanswerable.
         return sorted({*touched_steps, *touched_fields})
     live_content = snapshot_flow_content(hog_flow)
     base_actions = {item_id(item): item for item in base_content.get("actions") or []}
@@ -242,14 +229,12 @@ def conflicting_parts(hog_flow: HogFlow, proposal: WorkflowProposal, content: Op
     moved_steps = [
         step_id
         for step_id in touched_steps
-        # A step the proposal adds is only a conflict if that id now exists.
         if not (step_id not in base_actions and step_id not in live_actions)
         and _moved_since(base_actions.get(step_id), live_actions.get(step_id), proposed_actions[step_id])
     ]
     moved_fields = [
         field
         for field in touched_fields
-        # These replace the whole value, so a key the proposal does not name still goes with it.
         if base_content.get(field) != live_content.get(field) and live_content.get(field) != content[field]
     ]
     return sorted({*moved_steps, *moved_fields})
@@ -291,10 +276,8 @@ def proposal_changes(proposal: WorkflowProposal, base_content: dict | None) -> d
 _ABSENT = object()
 
 
-# Wrapper keys every step input carries. A person reads "email > subject", not the path to it.
 SILENT_PATH_SEGMENTS = frozenset({"config", "inputs", "value"})
 
-# Long bodies and HTML would drown the list; the field name plus a taste of the value is the point.
 CHANGE_VALUE_LIMIT = 120
 
 
@@ -310,8 +293,6 @@ def _describe_path(path: Sequence[str]) -> str:
     return " › ".join(spoken or list(path))
 
 
-# `trigger` is derived from the trigger action, so a change to it already reads as a step change.
-# Counting it again at workflow level reads as an edit nobody made.
 DERIVED_WORKFLOW_FIELDS = frozenset({"trigger"})
 
 
@@ -322,8 +303,6 @@ def describe_version_changes(previous: dict, current: dict, proposed: Mapping) -
     """
 
     def from_suggestion(key: tuple, value: Any) -> bool:
-        # Membership first: a cleared field reads as absent, and so does a field the proposal never
-        # named, so comparing values alone calls an unrelated clear a suggested change.
         return key in proposed and proposed[key] == value
 
     changes: list[dict] = []
@@ -405,7 +384,6 @@ def target_metric_of(proposal: WorkflowProposal) -> str:
 
 def outcome_from_totals(totals: Mapping[str, float], version: int, target: str = TARGET_OPEN_METRIC) -> dict:
     sends = int(totals.get(TARGET_SEND_METRIC, 0))
-    # Untracked sends can never record an open, so opens read against tracked sends; guardrails keep every send.
     tracked_sends = max(0, sends - int(totals.get(TARGET_UNTRACKED_METRIC, 0)))
 
     def rate(count: int, label: str, denominator: int) -> dict:
@@ -426,14 +404,12 @@ def outcome_from_totals(totals: Mapping[str, float], version: int, target: str =
         name, denominator, label = TARGET_METRICS[metric]
         return rate(int(totals.get(name, 0)), label, denominators[denominator])
 
-    # The rate to read beside the target: opens, unless opens are the target.
     secondary = TARGET_CLICK_METRIC if target == TARGET_OPEN_METRIC else TARGET_OPEN_METRIC
     return {
         "version": version,
         "versions": [version],
         "target": reading(target),
         "secondary": reading(secondary),
-        # Same denominator as opens: a send with tracking off can record neither.
         "click_through": reading(TARGET_CLICK_METRIC),
         "guardrails": [rate(int(totals.get(name, 0)), GUARDRAIL_LABELS[name], sends) for name in GUARDRAIL_METRICS],
     }
@@ -524,7 +500,6 @@ def conversion_sample_error(
     """
     if target_metric_in(evidence) != TARGET_CONVERSION_METRIC:
         return None
-    # The sample is read from the base version, so the step has to be an email there to have sends to count.
     revision = HogFlowRevision.objects.filter(hog_flow_id=hog_flow_id, version=base_version).first()
     base_emails = {
         action["id"]: action
@@ -536,13 +511,11 @@ def conversion_sample_error(
         for action in changes.get("actions") or []
         if isinstance(action, dict)
         and action.get("id") in base_emails
-        # Only `config` holds what the email sends; read back from the API, a step also carries defaults the revision lacks.
         and any(
             _leaf(action, path) != _leaf(base_emails[action["id"]], path)
             for path in _patch_paths(action.get("config"), ("config",))
         )
     )
-    # The sends floor reads the named step, so it has to be the email the suggestion changes.
     if changed_emails and step_id not in changed_emails:
         return (
             f"This suggestion changes the email step {', '.join(changed_emails)}. Set `step_id` to that step, "
@@ -555,7 +528,6 @@ def conversion_sample_error(
         return (
             f"Conversion needs at least {MIN_EVIDENCE_SAMPLE} settled runs in the window. PostHog counts {runs} there."
         )
-    # The guardrails divide by every send of the step, tracked or not.
     sends = int((measured.get("guardrails") or [{}])[0].get("n") or 0)
     if step_id in base_emails and sends < MIN_EVIDENCE_SAMPLE:
         return (
@@ -590,7 +562,6 @@ def _settled_run_totals(
     now = timezone.now()
     versions_by_window: dict[AbsoluteWindow, list[int]] = defaultdict(list)
     for version, basis in bases.items():
-        # A version with no goal starts runs that can never convert, which would read as 0%.
         if not _has_goal(basis.conversion):
             continue
         start = max(_start_of_hour(after), basis.recorded_since) if after else basis.recorded_since
@@ -681,7 +652,6 @@ def _leaf(item: Any, path: tuple[str, ...]) -> Any:
         if not isinstance(item, dict) or key not in item:
             return _ABSENT
         item = item[key]
-    # A null leaf in a patch deletes the key, so it reads as the key being absent.
     return _ABSENT if item is None else item
 
 
@@ -770,8 +740,6 @@ def version_history(hog_flow: HogFlow, proposal: WorkflowProposal, versions: lis
     """
     if not versions:
         return {}
-    # Each revision holds a whole workflow snapshot, so a suggestion filed against v1 of a
-    # workflow on v1000 would read a thousand of them to describe twenty.
     wanted = set(versions) | {version - 1 for version in versions}
     revisions = {
         revision.version: revision
@@ -831,7 +799,6 @@ def _step_totals(hog_flow: HogFlow, version: int, step_id: Optional[str]) -> dic
         app_source=HOG_FLOW_VERSION_APP_SOURCE,
         app_source_id=f"{hog_flow.id}/{version}",
         breakdown_by="name",
-        # Scoped to the step the suggestion names; several email steps would otherwise share one denominator.
         instance_id=step_id or None,
         name=[
             TARGET_SEND_METRIC,
@@ -860,9 +827,6 @@ def versions_carrying_change(hog_flow: HogFlow, proposal: WorkflowProposal) -> t
             :OUTCOME_VERSION_LIMIT
         ]
     }
-    # One revision row per publish, so a gap between the last one read and the live version means
-    # the slice stopped short. Reading the live version across that gap would call the change
-    # survived without looking at the publishes in between.
     live_version = hog_flow.version or applied
     if live_version >= applied and (not contents or live_version <= max(contents) + 1):
         contents.setdefault(live_version, snapshot_flow_content(hog_flow))
@@ -874,7 +838,6 @@ def versions_carrying_change(hog_flow: HogFlow, proposal: WorkflowProposal) -> t
     return carrying or [applied], None
 
 
-# Longer than any window a reviewer reads as "recent", so a typo cannot ask ClickHouse for years of metrics.
 _MAX_ABSOLUTE_WINDOW = timedelta(days=90)
 
 
@@ -928,14 +891,12 @@ def version_outcome(
     )
     totals: dict[str, float] = {}
     for version in read:
-        # Scoped to the step the suggestion names; several email steps would otherwise share one denominator.
         per_version = fetch_app_metric_totals(
             team_id=team_id,
             app_source=HOG_FLOW_VERSION_APP_SOURCE,
             app_source_id=f"{hog_flow_id}/{version}",
             breakdown_by="name",
             after=after,
-            # A merged hourly row keeps a sub-second timestamp, so only an exclusive bound keeps the whole last hour.
             before=before,
             before_exclusive=True,
             instance_id=step_id or None,
@@ -1022,11 +983,8 @@ def set_optimization_enabled(*, hog_flow_id: UUID, enabled: bool) -> bool:
     """Turn suggestions on or off for one workflow. Returns whether the setting changed."""
     row = HogFlowOptimization.objects.filter(hog_flow_id=hog_flow_id).first()
     if row is None:
-        # Turning it off for a workflow nobody turned on is a no-op, not a row saying "no".
         if not enabled:
             return False
-        # get_or_create rather than create: two first-time enables race, and the loser of
-        # the one-to-one constraint would answer 500 for a workflow that is now on.
         # nosemgrep: idor-lookup-without-team - team scope is enforced by TeamScopedManager
         row, created = HogFlowOptimization.objects.get_or_create(hog_flow_id=hog_flow_id, defaults={"enabled": True})
         if not created and not row.enabled:
@@ -1034,7 +992,6 @@ def set_optimization_enabled(*, hog_flow_id: UUID, enabled: bool) -> bool:
             row.save(update_fields=["enabled"])
             return True
         return created
-    # Off keeps the row: how many tried this and stopped is a rollout question.
     if row.enabled == enabled:
         return False
     row.enabled = enabled

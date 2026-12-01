@@ -3,8 +3,6 @@ from typing import Any
 from products.cdp.backend.models.hog_function_template import HogFunctionTemplate
 from products.workflows.backend.models import HogFlow
 
-# Action configs are user-controlled JSON; cap traversal depth so a crafted deeply-nested
-# config can't RecursionError the deletion guard (legitimate configs nest ~5 levels).
 _MAX_CONFIG_DEPTH = 20
 
 _TemplateCache = dict[str, HogFunctionTemplate | None]
@@ -27,8 +25,6 @@ def _node_references_integration(node: Any, integration_id: int, depth: int = 0)
 
 
 def _function_action_references_integration(action: dict, integration_id: int, template_cache: _TemplateCache) -> bool:
-    # Function actions store integration inputs as bare IDs; only the template's
-    # inputs_schema knows which inputs are integration-typed.
     config = action.get("config") or {}
     template_id = config.get("template_id")
     if not template_id:
@@ -51,8 +47,6 @@ def _function_action_references_integration(action: dict, integration_id: int, t
 
 
 def _action_references_integration(action: dict, integration_id: int, template_cache: _TemplateCache) -> bool:
-    # Integrations are only consumed by function-style actions, via config.inputs — scanning
-    # wider would let a planted integrationId in an unused field block deletion.
     if "function" not in (action.get("type") or ""):
         return False
     if _node_references_integration((action.get("config") or {}).get("inputs"), integration_id):

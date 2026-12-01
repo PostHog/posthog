@@ -71,7 +71,6 @@ class Command(BaseCommand):
                 team_ids = team_ids[: options["max_teams"]]
 
         base_url = media_base_url()
-        # Copies are written into customers' emails, so they must point at an address recipients can load.
         if not settings.DEBUG and not base_url.startswith("https://"):
             raise CommandError(f"Copies would be served from {base_url}, which recipients can't load")
 
@@ -101,7 +100,6 @@ class Command(BaseCommand):
                         max_images=options["max_images_per_team"],
                     )
                 except Exception as error:
-                    # One team's failure must not stop the batch. Its rows keep their Unlayer addresses.
                     self.stdout.write(self.style.ERROR(f"team {team_id}: failed with {type(error).__name__}: {error}"))
                     failures += 1
                     continue
@@ -132,7 +130,6 @@ class Command(BaseCommand):
         if team_ids:
             self.stdout.write(f"Last team processed: {team_ids[-1]}")
         if failures:
-            # Everything that failed keeps its Unlayer address, which still works. A later run picks it up.
             raise CommandError(f"{failures} failure(s) that a later run may fix - see above, then run again")
         self.stdout.write(self.style.SUCCESS("Done"))
 

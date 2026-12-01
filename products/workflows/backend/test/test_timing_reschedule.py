@@ -66,8 +66,6 @@ class TestTimingRescheduleDiff(SimpleTestCase):
             ("lengthened", "1d", "7d", False),
             ("unchanged", "7d", "7d", False),
             ("unit_equivalent", "1d", "24h", False),
-            # 168h is clamped to the 24h unit max at runtime (mirroring the worker), so this
-            # apparent no-op rewrite is really a shortening
             ("clamped_shortening", "7d", "168h", True),
             ("shortened_past_the_wait_cap", "45d", "35d", True),
             ("clamp_equivalent", "450d", "400d", False),
@@ -107,8 +105,6 @@ class TestTimingRescheduleDiff(SimpleTestCase):
             ("max_wait_clamped_shortening", _condition(max_wait="7d"), _condition(max_wait="168h"), True),
             ("max_wait_clamp_equivalent", _condition(max_wait="45d"), _condition(max_wait="35d"), False),
             ("max_wait_unparseable_after", _condition(max_wait="7d"), _condition(max_wait="banana"), True),
-            # An edited condition must re-evaluate against parked runs promptly (e.g. fixing a
-            # filter that could never match) - the sweep wake replaces the poll re-check
             (
                 "condition_only_change",
                 _condition(),
@@ -198,9 +194,7 @@ class TestRescheduleParkedJobsClient(BaseTest):
         reschedule_hog_flow_parked_jobs(team_id=self.team.id, hog_flow_id="flow-uuid", action_ids=["delay_1"])
 
         kwargs = mock_post.call_args.kwargs
-        # A hung plugin server must not pin the calling Celery worker indefinitely
         assert kwargs["timeout"] == 30
-        # Auth is a scoped per-call JWT, never the fleet-wide internal secret
         assert "x-internal-api-secret" not in {k.lower() for k in kwargs["headers"]}
         token = kwargs["headers"]["Authorization"].removeprefix("Bearer ")
         claims = jwt.decode(

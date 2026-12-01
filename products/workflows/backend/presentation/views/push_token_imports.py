@@ -39,7 +39,6 @@ class _CsvFileField(serializers.FileField):
 
 class PushTokenImportCreateSerializer(serializers.Serializer):
     integration_id = serializers.IntegerField(help_text="The APNs or Firebase push channel to add the devices to.")
-    # Session replay redacts a request body with the word "token" in it, so this name keeps uploads out of recordings.
     device_token_file = _CsvFileField(
         help_text=f"A UTF-8 CSV file of up to {MAX_FILE_BYTES // (1024 * 1024)} MB. The first line names the columns: "
         "`distinct_id` (the ID your app passes to identify) and `device_token` (the APNs device token or FCM "
@@ -113,7 +112,6 @@ class PushTokenImportViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
 
     def initial(self, request: Request, *args: Any, **kwargs: Any) -> None:
         super().initial(request, *args, **kwargs)
-        # Session users skip API scopes, and access control checks only the integration scope_object.
         writes = self.action in self.scope_object_write_actions
         if not self.user_access_control.check_access_level_for_resource("person", "editor" if writes else "viewer"):
             raise exceptions.PermissionDenied("You need access to persons to import push devices.")

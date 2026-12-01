@@ -100,7 +100,6 @@ class FakeSes:
             for rdata in self._dns.answers(identity.mail_from_domain, "MX")
             if isinstance(rdata, MX)
         ]
-        # SES rejects a MAIL FROM domain that has any MX record besides its own.
         return SUCCESS if exchanges == [expected_exchange] else PENDING
 
     def _client(self, service_name: str, **_config: Any) -> "_FakeAwsClient":

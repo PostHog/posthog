@@ -37,7 +37,7 @@ class BackfillHogFlowBillableActionTypesTest(TestCase):
                 {"type": "conditional_branch", "config": {}},
                 {"type": "function_email", "config": {}},
                 {"type": "function", "config": {}},
-                {"type": "function", "config": {}},  # Duplicate function action
+                {"type": "function", "config": {}},
                 {"type": "function_sms", "config": {}},
                 {"type": "function_push", "config": {}},
             ],
@@ -57,25 +57,20 @@ class BackfillHogFlowBillableActionTypesTest(TestCase):
             trigger={"type": "event"},
         )
 
-        # Run the command
         out = StringIO()
         call_command("backfill_hogflow_billable_action_types", stdout=out)
 
-        # Refresh from database
         flow1.refresh_from_db()
         flow2.refresh_from_db()
         flow3.refresh_from_db()
 
-        # Check results - only billable action types
         self.assertEqual(sorted(flow1.billable_action_types or []), ["function", "function_email"])
         self.assertEqual(
             sorted(flow2.billable_action_types or []), ["function", "function_email", "function_push", "function_sms"]
         )
         self.assertEqual(flow3.billable_action_types, [])
 
-        # Check output
         output = out.getvalue()
-        # Should have processed flows and updated at least the 3 we created
         self.assertIn("Backfill completed", output)
 
     def test_dry_run_mode(self):
@@ -86,7 +81,7 @@ class BackfillHogFlowBillableActionTypesTest(TestCase):
             name="Test Flow",
             actions=[{"type": "function", "config": {}}],
             trigger={"type": "event"},
-            billable_action_types=None,  # Simulate unmigrated flow
+            billable_action_types=None,
         )
 
         out = StringIO()
@@ -107,13 +102,12 @@ class BackfillHogFlowBillableActionTypesTest(TestCase):
             name="Test Flow",
             actions=[{"type": "function", "config": {}}, {"type": "delay", "config": {}}],
             trigger={"type": "event"},
-            billable_action_types=["old_value"],  # Pre-existing wrong value
+            billable_action_types=["old_value"],
         )
 
-        # Run the command - should fix the wrong value
         call_command("backfill_hogflow_billable_action_types")
         flow.refresh_from_db()
-        self.assertEqual(sorted(flow.billable_action_types or []), ["function"])  # Only function is billable
+        self.assertEqual(sorted(flow.billable_action_types or []), ["function"])
 
     def test_handles_duplicates(self):
         """Test that duplicate action types are deduplicated"""
@@ -123,9 +117,9 @@ class BackfillHogFlowBillableActionTypesTest(TestCase):
             name="Duplicate Actions Flow",
             actions=[
                 {"type": "function", "config": {}},
-                {"type": "function", "config": {}},  # Duplicate
+                {"type": "function", "config": {}},
                 {"type": "delay", "config": {}},
-                {"type": "delay", "config": {}},  # Duplicate
+                {"type": "delay", "config": {}},
             ],
             trigger={"type": "event"},
         )
@@ -133,15 +127,12 @@ class BackfillHogFlowBillableActionTypesTest(TestCase):
         call_command("backfill_hogflow_billable_action_types")
         flow.refresh_from_db()
 
-        # Should have unique types only (and only billable ones)
         self.assertEqual(sorted(flow.billable_action_types or []), ["function"])
 
     def test_batch_processing(self):
         """Test that batch processing works correctly"""
-        # Clean up any leftover flows from previous runs
         HogFlow.objects.filter(name__startswith="Batch Flow Test").delete()
 
-        # Create 25 flows to test batching
         created_ids = []
         for i in range(25):
             flow = HogFlow.objects.create(
@@ -150,17 +141,14 @@ class BackfillHogFlowBillableActionTypesTest(TestCase):
                 name=f"Batch Flow Test {i}",
                 actions=[{"type": "function", "config": {}}],
                 trigger={"type": "event"},
-                # Don't set billable_action_types, it will default to []
             )
             created_ids.append(flow.id)
 
-        # Run with small page size
         out = StringIO()
         call_command("backfill_hogflow_billable_action_types", "--page-size", "10", stdout=out)
 
         output = out.getvalue()
 
-        # Check all were processed
         flows = HogFlow.objects.filter(id__in=created_ids)
         self.assertEqual(flows.count(), 25)
 
@@ -169,5 +157,4 @@ class BackfillHogFlowBillableActionTypesTest(TestCase):
             self.assertEqual(flow.billable_action_types, ["function"])
 
         self.assertIn("Backfill completed", output)
-        # Should have updated flows
         self.assertIn("Updated:", output)

@@ -1,20 +1,3 @@
-# Skip-forward map for deleted steps: {deleted_action_id: next surviving action_id}, persisted on
-# HogFlow.action_redirects. When a live graph edit deletes a step that in-flight runs are parked on,
-# the worker resolves the run's dead position with one dict lookup and continues at the surviving
-# successor instead of exiting the run. Pure functions here — no DB — so they're cheap to unit-test
-# exhaustively, like graph_operations.
-#
-# The walk follows only `continue` edges: that's the graph's declared unconditional default (the
-# no-match fall-through of conditional_branch, the timeout path of wait_until_condition). Branch
-# edges encode a qualification decided by the deleted node's config, which no longer exists — routing
-# a run down one would put it on a targeted path it never qualified for. This deliberately diverges
-# from graph_operations.remove_action's edit-time reroute (first outgoer of any edge type): that
-# patches the stored graph's shape; this decides where a *person* goes.
-
-# The map self-prunes on re-adds, but entries whose targets stay live persist — so an editor churning
-# uniquely-named steps could grow it without bound. Cap it well above any real flow's step count;
-# on overflow keep the newest entries (dict order: prior-edit entries first, this edit's last), and
-# runs parked on a dropped one take the pre-existing graceful exit.
 MAX_ACTION_REDIRECTS = 512
 
 
@@ -40,15 +23,12 @@ def compute_action_redirects(
     old_ids = {action["id"] for action in old_actions if action.get("id")}
     new_ids = {action["id"] for action in new_actions if action.get("id")}
 
-    # First continue edge per node, matching the worker's findNextAction (first match wins).
     continue_targets: dict[str, str] = {}
     for edge in old_edges:
         source, target = edge.get("from"), edge.get("to")
         if edge.get("type") == "continue" and source and target and source not in continue_targets:
             continue_targets[source] = target
 
-    # Each old node's surviving successor is resolved at most once and shared across walks —
-    # deleting a long chain would otherwise re-walk the same tail once per deleted node (O(n²)).
     resolved: dict[str, str | None] = {}
     fresh: dict[str, str] = {}
     for deleted_id in old_ids - new_ids:
@@ -63,7 +43,7 @@ def compute_action_redirects(
             if cursor in resolved:
                 survivor = resolved[cursor]
                 break
-            if cursor in on_path:  # cycle of deleted nodes: dead end
+            if cursor in on_path:
                 break
             path.append(cursor)
             on_path.add(cursor)
@@ -76,13 +56,11 @@ def compute_action_redirects(
     merged: dict[str, str] = {}
     for key, target in (existing or {}).items():
         if key in new_ids:
-            continue  # Step re-added: runs standing on it execute it normally again.
+            continue
         if target in new_ids:
             merged[key] = target
         elif target in fresh:
             merged[key] = fresh[target]
-        # else: target deleted with no survivor — drop the entry; those runs exit gracefully.
-    # Fresh entries win over stale ones: they're computed from the graph as it is right now.
     merged.update(fresh)
 
     if len(merged) > MAX_ACTION_REDIRECTS:

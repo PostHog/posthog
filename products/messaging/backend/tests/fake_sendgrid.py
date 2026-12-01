@@ -52,7 +52,6 @@ SECOND_ACCOUNT_KEY = "SG.second-account-key"
 NARROW_KEY = "SG.suppressions-only-key"
 NO_SCOPE_KEY = "SG.no-scopes-key"
 EMPTY_ACCOUNT_KEY = "SG.empty-account-key"
-# A full-access key on an account without Marketing Campaigns, where SendGrid grants no marketing scope.
 EMAIL_API_ONLY_KEY = "SG.email-api-only-key"
 _SCOPES_BY_KEY = {
     FULL_KEY: ALL_READ_SCOPES,
@@ -64,7 +63,6 @@ _SCOPES_BY_KEY = {
     NO_SCOPE_KEY: [],
 }
 
-# The scope each path needs, as the real API enforces it. It refuses the suppression lists to the per-list scopes.
 _PATH_SCOPES = (
     (r"/v3/asm/groups", "asm.groups.read"),
     (r"/v3/asm/groups/\d+/suppressions", "suppression.read"),
@@ -98,31 +96,17 @@ class FakeSendGridState:
         }
         self.empty_account: dict[str, Any] = deepcopy(self.second_account)
         self.requests: list[dict[str, Any]] = []
-        # Path -> statuses to answer with before answering normally.
         self.failures: dict[str, list[int]] = defaultdict(list)
-        # (path, how many requests to let through, status). Fails every request after those.
         self.fail_after: dict[str, tuple[int, int]] = {}
-        # Path -> (requests allowed per window, seconds in a window).
         self.rate_limits: dict[str, tuple[int, int]] = {}
         self._windows: dict[str, tuple[float, int]] = {}
-        # How "ready" exports fall short: "bytes" cuts the packed file off, "connection" ends an unpacked one early,
-        # "rows" leaves out the last contact, "extra" adds one, and "empty" holds no contacts and counts none.
         self.export_damage: str | None = None
-        # How "ready" exports look where SendGrid's docs don't say: "packed", "files", "header_in_each_file", "bom",
-        # "header" ("upper", "lower", "spaced" or "field_ids"), "reversed", "all_columns", "count" ("stated", "null" or
-        # "missing"), "ignores_filter", "ignores_segments", "short_segments" (how many contacts each leaves out) and
-        # "damaged_segment" (an address each segment holds uncounted). "empty_list" ("unreadable") and "empty_segment"
-        # are the answers for one without contacts. The latter is "no_files", "counted", "failure", "pending",
-        # "refused", "empty_file", "unreadable", or else a file with a header.
         self.export_shape: dict[str, Any] = {}
-        # How long `/__trickle` waits between bytes.
         self.trickle_seconds = 0.0
-        # How many checks an export stays pending for, and the status that follows.
         self.export_pending_checks = 1
         self.export_status = "ready"
         self.exports: dict[str, dict[str, Any]] = {}
         self.next_url_host = "https://api.sendgrid.com"
-        # Every empty token-paged list answers `"result": null` rather than `[]`, as real Single Sends do.
         self.null_when_empty = False
         self.lock = threading.Lock()
 
@@ -249,7 +233,6 @@ class _Handler(BaseHTTPRequestHandler):
             body["urls"] = []
         elif status == "ready":
             count = 0 if state.export_damage == "empty" else len(export["contacts"])
-            # SendGrid documents the count as optional.
             stated = "missing" if state.export_damage == "connection" else state.export_shape.get("count", "stated")
             if stated != "missing":
                 body["contact_count"] = None if stated == "null" else count

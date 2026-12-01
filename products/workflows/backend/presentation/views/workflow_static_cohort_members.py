@@ -69,7 +69,6 @@ class WorkflowStaticCohortMemberViewSet(viewsets.GenericViewSet):
         summary="Add a workflow person to a static cohort",
     )
     def create(self, request: Request, **kwargs: Any) -> Response:
-        # Both come from the verified token, not the URL or body.
         user = cast(InternalAPIUser, request.user)
         team_id = cast(int, user.current_team_id)
         hog_flow_id = cast(uuid.UUID, request.auth)
@@ -93,8 +92,6 @@ class WorkflowStaticCohortMemberViewSet(viewsets.GenericViewSet):
         if cohort is None or cohort.deleted or not cohort.is_static:
             return _respond("The cohort was deleted or isn't static.", status.HTTP_409_CONFLICT)
 
-        # The insert checks for an existing member and then writes, so two runs for the same person must not
-        # overlap. Otherwise both see no member and the person is stored twice.
         lock = get_client().lock(
             f"workflow-static-cohort-member:{team_id}:{cohort_id}:{person_uuid}", timeout=30, blocking_timeout=5
         )

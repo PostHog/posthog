@@ -37,7 +37,6 @@ CLIENT = "products.messaging.backend.services.mailchimp_client"
 HOST = "https://us21.api.mailchimp.com"
 NOVEDADES = "Novedades del producto ñ (from Mailchimp)"
 OPT_OUT_STEPS = ["audiences", "groups", "cleaned", "complaints"]
-# Every step that doesn't write people, so these runs need no ClickHouse.
 ALL_STEPS = [spec.key for spec in MailchimpImportProvider.steps if spec.key != "new_people" and spec.key != "contacts"]
 
 
@@ -170,7 +169,6 @@ class TestMailchimpImport(TestMailchimpImportBase):
                     "send_time": f"{created}T10:00:00+00:00",
                     "settings": {"title": f"Made {number}", "template_id": 102},
                     "content": {
-                        # The newest one is an A/B test, which has no HTML of its own.
                         "html": ""
                         if number == 3
                         else f'<p>Made {number} *|FNAME|*</p><img src="https://mcusercontent.com/1/a.png">'
@@ -315,7 +313,6 @@ class TestMailchimpImport(TestMailchimpImportBase):
 
     @parameterized.expand(
         [
-            # How many contacts leave the front of the list after each read of it.
             ("within_the_overlap", 250, [5], False),
             ("exactly_the_overlap", 250, [10], False),
             ("just_past_the_overlap", 250, [11], False),
@@ -350,7 +347,6 @@ class TestMailchimpImport(TestMailchimpImportBase):
         else:
             assert progress["warnings"] == []
             assert stayed <= imported
-        # Contacts read again after a restart count once. The other audience has one unsubscribed contact.
         assert progress["counts"]["unsubscribed"] == len(imported) + 1
 
     def test_contacts_past_the_remembered_limit_import_once(self) -> None:
@@ -540,7 +536,6 @@ class TestMailchimpContacts(ClickhouseTestMixin, TestMailchimpImportBase):
         }
         assert run.progress["contacts"]["processed"] == 4
         assert run.progress["contacts"]["counts"]["repeats_merged"] == 1
-        # The person PostHog already had spells the address differently, and a send matches it exactly.
         assert self._opt_outs()["Ada@Example.com"] == {"Event invitations 🎉"}
 
     def test_importing_again_drops_who_left_and_empties_an_audience_everyone_left(self) -> None:
@@ -702,7 +697,6 @@ class TestMailchimpContacts(ClickhouseTestMixin, TestMailchimpImportBase):
 
         later = self._staged(self._import_contacts("new_people"))
 
-        # The tag's cohort keeps its name and loses the person who left the tag.
         assert later["VIP 🎉 (tag in Weekly newsletter, from Mailchimp)"] == {}
 
     def test_a_tag_takes_only_members_the_audience_read_as_subscribed(self) -> None:

@@ -57,8 +57,6 @@ DAILY_METRICS_FETCH = "products.workflows.backend.services.email_sending_tier.fe
 class TestEmailReputationAPI(APIBaseTest):
     def setUp(self):
         super().setUp()
-        # Totals and the AWS tenant lookup are cached per team and the team persists across
-        # this class's tests — clear so one test's mocked data can't leak into the next.
         cache.clear()
         caches["workflows_email_infrastructure_health"].clear()
 
@@ -103,8 +101,6 @@ class TestEmailReputationAPI(APIBaseTest):
 
     def test_reputation_endpoint_returns_empty_shape_when_nothing_was_sent(self):
         data = self._get_reputation({})
-        # The allowance values come from the tier tables, which are deployment configuration, so
-        # assert the fresh-team invariants rather than the numbers.
         allowance = data.pop("sending_allowance")
         assert allowance["tier"] == 0
         assert allowance["enforced"] is False
@@ -234,7 +230,6 @@ class TestEmailReputationAPI(APIBaseTest):
 
     @parameterized.expand(
         [
-            # The anchor day mixes sends from before the change, and a day under the target is not a qualifying day.
             (
                 "counts_only_full_days_after_the_change",
                 1,
@@ -251,7 +246,6 @@ class TestEmailReputationAPI(APIBaseTest):
                 {"2026-09-02": 600, "2026-09-03": 700, "2026-09-04": 800},
                 2,
             ),
-            # Like the daily check, a project that never changed tier is anchored on its creation.
             (
                 "never_changed_tier_counts_from_project_creation",
                 1,
@@ -315,10 +309,8 @@ class TestEmailReputationAPI(APIBaseTest):
         [
             ("clean", 1000, 5, 0, True, True),
             ("bounces_over_the_limit", 1000, 30, 0, False, True),
-            # One complaint in 500 is over the rate, but under both the minimum sends and the complaint backstop.
             ("only_bounces_are_judged", 500, 15, 1, False, True),
             ("late_complaints_with_no_sends", 0, 0, 3, True, False),
-            # Over the rate, but under the minimum sends the daily check needs to judge bounces.
             ("too_few_sends_to_judge", 100, 10, 0, True, True),
         ]
     )
@@ -343,7 +335,6 @@ class TestEmailReputationAPI(APIBaseTest):
     ):
         daily = {
             self.team.id: {
-                # The check counts whole days from the window start, so the first day is in and the day before is out.
                 "2026-08-31": {"email_sent": 1000, "email_bounced_hard": 1000},
                 "2026-09-01": {"email_sent": sent, "email_bounced_hard": bounced, "email_blocked": complained},
             }
@@ -374,7 +365,6 @@ class TestEmailReputationAPI(APIBaseTest):
                 self.team, previous_tier=3, new_tier=2, reason="rates_above_threshold", pin_change=(False, False)
             )
         with time_machine.travel(datetime(2026, 9, 4, 9, 0, tzinfo=UTC), tick=False):
-            # A pin-only change moves no allowance, so it is not listed.
             log_email_sending_tier_change(
                 self.team, previous_tier=2, new_tier=2, reason="staff_set", pin_change=(False, True)
             )
@@ -463,8 +453,6 @@ class TestEmailReputationAPI(APIBaseTest):
         assert second.json()["aws"] is None
         assert provider.get_tenant_reputation.call_count == 1
 
-    # Creating a HogFlowBatchJob fires a post_save signal that dispatches to the plugin server —
-    # patched out like every other batch-job test, or CI fails on the outbound HTTP attempt.
     @patch(
         "products.workflows.backend.models.hog_flow_batch_job.hog_flow_batch_job.create_batch_hog_flow_job_invocation"
     )
@@ -477,14 +465,10 @@ class TestEmailReputationAPI(APIBaseTest):
 
         data = self._get_reputation(
             {
-                # Event-triggered sends recorded under the workflow id...
                 str(flow.id): {"email_sent": 600, "email_bounced_hard": 30},
-                # ...batch sends under the batch job id — folded into the same workflow row
                 str(batch_job.id): {"email_sent": 400, "email_bounced_hard": 20, "email_blocked": 1},
                 str(other_flow.id): {"email_sent": 1000},
-                # A source resolving to no workflow (deleted flow) counts only toward the team aggregate
                 "00000000-0000-0000-0000-00000000dead": {"email_sent": 500, "email_bounced_hard": 100},
-                # Non-UUID sources can't be workflows and also count team-level only
                 "not-a-uuid": {"email_sent": 100},
             }
         )
@@ -494,7 +478,6 @@ class TestEmailReputationAPI(APIBaseTest):
             "complaint_rate": 1 / 2600,
             "emails_sent": 2600,
         }
-        # Worst first: the folded Newsletter row (complaints beat bounces) before the clean flow
         assert [(row["hog_flow_name"], row["emails_sent"]) for row in data["workflows"]] == [
             ("Newsletter", 1000),
             ("Onboarding drip", 1000),
@@ -504,8 +487,6 @@ class TestEmailReputationAPI(APIBaseTest):
         assert data["workflows"][0]["hog_flow_id"] == str(flow.id)
 
     def test_reputation_endpoint_clamps_rates_when_trailing_feedback_exceeds_window_sends(self):
-        # Bounces/complaints are recorded at webhook time: a workflow that mostly stopped sending
-        # can have more feedback in the window than sends. The rate clamps at 100%.
         flow = self._create_flow("Dormant blast")
 
         data = self._get_reputation(
@@ -556,15 +537,11 @@ class TestEmailReputationAPI(APIBaseTest):
             billable_action_types=["function_email"],
         )
 
-        # A cross-team app_source_id must not leak the other team's workflow name; its counts
-        # still land in this team's aggregate because the metrics query is team-scoped upstream.
         data = self._get_reputation({str(other_flow.id): {"email_sent": 200, "email_bounced_hard": 10}})
         assert data["workflows"] == []
         assert data["reputation"]["emails_sent"] == 200
 
     def test_reputation_endpoint_flags_workflows_we_paused_ourselves(self):
-        # The rest of this tab reports the provider's verdict, so a workflow PostHog paused reads
-        # as healthy here without this flag.
         paused = self._create_flow("Paused blast")
         clean = self._create_flow("Healthy drip")
         paused.email_sending_paused_at = timezone.now()
@@ -641,8 +618,6 @@ class TestEmailReputationAPI(APIBaseTest):
                 "delivery_rate": 0.97,
                 "bounce_rate": 0.01,
                 "transient_bounce_rate": 0.02,
-                # Null rather than 0: Gmail runs no feedback loop, so a complaint rate would be
-                # a number we can't actually measure.
                 "complaint_rate": None,
                 "complaint_base": 0,
                 "unavailable": [],
@@ -740,12 +715,9 @@ class TestEmailReputationAPI(APIBaseTest):
 
         assert body["isp_shared_domains"] == expected_shared
         assert body["isp_withheld_domains"] == expected_withheld
-        # A withheld domain is never queried, so the provider rows go with it.
         assert [row["isp"] for row in body["isps"]] == ([] if expected_withheld else ["Gmail"])
 
     def test_reputation_endpoint_still_loads_when_the_provider_breakdown_fails(self):
-        # The breakdown is an addition to the rates display; SES being unreachable must not take
-        # the whole reputation page down with it.
         self._verify_sending_domain()
 
         body = self._get_reputation(
@@ -757,8 +729,6 @@ class TestEmailReputationAPI(APIBaseTest):
         assert body["reputation"]["emails_sent"] == 100
 
     def test_reputation_endpoint_shows_no_breakdown_while_another_request_is_refreshing_it(self):
-        # One refresh is 150 metric queries over 15 sequential SES calls, and the endpoint reloads on
-        # every search keystroke, so a cold key must admit one request rather than all of them.
         self._verify_sending_domain()
         provider = MagicMock()
         provider.get_tenant_reputation.return_value = None
@@ -801,7 +771,6 @@ class TestEmailReputationAccessControl(APIBaseTest):
             actions=[],
             billable_action_types=["function_email"],
         )
-        # Project-wide default of `none`; the member's only access is the one object grant.
         AccessControl.objects.create(team=self.team, resource="hog_flow", resource_id=None, access_level="none")
         AccessControl.objects.create(
             team=self.team,

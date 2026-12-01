@@ -88,8 +88,6 @@ def test_emits_once_per_connected_project(sink, integration) -> None:
     assert set(sink.events_by_team) == {integration.team_id, second_team.pk}
     (first_event,) = sink.events_by_team[integration.team_id]
     (second_event,) = sink.events_by_team[second_team.pk]
-    # Same delivery, different projects: the uuids have to differ or the second project's run would
-    # be discarded as a duplicate of the first.
     assert first_event.uuid != second_event.uuid
     assert first_event.properties["integration_id"] == integration.pk
     assert second_event.properties["integration_id"] == second_integration.pk
@@ -108,7 +106,6 @@ def test_emits_nothing_for_an_unconnected_installation(sink, integration) -> Non
         ("issues", {}, "write"),
         ("issues", {"issue": {**ISSUE_EVENT["issue"], "author_association": "NONE"}}, "read"),
         ("issues", {"issue": {**ISSUE_EVENT["issue"], "author_association": "CONTRIBUTOR"}}, "read"),
-        # A push needs write access to happen at all, and carries no association to read.
         ("push", {"ref": "refs/heads/main"}, "write"),
     ],
 )
@@ -138,11 +135,9 @@ def test_bot_sender_is_nullable_so_filters_can_use_is_set(sink, integration, sen
 @pytest.mark.parametrize(
     "app_slug,sender,expected",
     [
-        # A workflow's own comment must be recognized, or it retriggers itself forever.
         ("posthog-bot", {"login": "posthog-bot[bot]", "type": "Bot"}, True),
         ("posthog-bot", {"login": "dependabot[bot]", "type": "Bot"}, False),
         ("posthog-bot", {"login": "posthog-bot", "type": "User"}, False),
-        # No configured app slug must not crash, and must not treat every bot as "us".
         ("", {"login": "posthog-bot[bot]", "type": "Bot"}, False),
     ],
 )
@@ -158,9 +153,6 @@ def test_own_app_is_precomputed_from_the_app_slug(sink, integration, app_slug, s
 
 
 def test_push_commit_messages_are_stripped_from_the_embedded_event(sink, integration) -> None:
-    # A push always gets actor_access "write", so a maintainer merging an outside contributor's
-    # squash commit would otherwise carry that attacker-written message into a privileged step
-    # such as create-task, even though the pusher themselves is trusted.
     payload = {
         **ISSUE_EVENT,
         "ref": "refs/heads/main",
@@ -197,20 +189,14 @@ def test_pull_request_review_reads_the_review_not_the_pull_request(sink, integra
 
     (event,) = sink.events_by_team[integration.team_id]
     properties = event.properties
-    # The review's own association decides trust, not the PR author's - a review is a distinct
-    # actor from whoever opened the PR.
     assert properties["author_association"] == "COLLABORATOR"
     assert properties["body"] == "Please add a test"
     assert properties["review_state"] == "changes_requested"
-    # title and number live only on the pull request, never on the review itself - reading them
-    # off the review the way body and author_association are would emit null for both.
     assert properties["title"] == "Add feature"
     assert properties["number"] == 9
 
 
 def test_issue_comment_reads_the_comment_but_the_issues_title_and_number(sink, integration) -> None:
-    # A comment object never carries title or number either - a title filter on an issue_comment
-    # trigger matched nothing before this was fixed.
     payload = {
         **ISSUE_EVENT,
         "action": "created",
@@ -233,10 +219,6 @@ def test_issue_comment_reads_the_comment_but_the_issues_title_and_number(sink, i
 
 
 def test_oversized_delivery_sheds_the_raw_payload_but_still_emits(sink, integration) -> None:
-    # A push's commits array is unbounded; even after stripping commit messages the ids alone can
-    # push the message past Kafka's ~1 MiB limit, where the broker drops it silently and the
-    # fan-out's dedup mark blocks a redelivery from recovering it. The emit must shed the raw
-    # payload rather than lose the run, and still deliver the flat fields a trigger matches on.
     big_push = {
         "installation": {"id": INSTALLATION_ID},
         "repository": {"full_name": "PostHog/posthog", "private": False},
@@ -251,7 +233,6 @@ def test_oversized_delivery_sheds_the_raw_payload_but_still_emits(sink, integrat
     (event,) = sink.events_by_team[integration.team_id]
     properties = event.properties
     assert properties["github_event"] == {"truncated": True}
-    # The flat fields a trigger filters on still deliver, so the run isn't lost.
     assert properties["repository"] == "posthog/posthog"
     assert properties["event_type"] == "push"
 
@@ -265,8 +246,6 @@ def test_oversized_delivery_sheds_the_raw_payload_but_still_emits(sink, integrat
     ],
 )
 def test_repository_visibility_is_a_string_not_a_boolean(sink, integration, repository, expected) -> None:
-    # GitHub deliveries never reach ClickHouse, so an exact-match filter has no stored property
-    # definition to coerce a raw boolean against - it would compile a filter that never matches.
     with patch("django.conf.settings.GITHUB_WORKFLOW_TRIGGERS_ENABLED", True):
         emit_github_event("issues", {**ISSUE_EVENT, "repository": repository}, "delivery-1")
 
@@ -275,7 +254,6 @@ def test_repository_visibility_is_a_string_not_a_boolean(sink, integration, repo
 
 
 def test_review_state_is_only_set_for_pull_request_reviews(sink, integration) -> None:
-    # An issue carries its own open/closed state, which a filter must not mistake for a review verdict.
     open_issue = {**ISSUE_EVENT, "issue": {**ISSUE_EVENT["issue"], "state": "open"}}
 
     with patch("django.conf.settings.GITHUB_WORKFLOW_TRIGGERS_ENABLED", True):
@@ -299,8 +277,6 @@ def test_properties_carry_what_a_filter_needs(sink, integration) -> None:
 
 
 def test_an_integration_lookup_timeout_emits_nothing_and_is_reported(sink, integration) -> None:
-    # The fan-out's per-delivery budget cannot interrupt a query already in flight, so the
-    # statement cap is what keeps a slow lookup from costing the whole delivery.
     with (
         patch("django.conf.settings.GITHUB_WORKFLOW_TRIGGERS_ENABLED", True),
         patch("products.workflows.backend.github_workflow_events.logger") as logger,
@@ -318,7 +294,6 @@ def test_an_integration_lookup_timeout_emits_nothing_and_is_reported(sink, integ
 
 
 def test_a_kafka_failure_for_one_project_does_not_reach_the_webhook_or_the_others(sink, integration) -> None:
-    # The failing project sits between two others, so one of them comes after it in either lookup order.
     failing_team, last_team = (
         Team.objects.create(organization=integration.team.organization, name=name) for name in ("Failing", "Last")
     )
@@ -338,8 +313,6 @@ def test_a_kafka_failure_for_one_project_does_not_reach_the_webhook_or_the_other
 
 
 def test_the_webhook_consumer_passes_the_whole_delivery_through_the_facade(sink, integration) -> None:
-    # The facade unpacks the delivery into emit's three arguments. The delivery id only shows up
-    # in the event uuid, so dropping it emits an event that looks correct and dedupes wrong.
     (consumer,) = [consumer for consumer in WEBHOOK_CONSUMERS if consumer.name == "workflows"]
 
     with patch("django.conf.settings.GITHUB_WORKFLOW_TRIGGERS_ENABLED", True):

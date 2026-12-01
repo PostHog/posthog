@@ -102,7 +102,6 @@ class TestBuildPublishImpact(SimpleTestCase):
         assert impact["position_unknown"] is None
 
     def test_prior_edit_redirect_entries_are_not_reported_again(self):
-        # `old_deleted` was removed by an earlier edit; only this edit's deletions ("b") are impact.
         impact = self._base(
             draft_actions=[_action("trigger"), _action("a"), _action("c")],
             existing_redirects={"old_deleted": "a"},
@@ -138,7 +137,6 @@ class TestBuildPublishImpact(SimpleTestCase):
         assert impact["empty_variables"] == []
 
     def test_output_variable_added_to_existing_action_is_flagged(self):
-        # Runs already past "a" never executed the version that stores its output
         impact = self._base(
             draft_actions=[
                 _action("trigger"),
@@ -150,8 +148,6 @@ class TestBuildPublishImpact(SimpleTestCase):
         assert impact["empty_variables"] == [{"variable": "score", "set_by": "a", "referenced_by": ["b"]}]
 
     def test_reference_outside_inputs_and_mappings_is_not_flagged(self):
-        # The worker renders templates only from config.inputs/config.mappings — a variables-shaped
-        # string elsewhere in the config never renders, so it must not warn
         impact = self._base(
             draft_actions=[_action("trigger"), _action("a", metadata={"note": "{variables.plan}"})],
             draft_variables=[{"key": "plan", "type": "string", "default": ""}],

@@ -36,9 +36,6 @@ class Command(BaseCommand):
             conversion = flow.conversion or {}
             filters = conversion.get("filters")
 
-            # A valid conversion.filters is a list of property filters (or absent). The only malformed
-            # shape we fix is the event object {"events": [...], "source": "events"} that predates the
-            # conversion.events slot. Leave any other shape untouched.
             if not isinstance(filters, dict) or not filters.get("events"):
                 continue
 
@@ -52,7 +49,6 @@ class Command(BaseCommand):
                 f"team_id={flow.team_id} status={flow.status}"
             )
             if live_run:
-                # .update() avoids bumping updated_at / firing save signals for a backfill.
                 HogFlow.objects.filter(pk=flow.pk).update(conversion=new_conversion)
             relocated += 1
 

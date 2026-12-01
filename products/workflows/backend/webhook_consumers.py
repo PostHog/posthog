@@ -31,7 +31,6 @@ WEBHOOK_CONSUMERS = (
         name="workflows_ses_events",
         provider="sns",
         app="default",
-        # Confirming the subscription is this consumer's business too: it means calling AWS back.
         event_types=frozenset({"SubscriptionConfirmation", "Notification"}),
         handler=_run_workflows_ses_events,
     ),

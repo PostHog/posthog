@@ -12,7 +12,6 @@ REDIRECT_STATUSES = (301, 302, 303, 307, 308)
 class CustomerIOAPIError(Exception):
     def __init__(self, message: str, status_code: int | None = None):
         super().__init__(message)
-        # The HTTP status Customer.io returned, or None when the request got no response.
         self.status_code = status_code
 
 
@@ -27,7 +26,6 @@ class CustomerIOClient:
         self.timeout = timeout
         self.BASE_URL = self.EU_BASE_URL if region.lower() == "eu" else self.US_BASE_URL
         self.session = requests.Session()
-        # Don't store credentials in session headers - add them per request instead
         self.session.headers.update({"Accept": "application/json", "Content-Type": "application/json"})
 
     def _make_request(
@@ -41,7 +39,6 @@ class CustomerIOClient:
         url = f"{self.BASE_URL}{endpoint}"
 
         try:
-            # Add Authorization header per request instead of storing in session
             headers = {"Authorization": f"Bearer {self.api_key}"}
             response = self.session.request(
                 method=method,
@@ -50,7 +47,6 @@ class CustomerIOClient:
                 json=json_data,
                 headers=headers,
                 timeout=self.timeout,
-                # Customer.io redirects a key to its own region. The key only goes to the hosts above.
                 allow_redirects=False,
             )
             if response.status_code in REDIRECT_STATUSES:
@@ -62,7 +58,6 @@ class CustomerIOClient:
         except requests.exceptions.HTTPError as e:
             error_msg = f"Customer.io API error: {e}"
             if hasattr(e, "response") and e.response:
-                # Do NOT log response text to avoid leaking sensitive information
                 status_info = f"Status: {e.response.status_code}"
                 logger.exception(f"API request failed. {error_msg}. {status_info}")
             else:
@@ -79,9 +74,7 @@ class CustomerIOClient:
         return self._make_request("POST", endpoint, json_data=json_data)
 
     def get_subscription_topics(self) -> list[dict[str, Any]]:
-        # Note: Customer.io uses 'subscription_topics' endpoint
         response = self._make_request("GET", "/subscription_topics")
-        # The response contains topics in a 'topics' field
         return response.get("topics") or []
 
     def search_customers(
@@ -97,7 +90,6 @@ class CustomerIOClient:
         return result
 
     def get_globally_unsubscribed_customers(self, limit: int = 1000, start: Optional[str] = None) -> dict[str, Any]:
-        # Customer.io also treats 1 as unsubscribed, but a search for true doesn't find it.
         filter_conditions = {
             "or": [{"attribute": {"field": "unsubscribed", "operator": "eq", "value": value}} for value in (True, "1")]
         }
@@ -125,13 +117,10 @@ class CustomerIOClient:
 
     def validate_credentials(self) -> bool:
         try:
-            # Try a simple API call to validate credentials
-            # Using subscription_topics to check authentication
             self._make_request("GET", "/subscription_topics")
             return True
         except CustomerIOAPIError as e:
             logger.exception(f"Credential validation failed: {e}")
-            # Try to provide more helpful error message
             if "401" in str(e):
                 logger.exception(
                     "Authentication failed - please ensure you're using an App API key from Customer.io Settings > API Credentials > App API Keys"

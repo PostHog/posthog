@@ -4,13 +4,6 @@ from rest_framework import serializers
 
 from products.messaging.backend.unlayer import CUSTOM_TOOL_HTML_OPTIONS
 
-# Structural validation for an Unlayer email design after operations are applied. Hard errors (raised)
-# are things Unlayer's renderer can't recover from — a missing body, a non-list rows, or duplicate ids
-# that would make later id-addressed edits ambiguous. Everything else is advisory: returned as warnings
-# for the caller to log, not reject, so the design model stays forward-compatible as Unlayer adds block
-# types.
-
-# Content types the Unlayer editor emits today; an unknown type is a warning, not a hard error.
 KNOWN_CONTENT_TYPES = frozenset(
     {
         "text",

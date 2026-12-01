@@ -42,7 +42,6 @@ class PeopleImportSerializer(serializers.Serializer):
 
 
 class WorkflowPeopleImportViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
-    # The import creates a cohort and sets person properties, so it needs both write scopes.
     scope_object = "cohort"
     required_scopes = ["cohort:write", "person:write"]
     serializer_class = PeopleImportCreateSerializer
@@ -53,7 +52,6 @@ class WorkflowPeopleImportViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSe
         summary="Create or update people from rows and add them to a new static cohort",
     )
     def create(self, request: Request, **kwargs: Any) -> Response:
-        # Session users skip API scopes, and access control checks only the cohort scope_object.
         if not self.user_access_control.check_access_level_for_resource("person", "editor"):
             raise exceptions.PermissionDenied("You need edit access to persons to import people.")
         serializer = PeopleImportCreateSerializer(data=request.data)

@@ -41,10 +41,6 @@ class TestMessageSuppressionAccessControl(APIBaseTest):
         self.resource_viewer = User.objects.create_and_join(self.organization, "res-viewer@posthog.com", "testtest")
         self.resource_editor = User.objects.create_and_join(self.organization, "res-editor@posthog.com", "testtest")
 
-        # Project-wide default of `none` — without this, org members have implicit editor access
-        # on every resource and the resource-level check trivially passes for the regression users.
-        # A locked-down project is the scenario the reviewer flagged: object grants are the only
-        # access the user has.
         AccessControl.objects.create(
             team=self.team,
             resource="hog_flow",
@@ -54,8 +50,6 @@ class TestMessageSuppressionAccessControl(APIBaseTest):
             role=None,
         )
 
-        # Object-level grants use an arbitrary UUID — the resource-level check runs before any
-        # per-object lookup, so a real HogFlow row isn't needed to prove the regression.
         single_workflow_id = str(uuid.uuid4())
         self._grant(self.object_viewer, access_level="viewer", resource_id=single_workflow_id)
         self._grant(self.object_editor, access_level="editor", resource_id=single_workflow_id)
@@ -77,13 +71,9 @@ class TestMessageSuppressionAccessControl(APIBaseTest):
 
     @parameterized.expand(
         [
-            # (grant_type, list_status, add_status, remove_status)
-            # Regression cases: object-level grant on one workflow must not unlock team-wide endpoints.
             ("object_viewer", status.HTTP_403_FORBIDDEN, status.HTTP_403_FORBIDDEN, status.HTTP_403_FORBIDDEN),
             ("object_editor", status.HTTP_403_FORBIDDEN, status.HTTP_403_FORBIDDEN, status.HTTP_403_FORBIDDEN),
-            # Resource-level viewer reads but can't mutate.
             ("resource_viewer", status.HTTP_200_OK, status.HTTP_403_FORBIDDEN, status.HTTP_403_FORBIDDEN),
-            # Resource-level editor is fully authorized end-to-end.
             ("resource_editor", status.HTTP_200_OK, status.HTTP_201_CREATED, status.HTTP_204_NO_CONTENT),
         ]
     )

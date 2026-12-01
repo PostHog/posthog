@@ -38,19 +38,13 @@ from products.workflows.backend.facade.contracts import PeopleImportInvalid, Peo
 logger = get_logger(__name__)
 
 MAX_PEOPLE_IMPORT_ROWS = 50_000
-# Person properties are stored per person, so one row must not grow a profile without bound.
 MAX_PEOPLE_IMPORT_ROW_BYTES = 4096
-# Bounds each HogQL email lookup, so a full file takes five queries.
 EMAIL_LOOKUP_CHUNK_SIZE = 10_000
-# Bounds each personhog lookup of distinct IDs.
 PERSON_LOOKUP_CHUNK_SIZE = 1000
 
-# An import finishes in under 30 minutes, including the waits for ingestion and the capture retries.
 STALLED_IMPORT_AFTER = timedelta(hours=1)
 
-# Capture rejects longer distinct IDs (CAPTURE_V1_DISTINCT_ID_MAX_SIZE in rust/capture).
 MAX_DISTINCT_ID_BYTES = 200
-# Capture turns off person processing for these (ILLEGAL_DISTINCT_IDS in rust/capture), so no person would exist.
 ILLEGAL_DISTINCT_IDS = frozenset(
     {
         "0",
@@ -75,9 +69,7 @@ ILLEGAL_DISTINCT_IDS = frozenset(
         "user",
     }
 )
-# Only these headers are matched loosely. Every other header is a person property name, kept as written.
 _IDENTITY_HEADERS = ("email", "distinct_id")
-# Customer.io exports name the person's ID "id", so it names the distinct ID when the file has no distinct_id column.
 _ID_HEADER = "id"
 
 _STORAGE_FOLDER = "workflows_people_imports"
@@ -89,11 +81,8 @@ class StagedPerson(TypedDict):
 
     distinct_id: str
     properties: dict[str, str]
-    # Only fills properties the person doesn't have yet.
     fill_only: NotRequired[bool]
-    # False for a person whose events the import sends but who stays out of the cohort.
     member: NotRequired[bool]
-    # True for a person PostHog didn't have when the list was stored.
     new: NotRequired[bool]
 
 
@@ -133,14 +122,12 @@ def start_people_import(
     prepared = prepare_people(team, user, rows, create_missing=create_missing, fill_only=fill_only)
     people = prepared.people
     if not people:
-        # Every row was left out, so there is nothing to send and the cohort stays as it is.
         assert cohort_id is not None
         return prepared.summary(cohort_id, new_people=0)
     existing = existing_distinct_ids(team.id, [person["distinct_id"] for person in people])
     target_id = _start_filling(team, user, name, cohort_id)
     storage_key = f"{_STORAGE_FOLDER}/team-{team.id}/{target_id}-{uuid.uuid4()}.json"
 
-    # The task module imports this one, so a module-level import would be circular.
     from products.workflows.backend.tasks.people_import import (  # noqa: PLC0415
         capture_people_import,
         fail_people_import_if_stalled,
@@ -149,10 +136,6 @@ def start_people_import(
 
     try:
         object_storage.write(storage_key, json.dumps(people))
-        # Scheduled before the caller commits, so the stored rows are deleted even when its transaction rolls back
-        # or the dispatch below never runs. A worker that dies mid-task leaves the cohort calculating too, and the
-        # stuck-cohort sweep resets an uploaded cohort only after SOURCELESS_STATIC_COHORT_STUCK_AFTER without
-        # deleting the rows.
         fail_people_import_if_stalled.apply_async(
             kwargs={"team_id": team.id, "cohort_id": target_id, "storage_key": storage_key},
             countdown=int(STALLED_IMPORT_AFTER.total_seconds()),
@@ -168,12 +151,9 @@ def start_people_import(
             else:
                 schedule_people_import_fill(team_id=team.id, cohort_id=target_id, storage_key=storage_key)
         except Exception:
-            # No task would finish this cohort. The stuck-cohort sweep would leave it calculating until
-            # SOURCELESS_STATIC_COHORT_STUCK_AFTER passes.
             fail_people_import(team.id, target_id, storage_key)
             raise
 
-    # A caller's transaction can still roll back the cohort, and events sent before that can't be taken back.
     transaction.on_commit(dispatch)
 
     return prepared.summary(target_id, new_people=sum(1 for person in people if person["distinct_id"] not in existing))
@@ -230,7 +210,6 @@ def prepare_people(
         if distinct_id is None and not create_missing:
             skipped_new_people += 1
             continue
-        # A row with no person yet becomes one, keyed by the CSV's distinct_id or else its email.
         resolved = distinct_id or row["email"]
         if resolved in seen_distinct_ids:
             dropped_duplicate_distinct_id += 1
@@ -261,7 +240,6 @@ def set_events(people: list[StagedPerson], storage_key: str) -> list[dict[str, o
         {
             "event": "$set",
             "distinct_id": person["distinct_id"],
-            # The server's IP says nothing about where the person is.
             "properties": {
                 "$set_once" if person.get("fill_only") else "$set": person["properties"],
                 "$geoip_disable": True,
@@ -317,7 +295,6 @@ def fail_people_import(team_id: int, cohort_id: int, storage_key: str) -> None:
 
 
 def fail_stalled_people_import(team_id: int, cohort_id: int, storage_key: str) -> bool:
-    # A finished import deletes its rows. Checking them, not the cohort, leaves a later import of the cohort alone.
     if object_storage.read(storage_key, missing_ok=True) is None:
         return False
     fail_people_import(team_id, cohort_id, storage_key)
@@ -347,16 +324,13 @@ def _clean_rows(rows: list[dict[str, str]]) -> _CleanedRows:
         for header, value in raw.items():
             key = _column_key(header, id_names_distinct_id)
             if not key:
-                # Skipping a column that holds data would lose that data without saying so.
                 if str(value).strip():
                     raise PeopleImportInvalid("A column with data in it has no name. Name it and try again.")
                 continue
             if key in row_keys:
-                # Keeping either value would set the wrong property without saying so.
                 raise PeopleImportInvalid(f'Two columns are both named "{key}". Rename one and try again.')
             row_keys.add(key)
             cell = str(value).strip()
-            # A blank cell would $set "" and wipe the value the person already has.
             if cell:
                 row[key] = cell
         has_email_column = has_email_column or "email" in row_keys
@@ -368,7 +342,6 @@ def _clean_rows(rows: list[dict[str, str]]) -> _CleanedRows:
             dropped_invalid_email += 1
             continue
         if not row.get("distinct_id") and len(email.encode()) > MAX_DISTINCT_ID_BYTES:
-            # A row without a distinct_id may become a person keyed by its email, which capture would refuse.
             dropped_invalid_email += 1
             continue
         if email.lower() in seen_emails:
@@ -418,9 +391,7 @@ def _check_writable_columns(team: Team, user: User | None, columns: list[str]) -
 
 @frozen
 class _ResolvedPeople:
-    # The distinct ID each row writes to, or None for a row no person matches.
     distinct_ids: list[str | None]
-    # How the people that rows matched by email spell that email, by lowercased email.
     spellings: dict[str, tuple[str, ...]]
 
 
@@ -449,8 +420,6 @@ class _MatchedEmails:
 def _distinct_ids_by_email(team: Team, user: User | None, emails: list[str]) -> _MatchedEmails:
     if not emails:
         return _MatchedEmails(distinct_ids={}, spellings={})
-    # Querying persons directly lets HogQL filter people by email before it groups their versions.
-    # The lowest person ID per email is the same person the email dedupe of a filtered audience picks.
     query = parse_select(
         """
         SELECT
@@ -462,11 +431,9 @@ def _distinct_ids_by_email(team: Team, user: User | None, emails: list[str]) -> 
         GROUP BY normalized_email
         LIMIT {limit}
         """,
-        # Without a limit HogQL returns 100 rows, which is fewer than one chunk of emails.
         placeholders={"emails": ast.Constant(value=emails), "limit": ast.Constant(value=len(emails))},
     )
     tag_queries(product=Product.WORKFLOWS, feature=Feature.QUERY)
-    # With the user, property access rules that hide email from the team default still let this user match.
     response = execute_hogql_query(query=query, team=team, user=user, workload=Workload.OFFLINE)
     uuid_by_email = {email: uuid.UUID(str(person_uuid)) for email, person_uuid, _ in response.results}
     spellings = {email: tuple(sorted(spelled)) for email, _, spelled in response.results}
@@ -476,7 +443,6 @@ def _distinct_ids_by_email(team: Team, user: User | None, emails: list[str]) -> 
             team.id, [str(person_uuid) for person_uuid in set(uuid_by_email.values())]
         )
     }
-    # Any of the person's distinct IDs will do: the row writes its properties to the person behind it.
     distinct_ids = get_distinct_ids_for_persons(team.id, list(id_by_uuid.values()), limit_per_person=1)
     matched: dict[str, str] = {}
     for email, person_uuid in uuid_by_email.items():

@@ -41,9 +41,8 @@ from products.workflows.backend.facade.api import (
 )
 from products.workflows.backend.facade.workflows import get_workflow_ref
 
-# Each tag costs get_or_create round trips when it is saved, so cap the list.
 _MAX_TAGS = 10
-_MAX_TAG_LENGTH = 255  # Tag.name column limit.
+_MAX_TAG_LENGTH = 255
 
 CODE_EMAIL_ID_PARAMETER = OpenApiParameter(
     name="id", type=OpenApiTypes.UUID, location=OpenApiParameter.PATH, description="The code email's ID."
@@ -104,7 +103,6 @@ class CodeEmailUpdateSerializer(serializers.Serializer):
         return source_url or None
 
     def validate_tags(self, tags: list[str]) -> list[str]:
-        # Lowercasing can lengthen a string, so the stored name is checked, not the submitted one.
         if any(len(tagify(tag)) > _MAX_TAG_LENGTH for tag in tags):
             raise serializers.ValidationError(f"A tag may be at most {_MAX_TAG_LENGTH} characters once lowercased.")
         return tags
@@ -153,7 +151,6 @@ class TransactionalCodeEmailViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         require_email_status_read(self.team)
 
     def _viewable_workflow_ids(self, workflow_ids: Collection[str]) -> set[str]:
-        # A code email inherits the access rules of its hidden workflow.
         return get_viewable_workflow_ids(
             team_id=self.team_id, user_access_control=self.user_access_control, workflow_ids=workflow_ids
         )
@@ -230,8 +227,6 @@ class TransactionalCodeEmailViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         description="Search the project's connected GitHub repositories for files that use this email's key, so you "
         "can pick one to link as its source file.",
     )
-    # Searching only serves to set the link, so it needs the access that sets it, and it reads the
-    # team's GitHub integrations, so a token also needs the scope that reads them.
     @action(methods=["GET"], detail=True, required_scopes=["hog_flow:write", "integration:read"])
     def source_candidates(self, request: Request, *args: Any, pk: str | None = None, **kwargs: Any) -> Response:
         if not source_detection_enabled(self.team.id):
@@ -256,7 +251,6 @@ class TransactionalCodeEmailViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         return Response(CodeEmailSourceCandidatesSerializer(asdict(found)).data)
 
     def _readable_integration(self) -> Callable[[IntegrationRecord], bool]:
-        # The rule the integrations list applies, so the search reads no repository the person can't see there.
         access = self.user_access_control.list_access_filter("integration")
         user_id = self.request.user.id
         if access is None:

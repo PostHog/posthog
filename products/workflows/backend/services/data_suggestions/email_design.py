@@ -12,7 +12,6 @@ class EmailCopy:
     subject: str
     heading: str
     paragraphs: tuple[str, ...]
-    # The trigger event's properties the copy may show, written as [[name|fallback]].
     variables: frozenset[str] = frozenset()
 
 
@@ -42,8 +41,6 @@ def with_variables(
 
     def replace(match: re.Match[str]) -> str:
         name = match.group(1)
-        # Stripped after decoding and before escaping: the send decodes entities inside a Liquid tag, so an encoded
-        # quote or a trailing backslash would end the default early.
         fallback = escape_text(re.sub(r"['\"{}%\\]", "", _unescape_fully(match.group(2) or "")).strip())
         if name not in variables:
             return fallback

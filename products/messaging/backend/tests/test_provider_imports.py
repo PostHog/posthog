@@ -369,7 +369,6 @@ class TestOptOutCarrying(BaseTest):
             carried = imported_data.carry_opt_outs(self.team.id, addresses, created_by_id=None)
 
         assert carried == 5
-        # Postgres refuses a query with more than 65,535 values, so no single query may name the whole list.
         assert max(query["sql"].lower().count("@example.com") for query in queries.captured_queries) <= 4
         stored = MessageRecipientPreference.objects.filter(team_id=self.team.id, identifier__in=addresses)
         assert stored.count() == 5

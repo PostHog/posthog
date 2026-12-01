@@ -24,18 +24,12 @@ from products.workflows.backend.utils.email_sending_tiers import MIN_EMAIL_SENDI
 logger = structlog.get_logger(__name__)
 
 PROVIDER_PAUSE_REASON = "Our email provider paused sending for this project because of high-impact reputation findings"
-# A tenant can also be paused without high-impact findings: someone pausing it directly in the
-# provider console shows up here identically. Don't assert a cause we can't see.
 PROVIDER_PAUSE_REASON_UNSPECIFIED = "Our email provider paused sending for this project"
 
-# AWS reports "NONE" for a tenant with no findings; "" is our own never-synced sentinel. Unknown
-# values sort below LOW so a new AWS level can't be mistaken for an escalation we understand.
 _IMPACT_SEVERITY = {"": 0, "NONE": 0, "LOW": 1, "HIGH": 2}
 
 _MAX_FINDINGS_IN_EMAIL = 5
 
-# Our wording for each type AWS can raise (its RecommendationType enum). The provider's own
-# Description is its copy in its voice, and it arrives empty often enough to be unusable as-is.
 _FINDING_DESCRIPTIONS = {
     "BOUNCE": "Stop sending to addresses that have bounced",
     "COMPLAINT": "Too many recipients are marking these emails as spam",
@@ -75,10 +69,6 @@ def sync_ses_tenant_state(team_id: int, provider: SESProvider | None = None, *, 
     EventBridge webhook (events only say "something changed" — the API is the source of truth)
     and from the periodic reconciliation sweep (event delivery is best-effort).
     """
-    # SES holds tenants for teams that no longer exist here (a deleted project keeps its tenant),
-    # and the webhook takes its team id from whatever AWS sent. Without this the config row's FK to
-    # posthog_team fails and the task retries a write that can never succeed. The sweep passes
-    # verify_team=False: it reads team ids off integration rows, so the team exists by construction.
     if verify_team and not Team.objects.filter(id=team_id).exists():
         logger.warning("Skipping SES tenant state sync for unknown team", team_id=team_id)
         return
@@ -119,7 +109,6 @@ def apply_ses_tenant_state(
         if previous_status == sending_status and previous_impact == impact:
             config.ses_tenant_state_synced_at = timezone.now()
             config.save(update_fields=["ses_tenant_state_synced_at"])
-            # Without this, a sync that found nothing and a sync that never ran look the same.
             logger.info("SES tenant state unchanged", team_id=team_id, status=sending_status, impact=impact)
             return
 
@@ -130,10 +119,6 @@ def apply_ses_tenant_state(
         update_fields = list(_STATE_FIELDS)
         previous_tier = config.email_sending_tier
         if SesTenantState(sending_status=sending_status).is_paused:
-            # An AWS pause counts as a demotion, so a reinstated tenant earns its tier back by sending
-            # rather than through the trusted floor. Drop the tier now, as a staff suspension does: a
-            # pause and reinstatement can both land between two sweeps, and the sweep would then
-            # read the pause stamp as a recent rate demotion and hold the old tier through the cooldown.
             config.email_sending_tier_demoted_at = now
             update_fields.append("email_sending_tier_demoted_at")
             if not config.email_sending_tier_pinned:
@@ -142,8 +127,6 @@ def apply_ses_tenant_state(
                 update_fields += ["email_sending_tier", "email_sending_tier_updated_at"]
         config.save(update_fields=update_fields)
         if config.email_sending_tier != previous_tier:
-            # Inside the transaction: the after-commit notification can raise, and a retry sees the
-            # state unchanged and returns early, so a row written after it would be lost for good.
             log_email_sending_tier_change(
                 config.team,
                 previous_tier=previous_tier,
@@ -160,9 +143,6 @@ def apply_ses_tenant_state(
             to_impact=impact,
         )
 
-        # The send path caches this row for a couple of minutes, so without this a pause keeps
-        # sending and a reinstatement keeps blocking until the entry expires. After commit, so the
-        # worker cannot re-read the row before the new state is visible and cache it again.
         transaction.on_commit(lambda: _announce_state_change(team_id))
 
         is_verified_clean = SesTenantState(sending_status=sending_status, reputation_impact=impact).is_verified_clean
@@ -183,8 +163,6 @@ def apply_ses_tenant_state(
             staff_suspended=config.email_sending_suspended_at is not None,
         )
         if notify is not None:
-            # Dispatch after commit so a rollback can't leave an email claiming a state
-            # that was never persisted.
             transaction.on_commit(notify)
 
 
@@ -196,8 +174,6 @@ def _findings_for_email(findings: list[dict[str, Any]] | None) -> list[dict[str,
     """
     if not findings:
         return []
-    # AWS can raise several recommendations of one type (DKIM for each domain, say), which would
-    # render as repeated identical lines now that the wording comes from the type. Keep the worst.
     impact_by_type: dict[str, str] = {}
     for finding in findings:
         finding_type = str(finding.get("finding_type") or "")
@@ -229,9 +205,6 @@ def _pick_notification(
     pause_reason = PROVIDER_PAUSE_REASON if impact == "HIGH" else PROVIDER_PAUSE_REASON_UNSPECIFIED
 
     if previous_status == "":
-        # First sync is baseline adoption, not a transition — healthy teams stay silent so
-        # rollout doesn't mass-email. But a tenant that is ALREADY paused or already carries
-        # high-impact findings is exactly who this feature exists to tell, so those do notify.
         if sending_status == "DISABLED":
             return lambda: send_email_sending_suspended.delay(team_id, pause_reason, now_iso)
         if impact == "HIGH":
@@ -242,13 +215,8 @@ def _pick_notification(
         return lambda: send_email_sending_suspended.delay(team_id, pause_reason, now_iso)
     if previous_status == "DISABLED" and sending_status in ("ENABLED", "REINSTATED"):
         if staff_suspended:
-            # The staff kill switch (email_sending_suspended_at) still blocks delivery, so
-            # sending is not actually restored — a "re-enabled" email would contradict it. The
-            # admin unsuspend action sends its own re-enabled email when that switch clears.
             return None
         return lambda: send_email_sending_unsuspended.delay(team_id, now_iso)
     if sending_status != "DISABLED" and _IMPACT_SEVERITY.get(impact, 0) > _IMPACT_SEVERITY.get(previous_impact, 0):
-        # Escalation only, and only while still sending — a paused tenant already got the
-        # suspension email, and de-escalations don't need action.
         return lambda: send_email_sending_reputation_finding.delay(team_id, impact, now_iso, findings)
     return None

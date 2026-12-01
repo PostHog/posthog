@@ -59,7 +59,6 @@ from products.workflows.backend.facade.contracts import ContactsCaptureFailed
 from products.workflows.backend.facade.people_import import import_contact_chunk
 from products.workflows.backend.facade.workflows import get_workflow
 
-# A contacts run must import who opted out or bounced in Resend too.
 OPT_OUT_STEPS = ["suppressions", "opt_outs", "topic_opt_outs"]
 FIXTURES = json.loads((Path(__file__).parent / "fixtures" / "resend_account.json").read_text())
 ALL_STEPS = ["topics", "suppressions", "opt_outs", "topic_opt_outs", "templates", "automations", "domains"]
@@ -96,7 +95,6 @@ class FakeResend:
         }
         self.page_size = page_size
         self.calls: list[str] = []
-        # Path to a queue of status codes to answer with before the normal response.
         self.failures: dict[str, list[tuple[int, dict[str, str]]]] = {}
 
     def get(self, url: str, params: dict | None = None, **_: Any) -> MagicMock:
@@ -537,7 +535,6 @@ class TestResendImport(BaseTest):
         assert action_types["wait"] == "delay"
         assert action_types["is_pro"] == "conditional_branch"
         is_pro_filters = next(a for a in actions if a["id"] == "is_pro")["config"]["conditions"][0]["filters"]
-        # A draft keeps a filter that fails to compile, just without bytecode.
         assert is_pro_filters.get("bytecode")
         is_pro = is_pro_filters["properties"]
         assert is_pro[1] == {
@@ -578,7 +575,6 @@ class TestResendImport(BaseTest):
         tag = next(action for action in cast(list[dict[str, Any]], workflow.actions) if action["id"] == "tag")
         assert tag["config"]["inputs"]["cohort_id"]["value"] == cohort.id
 
-        # A new automation naming the same segment reuses the cohort, and a deleted one stays deleted.
         second = {**FIXTURES["automations"][0], "id": "a0000000-0000-4000-8000-000000000003", "name": "Copy"}
         third = {**FIXTURES["automations"][0], "id": "a0000000-0000-4000-8000-000000000004", "name": "Another copy"}
         self.resend.data = {**self.resend.data, "automations": [*self.resend.data["automations"], second]}
@@ -701,7 +697,6 @@ class TestResendImport(BaseTest):
 
             assert steps() == [(4, None, None), (2, 4, None)]
 
-            # The next attempt read the first half in a minute, so the other half should take one too.
             edit_progress(
                 lambda progress: progress.update(
                     reading_since={"at": (timezone.now() - timedelta(minutes=1)).isoformat(), "processed": 0}
@@ -709,7 +704,6 @@ class TestResendImport(BaseTest):
             )
             assert steps() == [(4, None, None), (2, 4, 60)]
 
-            # A worker from before this field existed still shows the total, with no time left.
             edit_progress(lambda progress: progress.pop("reading_since"))
             assert steps() == [(4, None, None), (2, 4, None)]
 
@@ -760,7 +754,6 @@ class TestResendContacts(ClickhouseTestMixin, BaseTest):
     def test_an_opt_out_reaches_the_spelling_the_matched_person_has(self) -> None:
         _create_person(team=self.team, distinct_ids=["user-hal"], properties={"email": "Happy@Example.com"})
         flush_persons_and_events()
-        # Stored by an earlier import under the provider's spelling.
         MessageRecipientPreference.objects.create(
             team_id=self.team.id, identifier="happy@example.com", preferences={"$all": "OPTED_OUT"}
         )
@@ -772,7 +765,6 @@ class TestResendContacts(ClickhouseTestMixin, BaseTest):
             stored_before_the_opt_out.append(not carried.exists())
             self.people.stored[key] = content
 
-        # Storing a list is slow, and a preference written before it stays locked until the save commits.
         self.people.storage.write.side_effect = write
         run = runs.start_run(self.team.id, "resend", [*OPT_OUT_STEPS, "contacts"], API_KEY, self.user.id)
         with self.captureOnCommitCallbacks(execute=True):
@@ -816,7 +808,6 @@ class TestResendContacts(ClickhouseTestMixin, BaseTest):
 
         sent = [(event["distinct_id"], event["properties"]) for event in self.people.events]
         if defined:
-            # The identity and $ names stay out, and a property with no value adds nothing.
             assert sent == [
                 (
                     "user-hal",
@@ -888,7 +879,6 @@ class TestResendContacts(ClickhouseTestMixin, BaseTest):
         )
 
         contacts_before = _import_contacts()
-        # Storage fails during the first sweep, and the next hourly sweep deletes the contacts.
         with (
             patch.object(self.people.storage, "delete_objects", side_effect=ConnectionError("storage is down")),
             patch("products.messaging.backend.provider_imports.runs.report_user_action") as report,
@@ -942,7 +932,6 @@ class TestResendContacts(ClickhouseTestMixin, BaseTest):
             return save(context, everyone, segments, *args)
 
         def get(url: str, params: dict | None = None, **kwargs: Any) -> Any:
-            # The contact joins after the contact list was read, and unsubscribes too.
             self.resend.data["contacts"] = [*listed, late] if "/segments/" in url else listed
             return FakeResend.get(self.resend, url, params=params, **kwargs)
 
@@ -1047,7 +1036,6 @@ class TestResendContacts(ClickhouseTestMixin, BaseTest):
         Cohort.objects.create(
             team_id=self.team.id, name="Resend contacts", description="Imported from Resend contacts.", deleted=True
         )
-        # Stored by an earlier import under another spelling of a Resend contact's address.
         MessageRecipientPreference.objects.create(
             team_id=self.team.id, identifier="HAPPY@example.com", preferences={"$all": "OPTED_OUT"}
         )
@@ -1078,7 +1066,6 @@ class TestResendContacts(ClickhouseTestMixin, BaseTest):
                 "with_new_people",
                 [*OPT_OUT_STEPS, "contacts", "new_people", "automations"],
                 [("unsubscribed@example.com", False), ("left-a-topic@example.com", True), ("user-hal", True)],
-                # The people import only takes addresses Django validates, which leaves out Björk's.
                 {
                     "people_to_send": 3,
                     "people": 3,
@@ -1147,13 +1134,10 @@ class TestResendContacts(ClickhouseTestMixin, BaseTest):
             for step in run.steps:
                 runs.run_step(self.team.id, run.id, step, attempt=1)
         run.refresh_from_db()
-        # The workflow sends the stored list once the step completes. A contact who unsubscribed becomes a person but
-        # stays out of the cohort.
         plan, segment_plan = run.progress["contacts"]["people_imports"]
         people = self.people.people(plan)
         segment_people = self.people.people(segment_plan)
         assert "people" not in run.progress["contacts"]["counts"]
-        # Sends the list the way the workflow does, and records what capture took.
         self.people.capture_refuses = capture_refuses
         try:
             sent = import_contact_chunk(
@@ -1198,7 +1182,6 @@ class TestResendContacts(ClickhouseTestMixin, BaseTest):
         } <= set(notes)
         segment_cohorts = Cohort.objects.filter(team_id=self.team.id, description="Imported from Resend segment seg-1.")
         assert segment_cohorts.count() == 1
-        # The segment's list only sets its cohort's members, so its contacts' events go out once, with the list above.
         assert (segment_plan["cohort_id"], segment_plan["send_events"]) == (segment_cohorts.get().id, False)
         assert [person["distinct_id"] for person in segment_people] == ["user-hal"]
         workflow = get_workflow(
@@ -1439,7 +1422,6 @@ class TestResendClientPace(SimpleTestCase):
             batches = resend_client.read_ahead(client, pages, partial(resend._read_page_properties, client))
             next(batches)
             assert second_page_started.wait(timeout=5)
-            # What a failed save does: the step stops taking pages.
             batches.close()
 
         assert len([url for url in reads if "/contacts/p1-" in url]) < 10
@@ -1458,7 +1440,6 @@ class TestResendClientPace(SimpleTestCase):
             client = resend_client.ResendClient(API_KEY)
             batches = resend_client.read_ahead(client, pages(), lambda page: None)
             next(batches)
-            # A save that takes much longer than reading may run ahead.
             threading.Event().wait(1.5)
             read_during_save = len(taken)
             batches.close()
@@ -1500,7 +1481,6 @@ class TestResendClientPace(SimpleTestCase):
 
 class TestResendImportBudget(SimpleTestCase):
     def test_the_largest_account_finishes_the_steps_that_read_contacts_one_at_a_time(self) -> None:
-        # Resend returns a contact's topics and properties only one contact per request.
         per_scan = timedelta(seconds=contacts.MAX_CONTACT_MEMBERSHIPS / resend_client.REQUESTS_PER_SECOND)
         scans = ["topic_opt_outs", "contact_properties"]
 

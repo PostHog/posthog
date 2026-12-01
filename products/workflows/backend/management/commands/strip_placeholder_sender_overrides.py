@@ -10,10 +10,6 @@ from products.workflows.backend.models.hog_flow.hog_flow import HogFlow
 
 logger = logging.getLogger(__name__)
 
-# The email step's sender picker persisted this fallback into from.email on every sender pick
-# between Aug 2025 (#35984) and June 2026 (#60438). The value was inert until #83059 made
-# from.email load-bearing; #84891 made the send path tolerate it. This removes the stored value
-# so the tolerate-and-warn fallback stops firing and the field again means "the author set this".
 PLACEHOLDER_SENDER = "default@example.com"
 
 
@@ -75,13 +71,6 @@ class Command(BaseCommand):
                 overrides_stripped += live_stripped + draft_stripped
                 continue
 
-            # Re-read the row under a lock and strip that value, not the one the scan saw. A
-            # customer saving the workflow between the scan and this write would otherwise have
-            # their edit overwritten by the stale blob this command is holding - the same lost
-            # write rewrite_email_asset_url and the API save paths guard against. One failed row
-            # (a lock timeout, a Redis blip on the reload publish) must not abandon the rest of
-            # the sweep: each row commits on its own and the command is idempotent, so a rerun
-            # recovers the failed ones.
             try:
                 with transaction.atomic():
                     locked = HogFlow.objects.select_for_update().get(pk=flow.pk)
@@ -95,9 +84,6 @@ class Command(BaseCommand):
 
                     update_fields: list[str] = []
                     if live_stripped:
-                        # updated_at is auto_now, so listing it is enough. Bumping it lets the
-                        # editor's stale-write fence reject a tab opened before the cleanup, which
-                        # still holds the placeholder and would otherwise save it straight back.
                         update_fields += ["actions", "updated_at"]
                     if draft_stripped:
                         locked.draft_updated_at = timezone.now()

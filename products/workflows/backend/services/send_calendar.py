@@ -21,9 +21,7 @@ from products.workflows.backend.services.hog_flow_schedules import list_open_sch
 if TYPE_CHECKING:
     from products.access_control.backend.facade.user_access_control import UserAccessControl
 
-# A project with more workflows on the calendar shows the most recently updated ones.
 SEND_CALENDAR_FLOW_LIMIT: Final = 500
-# A month grid shows at most six weeks. The cap bounds how many runs one request reads.
 SEND_CALENDAR_MAX_RANGE_DAYS: Final = 92
 
 TRANSACTIONAL_CATEGORY_TYPE: Final = "transactional"
@@ -60,8 +58,6 @@ def list_send_calendar_flows(
         )
         .filter(Q(id__in=open_schedules.values("hog_flow_id")) | Q(id__in=runs_in_range.values("hog_flow_id")))
         .filter(Q() if workflow_ids is None else Q(id__in=workflow_ids))
-        # The card reads a few keys of the first email step and the trigger. Postgres extracts them, so the
-        # full step configuration, which holds the email body, never leaves the database.
         .alias(
             _email_step=models.Func(
                 F("actions"),

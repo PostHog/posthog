@@ -186,7 +186,6 @@ class TestWorkflowDataSuggestions(ClickhouseTestMixin, APIBaseTest):
 
     def _list(self, refresh: bool = False) -> dict:
         url = f"/api/projects/{self.team.id}/workflow_data_suggestions/"
-        # Celery runs eagerly in tests, so the run that generate starts has finished when it returns.
         started = self.client.post(f"{url}generate/", {"refresh": refresh}, format="json")
         assert started.status_code == 200, started.json()
         response = self.client.get(f"{url}current/")
@@ -210,7 +209,6 @@ class TestWorkflowDataSuggestions(ClickhouseTestMixin, APIBaseTest):
         Integration.objects.create(team=self.team, kind="email", config={"email": "hi@example.com", "verified": True})
         cached = self._list()
         assert cached["suggestions"] == body["suggestions"]
-        # The flag is read on every call, so a sender verified after the cards were cached shows up right away.
         assert cached["email_sender_ready"] is True
         assert suggest_ideas.call_count == 1
 
@@ -302,7 +300,6 @@ class TestWorkflowDataSuggestions(ClickhouseTestMixin, APIBaseTest):
 
     @patch(f"{EVENT_VOLUME}.estimated_weekly_events", return_value=2 * FULL_SCAN_MAX_WEEKLY_EVENTS)
     def test_large_teams_get_sampled_counts_scaled_back_up(self, _estimate: MagicMock) -> None:
-        # A half sample keeps rows by a hash of the distinct ID, which keeps buyer-in and drops buyer-out.
         for distinct_id, count in [("buyer-in", 5), ("buyer-out", 2)]:
             for _ in range(count):
                 _create_event(team=self.team, event="order placed", distinct_id=distinct_id)
@@ -587,7 +584,6 @@ class TestWorkflowDataSuggestions(ClickhouseTestMixin, APIBaseTest):
         ]
 
         def plan(*, context: StepsContext, **_: object) -> PlannedWorkflow:
-            # The later event fails, and the draft already saved for the first one must still be returned.
             if context.idea.trigger_event == "trial_started":
                 raise RuntimeError("planner timed out")
             return PlannedWorkflow(first_step="welcome", steps=[_email_step("welcome", "Welcome")])
@@ -733,9 +729,7 @@ class TestWorkflowDataSuggestions(ClickhouseTestMixin, APIBaseTest):
         assert built is not None
 
         branch = next(action for action in built.workflow["actions"] if action["type"] == "conditional_branch")
-        # The editor's schema rejects null filters, so a suggested branch must look like one added by hand.
         assert branch["config"]["conditions"] == [{"filters": {}, "name": "Is on a paid plan"}]
-        # The draft check compiles the empty condition, which must still count as unset.
         assert validated_draft(self.team, built.workflow, EventSource.WEB) is not None
         assert [item.field for item in missing_inputs(built.workflow, {})] == ["Condition: Is on a paid plan"]
 
@@ -927,10 +921,8 @@ class TestWorkflowDataSuggestions(ClickhouseTestMixin, APIBaseTest):
             build_url, {"suggestion_id": suggestion_id, "save_draft": True}, format="json", headers=auth
         )
 
-        # The webhook URL stays blank, which the web editor saves as a draft and an API client's create rejects.
         assert web.json()["status"] == "ready"
         assert api.json()["status"] == "failed"
-        # Saving keeps the blank and lists it, so an agent can ask the user for it.
         draft = HogFlow.objects.get(team=self.team, id=saved.json()["workflow_id"])
         assert draft.status == "draft"
         notify = next(action["id"] for action in draft.actions if action["type"] == "function")
@@ -952,7 +944,6 @@ class TestWorkflowDataSuggestions(ClickhouseTestMixin, APIBaseTest):
         built = cache.get(_build_key(self.team.id, suggestion_id, caller))
         assert built["status"] == "ready"
         assert HogFlow.objects.filter(team=self.team, id=built["workflow_id"], status="draft").exists()
-        # The project has no sender, so the agent learns it must add one before it can fill the field.
         assert [item["field"] for item in built["missing_inputs"]] == [NO_SENDER_FIELD]
 
     @patch(f"{SERVICE}.plan_steps")
@@ -982,7 +973,6 @@ class TestWorkflowDataSuggestions(ClickhouseTestMixin, APIBaseTest):
         self.client.force_login(User.objects.create_and_join(self.organization, "other@example.com", None))
         theirs = self.client.post(build_url, build, format="json").json()
 
-        # A saved draft can carry access restrictions, so one editor never receives another editor's draft.
         assert theirs["workflow_id"] != mine["workflow_id"]
 
     def test_a_filled_secret_counts_as_set_without_returning_its_value(self) -> None:

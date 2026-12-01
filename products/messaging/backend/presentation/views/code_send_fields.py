@@ -226,7 +226,6 @@ class AttachmentSize:
 
 
 def attachment_size(body: Any) -> AttachmentSize:
-    # A form body spreads each file over keys such as `attachments[0]sha256`, so its files can't be counted from it.
     if not isinstance(body, Mapping) or html.is_html_input(body):
         return AttachmentSize(count=None, bytes=None)
     attachments = body.get("attachments")
@@ -234,7 +233,6 @@ def attachment_size(body: Any) -> AttachmentSize:
         return AttachmentSize(count=0, bytes=0)
     if not isinstance(attachments, list):
         return AttachmentSize(count=None, bytes=None)
-    # Only the CDP service knows the sizes of uploaded files, so its answer to the send fills in the bytes.
     return AttachmentSize(count=len(attachments), bytes=None)
 
 
@@ -364,7 +362,6 @@ def template_send_refusal(field: str) -> serializers.ValidationError:
     )
 
 
-# An SDK tells these refusals apart by their code. Any other refusal of these fields answers `invalid_request`.
 _OWN_CODES = frozenset(
     {
         "too_many_attachments",

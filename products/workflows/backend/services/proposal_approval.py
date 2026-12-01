@@ -46,7 +46,6 @@ def approve_proposal(
     `workflow_team_id` the workflow row. `check_runnable` receives the merged content and raises when
     the graph could not run."""
     with transaction.atomic():
-        # The row lock serializes concurrent approvals; the second sees what the first wrote.
         locked = HogFlow.objects.select_for_update().get(pk=hog_flow_id, team_id=workflow_team_id)
         proposal = get_proposal(team_id=team_id, hog_flow_id=locked.id, proposal_id=proposal_id)
         if proposal is None:
@@ -66,19 +65,13 @@ def approve_proposal(
         ):
             raise WorkflowDraftChanged()
         previous = field_values(locked)
-        # The draft is a full snapshot (live plus what the suggestion changes), so publish stays
-        # a plain copy. A field the suggestion merely echoed is not staged, since writing it back
-        # would undo a later edit the conflict check let through.
         merged = merge_proposal_content(snapshot_flow_content(locked), staged.changes)
-        # Create validated the merge against the graph as it was then; it can have moved since.
         check_runnable(merged)
         locked.draft = merged
         locked.draft_updated_at = timezone.now()
-        # Proposal content carries no secrets, so the draft re-attaches them from live on publish.
         locked.draft_encrypted_inputs = None
         locked.save(update_fields=["draft", "draft_updated_at", "draft_encrypted_inputs"])
 
-        # The new draft replaces what was staged; an earlier approval stays only if the draft still carries it.
         unstage_workflow_proposals(team_id=locked.team_id, hog_flow_id=locked.pk)
 
         locked_proposal = resolve_proposal(

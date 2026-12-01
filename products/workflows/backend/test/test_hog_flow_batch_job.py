@@ -41,7 +41,6 @@ class TestHogFlowBatchJob(TestCase):
         self.user = user
         self.org = org
 
-        # Create a HogFlow for testing
         self.hog_flow = HogFlow.objects.create(
             team=self.team,
             name="Test Flow",
@@ -110,7 +109,6 @@ class TestHogFlowBatchJob(TestCase):
             HogFlowBatchJob.objects.create(team=self.team, hog_flow=self.hog_flow)
 
         assert mock_create_invocation.call_args.kwargs["max_audience_size"] == expected_cap
-        # A timed-out call may still have queued the resolver, so the cap that locks the rate limit stays recorded.
         assert HogFlowBatchJob.objects.get(hog_flow=self.hog_flow).max_audience_size == expected_cap
 
     @patch(
@@ -120,7 +118,6 @@ class TestHogFlowBatchJob(TestCase):
         HogFlowBatchJob.objects.create(team=self.team, hog_flow=self.hog_flow)
 
         delete_team_records([self.team.id])
-        # Deferred foreign keys fail at COMMIT, which a TestCase never reaches.
         connection.check_constraints()
 
         assert not Team.objects.filter(id=self.team.id).exists()
@@ -129,7 +126,6 @@ class TestHogFlowBatchJob(TestCase):
         [
             ("single_realtime_cohort", "realtime", None, True),
             ("realtime_cohort_with_another_condition", "realtime", "with_property", False),
-            # Postgres membership can't exclude test accounts, so that audience keeps the Django query.
             ("realtime_cohort_with_test_account_filter", "realtime", "test_accounts", False),
             ("non_realtime_cohort", "not_realtime", None, False),
         ]
@@ -209,7 +205,6 @@ class TestHogFlowBatchJob(TestCase):
     @parameterized.expand(
         [
             ("persons_audience", {"audience_type": "persons"}, True),
-            # Account audiences and realtime cohorts keep their own paging paths.
             ("accounts_audience", {"audience_type": "accounts"}, False),
         ]
     )
@@ -241,7 +236,6 @@ class TestHogFlowBatchJob(TestCase):
     @parameterized.expand(
         [
             ("published", None),
-            # The send is already accepted, so a broker failure must not fail the request.
             ("publish_fails", ConnectionError("broker unavailable")),
         ]
     )
@@ -267,24 +261,18 @@ class TestHogFlowBatchJob(TestCase):
             "team_id": self.team.pk,
             "wait_until": (job.created_at + REALTIME_COHORT_WAIT_LIMIT).isoformat(),
         }
-        # A cohort that finished between the readiness check and the park still wakes the run.
         mock_resume_task.assert_called_once_with(self.team.pk, cohort.pk)
 
     @parameterized.expand(
         [
             ("resumed", "calculated", 200, "resumed", "queued", True, False),
-            # A second wake of the same run is a no-op on the CDP side.
             ("already_resumed", "calculated", 200, "already_resumed", "queued", True, False),
             ("still_calculating", "calculating", 200, "resumed", "waiting", False, False),
-            # The stamps are set, but the pipeline doesn't keep the membership current for this team.
             ("team_off_realtime_allowlist", "off_allowlist", 200, "resumed", "waiting", False, False),
-            # A running resolver can still need the wake, so the task retries.
             ("resolver_running", "calculated", 409, "job_running", "waiting", True, True),
             ("cdp_api_error", "calculated", 503, None, "waiting", True, True),
-            # The resolver already ran, so there is nothing left to wake.
             ("resolver_finished", "calculated", 200, "job_completed", "waiting", True, False),
             ("another_cohort", "another_cohort", 200, "resumed", "waiting", False, False),
-            # The run parked on this cohort, so it resumes even after an edit drops the behavioral filter.
             ("now_property_only", "property_only", 200, "resumed", "queued", True, False),
         ]
     )
@@ -381,7 +369,6 @@ class TestHogFlowBatchJob(TestCase):
         [
             ("rejected", requests.HTTPError("400 Client Error", response=MagicMock(status_code=400)), "failed"),
             ("never_connected", requests.ConnectTimeout("connect timed out"), "failed"),
-            # The request may have reached the CDP API, so a stop must still reach the resolver.
             ("no_response", requests.ReadTimeout("read timed out"), "queued"),
         ]
     )
@@ -416,12 +403,10 @@ class TestHogFlowBatchJob(TestCase):
     )
     @patch("products.workflows.backend.models.hog_flow_batch_job.hog_flow_batch_job.handle_hog_flow_batch_job_created")
     def test_hog_flow_batch_job_created_signal(self, mock_handler, mock_create_invocation):
-        # Disconnect the signal temporarily to test it
 
         post_save.disconnect(handle_hog_flow_batch_job_created, sender=HogFlowBatchJob)
 
         try:
-            # Reconnect with our mock
             post_save.connect(mock_handler, sender=HogFlowBatchJob)
 
             batch_job = HogFlowBatchJob.objects.create(team=self.team, hog_flow=self.hog_flow, variables=[])
@@ -432,7 +417,6 @@ class TestHogFlowBatchJob(TestCase):
             assert call_kwargs["instance"] == batch_job
             assert call_kwargs["created"] is True
         finally:
-            # Reconnect the original signal
             post_save.disconnect(mock_handler, sender=HogFlowBatchJob)
             post_save.connect(handle_hog_flow_batch_job_created, sender=HogFlowBatchJob)
 

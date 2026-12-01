@@ -32,7 +32,6 @@ DOWNLOAD_ATTEMPTS = 3
 DOWNLOAD_TIMEOUT_SECONDS = 30
 DOWNLOAD_CHUNK_BYTES = 64 * 1024
 MAX_DOWNLOAD_BYTES = 500 * 1024 * 1024
-# Each read of a download has its own timeout, so a server that trickles bytes needs a total limit too.
 MAX_DOWNLOAD_SECONDS = 30 * 60
 USER_AGENT = "posthog-messaging-import/1.0"
 SEGMENT_COLUMN_PREFIX = "_segment:"
@@ -44,7 +43,6 @@ UNVERIFIABLE_MESSAGE = (
 )
 FIELD_TOO_LARGE_MESSAGE = "A value in Customer.io's people export is larger than PostHog reads."
 ROW_TOO_LARGE_MESSAGE = "A person in Customer.io's people export has more data than PostHog reads."
-# Customer.io caps a value at 1,000 bytes, so a line this long isn't a person.
 MAX_LINE_CHARS = 4 * 1024 * 1024
 
 
@@ -77,15 +75,12 @@ class PeopleExport:
 @frozen
 class ExportedPerson:
     values: Mapping[str, str]
-    # The segments the person is in, of those the export asked about.
     segment_ids: frozenset[str]
 
 
 @frozen
 class OpenExport:
-    # The workspace the key belongs to. Customer.io names it only in the path of the download link.
     workspace_id: str
-    # The segments the file says who is in.
     segment_ids: frozenset[str]
     people: Iterator[ExportedPerson]
 
@@ -142,7 +137,6 @@ def open_people_export(client: CustomerIOClient, export: PeopleExport) -> Iterat
                 if attempt == DOWNLOAD_ATTEMPTS:
                     raise
                 time.sleep(2**attempt)
-                # A link works for 15 minutes.
                 url = _download_url(client, export.id)
                 continue
             yield _read_file(file, export.total, _workspace_id(url, workspaces))
@@ -164,14 +158,12 @@ def _download_url(client: CustomerIOClient, export_id: int) -> str:
 def _workspace_id(url: str, workspaces: Sequence[Any]) -> str:
     known = {str(workspace["id"]) for workspace in workspaces if isinstance(workspace, dict) and "id" in workspace}
     named = known.intersection(urlsplit(url).path.split("/")) or known
-    # A guess could empty the cohorts of another workspace.
     if len(named) != 1:
         raise ExportError("Customer.io didn't say which workspace the key belongs to.")
     return named.pop()
 
 
 def _save_file(client: CustomerIOClient, url: str, file: IO[bytes]) -> None:
-    # A stand-in for Customer.io in development serves its files from the API's own host.
     local = (settings.DEBUG or settings.TEST) and url.startswith(f"{client.BASE_URL}/")
     try:
         scheme = urlsplit(url).scheme
@@ -182,7 +174,6 @@ def _save_file(client: CustomerIOClient, url: str, file: IO[bytes]) -> None:
     deadline = time.monotonic() + MAX_DOWNLOAD_SECONDS
     digest = hashlib.md5(usedforsecurity=False)
     size = 0
-    # The link itself grants access to everyone's data, so no message or chained exception holds it.
     try:
         with requests.Session() if local else pinned_session(url) as session:
             with session.get(
@@ -198,8 +189,6 @@ def _save_file(client: CustomerIOClient, url: str, file: IO[bytes]) -> None:
                     raise ExportGone(f"Customer.io's people export returned HTTP {response.status_code}.")
                 if response.headers.get("Content-Encoding", "identity") != "identity":
                     raise ExportGone(UNREADABLE_MESSAGE)
-                # The bytes as sent, because requests doesn't notice a body that ends before its stated length, and
-                # read1 returns what has arrived, so a server that trickles bytes still meets the deadline.
                 while chunk := response.raw._original_response.read1(DOWNLOAD_CHUNK_BYTES):
                     size += len(chunk)
                     if size > MAX_DOWNLOAD_BYTES:
@@ -215,7 +204,6 @@ def _save_file(client: CustomerIOClient, url: str, file: IO[bytes]) -> None:
     except (requests.RequestException, http.client.HTTPException, OSError) as e:
         raise DownloadFailed(f"Couldn't download Customer.io's people export ({type(e).__name__}).") from None
     if not stated.isdigit() and not expected_digest:
-        # A file cut inside its last value still parses, so only its size or checksum shows it's whole.
         raise ExportError(UNVERIFIABLE_MESSAGE)
     if (stated.isdigit() and size != int(stated)) or (expected_digest and digest.digest() != expected_digest):
         raise DownloadFailed(INCOMPLETE_MESSAGE)
@@ -283,7 +271,6 @@ def _bounded_lines(text: IO[str]) -> Iterator[str]:
 
 
 def _unreadable(error: Exception) -> ExportError:
-    # Every new export holds the same value, so a value past the csv module's field limit isn't retried.
     if isinstance(error, csv.Error) and "field limit" in str(error):
         return ExportTooLarge(FIELD_TOO_LARGE_MESSAGE)
     return ExportGone(UNREADABLE_MESSAGE)

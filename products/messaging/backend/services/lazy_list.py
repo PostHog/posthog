@@ -21,7 +21,6 @@ class LazyList(Sequence[_Contract]):
         return self._queryset.count()
 
     def __iter__(self) -> Iterator[_Contract]:
-        # Explicit: the Sequence mixin would iterate by index, one query per row.
         return (self._to_contract(row) for row in self._queryset)
 
     @overload

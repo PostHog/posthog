@@ -31,32 +31,20 @@ from products.workflows.backend.facade.service_jwt import WORKFLOW_CLASSIFY_PURP
 
 logger = structlog.get_logger(__name__)
 
-# The CDP worker waits inline for the answer, so a slow gateway must not hold its consumer loop for long.
-# Keep it below CLASSIFY_TIMEOUT_MS in nodejs/src/cdp/async-functions/classify.ts so the worker receives the 503.
 TIMEOUT_SECONDS = 5.0
 _QUESTION_ID = "category"
 MAX_CATEGORIES = MAX_OPTIONS_PER_QUESTION
 MAX_CATEGORY_NAME_LENGTH = 100
-# Same state limit as the ml_inference decide API, which asks the same model.
-# Keep it equal to MAX_CONTEXT_CHARS in nodejs/src/cdp/async-functions/classify.ts.
 MAX_CONTEXT_CHARS = 65_536
-# DecisionRequest validation fails on JSON nested about 255 levels deep, and its error text repeats the
-# whole context into logs and exception reporting. A small payload can reach that depth, so cap it first.
-# Keep it equal to MAX_CONTEXT_DEPTH in nodejs/src/cdp/async-functions/classify.ts.
 MAX_CONTEXT_DEPTH = 100
 
 
-# The models an author can pick for the step, keyed by the value the step stores. A new entry needs the AI gateway
-# to route the model on /v1/systemone, and the vendor's data processing must be covered for customer context.
 class ClassificationModel(models.TextChoices):
     JEV = "jev", "Jev"
-    # Hidden until OpenAI's processing of workflow context is signed off. Enable it with the template choice.
-    # GPT_6_LUNA = "gpt-6-luna", "GPT-6 Luna"
 
 
 CLASSIFICATION_MODELS: dict[str, str] = {
     ClassificationModel.JEV: DEFAULT_DECISION_MODEL,
-    # ClassificationModel.GPT_6_LUNA: "openai/gpt-6-luna",
 }
 
 
@@ -181,7 +169,6 @@ class WorkflowClassificationViewSet(viewsets.GenericViewSet):
                 status.HTTP_403_FORBIDDEN,
             )
 
-        # The facade pulls the LLM SDKs through the gateway client, which must stay out of Django startup.
         from posthog.llm.gateway_client import GatewayNotConfiguredError  # noqa: PLC0415
 
         from products.ml_inference.backend.facade import api as decisions_api  # noqa: PLC0415
@@ -200,7 +187,6 @@ class WorkflowClassificationViewSet(viewsets.GenericViewSet):
                     model=CLASSIFICATION_MODELS[data["model"] or ClassificationModel.JEV],
                     ai_product="workflows",
                     properties={"hog_flow_id": str(cast(dict[str, Any], request.auth)["hog_flow_id"])},
-                    # The context carries person and event data, which must stay out of the internal AI observability project.
                     privacy_mode=True,
                 ),
                 timeout_seconds=TIMEOUT_SECONDS,
@@ -211,7 +197,6 @@ class WorkflowClassificationViewSet(viewsets.GenericViewSet):
             logger.warning("workflow_classification_unreachable", team_id=team.id)
             return _error("The model is busy or unreachable. Retry later.", status.HTTP_503_SERVICE_UNAVAILABLE)
         except DecisionGatewayError as error:
-            # Only the status is logged: the gateway's body can echo the context.
             logger.warning("workflow_classification_failed", team_id=team.id, status_code=error.status_code)
             if error.status_code == 429 or error.status_code >= 500:
                 return _error("The model is busy or unreachable. Retry later.", status.HTTP_503_SERVICE_UNAVAILABLE)

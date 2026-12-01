@@ -50,7 +50,6 @@ def import_content(
     fetch_notes: dict[str, tuple[ImportNote, ...]] = {}
     fetched = False
 
-    # An automation the import will leave unchanged needs no content, so it costs no reads.
     missing = {
         id(source)
         for source in sources
@@ -117,7 +116,6 @@ def transactional_import_options(team_id: int, deadline: float) -> ImportOptions
         identities = api.sender_identities()
         snippets = api.snippets()
     except CustomerioApiError as error:
-        # Without the identities, a message that names its sender by id would send from the default sender.
         logger.info("workflows.import.customerio_lookup_failed", team_id=team_id, status=error.status)
         return None
     return ImportOptions(
@@ -145,7 +143,6 @@ def _with_fetched_templates(source: CampaignSource, app_actions: list[dict[str, 
     """
     by_id: dict[str, dict[str, Any]] = {}
     for message in app_actions:
-        # A translation can come with its default message's id, and the default has no language.
         key = str(message.get("id"))
         if key not in by_id or (by_id[key].get("language") and not message.get("language")):
             by_id[key] = message
@@ -235,7 +232,6 @@ def _team_senders(team_id: int, verified_only: bool = False) -> dict[str, Import
 
 
 def _topic_categories(team_id: int) -> dict[str, ImportCategory]:
-    # The opt-out import keys each category `customerio_<topic identifier>`, and the identifier is `topic_<id>`.
     categories: dict[str, ImportCategory] = {}
     for category in list_categories(team_id):
         if category.deleted or not category.key.startswith("customerio_topic_"):

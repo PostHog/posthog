@@ -56,11 +56,10 @@ class TestMessagePreferences(BaseTest):
 
     def test_duplicate_recipient_preference(self):
         MessageRecipientPreference.objects.create(team=self.team, identifier="test3@example.com", preferences={})
-        with self.assertRaises(IntegrityError):  # Django will raise IntegrityError
+        with self.assertRaises(IntegrityError):
             MessageRecipientPreference.objects.create(team=self.team, identifier="test3@example.com", preferences={})
 
     def test_set_preference(self):
-        # Test setting a new preference
         recipient = MessageRecipientPreference.objects.create(
             team=self.team, identifier="test4@example.com", preferences={}
         )
@@ -68,7 +67,6 @@ class TestMessagePreferences(BaseTest):
         recipient.set_preference(self.category.id, PreferenceStatus.OPTED_IN)
         self.assertEqual(recipient.get_preference(self.category.id), PreferenceStatus.OPTED_IN)
 
-        # Test updating existing preference
         recipient.set_preference(self.category.id, PreferenceStatus.OPTED_OUT)
         self.assertEqual(recipient.get_preference(self.category.id), PreferenceStatus.OPTED_OUT)
 
@@ -89,10 +87,8 @@ class TestMessagePreferences(BaseTest):
             team=self.team, identifier="test5@example.com", preferences={}
         )
 
-        # Test non-existent preference
         self.assertEqual(recipient.get_preference(str(uuid.uuid4())), PreferenceStatus.NO_PREFERENCE)
 
-        # Test existing preference
         recipient.set_preference(self.category.id, PreferenceStatus.OPTED_IN)
         self.assertEqual(recipient.get_preference(self.category.id), PreferenceStatus.OPTED_IN)
 
@@ -101,7 +97,6 @@ class TestMessagePreferences(BaseTest):
             team=self.team, identifier="test6@example.com", preferences={}
         )
 
-        # Set multiple preferences
         category2 = MessageCategory.objects.create(
             team=self.team, key="product_updates_2", name="Product Updates 2", description="Product release notes 2"
         )
@@ -109,12 +104,10 @@ class TestMessagePreferences(BaseTest):
         recipient.set_preference(self.category.id, PreferenceStatus.OPTED_IN)
         recipient.set_preference(category2.id, PreferenceStatus.OPTED_OUT)
 
-        # Test get_all_preferences method (returns dict of UUID to PreferenceStatus)
         preferences = recipient.get_all_preferences()
         self.assertEqual(preferences[str(self.category.id)], PreferenceStatus.OPTED_IN)
         self.assertEqual(preferences[str(category2.id)], PreferenceStatus.OPTED_OUT)
 
-        # Test get_all_preference method (also returns dict of UUID to PreferenceStatus)
         all_preferences = recipient.get_all_preferences()
         self.assertEqual(all_preferences[str(self.category.id)], PreferenceStatus.OPTED_IN)
         self.assertEqual(all_preferences[str(category2.id)], PreferenceStatus.OPTED_OUT)
@@ -124,6 +117,5 @@ class TestMessagePreferences(BaseTest):
             team=self.team, identifier="test_validation@example.com", preferences={}
         )
 
-        # Test that only PreferenceStatus enum values are accepted
         with self.assertRaises(ValueError):
             recipient.set_preference(self.category.id, "INVALID_STATUS")  # type: ignore[arg-type]

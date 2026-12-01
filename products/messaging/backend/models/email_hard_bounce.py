@@ -2,7 +2,6 @@ from datetime import timedelta
 
 from django.db import models
 
-# The Node `EmailSuppressionService` holds a global entry for at most this long after its last bounce.
 GLOBAL_HARD_BOUNCE_MAX_HOLD = timedelta(days=14)
 GLOBAL_HARD_BOUNCE_COPY_DIAGNOSTIC = "This address doesn't exist. An earlier email to it hard-bounced."
 
@@ -21,11 +20,9 @@ class EmailHardBounce(models.Model):
     The table has no team_id because the fact belongs to the address, not to a team.
     """
 
-    # Lower-cased recipient email address.
     email = models.CharField(max_length=512, primary_key=True)
     first_bounced_at = models.DateTimeField()
     last_bounced_at = models.DateTimeField()
-    # The newest successful delivery to the address. A bounce older than it, processed late, does not block the address.
     last_delivered_at = models.DateTimeField(null=True)
 
     class Meta:

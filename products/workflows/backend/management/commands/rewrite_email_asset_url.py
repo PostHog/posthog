@@ -68,8 +68,6 @@ class Command(BaseCommand):
 
         team_ids: list[int] | None = options.get("team_id")
         all_teams: bool = options["all_teams"]
-        # Team scope is opt-in in both directions: an asset URL is shared across teams, so a run
-        # that forgets --team-id would silently rewrite every customer's workflows.
         if not team_ids and not all_teams:
             raise CommandError("Pass --team-id <id> [<id> ...], or --all-teams to rewrite every team")
         if team_ids and all_teams:
@@ -77,15 +75,11 @@ class Command(BaseCommand):
 
         if from_url == to_url:
             raise CommandError("--from-url and --to-url are identical")
-        # A from-url contained in the to-url would match its own replacement, so a second run would
-        # keep nesting it. Refuse rather than produce a mangled URL on a re-run.
         if from_url in to_url:
             raise CommandError("--from-url must not be a substring of --to-url (the rewrite would not be idempotent)")
         unknown = set(targets) - set(TARGETS)
         if unknown:
             raise CommandError(f"Unknown target(s): {', '.join(sorted(unknown))}. Valid: {', '.join(TARGETS)}")
-        # 0 makes range() raise mid-run and a negative step yields no batches at all, which reads as
-        # a clean "nothing to do" while every matched row keeps the old URL.
         if options["batch_size"] < 1:
             raise CommandError("--batch-size must be 1 or more")
 
@@ -109,8 +103,6 @@ class Command(BaseCommand):
         )
         self.stdout.write(self.style.SUCCESS(summary) if not totals.errors else self.style.ERROR(summary))
 
-        # Exit non-zero on a partial run. Rows that failed still carry the old URL, and a caller that
-        # only reads the exit code would otherwise treat the rewrite as complete.
         if totals.errors:
             raise CommandError(f"{totals.errors} row(s) failed to rewrite - see the errors above and re-run")
 

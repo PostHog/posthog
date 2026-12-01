@@ -42,7 +42,6 @@ IMPORT_STEP_STATUS_CHOICES: list[tuple[str, str]] = [(value, str(label)) for val
 
 TEMPLATE_IMAGES_FLAG = "workflows-import-template-images"
 
-# Steps that write people and cohorts, so starting one needs the rights the people upload needs.
 CONTACT_STEPS = frozenset({"contacts", NEW_PEOPLE_STEP, "contact_properties"})
 
 
@@ -88,7 +87,6 @@ class ImportProviderOption:
     label: str
     steps: tuple[ImportStepOption, ...]
     retains_credentials: bool
-    # Copy about the key, not the key, but the secret field check reads the names.
     api_key_label: str = field(repr=False)
     api_key_help: str = field(repr=False)
     api_key_url: str | None = field(repr=False)
@@ -123,7 +121,6 @@ class ImportStepProgress:
     last_error: str | None
     counts: tuple[ImportStepCount, ...] = ()
     items: tuple[ImportStepItem, ...] = ()
-    # How many warnings and items didn't fit in the run's stored progress.
     warnings_omitted: int = 0
     items_omitted: int = 0
     total: int | None = None
@@ -279,7 +276,6 @@ def _rejection_message(error: Exception) -> str:
 
 
 def _to_state(run: ProviderImportRun, with_items: bool = True) -> ProviderImportRunState:
-    # After a rollback a run can name a provider this deploy lacks; its steps then show only their keys.
     provider = PROVIDERS.get(run.provider)
     specs = {spec.key: spec for spec in provider.steps} if provider else {}
     return ProviderImportRunState(
@@ -353,7 +349,6 @@ def _estimate(
         and not source.get("continued")
     ]
     processed = progress.get("processed", 0)
-    # Contacts added since the earlier step can take the count past it, and then the total says nothing.
     if not totals or processed >= max(totals):
         return _Estimate()
     total = max(totals)

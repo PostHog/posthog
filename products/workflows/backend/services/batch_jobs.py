@@ -83,8 +83,6 @@ def rate_limit_change_unpaces_batch(*, team_id: int, hog_flow_id: UUID, current:
         team_id=team_id, hog_flow_id=hog_flow_id, max_audience_size__gt=resolve_batch_audience_limit(team_id).limit
     ).exists():
         return False
-    # The resolver completes a run once it enqueues the audience, and sends can wait behind delays, so only an
-    # empty queue ends the lock. An unknown count fails closed.
     try:
         response = get_hog_flow_in_flight_count(team_id=team_id, hog_flow_id=str(hog_flow_id))
         response.raise_for_status()
@@ -106,7 +104,6 @@ def get_batch_job(*, team_id: int, batch_job_id: str, hog_flow_id: UUID | None =
     try:
         return to_batch_job(HogFlowBatchJob.objects.get(**lookup))
     except (HogFlowBatchJob.DoesNotExist, DjangoValidationError, ValueError):
-        # DjangoValidationError fires when the id is not a parseable UUID.
         raise WorkflowBatchJobNotFound()
 
 
@@ -121,7 +118,6 @@ def set_batch_job_status(
     jobs = HogFlowBatchJob.objects.filter(id=batch_job_id, team_id=team_id)
     if from_statuses is not None:
         jobs = jobs.filter(status__in=from_statuses)
-    # `.update()` bypasses auto_now, so stamp updated_at explicitly.
     updated = jobs.update(status=status, updated_at=timezone.now())
     if updated and status in TERMINAL_BATCH_JOB_STATES:
         _schedule_audience_snapshot_cleanup(team_id=team_id, batch_job_id=batch_job_id)
@@ -137,7 +133,6 @@ TERMINAL_BATCH_JOB_STATES = {
 
 
 def _schedule_audience_snapshot_cleanup(*, team_id: int, batch_job_id: UUID) -> None:
-    # Only runs that resolved their audience up front have rows to drop.
     if not HogFlowBatchJob.objects.filter(id=batch_job_id, team_id=team_id, audience_status__isnull=False).exists():
         return
     from products.workflows.backend.tasks.batch_jobs import (  # noqa: PLC0415 — the task module imports this service
@@ -148,8 +143,6 @@ def _schedule_audience_snapshot_cleanup(*, team_id: int, batch_job_id: UUID) -> 
 
 
 def filter_by_broadcast_status(queryset: QuerySet[HogFlow], statuses: Collection[str]) -> QuerySet[HogFlow]:
-    # The status a sender sees on a broadcast, derived the way the broadcasts UI derives it: from the
-    # latest run and whether a schedule still has sends to come.
     latest_run_status = (
         HogFlowBatchJob.objects.filter(team_id=OuterRef("team_id"), hog_flow_id=OuterRef("pk"))
         .order_by("-created_at")
@@ -164,7 +157,6 @@ def filter_by_broadcast_status(queryset: QuerySet[HogFlow], statuses: Collection
         ),
     )
     live = Q(status=HogFlow.State.ACTIVE)
-    # Only a wizard launch always leaves a schedule or a run. An opened workflow can wait for an API send.
     nothing_to_come = Q(_latest_run_status__isnull=True, _has_pending_schedule=False)
     unfinished_launch = nothing_to_come & Q(origin_product="broadcasts")
     running = [HogFlowBatchJobState.WAITING, HogFlowBatchJobState.QUEUED, HogFlowBatchJobState.ACTIVE]
@@ -173,7 +165,6 @@ def filter_by_broadcast_status(queryset: QuerySet[HogFlow], statuses: Collection
         "archived": Q(status=HogFlow.State.ARCHIVED),
         "sending": live & Q(_latest_run_status__in=running),
         "sent": live & Q(_latest_run_status=HogFlowBatchJobState.COMPLETED, _has_pending_schedule=False),
-        # Kept apart from failed, because a sender who sees Failed can resend and reach the same people twice.
         "partially_sent": live
         & Q(_latest_run_status=HogFlowBatchJobState.PARTIALLY_FAILED, _has_pending_schedule=False),
         "scheduled": live
@@ -244,13 +235,9 @@ def resume_batch_jobs_waiting_for_cohort(*, team_id: int, cohort_id: int) -> Non
     ).select_related("team", "hog_flow")
     errors: list[Exception] = []
     for job in waiting.iterator(chunk_size=500):
-        # Each ready cohort scans the project's waiting runs, so a run that waits for another cohort is
-        # skipped before any cohort query.
         filters = batch_job_audience_filters(job)
         if str(sole_audience_cohort_id(filters)) != str(cohort_id):
             continue
-        # A cohort edit during this loop clears the readiness stamps, so each run checks a fresh load. The run
-        # parked on this cohort, so an edit that drops its behavioral filters still resumes it once ready.
         fresh_cohort = Cohort.objects.filter(pk=cohort_id, team_id=team_id, deleted=False).first()
         if fresh_cohort is None or not realtime_cohort_is_ready(fresh_cohort):
             continue
@@ -270,7 +257,6 @@ def resume_batch_jobs_waiting_for_cohort(*, team_id: int, cohort_id: int) -> Non
                 status=HogFlowBatchJobState.QUEUED, updated_at=timezone.now()
             )
         elif outcome == "job_running" or response.status_code >= 500:
-            # The resolver is busy or the API failed, so a later attempt can still wake the run.
             errors.append(RuntimeError(f"Batch run {job.id} was not resumed: {outcome}"))
         else:
             logger.warning("realtime_cohort_resume_not_delivered", batch_job_id=str(job.id), outcome=outcome)

@@ -604,7 +604,6 @@ class TestMailgunContacts(ClickhouseTestMixin, _MailgunTestCase):
     def test_members_become_one_person_each_and_only_subscribed_ones_join_a_cohort(self) -> None:
         _create_person(team=self.team, distinct_ids=["user-stays"], properties={"email": "Stays@Example.com"})
         flush_persons_and_events()
-        # More than one page, a member of two lists who left one of them, and names an import may not set.
         self.members["devs@mg.example.com"] += [_member(f"page-{n:03}@example.com") for n in range(150)]
         self.members["devs@mg.example.com"] += [
             _member(
@@ -632,7 +631,6 @@ class TestMailgunContacts(ClickhouseTestMixin, _MailgunTestCase):
             "sub-left@example.com",
         }
         assert {"user-stays", "jose@example.com", "page-149@example.com"} <= set(developers)
-        # No one is subscribed to either of the other lists, and neither has a cohort from an earlier import.
         assert set(lists) == {"Mailgun list members (US, sandbox123.mailgun.example.com)", "Developers (from Mailgun)"}
         properties = self._properties(run)
         assert properties["jose@example.com"] == {
@@ -655,7 +653,6 @@ class TestMailgunContacts(ClickhouseTestMixin, _MailgunTestCase):
         with self.captureOnCommitCallbacks(execute=True):
             for step in CONTACT_RUN[:4]:
                 runs.run_step(self.team.id, run.id, step, attempt=1)
-            # Unsubscribes after the mailing list step read who left.
             self.members["devs@mg.example.com"] = [_member("Stays@example.com", subscribed=False)]
             self.mailgun.data["us"]["lists"][""][0]["members_count"] = 1
             for step in CONTACT_STEPS:
@@ -877,7 +874,6 @@ class TestMailgunContacts(ClickhouseTestMixin, _MailgunTestCase):
                 runs.run_step(self.team.id, failed.id, step, attempt=1)
         runs.finish_run(self.team.id, failed.id)
         self.mailgun.failures = []
-        # Unsubscribes from a domain the failed run already read.
         self.mailgun.data["us"]["unsubscribes"]["mg.example.com"].append(
             {"address": "stays@example.com", "tags": ["*"]}
         )
@@ -892,7 +888,6 @@ class TestMailgunContacts(ClickhouseTestMixin, _MailgunTestCase):
 
         for step in CONTACT_RUN[:4]:
             if step == "unsubscribes":
-                # The start checks that the key can read unsubscribes, and a missing domain passes that check.
                 with self.assertRaises(ImportProviderUnavailable):
                     runs.run_step(self.team.id, run.id, step, attempt=1)
             else:

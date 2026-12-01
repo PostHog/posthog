@@ -93,7 +93,6 @@ class TestBatchAudienceSnapshot(TestCase):
                 resolve_audience_snapshot(
                     team_id=self.team.pk, batch_job_id=str(job.id), dedupe_key=None, max_audience_size=100
                 )
-        # The audience above already left `$host` out, so a later settings change can't change what the run reports.
         self.team.test_account_filters = [
             {"key": "$browser", "type": "event", "value": "Chrome", "operator": "is_not"},
         ]
@@ -118,11 +117,8 @@ class TestBatchAudienceSnapshot(TestCase):
         assert job.audience_size == len(PERSON_IDS)
         assert self._members(job) == PERSON_IDS
         assert mock_query.call_args.kwargs["dedupe_key"] == "email"
-        # One past the cap, so an audience over the cap still trips the resolver's truncation warning.
         assert mock_query.call_args.kwargs["limit"] == 101
-        # The whole audience runs under the long cap, not the interactive one.
         assert mock_query.call_args.kwargs["settings"].max_execution_time == 1200
-        # A query that runs out of time must raise. A cut-short result would store a partial audience as ready.
         assert getattr(mock_query.call_args.kwargs["settings"], "timeout_overflow_mode", None) == "throw"
 
     @parameterized.expand(

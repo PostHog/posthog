@@ -70,8 +70,6 @@ class TestWorkflowEmailPauseAPI(APIBaseTest):
         assert self.flow.email_sending_resumed_at is None
 
     def test_a_normal_update_cannot_clear_a_pause(self):
-        # The resume endpoint is the only way out of a pause. A plain PATCH that sets the fields
-        # back to null would otherwise be a free bypass of the whole feature.
         self._pause(reason="Spam complaints reached 2%.")
 
         response = self.client.patch(

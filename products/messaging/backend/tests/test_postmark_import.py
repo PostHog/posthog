@@ -248,7 +248,6 @@ class TestPostmarkImport(BaseTest):
             "both-streams@example.com": SuppressionSource.BOUNCE,
             "jürgen+🦔@example.com": SuppressionSource.BOUNCE,
             "staging-bounce@example.com": SuppressionSource.BOUNCE,
-            # A complaint on one server and a hard bounce on another: the hard bounce wins.
             "complainer@example.com": SuppressionSource.BOUNCE,
             "tx-complainer@example.com": SuppressionSource.COMPLAINT,
             "tx-manual@example.com": SuppressionSource.MANUAL,

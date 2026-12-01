@@ -46,12 +46,10 @@ from products.messaging.backend.services.transactional_email import make_transac
 logger = structlog.get_logger(__name__)
 
 MAX_HOOK_BODY_BYTES = 256 * 1024
-# The Standard Webhooks spec asks for at least 24 bytes. A shorter key is almost always a truncated paste.
 MIN_SECRET_KEY_BYTES = 24
 SIGNATURE_TOLERANCE_SECONDS = 5 * 60
 LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 SEND_FAILED_MESSAGE = "We couldn't send your email. Try again in a few minutes."
-# Supabase gives up on the hook after 5 seconds, so every send shares this budget and the answer still arrives.
 SEND_BUDGET_SECONDS = 4.0
 MIN_SEND_SECONDS = 0.25
 
@@ -68,7 +66,6 @@ def _signing_key(hook_secret: str) -> bytes | None:
 def _normalized_supabase_url(supabase_url: str) -> str:
     url = supabase_url.strip().rstrip("/")
     parts = urlsplit(url)
-    # A local Supabase stack serves plain http, which only a development instance can reach anyway.
     local_http = settings.DEBUG and parts.scheme == "http" and parts.hostname in LOOPBACK_HOSTS
     if (
         (parts.scheme != "https" and not local_http)
@@ -102,8 +99,6 @@ def get_settings(team_id: int) -> SupabaseAuthEmailSettings:
 
 
 def _sendable_template_ids(team_id: int, template_ids: set[UUID]) -> set[UUID]:
-    # Auth emails carry sign-in codes and reset links. Only a sensitive template keeps them out of stored sends,
-    # and its click events record only the link's site address.
     return set(
         MessageTemplate.objects.filter(
             team_id=team_id,
@@ -181,15 +176,11 @@ def delete_settings(team_id: int) -> SupabaseAuthEmailSettings:
 def create_starter_templates(team_id: int, user_id: int | None) -> SupabaseAuthEmailSettings:
     """Create a transactional template for each core auth email that has none mapped yet, and map it.
     Raises SenderUnavailable when the team has no verified sender."""
-    # One transaction, so a missing sender leaves no half-made templates behind.
     with transaction.atomic():
-        # Locks the config first, so two concurrent calls can't both create a full set of templates.
         SupabaseAuthEmailConfig.objects.for_team(team_id).select_for_update().get_or_create(
             team_id=team_id, defaults={"created_by_id": user_id}
         )
         mapped = get_settings(team_id).templates
-        # A mapping whose template was deleted or stopped being transactional counts as unmapped, so it gets a
-        # starter template instead of failing the whole call.
         sendable = _sendable_template_ids(team_id, set(mapped.values()))
         templates = {action: template_id for action, template_id in mapped.items() if template_id in sendable}
         for action, starter in STARTER_TEMPLATES.items():
@@ -221,7 +212,6 @@ class _HookUser:
 
 @frozen
 class _HookEmailData:
-    # Supabase keeps this id when it retries, but gives every attempt a new `webhook-id`.
     request_id: str
     email_action_type: str
     token: str
@@ -229,9 +219,7 @@ class _HookEmailData:
     token_new: str
     token_hash_new: str
     redirect_to: str
-    # The address a user changed away from, set on the email-changed notification.
     old_email: str
-    # The other details security notifications carry, so a template can say what changed.
     old_phone: str
     provider: str
     factor_type: str
@@ -280,7 +268,6 @@ def _parse_payload(body: bytes) -> tuple[_HookUser, _HookEmailData] | None:
         provider=_str(email_data, "provider"),
         factor_type=_str(email_data, "factor_type"),
     )
-    # A phone-only user adding an email address has no current address yet, only the new one.
     has_recipient = bool(hook_user.email or hook_user.new_email)
     if not hook_email_data.request_id or not hook_user.id or not has_recipient or not hook_email_data.email_action_type:
         return None
@@ -289,16 +276,12 @@ def _parse_payload(body: bytes) -> tuple[_HookUser, _HookEmailData] | None:
 
 def _sends(user: _HookUser, data: _HookEmailData) -> list[_Send]:
     if data.email_action_type == SupabaseEmailActionType.EMAIL_CHANGED_NOTIFICATION:
-        # The alert has to reach the address that was replaced, in case the change was not the owner's.
         return [_Send(to=data.old_email or user.email, token=data.token, token_hash=data.token_hash)]
     if data.email_action_type != SupabaseEmailActionType.EMAIL_CHANGE:
         return [_Send(to=user.email or user.new_email, token=data.token, token_hash=data.token_hash)]
     if data.token_hash_new and not user.email:
-        # Only the new address exists, so it gets its own pair: `token_new` with the plain hash.
         return [_Send(to=user.new_email, token=data.token_new, token_hash=data.token_hash)]
     if data.token_hash_new:
-        # Secure email change sends one email to each address. Supabase keeps the old field names, so the
-        # current address gets the `_new` hash and the new address gets the plain one.
         return [
             _Send(to=user.email, token=data.token, token_hash=data.token_hash_new),
             _Send(to=user.new_email or user.email, token=data.token_new, token_hash=data.token_hash),
@@ -313,7 +296,6 @@ def _sends(user: _HookUser, data: _HookEmailData) -> list[_Send]:
 
 
 def _confirmation_url(supabase_url: str, data: _HookEmailData, token_hash: str) -> str:
-    # Reauthentication has no verify link. The user types the code instead.
     if not token_hash or data.email_action_type == SupabaseEmailActionType.REAUTHENTICATION:
         return ""
     query = urlencode({"token": token_hash, "type": data.email_action_type, "redirect_to": data.redirect_to})
@@ -359,18 +341,13 @@ def handle_send_email_hook(team: Team, body: bytes, headers: Mapping[str, str]) 
 
     action = data.email_action_type
     result = partial(SupabaseHookResult, email_action_type=action)
-    # Confirmation links point at the project's verify endpoint, so without the URL every link would be broken.
     if not config.supabase_url:
         return result(status=400, message=SEND_FAILED_MESSAGE, error_code="project_url_missing")
     template_id = config.templates.get(action)
     if template_id is None:
-        # A missing notification only loses a heads-up, so it must not fail the user's request. A missing auth
-        # email would leave the user without their link or code, so Supabase has to show the failure.
         if action.endswith("_notification"):
             return result(status=200, skipped=True)
         return result(status=400, message=f"No PostHog template is set for the {action} email.")
-    # The template can change after it was mapped. A send through one that is no longer sensitive would store
-    # sign-in codes and reset links.
     if UUID(template_id) not in _sendable_template_ids(team.id, {UUID(template_id)}):
         logger.warning("supabase_auth_email_template_not_sendable", team_id=team.id, email_action_type=action)
         return result(status=400, message=SEND_FAILED_MESSAGE, error_code="template_not_sendable")
@@ -387,18 +364,15 @@ def handle_send_email_hook(team: Team, body: bytes, headers: Mapping[str, str]) 
                 to=send.to,
                 distinct_id=user.id,
                 message_data=_message_data(config, user, data, send),
-                # A retry of the same request never sends an email twice, even when only one of two sends failed.
                 idempotency_key=f"supabase-{data.request_id}-{index}"[:255],
                 timeout=remaining,
             )
-        # Supabase shows `message` to the person signing in, so it never carries the setup advice the errors hold.
         except (QuotaLimited, IdempotencyKeyInFlight) as e:
             return result(status=429, message=SEND_FAILED_MESSAGE, error_code=e.code, sent_count=index)
         except TransactionalEmailError as e:
             logger.warning("supabase_auth_email_rejected", team_id=team.id, error_code=e.code)
             return result(status=400, message=SEND_FAILED_MESSAGE, error_code=e.code, sent_count=index)
         except ObjectDoesNotExist:
-            # The mapped template was deleted after it was mapped.
             logger.warning("supabase_auth_email_template_missing", team_id=team.id, email_action_type=action)
             return result(status=400, message=SEND_FAILED_MESSAGE, error_code="template_missing", sent_count=index)
         except DeliveryUnavailable:

@@ -5,7 +5,6 @@ from products.workflows.backend.facade.enums import EmailDomainSetupRecordStatus
 from products.workflows.backend.services.email_domain_status import build_email_domain_check, build_email_domain_records
 
 MAILDEV_MOCK_DNS_RECORDS: list[EmailDomainDnsRecord] = [
-    # Mock DNS records for email domain setup when using local maildev
     {
         "type": "verification",
         "recordType": "TXT",

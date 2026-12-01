@@ -40,7 +40,6 @@ from products.workflows.backend.facade.testing import create_workflow_for_test
 from products.workflows.backend.facade.transactional_emails import create_code_email_workflow
 from products.workflows.backend.facade.writes import destroy_workflow
 
-# `run_failed` is the failure the whole run writes, which ranks below the email step's own failure.
 RANK = {
     "scheduled": 0,
     "queued": 0,
@@ -113,7 +112,6 @@ class TestTransactionalEmailLog(ClickhouseTestMixin, APIBaseTest):
         )
         rows = [(first, 0, ""), *statuses]
         if keyed and not status_consumer_behind:
-            # Both tables read the same topic, and a keyed id is found through email_status's sort key.
             sync_execute(
                 f"""
                 INSERT INTO {EMAIL_STATUS_DATA_TABLE}
@@ -345,7 +343,6 @@ class TestTransactionalEmailLog(ClickhouseTestMixin, APIBaseTest):
         assert response.status_code == status.HTTP_200_OK, response.json()
         body = response.json()
         assert (body["status"], body["reason"]) == ("failed", "provider_error")
-        # A failed email step also fails its run, and that second failure says less.
         assert [(event["kind"], event["reason"]) for event in body["timeline"]] == [
             ("queued", None),
             ("failed", "provider_error"),
@@ -427,7 +424,6 @@ class TestTransactionalEmailLog(ClickhouseTestMixin, APIBaseTest):
         assert (impact["sent"], impact["untracked"]) == (1, 1)
 
     def test_looks_past_email_status_only_for_a_recent_keyed_send(self, _flag):
-        # Missing from email_status hours after it was queued, a send is gone, not waiting on a lagging consumer.
         message_id = self._send(180, "jane@example.com", [("sent", 1, "")], keyed=True, status_consumer_behind=True)
 
         response = self.client.get(self._url(f"{message_id}/"))
@@ -639,7 +635,6 @@ class TestTransactionalEmailLog(ClickhouseTestMixin, APIBaseTest):
     def test_counts_sends_over_time_in_the_project_timezone_with_the_period_before(self, _flag):
         self.team.timezone = "Europe/Prague"
         self.team.save()
-        # 22:30 UTC on June 12 is already June 13 in Prague.
         self._send(60 * 61 + 30, "late@example.com", [("sent", 1, ""), ("delivered", 2, "")])
         self._send(60 * 26, "a@example.com", [("sent", 1, ""), ("bounced", 2, "hard")])
         self._send(60 * 26, "b@example.com", [("failed", 1, "provider_error")])
@@ -1165,7 +1160,6 @@ class TestTransactionalEmailLog(ClickhouseTestMixin, APIBaseTest):
         self._land("reader", "send-left-out-session", first_send_left_out, at=NOW - timedelta(minutes=15))
         flush_persons_and_events()
 
-        # Every send the cap lets through fits one query, so only the cap can leave a send out.
         with patch.dict(
             CLICKHOUSE_PER_TEAM_QUERY_SETTINGS,
             {str(self.team.id): {"max_query_size": QUERY_SIZE_FOR_EVERY_CAPPED_SEND}},

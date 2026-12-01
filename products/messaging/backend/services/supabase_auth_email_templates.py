@@ -14,7 +14,6 @@ class StarterTemplate:
     preheader: str
     heading: str
     body: str
-    # Without a button the email shows the one-time code instead.
     button_label: str | None
 
 

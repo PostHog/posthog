@@ -316,7 +316,6 @@ class WorkflowImportViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             raise ValidationError({"hog_flow_id": "Pass the workflow's id."})
         record = import_for_workflow(self.team, hog_flow_id)
         if record is None or not self._can_view(record):
-            # Most workflows were never imported, so that is an empty answer rather than an error.
             return Response(status=status.HTTP_204_NO_CONTENT)
         return Response(WorkflowImportRecordSerializer(record).data)
 

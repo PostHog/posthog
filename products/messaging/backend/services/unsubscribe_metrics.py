@@ -76,7 +76,6 @@ def parse_email_send_reference(token_data: dict[str, Any]) -> EmailSendReference
 
 
 def _includes_real_category(team_id: int, category_ids: list[str]) -> bool:
-    # The preferences form accepts any category id string, so made-up ids must not add to the count.
     if ALL_MESSAGE_PREFERENCE_CATEGORY_ID in category_ids:
         return True
     real_ids = {

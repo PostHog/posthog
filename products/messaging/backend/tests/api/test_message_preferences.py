@@ -86,7 +86,6 @@ class CaptureRs:
         return 200, {}, json.dumps({"results": {entry["uuid"]: {"result": "ok"} for entry in body["batch"]}})
 
 
-# Production storage, so a `{% static %}` link to the stylesheet fails to render here as it 404s there.
 @override_settings(
     STORAGES={
         "default": {"BACKEND": "django.core.files.storage.FileSystemStorage"},
@@ -314,7 +313,6 @@ class TestMessagePreferencesViews(BaseTest):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(json.loads(response.content), {"success": True})
 
-        # Verify preferences were updated
         self.recipient.refresh_from_db()
         prefs = self.recipient.get_all_preferences()
         self.assertEqual(prefs[str(self.category.id)], PreferenceStatus.OPTED_IN)
@@ -538,8 +536,6 @@ class TestMessagePreferencesViews(BaseTest):
     @patch("products.messaging.backend.presentation.views.recipient_preferences.validate_messaging_preferences_token")
     def test_update_preferences_emits_only_for_newly_opted_out(self, mock_validate_messaging_preferences_token):
         self._set_engagement_events(True)
-        # category is already opted out, so only category2 and $all are genuine transitions;
-        # the bogus id must be dropped because it isn't one of the team's categories
         self.recipient.preferences = {
             str(self.category.id): PreferenceStatus.OPTED_OUT.value,
             str(self.category2.id): PreferenceStatus.OPTED_IN.value,
@@ -605,7 +601,6 @@ class TestMessagePreferencesViews(BaseTest):
 
     @parameterized.expand(
         [
-            # (consent mode, stored preference, section shown, toggle checked)
             ("off", None, False, None),
             ("opt_out", None, True, True),
             ("opt_out", PreferenceStatus.OPTED_OUT, True, False),
@@ -654,8 +649,6 @@ class TestMessagePreferencesViews(BaseTest):
 
     @patch("products.messaging.backend.presentation.views.recipient_preferences.validate_messaging_preferences_token")
     def test_tracking_only_save_preserves_stored_all_opt_out(self, mock_validate_messaging_preferences_token):
-        # A tracking-only payload (no category toggles rendered) must not rebuild
-        # subscription state and silently resubscribe a one-click-unsubscribed recipient
         self.recipient.preferences = {ALL_MESSAGE_PREFERENCE_CATEGORY_ID: PreferenceStatus.OPTED_OUT.value}
         self.recipient.save()
         mock_validate_messaging_preferences_token.return_value = mock_response(
@@ -702,8 +695,6 @@ class TestMessagePreferencesViews(BaseTest):
     def test_stored_tracking_consent_survives_writes_that_omit_it(
         self, code_path, mock_validate_messaging_preferences_token
     ):
-        # Both write paths rebuild the preferences dict wholesale — a stored tracking-consent
-        # answer must not be erased by an unsubscribe or a category-only save
         self.recipient.preferences = {EMAIL_TRACKING_PREFERENCE_ID: PreferenceStatus.OPTED_OUT.value}
         self.recipient.save()
         mock_validate_messaging_preferences_token.return_value = mock_response(
@@ -759,7 +750,6 @@ class TestMessagePreferencesAPIViewSet(APIBaseTest):
 
     def test_opt_outs_no_category_with_global_opt_outs(self):
         """Test opt_outs endpoint with no category and recipients opted out globally"""
-        # Create recipients with global opt-out (using ALL_MESSAGE_PREFERENCE_CATEGORY_ID)
         MessageRecipientPreference.objects.create(
             team=self.team,
             identifier="user1@example.com",
@@ -770,7 +760,6 @@ class TestMessagePreferencesAPIViewSet(APIBaseTest):
             identifier="user2@example.com",
             preferences={ALL_MESSAGE_PREFERENCE_CATEGORY_ID: PreferenceStatus.OPTED_OUT.value},
         )
-        # Create a recipient who hasn't opted out globally
         MessageRecipientPreference.objects.create(
             team=self.team,
             identifier="user3@example.com",
@@ -783,7 +772,6 @@ class TestMessagePreferencesAPIViewSet(APIBaseTest):
         self.assertEqual(data["count"], 2)
         self.assertEqual(len(data["results"]), 2)
 
-        # Check that the correct recipients are returned
         identifiers = [item["identifier"] for item in data["results"]]
         self.assertIn("user1@example.com", identifiers)
         self.assertIn("user2@example.com", identifiers)
@@ -795,7 +783,6 @@ class TestMessagePreferencesAPIViewSet(APIBaseTest):
         if deleted:
             self.category.deleted = True
             self.category.save()
-        # Create recipients with various opt-out preferences
         MessageRecipientPreference.objects.create(
             team=self.team,
             identifier="user1@example.com",
@@ -806,7 +793,6 @@ class TestMessagePreferencesAPIViewSet(APIBaseTest):
             identifier="user2@example.com",
             preferences={str(self.category2.id): PreferenceStatus.OPTED_OUT.value},
         )
-        # Create a recipient who is opted out from the target category
         MessageRecipientPreference.objects.create(
             team=self.team,
             identifier="user3@example.com",
@@ -821,7 +807,6 @@ class TestMessagePreferencesAPIViewSet(APIBaseTest):
         self.assertEqual(data["count"], 2)
         self.assertEqual(len(data["results"]), 2)
 
-        # Check that only recipients opted out from the specific category are returned
         identifiers = [item["identifier"] for item in data["results"]]
         self.assertIn("user1@example.com", identifiers)
         self.assertIn("user3@example.com", identifiers)
@@ -851,13 +836,11 @@ class TestMessagePreferencesAPIViewSet(APIBaseTest):
         self.assertEqual(data["count"], 1)
         self.assertEqual(len(data["results"]), 1)
 
-        # Check that all expected fields are present
         item = data["results"][0]
         expected_fields = ["id", "identifier", "updated_at", "preferences"]
         for field in expected_fields:
             self.assertIn(field, item)
 
-        # Check field values
         self.assertEqual(item["id"], str(recipient.id))
         self.assertEqual(item["identifier"], "user@example.com")
         self.assertIsNotNone(item["updated_at"])
@@ -865,14 +848,12 @@ class TestMessagePreferencesAPIViewSet(APIBaseTest):
 
     def test_opt_outs_team_isolation(self):
         """Test that opt_outs only returns recipients from the current team"""
-        # Create a recipient in the current team
         MessageRecipientPreference.objects.create(
             team=self.team,
             identifier="user1@example.com",
             preferences={ALL_MESSAGE_PREFERENCE_CATEGORY_ID: PreferenceStatus.OPTED_OUT.value},
         )
 
-        # Create another team and recipient
         other_team = self.organization.teams.create(name="Other Team")
         MessageRecipientPreference.objects.create(
             team=other_team,
@@ -894,7 +875,6 @@ class TestMessagePreferencesAPIViewSet(APIBaseTest):
                 identifier=identifier,
                 preferences={ALL_MESSAGE_PREFERENCE_CATEGORY_ID: PreferenceStatus.OPTED_OUT.value},
             )
-        # Opted out of a category only, so a global-list search must not surface them
         MessageRecipientPreference.objects.create(
             team=self.team,
             identifier="alice@category-only.com",
@@ -955,7 +935,6 @@ class TestMessagePreferencesAPIViewSet(APIBaseTest):
         self.assertEqual(response.status_code, 200)
         existing.refresh_from_db()
         self.assertEqual(existing.get_preference(ALL_MESSAGE_PREFERENCE_CATEGORY_ID), PreferenceStatus.OPTED_OUT)
-        # existing category preference is preserved
         self.assertEqual(existing.get_preference(str(self.category.id)), PreferenceStatus.OPTED_IN)
 
     @parameterized.expand(
@@ -1029,7 +1008,6 @@ class TestMessagePreferencesAPIViewSet(APIBaseTest):
             recipient.get_preference(ALL_MESSAGE_PREFERENCE_CATEGORY_ID),
             PreferenceStatus.OPTED_IN,
         )
-        # A per-category opt-out the recipient never lifted stays in place
         self.assertEqual(recipient.get_preference(str(self.category.id)), PreferenceStatus.OPTED_OUT)
 
         listed = self.client.get(f"/api/environments/{self.team.id}/messaging_preferences/opt_outs/")
@@ -1052,11 +1030,6 @@ class TestMessagePreferencesAPIViewSet(APIBaseTest):
         ]
     )
     def test_remove_opt_out_for_category_lifts_all_without_widening_consent(self, _name, sibling_status):
-        # A globally unsubscribed recipient: opting them back in to one category has to clear
-        # $all (or the send is still blocked) without turning the other marketing categories
-        # back on. That includes a sibling holding a stale explicit opt-in (e.g. recorded by a
-        # Customer.io webhook before the global unsubscribe): it was inert while $all was opted
-        # out, so it must be pinned to opted out rather than resurrected.
         preferences = {ALL_MESSAGE_PREFERENCE_CATEGORY_ID: PreferenceStatus.OPTED_OUT.value}
         if sibling_status is not None:
             preferences[str(self.category2.id)] = sibling_status
@@ -1133,8 +1106,6 @@ class TestMessagePreferencesAPIViewSet(APIBaseTest):
     )
     @patch("products.messaging.backend.tasks.tasks.sync_preferences_to_customerio")
     def test_opt_out_writes_are_synced_to_customerio(self, endpoint, expected_status, mock_sync):
-        # Exercises the whole dispatch chain: the view enqueues the task on commit, and the
-        # task (eager in tests) reads the row back and calls the sync service.
         with self.captureOnCommitCallbacks(execute=True):
             response = self.client.post(
                 f"/api/environments/{self.team.id}/messaging_preferences/{endpoint}/",

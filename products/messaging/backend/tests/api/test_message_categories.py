@@ -20,10 +20,8 @@ class TestMessageCategoryAPI(APIBaseTest):
         """
         Tests that GET /messaging_categories only retrieves categories for the current team.
         """
-        # Category for the current team
         MessageCategory.objects.create(team=self.team, name="Team 1 Category", key="team1_cat")
 
-        # Category for another team
         other_team = Team.objects.create(organization=self.organization)
         MessageCategory.objects.create(team=other_team, name="Team 2 Category", key="team2_cat")
 
@@ -59,7 +57,6 @@ class TestMessageCategoryAPI(APIBaseTest):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(response.json()["name"], "My Category")
 
-        # Test getting a category from another team
         other_team = Team.objects.create(organization=self.organization)
         other_category = MessageCategory.objects.create(team=other_team, name="Other Category", key="other_cat")
         response = self.client.get(f"/api/environments/{self.team.id}/messaging_categories/{other_category.id}/")
@@ -71,7 +68,6 @@ class TestMessageCategoryAPI(APIBaseTest):
         """
         category = MessageCategory.objects.create(team=self.team, name="Initial Name", key="initial_key")
 
-        # PATCH
         patch_response = self.client.patch(
             f"/api/environments/{self.team.id}/messaging_categories/{category.id}/", {"name": "Patched Name"}
         )
@@ -79,7 +75,6 @@ class TestMessageCategoryAPI(APIBaseTest):
         category.refresh_from_db()
         self.assertEqual(category.name, "Patched Name")
 
-        # PUT
         put_response = self.client.put(
             f"/api/environments/{self.team.id}/messaging_categories/{category.id}/",
             {"name": "Put Name", "key": "initial_key", "category_type": "marketing"},
@@ -88,14 +83,13 @@ class TestMessageCategoryAPI(APIBaseTest):
         category.refresh_from_db()
         self.assertEqual(category.name, "Put Name")
 
-        # Test PATCH without key field - should work
         patch_no_key_response = self.client.patch(
             f"/api/environments/{self.team.id}/messaging_categories/{category.id}/", {"name": "Patched Without Key"}
         )
         self.assertEqual(patch_no_key_response.status_code, status.HTTP_200_OK)
         category.refresh_from_db()
         self.assertEqual(category.name, "Patched Without Key")
-        self.assertEqual(category.key, "initial_key")  # Key should remain unchanged
+        self.assertEqual(category.key, "initial_key")
 
     def test_cannot_update_key_field(self):
         """
@@ -103,24 +97,20 @@ class TestMessageCategoryAPI(APIBaseTest):
         """
         category = MessageCategory.objects.create(team=self.team, name="Test Category", key="original_key")
 
-        # Attempt to change key via PATCH
         patch_response = self.client.patch(
             f"/api/environments/{self.team.id}/messaging_categories/{category.id}/",
             {"name": "Updated Name", "key": "new_key"},
         )
-        # The request should fail and the key should not change
         self.assertEqual(patch_response.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertIn("The key field cannot be updated after creation.", str(patch_response.json()))
         category.refresh_from_db()
         self.assertEqual(category.name, "Test Category")
         self.assertEqual(category.key, "original_key")
 
-        # Attempt to change key via PUT
         put_response = self.client.put(
             f"/api/environments/{self.team.id}/messaging_categories/{category.id}/",
             {"name": "Put Updated Name", "key": "another_new_key", "category_type": "marketing"},
         )
-        # The request should fail and the key should not change
         self.assertEqual(put_response.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertIn("The key field cannot be updated after creation.", str(put_response.json()))
         category.refresh_from_db()
@@ -149,7 +139,6 @@ class TestMessageCategoryAPI(APIBaseTest):
         """
         MessageCategory.objects.create(team=self.team, name="Category 1", key="duplicate-key")
 
-        # Attempt to create with the same key for the same team
         response = self.client.post(
             f"/api/environments/{self.team.id}/messaging_categories/",
             {"name": "Category 2", "key": "duplicate-key", "category_type": "marketing"},
@@ -158,7 +147,6 @@ class TestMessageCategoryAPI(APIBaseTest):
         self.assertEqual("key", response.json()["attr"])
         self.assertIn("already exists", response.json()["detail"])
 
-        # Verify it's possible to create with the same key for a different team
         other_team = Team.objects.create(organization=self.organization)
         response = self.client.post(
             f"/api/environments/{other_team.id}/messaging_categories/",
@@ -187,7 +175,6 @@ class TestMessageCategoryAPI(APIBaseTest):
 
     def test_import_preferences_csv_wrong_file_type(self):
         """Test CSV import rejects non-CSV files"""
-        # Try to upload a text file
         txt_file = SimpleUploadedFile(
             "test.txt",
             b"This is not a CSV file",
@@ -205,10 +192,8 @@ class TestMessageCategoryAPI(APIBaseTest):
 
     def test_import_preferences_csv_large_file(self):
         """Test CSV import handles large files"""
-        # Create a large CSV (over 10MB limit)
         large_content = b"email,id,cio_subscription_preferences\n"
         row = b'user@example.com,1,"{""topics"": {""1"": false}}"\n'
-        # Create ~11MB file
         large_content += row * 300000
 
         csv_file = SimpleUploadedFile(
@@ -258,7 +243,6 @@ class TestMessageCategoryAPI(APIBaseTest):
         """Test that import endpoints require authentication"""
         self.client.logout()
 
-        # Test API import endpoint
         response = self.client.post(
             f"/api/environments/{self.team.id}/messaging_categories/import_from_customerio/",
             {"app_api_key": "test_key"},
@@ -266,7 +250,6 @@ class TestMessageCategoryAPI(APIBaseTest):
         )
         self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
 
-        # Test CSV import endpoint
         csv_file = SimpleUploadedFile(
             "test.csv",
             b"test",

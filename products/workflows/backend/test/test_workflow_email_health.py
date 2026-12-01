@@ -61,10 +61,6 @@ class SeedCounts(TypedDict, total=False):
 class TestWorkflowEmailHealthDetector(ClickhouseTestMixin, BaseTest):
     def setUp(self):
         super().setUp()
-        # The detector reads whole clock hours and excludes the current partial hour, so seeds
-        # default to the previous hour (see _seed). Pinned late in the hour so relative offsets in
-        # individual tests stay inside the hour they aim for. Keeping the date today, rather than
-        # an absolute one, avoids drifting out of any window.
         self.now = timezone.now().replace(minute=50, second=0, microsecond=0)
         self._seed_count = 0
         self.flow = HogFlow.objects.create(name="Welcome email", team=self.team)
@@ -80,12 +76,7 @@ class TestWorkflowEmailHealthDetector(ClickhouseTestMixin, BaseTest):
         at: datetime | None = None,
         instance: str | None = None,
     ) -> None:
-        # The previous hour by default: the detector reads complete hours only, so a seed in the
-        # current (partial) hour is invisible to it.
         timestamp = at or self.now - timedelta(hours=1)
-        # app_metrics2 keys rows on (…, instance_id, toStartOfHour(timestamp), …), so two seeds in
-        # the same clock hour would collapse into one row and keep just one of the timestamps.
-        # A distinct instance per call keeps them separate whatever time the suite runs at.
         self._seed_count += 1
         instance_id = instance or f"instance-{self._seed_count}"
         for metric_name, count in (
@@ -135,7 +126,6 @@ class TestWorkflowEmailHealthDetector(ClickhouseTestMixin, BaseTest):
         assert self.flow.email_sending_paused_at is not None
         assert "Spam complaints reached 2%" in self.flow.email_sending_paused_reason
         assert paused_email.call_count == 1
-        # The rate is over the warn band too; the pause outranks the warning, so only one email.
         assert self.warning_email.call_count == 0
 
     def test_hard_bounce_breach_pauses_the_workflow(self):
@@ -150,13 +140,10 @@ class TestWorkflowEmailHealthDetector(ClickhouseTestMixin, BaseTest):
 
     @parameterized.expand(
         [
-            # Rate is over the 1h complaint threshold, but too few sends to mean anything.
             ("complaints below the send gate", {"sent": 100, "complaints": 8}),
-            # Enough sends, but a single complaint is noise rather than a pattern.
             ("complaints below the event gate", {"sent": 5000, "complaints": 4}),
             ("hard bounces below the send gate", {"sent": 100, "hard_bounces": 60}),
             ("hard bounces below the event gate", {"sent": 5000, "hard_bounces": 19}),
-            # Both gates met, but the rate stays under every threshold in the table.
             ("rate under the threshold", {"sent": 20000, "complaints": 20, "hard_bounces": 60}),
         ]
     )
@@ -175,14 +162,10 @@ class TestWorkflowEmailHealthDetector(ClickhouseTestMixin, BaseTest):
         assert paused_email.call_count == 0
         assert self.warning_email.call_count == 0
 
-    # Creating a HogFlowBatchJob fires a post_save signal that dispatches to the plugin server —
-    # patched out like every other batch-job test, or the outbound HTTP attempt fails the test.
     @patch(
         "products.workflows.backend.models.hog_flow_batch_job.hog_flow_batch_job.create_batch_hog_flow_job_invocation"
     )
     def test_batch_job_metrics_fold_into_the_parent_workflow(self, _mock_dispatch):
-        # A batch send records its metrics under the batch job id, so without resolving the job back
-        # to its parent this is the case the detector would miss entirely.
         batch_job = HogFlowBatchJob.objects.create(team=self.team, hog_flow=self.flow)
         self._seed(source_id=str(batch_job.id), sent=5000, complaints=60)
 
@@ -196,8 +179,6 @@ class TestWorkflowEmailHealthDetector(ClickhouseTestMixin, BaseTest):
         "products.workflows.backend.models.hog_flow_batch_job.hog_flow_batch_job.create_batch_hog_flow_job_invocation"
     )
     def test_clean_batch_send_keeps_a_workflow_below_the_threshold(self, _mock_dispatch):
-        # The discovery pass gates per source id, so counting only the rows it returns would read the
-        # workflow-id row's 5% complaint rate and pause a workflow that is really at 0.1%.
         batch_job = HogFlowBatchJob.objects.create(team=self.team, hog_flow=self.flow)
         self._seed(sent=300, complaints=15)
         self._seed(source_id=str(batch_job.id), sent=20000, complaints=1)
@@ -212,8 +193,6 @@ class TestWorkflowEmailHealthDetector(ClickhouseTestMixin, BaseTest):
         "products.workflows.backend.models.hog_flow_batch_job.hog_flow_batch_job.create_batch_hog_flow_job_invocation"
     )
     def test_breach_split_across_batch_jobs_is_still_discovered(self, _mock_dispatch):
-        # Each batch job sits under the per-source volume gates, so per-source discovery gating
-        # would never surface the team even though the workflow's aggregate breaches the 1h rule.
         job_1 = HogFlowBatchJob.objects.create(team=self.team, hog_flow=self.flow)
         job_2 = HogFlowBatchJob.objects.create(team=self.team, hog_flow=self.flow)
         self._seed(source_id=str(job_1.id), sent=100, complaints=3)
@@ -224,9 +203,6 @@ class TestWorkflowEmailHealthDetector(ClickhouseTestMixin, BaseTest):
         assert [decision.hog_flow_id for decision in applied] == [str(self.flow.id)]
 
     def test_a_failing_worker_reload_does_not_drop_the_admin_email(self):
-        # The reload callback runs before the email callback. Without robust registration, its
-        # failure stops the remaining callbacks: the pause commits, the admins are never told, and
-        # later runs skip the paused workflow, so the email is never retried.
         self._seed(sent=400, complaints=8)
         with (
             patch(
@@ -247,8 +223,6 @@ class TestWorkflowEmailHealthDetector(ClickhouseTestMixin, BaseTest):
         assert paused_email.delay.call_count == 1
 
     def test_window_starts_after_the_last_resume(self):
-        # Breach feedback two hours back, resume a few minutes later in the same hour: the clamp
-        # starts at the next full hour, so the pre-resume feedback is out of scope.
         self._seed(sent=400, complaints=8, at=self.now - timedelta(hours=2))
         self.flow.email_sending_resumed_at = self.now - timedelta(hours=2) + timedelta(minutes=5)
         self.flow.save(update_fields=["email_sending_resumed_at"])
@@ -283,7 +257,6 @@ class TestWorkflowEmailHealthDetector(ClickhouseTestMixin, BaseTest):
         assert paused_email.call_count == 0
 
     def test_warn_band_warns_without_pausing(self):
-        # 0.2% complaints over 24h: above the 0.15% warn rate, below the 0.3% pause rate.
         self._seed(sent=10000, complaints=20)
 
         applied, paused_email = self._sweep()
@@ -940,9 +913,6 @@ class TestWorkflowEmailHealthDetector(ClickhouseTestMixin, BaseTest):
         assert self.warning_email.call_count == 1
 
     def test_a_failing_writer_does_not_abort_the_other_decisions(self):
-        # One workflow breaches (a pause) and another sits in the warn band. The pause loop runs
-        # before the warning loop, so a raising pause writer that was not isolated would take the
-        # warning down with it.
         self._seed(sent=400, complaints=8)
         other = HogFlow.objects.create(name="Newsletter", team=self.team)
         self._seed(source_id=str(other.id), sent=10000, complaints=20)
@@ -999,8 +969,6 @@ class TestWorkflowEmailHealthDetector(ClickhouseTestMixin, BaseTest):
 
         assert resume_workflow_email_sending(self.flow) is True
 
-        # A fresh instance rather than refresh_from_db: mypy narrows the attribute to datetime at
-        # the assignment above and treats the is-None assert on the same instance as unreachable.
         refreshed = HogFlow.objects.get(pk=self.flow.pk)
         assert refreshed.email_sending_paused_at is None
         assert refreshed.email_sending_paused_reason == ""
@@ -1034,8 +1002,6 @@ class TestWorkflowEmailHealthDetector(ClickhouseTestMixin, BaseTest):
         assert self.flow.email_sending_paused_by == ""
 
     def test_a_stale_instance_cannot_clear_a_staff_pause_placed_in_between(self):
-        # The API loads the workflow before calling resume. A staff pause landing between that read
-        # and the write must win: the resume re-reads under lock, sees "staff", and refuses.
         self._seed(sent=400, complaints=8)
         self._sweep()
         stale = HogFlow.objects.get(pk=self.flow.pk)
@@ -1051,10 +1017,6 @@ class TestWorkflowEmailHealthDetector(ClickhouseTestMixin, BaseTest):
         assert self.flow.email_sending_paused_at is not None
 
     def test_a_resume_hour_shared_with_old_feedback_is_not_judged(self):
-        # Production stamps one instance id (the action id) on every row, so pre-resume and
-        # post-resume feedback in the resume's own hour merge into a single hourly row. That mixed
-        # hour is excluded by the clamp: the detector must not re-trip on it, and only a later full
-        # hour of fresh feedback counts.
         hour = self.now - timedelta(hours=1)
         self._seed(sent=400, complaints=8, at=hour, instance="shared-action-id")
         self._seed(sent=400, complaints=8, at=hour + timedelta(minutes=8), instance="shared-action-id")
@@ -1068,8 +1030,6 @@ class TestWorkflowEmailHealthDetector(ClickhouseTestMixin, BaseTest):
         assert self.flow.email_sending_paused_at is None
 
     def test_a_repeat_pause_is_not_customer_resumable(self):
-        # Resume-polling must not keep a spammy workflow sending: a pause landing inside the repeat
-        # window of the previous resume needs staff. An old resume outside the window changes nothing.
         self.flow.email_sending_resumed_at = self.now - timedelta(days=1)
         self.flow.save(update_fields=["email_sending_resumed_at"])
         self._seed(sent=400, complaints=8)

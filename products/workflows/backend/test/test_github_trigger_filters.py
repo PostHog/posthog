@@ -61,7 +61,6 @@ class TestGithubTriggerFilters(ClickhouseTestMixin, APIBaseTest):
         ]
     )
     def test_several_event_types_compile_to_one_filter(self, _name, overrides, expected):
-        # The control is a multi-select, so every chosen type has to match through one entry.
         properties = [_prop("event_type", ["issues", "issue_comment"], "exact")]
         assert self._matches(properties, _event(**overrides)) is expected
 
@@ -72,8 +71,6 @@ class TestGithubTriggerFilters(ClickhouseTestMixin, APIBaseTest):
         ]
     )
     def test_write_access_only(self, _name, overrides, expected):
-        # actor_access is precomputed by the emit because "trusted association, or a push" cannot be
-        # expressed by comparing one property against a constant.
         assert self._matches([_prop("actor_access", ["write"], "exact")], _event(**overrides)) is expected
 
     @parameterized.expand(
@@ -83,8 +80,6 @@ class TestGithubTriggerFilters(ClickhouseTestMixin, APIBaseTest):
         ]
     )
     def test_excluding_bots_keys_off_bot_sender(self, _name, overrides, expected):
-        # Matching on a boolean would compare a bool against a string and never fire, so the editor
-        # writes this against the nullable login instead.
         assert self._matches([_prop("bot_sender", "is_not_set", "is_not_set")], _event(**overrides)) is expected
 
     @parameterized.expand(

@@ -13,8 +13,6 @@ class TestMessageSuppressionViewSetScope(SimpleTestCase):
         assert MessageSuppressionViewSet.scope_object == "hog_flow"
 
     def test_mutating_actions_are_declared_as_writes(self) -> None:
-        # `add_suppression` and `remove_suppression` are custom @action endpoints; without being
-        # listed here they'd default to a read scope and slip past hog_flow:write enforcement.
         assert set(MessageSuppressionViewSet.scope_object_write_actions) == {
             "add_suppression",
             "bulk_add_suppressions",

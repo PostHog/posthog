@@ -65,8 +65,6 @@ class TestHogFlowTimingRescheduleTrigger(APIBaseTest):
         )
 
     def _patch_delay_via_mcp(self, flow_id: str, delay_duration: str = "1d"):
-        # Graph content edits over MCP go through the surgical graph endpoint (a plain update
-        # rejects actions/edges outright).
         return self.client.patch(
             f"/api/projects/{self.team.id}/hog_flows/{flow_id}/graph",
             {
@@ -153,8 +151,6 @@ class TestHogFlowTimingRescheduleTrigger(APIBaseTest):
 
     @patch(TASK_PATH)
     def test_re_enable_sweeps_all_timing_steps(self, mock_task):
-        # Runs parked during a prior active period survive a disable, and timing edits made while
-        # disabled never sweep - so the enable transition converges every timing step.
         flow_id = self._create_flow()
         disable = self.client.patch(f"/api/projects/{self.team.id}/hog_flows/{flow_id}", {"status": "draft"})
         assert disable.status_code == 200, disable.json()

@@ -33,7 +33,6 @@ from products.workflows.backend.presentation.views.workflow_step_auth import Wor
 
 logger = structlog.get_logger(__name__)
 
-# The step skips the event on a 409 and fails on everything else, so only a daily limit maps to it.
 _REJECTION_STATUS: dict[RejectionKind, int] = {
     "not_found": status.HTTP_404_NOT_FOUND,
     "consent": status.HTTP_400_BAD_REQUEST,
@@ -140,7 +139,6 @@ class WorkflowVisionRequestViewSet(viewsets.GenericViewSet):
         summary="Start a Replay Vision scan from a workflow",
     )
     def create(self, request: Request, **kwargs: Any) -> Response:
-        # Both come from the verified token, not the URL or body.
         user = cast(InternalAPIUser, request.user)
         team_id = cast(int, user.current_team_id)
         hog_flow_id = cast(uuid.UUID, request.auth)
@@ -185,7 +183,6 @@ class WorkflowVisionRequestViewSet(viewsets.GenericViewSet):
             created=started.created,
         )
         body = {**(started.result or {}), "request_id": started.request_id, "status": started.status}
-        # Nullable fields would otherwise serialize as null on a running request, which has no answer yet.
         data = {key: value for key, value in WorkflowVisionRequestResponseSerializer(body).data.items() if key in body}
         return Response(
             data,

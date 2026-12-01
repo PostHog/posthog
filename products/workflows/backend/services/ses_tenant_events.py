@@ -49,13 +49,8 @@ def _confirm_subscription(message: Mapping[str, Any]) -> None:
     """Call back the SubscribeURL AWS sent, which completes the SNS subscription handshake."""
     subscribe_url = message.get("SubscribeURL")
     if not isinstance(subscribe_url, str) or not is_valid_sns_url(subscribe_url):
-        # Dropped rather than raised, like an unusable notification payload: a redelivery carries
-        # the same URL, so retrying it can never confirm the subscription.
         logger.warning("ses_tenant_events_webhook_invalid_subscribe_url", topic=message.get("TopicArn"))
         return
-    # A failed callback to AWS's own URL is raised rather than dropped: it leaves the subscription
-    # unconfirmed, and raising costs the request its receipt, because the SNS incarnation sets a
-    # retry status, so SNS sends the handshake again.
     requests.get(subscribe_url, timeout=5).raise_for_status()
     logger.info("ses_tenant_events_webhook_subscription_confirmed", topic=message.get("TopicArn"))
 
@@ -78,10 +73,7 @@ def _handle_notification(message: Mapping[str, Any]) -> None:
         logger.warning("ses_tenant_events_webhook_no_tenant", detail_type=event.get("detail-type"))
         return
 
-    # Logged because the only other line on this path is the failure one, which leaves a handled
-    # delivery and an ignored one looking identical from outside: both answer 2xx.
     logger.info("ses_tenant_events_webhook_accepted", team_id=team_id, detail_type=event.get("detail-type"))
-    # Ack fast; the sync fetches authoritative state and sends any transition emails.
     sync_ses_tenant_state_task.delay(team_id)
 
 

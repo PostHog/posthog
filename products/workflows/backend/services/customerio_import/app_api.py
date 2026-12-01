@@ -64,7 +64,6 @@ class CustomerioAppApi:
         return self._request(self._base_url, path, params)
 
     def _detect_region(self) -> str:
-        # The key does not say which region its account lives in, so the first region that accepts it wins.
         for region in ("us", "eu"):
             try:
                 self._request(_BASE_URLS[region], "/subscription_topics", None)
@@ -97,7 +96,6 @@ class CustomerioAppApi:
                 time.sleep(_retry_after(response))
                 continue
             if response.status_code >= 400:
-                # The body can echo request details, so only the status is logged.
                 logger.info("workflows.import.customerio_api_error", path=path, status=response.status_code)
                 raise CustomerioApiError(
                     f"Customer.io answered {response.status_code} for {path}.", status=response.status_code

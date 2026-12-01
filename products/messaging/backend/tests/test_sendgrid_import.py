@@ -61,7 +61,6 @@ from products.messaging.backend.tests.fake_sendgrid import (
 from products.messaging.backend.tests.people_import_recorder import PeopleImportRecorder
 
 CONTACT_STEPS = ["contacts", "new_people"]
-# The steps that need neither object storage nor person lookups.
 ALL_STEPS = [spec.key for spec in SendGridImportProvider.steps if spec.key not in CONTACT_STEPS]
 _CLIENT = "products.messaging.backend.services.sendgrid_client"
 
@@ -773,7 +772,6 @@ class TestSendGridContacts(ClickhouseTestMixin, BaseTest):
         assert "holds every contact" in run.progress["contacts"]["warnings"][0]
 
     def test_a_segment_past_the_membership_limit_is_skipped(self) -> None:
-        # Every contact, then each list's.
         with patch("products.messaging.backend.provider_imports.sendgrid.MAX_CONTACT_MEMBERSHIPS", 14):
             run = self._start()
             runs.run_step(self.team.id, run.id, "contacts", attempt=1)
@@ -1118,7 +1116,6 @@ class TestSendGridContacts(ClickhouseTestMixin, BaseTest):
         ):
             pass
 
-        # The whole file takes 4 seconds.
         assert time.monotonic() - started < 2
 
     def test_an_export_past_the_size_limit_stops_the_step_without_a_retry(self) -> None:
@@ -1162,7 +1159,6 @@ class TestSendGridContacts(ClickhouseTestMixin, BaseTest):
             runs.run_step(self.team.id, failed.id, "group_unsubscribes", attempt=1)
         runs.finish_run(self.team.id, failed.id)
         self.state.fail_after.clear()
-        # Sorts before the address the failed run stopped at.
         self.state.account["group_suppressions"]["101"].append("ada@example.com")
 
         self._start()
@@ -1197,7 +1193,6 @@ class TestSendGridKeys(SimpleTestCase):
 
     @parameterized.expand(
         [
-            # A key with any marketing scope belongs to a Marketing Campaigns account, so the missing one can be added.
             ("partial_marketing", {"marketing.automation.read"}, ["lists"], {"marketing.read": ["lists"]}),
             (
                 "account_name",

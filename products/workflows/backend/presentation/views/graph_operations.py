@@ -5,12 +5,6 @@ from rest_framework import serializers
 
 from products.workflows.backend.facade.content import deep_merge
 
-# Surgical, id-addressed edits to a workflow graph (actions + edges). The caller sends a small,
-# ordered list of operations instead of re-transmitting the whole graph; these are applied to the
-# stored actions/edges and the result is validated + saved by the serializer. Pure functions here —
-# no DB, no validation of config (that's HogFlowSerializer's job) and no structural validation
-# (that's validate_graph) — so they're cheap to unit-test exhaustively.
-
 
 def _edges_match(a: dict, b: dict) -> bool:
     return (
@@ -60,8 +54,6 @@ def apply_graph_operations(
             target_id = op["id"]
             if target_id not in actions_by_id:
                 _fail(f"remove_action: action '{target_id}' not found")
-            # Reroute incoming edges to the removed node's first outgoer, then drop edges touching it
-            # — mirrors the web builder's onNodesDelete so a removed middle node doesn't orphan its tail.
             outgoers = [e["to"] for e in edges if e.get("from") == target_id]
             first_outgoer = outgoers[0] if outgoers else None
             if first_outgoer is not None:
@@ -86,8 +78,6 @@ def apply_graph_operations(
             target_id = op["id"]
             if target_id not in actions_by_id:
                 _fail(f"replace_action_edges: action '{target_id}' not found")
-            # Replace only the node's *outgoing* edges (the rewire-branches use case). Incoming edges are
-            # left intact so a caller who sends just the new branches can't accidentally orphan the node.
             edges = [e for e in edges if e.get("from") != target_id]
             edges.extend(dict(e) for e in op["edges"])
 

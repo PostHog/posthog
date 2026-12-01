@@ -17,10 +17,8 @@ from products.workflows.backend.models import (
 
 def _sync_after_commit(team_id: int) -> None:
     def sync() -> None:
-        # Deferred: the signals facade it pulls in would otherwise load on every django.setup().
         from products.workflows.backend.services import suggestions_scout  # noqa: PLC0415
 
-        # Without a person there is nobody to grant the scout's write scope, so this can only switch it off.
         try:
             team = Team.objects.filter(id=team_id).select_related("parent_team").first()
             if team is not None:
@@ -47,14 +45,12 @@ def deleted_user_drops_advent_calendar_rows(sender: type, instance: User, **kwar
 
 @receiver(post_delete, sender=HogFlowOptimization)
 def optimization_deleted(sender: type, instance: HogFlowOptimization, **kwargs: object) -> None:
-    # Fires for each row a deleted workflow takes with it, in single and bulk deletes alike.
     if instance.enabled:
         _sync_after_commit(instance.team_id)
 
 
 @receiver(post_save, sender=HogFlow)
 def workflow_saved(sender: type, instance: HogFlow, **kwargs: object) -> None:
-    # Archiving the last opted-in workflow has to stop the scout as surely as opting it out does.
     if (
         instance.status != HogFlow.State.ACTIVE
         and HogFlowOptimization.objects.unscoped().filter(hog_flow_id=instance.id, enabled=True).exists()

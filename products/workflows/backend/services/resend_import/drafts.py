@@ -28,7 +28,6 @@ from products.workflows.backend.services.resend_import.translator import (
 
 logger = structlog.get_logger(__name__)
 
-# Resend's automation API isn't typed, so a field can hold a value of a type the translator doesn't expect.
 _UNREADABLE = (ValueError, TypeError, AttributeError, KeyError, IndexError, RecursionError)
 
 _page_access: ContextVar[dict[tuple[int, int], UserAccessControl] | None] = ContextVar(
@@ -86,7 +85,6 @@ def import_resend_automation(
 
     `segments` holds the name of each segment the automation adds people to, by id, or None if Resend no longer has it.
     """
-    # The draft check lives in the views layer, and importing it at load time would bring the whole API with it.
     from products.workflows.backend.presentation.views.workflow_import_drafts import (  # noqa: PLC0415
         save_provider_draft,
     )
@@ -98,7 +96,6 @@ def import_resend_automation(
             status="failed", workflow_id=None, notes=("The person who started this import no longer exists.",)
         )
     previous = previous_import(team, str(automation.get("id")), WorkflowImportSource.RESEND)
-    # A rerun leaves the earlier draft alone, so it must not create cohorts that draft doesn't use.
     if previous.hog_flow_id is not None:
         return ProviderAutomationResult(
             status="skipped",
@@ -106,7 +103,6 @@ def import_resend_automation(
             notes=("You imported this automation before, so PostHog left it as it is.",),
         )
     access = _access(team, user)
-    # The import runs in the background, so the person who started it may have lost access since.
     if (
         not user.is_active
         or not access.has_project_access

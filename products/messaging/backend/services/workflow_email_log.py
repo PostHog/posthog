@@ -38,16 +38,12 @@ FOLLOW_UP_EVENTS = {
     "$workflows_email_link_clicked": EmailLogEventKind.CLICKED,
 }
 SENT_EVENT = "$workflows_email_sent"
-# Opens and clicks after this aren't shown, the same week the recipient's activity covers.
 FOLLOW_UP_WINDOW = timedelta(days=ACTIVITY_WINDOW_DAYS)
-# How far back a lookup reaches when the run id carries no usable start time.
 FALLBACK_LOOKBACK_DAYS = 90
 _OLDEST_RUN = timedelta(days=365 * 5)
 DEFAULT_LIST_DAYS = 7
 _CLOCK_SKEW = timedelta(minutes=5)
-# Most runs send soon after they start, so a send is looked for there before the rest of the run.
 _FIRST_SEARCH = timedelta(days=7)
-# The email worker logs `[Action:<step>] Email sent to <address> from <sender>` for each send.
 _SENT_LINE = "[Action:%] Email sent to % from %"
 _SENT_ACTION = r"^\[Action:([^\]]+)\] Email sent to "
 _SENT_TO = r"^\[Action:[^\]]+\] Email sent to (.+?) from "
@@ -103,7 +99,6 @@ def _logged_sends(
     offset: int,
     query_type: str,
 ) -> list[_LoggedSend]:
-    # A retried step can log its send twice, so each run and step is one send, at its first log line.
     rows = _query(
         team,
         user,
@@ -144,7 +139,6 @@ def _send_events(
     """The person, subject and first follow-up of each kind that the events add to each logged send."""
     if not invocation_ids:
         return {}
-    # Broadcast engagement names the batch job as its workflow, so events are matched by run, not workflow.
     rows = _query(
         team,
         user,
@@ -227,7 +221,6 @@ def list_workflow_emails(
     now = datetime.now(UTC)
     start = date_from or now - timedelta(days=DEFAULT_LIST_DAYS)
     end = min(date_to, now + _CLOCK_SKEW) if date_to else now + _CLOCK_SKEW
-    # A broadcast's runs log under their batch job, not the workflow.
     sources = [workflow_id, *get_workflow_batch_job_ids(team_id=team.id, workflow_id=workflow_id)]
     logged = _logged_sends(
         team,
@@ -269,8 +262,6 @@ def list_workflow_emails(
 
 
 def _run_window(invocation_id: UUID, now: datetime) -> _Window:
-    # Run ids are UUIDT or UUIDv7, both of which start with the creation time in milliseconds.
-    # A run can wait on delay steps for longer than a year, so the window runs until now.
     started_ms = invocation_id.int >> 80
     if not (now - _OLDEST_RUN).timestamp() * 1000 < started_ms < (now + _CLOCK_SKEW).timestamp() * 1000:
         return _Window(start=now - timedelta(days=FALLBACK_LOOKBACK_DAYS), end=now + _CLOCK_SKEW)
@@ -319,7 +310,6 @@ def get_workflow_email(
         send.workflow_id, send.workflow_id
     )
     send = replace(send, workflow_id=workflow_id)
-    # Fails closed: a send whose workflow is gone, or never resolved, has no workflow to check access against.
     if access is not None and send.workflow_id not in access.viewable_ids:
         return None
     follow_ups_end = min(send.sent_at + FOLLOW_UP_WINDOW, now + _CLOCK_SKEW)

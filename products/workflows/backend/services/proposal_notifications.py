@@ -29,7 +29,6 @@ EMAIL_SETTING = "workflow_suggestions"
 
 
 def _candidate_user_ids(hog_flow: HogFlow, filed_by_user_id: int | None) -> list[int]:
-    # The opt-in has no column of its own; the workflow's activity log is where it records who turned it on.
     opted_in_by = (
         ActivityLog.objects.filter(
             team_id=hog_flow.team_id,
@@ -43,7 +42,6 @@ def _candidate_user_ids(hog_flow: HogFlow, filed_by_user_id: int | None) -> list
         .values_list("user_id", flat=True)
         .first()
     )
-    # Last comes the person the scout files as: turning suggestions on for any workflow in the project made them that.
     candidates = [opted_in_by, hog_flow.created_by_id, filed_by_user_id]
     return list(dict.fromkeys(user_id for user_id in candidates if user_id is not None))
 
@@ -55,16 +53,12 @@ def _recipient(team: Team, hog_flow: HogFlow, filed_by_user_id: int | None) -> U
             hog_flow, "viewer"
         ):
             continue
-        # The in-app notification drops anyone without resource-level access, so a person who can see only
-        # this workflow would get nothing; pass over them to the next candidate.
         if RecipientsResolver().filter_by_access_control([user.id], "hog_flow", team):
             return user
     return None
 
 
 def _defanged(text: str) -> str:
-    # sanitize_email_string also HTML-escapes. Undo only that step, so the template escapes the text once
-    # and the URLs in it stay broken for mail-client auto-linking.
     return html.unescape(sanitize_email_string(text))
 
 
@@ -72,7 +66,6 @@ def _send_email(user: User, team: Team, hog_flow: HogFlow, proposal: WorkflowPro
     if not is_email_available(with_absolute_urls=True):
         return
     campaign_key = f"workflow_suggestion_{proposal.id}"
-    # The transport dedupes per address, so a retry that resolves a different person would email them too.
     if MessagingRecord.objects.filter(campaign_key=campaign_key, sent_at__isnull=False).exists():
         return
     locks = notification_locks_for_users([user.id], organization_id=team.organization_id).get(user.id, {})

@@ -16,9 +16,6 @@ from products.workflows.backend.services.email_images import copy_images
 
 CUSTOMERIO_IMAGES = EmailImageSource(key="customerio", label="Customer.io", host_suffixes=("customeriomail.com",))
 
-# ASCII only, so a lookalike Unicode host can't match. `copy_images` checks the host again after unescaping.
-# An unquoted CSS `url(...)` ends at its closing parenthesis, and more CSS can follow. Anywhere else a parenthesis is
-# part of the URL. A quote written as an entity, like `url(&quot;...&quot;)`, ends both.
 _ASSET_HOST = r"https://[a-z0-9-]+\.customeriomail\.com/"
 _AMPERSAND = r"&(?!(?:quot|apos|#0*3[49]|#x0*2[27]);)"
 _ASSET_URL = re.compile(
@@ -79,7 +76,6 @@ def rehost_images(
         if body is None:
             actions.append(action)
             continue
-        # One pass over whole matches, so a URL that starts with another copied URL keeps its own copy.
         body = _ASSET_URL.sub(lambda match: _replace(match, copied), body)
         actions.append(_with_html(action, body))
         missed = [url for url in urls_by_step.get(action["id"], []) if url not in copied]
@@ -126,7 +122,6 @@ def _tagged_notes(workflow: dict[str, Any]) -> tuple[ImportNote, ...]:
 
 
 def _copy_images(team: Team, user: User, urls: list[str], budget: ImageBudget) -> dict[str, str]:
-    # Browsers read `&amp;` in an attribute as `&`, so the request has to as well. Spellings of one image share a copy.
     sources = {url: html.unescape(url) for url in urls}
     copies = copy_images(team, user, dict.fromkeys(sources.values()), CUSTOMERIO_IMAGES, budget)
     return {url: copies[source] for url, source in sources.items() if source in copies}
@@ -141,13 +136,11 @@ def asset_urls(body: str) -> list[str]:
 
 
 def _is_link(match: re.Match[str]) -> bool:
-    # A link to a Customer.io asset, like a PDF, is not an image the email shows.
     return _LINK_ATTRIBUTE.search(match.string, max(0, match.start() - 20), match.start()) is not None
 
 
 def _trimmed(found: str) -> str | None:
     """The image URL in a match, or None for a URL built with Liquid, whose real address only exists at send time."""
-    # A parenthesis is part of the URL unless it closes one around it.
     end, extra_closing = len(found), found.count(")") - found.count("(")
     while extra_closing > 0 and end > 0 and found[end - 1] == ")":
         end -= 1
@@ -175,7 +168,6 @@ def _html(action: dict[str, Any]) -> str | None:
 def _with_html(action: dict[str, Any], body: str) -> dict[str, Any]:
     config = action["config"]
     email = config["inputs"]["email"]
-    # The design is built from the HTML when the draft is checked, so it is dropped and built again from the copies.
     value = {key: item for key, item in email["value"].items() if key != "design"}
     return {
         **action,

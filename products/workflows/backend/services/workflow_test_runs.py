@@ -25,7 +25,6 @@ _INTEGRATION_INPUT_TYPES = ("integration", "integration_multi")
 _EMAIL_INPUT_TYPES = ("native_email", "email")
 
 
-# `ActivityDetailEncoder` serializes a context through `__dict__`, which a slotted class leaves empty.
 @frozen(slots=False)
 class WorkflowTestRunContext(ActivityContextBase):
     action_id: Optional[str]
@@ -41,18 +40,15 @@ def _as_dict(value: Any) -> dict[str, Any]:
 
 
 def _email_sender_ids(value: Any) -> Iterable[int]:
-    # The email service picks one sender from `integrationIds` when the list is set, else uses `integrationId`.
     sender = _as_dict(_as_dict(value).get("from"))
     many = sender.get("integrationIds")
     return integration_ids_in_value(many if isinstance(many, list) and many else sender.get("integrationId"))
 
 
 def _integration_ids(template_id: Optional[str], config: dict[str, Any]) -> list[int]:
-    # A function step takes its inputs schema from its template, as the worker does when it loads the step.
     template = HogFunctionTemplate.get_template(template_id) if template_id else None
     schemas: list[Any] = list((template.inputs_schema if template else None) or [])
     inputs = dict(_as_dict(config.get("inputs")))
-    # The worker merges each mapping's inputs over the step inputs before it loads integrations.
     mappings = config.get("mappings")
     for mapping in mappings if isinstance(mappings, list) else []:
         mapping_schema = _as_dict(mapping).get("inputs_schema")
@@ -85,7 +81,6 @@ def workflow_test_run_context(
     action = _tested_action(actions, current_action_id)
     config = _as_dict(action.get("config"))
     inputs = _as_dict(config.get("inputs"))
-    # A saved flow keeps its secret inputs apart from `actions`, and the worker folds them back in.
     secret_keys = _as_dict(_as_dict(encrypted_inputs).get(str(action.get("id")))).keys()
     template_id = config.get("template_id") if isinstance(config.get("template_id"), str) else None
     return WorkflowTestRunContext(
@@ -106,7 +101,6 @@ def log_workflow_test_run(
     current_action_id: Optional[str],
     encrypted_inputs: Any = None,
 ) -> Optional[ActivityLog]:
-    # Without `strict`, production drops a failed write and the test still sends real requests.
     return log_activity(
         strict=True,
         organization_id=actor.organization_id,

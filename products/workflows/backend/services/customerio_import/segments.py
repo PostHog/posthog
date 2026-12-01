@@ -12,9 +12,6 @@ from typing import Any
 from products.workflows.backend.facade.contracts import SegmentCohortFilters
 from products.workflows.backend.services.customerio_import import conditions
 
-# The person attribute operators a realtime cohort evaluates the same way. Relative dates, like "in the last 30
-# days", are left out: a realtime cohort only re-checks a person when their properties change, so it would keep
-# people who aged out.
 _COHORT_OPERATORS = {"eq", "!eq", "contains", "!contains", "gt", "lt", "exists", "!exists", "bw"}
 _ABSOLUTE_DATE_OPERATORS = {"timestamp_gta", "timestamp_lta", "timestamp_bw"}
 _GROUP_TYPES = {"and": "AND", "or": "OR"}
@@ -43,7 +40,6 @@ class _Translation:
     def root(self, tree: dict[str, Any]) -> tuple[list[dict[str, Any]], str]:
         operator = _group_operator(tree)
         if operator is None:
-            # One rule on its own.
             leaf = self.leaf(tree, "AND")
             return ([{"type": "AND", "values": leaf}] if leaf else []), "AND"
         root_type = _GROUP_TYPES[operator]
@@ -98,7 +94,6 @@ class _Translation:
             self.untranslated.append(f"{description} ({reason})")
             return []
         filters = conditions.property_filters({**attribute, "operator": operator}, "person", negate=negate)
-        # A range is two filters that must both match, which an "any of" group can't hold.
         if filters is None or (len(filters) > 1 and group_type == "OR"):
             self.untranslated.append(description)
             return []
@@ -122,7 +117,6 @@ def _current_attribute(node: dict[str, Any]) -> dict[str, Any] | None:
     if node.get("within") not in (0, None) or node.get("times") not in (1, None):
         return None
     to = [leaf for leaf in leaves if isinstance(leaf, dict) and leaf.get("field") == "to"]
-    # Without the mirrored `from` it may be a change rule, so both must be there.
     if len(to) != 1 or len(leaves) != 2:
         return None
 
@@ -200,7 +194,6 @@ def _days(seconds: int) -> str:
 
 
 def _ignoring_case(item: dict[str, Any]) -> dict[str, Any]:
-    # Customer.io compares segment values without case: it saves "DE" as "de" and still matches "DE".
     if item["operator"] not in ("exact", "is_not") or not isinstance(item.get("value"), str):
         return item
     pattern = "".join(_any_case(character) for character in item["value"])
@@ -208,19 +201,16 @@ def _ignoring_case(item: dict[str, Any]) -> dict[str, Any]:
 
 
 def _any_case(character: str) -> str:
-    # A character class rather than an (?i) flag, which the JavaScript HogVM can't read.
     lower = character.lower()
     variants = _case_variants().get(lower) if len(lower) == 1 else None
     if variants:
         return f"[{lower}{variants}]"
-    # Only the characters every engine reads as syntax: Rust's regex rejects some escapes Python's re.escape adds.
     return f"\\{character}" if character in _REGEX_SYNTAX else character
 
 
 @functools.cache
 def _case_variants() -> dict[str, str]:
     """Each lowercase character to the other characters that lowercase to it, such as "ß" to "ẞ"."""
-    # Built from lower() rather than upper(), which turns "ß" into the two characters "SS".
     variants: dict[str, set[str]] = {}
     for code_point in range(sys.maxunicode + 1):
         character = chr(code_point)
@@ -231,7 +221,6 @@ def _case_variants() -> dict[str, str]:
 
 
 def _with_set_value(item: dict[str, Any]) -> dict[str, Any]:
-    # Cohort property filters carry the operator as the value of is_set / is_not_set, the way the cohort editor saves them.
     if item["operator"] in ("is_set", "is_not_set") and "value" not in item:
         return {**item, "value": item["operator"]}
     return item

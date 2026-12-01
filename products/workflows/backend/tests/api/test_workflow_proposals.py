@@ -53,7 +53,6 @@ CONVERSION_EVIDENCE = {"metric": "conversion_by_start", "current_value": 0.2, "n
 
 
 def _conversion_evidence(**overrides: Any) -> dict:
-    # A day that has settled for the 7 day window in CONVERSION_GOAL.
     end = timezone.now().astimezone(UTC).replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=8)
     window = f"{(end - timedelta(days=1)).isoformat()}/{end.isoformat()}"
     return {**CONVERSION_EVIDENCE, "window": window, **overrides}
@@ -61,7 +60,6 @@ def _conversion_evidence(**overrides: Any) -> dict:
 
 @contextmanager
 def _filed_sample(runs: int = 25, sends: int = 25) -> Iterator[None]:
-    # Every send untracked, because conversion is read whether or not the email records opens.
     with (
         patch(
             "products.workflows.backend.services.workflow_proposals.fetch_app_metric_totals",
@@ -149,7 +147,6 @@ class TestWorkflowProposals(APIBaseTest):
         super().setUp()
         sync_template_to_db(webhook_template)
         sync_template_to_db(_email_template())
-        # Filing needs the scout's own scope, which no session carries.
         self.producer_key = generate_random_token_personal()
         PersonalAPIKey.objects.create(
             label="producer",
@@ -342,8 +339,6 @@ class TestWorkflowProposals(APIBaseTest):
         assert HogFlow.objects.get(id=flow_id).draft is None
 
     def test_a_variables_suggestion_is_refused_after_any_publish(self):
-        # Variables replace the whole list, so there is nothing to merge onto and an edit
-        # anywhere in the workflow puts the suggestion out of date.
         flow_id = self._create_active_flow()
         proposal = self._propose(
             flow_id,
@@ -362,8 +357,6 @@ class TestWorkflowProposals(APIBaseTest):
 
     @parameterized.expand([("below the first version", 0), ("far below", -1000000000), ("beyond the live one", 99)])
     def test_a_base_version_the_workflow_never_had_is_refused(self, _name: str, base_version: int):
-        # The outcome card reads every version between the base and the live one, so an unreal base
-        # would make that span unbounded.
         flow_id = self._create_active_flow()
         response = self.client.post(
             f"/api/projects/{self.team.id}/hog_flows/{flow_id}/proposals/",
@@ -388,7 +381,6 @@ class TestWorkflowProposals(APIBaseTest):
         assert "base_version" in str(response.json())
 
     def test_a_secret_input_in_a_patch_is_not_stored(self):
-        # The patch carries no template_id, so the secret is only knowable from the step it patches.
         secret_template = {
             **webhook_template,
             "id": "template-webhook-secret",
@@ -507,7 +499,6 @@ class TestWorkflowProposals(APIBaseTest):
         outcome = self.client.get(
             f"/api/projects/{self.team.id}/hog_flows/{flow_id}/proposals/{proposal['id']}/outcome"
         ).json()
-        # The publish wrote the coerced shape, so the change has to read as still in its own version.
         assert outcome["change_ended_at_version"] is None, outcome
         assert [version["version"] for version in outcome["versions"] if version["applied"]] == [2], outcome
 
@@ -523,7 +514,6 @@ class TestWorkflowProposals(APIBaseTest):
             },
             base_version=1,
         )
-        # The person changes a key the suggestion does not name; replacing the value would drop it.
         patched = self.client.patch(
             f"/api/projects/{self.team.id}/hog_flows/{flow_id}",
             {
@@ -603,15 +593,12 @@ class TestWorkflowProposals(APIBaseTest):
         self.client.post(f"/api/projects/{self.team.id}/hog_flows/{flow_id}/proposals/{rejected['id']}/reject/", {})
 
         listed = self.client.get(f"/api/projects/{self.team.id}/hog_flows/?suggestions_first=true").json()["results"]
-        # Something waiting on a person sorts above the workflow edited most recently, but only for
-        # the page that asks: every other reader keeps recency.
         assert listed[0]["id"] == flow_id
         recency = self.client.get(f"/api/projects/{self.team.id}/hog_flows/").json()["results"]
         assert recency[0]["id"] == other_id
         counts = {item["id"]: item["pending_suggestions"] for item in listed}
         assert counts[flow_id] == 2
         assert counts[other_id] == 0
-        # A workflow with suggestions on but none waiting still reads as self-improving in the list.
         enabled = {item["id"]: item["suggestions_enabled"] for item in listed}
         assert enabled[flow_id] is True
         assert enabled[other_id] is True
@@ -1098,7 +1085,6 @@ class TestWorkflowProposals(APIBaseTest):
         HogFlowOptimization.objects.for_team(self.team.id).filter(hog_flow_id=flow_id).delete()
         url = f"/api/projects/{self.team.id}/hog_flows/{flow_id}/optimization"
 
-        # The second request stands in for one that read "no row" before the first one wrote.
         first = self.client.post(url, {"enabled": True}, format="json")
         second = self.client.post(url, {"enabled": True}, format="json")
 
@@ -1442,7 +1428,6 @@ class TestWorkflowProposals(APIBaseTest):
         assert outcome["after"]["versions"] == [2, 3]
         assert outcome["change_ended_at_version"] is None
         assert outcome["before"]["versions"] == [1]
-        # v3 renamed the trigger on top of the suggestion, so its numbers hold both changes.
         assert [version["version"] for version in outcome["versions"] if version["other_changes"]] == [3]
         applied = next(version for version in outcome["versions"] if version["applied"])
         assert [(change["field"], change["after"], change["from_suggestion"]) for change in applied["changes"]] == [
@@ -1473,7 +1458,6 @@ class TestWorkflowProposals(APIBaseTest):
 
     @patch("products.workflows.backend.services.workflow_proposals.OUTCOME_VERSION_LIMIT", 2)
     def test_the_after_side_charts_every_version_it_sums(self):
-        # Enough publishes after the applied one that the recent range no longer reaches it.
         flow_id = self._create_active_flow()
         proposal = self._propose(flow_id)
         self.client.post(f"/api/projects/{self.team.id}/hog_flows/{flow_id}/proposals/{proposal['id']}/approve/", {})
@@ -1493,7 +1477,6 @@ class TestWorkflowProposals(APIBaseTest):
         charted = {version["version"] for version in outcome["versions"]}
         assert set(outcome["after"]["versions"]) <= charted, outcome
         assert [version["version"] for version in outcome["versions"] if version["applied"]] == [2]
-        # v5 is past the versions the slice read, so the after side must not claim it.
         assert outcome["after"]["versions"] == [2, 3], outcome
 
     def test_a_version_that_removes_a_step_says_so(self):
@@ -1562,7 +1545,6 @@ class TestWorkflowProposals(APIBaseTest):
             f"/api/projects/{self.team.id}/hog_flows/{flow_id}/proposals/{proposal['id']}/outcome"
         ).json()
         latest = max(outcome["versions"], key=lambda version: version["version"])
-        # The trigger is derived from the trigger step, so the step change is the only one to report.
         assert [change["field"] for change in latest["changes"] if change["step_name"] is None] == [], latest
 
     def test_the_outcome_reads_the_metric_the_suggestion_aimed_at(self):
@@ -1578,7 +1560,6 @@ class TestWorkflowProposals(APIBaseTest):
             f"/api/projects/{self.team.id}/hog_flows/{flow_id}/proposals/{proposal['id']}/outcome"
         ).json()
         assert outcome["after"]["target"]["metric"] == "bounce rate"
-        # Opens sit beside it, since a bounce fix that costs opens is worth seeing.
         assert outcome["after"]["secondary"]["metric"] == "email open rate"
         assert [version["target"]["metric"] for version in outcome["versions"]] == ["bounce rate"] * len(
             outcome["versions"]
@@ -2162,11 +2143,9 @@ class TestWorkflowProposals(APIBaseTest):
         flow_id = self._create_active_flow()
         proposal = self._propose(flow_id)
         self.client.post(f"/api/projects/{self.team.id}/hog_flows/{flow_id}/proposals/{proposal['id']}/approve/", {})
-        # The save below only clears the draft on a workflow that is not live, so pause it first.
         paused = self.client.patch(f"/api/projects/{self.team.id}/hog_flows/{flow_id}", {"status": "draft"})
         assert paused.status_code == 200, paused.json()
 
-        # The builder saves a non-active workflow with the staged draft merged in, which clears the draft.
         saved = self.client.patch(
             f"/api/projects/{self.team.id}/hog_flows/{flow_id}",
             {

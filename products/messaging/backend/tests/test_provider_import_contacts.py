@@ -16,7 +16,6 @@ class TestContactCollector(SimpleTestCase):
     @parameterized.expand(
         [
             ("many_fields", {f"field_{i}": "x" * 900 for i in range(10)}),
-            # JSON escapes each é as six bytes, so 700 of them pass a byte count of the text and still don't fit.
             ("accented_field", {"first_name": "é" * 700, "last_name": "Lovelace"}),
         ]
     )

@@ -179,7 +179,6 @@ class TestTemplateImageImport(APIBaseTest):
         self.served = {HERO}
         self.requested: list[str] = []
         self._patch("products.messaging.backend.provider_imports.runs.start_provider_import_workflow")
-        # Both modules share one `requests`, so one stand-in answers for the API and the image host.
         self._patch("products.messaging.backend.services.mailchimp_client.requests.get", self._get)
         self._patch("products.messaging.backend.services.mailchimp_client.REQUESTS_PER_SECOND", 100000)
         self.campaign = self.mailchimp.data["campaigns"][0]
@@ -239,7 +238,6 @@ class TestTemplateImageImport(APIBaseTest):
         assert gone in notes and "address holds a template tag" in notes
         assert gone in self._template().description
 
-        # Same images in a campaign made later: the copy is used again, and the edited template stays.
         update_template(self.team.id, self._template().id, {"content": {"email": {"html": "edited"}}})
         self.mailchimp.data["campaigns"].append({**self.campaign, "id": "later1"})
         self._run()
@@ -250,7 +248,6 @@ class TestTemplateImageImport(APIBaseTest):
         assert self.requested.count(HERO) == 1
         assert UploadedMedia.objects.filter(team=self.team).count() == 1
 
-        # Nothing new to import, so nothing is requested, not even the image that failed.
         before = len(self.requested)
         self._run()
         assert len(self.requested) == before

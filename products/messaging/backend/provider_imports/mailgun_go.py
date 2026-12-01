@@ -25,16 +25,10 @@ _NAME = r"[A-Za-z_]\w*"
 _PATH = re.compile(rf"(?P<root>\$(?:{_NAME})?)?(?P<fields>(?:\.{_NAME})+)?|\.")
 _LOOP_NAMES = re.compile(rf"\$(?P<first>{_NAME})(?:\s*,\s*\$(?P<second>{_NAME}))?\s*:=\s*(?P<list>\S+)")
 _EQUAL = re.compile(r'eq\s+(?P<path>\S+)\s+"(?P<text>[^"\\]*)"')
-# Names the converted Liquid uses itself.
 _RESERVED_NAME = re.compile(r"this|variables|forloop|pair|and|or|not|nil|null|true|false|contains|empty|blank|\w*\d")
-# Liquid reads these as properties of any list or object, where Go finds a field of that name.
 _LIQUID_PROPERTIES = frozenset({"size", "first", "last"})
-# The attributes html/template treats as plain text and as a link. It refuses or rewrites values in some others, such
-# as `content` and anything that holds script or style.
 _PLAIN_ATTRIBUTES = frozenset({"align", "alt", "class", "height", "id", "lang", "name", "title", "valign", "width"})
 _LINK_ATTRIBUTES = frozenset({"href", "src"})
-# Go rejects an unsafe scheme and rewrites a path, and Liquid can do neither, so a value only fits after a written-out
-# address. An entity could hide where the query starts.
 _LINK_QUERY = re.compile(r"https?://[^&?#\s<>\"']{0,2000}[?#]", re.IGNORECASE)
 
 
@@ -47,7 +41,6 @@ class GoUnsupported(Exception):
 @frozen
 class _GoTag:
     source: str
-    # None for text.
     body: str | None
 
 
@@ -119,7 +112,6 @@ class _Parser:
                 item = declared["second"] or declared["first"]
                 if _RESERVED_NAME.fullmatch(item):
                     raise GoUnsupported(tag.source)
-                # The other name is a list's index or a map's key, which Liquid can't tell apart.
                 block_params = (item,)
                 inner = (*(name for name in names if name != declared["first"]), item)
                 rest = declared["list"]
@@ -180,7 +172,6 @@ class _Parser:
         if not source or match is None:
             raise GoUnsupported(tag)
         root, fields = match["root"], (match["fields"] or "").removeprefix(".")
-        # The converter reads `this` as the value it is in, where Go finds a field of that name.
         if {"this", *_LIQUID_PROPERTIES}.intersection(fields.split(".")):
             raise GoUnsupported(tag)
         if root is None:
@@ -201,7 +192,6 @@ class GoToLiquid(HandlebarsToLiquid):
         super().__init__(is_html=is_html, dialect="mailgun", split_text=split_text)
         self._kinds: dict[str, str] = {}
         self._inline_kinds = 0
-        # What the source wrote in the attribute so far, or None when a block makes that unclear.
         self._attribute_start: str | None = ""
 
     def convert_go(self, text: str) -> str:
@@ -214,13 +204,11 @@ class GoToLiquid(HandlebarsToLiquid):
             return f"{{{{ {value} }}}}"
         setup = ""
         if value.startswith("variables."):
-            # Each value's kind is worked out once, at the top of the template, so every use can read it.
             kind = self._kinds.setdefault(value, f"go_value{len(self._kinds) + 1}")
         else:
             self._inline_kinds += 1
             kind = f"go_item{self._inline_kinds}"
             setup = f"{{% assign {kind} = {value} | json | slice: 0 %}}"
-        # Go prints a list as [a b] and a map as map[key:value], so the value's JSON says which it is.
         return (
             f'{setup}{{% if {kind} == "[" %}}[{self._shown(f"{value} | join: ' '")}]'
             f'{{% elsif {kind} == "{{" %}}map[{{% for pair in {value} %}}{{% unless forloop.first %}} {{% endunless %}}'
@@ -232,12 +220,9 @@ class GoToLiquid(HandlebarsToLiquid):
         if not self.is_html:
             return f"{{{{ {value} }}}}"
         if self._in_link_query():
-            # Go encodes everything but letters, digits and `-._~` in a link's query, with a space as %20.
             return f'{{{{ {value} | cgi_escape | replace: "+", "%20" }}}}'
         if self._in_attribute():
-            # Only quoted attributes take a value, so `escape` is enough, as in Go.
             return f"{{{{ {value} | escape | raw }}}}"
-        # Handlebars also escapes = and `, so a value can't end an unquoted attribute and start another one.
         return f'{{{{ {value} | escape | replace: "=", "&amp;#x3D;" | replace: "`", "&amp;#x60;" | raw }}}}'
 
     def _truthy(self, param: object, frames: tuple[_Frame, ...], setup: list[str], *, include_zero: bool) -> str:
@@ -251,8 +236,6 @@ class GoToLiquid(HandlebarsToLiquid):
     def _falsy(self, param: object, frames: tuple[_Frame, ...], setup: list[str], *, include_zero: bool) -> str:
         path = self._value_path(param, frames)
         return f"{path} == nil or {path} == false or {path} == 0 or {path} == empty"
-
-    # HTML context -----------------------------------------------------------------------------------------------------
 
     def _in_attribute(self) -> bool:
         return self._html is not None and self._html.where() == "value"
@@ -276,11 +259,9 @@ class GoToLiquid(HandlebarsToLiquid):
         return self._html.state == "dq" and (self._html.attribute in _PLAIN_ATTRIBUTES or self._in_link_query())
 
     def _print_piece(self, value: str, *, raw: bool) -> str:
-        # Mailgun fills these after Go has run, so Go never encodes them for a link.
         return super()._print(value, raw)
 
     def _piece_fits(self, piece: TextValue) -> bool:
-        # Only the import writes a piece's own Liquid, such as the unsubscribe link, so any address fits.
         return (
             super()._value_fits(raw=False, in_attribute=piece.in_attribute)
             if piece.liquid

@@ -8,22 +8,13 @@ from products.cdp.backend.validation import (
     restore_masked_dictionary_entries,
 )
 
-# Function/email/sms steps (and function-shaped triggers) can carry secret inputs - API keys, auth
-# headers - declared `secret: true` on their template's inputs_schema. We split those values out of
-# the plaintext `actions` blob into the encrypted `encrypted_inputs` column (keyed by action id then
-# input key), mirroring HogFunction.encrypted_inputs. The worker re-merges them at execution time.
 _FUNCTION_TRIGGER_CONFIG_TYPES = frozenset({"webhook", "manual", "tracking_pixel"})
 
 
-# A per-call {template_id: template_or_None} memo. Resolving a template is a DB query, and both the
-# read (masking) and write (stripping) paths touch every action, so callers pass one of these to
-# dedupe lookups - within a flow, and across a whole list page when stashed on the serializer context.
 TemplateCache = dict[str, Optional[Any]]
 
 
 def _function_template_for_action(action: dict, template_cache: Optional[TemplateCache] = None) -> Optional[Any]:
-    # A function step, or a trigger whose source is function-shaped, resolves a template whose
-    # inputs_schema tells us which inputs are secret. Everything else has no secret inputs.
     config = action.get("config") or {}
     action_type = action.get("type", "") or ""
     is_function = "function" in action_type or (
@@ -71,16 +62,12 @@ def partition_flow_secrets(
 
 
 def plaintext_secret_map(actions: Any, template_cache: Optional[TemplateCache] = None) -> dict[str, dict]:
-    # The secret inputs still sitting in plaintext inside an actions blob, as an {action_id: {key:
-    # value}} map. Non-empty only for legacy rows written before encryption shipped - the recovery
-    # base that lets a masked re-save migrate their secrets instead of wiping them.
     if not isinstance(actions, list):
         return {}
     return partition_flow_secrets(actions, template_cache)[1]
 
 
 def merge_secret_maps(base: Optional[dict], overlay: Optional[dict]) -> dict[str, dict]:
-    # Per-action, per-key merge of two {action_id: {key: value}} maps; overlay wins on conflicts.
     result: dict[str, dict] = {action_id: dict(values) for action_id, values in (base or {}).items()}
     for action_id, values in (overlay or {}).items():
         result[action_id] = {**result.get(action_id, {}), **values}
@@ -88,10 +75,6 @@ def merge_secret_maps(base: Optional[dict], overlay: Optional[dict]) -> dict[str
 
 
 def recover_or_drop_masked_inputs(inputs: Any, secret_keys: set[str], existing: dict) -> None:
-    # A lenient (web draft) save keeps the raw inputs when validation fails. A {"secret": true}
-    # read-back marker in that raw payload must never persist as a stored value - the worker would
-    # treat the marker object as the real input (e.g. compare it against a webhook's auth header and
-    # reject every request). Swap it for the stored secret, or drop the key when there is none.
     if not isinstance(inputs, dict):
         return
     for key in secret_keys:
@@ -103,8 +86,6 @@ def recover_or_drop_masked_inputs(inputs: Any, secret_keys: set[str], existing: 
             else:
                 inputs.pop(key, None)
         elif isinstance(value, dict):
-            # The same goes for the per-entry mask of a secret dictionary: each masked entry takes its
-            # stored value back, and an entry with nothing stored is dropped.
             restored, missing = restore_masked_dictionary_entries(value, existing.get(key))
             if isinstance(restored.get("value"), dict):
                 for entry in missing:
@@ -115,11 +96,6 @@ def recover_or_drop_masked_inputs(inputs: Any, secret_keys: set[str], existing: 
 def mask_secret_action_inputs(
     actions: list[dict], secrets_by_action: dict[str, dict], template_cache: Optional[TemplateCache] = None
 ) -> list[dict]:
-    # Replace every set secret input with the {"secret": True} presence marker for read-back. Mutates
-    # the given action dicts (must be a copy - callers deepcopy first). A value counts as set if it
-    # lives in the encrypted map or, for legacy rows written before the split, still sits in plaintext.
-    # A secret dictionary paired with a plain one (a webhook's secret headers) keeps its entry names,
-    # so the editor can list them and a save changes one entry without wiping the others.
     for flow_action in actions:
         template = _function_template_for_action(flow_action, template_cache)
         schemas = (template.inputs_schema or []) if template else []
@@ -145,9 +121,6 @@ def mask_secret_action_inputs(
 
 
 def mask_derived_trigger(content: dict, template_cache: Optional[TemplateCache] = None) -> None:
-    # The `trigger` representation is derived from the trigger action, so once that action's inputs are
-    # masked, re-derive `trigger` from it. Keeps a function-shaped trigger's secret from leaking on the
-    # separately-serialized trigger field. No-op when there's no trigger action or no `trigger` key.
     actions = content.get("actions")
     if "trigger" not in content or not isinstance(actions, list):
         return
@@ -162,11 +135,6 @@ def mask_derived_trigger(content: dict, template_cache: Optional[TemplateCache] 
 def mask_trigger_config(
     actions: Any, trigger: Any, secrets_by_action: dict[str, dict], template_cache: Optional[TemplateCache] = None
 ) -> Any:
-    # Mask the standalone `trigger` field. Both the minimal and (crucially) the summary serializer
-    # return `trigger` while the summary omits `actions`, so it can't be re-derived from masked actions
-    # there - a function-shaped trigger's secret would otherwise leak on the MCP list endpoint. Mask
-    # from the workflow's own trigger action (or the stored trigger config as a fallback for legacy
-    # rows whose actions may be empty).
     trigger_action = next(
         (a for a in (actions or []) if isinstance(a, dict) and a.get("type") == "trigger"),
         None,
@@ -209,9 +177,6 @@ def mask_workflow_fields(
 
 
 def strip_secrets_from_content(content: dict, template_cache: Optional[TemplateCache] = None) -> dict[str, dict]:
-    # Move secret inputs out of content["actions"] into an encrypted map, updating content["actions"]
-    # (stripped) and the derived content["trigger"] in place. Returns the {action_id: {key: value}} map.
-    # Shared by the live write, the draft write, and (map discarded) the snapshot/compare paths.
     actions = content.get("actions")
     if not isinstance(actions, list):
         return {}
@@ -225,18 +190,12 @@ def strip_secrets_from_content(content: dict, template_cache: Optional[TemplateC
 
 
 def strip_content_secrets(content: dict, template_cache: Optional[TemplateCache] = None) -> dict:
-    # Return a copy of a content snapshot with secret inputs stripped from actions (and the trigger
-    # re-derived). Used to snapshot revisions secret-free and to compare two snapshots secret-free, so a
-    # resent secret validation recovers into `actions` doesn't read as a content change against the
-    # stored (stripped) snapshot and spuriously bump the revision.
     normalized = dict(content)
     strip_secrets_from_content(normalized, template_cache)
     return normalized
 
 
 def rehydrate_flow_secrets(actions: list[dict], secrets_by_action: dict[str, dict]) -> list[dict]:
-    # Fold decrypted secrets back into each action's config.inputs. Used for inline test runs that
-    # ship a config to the executor directly, bypassing the worker's manager (which decrypts normally).
     result: list[dict] = []
     for original in actions:
         action = deepcopy(original)

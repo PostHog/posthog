@@ -55,8 +55,6 @@ class TestSlackTriggerFilters(ClickhouseTestMixin, APIBaseTest):
         assert not self._matches(properties, _event(channel="C0OTHER"))
 
     def test_channel_filter_does_not_match_the_picker_composite(self):
-        # The picker identifies a channel as `C123|#name`; storing that verbatim compiled a filter
-        # that could never match, and the editor's round-trip tests were blind to it.
         assert not self._matches([_prop("channel", ["C0ALERTS|#alerts"], "exact")])
 
     @parameterized.expand(
@@ -93,8 +91,6 @@ class TestSlackTriggerFilters(ClickhouseTestMixin, APIBaseTest):
         ]
     )
     def test_ignoring_thread_replies_keys_off_thread_ts(self, _name, overrides, expected):
-        # Matching on the is_thread_reply boolean instead would compare a bool against a string and
-        # never fire, so the editor deliberately writes this one against thread_ts.
         assert self._matches([_prop("thread_ts", "is_not_set", "is_not_set")], _event(**overrides)) is expected
 
     @parameterized.expand(

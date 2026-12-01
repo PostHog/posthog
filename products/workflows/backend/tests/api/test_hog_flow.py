@@ -148,7 +148,6 @@ _SECRET_TEMPLATE_ID = "template-secret-webhook"
 
 
 def _secret_input_template() -> dict:
-    # A webhook destination with one secret input (api_key) alongside a non-secret one (url).
     template = deepcopy(webhook_template)
     template["id"] = _SECRET_TEMPLATE_ID
     template["name"] = "Secret Webhook"
@@ -177,7 +176,6 @@ def _secret_input_template() -> dict:
 
 
 def _raw_encrypted_inputs(model_id) -> Optional[str]:
-    # The stored (still-encrypted) column value, to prove secrets aren't persisted in plaintext.
     with connection.cursor() as cursor:
         cursor.execute("SELECT encrypted_inputs FROM posthog_hogflow WHERE id = %s", [str(model_id)])
         row = cursor.fetchone()
@@ -208,7 +206,6 @@ HOGQL_PROP = {"type": "hogql", "key": "1 IN (SELECT 1 FROM persons)", "group_typ
 class TestHogFlowAPI(APIBaseTest):
     def setUp(self):
         super().setUp()
-        # Create slack template in DB
         sync_template_to_db(template_slack)
         sync_template_to_db(webhook_template)
 
@@ -422,7 +419,6 @@ class TestHogFlowAPI(APIBaseTest):
             assert response.status_code == 400, response.json()
             assert response.json()["attr"] == "email_sending_rate_limit"
 
-        # Removing the email step first must not unlock the rate in a second edit.
         response = self.client.patch(
             f"/api/projects/{self.team.id}/hog_flows/{flow_id}", {"actions": actions_without_email}, format="json"
         )
@@ -432,14 +428,12 @@ class TestHogFlowAPI(APIBaseTest):
         )
         assert response.status_code == 400, response.json()
 
-        # A tier demotion makes the stored rate stop qualifying, but the dispatched cap still needs it.
         TeamWorkflowsConfig.objects.filter(team=self.team).update(email_sending_tier=1)
         response = self.client.patch(
             f"/api/projects/{self.team.id}/hog_flows/{flow_id}", {"email_sending_rate_limit": None}, format="json"
         )
         assert response.status_code == 400, response.json()
 
-        # Sends parked behind a long delay keep the lock past any fixed window.
         HogFlowBatchJob.objects.filter(id=batch_job.id).update(created_at=batch_job.created_at - timedelta(days=30))
         response = self.client.patch(
             f"/api/projects/{self.team.id}/hog_flows/{flow_id}", {"email_sending_rate_limit": None}, format="json"
@@ -540,7 +534,6 @@ class TestHogFlowAPI(APIBaseTest):
                 )
             ],
         )
-        # A realistic multi-step graph: the searched text sits in the third email, behind non-email steps.
         HogFlow.objects.create(
             team=self.team,
             name="Nurture",
@@ -632,7 +625,6 @@ class TestHogFlowAPI(APIBaseTest):
         assert response.status_code == 200, response.json()
         assert response.json()["updated"] == [{"id": str(tagged.id), "tags": ["launch", "q4"]}]
 
-        # The filter takes a JSON list of stored names.
         response = self.client.get(f'/api/projects/{self.team.id}/hog_flows?tags=["launch"]')
         assert response.status_code == 200, response.json()
         assert [(flow["name"], flow["tags"]) for flow in response.json()["results"]] == [("Tagged", ["launch", "q4"])]
@@ -705,14 +697,11 @@ class TestHogFlowAPI(APIBaseTest):
             ("loop", "loop", {"Loop with email action"}),
             ("broadcast", "broadcast", {"Announcement"}),
             ("transactional_email", "transactional_email", {"Password reset"}),
-            # What the workflows page sends: everything except the surfaces with their own page.
             (
                 "everything_but_broadcasts",
                 "messaging,automation,loop",
                 {"Email drip", "Push blast", "Webhook sync", "Loop with email action"},
             ),
-            # A repeated value used to fall through to the negated branch and answer with the
-            # automation rows, the exact opposite of what was asked for.
             ("repeated_value", "messaging,messaging", {"Email drip", "Push blast"}),
         ]
     )
@@ -735,9 +724,6 @@ class TestHogFlowAPI(APIBaseTest):
             created_by=self.user,
             actions=[{"id": "a", "type": "function", "config": {}}],
         )
-        # Loop-origin workflow with a messaging action - the frontend always tags this "Loop"
-        # (see WorkflowTypeTag), so it must be excluded from both the messaging and automation
-        # filters and returned only by the loop filter.
         HogFlow.objects.create(
             team=self.team,
             name="Loop with email action",
@@ -746,8 +732,6 @@ class TestHogFlowAPI(APIBaseTest):
             actions=[{"id": "a", "type": "function_email", "config": {}}],
         )
 
-        # A broadcast carries an email action, so without the surface check it would also answer
-        # `messaging` and contradict the tag its row shows.
         HogFlow.objects.create(
             team=self.team,
             name="Announcement",
@@ -770,8 +754,6 @@ class TestHogFlowAPI(APIBaseTest):
     @parameterized.expand(
         [
             ("unknown_value", "campaign"),
-            # Separators alone name no type. This used to pass validation and then filter on an empty
-            # set, so the caller got an empty list rather than an error.
             ("separators_only", ",,"),
         ]
     )
@@ -863,8 +845,6 @@ class TestHogFlowAPI(APIBaseTest):
             "Has a delay",
             [trigger_action("batch"), {"id": "wait", "type": "delay", "config": {}}, email_action, exit_action],
         )
-        # The `trigger` column is a legacy copy of the trigger action's config and rows exist where the
-        # two disagree. The API reads the action, so the filter must read it too.
         create("Event trigger action", [trigger_action("event"), email_action, exit_action])
 
         response = self.client.get(f"/api/projects/{self.team.id}/hog_flows?broadcast_eligible=true")
@@ -961,7 +941,6 @@ class TestHogFlowAPI(APIBaseTest):
                     updated_at=timezone.now() - timedelta(minutes=finished_minutes_ago)
                 )
 
-        # Created, and so edited, in the reverse of the order their runs finished.
         create("Finished last", finished_minutes_ago=1)
         create("Finished first", finished_minutes_ago=30)
         create("Never ran", finished_minutes_ago=None)
@@ -1010,8 +989,6 @@ class TestHogFlowAPI(APIBaseTest):
         assert response.json()["origin_product"] == "loops"
 
     def test_mcp_list_is_metadata_only_and_hides_action_secrets(self):
-        # A webhook action whose headers carry a bearer token — the kind of credential-like value
-        # that must not leak from a workflow *listing*.
         secret = "Bearer super-secret-token-abc123"
         hog_flow, _ = self._create_hog_flow_with_action(
             {
@@ -1032,22 +1009,14 @@ class TestHogFlowAPI(APIBaseTest):
         assert "edges" not in result
         assert secret not in mcp_response.content.decode()
 
-        # The web app / raw API still get the full graph they rely on (e.g. client-side duplication) —
-        # and it does carry the secret, proving the MCP omission above is the summary serializer at
-        # work, not validation quietly dropping the header.
         web_response = self.client.get(f"/api/projects/{self.team.id}/hog_flows")
         assert web_response.status_code == 200, web_response.json()
         assert "actions" in web_response.json()["results"][0]
         assert secret in web_response.content.decode()
 
     def test_mcp_update_rejects_graph_replacement(self):
-        # A partial actions list through a plain update silently drops every step it omits -
-        # an agent doing this wiped a live graph in production. MCP graph edits must go
-        # through the id-addressed patch endpoint; the web builder keeps full-save semantics.
         flow_id = self._create_simple_flow()
 
-        # A structurally valid partial list (trigger only) passes serializer validation and would
-        # silently drop the webhook step - exactly the production wipe.
         trigger_only = [
             {
                 "id": "trigger_node",
@@ -1067,7 +1036,6 @@ class TestHogFlowAPI(APIBaseTest):
         assert response.status_code == 400, response.json()
         assert "workflows-patch-graph" in response.json()["detail"]
 
-        # Metadata stays editable over MCP, and the web builder keeps sending full graphs.
         mcp_rename = self.client.patch(
             f"/api/projects/{self.team.id}/hog_flows/{flow_id}", {"name": "Renamed"}, HTTP_X_POSTHOG_CLIENT="mcp"
         )
@@ -1076,10 +1044,6 @@ class TestHogFlowAPI(APIBaseTest):
         assert web_actions.status_code == 200, web_actions.json()
 
     def test_invalid_action_input_error_carries_the_field_message(self):
-        # A programmatic caller sending a broken function input must get back the validator's
-        # actual message (what is wrong with which field), not a bare code: agents retry blind
-        # on "invalid_input" and thrash. Locks the whole pipeline serializer -> exception
-        # handler envelope.
         hog_flow, _ = self._create_hog_flow_with_action({"template_id": "template-webhook", "inputs": {}})
 
         response = self.client.post(f"/api/projects/{self.team.id}/hog_flows", hog_flow, HTTP_X_POSTHOG_CLIENT="mcp")
@@ -1113,9 +1077,6 @@ class TestHogFlowAPI(APIBaseTest):
         ]
     )
     def test_unknown_template_id_error_names_the_expected_form(self, _name, action_type, template_id, fragments):
-        # A bare "Template not found" left agents retrying formats blind. The error must name
-        # the expected form: the fixed literal for fixed-template steps, and the non-UUID
-        # template-id shape for generic function steps.
         hog_flow, action = self._create_hog_flow_with_action({"template_id": template_id, "inputs": {}})
         action["type"] = action_type
 
@@ -1127,9 +1088,6 @@ class TestHogFlowAPI(APIBaseTest):
             assert fragment in detail, (fragment, detail)
 
     def test_invalid_literal_sender_override_is_rejected_at_save(self) -> None:
-        # The domain rule lived only in the send path, so a bad literal address saved fine and
-        # every send then fell back to the integration's sender with a run-log warning the
-        # author never saw. The save is where the author can still act on it.
         sync_template_to_db(_email_function_template())
         integration = Integration.objects.create(
             team=self.team,
@@ -1183,9 +1141,6 @@ class TestHogFlowAPI(APIBaseTest):
         assert response.status_code == 400, response.json()
 
     def test_stored_off_domain_sender_override_survives_a_resave(self):
-        # Workflows written before June 2026 carry a placeholder address the author never typed.
-        # Re-sending the stored graph unchanged must not fail on it, or every edit to an affected
-        # workflow is blocked until the placeholder backfill has run.
         sync_template_to_db(_email_function_template())
         integration = Integration.objects.create(
             team=self.team,
@@ -1340,8 +1295,6 @@ class TestHogFlowAPI(APIBaseTest):
         assert paused.status_code == 200, paused.json()
 
     def test_fixed_template_id_is_inferred_from_step_type(self):
-        # template_id on fixed-template steps is a constant of the step type; omitting the
-        # constant used to bounce the create with "Template not found".
         sync_template_to_db(_email_function_template())
         hog_flow, action = self._create_hog_flow_with_action({"inputs": _valid_email_inputs()})
         action["type"] = "function_email"
@@ -1354,8 +1307,6 @@ class TestHogFlowAPI(APIBaseTest):
         assert email_action["config"]["template_id"] == "template-email"
 
     def test_uuid_template_id_is_coerced_into_template_uuid(self):
-        # The dominant authoring mistake: a saved library template's UUID in template_id.
-        # It belongs in config.template_uuid, so move it there instead of bouncing the request.
         sync_template_to_db(_email_function_template())
         library_uuid = "0199aabb-ccdd-0000-1122-334455667788"
         hog_flow, action = self._create_hog_flow_with_action(
@@ -1373,9 +1324,6 @@ class TestHogFlowAPI(APIBaseTest):
 
     @parameterized.expand(
         [
-            # uuid.UUID also accepts these, but the CDP worker validates function_push's
-            # template_uuid with a strict hyphenated-form schema - persisting the raw string
-            # would save a workflow the worker then rejects at parse time.
             ("hex_without_hyphens", "0199aabbccdd00001122334455667788"),
             ("urn_form", "urn:uuid:0199aabb-ccdd-0000-1122-334455667788"),
         ]
@@ -1395,7 +1343,6 @@ class TestHogFlowAPI(APIBaseTest):
         assert config["template_uuid"] == "0199aabb-ccdd-0000-1122-334455667788"
 
     def test_equivalent_uuid_representations_do_not_conflict(self):
-        # The same saved template referenced in two spellings is one reference, not a conflict.
         sync_template_to_db(_email_function_template())
         hog_flow, action = self._create_hog_flow_with_action(
             {
@@ -1414,8 +1361,6 @@ class TestHogFlowAPI(APIBaseTest):
         assert config["template_uuid"] == "0199aabb-ccdd-0000-1122-334455667788"
 
     def test_uuid_template_id_conflicting_with_template_uuid_is_rejected(self):
-        # Coercion would silently overwrite one of two different saved-template references;
-        # that ambiguity is the caller's to resolve.
         sync_template_to_db(_email_function_template())
         hog_flow, action = self._create_hog_flow_with_action(
             {
@@ -1459,12 +1404,6 @@ class TestHogFlowAPI(APIBaseTest):
     def test_unknown_trigger_template_id_names_the_source_template(
         self, trigger_type, expected_literal, expected_event, expected_distinct_id, forbidden_fragments
     ):
-        # webhook/manual/tracking_pixel triggers are each backed by a fixed built-in source template that
-        # isn't in the destination catalog agents search, so a wrong/guessed template_id left them looping
-        # on a bare "Template not found". The error must name the exact source literal and say it isn't in
-        # the destination catalog. The event/distinct_id hints have to be per-type too: the request that
-        # reaches the template differs, so a webhook-shaped mapping saves fine and then 400s on every
-        # manual run, or silently drops every pixel hit.
         hog_flow = {
             "name": "Test Flow",
             "actions": [
@@ -1487,8 +1426,6 @@ class TestHogFlowAPI(APIBaseTest):
         assert "destination template catalog" in detail, detail
         assert expected_event in detail, detail
         assert expected_distinct_id in detail, detail
-        # Another trigger type's mapping leaking in is the actual regression: it saves fine and only
-        # fails once triggered, so the positive assertions alone would still pass a shared example.
         for fragment in forbidden_fragments:
             assert fragment not in detail, (fragment, detail)
 
@@ -1498,7 +1435,6 @@ class TestHogFlowAPI(APIBaseTest):
         current = flow.updated_at.isoformat()
         stale = (flow.updated_at - timedelta(seconds=1)).isoformat()
 
-        # A client that based its edit on an older copy is rejected rather than clobbering the newer one.
         stale_response = self.client.patch(
             f"/api/projects/{self.team.id}/hog_flows/{flow_id}",
             {"name": "Stale edit", "base_updated_at": stale},
@@ -1506,7 +1442,6 @@ class TestHogFlowAPI(APIBaseTest):
         assert stale_response.status_code == 409, stale_response.json()
         assert HogFlow.objects.get(pk=flow_id).name != "Stale edit"
 
-        # A client whose base matches the current server copy proceeds.
         fresh_response = self.client.patch(
             f"/api/projects/{self.team.id}/hog_flows/{flow_id}",
             {"name": "Fresh edit", "base_updated_at": current},
@@ -1515,11 +1450,10 @@ class TestHogFlowAPI(APIBaseTest):
         assert HogFlow.objects.get(pk=flow_id).name == "Fresh edit"
 
     def test_update_without_base_updated_at_is_not_gated(self):
-        # Backwards compatible: callers that don't opt in to the base timestamp keep last-writer-wins.
         flow_id = self._create_simple_flow()
         flow = HogFlow.objects.get(pk=flow_id)
         stale = (flow.updated_at - timedelta(seconds=10)).isoformat()
-        assert stale  # we hold a stale view but send no base
+        assert stale
 
         response = self.client.patch(
             f"/api/projects/{self.team.id}/hog_flows/{flow_id}",
@@ -1529,8 +1463,6 @@ class TestHogFlowAPI(APIBaseTest):
         assert HogFlow.objects.get(pk=flow_id).name == "Ungated edit"
 
     def test_timezone_naive_base_updated_at_is_handled(self):
-        # A base_updated_at with no timezone designator parses naive; it must be coerced to aware
-        # (assumed UTC) rather than raising TypeError when compared to the tz-aware stored updated_at.
         flow_id = self._create_simple_flow()
         flow = HogFlow.objects.get(pk=flow_id)
         naive = flow.updated_at.replace(tzinfo=None).isoformat()
@@ -1634,10 +1566,8 @@ class TestHogFlowAPI(APIBaseTest):
             ("unit_and_duration_shape", {"unit": "days", "duration": 3}),
             ("unsupported_unit", {"delay_duration": "30w"}),
             ("empty_string", {"delay_duration": ""}),
-            # The worker's parser is ASCII-only, so a value Python's `\d` would accept throws on the run.
             ("unicode_digits", {"delay_duration": "\u0665d"}),
             ("negative", {"delay_duration": "-5d"}),
-            # `$` matches before a final newline, so this reached float() and 500ed.
             ("trailing_newline", {"delay_duration": "1d\n"}),
         ]
     )
@@ -1757,14 +1687,11 @@ class TestHogFlowAPI(APIBaseTest):
             ("unsupported_unit", "10x"),
             ("iso_8601", "P30D"),
             ("numeric", 1800),
-            # Falsy in Python, truthy in the worker, which would hand the parser a container.
             ("empty_object", {}),
             ("empty_array", []),
         ]
     )
     def test_hog_flow_wait_validation_rejects_malformed_max_wait_duration(self, _name, max_wait_duration):
-        # conditional_branch.ts hands max_wait_duration to the same parser as delay_duration, so a
-        # value that only fails at execution time has to be rejected at write time too
         response = self.client.post(f"/api/projects/{self.team.id}/hog_flows", self._make_wait_flow(max_wait_duration))
         assert response.status_code == 400, response.json()
         assert response.json() == {
@@ -1783,7 +1710,6 @@ class TestHogFlowAPI(APIBaseTest):
             ("minutes", "30m"),
             ("fractional_days", "1.5d"),
             ("day_cap", "30d"),
-            # A falsy timeout is honoured as "wait indefinitely", so it stays valid to send
             ("null", None),
             ("empty_string", ""),
         ]
@@ -1799,7 +1725,6 @@ class TestHogFlowAPI(APIBaseTest):
             ("delay_minutes", "delay_duration", "90m", 365),
             ("delay_until_ceiling", "max_delay_duration", "400d", 365),
             ("wait_timeout", "max_wait_duration", "31d", 30),
-            # A web draft save is otherwise lenient, but the cap is checked on every save.
             ("delay_days_on_a_web_draft", "delay_duration", "400d", 365, "draft"),
         ]
     )
@@ -1827,7 +1752,6 @@ class TestHogFlowAPI(APIBaseTest):
     @parameterized.expand(
         [
             ("unrelated_edit_on_an_active_flow", "active", {}),
-            # Disabling sets the status to draft, so re-enabling revalidates every stored step.
             ("re_enabling_a_disabled_flow", "draft", {"status": "active"}),
         ]
     )
@@ -1839,7 +1763,6 @@ class TestHogFlowAPI(APIBaseTest):
         assert create_response.status_code == 201, create_response.json()
         flow_id = create_response.json()["id"]
 
-        # Seed a row from before the cap check existed, bypassing the serializer that now refuses it.
         flow = HogFlow.objects.get(id=flow_id)
         actions = flow.actions
         actions[1]["config"]["delay_duration"] = "400d"
@@ -1860,7 +1783,6 @@ class TestHogFlowAPI(APIBaseTest):
 
     @parameterized.expand(
         [
-            # A fixed delay ignores max_delay_duration, so nothing checked the stored value.
             (
                 "unused_by_the_stored_step",
                 "active",
@@ -1954,15 +1876,12 @@ class TestHogFlowAPI(APIBaseTest):
         assert create_response.status_code == 201, create_response.json()
         flow_id = create_response.json()["id"]
 
-        # Seed a row from before the rejection existed, bypassing the serializer that now refuses it.
         flow = HogFlow.objects.get(id=flow_id)
         actions = flow.actions
         actions[1]["config"]["delay_duration"] = "2h"
         flow.actions = actions
         flow.save()
 
-        # An unrelated edit that resends the unchanged value must still succeed. The builder renders
-        # no control for the field, so a refusal here would leave the flow stuck with no way out.
         unrelated_edit = self.client.patch(
             f"/api/projects/{self.team.id}/hog_flows/{flow_id}",
             {"name": "Renamed", "actions": actions},
@@ -1970,7 +1889,6 @@ class TestHogFlowAPI(APIBaseTest):
         assert unrelated_edit.status_code == 200, unrelated_edit.json()
         assert unrelated_edit.json()["actions"][1]["config"]["delay_duration"] == "2h"
 
-        # Changing the stored value is still refused.
         changed = [{**action} for action in actions]
         changed[1] = {**changed[1], "config": {**changed[1]["config"], "delay_duration": "3h"}}
         changed_response = self.client.patch(f"/api/projects/{self.team.id}/hog_flows/{flow_id}", {"actions": changed})
@@ -1984,8 +1902,6 @@ class TestHogFlowAPI(APIBaseTest):
         ]
     )
     def test_output_variable_coerced_to_worker_shape(self, _name, sent, stored):
-        # The worker's schema only parses {key, ...} objects; a bare string stored as-is makes the
-        # whole flow row unparseable for the worker.
         flow = self._make_delay_flow({"delay_duration": "5m"})
         flow["actions"][1]["output_variable"] = sent
         response = self.client.post(f"/api/projects/{self.team.id}/hog_flows", flow)
@@ -2008,7 +1924,6 @@ class TestHogFlowAPI(APIBaseTest):
         assert "output_variable" in str(response.json())
 
     def test_hog_flow_delay_validation_lenient_for_drafts(self):
-        # status omitted defaults to draft; draft mode lets users save WIP with invalid configs
         response = self.client.post(
             f"/api/projects/{self.team.id}/hog_flows",
             self._make_delay_flow({"inputs": {"duration": {"value": 1800}}}, status=None),
@@ -2024,7 +1939,6 @@ class TestHogFlowAPI(APIBaseTest):
         )
         hog_flow["status"] = "active"
 
-        # Check that the template is found but missing required inputs
         response = self.client.post(f"/api/projects/{self.team.id}/hog_flows", hog_flow)
         assert response.status_code == 400, response.json()
         assert response.json() == {
@@ -2034,7 +1948,6 @@ class TestHogFlowAPI(APIBaseTest):
             "type": "validation_error",
         }
 
-        # Check that the template is found but missing required inputs
         hog_flow, action = self._create_hog_flow_with_action(
             {
                 "template_id": "template-webhook",
@@ -2057,12 +1970,10 @@ class TestHogFlowAPI(APIBaseTest):
         )
         hog_flow["actions"][0]["config"]["filters"] = {}
 
-        # A web draft stays lenient, so the builder can save mid-edit.
         create_response = self.client.post(f"/api/projects/{self.team.id}/hog_flows", hog_flow)
         assert create_response.status_code == 201, create_response.json()
         flow_id = create_response.json()["id"]
 
-        # Activating it is where the trigger would start failing on every event, so that is refused.
         response = self.client.patch(f"/api/projects/{self.team.id}/hog_flows/{flow_id}", {"status": "active"})
         assert response.status_code == 400, response.json()
         assert "Pick at least one event or property filter" in response.json()["detail"]
@@ -2072,15 +1983,12 @@ class TestHogFlowAPI(APIBaseTest):
         assert response.status_code == 400, response.json()
         assert "Pick at least one event or property filter" in response.json()["detail"]
 
-        # An entry that names nothing is not a target either.
         empty_targets: list[dict[str, Any]] = [{"events": [{}]}, {"actions": [{"name": "x"}]}, {"properties": [{}]}]
         for filters in empty_targets:
             hog_flow["actions"][0]["config"]["filters"] = filters
             response = self.client.post(f"/api/projects/{self.team.id}/hog_flows", hog_flow)
             assert response.status_code == 400, (filters, response.json())
 
-        # Person updates filter on the person alone; the serializer drops events for that source, so
-        # events without a property filter leave nothing and would compile to match-all.
         hog_flow["actions"][0]["config"]["filters"] = {
             "source": "person-updates",
             "events": [{"id": "$pageview", "name": "$pageview", "type": "events"}],
@@ -2094,7 +2002,6 @@ class TestHogFlowAPI(APIBaseTest):
         response = self.client.post(f"/api/projects/{self.team.id}/hog_flows", hog_flow)
         assert response.status_code == 201, response.json()
 
-        # Malformed filters get a validation error, not a 500.
         hog_flow["actions"][0]["config"]["filters"] = []
         hog_flow["actions"][0]["config"]["filter_test_accounts"] = False
         response = self.client.post(f"/api/projects/{self.team.id}/hog_flows", hog_flow)
@@ -2102,7 +2009,6 @@ class TestHogFlowAPI(APIBaseTest):
         assert "Filters must be a dictionary." in response.json()["detail"]
         del hog_flow["actions"][0]["config"]["filter_test_accounts"]
 
-        # A property filter alone is a real target.
         hog_flow["actions"][0]["config"]["filters"] = {
             "properties": [{"key": "$browser", "type": "event", "value": ["Chrome"], "operator": "exact"}]
         }
@@ -2113,8 +2019,6 @@ class TestHogFlowAPI(APIBaseTest):
         hog_flow, action = self._create_hog_flow_with_action(
             {
                 "template_id": "template-webhook",
-                # Liquid-style syntax in a Hog-templated input: web drafts store it leniently,
-                # so the compile error only surfaces on activation.
                 "inputs": {"url": {"value": "{{ person.properties.email | upcase }}"}},
             }
         )
@@ -2123,7 +2027,6 @@ class TestHogFlowAPI(APIBaseTest):
         assert create_response.status_code == 201, create_response.json()
         flow_id = create_response.json()["id"]
 
-        # Status-only activation (the workflows list toggle) re-validates the stored actions
         response = self.client.patch(f"/api/projects/{self.team.id}/hog_flows/{flow_id}", {"status": "active"})
         assert response.status_code == 400, response.json()
         detail = response.json()["detail"]
@@ -2144,7 +2047,6 @@ class TestHogFlowAPI(APIBaseTest):
         assert "Send webhook" in response.json()["detail"]
         assert "Variable not available in inputs: distinct_id" in response.json()["detail"]
 
-        # A step reading the event or a workflow variable activates.
         hog_flow, _ = self._create_hog_flow_with_action(
             {
                 "template_id": "template-webhook",
@@ -2246,11 +2148,6 @@ class TestHogFlowAPI(APIBaseTest):
         assert flow_conversion["bytecode"] == expected_conversion_bytecode
 
     def test_hog_flow_conversion_event_object_in_filters_is_relocated(self):
-        # A client (e.g. an LLM via MCP) that sends an event-based conversion goal as an object in
-        # the property slot must not be rejected by the typed conversion field, nor persist the
-        # malformed shape: it is relocated to conversion.events and compiled, and conversion.filters
-        # is cleared. Mirrors the one-time backfill in migration 0009. Without the relocation the
-        # object would fail array validation with a 400.
         event_obj = {
             "events": [{"id": "purchase", "name": "purchase", "type": "events", "order": 0}],
             "source": "events",
@@ -2273,8 +2170,6 @@ class TestHogFlowAPI(APIBaseTest):
         assert "purchase" in moved["bytecode"]
 
     def test_hog_flow_conversion_client_supplied_bytecode_is_ignored(self):
-        # Top-level conversion bytecode is read-only: the matcher executes it, so a client must not
-        # be able to persist bytecode that didn't come from server-side compilation of filters.
         hog_flow, _ = self._create_hog_flow_with_action(
             {"template_id": "template-webhook", "inputs": {"url": {"value": "https://example.com"}}}
         )
@@ -2295,16 +2190,9 @@ class TestHogFlowAPI(APIBaseTest):
             ("zero", {"window": "0d"}, 400),
             ("zero seconds", {"window": "0s"}, 400),
             ("not a duration", {"window": "7 days"}, 400),
-            # The field is gone, so DRF drops it like any unknown key rather than rejecting the write.
             ("removed legacy field", {"window_minutes": 60}, 201),
             ("removed legacy field alongside a window", {"window": "7d", "window_minutes": 60}, 201),
-            # A valid 7-day window padded past the length cap. Without max_length the regex accepts it and
-            # it stores as 7 days; the cap rejects it, which is what keeps arbitrarily long input off the
-            # regex and the float parse.
             ("over the length cap", {"window": "0" * 40 + "7d"}, 400),
-            # Non-ASCII digits: Python's \d and float() accept these, but the Node worker's ASCII regex
-            # rejects them, so storing one would silently fall back to the default window. The [0-9] grammar
-            # rejects them here, at the API, the same way the worker does.
             ("arabic-indic digits", {"window": "٧d"}, 400),
             ("full-width digits", {"window": "７d"}, 400),
         ]
@@ -2319,8 +2207,6 @@ class TestHogFlowAPI(APIBaseTest):
         assert response.status_code == expected_status, response.json()
 
     def test_hog_flow_conversion_reads_back_a_row_that_still_carries_the_removed_field(self):
-        # Rows written before the field was removed keep the key until the backfill strips it. Reading
-        # one must not fail, or every such workflow breaks between the deploy and that run.
         hog_flow, _ = self._create_hog_flow_with_action(
             {"template_id": "template-webhook", "inputs": {"url": {"value": "https://example.com"}}}
         )
@@ -2336,7 +2222,6 @@ class TestHogFlowAPI(APIBaseTest):
         assert read_back.status_code == 200, read_back.json()
         assert read_back.json()["conversion"]["window_minutes"] == 604800
 
-        # And an unrelated edit still succeeds; the key is simply not carried forward.
         renamed = self.client.patch(
             f"/api/projects/{self.team.id}/hog_flows/{flow_id}",
             {"name": "Renamed", "conversion": {"filters": [], "window": "7d"}},
@@ -2675,7 +2560,6 @@ class TestHogFlowAPI(APIBaseTest):
             assert new_adoption.status_code == 400, new_adoption.json()
             assert "Filter groups in branch conditions aren't available" in new_adoption.json()["detail"]
 
-            # A Canvas resume revalidates the stored actions with no request to read the flag from.
             workflow_id = UUID(flow_id)
             set_workflow_enabled(team_id=self.team.id, user_id=self.user.id, workflow_id=workflow_id, enabled=False)
             resumed = set_workflow_enabled(
@@ -2788,7 +2672,6 @@ class TestHogFlowAPI(APIBaseTest):
 
         assert response.status_code == 201, response.json()
         assert response.json()["trigger"] == {"type": "cohort", "cohort_id": cohort.id, "transition": transition}
-        # The executor re-checks cohort membership, so the exit condition is kept rather than rewritten.
         assert response.json()["exit_condition"] == "exit_on_trigger_not_matched"
 
     @parameterized.expand(
@@ -3141,8 +3024,6 @@ class TestHogFlowAPI(APIBaseTest):
         assert "Cohorts can't be used in real-time filters" in response.json()["detail"]
 
     def test_hog_flow_wait_until_condition_defaults_missing_condition(self):
-        # An events-only wait omits 'condition'; the FE always seeds it and StepWaitUntilCondition
-        # assumes it, so the serializer defaults it to {filters: None} to keep one canonical shape.
         wait_action = {
             "id": "wait_1",
             "name": "wait_1",
@@ -3172,7 +3053,6 @@ class TestHogFlowAPI(APIBaseTest):
         assert wait["config"]["condition"] == {"filters": None}, wait["config"]
 
     def test_hog_flow_conditional_branch_condition_missing_filters_rejected(self):
-        # A bare {properties: [...]} (no 'filters' wrapper) compiles to always-false; reject it in strict mode.
         conditional_action = {
             "id": "cond_1",
             "name": "cond_1",
@@ -3198,7 +3078,6 @@ class TestHogFlowAPI(APIBaseTest):
         assert "filters" in response.json()["detail"]
 
     def test_hog_flow_conditional_branch_missing_filters_allowed_for_web_draft(self):
-        # Web-builder drafts stay lenient — an incomplete condition mid-edit must still save.
         conditional_action = {
             "id": "cond_1",
             "name": "cond_1",
@@ -3214,7 +3093,6 @@ class TestHogFlowAPI(APIBaseTest):
                 "filters": {"events": [{"id": "$pageview", "name": "$pageview", "type": "events", "order": 0}]},
             },
         }
-        # Default test client uses session auth → EventSource.WEB → lenient draft validation.
         hog_flow = {"name": "Test Flow", "status": "draft", "actions": [trigger_action, conditional_action]}
         response = self.client.post(f"/api/projects/{self.team.id}/hog_flows", hog_flow)
         assert response.status_code == 201, response.json()
@@ -3223,8 +3101,6 @@ class TestHogFlowAPI(APIBaseTest):
         [
             ("conditional_branch_no_conditions", "conditional_branch", {}, "conditions"),
             ("random_cohort_branch_no_cohorts", "random_cohort_branch", {}, "cohorts"),
-            # The shape an LLM invents when it cross-breeds the two branch types: the split data
-            # stored under 'conditions' on a random_cohort_branch. Must fail loudly, not store.
             (
                 "random_cohort_branch_wrong_key",
                 "random_cohort_branch",
@@ -3232,8 +3108,6 @@ class TestHogFlowAPI(APIBaseTest):
                 "cohorts",
             ),
             ("conditional_branch_non_list", "conditional_branch", {"conditions": "not-a-list"}, "conditions"),
-            # A cohort without a numeric percentage makes the runtime's cumulative sum NaN, silently
-            # routing everyone to the last cohort instead of splitting.
             ("random_cohort_branch_no_percentage", "random_cohort_branch", {"cohorts": [{"name": "A"}]}, "percentage"),
             (
                 "random_cohort_branch_string_percentage",
@@ -3262,7 +3136,6 @@ class TestHogFlowAPI(APIBaseTest):
         assert expected_key in response.json()["detail"]
 
     def test_hog_flow_branch_action_missing_branch_array_allowed_for_web_draft(self):
-        # The web builder saves incomplete nodes mid-edit; a draft save must not reject them.
         branch_actions = [
             {"id": "cond_1", "name": "cond_1", "type": "conditional_branch", "config": {}},
             {"id": "split_1", "name": "split_1", "type": "random_cohort_branch", "config": {}},
@@ -3456,9 +3329,6 @@ class TestHogFlowAPI(APIBaseTest):
         assert "growth" in bytecode, bytecode
 
     def test_hog_flow_wait_until_drops_empty_events_entry(self):
-        # An "events to wait for" entry that references no events compiles to always-true bytecode,
-        # which would wake the job on every incoming event. It must be dropped on save; a real entry
-        # alongside it is kept.
         trigger_action = {
             "id": "trigger_node",
             "name": "trigger_1",
@@ -3514,9 +3384,6 @@ class TestHogFlowAPI(APIBaseTest):
         assert "subscription created" in events[0]["filters"]["bytecode"], events[0]["filters"]
 
     def test_hog_flow_wait_until_keeps_action_only_entry(self):
-        # An "events to wait for" entry can target a PostHog Action instead of an event: filters.actions
-        # is set and filters.events is empty. That is a real wait and must be kept (and its bytecode
-        # compiled), while a truly-empty entry alongside it is still dropped.
         action = create_action(team=self.team, name="Played with calculator", steps_json=[{"event": "calc"}])
 
         trigger_action = {
@@ -3611,8 +3478,6 @@ class TestHogFlowAPI(APIBaseTest):
         assert "enterprise" in bytecode, bytecode
 
     def test_hog_flow_conversion_drops_empty_keeps_action_event(self):
-        # Same always-true guard as wait_until: a conversion "events" entry targeting nothing is
-        # dropped (it would convert on every event), while an action-based entry is kept and compiled.
         action = create_action(team=self.team, name="Converted via action", steps_json=[{"event": "converted"}])
         trigger_action = {
             "id": "trigger_node",
@@ -3644,9 +3509,6 @@ class TestHogFlowAPI(APIBaseTest):
         assert conversion_events[0]["filters"]["bytecode"], conversion_events[0]["filters"]
 
     def test_hog_flow_draft_conversion_event_strips_client_supplied_bytecode(self):
-        # A draft with invalid conversion-event filters must not persist client-supplied
-        # bytecode: conversion is not revalidated on a status-only activation, so it would
-        # otherwise activate unvalidated and the matcher would execute it.
         trigger_action = {
             "id": "trigger_node",
             "name": "trigger_1",
@@ -3661,15 +3523,11 @@ class TestHogFlowAPI(APIBaseTest):
 
         hog_flow = {
             "name": "Test Flow Draft Conversion Bytecode Injection",
-            # No status => draft, so invalid filters are tolerated rather than rejected.
             "actions": [trigger_action],
             "conversion": {
                 "events": [
                     {
                         "filters": {
-                            # A real event target so the entry survives the empty-entry strip. The
-                            # invalid source still fails serializer validation, so the draft branch
-                            # keeps the raw filters - which must not retain the injected bytecode.
                             "events": [{"id": "$pageview", "name": "$pageview", "type": "events", "order": 0}],
                             "source": "not-a-valid-source",
                             "bytecode": ["_H", 1, 32, "injected"],
@@ -3779,8 +3637,6 @@ class TestHogFlowAPI(APIBaseTest):
         assert response.json()["status"] == "active"
 
     def test_mcp_cannot_mix_status_with_other_field_updates(self):
-        # Status changes must route through the lifecycle tools — a mixed status + field PATCH is rejected
-        # (here on a draft, so it's the status-mixing guard rather than the active-workflow read-only guard).
         hog_flow, _ = self._create_hog_flow_with_action(
             {"template_id": "template-webhook", "inputs": {"url": {"value": "https://example.com"}}}
         )
@@ -3827,7 +3683,6 @@ class TestHogFlowAPI(APIBaseTest):
         assert response.json()["attr"] == "edges"
 
     def _create_draft_flow_with_graph(self) -> str:
-        # trigger -> action_1 (webhook) -> exit, created as a draft so the graph endpoint can edit it.
         trigger = {
             "id": "trigger_node",
             "name": "trigger_1",
@@ -3880,15 +3735,11 @@ class TestHogFlowAPI(APIBaseTest):
         assert response.status_code == 200, response.json()
         actions = {a["id"]: a for a in response.json()["actions"]}
         assert actions["action_1"]["config"]["inputs"]["url"]["value"] == "https://new.example.com"
-        # The rest of the graph is intact.
         assert actions["trigger_node"]["type"] == "trigger"
         assert "exit_1" in actions
 
     @patch("products.workflows.backend.presentation.views.hog_flow.publish_resource_edited")
     def test_graph_update_emits_resource_edited(self, mock_emit):
-        # The surgical /graph path is the primary MCP edit route, so it must emit the same
-        # "edited elsewhere" signal as the full update path — otherwise an open builder never
-        # learns about MCP graph edits and the cross-channel awareness has a hole.
         flow_id = self._create_draft_flow_with_graph()
         mock_emit.reset_mock()
 
@@ -3928,7 +3779,6 @@ class TestHogFlowAPI(APIBaseTest):
         )
         assert response.status_code == 400, response.json()
         assert "unknown target action 'ghost'" in str(response.json())
-        # Atomicity: the workflow's edges are unchanged on disk.
         flow = HogFlow.objects.get(pk=flow_id)
         assert flow.edges == [
             {"from": "trigger_node", "to": "action_1", "type": "continue"},
@@ -3950,8 +3800,6 @@ class TestHogFlowAPI(APIBaseTest):
         assert {a["id"]: a for a in response.json()["actions"]}["action_1"]["name"] == "Renamed via UI"
 
     def _flow_with_dangling_edge(self, status: str) -> dict:
-        # A structurally-invalid graph: an edge pointing at an action that doesn't exist. Mirrors the
-        # pre-existing corruption real workflows carry (stale edges from removed nodes/conditions).
         return {
             "name": "Dangling Flow",
             "status": status,
@@ -3974,9 +3822,6 @@ class TestHogFlowAPI(APIBaseTest):
         }
 
     def test_create_active_flow_with_invalid_graph_is_lenient(self):
-        # Option B: the full create/PATCH path no longer hard-blocks on graph structure — only the surgical
-        # /graph endpoint enforces. A dangling edge is logged, not rejected, so callers (incl. the web UI on
-        # an active save) aren't trapped by pre-existing corruption.
         response = self.client.post(f"/api/projects/{self.team.id}/hog_flows", self._flow_with_dangling_edge("active"))
         assert response.status_code == 201, response.json()
 
@@ -3984,15 +3829,11 @@ class TestHogFlowAPI(APIBaseTest):
         create = self.client.post(f"/api/projects/{self.team.id}/hog_flows", self._flow_with_dangling_edge("draft"))
         assert create.status_code == 201, create.json()
         flow_id = create.json()["id"]
-        # Re-saving the (already structurally-broken) flow as active must succeed — the user isn't blocked
-        # from editing a workflow whose graph corruption they didn't introduce.
         response = self.client.patch(f"/api/projects/{self.team.id}/hog_flows/{flow_id}", {"status": "active"})
         assert response.status_code == 200, response.json()
         assert HogFlow.objects.get(pk=flow_id).status == "active"
 
     def test_graph_endpoint_still_enforces_on_draft(self):
-        # The new surgical endpoint is where corruption would be newly introduced, so it stays strict even
-        # though the full-PATCH path is lenient.
         flow_id = self._create_draft_flow_with_graph()
         response = self._patch_graph(
             flow_id, [{"op": "add_edge", "edge": {"from": "action_1", "to": "ghost", "type": "continue"}}]
@@ -4001,8 +3842,6 @@ class TestHogFlowAPI(APIBaseTest):
         assert "unknown target action 'ghost'" in str(response.json())
 
     def _graph_insert_events_only_wait_ops(self) -> list[dict]:
-        # Splice an events-only wait_until_condition (no 'condition') between action_1 and exit_1, wiring
-        # both its edges: a branch edge at index 0 (resolution) and a continue edge (the timeout path).
         return [
             {"op": "remove_edge", "edge": {"from": "action_1", "to": "exit_1", "type": "continue"}},
             {
@@ -4029,9 +3868,6 @@ class TestHogFlowAPI(APIBaseTest):
         ]
 
     def test_graph_events_only_wait_defaults_missing_condition(self):
-        # The /graph patch path is becoming the main MCP edit route and routes through the same validate()
-        # as create/update, so an events-only wait authored there must also get condition defaulted to
-        # {filters: None} (otherwise the visual editor's StepWaitUntilCondition crashes on it).
         flow_id = self._create_draft_flow_with_graph()
         response = self._patch_graph(flow_id, self._graph_insert_events_only_wait_ops())
         assert response.status_code == 200, response.json()
@@ -4040,8 +3876,6 @@ class TestHogFlowAPI(APIBaseTest):
         assert wait["config"]["condition"] == {"filters": None}, wait["config"]
 
     def test_graph_wait_without_index_0_branch_rejected(self):
-        # A wait_until_condition wired with only a continue (timeout) edge silently never advances on
-        # resolution; the surgical endpoint rejects it so the agent fixes the missing resolution edge.
         ops = [op for op in self._graph_insert_events_only_wait_ops() if op.get("edge", {}).get("type") != "branch"]
         flow_id = self._create_draft_flow_with_graph()
         response = self._patch_graph(flow_id, ops)
@@ -4588,10 +4422,8 @@ class TestHogFlowAPI(APIBaseTest):
         trigger = response.json()["trigger"]
         assert trigger["type"] == trigger_type
         assert trigger["table_name"] == table_name
-        # Filters should be compiled to bytecode against the trigger's own warehouse source
         assert trigger["filters"]["source"] == trigger_type
         assert "bytecode" in trigger["filters"]
-        # Row-scoped runs have no person, so the other exit conditions can't be evaluated.
         assert response.json()["exit_condition"] == "exit_only_at_end"
 
     def test_hog_flow_data_warehouse_table_trigger_without_table_name(self):
@@ -4709,7 +4541,6 @@ class TestHogFlowAPI(APIBaseTest):
         assert action_type in response.json()["detail"]
 
     def test_hog_flow_data_warehouse_table_trigger_draft_allows_person_dependent_steps(self):
-        # Drafts are not executed, so we defer the hard rejection until activation.
         trigger_action = {
             "id": "trigger_node",
             "name": "trigger_1",
@@ -4737,8 +4568,6 @@ class TestHogFlowAPI(APIBaseTest):
         assert response.status_code == 201, response.json()
 
     def test_hog_flow_internal_event_trigger_stores_the_bare_slack_channel_id(self):
-        # The channel picker identifies a channel as `C123|#name`, but the event carries `C123`, so
-        # storing the composite compiles a filter that never matches and the workflow never runs.
         trigger_action = {
             "id": "trigger_node",
             "name": "trigger_1",
@@ -4768,9 +4597,6 @@ class TestHogFlowAPI(APIBaseTest):
         assert stored == ["C0ALERTS"]
 
     def test_hog_flow_github_trigger_stores_the_repository_lowercased(self):
-        # GitHub deliveries carry the lowercased full name, so a filter typed in the org's
-        # casing compiles to an exact match that never fires. The compiler ANDs the conditions
-        # on the event entry with the global ones, so a repository named there needs it too.
         trigger_action = {
             "id": "trigger_node",
             "name": "trigger_1",
@@ -4795,8 +4621,6 @@ class TestHogFlowAPI(APIBaseTest):
                     "properties": [
                         {"key": "repository", "value": ["PostHog/PostHog"], "operator": "exact", "type": "event"},
                         {"key": "event_type", "value": ["issues"], "operator": "exact", "type": "event"},
-                        # A pattern is not a literal, so lowercasing it would change what it
-                        # matches, or stop it compiling at all.
                         {
                             "key": "repository",
                             "value": "(?P<owner>.+)/PostHog",
@@ -4838,18 +4662,12 @@ class TestHogFlowAPI(APIBaseTest):
             ("no_properties", []),
             ("no_channel_entry", [{"key": "bot_id", "value": "is_not_set", "operator": "is_not_set", "type": "event"}]),
             ("blank_channel_value", [{"key": "channel", "value": [""], "operator": "exact", "type": "event"}]),
-            # Presence operators store the operator string as the value, so the value looks
-            # non-empty while the compiled filter matches every channel.
             ("is_set_channel", [{"key": "channel", "value": "is_set", "operator": "is_set", "type": "event"}]),
             ("negated_channel", [{"key": "channel", "value": ["C0ALERTS"], "operator": "is_not", "type": "event"}]),
-            # Channel ids are opaque, so a pattern can only widen; ".*" matches every channel.
             ("regex_channel", [{"key": "channel", "value": [".*"], "operator": "regex", "type": "event"}]),
         ]
     )
     def test_hog_flow_slack_trigger_requires_a_channel_filter_to_activate(self, _name, properties):
-        # Only the builder UI asks for a channel; without this server-side check, a flow
-        # activated via the raw API or MCP fires on every message in every channel the
-        # Slack bot is in.
         hog_flow = {
             "name": "Test Slack Flow",
             "status": "active",
@@ -4861,8 +4679,6 @@ class TestHogFlowAPI(APIBaseTest):
         assert "channel" in response.json()["detail"].lower()
 
     def test_hog_flow_slack_trigger_channel_gap_is_caught_at_enable(self):
-        # The workflows table's Enable button patches status alone, skipping the builder's
-        # channel validation, so activation-time re-validation is what has to catch it.
         draft = self.client.post(
             f"/api/projects/{self.team.id}/hog_flows",
             {"name": "Test Slack Flow", "status": "draft", "actions": [self._slack_trigger_action([])]},
@@ -4877,8 +4693,6 @@ class TestHogFlowAPI(APIBaseTest):
         assert "channel" in response.json()["detail"].lower()
 
     def test_hog_flow_slack_trigger_draft_saves_without_a_channel(self):
-        # The builder saves mid-edit drafts before a channel is picked; only activation
-        # fails closed.
         hog_flow = {
             "name": "Test Slack Flow",
             "status": "draft",
@@ -4898,9 +4712,6 @@ class TestHogFlowAPI(APIBaseTest):
         ]
     )
     def test_hog_flow_internal_event_trigger_rejects_events_it_does_not_own(self, _name, event_id):
-        # Starting a workflow needs only hog_flow:write, while these events carry data their own
-        # products gate behind narrower scopes - recording content, exception detail, activity
-        # detail, alert bodies. Without the allowlist a workflow author reads all of it.
         trigger_action = {
             "id": "trigger_node",
             "name": "trigger_1",
@@ -4918,7 +4729,6 @@ class TestHogFlowAPI(APIBaseTest):
         assert event_id in response.json()["detail"]
 
     def test_hog_flow_internal_event_trigger_rejects_a_disallowed_event_alongside_an_allowed_one(self):
-        # Checking only the first event would let a second one smuggle the payload out.
         trigger_action = {
             "id": "trigger_node",
             "name": "trigger_1",
@@ -4994,8 +4804,6 @@ class TestHogFlowAPI(APIBaseTest):
         }
 
     def test_hog_flow_github_trigger_saves_and_compiles_filters(self):
-        # A GitHub trigger stores its event in the filters like every other internal event, and
-        # still has to compile its repository and event type filters on a non-draft save.
         properties = [
             {"key": "repository", "value": ["PostHog/posthog"], "operator": "exact", "type": "event"},
             {"key": "event_type", "value": ["issues"], "operator": "exact", "type": "event"},
@@ -5025,8 +4833,6 @@ class TestHogFlowAPI(APIBaseTest):
                     {"key": "event_type", "value": ["issues"], "operator": "exact", "type": "event"},
                 ],
             ),
-            # Presence operators store the operator string as the value, so the value looks
-            # non-empty while the compiled filter matches every repository.
             (
                 "is_set_repository",
                 [
@@ -5051,9 +4857,6 @@ class TestHogFlowAPI(APIBaseTest):
         ]
     )
     def test_hog_flow_github_trigger_requires_a_repository_filter_to_activate(self, _name, properties):
-        # Only the builder UI asks for a repository; without this server-side check, a flow
-        # activated via the raw API or MCP fires on every delivery from every repository the
-        # GitHub app is installed on.
         hog_flow = {
             "name": "Test GitHub Flow",
             "status": "active",
@@ -5065,8 +4868,6 @@ class TestHogFlowAPI(APIBaseTest):
         assert "repository" in response.json()["detail"].lower()
 
     def test_hog_flow_github_trigger_requires_an_event_type_filter_to_activate(self):
-        # Same requirement, the sibling key: a repository alone still fires on every event type
-        # the workflows handler is registered for.
         properties = [{"key": "repository", "value": ["PostHog/posthog"], "operator": "exact", "type": "event"}]
         hog_flow = {
             "name": "Test GitHub Flow",
@@ -5079,8 +4880,6 @@ class TestHogFlowAPI(APIBaseTest):
         assert "event" in response.json()["detail"].lower()
 
     def test_hog_flow_github_trigger_gap_is_caught_at_enable(self):
-        # The workflows table's Enable button patches status alone, skipping the builder's
-        # repository validation, so activation-time re-validation is what has to catch it.
         draft = self.client.post(
             f"/api/projects/{self.team.id}/hog_flows",
             {"name": "Test GitHub Flow", "status": "draft", "actions": [self._github_trigger_action([])]},
@@ -5095,8 +4894,6 @@ class TestHogFlowAPI(APIBaseTest):
         assert "repository" in response.json()["detail"].lower()
 
     def test_hog_flow_github_trigger_draft_saves_without_a_repository(self):
-        # The builder saves mid-edit drafts before a repository is picked; only activation
-        # fails closed.
         hog_flow = {
             "name": "Test GitHub Flow",
             "status": "draft",
@@ -5107,8 +4904,6 @@ class TestHogFlowAPI(APIBaseTest):
         assert response.status_code == 201, response.json()
 
     def test_hog_flow_data_warehouse_table_trigger_forces_exit_only_at_end(self):
-        # Other exit conditions re-evaluate trigger/conversion filters that may reference person
-        # data, so warehouse-triggered flows are coerced to exit_only_at_end regardless of input.
         trigger_action = {
             "id": "trigger_node",
             "name": "trigger_1",
@@ -5151,7 +4946,6 @@ class TestHogFlowAPI(APIBaseTest):
         assert "event" in response.json()["detail"].lower()
 
     def test_hog_flow_batch_trigger_event_filters_rejected_for_mcp_draft(self):
-        # Same draft discriminator as behavioral cohorts: enforced for programmatic callers, lenient for the UI.
         trigger_action = {
             "id": "trigger_node",
             "name": "trigger_1",
@@ -5168,7 +4962,6 @@ class TestHogFlowAPI(APIBaseTest):
         assert "event" in response.json()["detail"].lower()
 
     def test_hog_flow_batch_trigger_allows_empty_properties_audience(self):
-        # Empty properties = broadcast to everyone, a legitimate batch audience — must not be rejected.
         trigger_action = {
             "id": "trigger_node",
             "name": "trigger_1",
@@ -5244,7 +5037,6 @@ class TestHogFlowAPI(APIBaseTest):
         assert "account group type" in response.json()["detail"]
 
     def test_hog_flow_batch_trigger_accounts_audience_requires_account_access(self):
-        # Resolution runs under a service principal, so authoring is where account access is enforced.
         self.organization.available_product_features = [
             {"key": AvailableFeature.ADVANCED_PERMISSIONS, "name": AvailableFeature.ADVANCED_PERMISSIONS},
             {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL},
@@ -5252,7 +5044,6 @@ class TestHogFlowAPI(APIBaseTest):
         self.organization.save()
         self.organization_membership.level = OrganizationMembership.Level.MEMBER
         self.organization_membership.save()
-        # Resource-level checks on "account" resolve through its parent resource.
         AccessControl.objects.create(team=self.team, resource="customer_analytics", access_level="none")
 
         with self._account_audience_provider():
@@ -5372,7 +5163,7 @@ class TestHogFlowAPI(APIBaseTest):
                 "type": "OR",
                 "values": [{"type": "OR", "values": [{"key": "id", "type": "cohort", "value": nested_cohort_id}]}],
             }
-        else:  # property-based dynamic
+        else:
             properties = {
                 "type": "OR",
                 "values": [
@@ -5382,8 +5173,6 @@ class TestHogFlowAPI(APIBaseTest):
                     }
                 ],
             }
-        # A static cohort keeps its original filter definition (behavioral/property/nested) even though
-        # membership is frozen — only a plain static cohort with no source criteria has empty filters.
         if static and not (behavioral or nested_cohort_id is not None):
             filters = {}
         else:
@@ -5413,23 +5202,16 @@ class TestHogFlowAPI(APIBaseTest):
     @parameterized.expand(
         [
             ("ready_alone", "batch", "ready", None, True, 201, None),
-            # A schedule trigger starts one run with no person, so it never fans out to the members.
             ("schedule_trigger", "schedule", "ready", None, True, 400, "can't evaluate"),
-            # A batch run waits for a cohort that is still calculating.
             ("not_ready", "batch", "not_ready", None, True, 201, None),
-            # The send pages the cohort's members from Postgres, which holds no person properties.
             ("with_another_condition", "batch", "ready", "with_property", True, 400, "only be the people in it"),
             ("not_in", "batch", "ready", "not_in", True, 400, "only be the people in it"),
             ("negated", "batch", "ready", "negated", True, 400, "only be the people in it"),
             ("test_account_filter", "batch", "ready", "test_accounts", True, 400, "only be the people in it"),
             ("flag_off", "batch", "ready", None, False, 400, "can't evaluate"),
             ("behavioral_not_realtime", "batch", "not_realtime", None, True, 400, "can't evaluate"),
-            # The realtime pipeline has no filter of its own to key this cohort's membership on, so it never
-            # becomes ready.
             ("realtime_reference_only", "batch", "reference_only", None, True, 400, "can't evaluate"),
-            # The realtime pipeline doesn't run for the team, so the cohort never becomes ready.
             ("team_off_realtime_pipeline", "batch", "off_pipeline", None, True, 400, "would never start"),
-            # A load-test team runs the pipeline, but its users must not see a realtime audience start.
             ("team_granted_processing_only", "batch", "processing_only", None, True, 400, "would never start"),
         ]
     )
@@ -5533,8 +5315,6 @@ class TestHogFlowAPI(APIBaseTest):
 
     @parameterized.expand(["batch", "schedule"])
     def test_hog_flow_audience_allows_behavioral_static_cohort(self, trigger_type: str):
-        # A static cohort built from behavioral criteria keeps its behavioral filter definition, but its
-        # membership is frozen and precalculated, so it's a valid audience — the error even recommends it.
         cohort = self._make_cohort(behavioral=True, static=True)
         response = self._post_batch_with_cohort(cohort.pk, trigger_type=trigger_type)
         assert response.status_code == 201, response.json()
@@ -5546,14 +5326,12 @@ class TestHogFlowAPI(APIBaseTest):
         assert response.status_code == 201, response.json()
 
     def test_hog_flow_batch_trigger_behavioral_cohort_rejected_for_mcp_draft(self):
-        # Draft is lenient for the UI builder but enforced for programmatic (MCP) callers.
         cohort = self._make_cohort(behavioral=True)
         response = self._post_batch_with_cohort(cohort.pk, status="draft", HTTP_X_POSTHOG_CLIENT="mcp")
         assert response.status_code == 400, response.json()
         assert "behavior" in response.json()["detail"].lower()
 
     def test_hog_flow_batch_trigger_behavioral_cohort_allowed_for_web_draft(self):
-        # Web UI must be able to save incomplete draft graphs without the guard firing.
         cohort = self._make_cohort(behavioral=True)
         response = self._post_batch_with_cohort(cohort.pk, status="draft")
         assert response.status_code == 201, response.json()
@@ -5575,26 +5353,21 @@ class TestHogFlowAPI(APIBaseTest):
         return self.client.post(f"/api/projects/{self.team.id}/hog_flows", hog_flow, **extra)
 
     def test_hog_flow_event_trigger_cohort_filter_rejected_for_mcp_draft(self):
-        # Cohorts can't be evaluated in real-time event filters. Generalized strict validation rejects this
-        # at create for programmatic callers, instead of silently storing a filter that won't compile and
-        # only surfacing the failure at enable (which reads to the caller as a successful create).
         cohort = self._make_cohort(behavioral=True)
         response = self._post_event_trigger_with_cohort(cohort.pk, HTTP_X_POSTHOG_CLIENT="mcp")
         assert response.status_code == 400, response.json()
         assert "cohort" in str(response.json()).lower()
 
     def test_hog_flow_event_trigger_cohort_filter_allowed_for_web_draft(self):
-        # Web builder drafts stay lenient so incomplete graphs can be saved mid-edit.
         cohort = self._make_cohort(behavioral=True)
         response = self._post_event_trigger_with_cohort(cohort.pk)
         assert response.status_code == 201, response.json()
 
     @parameterized.expand(
         [
-            # (name, is_draft, event_source, expected_strict)
             ("active_no_source", False, None, True),
             ("active_web", False, EventSource.WEB, True),
-            ("draft_no_source", True, None, False),  # internal re-saves (e.g. refresh command) stay lenient
+            ("draft_no_source", True, None, False),
             ("draft_web", True, EventSource.WEB, False),
             ("draft_mcp", True, EventSource.MCP, True),
             ("draft_api", True, EventSource.API, True),
@@ -5669,7 +5442,6 @@ class TestHogFlowAPI(APIBaseTest):
             assert body["total"] == 64000
             mock_v1.assert_not_called()
 
-            # Dedupe-enabled workflows route to the sampled dedupe count.
             mock_dedupe_v2.return_value = BlastRadiusResult(affected=3200, total=64000)
             response = self.client.post(
                 f"/api/projects/{self.team.id}/hog_flows/user_blast_radius",
@@ -5683,7 +5455,6 @@ class TestHogFlowAPI(APIBaseTest):
             mock_dedupe_v2.assert_called_once_with(self.team, {"properties": []}, "email", user=self.user)
             mock_v1.assert_not_called()
 
-            # Group audiences stay on the exact query: the sampled count only covers person audiences.
             mock_v1.return_value = BlastRadiusResult(affected=1, total=2)
             response = self.client.post(
                 f"/api/projects/{self.team.id}/hog_flows/user_blast_radius",
@@ -5802,8 +5573,6 @@ class TestHogFlowAPI(APIBaseTest):
         assert mock_count.call_count == 1
 
     def test_user_blast_radius_personal_api_key_requires_person_read_scope(self):
-        # Sizing an audience queries person data, so a hog_flow:read-only token must NOT be able to use
-        # this as a person-count oracle — person:read is also required.
         key = generate_random_token_personal()
         PersonalAPIKey.objects.create(
             label="hog_flow only", user=self.user, secure_value=hash_key_value(key), scopes=["hog_flow:read"]
@@ -6148,10 +5917,8 @@ class TestHogFlowAPI(APIBaseTest):
         assert response.status_code == 200, response.json()
         assert response.json()["affected"] == expected_affected
         assert response.json()["total"] == 10
-        # The applied key is echoed so the frontend can label the count correctly
         assert response.json()["dedupe_key"] == dedupe_key
         if dedupe_key is not None:
-            # The person-count query is skipped — only the deduped count runs
             mock_deduped_count.assert_called_once_with(self.team, {"properties": []}, "email", user=self.user)
             mock_person_count.assert_not_called()
         else:
@@ -6212,7 +5979,6 @@ class TestHogFlowAPI(APIBaseTest):
             headers={"x-internal-api-secret": "test-secret-123"},
         )
 
-        # Already terminal → no-op, original status preserved
         assert response.status_code == 200, response.json()
         assert response.json()["no_op"] is True
         assert response.json()["status"] == current_status
@@ -6229,14 +5995,14 @@ class TestHogFlowAPI(APIBaseTest):
 
         response = self.client.put(
             f"/api/projects/{self.team.id}/internal/hog_flows/batch_jobs/{batch_job.id}/status",
-            {"status": "active"},  # not a terminal state
+            {"status": "active"},
             content_type="application/json",
             headers={"x-internal-api-secret": "test-secret-123"},
         )
 
         assert response.status_code == 400, response.json()
         batch_job.refresh_from_db()
-        assert batch_job.status == "active"  # unchanged
+        assert batch_job.status == "active"
 
     @override_settings(INTERNAL_API_SECRET="test-secret-123")
     def test_internal_update_batch_job_status_returns_404_for_missing_job(self):
@@ -6251,7 +6017,6 @@ class TestHogFlowAPI(APIBaseTest):
 
     @override_settings(INTERNAL_API_SECRET="test-secret-123")
     def test_internal_update_batch_job_status_returns_404_for_invalid_uuid(self):
-        # `not-a-uuid` reaches UUIDField → ValidationError, must surface as 404 not 500.
         response = self.client.put(
             f"/api/projects/{self.team.id}/internal/hog_flows/batch_jobs/not-a-uuid/status",
             {"status": "completed"},
@@ -6268,14 +6033,12 @@ class TestHogFlowAPI(APIBaseTest):
         hog_flow = HogFlow.objects.create(team=self.team, name="Test", trigger={}, actions=[], edges=[])
         batch_job = HogFlowBatchJob.objects.create(team=self.team, hog_flow=hog_flow, status="active")
 
-        # No INTERNAL_API_SECRET header → unauthenticated
         response = self.client.put(
             f"/api/projects/{self.team.id}/internal/hog_flows/batch_jobs/{batch_job.id}/status",
             {"status": "completed"},
             content_type="application/json",
         )
 
-        # Endpoint requires internal auth — anything other than 200 is acceptable
         assert response.status_code in (401, 403), response.json()
 
     def test_billable_action_types_computed_correctly(self):
@@ -6305,37 +6068,32 @@ class TestHogFlowAPI(APIBaseTest):
                 "name": "delay_action",
                 "type": "delay",
                 "config": {"duration": 60},
-            },  # Non-billable action type
+            },
             {
                 "id": "a2",
                 "name": "webhook2",
                 "type": "function",
                 "config": {"template_id": "template-webhook", "inputs": {"url": {"value": "https://example2.com"}}},
-            },  # Duplicate function type
+            },
         ]
 
-        # Try to set billable_action_types manually (should be ignored)
         hog_flow = {
             "name": "Test Billable Types",
             "actions": actions,
-            "billable_action_types": ["fake_type", "another_fake"],  # Client tries to override
+            "billable_action_types": ["fake_type", "another_fake"],
         }
         response = self.client.post(f"/api/projects/{self.team.id}/hog_flows", hog_flow)
 
         assert response.status_code == 201, response.json()
-        # Should have only unique billable types (deduped), client override ignored
-        # The delay action should NOT be included in billable_action_types
         assert response.json()["billable_action_types"] == ["function"]
 
-        # Verify it's stored correctly in database
         flow = HogFlow.objects.get(pk=response.json()["id"])
         assert flow.billable_action_types == ["function"]
 
-        # Verify that we have both function actions and the delay action in the flow
-        assert len(flow.actions) == 4  # trigger + 2 functions + 1 delay
+        assert len(flow.actions) == 4
         action_types = [action["type"] for action in flow.actions]
-        assert "delay" in action_types  # Delay is present
-        assert action_types.count("function") == 2  # Two function actions
+        assert "delay" in action_types
+        assert action_types.count("function") == 2
 
     def test_billable_action_types_recomputed_on_update(self):
         """Test that billable_action_types is recomputed when HogFlow is updated"""
@@ -6351,7 +6109,6 @@ class TestHogFlowAPI(APIBaseTest):
             },
         }
 
-        # Create flow with just one function action
         initial_actions = [
             trigger_action,
             {
@@ -6368,7 +6125,6 @@ class TestHogFlowAPI(APIBaseTest):
         flow_id = response.json()["id"]
         assert response.json()["billable_action_types"] == ["function"]
 
-        # Update to remove function action (no billable actions left)
         updated_actions = [trigger_action]
         update_response = self.client.patch(
             f"/api/projects/{self.team.id}/hog_flows/{flow_id}", {"actions": updated_actions}
@@ -6376,7 +6132,6 @@ class TestHogFlowAPI(APIBaseTest):
         assert update_response.status_code == 200, update_response.json()
         assert update_response.json()["billable_action_types"] == []
 
-        # Update again to add multiple webhook actions (same billable type) and a delay (non-billable)
         complex_actions = [
             trigger_action,
             {
@@ -6390,7 +6145,7 @@ class TestHogFlowAPI(APIBaseTest):
                 "name": "delay_action",
                 "type": "delay",
                 "config": {"duration": 30},
-            },  # Non-billable action
+            },
             {
                 "id": "a2",
                 "name": "webhook2",
@@ -6399,28 +6154,23 @@ class TestHogFlowAPI(APIBaseTest):
             },
         ]
 
-        # Try to override billable_action_types in update - should be ignored and recomputed
         override_response = self.client.patch(
             f"/api/projects/{self.team.id}/hog_flows/{flow_id}",
             {
                 "actions": complex_actions,
-                "billable_action_types": ["fake_type"],  # Try to override
+                "billable_action_types": ["fake_type"],
             },
         )
         assert override_response.status_code == 200, override_response.json()
-        # Should be recomputed based on actual actions, not the override attempt
-        # Delay action should NOT be in billable_action_types
         assert override_response.json()["billable_action_types"] == ["function"]
 
-        # Verify database is consistent
         flow = HogFlow.objects.get(pk=flow_id)
         assert flow.billable_action_types == ["function"]
 
-        # Verify that the delay action is present but not counted as billable
-        assert len(flow.actions) == 4  # trigger + 2 functions + 1 delay
+        assert len(flow.actions) == 4
         action_types = [action["type"] for action in flow.actions]
-        assert "delay" in action_types  # Delay is present
-        assert action_types.count("function") == 2  # Two function actions
+        assert "delay" in action_types
+        assert action_types.count("function") == 2
 
     def test_metadata_update_derives_trigger_and_billable_types_from_the_locked_graph(self):
         trigger_action = {
@@ -6578,7 +6328,6 @@ class TestHogFlowAPI(APIBaseTest):
         assert response.status_code == 201, response.json()
         flow_id = response.json()["id"]
         if stored_exit_condition:
-            # A row saved before non-event triggers stored the exit condition they can run.
             HogFlow.objects.filter(pk=flow_id).update(exit_condition=stored_exit_condition)
 
         def update_after_concurrent_trigger_change(**kwargs):
@@ -6625,7 +6374,6 @@ class TestHogFlowAPI(APIBaseTest):
             HogFlow.objects.filter(pk=flow_id).update(**concurrent_change)
             return update_workflow(**kwargs)
 
-        # A Slack trigger with no channel passes draft validation but must never run live.
         with patch(
             "products.workflows.backend.presentation.views.hog_flow.update_workflow",
             side_effect=update_after_concurrent_change,
@@ -6659,7 +6407,6 @@ class TestHogFlowAPI(APIBaseTest):
         assert response.json()["created_by"]["id"] == self.user.id
         assert response.json()["filters"] == HogFlow.objects.get(pk=flow_id).trigger["filters"]
         mock_create_invocation.assert_called_once()
-        # The per-team audience cap must ride on the invocation so the consumer enforces the team's limit.
         assert mock_create_invocation.call_args.kwargs["max_audience_size"] == 5000
         entry = ActivityLog.objects.get(scope="HogFlow", item_id=flow_id, activity="batch_run_started")
         assert entry.user == self.user
@@ -6829,8 +6576,6 @@ class TestHogFlowAPI(APIBaseTest):
         assert scheduled.status_code == 201, scheduled.json()
 
     def test_programmatic_schedule_on_batch_trigger_requires_audience_confirm_token(self):
-        # Scheduling a batch trigger is a recurring dispatch - the same gate as batch_jobs applies,
-        # or the token check could be sidestepped by scheduling the send instead.
         hog_flow, _ = self._create_hog_flow_with_action(
             {"template_id": "template-webhook", "inputs": {"url": {"value": "https://example.com"}}}
         )
@@ -6863,8 +6608,6 @@ class TestHogFlowAPI(APIBaseTest):
         )
         assert scheduled.status_code == 201, scheduled.json()
 
-        # A draft's trigger can still be edited after previewing, so a schedule staged on a draft
-        # could fire on a broadened audience once enabled - programmatic scheduling requires active.
         del hog_flow["status"]
         draft_create = self.client.post(f"/api/projects/{self.team.id}/hog_flows", hog_flow)
         assert draft_create.status_code == 201, draft_create.json()
@@ -6901,11 +6644,6 @@ class TestHogFlowAPI(APIBaseTest):
         ]
     )
     def test_live_trigger_change_updates_schedules(self, _name, before_config, after_config, expected_status):
-        # Each firing broadcasts to whatever the trigger says at fire time, not to what was confirmed
-        # when the schedule was created, so an edit that moves the audience stops the cadence. A save
-        # that leaves the audience alone must not, or every resave would silently kill the schedule.
-        # A trigger that is no longer a scheduled type deletes the schedule, so a switch back cannot
-        # arm it next to a new one.
         hog_flow, _ = self._create_hog_flow_with_action(
             {"template_id": "template-webhook", "inputs": {"url": {"value": "https://example.com"}}}
         )
@@ -6977,13 +6715,6 @@ class TestHogFlowAPI(APIBaseTest):
         "products.workflows.backend.models.hog_flow_batch_job.hog_flow_batch_job.create_batch_hog_flow_job_invocation"
     )
     def test_programmatic_batch_dispatch_requires_audience_confirm_token(self, mock_create_invocation):
-        # A batch run is an irreversible mass send. Agent surfaces must hold a token only the
-        # blast-radius preview mints, signed over the workflow's stored trigger filters - the audience
-        # the dispatch actually fans out to. A token minted for other (e.g. narrower) filters is
-        # rejected, so an agent can't size one audience and send to another, and an edited trigger
-        # invalidates earlier previews. The web builder (session auth) keeps its own confirm UI
-        # (covered by the existing batch job tests, which run as WEB), and headless callers (raw API
-        # keys) dispatch in one call - the gate targets agents, not automation.
         flow_id = self._create_active_hog_flow()
         trigger_filters = self.client.get(f"/api/projects/{self.team.id}/hog_flows/{flow_id}").json()["trigger"][
             "filters"
@@ -7012,8 +6743,6 @@ class TestHogFlowAPI(APIBaseTest):
         assert "audience changed" in narrow_token.json()["detail"]
         mock_create_invocation.assert_not_called()
 
-        # A token minted under group or dedupe semantics sized a different count than the
-        # person-scope send the dispatch runs - it must not authorize it.
         group_semantics_token = mint_audience_confirm_token(self.team.id, trigger_filters, group_type_index=0)
         group_semantics = self.client.post(
             f"/api/projects/{self.team.id}/hog_flows/{flow_id}/batch_jobs",
@@ -7032,20 +6761,14 @@ class TestHogFlowAPI(APIBaseTest):
 
         dispatched = self.client.post(
             f"/api/projects/{self.team.id}/hog_flows/{flow_id}/batch_jobs",
-            # Caller-supplied filters are ignored: the job snapshots the trigger filters it fans out to.
             {"filters": {"properties": []}, "confirm_token": token},
             HTTP_X_POSTHOG_CLIENT="mcp",
         )
         assert dispatched.status_code == 200, dispatched.json()
         assert dispatched.json()["filters"] == trigger_filters
         mock_create_invocation.assert_called_once()
-        # The resolver dispatches from this snapshot rather than re-reading the live trigger, so a
-        # trigger edit racing the dispatch can't widen the confirmed audience.
         assert mock_create_invocation.call_args.kwargs["filters"] == trigger_filters
 
-        # A raw API key is a headless professional surface - no agent in the loop to read a count,
-        # so the two-step would be ceremony. Dispatches in one call, no token. A fresh client keeps
-        # the request session-free so it classifies as API, not WEB.
         api_key = generate_random_token_personal()
         PersonalAPIKey.objects.create(
             label="batch dispatch",
@@ -7063,8 +6786,6 @@ class TestHogFlowAPI(APIBaseTest):
         assert api_dispatch.json()["filters"] == trigger_filters
         assert mock_create_invocation.call_count == 2
 
-        # Fanning out renders person properties into outbound sends, so the write scope alone
-        # isn't enough - person:read is required, same as the blast-radius preview.
         write_only_key = generate_random_token_personal()
         PersonalAPIKey.objects.create(
             label="write only", user=self.user, secure_value=hash_key_value(write_only_key), scopes=["hog_flow:write"]
@@ -7078,7 +6799,6 @@ class TestHogFlowAPI(APIBaseTest):
         assert "person:read" in write_only.json().get("detail", "")
 
     def test_post_hog_flow_batch_jobs_endpoint_rejects_non_active_workflow(self):
-        # A batch run is gated on an enabled workflow — a draft (or archived) one can't start a broadcast.
         hog_flow, _ = self._create_hog_flow_with_action(
             {"template_id": "template-webhook", "inputs": {"url": {"value": "https://example.com"}}}
         )
@@ -7104,11 +6824,9 @@ class TestHogFlowAPI(APIBaseTest):
         "products.workflows.backend.models.hog_flow_batch_job.hog_flow_batch_job.create_batch_hog_flow_job_invocation"
     )
     def test_get_hog_flow_batch_jobs_only_returns_jobs_for_flow(self, mock_create_invocation):
-        # Both must be active — the batch_jobs POST is gated on an enabled workflow.
         flow_id = self._create_active_hog_flow()
         flow_id_2 = self._create_active_hog_flow()
 
-        # Create batch jobs for both flows
         batch_job_data_1 = {"variables": [{"key": "first_name", "value": "Test1"}]}
         batch_job_data_2 = {"variables": [{"key": "first_name", "value": "Test2"}]}
 
@@ -7122,7 +6840,6 @@ class TestHogFlowAPI(APIBaseTest):
         )
         assert job_response_2.status_code == 200, job_response_2.json()
 
-        # Fetch jobs for the first flow
         get_response = self.client.get(f"/api/projects/{self.team.id}/hog_flows/{flow_id}/batch_jobs")
         assert get_response.status_code == 200, get_response.json()
         jobs = get_response.json()
@@ -7131,7 +6848,6 @@ class TestHogFlowAPI(APIBaseTest):
 
     def test_hog_flow_filter_test_accounts_compiles_bytecode(self):
         """Test that filter_test_accounts includes team's test account filters in bytecode"""
-        # Set up test account filters on the team
         self.team.test_account_filters = [
             {
                 "key": "email",
@@ -7142,7 +6858,6 @@ class TestHogFlowAPI(APIBaseTest):
         ]
         self.team.save()
 
-        # Create a workflow WITHOUT filter_test_accounts
         trigger_action_without_filter = {
             "id": "trigger_node",
             "name": "trigger_1",
@@ -7164,13 +6879,10 @@ class TestHogFlowAPI(APIBaseTest):
         response_without = self.client.post(f"/api/projects/{self.team.id}/hog_flows", hog_flow_without)
         assert response_without.status_code == 201, response_without.json()
 
-        # Bytecode should just check for $pageview event
         bytecode_without = response_without.json()["trigger"]["filters"]["bytecode"]
         assert bytecode_without == ["_H", 1, 32, "$pageview", 32, "event", 1, 1, 11]
-        # A flow's trigger is stamped like a destination's filters, so its errors classify the same way.
         assert response_without.json()["trigger"]["filters"]["bytecode_contract"] == RUNTIME_CONTRACT
 
-        # Create a workflow WITH filter_test_accounts: true
         trigger_action_with_filter = {
             "id": "trigger_node",
             "name": "trigger_1",
@@ -7193,15 +6905,11 @@ class TestHogFlowAPI(APIBaseTest):
         response_with = self.client.post(f"/api/projects/{self.team.id}/hog_flows", hog_flow_with)
         assert response_with.status_code == 201, response_with.json()
 
-        # Bytecode should be in trigger.filters.bytecode
         trigger_filters = response_with.json()["trigger"]["filters"]
         bytecode_with = trigger_filters["bytecode"]
 
-        # The bytecode should be longer and include the test account filter check
         assert len(bytecode_with) > len(bytecode_without), "Bytecode with filter_test_accounts should be longer"
 
-        # Verify the bytecode includes the test account filter pattern
-        # The pattern "%@posthog.com%" indicates the not_icontains check
         assert "%@posthog.com%" in bytecode_with, "Bytecode should include test account filter value"
         assert "email" in bytecode_with, "Bytecode should include email property check"
         assert "person" in bytecode_with, "Bytecode should include person property type"
@@ -7250,7 +6958,6 @@ class TestHogFlowAPI(APIBaseTest):
         assert response.status_code == 201, response.json()
         flow_id = response.json()["id"]
 
-        # Activate the draft — re-validation should compile bytecodes
         response = self.client.patch(
             f"/api/projects/{self.team.id}/hog_flows/{flow_id}",
             {"status": "active"},
@@ -7282,11 +6989,8 @@ class TestHogFlowAPI(APIBaseTest):
 
         flow = HogFlow.objects.get(pk=response.json()["id"])
 
-        # Trigger filter bytecode should still compile even though action inputs are incomplete
         assert flow.trigger["filters"].get("bytecode") == ["_H", 1, 32, "$pageview", 32, "event", 1, 1, 11]
 
-        # Action inputs should NOT have bytecode since required 'url' is missing
-        # (is_valid() fails on the whole inputs serializer)
         assert flow.actions[1]["config"]["inputs"] == {}
 
     def _get_hog_flow_activity(self, flow_id: Optional[str] = None) -> list:
@@ -7864,12 +7568,9 @@ class TestHogFlowAPI(APIBaseTest):
 
     @parameterized.expand(
         [
-            # Every unsupported type used to get the same person-properties example, so most of the
-            # stored offenders (webhooks, filters) were pointed at the wrong step.
             ("person_property_family", "set_person_property", "template-posthog-update-person-properties"),
             ("contact_family", "contact_update", "template-posthog-update-person-properties"),
             ("outbound_call", "http", "template-webhook"),
-            # 'webhook' is a trigger kind, so the message has to say which of the two was confused.
             ("trigger_kind", "webhook", "is a trigger type"),
         ]
     )
@@ -7881,16 +7582,12 @@ class TestHogFlowAPI(APIBaseTest):
 
     @parameterized.expand(
         [
-            # A step type invented from the name of a real feature ("Update person properties", which
-            # is really type 'function' + template-posthog-update-person-properties).
             ("invented_from_a_feature_name", "update_person_properties"),
             ("plausible_but_unhandled", "send_email"),
             ("nonsense", "zzz_not_a_type"),
         ]
     )
     def test_unsupported_action_type_is_rejected_at_write_time(self, _name, action_type):
-        # An action type with no worker handler can never run: it used to save fine and then kill
-        # every run that reached it, silently dropping every step downstream.
         hog_flow, _ = self._create_hog_flow_with_action({})
         hog_flow["actions"][1] = {
             "id": "bad_node",
@@ -7904,8 +7601,6 @@ class TestHogFlowAPI(APIBaseTest):
         assert response.status_code == 400, response.json()
         detail = response.json()["detail"]
         assert action_type in detail
-        # The valid set is what every caller needs; the template suggestion is per-type and is
-        # covered by test_rejection_points_at_the_step_the_caller_meant.
         assert "Valid types are:" in detail
         assert "wait_until_condition" in detail
 
@@ -7920,9 +7615,6 @@ class TestHogFlowAPI(APIBaseTest):
         ]
     )
     def test_non_string_action_type_is_a_400_not_a_500(self, _name, action_type):
-        # Closing the type field over a dict of choices makes an unhashable value (a JSON object or
-        # array) raise TypeError out of the membership test. DRF only catches ValidationError, so it
-        # escapes validation entirely and the endpoint 500s instead of rejecting the payload.
         hog_flow, _ = self._create_hog_flow_with_action({})
         hog_flow["actions"][1] = {"id": "bad_node", "name": "Tag person", "type": action_type, "config": {}}
 
@@ -7931,8 +7623,6 @@ class TestHogFlowAPI(APIBaseTest):
         assert response.status_code == 400, response.json()
 
     def test_non_string_action_type_error_does_not_echo_the_payload(self):
-        # The message interpolates the offending value, so a nested object would land in the response
-        # body and the logs behind it.
         hog_flow, _ = self._create_hog_flow_with_action({})
         secret = "dont-echo-me-9f3a"
         hog_flow["actions"][1] = {"id": "bad_node", "name": "Tag person", "type": {"k": secret}, "config": {}}
@@ -7944,8 +7634,6 @@ class TestHogFlowAPI(APIBaseTest):
 
     @parameterized.expand([(action_type,) for action_type in SUPPORTED_ACTION_TYPES])
     def test_every_supported_action_type_is_accepted(self, action_type):
-        # The counterpart to the rejection above: tightening `type` must not lock out a type the
-        # worker does handle. Only the type field is under test, so per-type config errors are fine.
         serializer = HogFlowActionSerializer(
             data={"id": "a", "name": "a", "type": action_type, "config": {}},
             context={"is_draft": True},
@@ -7989,12 +7677,9 @@ class TestHogFlowVersionedMetrics(ClickhouseTestMixin, APIBaseTest):
             "skipped": 0,
         }
         assert self._succeeded(version_two) == 5
-        # The unversioned read keys batch runs on the run, so it is its own series rather than a sum.
         assert self._succeeded(whole) == 7
 
     def test_a_personal_api_key_can_read_one_version(self):
-        # The scout reads this over MCP with a scoped token, so the action has to be a declared read
-        # action; an action missing from that list refuses the key rather than the scope.
         self._seed("hog_flow_version", f"{self.flow.id}/1", succeeded=3)
         key = generate_random_token_personal()
         PersonalAPIKey.objects.create(
@@ -8098,7 +7783,6 @@ class TestHogFlowVersionedMetrics(ClickhouseTestMixin, APIBaseTest):
             f"/api/projects/{self.team.id}/hog_flows/{self.flow.id}/optimization", {"enabled": True}, format="json"
         )
         now = datetime.now(UTC).replace(minute=0, second=0, microsecond=0)
-        # The row at the interval's end belongs to the next interval.
         for timestamp, sent in (
             (now - timedelta(days=3), 100),
             (now - timedelta(days=1), 7),
@@ -8167,7 +7851,6 @@ class TestHogFlowVersionedMetrics(ClickhouseTestMixin, APIBaseTest):
             f"/api/projects/{self.team.id}/hog_flows/{self.flow.id}/optimization", {"enabled": True}, format="json"
         )
 
-        # `hog_flow_proposal` is an internal scope object, so only a token carrying it can file.
         producer_key = generate_random_token_personal()
         PersonalAPIKey.objects.create(
             label="producer",
@@ -8197,7 +7880,6 @@ class TestHogFlowVersionedMetrics(ClickhouseTestMixin, APIBaseTest):
         )
 
         assert response.status_code == 201, response.json()
-        # The read failed, so the suggestion reads as unverified rather than carrying the producer's own copy.
         assert "measured" not in response.json()["evidence"]
 
     @parameterized.expand([("metrics/totals",), ("metrics",)])
@@ -8261,7 +7943,6 @@ class TestHogFlowGlobalStats(ClickhouseTestMixin, APIBaseTest):
         by_id = {r["workflow_id"]: r for r in rows}
         assert by_id[str(self.flow_a.id)] == {"workflow_id": str(self.flow_a.id), "succeeded": 3, "failed": 1}
         assert by_id[str(self.flow_b.id)] == {"workflow_id": str(self.flow_b.id), "succeeded": 5, "failed": 4}
-        # Most-failing first.
         assert rows[0]["workflow_id"] == str(self.flow_b.id)
 
     def test_time_window_filter(self):
@@ -8274,9 +7955,6 @@ class TestHogFlowGlobalStats(ClickhouseTestMixin, APIBaseTest):
         assert wide[str(self.flow_a.id)]["failed"] == 13
 
     def test_after_filter_respects_team_timezone(self):
-        # PT is UTC-7 in June, so after='2026-06-08T00:00:00' resolves to 07:00 UTC. The 06:00 UTC
-        # row must fall outside the window and the 08:00 UTC row inside — a naive bound read as
-        # 00:00 UTC would count both.
         self.team.timezone = "America/Los_Angeles"
         self.team.save()
         self._seed(self.flow_a.id, failed=1, timestamp=datetime(2026, 6, 8, 6, 0, 0, tzinfo=UTC))
@@ -8286,7 +7964,6 @@ class TestHogFlowGlobalStats(ClickhouseTestMixin, APIBaseTest):
 
     def test_isolated_from_other_team_and_app_source(self):
         self._seed(self.flow_a.id, succeeded=2)
-        # Same id but a hog_function metric, and another team — neither must leak in.
         self._seed(self.flow_a.id, succeeded=7, app_source="hog_function")
         other_team = Team.objects.create(organization=self.organization, name="Other")
         self._seed(self.flow_a.id, succeeded=99, team_id=other_team.pk)
@@ -8294,15 +7971,12 @@ class TestHogFlowGlobalStats(ClickhouseTestMixin, APIBaseTest):
         assert {r["workflow_id"]: r["succeeded"] for r in rows} == {str(self.flow_a.id): 2}
 
     def test_excludes_metrics_for_workflows_not_in_queryset(self):
-        # Metrics are intersected with workflows the caller can see, so a row for an id that isn't a
-        # live workflow (e.g. since-deleted, or one the caller can't access) must not leak in.
         self._seed(self.flow_a.id, failed=2)
         self._seed("00000000-0000-0000-0000-000000000000", failed=9)
         rows = self._global().json()
         assert {r["workflow_id"] for r in rows} == {str(self.flow_a.id)}
 
     def test_personal_api_key_hog_flow_read_only_allowed(self):
-        # Aggregate counts carry no person data, so hog_flow:read alone is sufficient (no person:read).
         self._seed(self.flow_a.id, failed=1)
         key = generate_random_token_personal()
         PersonalAPIKey.objects.create(
@@ -8379,22 +8053,17 @@ class TestHogFlowSecretInputs(APIBaseTest):
         assert create.status_code == 201, create.json()
         flow_id = create.json()["id"]
 
-        # Masked on the create response and on retrieve; the non-secret input stays visible.
         retrieve = self.client.get(f"/api/projects/{self.team.id}/hog_flows/{flow_id}")
         for body in (create.json(), retrieve.json()):
             inputs = self._function_inputs(body)
             assert inputs[key] == masked
             assert inputs["url"]["value"] == "https://example.com"
 
-        # The plaintext never reaches a project member, including through the list the web app reads.
-        # Compare test_mcp_list_is_metadata_only_and_hides_action_secrets: a token typed into the
-        # plaintext `headers` dictionary is visible there.
         listing = self.client.get(f"/api/projects/{self.team.id}/hog_flows")
         assert listing.status_code == 200, listing.json()
         for response in (create, retrieve, listing):
             assert "SUPER-SECRET" not in response.content.decode()
 
-        # Split out of the plaintext actions blob and stored encrypted.
         flow = HogFlow.objects.get(id=flow_id)
         db_inputs = next(a for a in flow.actions if a["id"] == "action_1")["config"]["inputs"]
         assert key not in db_inputs
@@ -8406,8 +8075,6 @@ class TestHogFlowSecretInputs(APIBaseTest):
         [
             ("resent_mask_preserves", {"secret": True}, "SUPER-SECRET"),
             ("new_value_replaces", {"value": "ROTATED"}, "ROTATED"),
-            # A client that merges its new value into the masked object it read back must win over
-            # the stored value - silently keeping the old token makes rotations appear to succeed.
             ("mask_with_new_value_replaces", {"secret": True, "value": "ROTATED"}, "ROTATED"),
         ]
     )
@@ -8432,7 +8099,6 @@ class TestHogFlowSecretInputs(APIBaseTest):
             ),
             ("rotate_entry", {"A": "a-new", "B": "********"}, False, {"A": "a-new", "B": "b-old"}),
             ("remove_entry", {"A": "********"}, False, {"A": "a-old"}),
-            # A failed validation keeps the raw inputs, so the masks must still turn back into stored values.
             ("add_entry_lenient_save", {"A": "********", "C": "c-new"}, True, {"A": "a-old", "C": "c-new"}),
         ]
     )
@@ -8462,7 +8128,6 @@ class TestHogFlowSecretInputs(APIBaseTest):
         assert flow.encrypted_inputs["action_1"]["secret_headers"]["value"] == expected_stored
 
     def test_metadata_only_update_leaves_secret_intact(self):
-        # A PATCH that carries no actions must not clear the stored secret.
         flow_id = self._create()
         patch_res = self.client.patch(f"/api/projects/{self.team.id}/hog_flows/{flow_id}", {"name": "Renamed"})
         assert patch_res.status_code == 200, patch_res.json()
@@ -8505,8 +8170,6 @@ class TestHogFlowSecretInputs(APIBaseTest):
             == 200
         )
 
-        # Stage a draft (via MCP) that rotates the secret; live must stay untouched until publish.
-        # Uses the /graph endpoint which is the MCP-sanctioned path for action edits.
         stage = self.client.patch(
             f"/api/projects/{self.team.id}/hog_flows/{flow_id}/graph",
             {
@@ -8557,10 +8220,8 @@ class TestHogFlowSecretInputs(APIBaseTest):
         assert activity.status_code == status.HTTP_200_OK
         results = activity.json()["results"]
 
-        # No secret value, old or new, ever appears in the audit trail.
         assert "SUPER-SECRET" not in json.dumps(results)
         assert "ROTATED" not in json.dumps(results)
-        # When the encrypted column is diffed, it's masked rather than shown as ciphertext.
         for entry in results:
             for change in entry["detail"].get("changes") or []:
                 if change["field"] in ("encrypted_inputs", "draft_encrypted_inputs"):
@@ -8583,8 +8244,6 @@ class TestHogFlowSecretInputs(APIBaseTest):
         return res
 
     def test_activation_keeps_secret_stripped_from_live_actions(self):
-        # Activating a draft re-validates its actions (recovering secrets); the live actions blob must
-        # stay stripped, with the secret only in encrypted_inputs.
         flow_id = self._create()
         assert (
             self.client.patch(f"/api/projects/{self.team.id}/hog_flows/{flow_id}", {"status": "active"}).status_code
@@ -8602,10 +8261,6 @@ class TestHogFlowSecretInputs(APIBaseTest):
             == 200
         )
 
-        # Rotate the secret through a published draft so live becomes ROTATED and revision v1 (the
-        # pre-rotation content, secrets stripped) is snapshotted. The rotation carries a non-secret
-        # edit too: revisions are compared secret-free, so a secret-only change is content-equal and
-        # would never bump a version to restore.
         assert (
             self.client.patch(
                 f"/api/projects/{self.team.id}/hog_flows/{flow_id}/graph",
@@ -8633,21 +8288,17 @@ class TestHogFlowSecretInputs(APIBaseTest):
         flow = HogFlow.objects.get(id=flow_id)
         assert flow.encrypted_inputs["action_1"]["api_key"]["value"] == "ROTATED"
 
-        # Restore the pre-rotation revision into the draft, then publish it.
         restore = self.client.post(f"/api/projects/{self.team.id}/hog_flows/{flow_id}/revisions/1/restore", {})
         assert restore.status_code == 200, restore.json()
         flow.refresh_from_db()
-        assert flow.draft_encrypted_inputs is None  # restore clears stale draft secrets
+        assert flow.draft_encrypted_inputs is None
 
-        # The restored revision snapshot never carried the secret in plaintext.
         revision = self.client.get(f"/api/projects/{self.team.id}/hog_flows/{flow_id}/revisions/1").json()
         rev_inputs = next(a for a in revision["content"]["actions"] if a["type"] == "function")["config"]["inputs"]
         assert "api_key" not in rev_inputs
 
         self._publish_confirmed(flow_id)
 
-        # The restored graph re-attaches the CURRENT live secret, not the historical one - a rotated
-        # credential is never resurrected from a snapshot - while its non-secret content does roll back.
         flow.refresh_from_db()
         assert flow.encrypted_inputs["action_1"]["api_key"]["value"] == "ROTATED"
         live_inputs = next(a for a in flow.actions if a["id"] == "action_1")["config"]["inputs"]
@@ -8655,30 +8306,23 @@ class TestHogFlowSecretInputs(APIBaseTest):
         assert flow.draft is None
 
     def test_duplicate_action_id_is_rejected(self):
-        # Secret recovery is keyed by action id, so a forged duplicate id must never reach the recovery
-        # path - reject it outright on the normal write path (not just the /graph endpoint).
         payload = self._flow_payload()
-        payload["actions"].append({**payload["actions"][1], "name": "dupe"})  # second action reuses action_1's id
+        payload["actions"].append({**payload["actions"][1], "name": "dupe"})
         response = self.client.post(f"/api/projects/{self.team.id}/hog_flows", payload)
         assert response.status_code == 400, response.json()
         assert "Duplicate action id" in str(response.json())
 
     def test_noop_resave_of_secret_flow_does_not_bump_revision(self):
-        # Resending the masked graph a GET returned (api_key as {"secret": true}) must be a true no-op:
-        # validation recovers the secret back into actions before the strip, so the version-bump compare
-        # has to normalize both sides secret-free or every such save spuriously bumps the version.
         flow_id = self._create()
         assert (
             self.client.patch(f"/api/projects/{self.team.id}/hog_flows/{flow_id}", {"status": "active"}).status_code
             == 200
         )
-        # GET returns the stored shape with the secret masked - exactly what a client resubmits.
         masked_actions = self.client.get(f"/api/projects/{self.team.id}/hog_flows/{flow_id}").json()["actions"]
         assert next(a for a in masked_actions if a["type"] == "function")["config"]["inputs"]["api_key"] == {
             "secret": True
         }
 
-        # First resave settles any create-vs-update shape defaults; the second identical one is the no-op.
         assert (
             self.client.patch(
                 f"/api/projects/{self.team.id}/hog_flows/{flow_id}", {"actions": masked_actions}
@@ -8695,13 +8339,9 @@ class TestHogFlowSecretInputs(APIBaseTest):
         )
         flow = HogFlow.objects.get(id=flow_id)
         assert flow.version == version_after_first
-        # And the resent mask never wiped the stored secret.
         assert flow.encrypted_inputs["action_1"]["api_key"]["value"] == "SUPER-SECRET"
 
     def test_test_invocation_rehydrates_resent_secret_in_configuration(self):
-        # A test run submits an explicit `configuration` (the masked graph a GET returned). The nested
-        # HogFlowSerializer never gets self.instance, so recovery must come via context - otherwise the
-        # required secret input 400s or is silently dropped.
         flow_id = self._create()
         config = self._flow_payload()
         self._function_inputs(config)["api_key"] = {"secret": True}
@@ -8725,9 +8365,6 @@ class TestHogFlowSecretInputs(APIBaseTest):
         assert sent_inputs["api_key"]["value"] == "SUPER-SECRET"
 
     def test_function_shaped_trigger_secret_is_masked_on_read(self):
-        # A legacy row (pre-encryption) with a webhook trigger carrying a plaintext secret in both the
-        # trigger action and the derived `trigger` field. Read-back must mask it on the trigger field,
-        # not only inside actions - they're serialized separately.
         trigger_config = {
             "type": "webhook",
             "template_id": _SECRET_TEMPLATE_ID,
@@ -8745,13 +8382,10 @@ class TestHogFlowSecretInputs(APIBaseTest):
             edges=[{"from": "trigger_node", "to": "exit_node", "type": "continue"}],
         )
 
-        # Retrieve (full serializer, includes actions).
         body = self.client.get(f"/api/projects/{self.team.id}/hog_flows/{flow.id}").json()
         assert body["trigger"]["inputs"]["api_key"] == {"secret": True}
         assert "TRIGGER-SECRET" not in json.dumps(body)
 
-        # MCP list (summary serializer) omits actions but still returns trigger, so it can't re-derive
-        # the mask from actions - the trigger must be masked independently or the secret leaks here.
         listing = self.client.get(f"/api/projects/{self.team.id}/hog_flows", HTTP_X_POSTHOG_CLIENT="mcp").json()
         row = next(r for r in listing["results"] if r["id"] == str(flow.id))
         assert "actions" not in row
@@ -8759,9 +8393,6 @@ class TestHogFlowSecretInputs(APIBaseTest):
         assert "TRIGGER-SECRET" not in json.dumps(listing)
 
     def test_legacy_plaintext_secret_stripped_from_revision_snapshot(self):
-        # A row written before encryption shipped still has a plaintext secret in `actions`. The first
-        # tracked live edit bootstraps a revision of that prior state, which must be stripped - not carry
-        # the plaintext forward into history.
         trigger = {
             "id": "trigger_node",
             "name": "trigger",
@@ -8790,7 +8421,6 @@ class TestHogFlowSecretInputs(APIBaseTest):
             edges=[{"from": "trigger_node", "to": "action_1", "type": "continue"}],
         )
 
-        # A web live edit bumps the version and bootstraps a revision of the pre-edit state.
         changed_action = {
             "id": "action_1",
             "name": "action_1",
@@ -8806,15 +8436,12 @@ class TestHogFlowSecretInputs(APIBaseTest):
         )
         assert resp.status_code == 200, resp.json()
 
-        # The bootstrap revision (v1) snapshots the prior legacy state - it must not carry the plaintext.
         revision = self.client.get(f"/api/projects/{self.team.id}/hog_flows/{flow.id}/revisions/1").json()
         rev_inputs = next(a for a in revision["content"]["actions"] if a["type"] == "function")["config"]["inputs"]
         assert "api_key" not in rev_inputs
         assert "LEGACY-SECRET" not in json.dumps(revision)
 
     def _create_legacy_flow(self, status=HogFlow.State.DRAFT, trigger_secret: bool = False) -> HogFlow:
-        # A row written before encryption shipped: plaintext secret still inside actions (and the
-        # derived trigger, for a function-shaped trigger), encrypted_inputs never populated.
         if trigger_secret:
             trigger_config = {
                 "type": "webhook",
@@ -8855,8 +8482,6 @@ class TestHogFlowSecretInputs(APIBaseTest):
         )
 
     def test_legacy_plaintext_secret_survives_masked_resave(self):
-        # The client GETs the flow (secret masked), then PUTs the same graph back. The stored secret
-        # must migrate into encrypted_inputs, not be wiped because there was nothing to recover from.
         flow = self._create_legacy_flow()
         body = self.client.get(f"/api/projects/{self.team.id}/hog_flows/{flow.id}").json()
         assert self._function_inputs(body)["api_key"] == {"secret": True}
@@ -8873,8 +8498,6 @@ class TestHogFlowSecretInputs(APIBaseTest):
         assert "api_key" not in stored_inputs
 
     def test_legacy_plaintext_secret_survives_masked_graph_patch(self):
-        # The programmatic path: an MCP client edits one action via /graph, echoing back the masked
-        # marker it read. The stored plaintext secret must be recovered, not dropped.
         flow = self._create_legacy_flow()
         resave = self.client.patch(
             f"/api/projects/{self.team.id}/hog_flows/{flow.id}/graph",
@@ -8897,9 +8520,6 @@ class TestHogFlowSecretInputs(APIBaseTest):
         assert "api_key" not in stored_inputs
 
     def test_legacy_webhook_trigger_auth_survives_masked_resave(self):
-        # The incident shape: a pre-encryption webhook trigger whose auth secret lives in plaintext in
-        # actions and the derived trigger column. A masked re-save silently removed it from every
-        # column, leaving the webhook endpoint unauthenticated.
         flow = self._create_legacy_flow(trigger_secret=True)
         body = self.client.get(f"/api/projects/{self.team.id}/hog_flows/{flow.id}").json()
         assert body["trigger"]["inputs"]["api_key"] == {"secret": True}
@@ -8917,9 +8537,6 @@ class TestHogFlowSecretInputs(APIBaseTest):
         assert "api_key" not in trigger_inputs
 
     def test_masked_secret_with_no_stored_value_is_rejected_for_strict_callers(self):
-        # A programmatic caller pasting a masked graph into a new flow (duplicate-by-hand) has no
-        # stored value to recover. Silently creating the flow without the secret turns an authed
-        # webhook into an open one - reject instead so the caller re-enters the value.
         payload = self._flow_payload()
         self._function_inputs(payload)["api_key"] = {"secret": True}
         response = self.client.post(f"/api/projects/{self.team.id}/hog_flows", payload, HTTP_X_POSTHOG_CLIENT="mcp")
@@ -8927,14 +8544,10 @@ class TestHogFlowSecretInputs(APIBaseTest):
         assert "api_key" in json.dumps(response.json())
 
     def test_lenient_draft_save_never_persists_marker_as_value(self):
-        # When a web draft save fails validation, the raw inputs are kept as-is. A masked marker in
-        # that raw payload must not be stored as the input's value - the worker would compare the
-        # marker object against the request header and reject every webhook call.
         flow = self._create_legacy_flow()
         body = self.client.get(f"/api/projects/{self.team.id}/hog_flows/{flow.id}").json()
         inputs = self._function_inputs(body)
         inputs["api_key"] = {"secret": True}
-        # An unterminated hog template makes input validation fail, forcing the lenient raw-keep path.
         inputs["url"] = {"value": "{event.properties.url", "templating": "hog"}
 
         resave = self.client.patch(
@@ -8951,9 +8564,6 @@ class TestHogFlowSecretInputs(APIBaseTest):
             assert stored_value is None or stored_value.get("value") == "LEGACY-SECRET"
 
     def test_legacy_secret_survives_stage_draft_and_publish(self):
-        # An active legacy flow edited through the web builder: the edit stages a draft (masked
-        # marker in the payload), then publish promotes it. The secret must end up encrypted on the
-        # live row, not dropped along the way.
         flow = self._create_legacy_flow(status=HogFlow.State.ACTIVE)
         body = self.client.get(f"/api/projects/{self.team.id}/hog_flows/{flow.id}").json()
         assert self._function_inputs(body)["api_key"] == {"secret": True}
@@ -8990,9 +8600,6 @@ class TestHogFlowSecretInputs(APIBaseTest):
         assert already_encrypted.encrypted_inputs["action_1"]["api_key"]["value"] == "ALREADY-ENCRYPTED"
 
     def test_migrate_command_moves_draft_plaintext_and_keeps_encrypted_precedence(self):
-        # A legacy row can hold plaintext in its staged draft too, and can hold a stale plaintext
-        # copy of a secret that already moved to encrypted storage. The draft plaintext must land in
-        # draft_encrypted_inputs, and the already-encrypted value must win over the stale plaintext.
         flow = self._create_legacy_flow()
         flow.encrypted_inputs = {"action_1": {"api_key": {"value": "ENCRYPTED-WINS"}}}
         flow.draft = {
@@ -9084,8 +8691,6 @@ class TestFlagGatedTemplates(APIBaseTest):
             "type": "function",
             "config": {"template_id": "template-posthog-classify", "inputs": _CLASSIFY_INPUTS},
         }
-        # The MCP client header selects strict validation - the path agents and API callers
-        # actually use. Web-client draft saves stay lenient; the gate holds at publish there.
         return self.client.post(
             f"/api/projects/{self.team.id}/hog_flows",
             {"name": "Test Flow", "actions": [trigger_action, action], "edges": []},
@@ -9120,9 +8725,6 @@ class TestFlagGatedTemplates(APIBaseTest):
         ]
     )
     def test_gated_template_requires_feature_flag(self, _name, flag_enabled, expected_status):
-        # The builder hides the classify step behind a flag, but agents and API callers write
-        # workflows through this endpoint directly - without the server-side gate they could
-        # attach the step on any team.
         with patch(
             "products.workflows.backend.presentation.views.hog_flow.gated_template_enabled", return_value=flag_enabled
         ) as mock_gate:
@@ -9151,7 +8753,6 @@ class TestFlagGatedTemplates(APIBaseTest):
         assert "Template not found" in str(response.json())
 
     def test_flag_eval_failure_hides_the_gated_template(self):
-        # A flag-service blip must hide the pre-release step, not expose it.
         with patch(
             "products.cdp.backend.flag_gated_templates.posthoganalytics.feature_enabled",
             side_effect=Exception("flag service down"),
@@ -9172,14 +8773,8 @@ class TestFlagGatedTemplates(APIBaseTest):
         return flow_id
 
     def test_stored_gated_step_survives_the_flag_turning_off(self):
-        # The gate polices new adoption. A workflow that already carries the step must keep
-        # saving after a flag dial-down or eval blip, or the flow becomes un-editable and
-        # refresh_hog_flows starts failing on it. Resend the stored actions, as any builder
-        # save or programmatic full update does.
         flow_id = self._create_active_flow_with_gated_step()
 
-        # No MCP header: MCP callers can't resend the whole actions array (workflows-patch-graph
-        # owns that), but an active flow validates strictly for every client, so the gate still runs.
         with patch("products.workflows.backend.presentation.views.hog_flow.gated_template_enabled", return_value=False):
             response = self.client.patch(
                 f"/api/projects/{self.team.id}/hog_flows/{flow_id}",
@@ -9198,9 +8793,6 @@ class TestFlagGatedTemplates(APIBaseTest):
         assert "Errors: 0" in out.getvalue(), out.getvalue()
 
     def test_a_step_smuggled_into_a_draft_cannot_activate(self):
-        # Lenient web draft saves skip the gate, so an unflagged user can store the step in a
-        # draft. Grandfathering must not treat that as authorization: activation re-checks the
-        # flag, or the draft path becomes a gate bypass.
         with patch("products.workflows.backend.presentation.views.hog_flow.gated_template_enabled", return_value=False):
             create = self._post_flow_with_gated_action_as_web()
             assert create.status_code == status.HTTP_201_CREATED, create.json()
@@ -9261,8 +8853,6 @@ class TestCreateTaskActionValidation(APIBaseTest):
                 "inputs": {"prompt": {"value": "Investigate"}, **inputs},
             },
         }
-        # Strict validation, same as any programmatic caller - the path a misconfigured
-        # workflow is actually authored through.
         return self.client.post(
             f"/api/projects/{self.team.id}/hog_flows",
             {"name": "Test Flow", "actions": [trigger_action, action], "edges": []},
@@ -9277,8 +8867,6 @@ class TestCreateTaskActionValidation(APIBaseTest):
         assert not HogFlow.objects.filter(team=self.team).exists()
 
     def test_accepts_a_connector_the_workflow_owner_can_mount(self):
-        # products.workflows may not depend on products.mcp_store's models directly (tach
-        # boundary) - mocking at the same seam the model-catalogue tests below use.
         with patch(
             "products.workflows.backend.presentation.views.hog_flow.resolve_connectors", return_value=["some-server-id"]
         ):
@@ -9337,16 +8925,12 @@ class TestCreateTaskActionValidation(APIBaseTest):
         assert "not found or unavailable" in response.json()["detail"]
 
     def test_accepts_a_skill_name_that_exists(self):
-        # products.workflows may not depend on products.skills' models directly (tach
-        # boundary) - mocking at the same seam the connector test above uses.
         with patch("products.workflows.backend.presentation.views.hog_flow.validate_skill_names", return_value=None):
             response = self._post_flow({"skills": {"value": ["error-triage"]}})
 
         assert response.status_code == status.HTTP_201_CREATED, response.json()
 
     def test_still_saves_when_an_attached_skill_was_archived(self):
-        # Archiving soft-deletes every version. The fire path drops an unresolvable skill and
-        # runs anyway, so blocking the save here would strand a workflow nobody can edit.
         LLMSkill.objects.create(
             team=self.team,
             name="error-triage",
@@ -9410,9 +8994,6 @@ class TestCreateTaskActionValidation(APIBaseTest):
         assert response.status_code == status.HTTP_201_CREATED, response.json()
 
     def test_rejects_a_reasoning_effort_the_selected_model_does_not_support(self):
-        # The runtime accepts model/effort pairs uncritically (WorkflowTaskCreateSerializer's
-        # reasoning_effort is a plain CharField with no cross-check), so a mismatch saved here
-        # would otherwise reach the agent sandbox unvalidated instead of failing anywhere.
         with patch(
             "products.workflows.backend.presentation.views.hog_flow.runnable_model_choices",
             return_value=(SimpleNamespace(model="claude-opus", supported_efforts=("low", "high")),),
@@ -9437,7 +9018,6 @@ class TestCreateTaskActionValidation(APIBaseTest):
             ("negative", -1),
             ("too_high", 101),
             ("fractional_float", 2.5),
-            # bool is an int subclass, so the range check alone would let it through.
             ("boolean", True),
         ]
     )
@@ -9451,8 +9031,6 @@ class TestCreateTaskActionValidation(APIBaseTest):
         [
             ("min", 1),
             ("max", 100),
-            # DRF's runtime IntegerField coerces a whole-number float like this to 5, so the
-            # save-time check must not be stricter than what the field will actually accept.
             ("whole_number_float", 5.0),
         ]
     )
@@ -9929,8 +9507,6 @@ class TestRunScoutActionValidation(APIBaseTest):
         return [trigger_action, action]
 
     def _post_flow(self, team: Team, note: str | None = None, scopes: list[str] | None = None):
-        # Strict validation, same as any programmatic caller - the path a misconfigured
-        # workflow is actually authored through.
         with patch("products.workflows.backend.presentation.views.hog_flow.gated_template_enabled", return_value=True):
             return self._client(scopes).post(
                 f"/api/projects/{team.id}/hog_flows",
@@ -9939,7 +9515,6 @@ class TestRunScoutActionValidation(APIBaseTest):
             )
 
     def _patch_flow(self, flow_id: str, note: str | None, scopes: list[str] | None = None):
-        # A web builder draft save: lenient validation, which must still gate a new note.
         with patch("products.workflows.backend.presentation.views.hog_flow.gated_template_enabled", return_value=True):
             return self._client(scopes).patch(
                 f"/api/projects/{self.team.id}/hog_flows/{flow_id}", {"actions": self._actions(note)}
