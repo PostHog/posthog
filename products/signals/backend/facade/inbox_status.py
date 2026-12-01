@@ -3,7 +3,7 @@ from posthog.models import Team, User
 from products.signals.backend.first_report_scout_types import FirstReportStatus as FirstReportStatus
 from products.signals.backend.inbox_status import (
     InboxSetupState as InboxSetupState,
-    InboxStatus as InboxStatus,
+    InboxStatus,
     get_inbox_status as resolve_inbox_status,
 )
 

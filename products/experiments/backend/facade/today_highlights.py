@@ -3,7 +3,6 @@
 from products.highlights.backend.facade.contracts import HighlightSource
 
 from ..today_highlights import find_experiment_highlights, find_experiment_number, name_experiment_numbers
-from .today_seasonal import SEASONAL_FACTS as SEASONAL_FACTS
 
 HIGHLIGHT_SOURCES = (
     HighlightSource(name="experiments", find=find_experiment_highlights, scopes=("experiment:read",)),

@@ -91,7 +91,7 @@ class TestSeasonalChecklistAPI(APIBaseTest):
         self, _name: str, scopes: list[str] | None, expected: list[str]
     ) -> None:
         campaign = make_campaign()
-        add_item(campaign, "flags", 0, {"prompt": "Review my flags"}, rule="flags_rollout")
+        add_item(campaign, "flags", 0, {"prompt": "Review my flags"}, rule="active_flags")
         add_item(campaign, "first", 1, {"prompt": "Connect Slack"})
         add_item(campaign, "second", 2, {"prompt": "Set up an alert"})
         headers: dict[str, Any] = {}
@@ -110,7 +110,7 @@ class TestSeasonalChecklistAPI(APIBaseTest):
             ),
             patch(
                 "products.today.backend.logic.seasonal_rules.declared_facts",
-                return_value={"feature_flags.has_partial_rollout": lambda team, user: True},
+                return_value={"has_active_flags": lambda team, user: True},
             ),
         ):
             response = self.client.get(f"/api/projects/{self.team.id}/today/seasonal_checklist/", **headers)
@@ -149,35 +149,33 @@ class TestSeasonalChecklistAPI(APIBaseTest):
         member = User.objects.create_and_join(self.organization, "today-member@example.com", "password")
         self.client.force_login(member)
 
-        items = self._get_items(environment, {"error_tracking.has_issues": lambda team, user: True})
+        items = self._get_items(environment, {"uses_error_tracking": lambda team, user: True})
 
         assert items == ["first", "second"]
 
-    @parameterized.expand([("flags", "flags_rollout"), ("metric", "metric_alert")])
-    def test_an_item_built_from_objects_follows_access_on_every_request(self, key: str, rule: str) -> None:
+    def test_the_metric_item_follows_insight_access_on_every_request(self) -> None:
         campaign = make_campaign()
-        add_item(campaign, key, 0, {"prompt": "Do it"}, rule=rule)
+        add_item(campaign, "metric", 0, {"prompt": "Do it"}, rule="metric_alert")
         add_item(campaign, "first", 1, {"prompt": "Connect Slack"})
         add_item(campaign, "second", 2, {"prompt": "Set up an alert"})
         visible = [True]
-        facts = {"feature_flags.has_partial_rollout": lambda team, user: visible[0]}
 
         with patch.object(
             Facts, "recent_trends_insight_ids", new_callable=PropertyMock, side_effect=lambda: [1] if visible[0] else []
         ):
-            before = self._get_items(self.team, facts)
+            before = self._get_items(self.team, {})
             visible[0] = False
-            after = self._get_items(self.team, facts)
+            after = self._get_items(self.team, {})
 
-        assert (before, after) == ([key, "first", "second"], ["first", "second"])
+        assert (before, after) == (["metric", "first", "second"], ["first", "second"])
 
     @parameterized.expand(
         [
             ("scout, key scoped to the project", "scout", ["inbox:read"], True, True),
             ("scout, legacy task scope", "scout", ["task:read"], True, True),
             ("scout, key scoped only to the environment", "scout", ["inbox:read"], False, False),
-            ("flags, key scoped to the project", "flags_rollout", ["feature_flag:read"], True, True),
-            ("flags, key scoped only to the environment", "flags_rollout", ["feature_flag:read"], False, False),
+            ("flags, key scoped to the project", "active_flags", ["feature_flag:read"], True, True),
+            ("flags, key scoped only to the environment", "active_flags", ["feature_flag:read"], False, False),
             ("errors, key scoped only to the environment", "error_alerts", ["error_tracking:read"], False, False),
             (
                 "experiments, key scoped only to the environment",
@@ -208,9 +206,9 @@ class TestSeasonalChecklistAPI(APIBaseTest):
         facts = {
             name: (lambda team, user: True)
             for name in (
-                "feature_flags.has_partial_rollout",
-                "error_tracking.has_issues",
-                "experiments.has_own_running_experiment",
+                "has_active_flags",
+                "uses_error_tracking",
+                "has_running_experiment",
             )
         }
 
@@ -303,8 +301,7 @@ def facts(**values: object) -> Facts:
         "viewed_trends_insight": False,
         "has_insight_alert": False,
         "inbox": SimpleNamespace(setup_state=InboxSetupState.NOT_STARTED, can_configure=True),
-        "has_partial_rollout": False,
-        "partial_rollouts_scheduled": False,
+        "has_active_flags": False,
         "has_running_experiment": False,
         "has_chat_connector": False,
     }
@@ -337,13 +334,8 @@ class TestSeasonalRules(SimpleTestCase):
             ("scout", {"inbox": inbox(InboxSetupState.ACTIVE)}, RuleResult(shown=True, done=True)),
             ("scout", {"inbox": inbox(InboxSetupState.AI_DISABLED)}, RuleResult(shown=False)),
             ("scout", {"inbox": inbox(InboxSetupState.NOT_STARTED, can_configure=False)}, RuleResult(shown=False)),
-            ("flags_rollout", {}, RuleResult(shown=False)),
-            ("flags_rollout", {"has_partial_rollout": True}, RuleResult(shown=True, done=False)),
-            (
-                "flags_rollout",
-                {"has_partial_rollout": True, "partial_rollouts_scheduled": True},
-                RuleResult(shown=True, done=True),
-            ),
+            ("active_flags", {}, RuleResult(shown=False)),
+            ("active_flags", {"has_active_flags": True}, RuleResult(shown=True)),
             ("running_experiments", {}, RuleResult(shown=False)),
             ("running_experiments", {"has_running_experiment": True}, RuleResult(shown=True)),
             ("chat_connector", {}, RuleResult(shown=True, done=False)),
@@ -354,13 +346,12 @@ class TestSeasonalRules(SimpleTestCase):
     def test_rule(self, rule: str, values: dict[str, object], expected: RuleResult) -> None:
         assert evaluate(rule, facts(**values)) == expected
 
-    def test_every_fact_the_rules_read_is_declared_by_its_product(self) -> None:
+    def test_every_fact_the_rules_read_is_declared(self) -> None:
         assert set(declared_facts()) == {
-            "error_tracking.has_issues",
-            "error_tracking.has_new_issue_alert",
-            "experiments.has_own_running_experiment",
-            "feature_flags.has_partial_rollout",
-            "feature_flags.partial_rollouts_scheduled",
+            "has_active_flags",
+            "has_new_issue_alert",
+            "has_running_experiment",
+            "uses_error_tracking",
         }
 
 

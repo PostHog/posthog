@@ -13,7 +13,7 @@ from posthog.products import load_product_modules
 
 from products.alerts.backend.facade.api import insight_ids_with_enabled_alerts
 from products.product_analytics.backend.facade.api import recently_viewed_insights, viewable_insights_are_trends
-from products.signals.backend.facade.inbox_status import InboxSetupState, InboxStatus, get_inbox_status
+from products.signals.backend.facade.inbox_status import InboxSetupState, get_inbox_status
 
 from ..facade.enums import SeasonalItemRule
 
@@ -37,6 +37,12 @@ def declared_facts() -> dict[str, Callable[[Team, User], bool]]:
     return readers
 
 
+@dataclass(frozen=True)
+class InboxState:
+    setup_state: InboxSetupState
+    can_configure: bool
+
+
 class Facts:
     def __init__(self, team: Team, user: User) -> None:
         self.team = team
@@ -51,11 +57,11 @@ class Facts:
 
     @property
     def uses_error_tracking(self) -> bool:
-        return self.declared("error_tracking.has_issues")
+        return self.declared("uses_error_tracking")
 
     @property
     def has_new_issue_alert(self) -> bool:
-        return self.declared("error_tracking.has_new_issue_alert")
+        return self.declared("has_new_issue_alert")
 
     @cached_property
     def recent_trends_insight_ids(self) -> list[int]:
@@ -81,20 +87,17 @@ class Facts:
         return bool(insight_ids_with_enabled_alerts(team_id=self.team.id, insight_ids=self.recent_trends_insight_ids))
 
     @cached_property
-    def inbox(self) -> InboxStatus:
-        return get_inbox_status(team_id=self.team.id, user_id=self.user.id)
+    def inbox(self) -> InboxState:
+        status = get_inbox_status(team_id=self.team.id, user_id=self.user.id)
+        return InboxState(setup_state=status.setup_state, can_configure=status.can_configure)
 
     @property
-    def has_partial_rollout(self) -> bool:
-        return self.declared("feature_flags.has_partial_rollout")
-
-    @property
-    def partial_rollouts_scheduled(self) -> bool:
-        return self.declared("feature_flags.partial_rollouts_scheduled")
+    def has_active_flags(self) -> bool:
+        return self.declared("has_active_flags")
 
     @property
     def has_running_experiment(self) -> bool:
-        return self.declared("experiments.has_own_running_experiment")
+        return self.declared("has_running_experiment")
 
     @cached_property
     def has_chat_connector(self) -> bool:
@@ -113,7 +116,6 @@ HIDDEN = RuleResult(shown=False)
 class Rule(ABC):
     scopes: tuple[str, ...] = ()
     reads_project_owner: bool = False
-    filters_objects: bool = False
     uncached: bool = False
 
     @abstractmethod
@@ -157,16 +159,12 @@ class _Scout(Rule):
         return RuleResult(shown=True, done=False)
 
 
-class _FlagsRollout(Rule):
+class _ActiveFlags(Rule):
     scopes = ("feature_flag:read",)
     reads_project_owner = True
-    filters_objects = True
-    uncached = True
 
     def evaluate(self, facts: Facts) -> RuleResult:
-        if not facts.has_partial_rollout:
-            return HIDDEN
-        return RuleResult(shown=True, done=facts.partial_rollouts_scheduled)
+        return RuleResult(shown=True) if facts.has_active_flags else HIDDEN
 
 
 class _RunningExperiments(Rule):
@@ -189,7 +187,7 @@ RULES: dict[SeasonalItemRule, Rule] = {
     SeasonalItemRule.ERROR_ALERTS: _ErrorAlerts(),
     SeasonalItemRule.METRIC_ALERT: _MetricAlert(),
     SeasonalItemRule.SCOUT: _Scout(),
-    SeasonalItemRule.FLAGS_ROLLOUT: _FlagsRollout(),
+    SeasonalItemRule.ACTIVE_FLAGS: _ActiveFlags(),
     SeasonalItemRule.RUNNING_EXPERIMENTS: _RunningExperiments(),
     SeasonalItemRule.CHAT_CONNECTOR: _ChatConnector(),
 }

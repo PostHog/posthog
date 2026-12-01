@@ -38,8 +38,8 @@ const checklist: SeasonalChecklistApi = {
         },
         {
             key: 'flags',
-            title: 'Check flags that are mid-rollout',
-            description: 'Pause partly rolled out flags or schedule the next step.',
+            title: 'Review your flags before you go',
+            description: 'Pause or schedule the flags you are still rolling out.',
             icon: 'toggle',
             action: { kind: 'open_page', path: '/feature_flags', button_text: 'Review flags' },
             done: null,

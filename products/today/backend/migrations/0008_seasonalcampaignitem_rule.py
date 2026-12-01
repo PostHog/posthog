@@ -16,7 +16,7 @@ class Migration(migrations.Migration):
                     ("error_alerts", "Uses error tracking; done when new issues alert"),
                     ("metric_alert", "Viewed a trends insight; done when the user has an insight alert"),
                     ("scout", "Can set up the Inbox with AI on; done when the Inbox is watching"),
-                    ("flags_rollout", "Has a partly rolled out flag; done when each one has a scheduled change"),
+                    ("active_flags", "Has an active flag; the person ticks it"),
                     ("running_experiments", "Has a running experiment of their own"),
                     ("chat_connector", "Everyone; done when the Claude app is connected"),
                 ],

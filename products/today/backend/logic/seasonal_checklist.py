@@ -124,8 +124,6 @@ def _allowed(team: Team, user: User, scopes: frozenset[str] | None, project_owne
         missing = scopes_not_covered(scopes, required)
         if set(missing) - set(scopes_covered_by_legacy_fallback(scopes, missing)):
             return False
-    if rule.filters_objects:
-        return True
     teams = {team.pk, team.parent_team_id or team.pk}
     return all(
         authorization.check(

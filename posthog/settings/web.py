@@ -55,6 +55,7 @@ PRODUCTS_APPS = [
     "products.knowledge_writer.backend.apps.KnowledgeWriterConfig",
     "products.highlights.backend.apps.HighlightsConfig",
     "products.today.backend.apps.TodayConfig",
+    "products.seasonal_checklist.backend.apps.SeasonalChecklistConfig",
     "products.ui_customization.backend.apps.UiCustomizationConfig",
     "products.links.backend.apps.LinksConfig",
     "products.field_notes.backend.apps.FieldNotesConfig",

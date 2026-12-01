@@ -9,26 +9,16 @@ from posthog.test.base import (
     _create_person,
     flush_persons_and_events,
 )
-from unittest.mock import patch
 
 from django.utils import timezone
 
 from parameterized import parameterized
 
-from posthog.models import User
 from posthog.models.team import Team
 
-from products.access_control.backend.facade.testing import create_access_control
 from products.experiments.backend.facade.testing import create_experiment
 from products.feature_flags.backend.facade.enums import FlagEvaluationsMode
-from products.feature_flags.backend.facade.today_seasonal import partial_rollouts_scheduled
-from products.feature_flags.backend.facade.usage import (
-    FlagCalls,
-    PartialRollouts,
-    list_flags_created_by,
-    partial_rollouts,
-    summarize_flag_calls,
-)
+from products.feature_flags.backend.facade.usage import FlagCalls, list_flags_created_by, summarize_flag_calls
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.feature_flags.backend.models.organization_feature_flags_config import OrganizationFeatureFlagsConfig
 from products.feature_flags.backend.models.scheduled_change import ScheduledChange
@@ -158,100 +148,3 @@ class TestSummarizeFlagCalls(ClickhouseTestMixin, BaseTest):
         Team.objects.create(organization=self.organization, project=self.project, parent_team=self.team, name="Staging")
 
         self.assertFalse(summarize_flag_calls(self.team, self.user).covers_all_environments)
-
-
-class TestPartialRollouts(BaseTest):
-    def test_counts_active_flags_mid_rollout_and_those_without_a_next_step(self) -> None:
-        def flag(key: str, percentages: list[int | None], **fields: Any) -> FeatureFlag:
-            groups: list[dict[str, Any]] = [
-                {"properties": [], "rollout_percentage": percentage} for percentage in percentages
-            ]
-            return FeatureFlag.objects.create(team=self.team, key=key, filters={"groups": groups}, **fields)
-
-        scheduled = flag("half-scheduled", [50])
-        ScheduledChange.objects.create(
-            team=self.team,
-            record_id=str(scheduled.id),
-            model_name=ScheduledChange.AllowedModels.FEATURE_FLAG,
-            scheduled_at=timezone.now() + timedelta(days=1),
-        )
-        flag("one-group-partial", [100, 10])
-        stopped = flag("half-stopped", [50])
-        ScheduledChange.objects.create(
-            team=self.team,
-            record_id=str(stopped.id),
-            model_name=ScheduledChange.AllowedModels.FEATURE_FLAG,
-            scheduled_at=timezone.now() - timedelta(days=1),
-            executed_at=timezone.now(),
-            is_recurring=True,
-            recurrence_interval="weekly",
-        )
-        paused = flag("half-paused", [50])
-        ScheduledChange.objects.create(
-            team=self.team,
-            record_id=str(paused.id),
-            model_name=ScheduledChange.AllowedModels.FEATURE_FLAG,
-            scheduled_at=timezone.now() + timedelta(days=1),
-            is_recurring=False,
-            recurrence_interval="weekly",
-        )
-        FeatureFlag.objects.create(
-            team=self.team,
-            key="v2-quarter",
-            filters={
-                "version": 2,
-                "return_type": "boolean",
-                "default_value": False,
-                "rules": [
-                    {
-                        "id": "22222222-2222-4222-8222-222222222222",
-                        "rule_type": "percentage_rollout",
-                        "targeting": {"properties": []},
-                        "value": True,
-                        "rollout_percentage": 25,
-                        "on_rollout_miss": "continue",
-                        "assignment_algorithm": "sha1_60_v1",
-                        "seed": "v2-quarter",
-                        "assign_by": "person",
-                    }
-                ],
-            },
-        )
-        private = flag("private-half", [50])
-        self.organization.available_product_features = [{"key": "access_control", "name": "Access control"}]
-        self.organization.save()
-        create_access_control(
-            team_id=self.team.id, resource="feature_flag", resource_id=str(private.id), access_level="none"
-        )
-        member = User.objects.create_and_join(self.organization, "flags-member@example.com", "password")
-
-        assert partial_rollouts(self.team, member) == PartialRollouts(flags=5, unscheduled=4, complete=True)
-
-    def test_reads_the_project_flags_and_their_access_rules_from_an_environment(self) -> None:
-        half = {"groups": [{"properties": [], "rollout_percentage": 50}]}
-        FeatureFlag.objects.create(team=self.team, key="half", filters=half)
-        private = FeatureFlag.objects.create(team=self.team, key="private-half", filters=half)
-        self.organization.available_product_features = [{"key": "access_control", "name": "Access control"}]
-        self.organization.save()
-        create_access_control(
-            team_id=self.team.id, resource="feature_flag", resource_id=str(private.id), access_level="none"
-        )
-        member = User.objects.create_and_join(self.organization, "flags-env-member@example.com", "password")
-        environment = Team.objects.create(organization=self.organization, project=self.project, parent_team=self.team)
-
-        assert partial_rollouts(environment, member) == PartialRollouts(flags=1, unscheduled=1, complete=True)
-
-    def test_a_truncated_scan_never_reports_every_rollout_scheduled(self) -> None:
-        for key in ("first", "second"):
-            flag = FeatureFlag.objects.create(
-                team=self.team, key=key, filters={"groups": [{"properties": [], "rollout_percentage": 50}]}
-            )
-            ScheduledChange.objects.create(
-                team=self.team,
-                record_id=str(flag.id),
-                model_name=ScheduledChange.AllowedModels.FEATURE_FLAG,
-                scheduled_at=timezone.now() + timedelta(days=1),
-            )
-
-        with patch("products.feature_flags.backend.facade.usage.PARTIAL_ROLLOUT_SCAN_LIMIT", 1):
-            assert not partial_rollouts_scheduled(self.team, self.user)
