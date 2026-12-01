@@ -22,6 +22,7 @@ from django.test.utils import CaptureQueriesContext
 import psycopg
 import pytest_asyncio
 from asgiref.sync import sync_to_async
+from clickhouse_driver.errors import ServerException
 from parameterized import parameterized
 from rest_framework import status
 from rest_framework.exceptions import ValidationError
@@ -48,13 +49,12 @@ from products.data_warehouse.backend.facade.api import (
 from products.data_warehouse.backend.facade.contracts import WebhookHogFunctionCreateResult
 from products.warehouse_sources.backend.facade.incremental_field_model import WIZARD_PATH, recommend_for_candidates
 from products.warehouse_sources.backend.facade.models import (
-    HISTORY_BACKFILL_KEY,
     INCREMENTAL_HISTORY_KEY,
-    WORKER_RESTART_ERROR_MESSAGE,
     DataWarehouseTable,
     ExternalDataJob,
     ExternalDataSchema,
     ExternalDataSource,
+    HistoryCoverageRow,
     WarehouseColumnStatistics,
     update_sync_type_config_keys,
 )
@@ -68,11 +68,13 @@ from products.warehouse_sources.backend.facade.types import ExternalDataSourceTy
 from products.warehouse_sources.backend.models.external_data_schema import (
     MANUAL_RUN_REQUESTED_AT_KEY,
     SCHEMA_PINNED_METADATA_KEY,
+    WORKER_RESTART_ERROR_MESSAGE,
 )
 from products.warehouse_sources.backend.presentation.views.external_data_schema import (
+    HISTORY_BACKFILL_DONE_ERROR,
     HISTORY_BACKFILL_RUNNING_ERROR,
-    HISTORY_BACKFILL_SCHEDULED_ERROR,
     HISTORY_BACKFILL_UNAVAILABLE_ERROR,
+    HISTORY_BACKFILL_UNREADABLE_ERROR,
     UNREADABLE_SOURCE_CONFIG_ERROR,
     ExternalDataSchemaSerializer,
     ExternalDataSchemaViewset,
@@ -89,6 +91,10 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.bas
     WebhookCreationResult,
     WebhookSyncResult,
 )
+from products.warehouse_sources.backend.temporal.data_imports.sources.common.cursor import (
+    SourceCursorManager,
+    merge_cursor_payloads,
+)
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.file_parsing import FILE_MODIFIED_AT_COLUMN
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.object_store.errors import (
     ACCESS_DENIED_ERROR,
@@ -101,6 +107,7 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.obj
     PrefixScopedS3Client,
     bucket_root_store,
 )
+from products.warehouse_sources.backend.temporal.data_imports.sources.common.resumable import resumable_job_key
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.schema import SourceSchema
 from products.warehouse_sources.backend.temporal.data_imports.sources.redshift.source import RedshiftSource
 from products.warehouse_sources.backend.temporal.data_imports.sources.stripe.constants import (
@@ -114,6 +121,7 @@ from products.warehouse_sources.backend.tests.api.utils import (
     open_orders_schema,
 )
 from products.warehouse_sources.sources.amazon_s3.source import AmazonS3Source
+from products.warehouse_sources.sources.app_store_connect.source import AppStoreConnectSource
 
 TUNING_SKILL_PATH = Path(__file__).parents[3] / "skills" / "tuning-incremental-sync-config" / "SKILL.md"
 
@@ -5054,27 +5062,12 @@ class TestTriggerFailureDoesNotPaintRunning(APIBaseTest):
         assert schema.status == ExternalDataSchema.Status.FAILED
 
 
-_SCHEMA_VIEWS = "products.warehouse_sources.backend.presentation.views.external_data_schema"
-
-
 class TestBackfillSchemaHistory(APIBaseTest):
-    def setUp(self) -> None:
-        super().setUp()
-        self.mock_trigger = self._patch("trigger_external_data_workflow")
-        self.mock_refusal = self._patch("_history_backfill_refusal", return_value=None)
-        self.mock_boundary = self._patch("_history_backfill_boundary", return_value={"A1": "2026-09-01"})
-
-    def _patch(self, name: str, **kwargs: Any) -> mock.MagicMock:
-        patcher = mock.patch(f"{_SCHEMA_VIEWS}.{name}", **kwargs)
-        self.addCleanup(patcher.stop)
-        return patcher.start()
-
     def _create_schema(
         self,
         source_type: str = ExternalDataSourceType.APPSTORECONNECT,
         name: str = "analytics_app_sessions",
         sync_type: str = ExternalDataSchema.SyncType.INCREMENTAL,
-        extra_config: dict[str, Any] | None = None,
     ) -> ExternalDataSchema:
         source = ExternalDataSource.objects.create(team=self.team, source_type=source_type, job_inputs={})
         return ExternalDataSchema.objects.create(
@@ -5088,7 +5081,6 @@ class TestBackfillSchemaHistory(APIBaseTest):
                 "incremental_field": "processing_date",
                 "incremental_field_type": "date",
                 "incremental_field_last_value": "2026-11-20",
-                **(extra_config or {}),
             },
             table=DataWarehouseTable.objects.create(team=self.team),
         )
@@ -5098,72 +5090,117 @@ class TestBackfillSchemaHistory(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("sync_started", None, 200, ExternalDataSchema.Status.RUNNING),
+            ("sync_started", None, True, 200, ExternalDataSchema.Status.RUNNING, 1),
             (
                 "trigger_failed",
                 RPCError("temporal unavailable", RPCStatusCode.UNAVAILABLE, b""),
+                True,
                 400,
                 ExternalDataSchema.Status.COMPLETED,
+                1,
             ),
+            ("lock_release_failed", None, False, 400, ExternalDataSchema.Status.COMPLETED, 0),
         ]
     )
-    def test_backfill_clears_the_cursor_records_the_boundary_and_keeps_the_table(
+    @mock.patch(
+        "products.warehouse_sources.backend.presentation.views.external_data_schema.trigger_external_data_workflow"
+    )
+    def test_backfill_clears_the_cursor_and_keeps_the_table(
         self,
         _case: str,
         trigger_error: RPCError | None,
+        release_reported: bool,
         expected_status_code: int,
         expected_schema_status: str,
+        expected_trigger_calls: int,
+        mock_trigger: mock.MagicMock,
     ) -> None:
-        self.mock_trigger.side_effect = trigger_error
+        mock_trigger.side_effect = trigger_error
+
+        def release_and_report(team_id: int, schema_id: str, token: str) -> bool:
+            return release_v3_pipeline_lock(team_id, schema_id, token) and release_reported
+
+        release_patch = mock.patch(
+            "products.warehouse_sources.backend.presentation.views.external_data_schema.release_v3_pipeline_lock",
+            side_effect=release_and_report,
+        )
+        release_patch.start()
+        self.addCleanup(release_patch.stop)
+        coverage_patch = mock.patch.object(
+            DataWarehouseTable,
+            "get_history_coverage",
+            return_value=[
+                HistoryCoverageRow(group="A1", earliest_date=datetime(2026, 6, 10).date(), backfilled_rows=0),
+                HistoryCoverageRow(group="A2", earliest_date=datetime(2026, 5, 1).date(), backfilled_rows=0),
+            ],
+        )
+        coverage_patch.start()
+        self.addCleanup(coverage_patch.stop)
         schema = self._create_schema()
         table_id = schema.table_id
+        interrupted_job = ExternalDataJob.objects.create(
+            team=self.team,
+            pipeline=schema.source,
+            schema=schema,
+            status=ExternalDataJob.Status.FAILED,
+            latest_error=WORKER_RESTART_ERROR_MESSAGE,
+            workflow_id="interrupted-workflow-id",
+        )
+        continuation_key = f"{resumable_job_key(self.team.pk, str(interrupted_job.id))}:analytics_snapshot_decision"
+        redis_client = get_client(f"redis://{settings.DATA_WAREHOUSE_REDIS_HOST}:{settings.DATA_WAREHOUSE_REDIS_PORT}/")
+        redis_client.set(continuation_key, json.dumps({"include_snapshot": False}))
+        self.addCleanup(redis_client.delete, continuation_key)
         assert self.client.get(self._schema_url(schema)).json()["history_backfill_available"] is True
 
         response = self.client.post(f"{self._schema_url(schema)}backfill_history/")
 
         assert response.status_code == expected_status_code
+        assert redis_client.exists(continuation_key) == 0
         schema.refresh_from_db()
         assert "incremental_field_last_value" not in schema.sync_type_config
-        assert schema.sync_type_config[HISTORY_BACKFILL_KEY] == {"report_date_before": {"A1": "2026-09-01"}}
         assert schema.sync_type_config["incremental_field"] == "processing_date"
         assert "reset_pipeline" not in schema.sync_type_config
+        assert schema.sync_type_config["source_cursor"]["kind"] == "app_store_connect_history_backfill"
+        assert schema.sync_type_config["source_cursor"]["data"]["boundaries"] == {
+            "A1": "2026-06-10",
+            "A2": "2026-05-01",
+        }
+        assert schema.sync_type_config["source_cursor"]["data"]["completed"] is False
         assert schema.table_id == table_id
         assert schema.status == expected_schema_status
         assert get_v3_pipeline_lock_holder(self.team.pk, str(schema.id)) is None
-        self.mock_trigger.assert_called_once()
+        assert mock_trigger.call_count == expected_trigger_calls
 
-    @parameterized.expand(
-        [
-            ("backfill_completed", "2026-11-20", False),
-            ("backfill_pending", None, True),
-        ]
-    )
-    def test_a_table_backfills_its_history_once(
-        self,
-        _case: str,
-        last_value: str | None,
-        available: bool,
-    ) -> None:
-        schema = self._create_schema(
-            extra_config={
-                HISTORY_BACKFILL_KEY: {"report_date_before": {"A1": "2025-01-01"}},
-                "incremental_field_last_value": last_value,
-            }
+        source = AppStoreConnectSource()
+
+        def stored_cursor() -> Any:
+            schema.refresh_from_db()
+            return SourceCursorManager.from_sync_type_config(source, schema.sync_type_config, mock.MagicMock()).load()
+
+        plan = stored_cursor()
+        assert plan is not None and plan.pending and not plan.pinned
+        pin_run = SourceCursorManager.from_sync_type_config(source, schema.sync_type_config, mock.MagicMock())
+        pin_run.stage(dataclasses.replace(plan, pinned=True, snapshot_instances={"A1": "IS-1", "A2": "IS-2"}))
+        pin_payload = pin_run.staged_payload()
+        assert pin_payload is not None
+        schema.update_source_cursor(pin_payload)
+        pinned = stored_cursor()
+        assert pinned.pinned and pinned.snapshot_instances == {"A1": "IS-1", "A2": "IS-2"}
+
+        load_run = SourceCursorManager.from_sync_type_config(source, schema.sync_type_config, mock.MagicMock())
+        load_run.stage(dataclasses.replace(pinned, completed=True))
+        completed_payload = load_run.staged_payload()
+        assert completed_payload is not None
+        schema.stage_source_cursor("run-1", completed_payload)
+        assert stored_cursor() == pinned
+
+        schema.promote_staged_incremental_values(
+            "run-1",
+            merge_source_cursors=lambda current, candidate: merge_cursor_payloads(
+                source, current, candidate, mock.MagicMock()
+            ),
         )
-        assert self.client.get(self._schema_url(schema)).json()["history_backfill_available"] is available
-
-        response = self.client.post(f"{self._schema_url(schema)}backfill_history/")
-
-        schema.refresh_from_db()
-        assert schema.sync_type_config[HISTORY_BACKFILL_KEY] == {"report_date_before": {"A1": "2025-01-01"}}
-        self.mock_boundary.assert_not_called()
-        if available:
-            assert response.status_code == 200
-            self.mock_trigger.assert_called_once()
-        else:
-            assert response.status_code == 400
-            assert response.json()["detail"] == HISTORY_BACKFILL_UNAVAILABLE_ERROR
-            self.mock_trigger.assert_not_called()
+        assert stored_cursor() == dataclasses.replace(pinned, completed=True)
 
     @parameterized.expand(
         [
@@ -5172,12 +5209,11 @@ class TestBackfillSchemaHistory(APIBaseTest):
             ("full_refresh_table", ExternalDataSourceType.APPSTORECONNECT, "analytics_app_sessions", "full_refresh"),
         ]
     )
+    @mock.patch(
+        "products.warehouse_sources.backend.presentation.views.external_data_schema.trigger_external_data_workflow"
+    )
     def test_backfill_is_refused_where_it_is_not_available(
-        self,
-        _case: str,
-        source_type: str,
-        name: str,
-        sync_type: str,
+        self, _case: str, source_type: str, name: str, sync_type: str, mock_trigger: mock.MagicMock
     ) -> None:
         schema = self._create_schema(source_type=source_type, name=name, sync_type=sync_type)
         assert self.client.get(self._schema_url(schema)).json()["history_backfill_available"] is False
@@ -5188,105 +5224,70 @@ class TestBackfillSchemaHistory(APIBaseTest):
         assert response.json()["detail"] == HISTORY_BACKFILL_UNAVAILABLE_ERROR
         schema.refresh_from_db()
         assert schema.sync_type_config["incremental_field_last_value"] == "2026-11-20"
-        self.mock_trigger.assert_not_called()
+        mock_trigger.assert_not_called()
 
-    def test_backfill_is_refused_when_the_credentials_cannot_obtain_the_history(self) -> None:
-        self.mock_refusal.return_value = "Give the key the Admin role."
-        schema = self._create_schema()
-
-        response = self.client.post(f"{self._schema_url(schema)}backfill_history/")
-
-        assert response.status_code == 400
-        assert response.json()["detail"] == "Give the key the Admin role."
-        schema.refresh_from_db()
-        assert schema.sync_type_config["incremental_field_last_value"] == "2026-11-20"
-        assert HISTORY_BACKFILL_KEY not in schema.sync_type_config
-        self.mock_trigger.assert_not_called()
-
-    @mock.patch(f"{_SCHEMA_VIEWS}.take_over_v3_pipeline_lock_if_holder_finished", return_value=False)
-    def test_backfill_waits_for_a_run_that_holds_the_pipeline_lock(
+    @parameterized.expand(
+        [
+            ("a_run_holds_the_pipeline_lock", True, [], None, HISTORY_BACKFILL_RUNNING_ERROR),
+            (
+                "the_table_already_holds_backfilled_history",
+                False,
+                [HistoryCoverageRow(group="A1", earliest_date=datetime(2024, 1, 1).date(), backfilled_rows=3)],
+                None,
+                HISTORY_BACKFILL_DONE_ERROR,
+            ),
+            (
+                "the_table_scan_fails",
+                False,
+                [],
+                ServerException("Timeout exceeded: elapsed 30 seconds", code=159),
+                HISTORY_BACKFILL_UNREADABLE_ERROR,
+            ),
+        ]
+    )
+    @mock.patch(
+        "products.warehouse_sources.backend.presentation.views.external_data_schema.trigger_external_data_workflow"
+    )
+    def test_refused_backfill_leaves_the_cursor_and_resume_state(
         self,
-        _mock_take_over: mock.MagicMock,
+        _case: str,
+        run_holds_lock: bool,
+        coverage: list[HistoryCoverageRow],
+        scan_error: Exception | None,
+        expected_detail: str,
+        mock_trigger: mock.MagicMock,
     ) -> None:
         schema = self._create_schema()
+        interrupted_job = ExternalDataJob.objects.create(
+            team=self.team,
+            pipeline=schema.source,
+            schema=schema,
+            status=ExternalDataJob.Status.FAILED,
+            latest_error=WORKER_RESTART_ERROR_MESSAGE,
+            workflow_id="interrupted-workflow-id",
+        )
+        continuation_key = f"{resumable_job_key(self.team.pk, str(interrupted_job.id))}:analytics_snapshot_decision"
+        redis_client = get_client(f"redis://{settings.DATA_WAREHOUSE_REDIS_HOST}:{settings.DATA_WAREHOUSE_REDIS_PORT}/")
+        redis_client.set(continuation_key, json.dumps({"include_snapshot": False}))
+        self.addCleanup(redis_client.delete, continuation_key)
         run_token = str(uuid.uuid4())
-        assert acquire_v3_pipeline_lock(self.team.pk, str(schema.id), run_token)
-        self.addCleanup(release_v3_pipeline_lock, self.team.pk, str(schema.id), run_token)
+        if run_holds_lock:
+            assert acquire_v3_pipeline_lock(self.team.pk, str(schema.id), run_token)
+            self.addCleanup(release_v3_pipeline_lock, self.team.pk, str(schema.id), run_token)
 
-        response = self.client.post(f"{self._schema_url(schema)}backfill_history/")
+        with mock.patch.object(
+            DataWarehouseTable, "get_history_coverage", return_value=coverage, side_effect=scan_error
+        ):
+            response = self.client.post(f"{self._schema_url(schema)}backfill_history/")
 
-        assert get_v3_pipeline_lock_holder(self.team.pk, str(schema.id)) == run_token
         assert response.status_code == 400
-        assert response.json()["detail"] == HISTORY_BACKFILL_RUNNING_ERROR
+        assert response.json()["detail"] == expected_detail
         schema.refresh_from_db()
         assert schema.sync_type_config["incremental_field_last_value"] == "2026-11-20"
-        self.mock_trigger.assert_not_called()
-
-    def test_backfill_takes_over_a_lock_left_by_a_finished_run(self) -> None:
-        schema = self._create_schema()
-        # No job row and no workflow for this token, and it is no UUIDv7, so its holder is finished.
-        stale_token = str(uuid.uuid4())
-        assert acquire_v3_pipeline_lock(self.team.pk, str(schema.id), stale_token)
-        self.addCleanup(release_v3_pipeline_lock, self.team.pk, str(schema.id), stale_token)
-
-        response = self.client.post(f"{self._schema_url(schema)}backfill_history/")
-
-        assert response.status_code == 200
-        assert get_v3_pipeline_lock_holder(self.team.pk, str(schema.id)) is None
-        self.mock_trigger.assert_called_once()
-
-    @mock.patch(f"{_SCHEMA_VIEWS}.release_v3_pipeline_lock", return_value=False)
-    def test_a_failed_lock_release_does_not_start_a_run_that_would_skip_itself(
-        self,
-        mock_release: mock.MagicMock,
-    ) -> None:
-        schema = self._create_schema()
-        holder: str | None = None
-
-        def _release_for_real() -> None:
-            if holder is not None:
-                release_v3_pipeline_lock(self.team.pk, str(schema.id), holder)
-
-        self.addCleanup(_release_for_real)
-
-        response = self.client.post(f"{self._schema_url(schema)}backfill_history/")
-        holder = get_v3_pipeline_lock_holder(self.team.pk, str(schema.id))
-
-        assert response.status_code == 400
-        assert response.json()["detail"] == HISTORY_BACKFILL_SCHEDULED_ERROR
-        assert mock_release.call_count == 2
-        self.mock_trigger.assert_not_called()
-        schema.refresh_from_db()
-        assert schema.status == ExternalDataSchema.Status.COMPLETED
-
-    @mock.patch(f"{_SCHEMA_VIEWS}.clear_resumable_state_of_jobs")
-    def test_backfill_drops_the_resume_state_of_jobs_a_worker_restart_stopped(
-        self,
-        mock_clear: mock.MagicMock,
-    ) -> None:
-        schema = self._create_schema()
-        jobs = []
-        for job_status, job_error in [
-            (ExternalDataJob.Status.COMPLETED, None),
-            (ExternalDataJob.Status.FAILED, WORKER_RESTART_ERROR_MESSAGE),
-            (ExternalDataJob.Status.FAILED, WORKER_RESTART_ERROR_MESSAGE),
-        ]:
-            jobs.append(
-                ExternalDataJob.objects.create(
-                    team=self.team,
-                    pipeline=schema.source,
-                    schema=schema,
-                    status=job_status,
-                    latest_error=job_error,
-                    workflow_id="test-workflow-id",
-                    pipeline_version=ExternalDataJob.PipelineVersion.V3,
-                )
-            )
-
-        response = self.client.post(f"{self._schema_url(schema)}backfill_history/")
-
-        assert response.status_code == 200
-        mock_clear.assert_called_once_with(self.team.pk, [str(jobs[2].id), str(jobs[1].id)])
+        assert "source_cursor" not in schema.sync_type_config
+        assert redis_client.exists(continuation_key) == 1
+        assert get_v3_pipeline_lock_holder(self.team.pk, str(schema.id)) == (run_token if run_holds_lock else None)
+        mock_trigger.assert_not_called()
 
 
 class TestExternalDataSchemaAPIKeyScopes(APIBaseTest):

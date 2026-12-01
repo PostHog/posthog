@@ -72,6 +72,7 @@ import type {
 
 import { addTableLogic } from './addTableLogic'
 import { AddTableModal } from './AddTableModal'
+import { BackfillHistoryMenuItem } from './BackfillHistoryMenuItem'
 import { DirectQuerySchemasTab } from './DirectQuerySchemasTab'
 import { replaceFileDisabledReason, replaceFileLogic, replaceFileTarget } from './replaceFileLogic'
 import { ReplaceFileModal } from './ReplaceFileModal'
@@ -1301,44 +1302,7 @@ export function SchemaRowMore({
                             </LemonButton>
                         </Tooltip>
                     )}
-                    {backfillSchemaHistory && schema.history_backfill_available && (
-                        <Tooltip title="Load the history from before the earliest date in this table, without deleting the rows already synced.">
-                            <LemonButton
-                                type="tertiary"
-                                size="xsmall"
-                                fullWidth
-                                data-attr="schema-row-backfill-history"
-                                disabledReason={schema.status === 'Running' ? 'A sync is already running' : undefined}
-                                onClick={() => {
-                                    LemonDialog.open({
-                                        title: `Backfill history for ${schema.table?.name ?? schema.name}?`,
-                                        content: (
-                                            <div className="text-sm text-secondary space-y-2">
-                                                <p>
-                                                    The next sync loads the history the source offers from before the
-                                                    earliest date already in this table, and adds it to the table. Dates
-                                                    the table already holds are not loaded again. No rows are deleted.
-                                                </p>
-                                                <p>A table can backfill its history once.</p>
-                                                <p>
-                                                    The source can take 1-2 days to prepare the history. Until it is
-                                                    ready, this table gets no new rows.
-                                                </p>
-                                            </div>
-                                        ),
-                                        primaryButton: {
-                                            children: 'Backfill history',
-                                            onClick: () => backfillSchemaHistory(schema),
-                                        },
-                                        secondaryButton: { children: 'Cancel', type: 'tertiary' },
-                                        shouldAwaitSubmit: true,
-                                    })
-                                }}
-                            >
-                                Backfill history
-                            </LemonButton>
-                        </Tooltip>
-                    )}
+                    <BackfillHistoryMenuItem schema={schema} backfillSchemaHistory={backfillSchemaHistory} />
                     {(schema.incremental || schema.sync_type === 'webhook') && (
                         <Tooltip title="Completely resync data by deleting the existing table and re-importing. Only recommended if there is an issue with data quality in previously imported data.">
                             <LemonButton

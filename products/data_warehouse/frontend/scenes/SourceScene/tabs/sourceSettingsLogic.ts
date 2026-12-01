@@ -161,6 +161,14 @@ interface SchemaUpdateCache {
     reapplyingOptimisticSource?: boolean
 }
 
+function sourceWithSchemaRunning(source: ExternalDataSource | null, schemaId: string): ExternalDataSource {
+    const clonedSource = JSON.parse(JSON.stringify(source)) as ExternalDataSource
+    const schemaIndex = clonedSource.schemas.findIndex((n) => n.id === schemaId)
+    clonedSource.status = ExternalDataJobStatus.Running
+    clonedSource.schemas[schemaIndex].status = ExternalDataSchemaStatus.Running
+    return clonedSource
+}
+
 function applyPendingSchemaUpdatesToSource(
     source: ExternalDataSource | null,
     pendingSchemaUpdates: Record<string, PendingSchemaUpdate>
@@ -1562,10 +1570,7 @@ export const sourceSettingsLogic = kea<sourceSettingsLogicType>([
             reloadSchema: async ({ schema }) => {
                 const runReload = async (): Promise<void> => {
                     // Optimistic UI updates before sending updates to the backend
-                    const clonedSource = JSON.parse(JSON.stringify(values.source)) as ExternalDataSource
-                    const schemaIndex = clonedSource.schemas.findIndex((n) => n.id === schema.id)
-                    clonedSource.status = ExternalDataJobStatus.Running
-                    clonedSource.schemas[schemaIndex].status = ExternalDataSchemaStatus.Running
+                    const clonedSource = sourceWithSchemaRunning(values.source, schema.id)
 
                     actions.loadSourceSuccess(clonedSource)
 
@@ -1589,10 +1594,7 @@ export const sourceSettingsLogic = kea<sourceSettingsLogicType>([
             },
             resyncSchema: async ({ schema }) => {
                 // Optimistic UI updates before sending updates to the backend
-                const clonedSource = JSON.parse(JSON.stringify(values.source)) as ExternalDataSource
-                const schemaIndex = clonedSource.schemas.findIndex((n) => n.id === schema.id)
-                clonedSource.status = ExternalDataJobStatus.Running
-                clonedSource.schemas[schemaIndex].status = ExternalDataSchemaStatus.Running
+                const clonedSource = sourceWithSchemaRunning(values.source, schema.id)
 
                 actions.loadSourceSuccess(clonedSource)
 
@@ -1609,10 +1611,7 @@ export const sourceSettingsLogic = kea<sourceSettingsLogicType>([
                 }
             },
             backfillSchemaHistory: async ({ schema }) => {
-                const clonedSource = JSON.parse(JSON.stringify(values.source)) as ExternalDataSource
-                const schemaIndex = clonedSource.schemas.findIndex((n) => n.id === schema.id)
-                clonedSource.status = ExternalDataJobStatus.Running
-                clonedSource.schemas[schemaIndex].status = ExternalDataSchemaStatus.Running
+                const clonedSource = sourceWithSchemaRunning(values.source, schema.id)
 
                 actions.loadSourceSuccess(clonedSource)
 
@@ -1623,6 +1622,7 @@ export const sourceSettingsLogic = kea<sourceSettingsLogicType>([
                     lemonToast.success(`History backfill started for ${schema.label ?? schema.name}`)
                 } catch (e: any) {
                     actions.loadSource()
+                    posthog.capture('schema history backfill failed', { sourceType: clonedSource.source_type })
                     lemonToast.error(e.message || "Can't start the history backfill right now")
                 }
             },

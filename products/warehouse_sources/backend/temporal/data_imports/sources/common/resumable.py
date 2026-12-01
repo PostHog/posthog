@@ -27,28 +27,25 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.typ
 
 RESUMABLE_STATE_TTL_SECONDS = 60 * 60 * 24
 
+# Bounds the walk back over a chain of jobs that each continued the one before. The loader only sees
+# batches of the last 14 days anyway, which is a handful of jobs at the hand-off cap.
+MAX_CONTINUED_JOBS = 20
 
-def _resumable_job_key(team_id: int, job_id: str) -> str:
+
+def resumable_job_key(team_id: int, job_id: str) -> str:
     return f"posthog:data_warehouse:resumable_source:{team_id}:{job_id}"
 
 
 def clear_resumable_state_of_jobs(team_id: int, job_ids: collections.abc.Iterable[str]) -> None:
-    """Drop the resume state of `job_ids` in every namespace, so no later job continues from it.
-
-    Raises when Redis can't be reached, so a caller that must not let a later job continue the
-    cursor of one of these jobs finds out that the state may still be there.
-    """
     if not settings.DATA_WAREHOUSE_REDIS_HOST or not settings.DATA_WAREHOUSE_REDIS_PORT:
         raise Exception("Missing env vars for dwh row tracking: DATA_WAREHOUSE_REDIS_HOST or DATA_WAREHOUSE_REDIS_PORT")
     redis_client = get_client(f"redis://{settings.DATA_WAREHOUSE_REDIS_HOST}:{settings.DATA_WAREHOUSE_REDIS_PORT}/")
+    keys: list[str | bytes] = []
     for job_id in job_ids:
-        base = _resumable_job_key(team_id, job_id)
-        keys = [base, *redis_client.scan_iter(match=f"{base}:*")]
-        try:
-            redis_client.delete(*keys)
-        except redis_exceptions.ReadOnlyError:
-            redis_client.connection_pool.disconnect()
-            redis_client.delete(*keys)
+        base = resumable_job_key(team_id, job_id)
+        keys.extend([base, *redis_client.scan_iter(match=f"{base}:*")])
+    if keys:
+        redis_client.delete(*keys)
 
 
 class _WriteFence:
@@ -153,7 +150,7 @@ class ResumableSourceManager(Generic[ResumableData]):
         yield redis
 
     def _job_key(self, job_id: str) -> str:
-        return _resumable_job_key(self._inputs.team_id, job_id)
+        return resumable_job_key(self._inputs.team_id, job_id)
 
     @property
     def _key(self) -> str:

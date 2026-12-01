@@ -39,7 +39,6 @@ from products.warehouse_sources.backend.logic.source_inputs import SourceInputsS
 from products.warehouse_sources.backend.models.external_data_destination_delivery import ExternalDataDestinationDelivery
 from products.warehouse_sources.backend.models.external_data_job import ExternalDataJob
 from products.warehouse_sources.backend.models.external_data_schema import (
-    HISTORY_BACKFILL_KEY,
     WORKER_RESTART_ERROR_MESSAGE,
     ExternalDataSchema,
     UnsupportedSyncTypeError,
@@ -133,7 +132,10 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.res
     RESTClientNonRetryableError,
     RESTClientRetryableError,
 )
-from products.warehouse_sources.backend.temporal.data_imports.sources.common.resumable import ResumableSourceManager
+from products.warehouse_sources.backend.temporal.data_imports.sources.common.resumable import (
+    MAX_CONTINUED_JOBS,
+    ResumableSourceManager,
+)
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.schema import UnknownResourceError
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.sql.predicates import (
     RowFilterValidationError,
@@ -254,11 +256,6 @@ CONTINUABLE_SYNC_TYPES = frozenset(
 )
 
 
-# Bounds the walk back over a chain of jobs that each continued the one before. The loader only sees
-# batches of the last 14 days anyway, which is a handful of jobs at the hand-off cap.
-MAX_CONTINUED_JOBS = 20
-
-
 def _graceful_shutdown_timeout_seconds() -> float:
     grace = settings.GRACEFUL_SHUTDOWN_TIMEOUT_SECONDS
     return float(grace) if grace is not None else DEFAULT_GRACEFUL_SHUTDOWN_TIMEOUT.total_seconds()
@@ -269,16 +266,6 @@ def _import_shutdown_grace_seconds() -> float:
     # time to finish before the SDK cancels the activity.
     grace = min(settings.DATA_WAREHOUSE_IMPORT_SHUTDOWN_GRACE_SECONDS, _graceful_shutdown_timeout_seconds() / 2)
     return max(grace, 0.0)
-
-
-def _history_backfill_before(schema: ExternalDataSchema) -> dict[str, str] | None:
-    backfill = (schema.sync_type_config or {}).get(HISTORY_BACKFILL_KEY)
-    if not isinstance(backfill, dict):
-        return None
-    before = backfill.get("report_date_before")
-    if not isinstance(before, dict):
-        return {}
-    return {str(scope): str(value) for scope, value in before.items() if value}
 
 
 @database_sync_to_async_pool
@@ -871,7 +858,6 @@ async def _import_data_with_reporting(
                 activity_attempt=current_import_attempt(),
                 worker_deaths=await asyncio.to_thread(count_worker_deaths, inputs, logger),
                 source_cursor=source_cursor_manager,
-                history_backfill_before=_history_backfill_before(schema) if use_stored_cursors else None,
             )
 
             try:

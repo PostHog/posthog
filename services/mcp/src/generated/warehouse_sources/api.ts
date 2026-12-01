@@ -184,7 +184,7 @@ export const ExternalDataSchemasPartialUpdateBody = () => zod
     .describe('A schema of an external data source: its sync configuration and the warehouse table it syncs into.')
 
 /**
- * Load the history the source can backfill into an incremental table, without deleting the rows it already holds. Records the earliest report date the table holds, clears the stored incremental cursor and starts a sync. The next run loads only the history from before that date, so no date already in the table is loaded twice. A table backfills its history once: history_backfill_available turns false once the backfill's run completes. Refused when the source's credentials can't obtain the history. To drop the table and import it again, use resync.
+ * Load the history the source can backfill into an incremental table, without deleting the rows it already holds. Only report dates older than the rows the table already holds are added. Starts a sync. When the source has the history ready, one sync records which history to load and the next scheduled sync loads it; until then the table gets no new rows. Refused while a sync of the table is running, or when the table already holds backfilled history. Only tables with history_backfill_available can use it. To drop the table and import it again, use resync.
  */
 export const ExternalDataSchemasBackfillHistoryCreateParams = () => zod.object({
     id: zod.string().describe('A UUID string identifying this external data schema.'),

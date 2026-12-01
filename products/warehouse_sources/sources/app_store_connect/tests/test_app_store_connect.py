@@ -1,6 +1,7 @@
 import gzip
 import json
 import hashlib
+import dataclasses
 from collections.abc import Generator
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, cast
@@ -20,12 +21,12 @@ from products.warehouse_sources.sources.app_store_connect.app_store_connect impo
     APP_STORE_CONNECT_AGREEMENT_REQUIRED_ERROR,
     APP_STORE_CONNECT_ANALYTICS_CREATE_FORBIDDEN_ERROR,
     APP_STORE_CONNECT_ANALYTICS_INACTIVE_ERROR,
-    APP_STORE_CONNECT_HISTORY_SNAPSHOT_FORBIDDEN_ERROR,
     APP_STORE_CONNECT_READ_FORBIDDEN_ERROR,
     BASE_URL,
     JWT_AUDIENCE,
     JWT_LIFETIME_SECONDS,
     AppStoreConnectAuthError,
+    AppStoreConnectHistoryBackfillError,
     AppStoreConnectPermissionError,
     AppStoreConnectReportError,
     AppStoreConnectResumeConfig,
@@ -45,17 +46,17 @@ from products.warehouse_sources.sources.app_store_connect.app_store_connect impo
     app_store_connect_source,
     check_app_ids,
     check_credentials,
-    check_history_snapshot_access,
     get_rows,
     parse_app_ids,
 )
+from products.warehouse_sources.sources.app_store_connect.history_cursor import AppStoreConnectHistoryCursor
 from products.warehouse_sources.sources.app_store_connect.settings import (
     APP_STORE_CONNECT_ENDPOINTS,
     ENDPOINTS,
     SALES_REPORT_LOOKBACK_DAYS,
 )
 from products.warehouse_sources.sources.app_store_connect.source import AppStoreConnectSource
-from products.warehouse_sources.sources.sdk import ResumableSourceManager
+from products.warehouse_sources.sources.sdk import ResumableSourceManager, SourceCursorManager
 from products.warehouse_sources.sources.sdk.testing import ScriptedResponse, SourceDriver, always, scripted_network
 
 MODULE = "products.warehouse_sources.sources.app_store_connect.app_store_connect"
@@ -1300,41 +1301,8 @@ class TestAnalyticsReportStreams:
 _SNAPSHOT_READY_REPORTS = [_resource("analyticsReports", "REPS1", name="App Sessions Standard", category="APP_USAGE")]
 
 
-class TestCheckHistorySnapshotAccess:
-    def _check(self, api: _FakeAnalyticsApi) -> str | None:
-        session = MagicMock()
-        session.get.side_effect = api.get
-        session.post.side_effect = api.post
-        with patch(f"{MODULE}._make_session", return_value=session):
-            return check_history_snapshot_access("issuer", "KEY123", PRIVATE_KEY_PEM, None)
-
-    @parameterized.expand(
-        [
-            ("existing_snapshot_request", None, (), None, []),
-            ("snapshot_requested_now", [], (), None, ["ONE_TIME_SNAPSHOT"]),
-            (
-                "key_cannot_request_the_snapshot",
-                [],
-                ("ONE_TIME_SNAPSHOT",),
-                APP_STORE_CONNECT_HISTORY_SNAPSHOT_FORBIDDEN_ERROR,
-                ["ONE_TIME_SNAPSHOT"],
-            ),
-        ]
-    )
-    def test_the_key_must_be_able_to_obtain_the_snapshot(
-        self,
-        _name: str,
-        snapshot_requests_page: list[dict[str, Any]] | None,
-        forbidden_access_types: tuple[str, ...],
-        expected: str | None,
-        expected_posts: list[str],
-    ) -> None:
-        api = _analytics_api(
-            snapshot_requests_page=snapshot_requests_page, forbidden_access_types=forbidden_access_types
-        )
-
-        assert self._check(api) == expected
-        assert [payload["data"]["attributes"]["accessType"] for _, payload in api.posts] == expected_posts
+def _history_manager(cursor: AppStoreConnectHistoryCursor | None) -> SourceCursorManager[AppStoreConnectHistoryCursor]:
+    return SourceCursorManager(AppStoreConnectHistoryCursor, cursor, AppStoreConnectSource())
 
 
 class TestAnalyticsSnapshotBackfill:
@@ -1378,21 +1346,6 @@ class TestAnalyticsSnapshotBackfill:
         # The fulfilled snapshot request is reused, never re-created.
         assert api.posts == []
 
-    @parameterized.expand(
-        [
-            ("table_reaches_past_the_ongoing_window", {"A1": "2026-07-01"}, [date(2024, 6, 1)]),
-            ("table_within_the_ongoing_window", {"A1": "2026-08-15"}, [date(2024, 6, 1), date(2026, 7, 15)]),
-            ("app_not_in_the_table", {"A2": "2026-07-01"}, [date(2024, 6, 1), date(2026, 7, 15)]),
-        ]
-    )
-    def test_a_history_backfill_loads_only_dates_before_the_table_holds(
-        self, _name: str, history_backfill_before: dict[str, str], expected_snapshot_dates: list[date]
-    ) -> None:
-        rows = _collect_analytics(self._ready_api(), _FakeManager(), history_backfill_before=history_backfill_before)
-
-        assert [row["date"] for row in rows if row["_line"] < 0] == expected_snapshot_dates
-        assert [row["date"] for row in rows if row["_line"] > 0] == [date(2026, 7, 30), date(2026, 7, 31)]
-
     def test_download_relists_segments_the_readiness_probe_already_saw(self) -> None:
         # Apple's segment URLs are presigned and expire minutes after being listed. A backlog
         # large enough that the readiness probe (which walks every date up front) outlives that
@@ -1418,6 +1371,150 @@ class TestAnalyticsSnapshotBackfill:
         assert first_keys == second_keys
         assert len(set(second_keys)) == len(second_keys)
         assert api.posts == []
+
+    def _two_app_backfill_api(self, snapshot_instances: list[tuple[str, str]]) -> _FakeAnalyticsApi:
+        bodies: dict[str, dict[str, Any]] = {APPS_URL: _page([_resource("apps", "A1"), _resource("apps", "A2")])}
+        segment_payloads: dict[str, bytes] = {}
+        snapshot_csv = {
+            "A1": "Date,Sessions\n2026-06-09,1\n2026-06-10,2\n2026-07-15,3\n",
+            "A2": "Date,Sessions\n2026-04-30,4\n2026-05-01,5\n2026-06-09,6\n",
+        }
+        for app_id in ("A1", "A2"):
+            bodies[f"{BASE_URL}/v1/apps/{app_id}/analyticsReportRequests"] = _page(
+                [
+                    _resource("analyticsReportRequests", f"REQ-{app_id}", accessType="ONGOING"),
+                    _resource("analyticsReportRequests", f"REQS-{app_id}", accessType="ONE_TIME_SNAPSHOT"),
+                ]
+            )
+            for request_id, report_id in ((f"REQ-{app_id}", f"REP-{app_id}"), (f"REQS-{app_id}", f"REPS-{app_id}")):
+                bodies[f"{BASE_URL}/v1/analyticsReportRequests/{request_id}/reports"] = _page(
+                    [_resource("analyticsReports", report_id, name="App Sessions Standard", category="APP_USAGE")]
+                )
+            bodies[f"{BASE_URL}/v1/analyticsReports/REP-{app_id}/instances"] = _page(
+                [_instance(f"I-{app_id}", "2026-08-01")]
+            )
+            bodies[f"{BASE_URL}/v1/analyticsReports/REPS-{app_id}/instances"] = _page(
+                [_instance(f"{name}-{app_id}", processing_date) for name, processing_date in snapshot_instances]
+            )
+            payloads = {f"I-{app_id}": _gzip_csv("Date,Sessions\n2026-07-30,9\n")}
+            for name, _ in snapshot_instances:
+                payloads[f"{name}-{app_id}"] = _gzip_csv(snapshot_csv[app_id])
+            for instance_id, payload in payloads.items():
+                url = f"https://r.s3.amazonaws.com/{instance_id}"
+                bodies[_segments_url(instance_id)] = _page([_segment(f"S-{instance_id}", url, payload)])
+                segment_payloads[url] = payload
+        return _FakeAnalyticsApi(bodies, segment_payloads=segment_payloads)
+
+    def _snapshot_keys(self, rows: list[dict[str, Any]]) -> list[tuple[str, date, int, date]]:
+        return [(row["app_id"], row["processing_date"], row["_line"], row["date"]) for row in rows if row["_line"] < 0]
+
+    def test_history_backfill_pins_one_snapshot_per_app_before_loading_it(self) -> None:
+        two_vintages = [("IS-OLD", "2026-07-20"), ("IS-NEW", "2026-08-02")]
+        plan = AppStoreConnectHistoryCursor(plan_id="plan-1", boundaries={"A1": "2026-06-10", "A2": "2026-05-01"})
+        pin_run = _history_manager(plan)
+
+        pin_rows = _collect_analytics(
+            self._two_app_backfill_api(two_vintages),
+            _FakeManager(),
+            should_use_incremental_field=True,
+            history_cursor=pin_run,
+        )
+
+        assert pin_rows == []
+        pinned = pin_run.staged
+        assert pinned is not None and pinned.pinned and not pinned.completed
+        assert pinned.snapshot_instances == {"A1": "IS-NEW-A1", "A2": "IS-NEW-A2"}
+        assert pinned.boundaries == {"A1": "2026-06-10", "A2": "2026-05-01"}
+
+        for listed, expected_pins in (
+            (two_vintages, pinned.snapshot_instances),
+            ([*two_vintages, ("IS-LATER", "2026-08-05")], {"A1": "IS-LATER-A1", "A2": "IS-LATER-A2"}),
+        ):
+            pin_retry_before_commit = _history_manager(plan)
+            assert (
+                _collect_analytics(
+                    self._two_app_backfill_api(listed),
+                    _FakeManager(),
+                    should_use_incremental_field=True,
+                    history_cursor=pin_retry_before_commit,
+                )
+                == []
+            )
+            assert pin_retry_before_commit.staged is not None
+            assert pin_retry_before_commit.staged.snapshot_instances == expected_pins
+
+        with_replacement = [*two_vintages, ("IS-REPLACEMENT", "2026-08-09")]
+        loads = []
+        for listed, watermark, resume in (
+            (two_vintages, None, None),
+            (with_replacement, None, None),
+            (with_replacement, "2026-08-05", None),
+            (
+                with_replacement,
+                "2026-08-05",
+                AppStoreConnectResumeConfig(processing_date="2026-08-02", include_snapshot=True),
+            ),
+        ):
+            api = self._two_app_backfill_api(listed)
+            history = _history_manager(pinned)
+            loads.append(
+                self._snapshot_keys(
+                    _collect_analytics(
+                        api,
+                        _FakeManager(state=resume),
+                        should_use_incremental_field=True,
+                        db_incremental_field_last_value=watermark,
+                        history_cursor=history,
+                    )
+                )
+            )
+            assert history.staged == dataclasses.replace(pinned, completed=True)
+            assert api.posts == []
+        assert loads[0] == [
+            ("A1", date(2026, 8, 2), -1, date(2026, 6, 9)),
+            ("A2", date(2026, 8, 2), -1, date(2026, 4, 30)),
+        ]
+        assert loads[1:] == [loads[0]] * 3
+
+        replaced = self._two_app_backfill_api([("IS-REPLACEMENT", "2026-08-09")])
+        expired = _history_manager(pinned)
+        with pytest.raises(AppStoreConnectHistoryBackfillError):
+            _collect_analytics(replaced, _FakeManager(), should_use_incremental_field=True, history_cursor=expired)
+        assert [url for url, _ in replaced.calls if url.startswith("https://r.s3.amazonaws.com/")] == []
+        assert expired.staged is None
+        assert replaced.posts == []
+
+    @parameterized.expand(
+        [
+            ("pin_of_the_stored_plan", "plan-1", 0, "plan-1", 1, "plan-1", 1, {"A1": "IS-NEW"}),
+            ("completion_keeps_the_stored_pins", "plan-1", 1, "plan-1", 2, "plan-1", 2, {"A1": "IS-OLD"}),
+            ("stale_completion_of_an_older_plan", "plan-2", 0, "plan-1", 2, "plan-2", 0, {}),
+            ("phase_never_moves_back", "plan-1", 2, "plan-1", 1, "plan-1", 2, {"A1": "IS-OLD"}),
+        ]
+    )
+    def test_staged_history_cursor_never_consumes_another_plan_or_moves_its_pins(
+        self,
+        _case: str,
+        stored_plan: str,
+        stored_phase: int,
+        candidate_plan: str,
+        candidate_phase: int,
+        expected_plan: str,
+        expected_phase: int,
+        expected_pins: dict[str, str],
+    ) -> None:
+        def cursor(plan_id: str, phase: int, pins: dict[str, str]) -> AppStoreConnectHistoryCursor:
+            return AppStoreConnectHistoryCursor(
+                plan_id=plan_id, snapshot_instances=pins, pinned=phase >= 1, completed=phase == 2
+            )
+
+        history = _history_manager(cursor(stored_plan, stored_phase, {"A1": "IS-OLD"} if stored_phase else {}))
+
+        history.stage(cursor(candidate_plan, candidate_phase, {"A1": "IS-NEW"}))
+
+        assert history.staged is not None
+        assert (history.staged.plan_id, history.staged.phase) == (expected_plan, expected_phase)
+        assert history.staged.snapshot_instances == expected_pins
 
     def test_snapshot_ingests_fully_when_no_ongoing_instances_exist_yet(self) -> None:
         # A new source whose snapshot generates before the first ongoing instance has no ongoing
@@ -1462,7 +1559,19 @@ class TestAnalyticsSnapshotBackfill:
         assert [(row["processing_date"], row["_line"], row["sessions"]) for row in rows] == [(date(2026, 8, 2), -1, 3)]
         assert _segments_url("IS2") not in [url for url, _ in api.calls]
 
-    def test_fresh_incremental_sync_holds_until_the_snapshot_is_ready(self) -> None:
+    @parameterized.expand(
+        [
+            ("fresh_table", None, None),
+            (
+                "pending_backfill_after_a_partial_load_moved_the_watermark",
+                "2026-07-01",
+                AppStoreConnectHistoryCursor(plan_id="plan-1", boundaries={"A1": "2026-06-10"}),
+            ),
+        ]
+    )
+    def test_fresh_incremental_sync_holds_until_the_snapshot_is_ready(
+        self, _case: str, watermark: str | None, plan: AppStoreConnectHistoryCursor | None
+    ) -> None:
         payload = _gzip_csv("Date,Sessions\n2026-07-31,7\n")
         api = _analytics_api(
             instances=[_instance("I1", "2026-08-01")],
@@ -1472,14 +1581,22 @@ class TestAnalyticsSnapshotBackfill:
             segment_payloads={"https://r.s3.amazonaws.com/o1": payload},
         )
         manager = _FakeManager()
+        history = _history_manager(plan)
 
-        rows = _collect_analytics(api, manager, should_use_incremental_field=True)
+        rows = _collect_analytics(
+            api,
+            manager,
+            should_use_incremental_field=True,
+            db_incremental_field_last_value=watermark,
+            history_cursor=history,
+        )
 
         # Emitting the ongoing rows now would ratchet the watermark past the snapshot's report
         # dates and lock the history out for good, so a fresh incremental table waits.
         assert rows == []
         assert manager.saved == []
         assert _segments_url("I1") not in [url for url, _ in api.calls]
+        assert history.staged is None
 
     def test_full_refresh_does_not_hold_for_a_generating_snapshot(self) -> None:
         # A full refresh rebuilds the table wholesale each run, so the next rebuild picks the

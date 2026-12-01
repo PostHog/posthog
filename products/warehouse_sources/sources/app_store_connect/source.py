@@ -1,4 +1,6 @@
-from typing import Optional, cast
+from collections.abc import Mapping
+from datetime import date
+from typing import Any, Optional, cast
 
 import structlog
 
@@ -10,13 +12,17 @@ from products.warehouse_sources.sources.app_store_connect.app_store_connect impo
     APP_STORE_CONNECT_INVALID_REPORT_ERROR,
     APP_STORE_CONNECT_MISSING_VENDOR_NUMBER_ERROR,
     APP_STORE_CONNECT_NO_MATCHING_APPS_ERROR,
+    APP_STORE_CONNECT_PINNED_SNAPSHOT_GONE_ERROR,
     APP_STORE_CONNECT_READ_FORBIDDEN_ERROR,
     APP_STORE_CONNECT_UNKNOWN_VENDOR_NUMBER_ERROR,
     AppStoreConnectResumeConfig,
     app_store_connect_source,
     check_app_ids,
     check_credentials,
-    check_history_snapshot_access,
+)
+from products.warehouse_sources.sources.app_store_connect.history_cursor import (
+    AppStoreConnectHistoryCursor,
+    merge_history_cursors,
 )
 from products.warehouse_sources.sources.app_store_connect.settings import (
     APP_STORE_CONNECT_ENDPOINTS,
@@ -26,10 +32,11 @@ from products.warehouse_sources.sources.app_store_connect.settings import (
 )
 from products.warehouse_sources.sources.sdk import (
     CanonicalDescriptions,
+    CursorSource,
     DataWarehouseSourceCategory,
     ExternalDataSourceType,
     FieldType,
-    HistoryBackfillBoundaryColumns,
+    HistoryBackfillCoverage,
     ReleaseStatus,
     ResumableSource,
     ResumableSourceManager,
@@ -41,6 +48,7 @@ from products.warehouse_sources.sources.sdk import (
     SourceResponse,
     SourceSchema,
     build_endpoint_schemas,
+    cursor_to_payload,
     detect,
 )
 
@@ -70,7 +78,10 @@ APP_STORE_CONNECT_NOT_ANSWERING_MESSAGE = (
 
 
 @SourceRegistry.register
-class AppStoreConnectSource(ResumableSource[AppStoreConnectSourceConfig, AppStoreConnectResumeConfig]):
+class AppStoreConnectSource(
+    ResumableSource[AppStoreConnectSourceConfig, AppStoreConnectResumeConfig],
+    CursorSource[AppStoreConnectHistoryCursor],
+):
     codebase_detection = detect(env=("^(APP_STORE_CONNECT|APPSTORECONNECT)_",))
 
     lists_tables_without_credentials = True  # static endpoint catalog — safe for public docs
@@ -194,6 +205,7 @@ Leave **app IDs** blank to sync every app the key can read. To sync only some of
             APP_STORE_CONNECT_UNKNOWN_VENDOR_NUMBER_ERROR: "App Store Connect does not recognize your vendor number. Find it in App Store Connect under Payments and Financial Reports, update it in this source's settings, then run the sync again.",
             # Retrying only delays the message that tells the user to fix the field.
             APP_STORE_CONNECT_NO_MATCHING_APPS_ERROR: APP_STORE_CONNECT_NO_MATCHING_APPS_ERROR,
+            APP_STORE_CONNECT_PINNED_SNAPSHOT_GONE_ERROR: APP_STORE_CONNECT_PINNED_SNAPSHOT_GONE_ERROR,
         }
 
     def get_retryable_errors(self) -> set[str]:
@@ -290,18 +302,31 @@ Leave **app IDs** blank to sync every app the key can read. To sync only some of
                 return False, unreadable_app_ids
         return True, None
 
-    def backfills_history_in_place(self, schema_name: str) -> bool:
+    def history_backfill_coverage(self, schema_name: str) -> HistoryBackfillCoverage | None:
         endpoint = APP_STORE_CONNECT_ENDPOINTS.get(schema_name)
-        return endpoint is not None and endpoint.kind == "analytics_report"
-
-    def history_backfill_boundary_columns(self, schema_name: str) -> HistoryBackfillBoundaryColumns | None:
-        # Analytics rows carry Apple's report date in `date`, and each app's history is its own.
-        if not self.backfills_history_in_place(schema_name):
+        if endpoint is None or endpoint.kind != "analytics_report":
             return None
-        return HistoryBackfillBoundaryColumns(scope="app_id", report_date="date")
+        return HistoryBackfillCoverage(group_column="app_id", date_column="date", backfilled_marker_column="_line")
 
-    def history_backfill_refusal(self, config: AppStoreConnectSourceConfig, schema_name: str) -> str | None:
-        return check_history_snapshot_access(config.issuer_id, config.key_id, config.private_key, config.app_ids)
+    def history_backfill_cursor(
+        self, schema_name: str, plan_id: str, earliest_dates: Mapping[str, date]
+    ) -> dict[str, Any] | None:
+        if self.history_backfill_coverage(schema_name) is None:
+            return None
+        return cursor_to_payload(
+            AppStoreConnectHistoryCursor(
+                plan_id=plan_id,
+                boundaries={app_id: earliest.isoformat() for app_id, earliest in earliest_dates.items()},
+            )
+        )
+
+    def cursor_class(self) -> type[AppStoreConnectHistoryCursor]:
+        return AppStoreConnectHistoryCursor
+
+    def merge_cursors(
+        self, current: AppStoreConnectHistoryCursor, candidate: AppStoreConnectHistoryCursor
+    ) -> AppStoreConnectHistoryCursor:
+        return merge_history_cursors(current, candidate)
 
     def get_resumable_source_manager(self, inputs: SourceInputs) -> ResumableSourceManager[AppStoreConnectResumeConfig]:
         return ResumableSourceManager[AppStoreConnectResumeConfig](inputs, AppStoreConnectResumeConfig)
@@ -325,5 +350,7 @@ Leave **app IDs** blank to sync every app the key can read. To sync only some of
             db_incremental_field_last_value=inputs.db_incremental_field_last_value
             if inputs.should_use_incremental_field
             else None,
-            history_backfill_before=inputs.history_backfill_before,
+            history_cursor=self.get_cursor_manager(inputs)
+            if inputs.should_use_incremental_field and inputs.source_cursor is not None
+            else None,
         )

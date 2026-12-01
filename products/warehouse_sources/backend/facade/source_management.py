@@ -69,6 +69,8 @@ _LAZY = {
     "ClickHouseConnectionError": "sources.clickhouse.clickhouse",
     "ClickHouseSource": "sources.clickhouse.source",
     "AnySource": "sources.common.base",
+    "HistoryBackfillCoverage": "sources.common.base",
+    "SOURCE_CURSOR_KEY": "sources.common.cursor",
     "ExternalWebhookInfo": "sources.common.base",
     "FieldType": "sources.common.base",
     "WebhookCreationResult": "sources.common.base",

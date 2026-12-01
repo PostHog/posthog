@@ -269,21 +269,19 @@ def _report_unreachable_vendor(probe: CredentialProbe) -> CredentialProbe:
     return cast(CredentialProbe, guarded)
 
 
+@frozen
+class HistoryBackfillCoverage:
+    group_column: str
+    date_column: str
+    backfilled_marker_column: str
+
+
 @dataclasses.dataclass(frozen=True)
 class VersionDeprecation:
     """Deprecation metadata for a single supported version of a source's vendor API."""
 
     version: str
     sunset_at: datetime.date | None = None
-
-
-@dataclasses.dataclass(frozen=True)
-class HistoryBackfillBoundaryColumns:
-    """The columns a history backfill of one schema is bounded by."""
-
-    # The column whose values each keep their own history, such as an app id.
-    scope: str
-    report_date: str
 
 
 class _BaseSource(ABC, Generic[ConfigType]):
@@ -404,24 +402,12 @@ class _BaseSource(ABC, Generic[ConfigType]):
         """
         return None
 
-    def backfills_history_in_place(self, schema_name: str) -> bool:
-        return False
-
-    def history_backfill_boundary_columns(self, schema_name: str) -> HistoryBackfillBoundaryColumns | None:
-        """The columns a history backfill of one schema is bounded by.
-
-        The backfill records the earliest report date the table holds per scope and loads only the
-        history before it, so no report date lands in the table twice. Required for every schema
-        `backfills_history_in_place` answers True for: the backfill is refused without it.
-        """
+    def history_backfill_coverage(self, schema_name: str) -> HistoryBackfillCoverage | None:
         return None
 
-    def history_backfill_refusal(self, config: ConfigType, schema_name: str) -> str | None:
-        """Why the source can't obtain the history of one schema with these credentials, or None.
-
-        Checked before a history backfill starts, so a user is told up front instead of the run
-        quietly loading nothing.
-        """
+    def history_backfill_cursor(
+        self, schema_name: str, plan_id: str, earliest_dates: Mapping[str, datetime.date]
+    ) -> dict[str, Any] | None:
         return None
 
     @property

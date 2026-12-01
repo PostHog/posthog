@@ -2,6 +2,7 @@ import os
 import csv
 import sys
 import time
+import datetime
 import subprocess
 from collections.abc import Iterable
 from io import StringIO
@@ -48,6 +49,8 @@ from posthog.hogql.escape_sql import (
 
 from posthog.clickhouse.client import sync_execute
 from posthog.clickhouse.query_tagging import Feature, Product, tag_queries
+from posthog.clickhouse.workload import Workload
+from posthog.dataclasses import frozen
 from posthog.errors import (
     CORRUPTED_PARQUET_METADATA_MESSAGE,
     INTERNAL_CH_ERROR_USER_MESSAGES,
@@ -251,6 +254,26 @@ S3_CLUSTER_TABLE_SIZE_MIB = 1024
 # HogQLGlobalSettings.use_hive_partitioning disables this for the normal HogQL query path; the
 # raw ClickHouse queries below bypass that path and must opt out the same way.
 DISABLE_HIVE_PARTITIONING_SETTINGS: dict[str, int] = {"use_hive_partitioning": 0}
+
+HISTORY_COVERAGE_TIMEOUT_SECONDS = 30
+
+
+@frozen
+class HistoryCoverageRow:
+    group: str
+    earliest_date: datetime.date | None
+    backfilled_rows: int
+
+
+def history_coverage_query(source_expression: str, group_column: str, date_column: str, marker_column: str) -> str:
+    group = escape_clickhouse_identifier(group_column)
+    day = escape_clickhouse_identifier(date_column)
+    marker = escape_clickhouse_identifier(marker_column)
+    return (
+        f"SELECT toString({group}), min({day}), countIf({marker} < 0) "
+        f"FROM {source_expression} GROUP BY {group} ORDER BY {group}"
+    )
+
 
 # Formats whose structure carries the element names of a nested Tuple. JSONEachRow matches a nested
 # object's keys to those names, so a nameless Tuple inside an Array makes ClickHouse expect a
@@ -946,6 +969,40 @@ class DataWarehouseTable(CreatedMetaFields, UpdatedMetaFields, UUIDTModel, Delet
             )
 
         return columns
+
+    def get_history_coverage(self, group_column: str, date_column: str, marker_column: str) -> list[HistoryCoverageRow]:
+        placeholder_context = HogQLContext(team_id=self.team.pk)
+        s3_table_func = build_function_call(
+            url=self.url_pattern,
+            queryable_folder=self.queryable_folder,
+            format=self.format,
+            **self._s3_credentials(),
+            context=placeholder_context,
+            table_size_mib=self.size_in_s3_mib,
+        )
+        tag_queries(
+            team_id=self.team.pk,
+            table_id=self.id,
+            warehouse_query=True,
+            name="get_history_coverage",
+            product=Product.WAREHOUSE,
+            feature=Feature.QUERY,
+        )
+        rows = sync_execute(
+            history_coverage_query(s3_table_func, group_column, date_column, marker_column),
+            args=placeholder_context.values,
+            settings={**DISABLE_HIVE_PARTITIONING_SETTINGS, "max_execution_time": HISTORY_COVERAGE_TIMEOUT_SECONDS},
+            workload=Workload.ONLINE,
+            team_id=self.team.pk,
+        )
+        return [
+            HistoryCoverageRow(
+                group=group,
+                earliest_date=earliest.date() if isinstance(earliest, datetime.datetime) else earliest,
+                backfilled_rows=int(backfilled_rows),
+            )
+            for group, earliest, backfilled_rows in rows
+        ]
 
     def get_max_value_for_column(self, column: str) -> Any | None:
         try:

@@ -103,6 +103,7 @@ describe('SchemaRowMore', () => {
 
         expect(backfillSchemaHistory).not.toHaveBeenCalled()
         const dialog = await screen.findByText(/No rows are deleted/)
+        expect(dialog).toHaveTextContent(/older than the earliest data this table already holds/)
         const confirm = within(dialog.closest('.LemonModal') as HTMLElement).getByText('Backfill history')
         fireEvent.click(confirm)
         fireEvent.click(confirm)
