@@ -276,6 +276,7 @@ describe('MessageDelivery', () => {
             ['sent', ACCEPTED, 'sent', 'sent'],
             ['failed', REFUSED, 'failed', 'failed'],
             ['not_sent is ignored', THROTTLED, 'unknown', 'settle_missed'],
+            ['unknown keeps the observer as its writer', { kind: 'unknown', message: 'timeout' }, 'unknown', 'unknown'],
         ])('%s', async (_name, lateOutcome, expectedState, countedAs) => {
             const messageId = uuidv7()
             const ownerSes = heldProvider()
@@ -290,7 +291,10 @@ describe('MessageDelivery', () => {
             ownerSes.answer(lateOutcome)
             await owner
 
-            expect(await rowOf(messageId)).toMatchObject({ state: expectedState })
+            expect(await rowOf(messageId)).toMatchObject({
+                state: expectedState,
+                unknown_by: expectedState === 'unknown' ? 'observer' : null,
+            })
             expect(await countOf({ mode: 'enforce', would: 'send', result: countedAs })).toBe(countedBefore + 1)
         })
     })
@@ -325,13 +329,13 @@ describe('MessageDelivery', () => {
         })
     })
 
-    describe('a row past its expiry', () => {
-        const expire = (messageId: string) =>
-            pool.query(
-                `UPDATE cyclotron_email_deliveries SET expires_at = NOW() - interval '1 second' WHERE message_id = $1`,
-                [messageId]
-            )
+    const expire = (messageId: string) =>
+        pool.query(
+            `UPDATE cyclotron_email_deliveries SET expires_at = NOW() - interval '1 second' WHERE message_id = $1`,
+            [messageId]
+        )
 
+    describe('a row past its expiry', () => {
         it('is taken over by another job as if it were absent, from a fresh record', async () => {
             const messageId = uuidv7()
             await deliveredOnce(messageId, ACCEPTED)
@@ -344,31 +348,54 @@ describe('MessageDelivery', () => {
             expect(ses.sent).toHaveLength(1)
             expect(await rowOf(messageId)).toMatchObject({ state: 'failed', attempts: 1, provider_message_id: null })
         })
+    })
 
-        it.each<[string, boolean, DeliveryResult, number]>([
+    describe('a row written under the same job id', () => {
+        it.each<
+            [string, { expired: boolean; newJob: boolean; createdAheadOfDatabase?: boolean }, DeliveryResult, number]
+        >([
             [
                 'still stops the job that wrote it, after that job is recovered under a new lock',
-                false,
+                { expired: true, newJob: false },
+                { kind: 'already_sent', providerMessageId: 'ses-message-1' },
+                0,
+            ],
+            [
+                'still stops that job when its created time came from a clock ahead of the database',
+                { expired: true, newJob: false, createdAheadOfDatabase: true },
                 { kind: 'already_sent', providerMessageId: 'ses-message-1' },
                 0,
             ],
             [
                 'is taken over by a new job that reuses the id of the deleted job that wrote it',
-                true,
+                { expired: true, newJob: true },
                 { kind: 'attempted', outcome: ACCEPTED },
                 1,
             ],
-        ])('%s', async (_name, newJob, expected, sends) => {
+            [
+                'is taken over by that new job before the row expires',
+                { expired: false, newJob: true },
+                { kind: 'attempted', outcome: ACCEPTED },
+                1,
+            ],
+        ])('%s', async (_name, { expired, newJob, createdAheadOfDatabase }, expected, sends) => {
             const messageId = uuidv7()
             const attempt = await attemptFor(messageId)
+            if (createdAheadOfDatabase) {
+                await pool.query(`UPDATE cyclotron_jobs SET created = NOW() + interval '1 minute' WHERE id = $1`, [
+                    attempt.jobId,
+                ])
+            }
             await delivery('enforce').deliverOnce(attempt, provider(ACCEPTED).call)
-            await expire(messageId)
+            if (expired) {
+                await expire(messageId)
+            }
             const nextLock = uuidv7()
             if (newJob) {
                 await pool.query(`DELETE FROM cyclotron_jobs WHERE id = $1`, [attempt.jobId])
                 await pool.query(
                     `INSERT INTO cyclotron_jobs (id, team_id, queue_name, status, priority, scheduled, created, last_transition, lock_id)
-                     VALUES ($1, $2, 'email', 'running', 0, NOW(), NOW(), NOW(), $3)`,
+                     VALUES ($1, $2, 'email', 'running', 0, NOW(), clock_timestamp(), NOW(), $3)`,
                     [attempt.jobId, TEAM_ID, nextLock]
                 )
             } else {
@@ -670,21 +697,22 @@ describe('MessageDelivery', () => {
         })
 
         it.each([
-            ['the provider accepts it', false, { state: 'sent', provider_message_id: 'ses-message-1' }],
-            ['the provider call throws', true, { state: 'unknown', provider_message_id: null }],
+            ['the provider accepts it', false, 2, { state: 'sent', provider_message_id: 'ses-message-1' }],
+            ['the provider call throws', true, 2, { state: 'unknown', provider_message_id: null }],
+            ['its retry budget is spent', false, 0, { state: 'sent', provider_message_id: 'ses-message-1' }],
         ])(
             'settles the row by its token when the claim committed but its reply was lost, and %s',
-            async (_name, throws, expectedRow) => {
+            async (_name, throws, maxNotAttemptedRetries, expectedRow) => {
                 const messageId = uuidv7()
                 const claimReplyLost = instrumentedPool({ 1: 'lose_reply' })
                 const ses = provider(ACCEPTED)
                 const call = throws ? () => Promise.reject(new Error('socket hang up')) : ses.call
 
                 try {
-                    const result = delivery('shadow', { pool: claimReplyLost.pool }).deliverOnce(
-                        await attemptFor(messageId),
-                        call
-                    )
+                    const result = delivery('shadow', {
+                        pool: claimReplyLost.pool,
+                        maxNotAttemptedRetries,
+                    }).deliverOnce(await attemptFor(messageId), call)
                     await (throws
                         ? expect(result).rejects.toThrow('socket hang up')
                         : expect(result).resolves.toEqual({ kind: 'attempted', outcome: ACCEPTED }))
