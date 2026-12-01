@@ -1,7 +1,7 @@
 from posthog.test.base import BaseTest
 from unittest.mock import patch
 
-from django.test import TestCase, override_settings
+from django.test import SimpleTestCase, override_settings
 
 from parameterized import parameterized
 
@@ -13,7 +13,7 @@ from products.workflows.backend.utils.batch_trigger_limit import get_hogflow_bat
 TIER_BATCH_CAPS = [100, 1000, 3000, 10000, 30000, 100000, 300000, 1000000]
 
 
-class TestGetHogflowBatchTriggerLimit(TestCase):
+class TestGetHogflowBatchTriggerLimit(SimpleTestCase):
     @override_settings(
         HOGFLOW_BATCH_TRIGGER_LIMIT=5000,
         HOGFLOW_BATCH_TRIGGER_LIMIT_ELEVATED=50000,
