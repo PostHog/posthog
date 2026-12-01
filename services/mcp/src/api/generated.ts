@@ -35085,7 +35085,7 @@ export namespace Schemas {
     } as const;
 
     export interface CostPerMergeBucket {
-      /** Bucket start, aligned to cost_series_granularity (top of hour, midnight, or Monday). */
+      /** Bucket start as a UTC timestamp, aligned to cost_series_granularity in the project's timezone (top of hour, midnight, or Monday). */
       bucket_start: string;
       /**
          * Estimated Depot CI cost (USD) of all runs started in this bucket. Null when nothing was costable (no billable self-hosted Linux jobs) or the job source isn't synced.
@@ -42186,7 +42186,7 @@ export namespace Schemas {
     }
 
     export interface DeploymentFrequencyBucket {
-      /** Bucket start, aligned to series_granularity (top of hour, midnight, or Monday). */
+      /** Bucket start as a UTC timestamp, aligned to series_granularity in the project's timezone (top of hour, midnight, or Monday). */
       bucket_start: string;
       /** Deployments whose first success status landed in this bucket, within the environment scope. Zero-filled: 0 means nothing shipped. */
       deployment_count: number;
@@ -43497,7 +43497,7 @@ export namespace Schemas {
     } as const;
 
     export interface LeadTimeBucket {
-      /** Bucket start, aligned to series_granularity (top of hour, midnight, or Monday). Keyed on deploy time: a PR lands in the bucket its first post-merge deploy succeeded in. */
+      /** Bucket start as a UTC timestamp, aligned to series_granularity in the project's timezone (top of hour, midnight, or Monday). Keyed on deploy time: a PR lands in the bucket its first post-merge deploy succeeded in. */
       bucket_start: string;
       /** PRs whose first post-merge successful deployment landed in this bucket (bots and drafts excluded; narrowed by github_team when given). The same population backs every lead-time series, so the stages compare bucket by bucket. */
       deployed_pr_count: number;
@@ -83424,7 +83424,7 @@ export namespace Schemas {
     } as const;
 
     export interface OpenToMergeBucket {
-      /** Bucket start, aligned to open_to_merge_series_granularity (top of hour, midnight, or Monday). */
+      /** Bucket start as a UTC timestamp, aligned to open_to_merge_series_granularity in the project's timezone (top of hour, midnight, or Monday). */
       bucket_start: string;
       /**
          * Median merged_at - created_at seconds over PRs merged in this bucket, bots and drafts excluded. Null when nothing merged in the bucket (a gap, not instant merges).
@@ -94235,7 +94235,7 @@ export namespace Schemas {
     }
 
     export interface PassRateBucket {
-      /** Bucket start, aligned to success_rate_series_granularity (top of hour, midnight, or Monday). */
+      /** Bucket start as a UTC timestamp, aligned to success_rate_series_granularity in the project's timezone (top of hour, midnight, or Monday). */
       bucket_start: string;
       /**
          * Fraction (0-1) of conclusive runs started in this bucket that succeeded. Skipped, cancelled, neutral, and action_required runs are excluded. Null when the bucket had no conclusive run (a gap, not a 0% pass rate).
@@ -115672,7 +115672,7 @@ export namespace Schemas {
     }
 
     export interface ReadyToMergeBucket {
-      /** Bucket start, aligned to ready_to_merge_series_granularity (top of hour, midnight, or Monday). */
+      /** Bucket start as a UTC timestamp, aligned to ready_to_merge_series_granularity in the project's timezone (top of hour, midnight, or Monday). */
       bucket_start: string;
       /**
          * Median per-PR ready_to_merge_seconds (merged_at minus the last observed ready-for-review transition) over PRs merged in this bucket, bots and drafts excluded. Null when nothing merged with an observed value (a gap, never zero).
@@ -116416,7 +116416,7 @@ export namespace Schemas {
     }
 
     export interface TimeToGreenBucket {
-      /** Bucket start, aligned to time_to_green_series_granularity (top of hour, midnight, or Monday). */
+      /** Bucket start as a UTC timestamp, aligned to time_to_green_series_granularity in the project's timezone (top of hour, midnight, or Monday). */
       bucket_start: string;
       /**
          * Median wall-clock seconds from a PR push round's first run start until every workflow on that head SHA first completed as success or neutral, over rounds started in this bucket (merge-queue gates and partially-attributed fork rounds excluded). A workflow whose runs on the push all skipped, or finished in seconds without failing, is left out. Null when the bucket had no fully green round (a gap, not instant CI).
@@ -116426,7 +116426,7 @@ export namespace Schemas {
     }
 
     export interface RevertShareBucket {
-      /** Bucket start, aligned to revert_share_series_granularity (top of hour, midnight, or Monday). Keyed on the revert's own merge time. */
+      /** Bucket start as a UTC timestamp, aligned to revert_share_series_granularity in the project's timezone (top of hour, midnight, or Monday). Keyed on the revert's own merge time. */
       bucket_start: string;
       /** PRs merged in this bucket, all authors and bots included. */
       merged_pr_count: number;
@@ -138934,7 +138934,7 @@ export namespace Schemas {
     }
 
     export interface WorkflowHealthBucket {
-      /** Bucket start, aligned to the item's granularity (top of hour, midnight, or Monday). */
+      /** Bucket start as a UTC timestamp, aligned to the item's granularity in the project's timezone (top of hour, midnight, or Monday). */
       bucket_start: string;
       /** Runs started in this bucket. */
       run_count: number;
