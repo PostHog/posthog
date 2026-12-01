@@ -640,6 +640,15 @@ def test_cleanup_without_terminal_or_flags_names_the_flag(
             id="app-started-from-repo-shell",
         ),
         pytest.param(
+            [
+                (950, 1, "-bash"),
+                (951, 950, "python manage.py runserver"),
+            ],
+            {950: "{repo}", 951: "{repo}"},
+            set(),
+            id="login-shell-adopted-by-container-init",
+        ),
+        pytest.param(
             [(940, 1, "python {repo}/manage.py runserver")],
             {940: "/Users/dev"},
             {940},

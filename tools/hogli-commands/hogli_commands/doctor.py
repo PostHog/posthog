@@ -1890,9 +1890,18 @@ def _scan_posthog_processes(repo_root: Path) -> list[DevProcess]:
         if not repo_match:
             cwd_pids.add(pid)
 
-    owner_by_pid = {entry[0]: _find_owner(entry[0], all_procs) for entry in candidates}
-    adopted_roots = {root for manager, root in owner_by_pid.values() if not manager and all_procs[root][0] <= 1}
-    cwd_by_pid = process_cwds(sorted(cwd_pids | adopted_roots))
+    candidate_pids = {entry[0] for entry in candidates}
+    owner_by_pid = {pid: _find_owner(pid, all_procs) for pid in candidate_pids}
+    # launchd and a container's init also adopt live processes such as apps, login shells
+    # and editor helpers. Only a dev process or a `<shell> -c` wrapper counts as abandoned.
+    abandonable_roots = {
+        owner
+        for owner in set(owner_by_pid.values())
+        if all_procs[owner][0] <= 1
+        and not _identify_manager(all_procs[owner][1])
+        and (owner in candidate_pids or _is_shell_command(all_procs[owner][1]))
+    }
+    cwd_by_pid = process_cwds(sorted(cwd_pids | abandonable_roots))
 
     def runs_from_repo(pid: int) -> bool:
         cwd = cwd_by_pid.get(pid, "")
@@ -1902,20 +1911,16 @@ def _scan_posthog_processes(repo_root: Path) -> list[DevProcess]:
             or _matches_repo_path(all_procs[pid][1], repo_str, repo_prefix)
         )
 
+    orphan_roots = {root for root in abandonable_roots if runs_from_repo(root)}
+
     processes: list[DevProcess] = []
     for entry in candidates:
         pid, ppid, cpu, rss, start_time, args = entry
         if not runs_from_repo(pid):
             continue
-        manager, root = owner_by_pid[pid]
-        is_orphan = False
-        if not manager:
-            root_ppid, root_args = all_procs[root]
-            # launchd also adopts apps, and an app started from a repo shell runs from the repo.
-            root_is_app = "/Applications/" in root_args or _is_excluded(root_args)
-            is_orphan = root_ppid <= 1 and not root_is_app and runs_from_repo(root)
-            if not is_orphan:
-                manager = f"PID {ppid}" if root == pid else f"{_extract_process_name(root_args)} (PID {root})"
+        owner = owner_by_pid[pid]
+        is_orphan = owner in orphan_roots
+        manager = "" if is_orphan else _describe_owner(pid, ppid, owner, all_procs)
         name = _extract_process_name(args)
         category = _categorize_process(args)
 
@@ -1937,12 +1942,9 @@ def _scan_posthog_processes(repo_root: Path) -> list[DevProcess]:
     return processes
 
 
-def _find_owner(pid: int, all_procs: dict[int, tuple[int, str]]) -> tuple[str, int]:
-    """Walk up from pid, the process itself included, to the nearest known process manager.
-
-    Returns (manager_description, manager_pid) when one is found. Otherwise returns
-    ("", root), where root is the topmost ancestor in the process table.
-    """
+def _find_owner(pid: int, all_procs: dict[int, tuple[int, str]]) -> int:
+    """Walk up from pid, the process itself included, to the nearest known process manager,
+    or to the topmost ancestor in the process table when there is none."""
 
     visited: set[int] = {pid}
     current = pid
@@ -1950,13 +1952,34 @@ def _find_owner(pid: int, all_procs: dict[int, tuple[int, str]]) -> tuple[str, i
     while True:
         ppid, args = all_procs[current]
         # Check the manager before the parent: a detached phrocs is itself adopted by launchd.
-        manager_name = _identify_manager(args)
-        if manager_name:
-            return f"{manager_name} (PID {current})", current
+        if _identify_manager(args):
+            return current
         if ppid <= 1 or ppid not in all_procs or ppid in visited:
-            return "", current
+            return current
         visited.add(ppid)
         current = ppid
+
+
+def _describe_owner(pid: int, ppid: int, owner: int, all_procs: dict[int, tuple[int, str]]) -> str:
+    owner_args = all_procs[owner][1]
+    manager_name = _identify_manager(owner_args)
+    if manager_name:
+        return f"{manager_name} (PID {owner})"
+    if owner == pid:
+        return f"PID {ppid}"
+    return f"{_extract_process_name(owner_args)} (PID {owner})"
+
+
+_SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "fish"})
+
+
+def _is_shell_command(args: str) -> bool:
+    """Match `bash -c ...` and `sh -ec ...`, the wrapper phrocs and mprocs put around each unit."""
+    tokens = args.split()
+    if len(tokens) < 2 or tokens[0].rsplit("/", 1)[-1].lstrip("-") not in _SHELLS:
+        return False
+    flags = tokens[1]
+    return flags.startswith("-") and not flags.startswith("--") and "c" in flags
 
 
 _KNOWN_MANAGERS = (
