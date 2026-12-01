@@ -25,6 +25,8 @@ from posthog.hogql.database.models import (
 from posthog.hogql.database.s3_table import DataWarehouseTable, S3Table
 from posthog.hogql.database.schema.events import EVENTS_TABLE_TYPES, EventsTable
 from posthog.hogql.database.schema.flag_evaluations import FlagEvaluationsTable, flag_evaluations_coverage_start
+from posthog.hogql.database.schema.groups import RawGroupsTable
+from posthog.hogql.database.schema.persons import RawPersonsTable
 from posthog.hogql.database.schema.util.where_clause_extractor import (
     extract_uuid_constants,
     get_events_session_id_table_type,
@@ -787,10 +789,8 @@ class ClickHousePrinter(BasePrinter):
         while isinstance(table_type, (ast.TableAliasType, ast.ColumnAliasedTableType, ast.VirtualTableType)):
             table_type = table_type.table_type
         # The resolver expands `persons` and `groups` into a subquery over the raw table before the printer runs.
-        # The read therefore reaches the printer on the `person` or `groups` table with a plain table type.
-        if isinstance(table_type, ast.TableType):
-            return table_type.table.to_printed_clickhouse(self.context) in ("person", "groups")
-        return False
+        # The read therefore reaches the printer on the raw table with a plain table type.
+        return isinstance(table_type, ast.TableType) and isinstance(table_type.table, (RawPersonsTable, RawGroupsTable))
 
     def _unescaped_json_read(self, field_sql: str, args: list[str]) -> str:
         raw = f"JSONExtractRaw({field_sql}, {', '.join(args)})"
