@@ -1489,7 +1489,11 @@ class ViewableSourceObjects(Protocol):
 @frozen
 class SourceObjectAccess:
     """For a kind whose alerts each show one object of the source product: access to the kind does not
-    give access to every object, so a read checks the object of each alert."""
+    give access to every object, so a read checks the object of each alert.
+
+    The hook replaces the kind's read gate. A read skips the resource access check and the
+    `<resource>:read` token scope, so `viewable` must apply the object's access level and any token
+    scope itself, as `viewable_alert_insights` does."""
 
     source_config_key: str
     viewable: ViewableSourceObjects
@@ -1585,8 +1589,9 @@ class SourceConfigSpec:
     kept_source_config_keys: frozenset[str] = frozenset()
     # What an alert watches, by team and `source_config`, for its activity log entries.
     activity_source: ActivitySourceLookup | None = None
-    # Narrows a read through the platform API to the alerts whose watched object the reader may view.
-    # None when read access to the kind is enough.
+    # Decides alone which alerts a read through the platform API returns: the kind's read gate does not
+    # run, so the hook must check object access and token scopes itself. None when the kind's read gate
+    # is enough.
     object_access: SourceObjectAccess | None = None
     # The platform API only reads the kind: it refuses creates (400) and every write (409), and a read
     # shows only the alerts the platform holds (a copy its source owns is a shadow).
