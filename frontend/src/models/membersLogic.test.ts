@@ -140,11 +140,16 @@ describe('membersLogic', () => {
                                   },
                               ]
                             : [MOCK_DEFAULT_ORGANIZATION_MEMBER]
+                    const filtered = members.filter(
+                        (member) => !params.get('search') || member.user.first_name.includes(params.get('search')!)
+                    )
+                    const offset = Number(params.get('offset') ?? 0)
                     return {
-                        results: members.filter(
-                            (member) => !params.get('search') || member.user.first_name.includes(params.get('search')!)
-                        ),
-                        next: null,
+                        results: filtered.slice(offset, offset + 1),
+                        next:
+                            offset + 1 < filtered.length
+                                ? `/api/organizations/@current/members/?offset=${offset + 1}`
+                                : null,
                     }
                 },
             },

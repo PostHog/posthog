@@ -24,13 +24,30 @@ import { userLogic } from 'scenes/userLogic'
 import { OrganizationMemberType, UserType } from '~/types'
 import type { OrganizationType } from '~/types'
 
-import { getMembersListUrl } from 'products/platform_features/frontend/generated/api'
+import { membersList } from 'products/platform_features/frontend/generated/api'
+import { MembersListParams, OrganizationMemberApi } from 'products/platform_features/frontend/generated/api.schemas'
 
 export interface MembersLogicProps {
     includeServiceAccounts?: boolean
 }
 
 const PAGINATION_LIMIT = 200
+
+async function loadMembers(params: MembersListParams & { updated_after?: string }): Promise<OrganizationMemberType[]> {
+    const members: OrganizationMemberApi[] = []
+    for (;;) {
+        const page = await membersList(ApiConfig.getCurrentOrganizationId(), {
+            ...params,
+            limit: PAGINATION_LIMIT,
+            offset: members.length,
+        })
+        members.push(...page.results)
+        if (!page.next || page.results.length === 0) {
+            // Keep the existing consumer type until the generated user schema describes hedgehog_config.
+            return members as unknown as OrganizationMemberType[]
+        }
+    }
+}
 
 function meAsMember(user: UserType): OrganizationMemberType {
     return {
@@ -243,12 +260,7 @@ export const membersLogic: LogicWrapper<membersLogicType> = kea<membersLogicType
                     cache.allMembersLoadSkipped = true
                     return values.members
                 }
-                return await api.loadPaginatedResults<OrganizationMemberType>(
-                    getMembersListUrl(ApiConfig.getCurrentOrganizationId(), {
-                        limit: PAGINATION_LIMIT,
-                        include_service_accounts: props.includeServiceAccounts,
-                    })
-                )
+                return await loadMembers({ include_service_accounts: props.includeServiceAccounts })
             },
             loadMemberUpdates: async () => {
                 const newestMemberUpdate = values.members?.sort((a, b) => (a.updated_at > b.updated_at ? -1 : 1))?.[0]
@@ -257,13 +269,10 @@ export const membersLogic: LogicWrapper<membersLogicType> = kea<membersLogicType
                     return null
                 }
 
-                const params = {
+                const updatedMembers = await loadMembers({
                     updated_after: newestMemberUpdate.updated_at,
                     include_service_accounts: props.includeServiceAccounts,
-                }
-                const updatedMembers = await api.loadPaginatedResults<OrganizationMemberType>(
-                    getMembersListUrl(ApiConfig.getCurrentOrganizationId(), params)
-                )
+                })
 
                 const members = [...values.members]
 
@@ -313,13 +322,7 @@ export const membersLogic: LogicWrapper<membersLogicType> = kea<membersLogicType
                 if (!search) {
                     return null
                 }
-                return await api.loadPaginatedResults<OrganizationMemberType>(
-                    getMembersListUrl(ApiConfig.getCurrentOrganizationId(), {
-                        limit: PAGINATION_LIMIT,
-                        search,
-                        include_service_accounts: props.includeServiceAccounts,
-                    })
-                )
+                return await loadMembers({ search, include_service_accounts: props.includeServiceAccounts })
             },
         },
     })),
