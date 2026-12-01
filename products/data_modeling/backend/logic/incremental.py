@@ -37,7 +37,7 @@ if TYPE_CHECKING:
 # is better served by a full refresh, which at least produces a table with no stale rows.
 MAX_LOOKBACK_SECONDS = 60 * 60 * 24 * 30
 
-FIRST_BUILD_STATE_KEYS = ("first_build_in_progress", "backfill_until", "backfill_span")
+FIRST_BUILD_STATE_KEYS = ("first_build_in_progress", "backfill_until", "backfill_span", "window_span")
 
 # The incremental_state key under which the managed warehouse's Trino shadow keeps its own progress.
 TRINO_INCREMENTAL_SCOPE = "trino"
@@ -96,6 +96,7 @@ def get_incremental_state(saved_query, *, scope: Optional[str] = None) -> Increm
         first_build_in_progress=raw.get("first_build_in_progress") is True,
         backfill_until=raw.get("backfill_until"),
         backfill_span=raw.get("backfill_span"),
+        window_span=raw.get("window_span") if isinstance(raw.get("window_span"), int) else None,
         progress_job_id=raw.get("progress_job_id"),
     )
 
@@ -200,6 +201,8 @@ def set_incremental_state(
 ) -> None:
     """Row-locked read-modify-write of the state blob.
 
+    ``progress_job_id`` is recorded only when the watermark moves past the stored one.
+
     Locked and re-read because the API can be writing ``incremental_config`` on the same row while
     a materialization is running; ``update_fields`` then keeps this write off every other column.
     """
@@ -209,6 +212,8 @@ def set_incremental_state(
         locked = model.objects.select_for_update().get(pk=saved_query.pk)
         state = dict(locked.incremental_state or {})
         target = _writable_scope(state, scope)
+        stored = deserialize_watermark(target.get("watermark"), target.get("watermark_type"))
+        moved_forward = _moves_forward(stored, watermark)
         target["last_run_mode"] = mode
         if mode == "full_refresh":
             target["last_full_refresh_at"] = _isoformat(watermark_now())
@@ -218,11 +223,24 @@ def set_incremental_state(
         target["definition_fingerprint"] = fingerprint
         if table_uri is not None:
             target["table_uri"] = table_uri
-        if progress_job_id is not None:
+        if progress_job_id is not None and moved_forward:
             target["progress_job_id"] = progress_job_id
         locked.incremental_state = state
         locked.save(update_fields=["incremental_state"])
     saved_query.incremental_state = state
+
+
+def _moves_forward(stored: Any, new: Any) -> bool:
+    """Whether ``new`` is past the watermark already stored. A job that only re-reads rows below it,
+    as a lookback does, has made no progress."""
+    if new is None:
+        return False
+    if stored is None:
+        return True
+    try:
+        return bool(new > stored)
+    except TypeError:
+        return False
 
 
 def _clamp_temporal_watermark(watermark: Any) -> Any:
@@ -282,17 +300,38 @@ def clear_incremental_state(saved_query, *, scope: Optional[str] = None) -> None
 
 
 def start_first_build(
-    saved_query: "DataWarehouseSavedQuery", *, backfill_until: Optional[int] = None, backfill_span: Optional[int] = None
+    saved_query: "DataWarehouseSavedQuery",
+    *,
+    backfill_until: Optional[int] = None,
+    backfill_span: Optional[int] = None,
+    window_span: Optional[int] = None,
 ) -> None:
     """Both backfill fields are always written, so a temporal build clears a range an earlier
-    integer build left behind."""
+    integer build left behind. ``window_span`` carries over a size an earlier attempt halved to."""
 
     def mark(state: dict[str, Any]) -> None:
         state["first_build_in_progress"] = True
         state["backfill_until"] = backfill_until
         state["backfill_span"] = backfill_span
+        if window_span is not None:
+            state["window_span"] = window_span
 
     _mutate_state(saved_query, mark)
+
+
+def save_window_span(saved_query: "DataWarehouseSavedQuery", window_span: int) -> None:
+    _mutate_state(saved_query, lambda state: state.__setitem__("window_span", window_span))
+
+
+def finish_windows(saved_query: "DataWarehouseSavedQuery") -> None:
+    """The windows are all written, so nothing is left to resume. A failure after this point, such as
+    publishing the table, is not a failure partway through a build."""
+
+    def unmark(state: dict[str, Any]) -> None:
+        state.pop("window_span", None)
+        state.pop("progress_job_id", None)
+
+    _mutate_state(saved_query, unmark)
 
 
 def finish_first_build(saved_query: "DataWarehouseSavedQuery") -> None:
