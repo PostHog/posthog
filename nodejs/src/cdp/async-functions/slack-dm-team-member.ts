@@ -9,6 +9,8 @@ import { ScopedServiceJwt } from '../utils/scoped-service-jwt'
 import { workflowStepDispatchKeyFromInvocation } from '../utils/workflow-step-dispatch-key'
 import { callInternalApi } from './internal-api-call'
 
+const SLACK_DM_TEAM_MEMBER_TIMEOUT_MS = 20_000
+
 let slackDmTeamMemberJwt: ScopedServiceJwt | undefined
 const getSlackDmTeamMemberJwt = (): ScopedServiceJwt =>
     (slackDmTeamMemberJwt ??= new ScopedServiceJwt(
@@ -20,8 +22,6 @@ type SlackDmTeamMemberPayload = {
     integration_id: number
     recipient: string
     text: string
-    button_url: string
-    button_text: string
 }
 
 // The step test panel mocks async functions by default, so `mock` runs these checks too.
@@ -35,13 +35,10 @@ const parsePayload = (args: any[]): SlackDmTeamMemberPayload => {
     if (!text) {
         throw new Error('Write a message')
     }
-    const asString = (value: unknown): string => (typeof value === 'string' ? value.trim() : '')
     return {
         integration_id: integrationId,
-        recipient: asString(payload?.recipient),
+        recipient: typeof payload?.recipient === 'string' ? payload.recipient.trim() : '',
         text,
-        button_url: asString(payload?.button_url),
-        button_text: asString(payload?.button_text),
     }
 }
 
@@ -69,6 +66,8 @@ registerAsyncFunction('postHogSlackDmTeamMember', {
             entityClaims: { hog_flow_id: hogFlow.id },
             body: JSON.stringify({ ...payload, idempotency_key: idempotencyKey }),
             retriableStatuses: [409],
+            timeoutMs: SLACK_DM_TEAM_MEMBER_TIMEOUT_MS,
+            retryOnTimeout: false,
         })
     },
     mock: (args, logs) => {

@@ -18,9 +18,7 @@ ${hogApiErrorMessageFn}
 let response := postHogSlackDmTeamMember({
   'integration_id': inputs.slack_workspace.$integration_id,
   'recipient': inputs.recipient,
-  'text': inputs.text,
-  'button_url': inputs.button_url,
-  'button_text': inputs.button_text
+  'text': inputs.text
 })
 
 if (response.status >= 400) {
@@ -57,25 +55,7 @@ return response.body
             secret: false,
             required: true,
             description:
-                'Text of the direct message. You can use variables and Slack formatting such as *bold*. Links and mentions show as plain text, so use the button for a link.',
-        },
-        {
-            key: 'button_url',
-            type: 'string',
-            label: 'Button link',
-            secret: false,
-            required: false,
-            description:
-                'Adds a button below the message that opens this link. The link must start with http:// or https://.',
-        },
-        {
-            key: 'button_text',
-            type: 'string',
-            label: 'Button label',
-            secret: false,
-            required: false,
-            default: 'Open',
-            description: 'Text on the button.',
+                'Text of the direct message. You can use variables and Slack formatting such as *bold*. Web addresses become links, while mentions and formatted links show as plain text.',
         },
     ],
 }

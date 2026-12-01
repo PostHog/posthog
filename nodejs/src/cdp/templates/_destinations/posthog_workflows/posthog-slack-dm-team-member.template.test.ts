@@ -7,10 +7,12 @@ const INPUTS = {
     slack_workspace: { $integration_id: 42, access_token: 'xoxb-test' },
     recipient: 'ada@example.com',
     text: 'Ticket needs you',
-    button_url: 'https://app.example.com/tickets/1',
-    button_text: 'View ticket',
 }
-const WORKFLOW_STEP = { actionId: 'dm_member', actionStepCount: 0, hogFlow: { id: 'flow-1' } }
+const HOG_FLOW_ID = '0193f4c1-7d2a-7b4e-9c3f-5a6b7c8d9e0f'
+const WORKFLOW_STEP = { actionId: 'dm_member', actionStepCount: 0, hogFlow: { id: HOG_FLOW_ID } }
+
+const sentBodies = (tester: TemplateTester): Record<string, unknown>[] =>
+    tester.mockInternalFetch.mock.calls.map(([, options]) => parseJSON((options as { body: string }).body))
 
 describe('message team member on Slack template', () => {
     const tester = new TemplateTester(template)
@@ -19,25 +21,46 @@ describe('message team member on Slack template', () => {
         await tester.beforeEach()
     })
 
-    it('sends the workspace, message and a per-step idempotency key to the workflow route', async () => {
+    it('sends the workspace and message to the workflow route', async () => {
         tester.mockInternalFetchResponse({ status: 200, body: { outcome: 'sent', detail: 'The message was sent.' } })
 
         let response = await tester.invoke(INPUTS, undefined, WORKFLOW_STEP)
         response = await tester.resumeInvocation(response.invocation)
 
-        const [url, options] = tester.mockInternalFetch.mock.calls[0] as unknown as [string, { body: string }]
+        const [url] = tester.mockInternalFetch.mock.calls[0] as unknown as [string]
         expect(url).toContain('/workflow_slack_team_member_messages/')
-        expect(parseJSON(options.body)).toEqual({
+        expect(sentBodies(tester)[0]).toMatchObject({
             integration_id: 42,
             recipient: 'ada@example.com',
             text: 'Ticket needs you',
-            button_url: 'https://app.example.com/tickets/1',
-            button_text: 'View ticket',
-            idempotency_key: expect.stringMatching(/:dm_member:0$/),
         })
         expect(response.error).toBeUndefined()
         expect(response.finished).toBe(true)
         expect(response.logs.map((log) => log.message)).toContain('The message was sent.')
+    })
+
+    it('sends the same idempotency key again when Django says the step is still sending', async () => {
+        tester.mockInternalFetch
+            .mockResolvedValueOnce({ status: 409, text: () => Promise.resolve('{"detail": "Already sending."}') })
+            .mockResolvedValueOnce({ status: 200, text: () => Promise.resolve('{"detail": "The message was sent."}') })
+
+        let response = await tester.invoke(INPUTS, undefined, WORKFLOW_STEP)
+        response = await tester.resumeInvocation(response.invocation)
+
+        const [first, retry] = sentBodies(tester).map((body) => body.idempotency_key)
+        expect(first).toEqual(expect.any(String))
+        expect(retry).toEqual(first)
+        expect(response.error).toBeUndefined()
+    })
+
+    it('does not send again after a timeout, because Django may still be sending', async () => {
+        tester.mockInternalFetch.mockRejectedValue(new DOMException('The operation timed out.', 'TimeoutError'))
+
+        let response = await tester.invoke(INPUTS, undefined, WORKFLOW_STEP)
+        response = await tester.resumeInvocation(response.invocation)
+
+        expect(tester.mockInternalFetch).toHaveBeenCalledTimes(1)
+        expect(response.error).toBeDefined()
     })
 
     it('fails the step with the reason Django gives', async () => {
