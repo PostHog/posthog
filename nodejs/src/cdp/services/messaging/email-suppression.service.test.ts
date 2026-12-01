@@ -2,6 +2,7 @@ import { Client } from 'pg'
 import { Registry, register } from 'prom-client'
 
 import { defaultConfig } from '~/common/config/config'
+import { DependencyUnavailableError } from '~/common/utils/db/error'
 import { closeHub, createHub } from '~/common/utils/db/hub'
 import { PostgresRouter, PostgresUse } from '~/common/utils/db/postgres'
 import { createTeam, createTestTeamFixture } from '~/tests/helpers/sql'
@@ -962,7 +963,10 @@ describe('EmailSuppressionService', () => {
         ]
 
         it.each(writes)('%s rejects on a failed write only when asked to', async (_name, write) => {
-            const svc = new EmailSuppressionService(hub.postgres, emailSuppressionConfigFromEnv())
+            const svc = new EmailSuppressionService(hub.postgres, {
+                ...emailSuppressionConfigFromEnv(),
+                writeRetry: { budgetMs: 0, initialDelayMs: 0 },
+            })
             await hub.postgres.end()
 
             await expect(write(svc)).resolves.toBeUndefined()
@@ -1129,6 +1133,189 @@ describe('EmailSuppressionService', () => {
             ],
             ['global_hard_bounce_release', TEAM_LIST, copyThenLapse, (svc, email) => svc.isSuppressed(team.id, email)],
         ]
+
+        describe('a dropped connection', () => {
+            // Each dropped connection moves the clock one second, so the 15-second budget runs out without real time.
+            let now = 0
+            beforeEach(() => {
+                now = 1_000_000
+                jest.spyOn(performance, 'now').mockImplementation(() => now)
+            })
+            afterEach(() => {
+                jest.restoreAllMocks()
+            })
+
+            const dropped = (): Promise<never> => {
+                now += 1_000
+                return Promise.reject(new DependencyUnavailableError('ECONNRESET', 'Postgres', new Error('ECONNRESET')))
+            }
+
+            // Fails the next `failures` queries the way PostgresRouter reports a dropped connection.
+            type DroppingPostgres = { postgres: Pick<PostgresRouter, 'query'>; failures: number }
+            const dropping = (): DroppingPostgres => {
+                const fake: DroppingPostgres = {
+                    failures: 0,
+                    postgres: { query: (...args) => (fake.failures-- > 0 ? dropped() : hub.postgres.query(...args)) },
+                }
+                return fake
+            }
+
+            const service = (fake: DroppingPostgres): EmailSuppressionService =>
+                new EmailSuppressionService(fake.postgres, {
+                    ...emailSuppressionConfigFromEnv(),
+                    writeRetry: { budgetMs: 15_000, initialDelayMs: 0 },
+                })
+
+            const stored = async (table: string, email: string): Promise<boolean> => {
+                const column = table === GLOBAL_LIST ? 'email' : 'identifier'
+                const result = await hub.postgres.query(
+                    PostgresUse.COMMON_READ,
+                    `SELECT 1 FROM ${table} WHERE ${column} = $1`,
+                    [email],
+                    'test-read-stored-write'
+                )
+                return result.rows.length > 0
+            }
+
+            const email = (name: string): string => `${name}-${team.id}@example.com`
+
+            it.each(REFUSED_WRITES.slice(0, 4))('retries a %s write', async (operation, table, _setup, write) => {
+                const fake = dropping()
+                fake.failures = 2
+
+                await write(service(fake), email(`retried-${operation}`))
+
+                expect(await stored(table, email(`retried-${operation}`))).toBe(true)
+            })
+
+            it.each(REFUSED_WRITES.slice(0, 4))(
+                'leaves the retry of a %s write to a caller that takes the error',
+                async (operation, table, _setup, write) => {
+                    const fake = dropping()
+                    fake.failures = 1
+
+                    await expect(
+                        write(service(fake), email(`rethrown-${operation}`), { throwOnFailure: true })
+                    ).rejects.toThrow('ECONNRESET')
+
+                    expect(await stored(table, email(`rethrown-${operation}`))).toBe(false)
+                }
+            )
+
+            // Sleeps move the controlled clock too, so a retry's wait counts toward the window.
+            const slowRetries = (query: PostgresRouter['query']): EmailSuppressionService => {
+                jest.spyOn(global, 'setTimeout').mockImplementation(((resolve: () => void, ms: number) => {
+                    now += ms
+                    resolve()
+                }) as unknown as typeof setTimeout)
+                return new EmailSuppressionService(
+                    { query },
+                    { ...emailSuppressionConfigFromEnv(), writeRetry: { budgetMs: 15_000, initialDelayMs: 1_000 } }
+                )
+            }
+            const landed = (): Promise<never> => Promise.resolve({ rows: [], rowCount: 1 }) as Promise<never>
+
+            it('gives up within the budget and one try when each try fails just inside the budget', async () => {
+                const svc = slowRetries(() => {
+                    now += 13_000
+                    return dropped()
+                })
+                const started = now
+
+                await svc.recordHardBounces(team.id, [email('slow-tries')])
+
+                expect(now - started).toBeLessThanOrEqual(15_000 + 14_000)
+            })
+
+            it('keeps a write inside the window of its first failure when a later write opens a new one', async () => {
+                let releaseFirst: () => void = () => {}
+                const firstHeld = new Promise<void>((resolve) => (releaseFirst = resolve))
+                let firstTries = 0
+                let laterTries = 0
+                const svc = slowRetries(((...args: Parameters<PostgresRouter['query']>) => {
+                    if (!(args[2] as unknown[]).includes(email('first-window'))) {
+                        return ++laterTries === 1 ? dropped() : landed()
+                    }
+                    firstTries++
+                    return firstTries === 1 ? dropped() : firstTries === 2 ? firstHeld.then(dropped) : landed()
+                }) as PostgresRouter['query'])
+
+                const firstWrite = svc.recordHardBounces(team.id, [email('first-window')])
+                await new Promise((resolve) => setImmediate(resolve))
+                now += 15_000
+                await svc.recordHardBounces(team.id, [email('later-window')])
+                releaseFirst()
+                await firstWrite
+
+                expect(firstTries).toBe(2)
+            })
+
+            it('keeps a slow first try to its own budget when another write opens a window meanwhile', async () => {
+                let releaseFirst: () => void = () => {}
+                const firstHeld = new Promise<void>((resolve) => (releaseFirst = resolve))
+                let firstTries = 0
+                let laterTries = 0
+                const svc = slowRetries(((...args: Parameters<PostgresRouter['query']>) => {
+                    if (!(args[2] as unknown[]).includes(email('slow-first'))) {
+                        return laterTries++ === 0 ? dropped() : new Promise<never>(() => {})
+                    }
+                    return ++firstTries === 1 ? firstHeld.then(dropped) : dropped()
+                }) as PostgresRouter['query'])
+                const started = now
+
+                const firstWrite = svc.recordHardBounces(team.id, [email('slow-first')])
+                await new Promise((resolve) => setImmediate(resolve))
+                now += 7_000
+                void svc.recordHardBounces(team.id, [email('opens-window')])
+                await new Promise((resolve) => setImmediate(resolve))
+                now += 1_000
+                releaseFirst()
+                await firstWrite
+
+                expect(now - started).toBeLessThanOrEqual(15_000 + 1_000)
+            })
+
+            it('opens a fresh window for writes after a slow first try fails past its budget', async () => {
+                let releaseSlow: () => void = () => {}
+                const slowHeld = new Promise<void>((resolve) => (releaseSlow = resolve))
+                let freshTries = 0
+                const svc = slowRetries(((...args: Parameters<PostgresRouter['query']>) => {
+                    if ((args[2] as unknown[]).includes(email('slow-past-budget'))) {
+                        return slowHeld.then(dropped)
+                    }
+                    return ++freshTries === 1 ? dropped() : landed()
+                }) as PostgresRouter['query'])
+
+                const slowWrite = svc.recordHardBounces(team.id, [email('slow-past-budget')])
+                await new Promise((resolve) => setImmediate(resolve))
+                now += 20_000
+                releaseSlow()
+                await slowWrite
+                await svc.recordHardBounces(team.id, [email('fresh')])
+
+                expect(freshTries).toBe(2)
+            })
+
+            it('gives each write one try once the outage window ends, until Postgres stays quiet for the budget', async () => {
+                const fake = dropping()
+                const svc = service(fake)
+
+                fake.failures = Infinity
+                await svc.recordHardBounces(team.id, [email('exhausted')])
+                fake.failures = 0
+                await svc.recordHardBounces(team.id, [email('lands')])
+                fake.failures = 1
+                await svc.recordHardBounces(team.id, [email('one-try')])
+                now += 15_000
+                fake.failures = 1
+                await svc.recordHardBounces(team.id, [email('next-outage')])
+
+                const outcomes = await Promise.all(
+                    ['exhausted', 'lands', 'one-try', 'next-outage'].map((name) => stored(TEAM_LIST, email(name)))
+                )
+                expect(outcomes).toEqual([false, true, false, true])
+            })
+        })
 
         it('exports every operation at zero when the service loads', async () => {
             let registry: Registry | undefined
