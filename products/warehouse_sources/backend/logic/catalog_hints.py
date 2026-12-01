@@ -175,7 +175,11 @@ def save_description_hints(
     ]
     with transaction.atomic():
         # Lock the source so that two batches cannot both pass the cap on the same count.
-        list(ExternalDataSource.objects.select_for_update().filter(id=source_id).values_list("id", flat=True))
+        list(
+            ExternalDataSource.objects.select_for_update()
+            .filter(id=source_id, team_id=team_id)
+            .values_list("id", flat=True)
+        )
         _refuse_over_cap(team_id, source_id, {(tables[hint.table_name].name, hint.column_name) for hint in hints})
         WarehouseCatalogHint.objects.for_team(team_id).bulk_create(
             rows,
