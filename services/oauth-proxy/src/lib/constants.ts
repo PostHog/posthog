@@ -24,6 +24,13 @@ export function regionForBaseUrl(baseUrl: string): Region | null {
     return match ? (match[0] as Region) : null
 }
 
+export const HTML_PAGE_HEADERS: Record<string, string> = {
+    'Content-Type': 'text/html; charset=utf-8',
+    'X-Frame-Options': 'DENY',
+    'X-Content-Type-Options': 'nosniff',
+    'Referrer-Policy': 'no-referrer',
+}
+
 export function proxyOrigin(request: Request): string {
     return new URL(request.url).origin
 }

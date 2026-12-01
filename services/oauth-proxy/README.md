@@ -20,6 +20,7 @@ The one exception is the OpenID Connect ID token: the worker verifies the region
 | `POST` | `/oauth/register`, `/register`            | RFC 7591 dynamic registration, run against both regions at once                    |
 | `GET`  | `/oauth/authorize`, `/authorize`          | Region picker page, then redirect to the regional authorize endpoint               |
 | `GET`  | `/oauth/callback/<regional_client_id>`    | Receives the regional callback and forwards it to the client's `redirect_uri`      |
+| `GET`  | `/oauth/switch-region`                    | Restarts a pending flow in the other region, for the app's sign-in page            |
 | `POST` | `/oauth/token`, `/token`                  | Token exchange, routed by region                                                   |
 | `POST` | `/oauth/revoke`                           | Routed by `client_id`, falls back to trying both regions                           |
 | `POST` | `/oauth/introspect`                       | US first, then EU (a 200 with `active: false` counts as a miss)                    |
@@ -58,6 +59,13 @@ Trailing slashes are optional; paths are normalized before matching.
 4. **Token.**
    `/oauth/token` looks up the region by `client_id`.
    It rewrites `client_id`, `client_secret`, and `redirect_uri` back to the values the regional server issued the code for, then forwards the request.
+
+A visitor can also move a flow to the other region before step 3.
+The app's sign-in page does this when the other region's login precheck finds an account for the email.
+It sends the visitor to `/oauth/switch-region/` with the regional authorize query and `_region`.
+The worker accepts only a `redirect_uri` that is one of its own client callbacks, and finds the pending record under that path and the nonce in `state`.
+It restores the client's own `client_id`, `redirect_uri` and `state` from the record, and runs step 2 again for the other region.
+A missing or expired record gets a page that asks the visitor to start again from their app.
 
 Only clients that registered through the proxy get callback interception.
 Clients registered directly against a region keep their own `redirect_uri` and fall through to that region's validation.
