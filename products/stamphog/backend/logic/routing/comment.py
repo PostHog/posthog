@@ -73,7 +73,7 @@ def render_approved_routing_comment() -> str:
     return "\n".join(
         [
             ROUTING_COMMENT_MARKER,
-            "Stamphog approved this pull request, so review requests went only to the owners of "
+            "This pull request was auto-approved, so review requests went only to the owners of "
             "sensitive or new paths. The other owners of the changed code were not requested.",
         ]
     )
