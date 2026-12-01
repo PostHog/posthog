@@ -197,7 +197,11 @@ function buildBlocks(month, people, topBot, totalUsd, { dryRun = DRY_RUN } = {})
 
 async function withSlackIds(people) {
     try {
-        return await resolveSlackUsers(people.map((person) => ({ ...person, email: null })))
+        return await resolveSlackUsers(
+            people.map((person) => ({ ...person, email: null })),
+            undefined,
+            { matchSlackUsername: false }
+        )
     } catch (err) {
         console.warn(`Slack user lookup failed, using GitHub handles: ${err.message}`)
         return people.map((person) => ({ ...person, slackId: null }))

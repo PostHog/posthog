@@ -138,6 +138,11 @@ describe('weekly slow tests report', () => {
             ['users.list', 'users.lookupByEmail?email=grace%40example.com'],
             'the member directory is fetched once for everyone; email lookup only fires for users it missed'
         )
+
+        const strict = await resolveSlackUsers([{ login: 'aturing', email: null }], slackFetch, {
+            matchSlackUsername: false,
+        })
+        assert.deepEqual(strict, [{ login: 'aturing', email: null, slackId: null }])
     })
 
     it('renders resolved users as Slack mentions and the rest as GitHub links', () => {

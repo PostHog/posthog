@@ -220,7 +220,7 @@ async function defaultSlackFetch(apiPath) {
 // matches GitHub logins against each member's Slack login field (which PostHog's profile
 // convention sets), then users.lookupByEmail covers the rest. Both need scopes the DevEx
 // bot may not have, so every miss degrades to a plain GitHub link, never a failed post.
-export async function resolveSlackUsers(editors, slackFetch = defaultSlackFetch) {
+export async function resolveSlackUsers(editors, slackFetch = defaultSlackFetch, { matchSlackUsername = true } = {}) {
     const bySlackLogin = new Map()
     let cursor = ''
     for (;;) {
@@ -233,8 +233,9 @@ export async function resolveSlackUsers(editors, slackFetch = defaultSlackFetch)
                 continue
             }
             // `login` is a custom profile field some workspaces set to the GitHub handle; `name`
-            // is Slack's built-in username. Either earns a mention if it matches a GitHub login.
-            for (const slackLogin of [member.profile?.login, member.name]) {
+            // is Slack's built-in username, which a caller can rule out as too loose a match.
+            const slackLogins = matchSlackUsername ? [member.profile?.login, member.name] : [member.profile?.login]
+            for (const slackLogin of slackLogins) {
                 if (slackLogin && !bySlackLogin.has(slackLogin.toLowerCase())) {
                     bySlackLogin.set(slackLogin.toLowerCase(), member.id)
                 }
