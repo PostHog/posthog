@@ -172,6 +172,9 @@ from products.tasks.backend.logic.services.network_policy import (
     MAX_SANDBOX_ALLOWED_DOMAINS,
     normalize_requested_domains,
 )
+from products.tasks.backend.logic.services.resume_snapshot_cleanup import (
+    delete_stale_resume_snapshots as _delete_stale_resume_snapshots,
+)
 from products.tasks.backend.logic.services.run_actor import get_actor_distinct_id
 from products.tasks.backend.logic.services.sandbox import get_sandbox_class_for_sandbox_id, is_public_sandbox_repo
 from products.tasks.backend.logic.services.sandbox_config import MAX_SANDBOX_TTL_SECONDS
@@ -422,6 +425,7 @@ __all__ = [
     "delete_organization_task_storage",
     "delete_sandbox_custom_image",
     "delete_sandbox_environment",
+    "delete_stale_resume_snapshots",
     "delete_team_task_session_storage_page",
     "delete_team_task_storage",
     "ensure_personal_channel_id",
@@ -2204,6 +2208,14 @@ def reopen_swept_task_runs(
         )
     )
     return [contracts.ReopenedSweptRunsRow(outcome=outcome.value, count=count) for outcome, count in outcomes.items()]
+
+
+def delete_stale_resume_snapshots(
+    *, older_than_days: int, team_id: int | None = None, dry_run: bool = True
+) -> contracts.StaleResumeSnapshotCleanup:
+    return _delete_stale_resume_snapshots(
+        cutoff=django_timezone.now() - timedelta(days=older_than_days), team_id=team_id, dry_run=dry_run
+    )
 
 
 def fence_ended_task_runs() -> list[contracts.FencedRunTokensRow]:

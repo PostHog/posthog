@@ -6,6 +6,7 @@ import base64
 import asyncio
 import builtins
 import subprocess
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 
@@ -23,6 +24,7 @@ from modal import (
 from modal.exception import (
     ConnectionError as ModalConnectionError,
     InvalidError as ModalInvalidError,
+    NotFoundError as ModalNotFoundError,
     ResourceExhaustedError as ModalResourceExhaustedError,
     ServiceError as ModalServiceError,
     TimeoutError as ModalTimeoutError,
@@ -3186,6 +3188,21 @@ class TestModalSandboxCreateSnapshot:
             timeout=PUBLISHED_IMAGE_SNAPSHOT_TIMEOUT_SECONDS, ttl=None
         )
         image.publish.assert_called_once_with("posthog-dev-stack")
+
+    @pytest.mark.parametrize(
+        "error,raises",
+        [(None, False), (ModalNotFoundError("gone"), False), (ModalServiceError("unavailable"), True)],
+    )
+    def test_delete_snapshot_only_tolerates_a_missing_image(self, error: Exception | None, raises: bool) -> None:
+        with (
+            patch(
+                "products.tasks.backend.logic.services.modal_sandbox.modal_image_delete", side_effect=error
+            ) as image_delete,
+            pytest.raises(ModalServiceError) if raises else nullcontext(),
+        ):
+            ModalSandbox.delete_snapshot("im-123")
+
+        image_delete.assert_called_once_with("im-123")
 
 
 class TestSessionInitProbeHosts:
