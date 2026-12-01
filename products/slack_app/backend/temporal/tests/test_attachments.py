@@ -303,7 +303,7 @@ class TestSlackAttachments(SimpleTestCase):
 
         assert prompt is not None
         assert prompt.endswith(
-            f"To hear the audio attachment(s) ({name}), use the `transcribing-slack-audio` skill. "
+            "One or more Slack attachments are audio. To hear them, use the `transcribing-slack-audio` skill. "
             "Load it with `learn posthog:transcribing-slack-audio` when `learn` is available, "
             "or read it from your installed PostHog skills."
         )

@@ -457,11 +457,11 @@ def build_slack_attachment_prompt_text(
         pieces.append(f"Slack attachment(s) available to the agent as task files: {names}.")
 
     # Name the skill here because an agent does not always match an audio file to the skill description,
-    # and only the skill tells the agent that the sandbox has a local transcriber.
-    audio_names = [str(artifact.get("name")) for artifact in uploaded_artifacts if _is_audio_artifact(artifact)]
-    if audio_names:
+    # and only the skill tells the agent that the sandbox has a local transcriber. The hint leaves out the
+    # file names: the uploader picks them, so a name inside this instruction could add text the agent obeys.
+    if any(_is_audio_artifact(artifact) for artifact in uploaded_artifacts):
         pieces.append(
-            f"To hear the audio attachment(s) ({', '.join(audio_names)}), use the `transcribing-slack-audio` skill. "
+            "One or more Slack attachments are audio. To hear them, use the `transcribing-slack-audio` skill. "
             "Load it with `learn posthog:transcribing-slack-audio` when `learn` is available, "
             "or read it from your installed PostHog skills."
         )
