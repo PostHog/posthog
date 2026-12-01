@@ -29,11 +29,6 @@ class FigureSourceKind(LabeledStrEnum):
     RESEARCH = "research", "Agent's research"
 
 
-class HighlightLabel(LabeledStrEnum):
-    RISK = "risk", "Risk"
-    OPPORTUNITY = "opportunity", "Opportunity"
-
-
 class HighlightsStatus(LabeledStrEnum):
     COMPUTING = "computing", "Computing"
     READY = "ready", "Ready"
@@ -47,24 +42,6 @@ class HighlightPriority(LabeledStrEnum):
     P4 = "P4", "P4"
 
 
-class HighlightUnit(LabeledStrEnum):
-    EVENTS = "events", "Events"
-    PEOPLE = "people", "People"
-    NUMBER = "number", "Number"
-
-
-class HighlightMetricReason(LabeledStrEnum):
-    ROUTINE = "routine", "You open this often"
-    DASHBOARD = "dashboard", "On a dashboard you open often"
-    KEY_METRIC = "key_metric", "Project key metric"
-    POPULAR = "popular", "Opened often in this project"
-    WATCHED = "watched", "You get updates on this"
-    BUILT = "built", "You created or edited this"
-    EXPERIMENT = "experiment", "An experiment you run"
-    AGENT = "agent", "Your agents query this"
-    EVALUATION = "evaluation", "An evaluation you created"
-
-
 class HighlightPinStatus(LabeledStrEnum):
     READY = "ready", "Ready"
     UNAVAILABLE = "unavailable", "Unavailable"
@@ -75,12 +52,6 @@ class PulseSlotStatus(LabeledStrEnum):
     READY = "ready", "Ready"
     EMPTY = "empty", "No data"
     ERROR = "error", "Could not load"
-
-
-class HighlightInterval(LabeledStrEnum):
-    DAY = "day", "Day"
-    WEEK = "week", "Week"
-    MONTH = "month", "Month"
 
 
 class SeasonalActionKind(LabeledStrEnum):
