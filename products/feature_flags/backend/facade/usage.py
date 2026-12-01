@@ -166,8 +166,8 @@ def _flag_ids_with_next_step(team_id: int, flags: list[FeatureFlag]) -> set[int]
         Q(cron_expression__isnull=False) & ~Q(cron_expression="")
     )
     paused = Q(is_recurring=False) & has_recurrence
-    recurring = Q(is_recurring=True) & (Q(end_date__isnull=True) | Q(end_date__gt=timezone.now()))
-    pending = (Q(executed_at__isnull=True) & ~paused) | recurring
+    ended = Q(is_recurring=True) & Q(end_date__lte=timezone.now())
+    pending = Q(executed_at__isnull=True) & ~paused & ~ended
     return {
         int(record_id)
         for record_id in ScheduledChange.objects.filter(
@@ -182,7 +182,7 @@ def _flag_ids_with_next_step(team_id: int, flags: list[FeatureFlag]) -> set[int]
 
 def _visible_flags(flags: QuerySet[FeatureFlag], team: Team, user: User) -> QuerySet[FeatureFlag]:
     allowed = authorization.list_objects(
-        resource=Resource(type=ResourceType.FEATURE_FLAG, project_id=team.pk),
+        resource=Resource(type=ResourceType.FEATURE_FLAG, project_id=team.parent_team_id or team.pk),
         action=Action.VIEW,
         subject=Subject(user_id=user.pk),
         creator_exempt=True,

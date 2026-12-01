@@ -176,6 +176,16 @@ class TestPartialRollouts(BaseTest):
             scheduled_at=timezone.now() + timedelta(days=1),
         )
         flag("one-group-partial", [100, 10])
+        stopped = flag("half-stopped", [50])
+        ScheduledChange.objects.create(
+            team=self.team,
+            record_id=str(stopped.id),
+            model_name=ScheduledChange.AllowedModels.FEATURE_FLAG,
+            scheduled_at=timezone.now() - timedelta(days=1),
+            executed_at=timezone.now(),
+            is_recurring=True,
+            recurrence_interval="weekly",
+        )
         paused = flag("half-paused", [50])
         ScheduledChange.objects.create(
             team=self.team,
@@ -215,15 +225,21 @@ class TestPartialRollouts(BaseTest):
         )
         member = User.objects.create_and_join(self.organization, "flags-member@example.com", "password")
 
-        assert partial_rollouts(self.team, member) == PartialRollouts(flags=4, unscheduled=3, complete=True)
+        assert partial_rollouts(self.team, member) == PartialRollouts(flags=5, unscheduled=4, complete=True)
 
-    def test_reads_the_project_flags_from_an_environment(self) -> None:
-        FeatureFlag.objects.create(
-            team=self.team, key="half", filters={"groups": [{"properties": [], "rollout_percentage": 50}]}
+    def test_reads_the_project_flags_and_their_access_rules_from_an_environment(self) -> None:
+        half = {"groups": [{"properties": [], "rollout_percentage": 50}]}
+        FeatureFlag.objects.create(team=self.team, key="half", filters=half)
+        private = FeatureFlag.objects.create(team=self.team, key="private-half", filters=half)
+        self.organization.available_product_features = [{"key": "access_control", "name": "Access control"}]
+        self.organization.save()
+        create_access_control(
+            team_id=self.team.id, resource="feature_flag", resource_id=str(private.id), access_level="none"
         )
+        member = User.objects.create_and_join(self.organization, "flags-env-member@example.com", "password")
         environment = Team.objects.create(organization=self.organization, project=self.project, parent_team=self.team)
 
-        assert partial_rollouts(environment, self.user) == PartialRollouts(flags=1, unscheduled=1, complete=True)
+        assert partial_rollouts(environment, member) == PartialRollouts(flags=1, unscheduled=1, complete=True)
 
     def test_a_truncated_scan_never_reports_every_rollout_scheduled(self) -> None:
         for key in ("first", "second"):
