@@ -46201,6 +46201,25 @@ export namespace Schemas {
       Reject: 'reject',
     } as const;
 
+    export interface QueryUsageDay {
+      /** Day in the project's timezone. */
+      date: string;
+      /** Query executions on this day. */
+      count: number;
+    }
+
+    export interface QueryUsage {
+      /** Query executions that referenced this definition in the last 30 days, including cached insight views. The window starts at midnight 29 days ago in the project's timezone and includes today. */
+      total: number;
+      /**
+         * Query executions in the 30 days before that window, up to the same time of day as now. Null on list responses, and when usage tracking did not cover that whole period.
+         * @nullable
+         */
+      previous_total: number | null;
+      /** Query executions per day for the last 30 days, oldest first. The last day is today and is still in progress. */
+      daily: QueryUsageDay[];
+    }
+
     /**
      * Serializer mixin that handles tags for objects.
      */
@@ -46244,6 +46263,8 @@ export namespace Schemas {
       post_to_slack?: boolean;
       default_columns?: string[];
       readonly media_preview_urls: readonly string[];
+      /** How often queries used this definition in the last 30 days. Only computed when the request passes `include=query_usage`, and null when it doesn't or when the counts could not be loaded in time. */
+      readonly query_usage: QueryUsage | null;
     }
 
     /**
@@ -46292,6 +46313,8 @@ export namespace Schemas {
       post_to_slack?: boolean;
       default_columns?: string[];
       readonly media_preview_urls: readonly string[];
+      /** How often queries used this definition in the last 30 days. Only computed when the request passes `include=query_usage`, and null when it doesn't or when the counts could not be loaded in time. */
+      readonly query_usage: QueryUsage | null;
     }
 
     /**
@@ -51072,6 +51095,8 @@ export namespace Schemas {
       readonly last_calculated_at: string;
       readonly created_by: UserBasic;
       post_to_slack?: boolean;
+      /** How often queries used this definition in the last 30 days. Only computed when the request passes `include=query_usage`, and null when it doesn't or when the counts could not be loaded in time. */
+      readonly query_usage: QueryUsage | null;
     }
 
     /**
@@ -95902,6 +95927,8 @@ export namespace Schemas {
       post_to_slack?: boolean;
       default_columns?: string[];
       readonly media_preview_urls?: readonly string[];
+      /** How often queries used this definition in the last 30 days. Only computed when the request passes `include=query_usage`, and null when it doesn't or when the counts could not be loaded in time. */
+      readonly query_usage?: QueryUsage | null;
     }
 
     /**
@@ -126445,6 +126472,7 @@ export namespace Schemas {
     }
 
     /**
+     * * `auto` - Answers automatically
      * * `ask` - Asks before answering
      * * `never` - Only answers @-mentions
      */
@@ -126452,6 +126480,7 @@ export namespace Schemas {
 
 
     export const SlackChannelQuestionModeEnum = {
+      Auto: 'auto',
       Ask: 'ask',
       Never: 'never',
     } as const;
@@ -126469,8 +126498,9 @@ export namespace Schemas {
          * @nullable
          */
       default_repository: string | null;
-      /** What PostHog does with top-level questions in this channel that do not tag it. Null uses each person's mode. A channel only makes it stricter.
+      /** What PostHog does with top-level questions in this channel that do not tag it. Null uses each person's mode. `ask` and `never` make each person's mode stricter. `auto` applies only to people who never picked a mode.
        *
+       * * `auto` - Answers automatically
        * * `ask` - Asks before answering
        * * `never` - Only answers @-mentions */
       untagged_question_mode: SlackChannelQuestionModeEnum | null;
@@ -126503,8 +126533,9 @@ export namespace Schemas {
          * @nullable
          */
       default_repository: string | null;
-      /** What PostHog does with top-level questions in this channel that do not tag it. Null uses each person's mode. A channel only makes it stricter.
+      /** What PostHog does with top-level questions in this channel that do not tag it. Null uses each person's mode. `ask` and `never` make each person's mode stricter. `auto` applies only to people who never picked a mode.
        *
+       * * `auto` - Answers automatically
        * * `ask` - Asks before answering
        * * `never` - Only answers @-mentions */
       untagged_question_mode: SlackChannelQuestionModeEnum | null;
@@ -126674,7 +126705,7 @@ export namespace Schemas {
          * @nullable
          */
       slack_workspace_name: string | null;
-      /** Whether this person can change workspace settings: the person who installed Slack, or a project admin. */
+      /** Whether this person can change workspace settings: the person who last connected Slack, a Slack admin or owner they linked, or a project admin. */
       can_edit_workspace: boolean;
       /** Settings for everyone in the Slack workspace. */
       workspace: SlackAppWorkspaceSettings;
@@ -150456,6 +150487,16 @@ export namespace Schemas {
      * The initial index from which to return the results.
      */
     offset?: number;
+    /**
+     * Exact release name (app or service name).
+     * @minLength 1
+     */
+    project?: string;
+    /**
+     * Exact release version.
+     * @minLength 1
+     */
+    version?: string;
     };
 
     export type ErrorTrackingSpikeEventsListParams = {
@@ -150724,6 +150765,10 @@ export namespace Schemas {
      */
     fuzzy_search?: boolean;
     /**
+     * Extra data to compute for each definition. `query_usage` adds how often queries used the definition in the last 30 days. Pass values as repeated or comma-separated parameters.
+     */
+    include?: EventDefinitionsListIncludeItem[];
+    /**
      * Number of results to return per page.
      * @minimum 1
      */
@@ -150762,6 +150807,27 @@ export namespace Schemas {
       Event: 'event',
       EventCustom: 'event_custom',
       EventPosthog: 'event_posthog',
+    } as const;
+
+    export type EventDefinitionsListIncludeItem = typeof EventDefinitionsListIncludeItem[keyof typeof EventDefinitionsListIncludeItem];
+
+
+    export const EventDefinitionsListIncludeItem = {
+      QueryUsage: 'query_usage',
+    } as const;
+
+    export type EventDefinitionsRetrieveParams = {
+    /**
+     * Extra data to compute for each definition. `query_usage` adds how often queries used the definition in the last 30 days. Pass values as repeated or comma-separated parameters.
+     */
+    include?: EventDefinitionsRetrieveIncludeItem[];
+    };
+
+    export type EventDefinitionsRetrieveIncludeItem = typeof EventDefinitionsRetrieveIncludeItem[keyof typeof EventDefinitionsRetrieveIncludeItem];
+
+
+    export const EventDefinitionsRetrieveIncludeItem = {
+      QueryUsage: 'query_usage',
     } as const;
 
     export type EventDefinitionsByNameRetrieveParams = {
