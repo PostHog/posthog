@@ -18,7 +18,8 @@ import logging
 from dataclasses import field as dataclass_field
 from typing import Literal
 
-from django.db.models import F, Q
+from django.db.models import Exists, F, OuterRef, Q
+from django.db.models.fields.json import KT
 from django.utils import timezone
 
 from prometheus_client import Counter
@@ -298,16 +299,20 @@ def _claim_anonymous_session_tickets(team: Team, verified_distinct_id: str, data
     anonymous_session_id = data.get("widget_session_id")
     if not anonymous_session_id:
         return False
-    # A restore link moves tickets into the redeeming session, and anyone can send one, so that
-    # session no longer proves who opened its tickets. Older SDKs and custom clients do not mark a
-    # restored session, so the server decides.
-    if ConversationRestoreToken.objects.filter(
+    # A restore link moves the tickets that carry its recipient address into the redeeming session,
+    # and anyone can send one, so those tickets do not prove who opened them. Older SDKs and custom
+    # clients do not mark a restored session, so the server excludes them. Other tickets stay
+    # claimable, so a redemption against someone else's session cannot block their claim.
+    # The check is part of the UPDATE: redemption commits the token before it moves the tickets,
+    # so a restored ticket this statement can see always has a visible token.
+    restored_by_this_session = ConversationRestoreToken.objects.filter(
         team=team, consumed_by_widget_session_id=str(anonymous_session_id)
-    ).exists():
-        return False
+    ).filter(recipient_email__iexact=OuterRef("anonymous_email"))
     claimed = (
         Ticket.objects.filter(team=team, widget_session_id=str(anonymous_session_id), channel_source=Channel.WIDGET)
         .exclude(identity_verified=True)
+        .annotate(anonymous_email=KT("anonymous_traits__email"))
+        .exclude(Exists(restored_by_this_session))
         .update(
             distinct_id=verified_distinct_id,
             identity_verified=True,
