@@ -1,11 +1,15 @@
 """Marketing analytics project settings schemas."""
 
+import re
 from typing import Literal
 
 from django.db import transaction
 
 from drf_spectacular.utils import extend_schema_field
-from pydantic import RootModel as PydanticRootModel
+from pydantic import (
+    RootModel as PydanticRootModel,
+    ValidationError as PydanticValidationError,
+)
 from pydantic.json_schema import SkipJsonSchema
 from rest_framework import serializers
 
@@ -20,6 +24,7 @@ from posthog.schema import (
     ElementPropertyFilter,
     EventPropertyFilter,
     HogQLPropertyFilter,
+    MarketingAnalyticsTargetCpa,
     PersonPropertyFilter,
     SourceMap,
 )
@@ -113,6 +118,17 @@ class MarketingAnalyticsCustomSourceMappings(PydanticRootModel):
     root: dict[str, list[str]]
 
 
+class MarketingAnalyticsTargetCpaByAccount(PydanticRootModel):
+    """Target CPA per Google Ads customer id."""
+
+    root: dict[str, MarketingAnalyticsTargetCpa]
+
+
+@extend_schema_field(MarketingAnalyticsTargetCpaByAccount)  # type: ignore[arg-type]
+class MarketingAnalyticsTargetCpaByAccountField(serializers.JSONField):
+    pass
+
+
 @extend_schema_field(MarketingAnalyticsCampaignNameMappings)  # type: ignore[arg-type]
 class MarketingAnalyticsCampaignNameMappingsField(serializers.JSONField):
     pass
@@ -136,6 +152,19 @@ class MarketingAnalyticsSourcesMapField(serializers.JSONField):
 @extend_schema_field(MarketingAnalyticsCampaignFieldPreferences)  # type: ignore[arg-type]
 class MarketingAnalyticsCampaignFieldPreferencesField(serializers.JSONField):
     pass
+
+
+CURRENCY_CODE = re.compile(r"[A-Z]{3}")
+
+
+def _is_conversion_unit(unit: str) -> bool:
+    if unit == "google:primary":
+        return True
+    for prefix in ("posthog:", "google:actions:"):
+        if unit.startswith(prefix):
+            ids = unit.removeprefix(prefix).split(",")
+            return all(ids) and ids == sorted(ids)
+    return False
 
 
 MAX_BRAND_NAMES = 20
@@ -209,6 +238,18 @@ class TeamMarketingAnalyticsConfigSerializer(serializers.ModelSerializer, UserAc
         ),
     )
 
+    target_cpa_by_account = MarketingAnalyticsTargetCpaByAccountField(
+        required=False,
+        allow_null=True,
+        help_text=(
+            "Target CPA per Google Ads customer id (digits only), used by marketing recommendations for campaigns "
+            "without a usable target CPA in Google Ads. Each entry carries the account currency and the conversions "
+            "it counts, as `posthog:<goal ids>`, `google:primary` or `google:actions:<action ids>` with ids sorted "
+            "and comma-separated; a target saved for other conversions or another currency is not used. Replaces the "
+            "whole map on write. Null removes every target."
+        ),
+    )
+
     class Meta:
         model = TeamMarketingAnalyticsConfig
         fields = [
@@ -221,7 +262,29 @@ class TeamMarketingAnalyticsConfigSerializer(serializers.ModelSerializer, UserAc
             "custom_source_mappings",
             "campaign_field_preferences",
             "brand_names",
+            "target_cpa_by_account",
         ]
+
+    def validate_target_cpa_by_account(self, value: object) -> dict[str, dict[str, object]] | None:
+        if value is None:
+            return None
+        try:
+            targets = MarketingAnalyticsTargetCpaByAccount.model_validate(value).root
+        except PydanticValidationError as error:
+            raise serializers.ValidationError(str(error)) from error
+        for customer_id, target in targets.items():
+            if not customer_id.isdigit():
+                raise serializers.ValidationError(f"'{customer_id}' is not a Google Ads customer id.")
+            if target.value <= 0:
+                raise serializers.ValidationError(f"The target CPA for {customer_id} must be greater than 0.")
+            if target.currency and not CURRENCY_CODE.fullmatch(target.currency):
+                raise serializers.ValidationError(f"'{target.currency}' is not a 3-letter uppercase currency code.")
+            if not _is_conversion_unit(target.conversionUnit):
+                raise serializers.ValidationError(
+                    f"'{target.conversionUnit}' is not google:primary, or posthog: or google:actions: followed by "
+                    "sorted, comma-separated ids."
+                )
+        return {customer_id: target.model_dump() for customer_id, target in targets.items()}
 
     def validate_brand_names(self, value: list[str] | None) -> list[str] | None:
         if value is None:
@@ -285,6 +348,9 @@ class TeamMarketingAnalyticsConfigSerializer(serializers.ModelSerializer, UserAc
 
         if "brand_names" in validated_data:
             instance.brand_names = validated_data["brand_names"]
+
+        if "target_cpa_by_account" in validated_data:
+            instance.target_cpa_by_account = validated_data["target_cpa_by_account"]
 
         instance.save()
         return instance
