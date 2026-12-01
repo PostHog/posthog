@@ -419,28 +419,24 @@ class TestProcessDueSchedules(APIBaseTest):
     )
     def test_failed_batch_dispatch_stays_due_only_when_it_queued_nothing(self, mock_dispatch, _name, error, stays_due):
         mock_dispatch.side_effect = error
-        _, schedule = self._create_workflow_with_schedule(next_run_at=datetime(2020, 1, 1, tzinfo=UTC))
+        claimed_run_at = timezone.now() - timedelta(minutes=5)
+        _, schedule = self._create_workflow_with_schedule(next_run_at=claimed_run_at)
 
         assert self._post().json()["failed"] == [str(schedule.id)]
 
         schedule.refresh_from_db()
         assert schedule.status == "active"
-        assert (schedule.next_run_at == datetime(2020, 1, 1, tzinfo=UTC)) == stays_due
+        assert (schedule.next_run_at == claimed_run_at) == stays_due
 
-    def test_rejected_batch_dispatch_gives_up_on_its_run_after_the_try_cap(self, mock_dispatch):
+    def test_rejected_batch_dispatch_gives_up_on_a_run_past_its_retry_window(self, mock_dispatch):
         mock_dispatch.side_effect = requests.ConnectTimeout()
-        _, schedule = self._create_workflow_with_schedule(next_run_at=datetime(2020, 1, 1, tzinfo=UTC))
+        claimed_run_at = timezone.now() - timedelta(hours=2)
+        _, schedule = self._create_workflow_with_schedule(next_run_at=claimed_run_at)
 
-        with unittest.mock.patch(
-            "products.workflows.backend.services.hog_flow_schedules.BATCH_DISPATCH_TRIES_PER_RUN", 2
-        ):
-            self._post()
-            schedule.refresh_from_db()
-            assert schedule.next_run_at == datetime(2020, 1, 1, tzinfo=UTC)
+        self._post()
 
-            self._post()
-            schedule.refresh_from_db()
-            assert schedule.next_run_at > datetime(2020, 1, 1, tzinfo=UTC)
+        schedule.refresh_from_db()
+        assert schedule.next_run_at > claimed_run_at
 
     def test_workflow_stopped_after_the_status_check_creates_no_batch_job(self, mock_dispatch):
         hog_flow, _ = self._create_workflow_with_schedule(next_run_at=datetime(2020, 1, 1, tzinfo=UTC))
