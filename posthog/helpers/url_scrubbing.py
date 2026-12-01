@@ -20,18 +20,38 @@ CREDENTIAL_QUERY_PARAMS = frozenset(
         "x-amz-signature",
         "x-amz-credential",
         "x-amz-security-token",
+        "x-goog-signature",
+        "x-goog-credential",
+        "sig",
+        "key",
+        "apikey",
+        "api-key",
+        "appid",
+        "auth",
+        "auth_token",
+        "code_verifier",
+        "client_assertion",
+        "subject_token",
+        "actor_token",
+        "id_token_hint",
     }
 )
 
-_AUTHORITY = re.compile(r"^(?P<prefix>(?:[A-Za-z][A-Za-z0-9+.-]*:)?//)(?P<authority>[^/?#]*)")
+_AUTHORITY = re.compile(r"^(?P<prefix>[\x00-\x20]*(?:[A-Za-z][A-Za-z0-9+.-]*:)?//)(?P<authority>[^/?#]*)")
+
+_START = r"(?:(?<=%[0-9A-Fa-f]{2})|\b)"
+_UNDERSCORE = r"(?:_|%5[Ff])"
+_HYPHEN = r"(?:-|%2[Dd])"
+_TOKEN_CHAR = r"(?:[A-Za-z0-9._~+=-]|%[0-9A-Fa-f]{2})"
 
 _SECRET_SHAPES = re.compile(
-    r"\bph[sxarhe]_[A-Za-z0-9]+"
-    r"|\bBearer(?:\s+|%20|\+)[A-Za-z0-9._~+=-]+"
-    r"|\bgh[pousr]_[A-Za-z0-9]+"
-    r"|\bsk-ant-[A-Za-z0-9_-]+"
-    r"|\bsk-[A-Za-z0-9_-]{16,}"
-    r"|\bxox[bpa]-[A-Za-z0-9-]+"
+    rf"{_START}ph[sxarhe]{_UNDERSCORE}[A-Za-z0-9]+"
+    rf"|{_START}(?i:bearer)(?:\s+|%20|\+){_TOKEN_CHAR}+"
+    rf"|{_START}gh[pousr]{_UNDERSCORE}[A-Za-z0-9]+"
+    rf"|{_START}github{_UNDERSCORE}pat{_UNDERSCORE}[A-Za-z0-9_]+"
+    rf"|{_START}sk{_HYPHEN}ant{_HYPHEN}[A-Za-z0-9_-]+"
+    rf"|{_START}sk{_HYPHEN}[A-Za-z0-9_-]{{16,}}"
+    rf"|{_START}xox[bpa]{_HYPHEN}[A-Za-z0-9-]+"
 )
 
 

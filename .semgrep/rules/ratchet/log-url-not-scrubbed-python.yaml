@@ -1,8 +1,7 @@
 rules:
-    # Severity INFO keeps this rule out of the three semgrep-devex passes, which select WARNING and
-    # ERROR. The "Logged URL ratchet" step of that job runs it on its own and compares the findings
-    # per file with posthog/helpers/url_scrubbing_baseline.txt.
-    - id: log-url-not-scrubbed
+    # The ratchet step runs every rule in this folder and compares its findings per file with the
+    # sibling <rule>-baseline.txt, so existing hits pass and a new one fails.
+    - id: log-url-not-scrubbed-python
       message: |
           Wrap a URL in `scrub_url_for_logs` before you log it:
 
@@ -15,16 +14,15 @@ rules:
           fragment and redacts credential query values and secret key shapes.
 
           After you wrap the URLs in a file, lower its count in
-          `posthog/helpers/url_scrubbing_baseline.txt`, or remove the line at zero.
+          `.semgrep/rules/ratchet/log-url-not-scrubbed-python-baseline.txt`, or remove the line
+          at zero.
       severity: INFO
       languages: [python]
       paths:
           include:
-              - 'common/**/*.py'
-              - 'ee/**/*.py'
-              - 'posthog/**/*.py'
-              - 'products/**/*.py'
+              - '**/*.py'
           exclude:
+              - '.semgrep/**'
               - 'products/desktop/**'
               - '**/test/**'
               - '**/tests/**'
@@ -40,7 +38,7 @@ rules:
                 - pattern: $LOG.$METHOD(..., $KEY=f"...{$URL}...", ...)
           - metavariable-regex:
                 metavariable: $LOG
-                regex: ^(?i:(.*[._])?(log|logger|logging|structlog)(\(.*\))?)$
+                regex: ^(?i:(.*[._])?(log|logger|logging|structlog|getlogger|get_logger)(\(.*\))?)$
           - metavariable-regex:
                 metavariable: $METHOD
                 regex: ^(debug|info|warning|warn|error|exception|critical|fatal|msg|bind|log)$
@@ -58,8 +56,17 @@ rules:
                           - pattern: $PROPERTIES["$current_url"]
                           - pattern: $PROPERTIES.get("$current_url", ...)
                     - pattern-not-inside: scrub_url_for_logs(...)
+                    - pattern-not-inside: $MODULE.scrub_url_for_logs(...)
+                    - pattern-not-inside: scrub_url(...)
+                    - pattern-not-inside: safe_url(...)
+                    - pattern-not-inside: sanitize_report_url(...)
+                    - pattern-not-inside: $LEFT == $RIGHT
+                    - pattern-not-inside: $LEFT != $RIGHT
+                    - pattern-not-inside: $LEFT is $RIGHT
+                    - pattern-not-inside: $LEFT is not $RIGHT
+                    - pattern-not-inside: $LEFT in $RIGHT
+                    - pattern-not-inside: $LEFT not in $RIGHT
                     - pattern-not-inside: len(...)
-                    - pattern-not-inside: $PARTS.netloc
                     - pattern-not-inside: $PARTS.hostname
                     - pattern-not-inside: $PARTS.scheme
                     - pattern-not-inside: $PARTS.port

@@ -1,6 +1,6 @@
 # Files that log a URL without scrub_url_for_logs, and how many findings each file has.
-# Rule: .semgrep/rules/devex/log-url-not-scrubbed.yaml. The count only goes down: after you wrap
-# the URLs in a file with scrub_url_for_logs, lower its count or remove its line.
+# Rule: .semgrep/rules/ratchet/log-url-not-scrubbed-python.yaml. The count only goes down: after you
+# wrap the URLs in a file with scrub_url_for_logs, lower its count or remove its line.
 common/ingestion/acceptance_tests/api_client.py 5
 ee/api/agentic_provisioning/region_proxy.py 1
 ee/api/vercel/vercel_region_proxy_mixin.py 2
@@ -22,10 +22,12 @@ posthog/models/integration/oauth.py 1
 posthog/session_recordings/recordings/recording_api_client.py 3
 posthog/temporal/common/clickhouse.py 1
 posthog/temporal/common/combined_metrics_server.py 1
+posthog/utils_cors.py 1
 products/batch_exports/backend/temporal/destinations/http_batch_export.py 1
 products/business_knowledge/backend/crawl.py 2
 products/business_knowledge/backend/html_parse.py 3
 products/business_knowledge/backend/logic.py 1
+products/conversations/backend/api/restore.py 2
 products/conversations/backend/services/region_routing.py 3
 products/conversations/backend/services/teams_events.py 1
 products/conversations/backend/slack.py 13
@@ -79,7 +81,6 @@ products/warehouse_sources/sources/appfigures/appfigures.py 2
 products/warehouse_sources/sources/appfollow/appfollow.py 1
 products/warehouse_sources/sources/apple_search_ads/apple_search_ads.py 2
 products/warehouse_sources/sources/appsflyer/appsflyer.py 1
-products/warehouse_sources/sources/appsignal/appsignal.py 1
 products/warehouse_sources/sources/argocd/argocd.py 1
 products/warehouse_sources/sources/auth0/auth0.py 1
 products/warehouse_sources/sources/automox/automox.py 1
@@ -245,3 +246,5 @@ products/warehouse_sources/sources/zenduty/zenduty.py 1
 products/warehouse_sources/sources/zep/zep.py 2
 products/web_analytics/backend/tasks/heatmap_screenshot.py 5
 products/web_analytics/dags/cache_favicons.py 1
+services/stripe-mock/src/stripe_mock/main.py 2
+tools/query-performance-ai/query_performance_ai/sandboxed_autoresearch_agent/driver/run_campaign.py 1

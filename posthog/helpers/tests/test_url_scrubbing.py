@@ -13,6 +13,7 @@ class TestScrubUrlForLogs(SimpleTestCase):
             ("user_info", "https://user:hunter2@example.com/a?b=1", "https://example.com/a?b=1"),
             ("user_only", "https://user@example.com/a", "https://example.com/a"),
             ("scheme_relative_user_info", "//user:pw@example.com/x", "//example.com/x"),
+            ("leading_whitespace_user_info", " \nhttps://user:pw@example.com/x", " \nhttps://example.com/x"),
             ("unparseable_with_at", "http://user:p@ss@[::1/path", "http://[::1/path"),
             ("at_in_path_kept", "https://example.com/users/@me", "https://example.com/users/@me"),
             ("fragment_dropped", "https://example.com/a?b=1#access_token=abc", "https://example.com/a?b=1"),
@@ -51,8 +52,23 @@ class TestScrubUrlForLogs(SimpleTestCase):
             ),
             (
                 "public_key_kept",
-                "https://example.com/?key=phc_fakePublicKey123",
-                "https://example.com/?key=phc_fakePublicKey123",
+                "https://example.com/?project=phc_fakePublicKey123",
+                "https://example.com/?project=phc_fakePublicKey123",
+            ),
+            (
+                "api_key_variants",
+                "https://example.com/?Key=a&apikey=b&API-KEY=c&appid=d&auth=e&auth_token=f",
+                "https://example.com/?Key=[REDACTED]&apikey=[REDACTED]&API-KEY=[REDACTED]&appid=[REDACTED]&auth=[REDACTED]&auth_token=[REDACTED]",
+            ),
+            (
+                "oauth_exchange_params",
+                "https://example.com/t?code_verifier=a&client_assertion=b&subject_token=c&actor_token=d&id_token_hint=e",
+                "https://example.com/t?code_verifier=[REDACTED]&client_assertion=[REDACTED]&subject_token=[REDACTED]&actor_token=[REDACTED]&id_token_hint=[REDACTED]",
+            ),
+            (
+                "azure_and_gcs_signed",
+                "https://store.example.com/b?sv=1&sig=a&X-Goog-Credential=b&X-Goog-Signature=c",
+                "https://store.example.com/b?sv=1&sig=[REDACTED]&X-Goog-Credential=[REDACTED]&X-Goog-Signature=[REDACTED]",
             ),
             (
                 "secret_key_in_path",
@@ -64,8 +80,28 @@ class TestScrubUrlForLogs(SimpleTestCase):
                 "https://example.com/?a=phs_fake1&b=pha_fake2&c=phr_fake3&d=phh_fake4&e=phe_fake5",
                 "https://example.com/?a=[REDACTED]&b=[REDACTED]&c=[REDACTED]&d=[REDACTED]&e=[REDACTED]",
             ),
-            ("bearer", "https://example.com/?auth=Bearer%20fake.jwt-token", "https://example.com/?auth=[REDACTED]"),
+            ("bearer", "https://example.com/?h=Bearer%20fake.jwt-token", "https://example.com/?h=[REDACTED]"),
             ("bearer_with_space", "Bearer fake.jwt-token sent", "[REDACTED] sent"),
+            (
+                "bearer_lowercase",
+                "https://example.com/?h=bearer%20fake.jwt-token",
+                "https://example.com/?h=[REDACTED]",
+            ),
+            (
+                "bearer_encoded_token",
+                "https://example.com/?h=Bearer%20fake%2Ejwt%2Dtoken&x=1",
+                "https://example.com/?h=[REDACTED]&x=1",
+            ),
+            (
+                "secret_after_encoded_delimiter",
+                "https://example.com/?next=%2Fkeys%2Fphx_fakeSecret123",
+                "https://example.com/?next=%2Fkeys%2F[REDACTED]",
+            ),
+            (
+                "secret_with_encoded_separator",
+                "https://example.com/keys/phx%5FfakeSecret123/x",
+                "https://example.com/keys/[REDACTED]/x",
+            ),
             (
                 "anthropic_and_openai_keys",
                 "https://example.com/?a=sk-ant-fake_key-1&b=sk-fakeFakeFakeFake1234",
@@ -74,8 +110,8 @@ class TestScrubUrlForLogs(SimpleTestCase):
             ("short_sk_kept", "https://example.com/?a=sk-short", "https://example.com/?a=sk-short"),
             (
                 "github_tokens",
-                "https://example.com/?a=ghp_fake1&b=gho_fake2&c=ghu_fake3&d=ghs_fake4&e=ghr_fake5",
-                "https://example.com/?a=[REDACTED]&b=[REDACTED]&c=[REDACTED]&d=[REDACTED]&e=[REDACTED]",
+                "https://example.com/?a=ghp_fake1&b=gho_fake2&c=ghu_fake3&d=ghs_fake4&e=ghr_fake5&f=github_pat_fake_6",
+                "https://example.com/?a=[REDACTED]&b=[REDACTED]&c=[REDACTED]&d=[REDACTED]&e=[REDACTED]&f=[REDACTED]",
             ),
             (
                 "slack_tokens",
