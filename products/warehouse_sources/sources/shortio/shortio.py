@@ -48,7 +48,7 @@ class StatisticsPaginator(SinglePagePaginator):
         request.json = {"period": "total", "tz": "UTC", "clicksChartInterval": "day"}
 
 
-def _invalid_interval_statistics(body: Any) -> ValueError:
+def _invalid_interval_statistics(body: object) -> ValueError:
     keys = (
         sorted(key for key in body if not key.startswith("_"))[:20] if isinstance(body, dict) else type(body).__name__
     )
@@ -174,8 +174,9 @@ def _interval_points(body: dict[str, Any]) -> list[dict[str, Any]]:
     if statistics is None:
         return []
     if isinstance(statistics, dict):
-        # Short.io's other click charts wrap the points as {"datasets": [{"data": [...]}]}. The
-        # primary key holds one series, so a second dataset fails instead of being dropped.
+        # Unconfirmed: no live interval response has been seen. This branch guesses the
+        # {"datasets": [{"data": [...]}]} wrapper of Short.io's other click charts. The primary key
+        # holds one series, so a second dataset fails instead of being dropped.
         datasets = statistics.get("datasets")
         if datasets == []:
             return []
