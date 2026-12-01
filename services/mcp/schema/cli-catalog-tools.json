@@ -19069,8 +19069,8 @@
     "error-tracking-releases-list": {
         "name": "error-tracking-releases-list",
         "kind": "http",
-        "requires": ["hook:errorTracking/releaseMetadataHooks"],
-        "hooks": "errorTracking/releaseMetadataHooks",
+        "requires": [],
+        "hooks": null,
         "uiApp": null,
         "request": {
             "method": "GET",
@@ -19129,8 +19129,8 @@
     "error-tracking-releases-retrieve": {
         "name": "error-tracking-releases-retrieve",
         "kind": "http",
-        "requires": ["hook:errorTracking/releaseMetadataHooks"],
-        "hooks": "errorTracking/releaseMetadataHooks",
+        "requires": [],
+        "hooks": null,
         "uiApp": null,
         "request": {
             "method": "GET",
