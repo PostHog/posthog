@@ -608,7 +608,6 @@ describe('dataNodeLogic', () => {
     ])(
         'marks a $kind total of $totalCount as approximate: $approximate',
         async ({ kind, totalCount, approximate, countQuery }) => {
-            mockedQuery.mockClear()
             mockedQuery.mockResolvedValue({ results: [[totalCount]] })
             logic = dataNodeLogic({
                 autoLoad: false,
@@ -619,8 +618,11 @@ describe('dataNodeLogic', () => {
 
             await expectLogic(logic, () => logic.actions.loadTotalCount())
                 .toFinishAllListeners()
-                .toMatchValues({ totalCount, totalCountIsApproximate: approximate })
-            expect(mockedQuery).toHaveBeenCalledWith(expect.objectContaining(countQuery), expect.anything())
+                .toMatchValues({
+                    totalCountQuery: expect.objectContaining(countQuery),
+                    totalCount,
+                    totalCountIsApproximate: approximate,
+                })
         }
     )
 
