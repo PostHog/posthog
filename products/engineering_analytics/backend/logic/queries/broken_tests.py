@@ -95,14 +95,16 @@ _HOURLY_SELECT = f"""
     LIMIT {UNPAGED_SCAN_LIMIT}
 """
 
-# The newest successful default-branch run of each workflow. A matrix job whose name lists the contents
-# of its shard rarely runs twice under one name, so only a newer green run of its workflow can show that
-# its failure is no longer current. Recency keys on created_at, because a re-run of an older run moves
-# run_started_at but still tests the older commit.
+# The newest successful default-branch run of each workflow and trigger event. A matrix job whose name
+# lists the contents of its shard rarely runs twice under one name, so only a newer green run of its
+# workflow can show that its failure is no longer current. The event must match, because a workflow can
+# skip on push the jobs its scheduled run executes. Recency compares the creation times of the two runs,
+# because a re-run of an older run moves run_started_at but still tests the older commit.
 _MASTER_GREEN_RUNS_SELECT = f"""
     SELECT
         ci_engine,
         workflow_name,
+        ifNull(event, '') AS run_event,
         max(coalesce(created_at, run_started_at)) AS green_created_at,
         argMax(updated_at, coalesce(created_at, run_started_at)) AS green_completed_at
     FROM __RUNS_SOURCE__ AS r
@@ -110,11 +112,11 @@ _MASTER_GREEN_RUNS_SELECT = f"""
         AND run_started_at >= {{date_from}}
         AND {SUCCESSFUL_RUN_CONDITION}
         AND NOT {NO_OP_RUN_FLAG}
-    GROUP BY ci_engine, workflow_name
+    GROUP BY ci_engine, workflow_name, run_event
 """
 
 _RED_MASTER_SQL = ", ".join(f"'{conclusion}'" for conclusion in sorted(_RED_MASTER_SET))
-_SUPERSEDED_BY_GREEN_RUN = f"m.latest_conclusion IN ({_RED_MASTER_SQL}) AND g.green_created_at > m.latest_completed_at"
+_SUPERSEDED_BY_GREEN_RUN = f"m.latest_conclusion IN ({_RED_MASTER_SQL}) AND g.green_created_at > m.run_created_at"
 
 # Keyed by engine and workflow as well as job name, because unrelated workflows reuse job names and
 # one workflow's green job would mask another's red one. Recency keys on completed_at, because a
@@ -134,15 +136,21 @@ _MASTER_JOBS_SELECT = f"""
             j.name AS job_name,
             argMaxIf(j.conclusion, j.completed_at, j.status = 'completed') AS latest_conclusion,
             maxIf(j.completed_at, j.status = 'completed') AS latest_completed_at,
+            argMaxIf(ifNull(r.event, ''), j.completed_at, j.status = 'completed') AS run_event,
+            argMaxIf(coalesce(r.created_at, r.run_started_at), j.completed_at, j.status = 'completed') AS run_created_at,
             j.ci_engine AS ci_engine
         FROM __JOBS_SOURCE__ AS j
-        LEFT JOIN (SELECT ci_engine, id, event FROM __RUNS_SOURCE__ WHERE head_branch IN {{default_branches}}) AS r
-            ON r.id = j.run_id AND r.ci_engine = j.ci_engine
+        LEFT JOIN (
+            SELECT ci_engine, id, event, created_at, run_started_at
+            FROM __RUNS_SOURCE__
+            WHERE head_branch IN {{default_branches}}
+        ) AS r ON r.id = j.run_id AND r.ci_engine = j.ci_engine
         WHERE {default_branch_predicate(branch_column="j.head_branch")}
             AND j.created_at >= {{date_from}}
         GROUP BY j.ci_engine, j.workflow_name, j.name
     ) AS m
-    LEFT JOIN ({_MASTER_GREEN_RUNS_SELECT}) AS g ON g.ci_engine = m.ci_engine AND g.workflow_name = m.workflow_name
+    LEFT JOIN ({_MASTER_GREEN_RUNS_SELECT}) AS g
+        ON g.ci_engine = m.ci_engine AND g.workflow_name = m.workflow_name AND g.run_event = m.run_event
     LIMIT {UNPAGED_SCAN_LIMIT}
 """
 
