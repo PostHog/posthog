@@ -107,16 +107,20 @@ static BEARER: LazyLock<Regex> = LazyLock::new(|| {
 // a closing quote, as in `'https://host:8080'someone@example.com`. A URL may also start right after an
 // ANSI colour code, which the scan keeps. The one-slash form takes only `/`, because in a JSON line
 // a backslash after a scheme starts an escape such as `\n`.
-const URL_START: &str = r"(?:(?-u:\b)|(?P<colour>\x1b\[[0-9;]*m))(?:[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2}|(?i:https?|wss?|ftp):/)";
+const URL_SCHEME: &str = r"(?:[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2}|(?i:https?|wss?|ftp):/)";
 
-static URL_PREFIX: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(URL_START).expect("the url start pattern is valid"));
-
-static URL_IN_TEXT: LazyLock<Regex> = LazyLock::new(|| {
+static URL_PREFIX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(
-        r#"{URL_START}(?:[^\s'"<>`/\\?#@:\x00-\x1f]*:[0-9]*(?:[^\s'"<>`/\\?#@0-9\x00-\x1f][^\s"<>`/\\?#@\x00-\x1f]*)?@)?[^\s'"<>`\\\x00-\x1f]+"#
+        r"(?:(?-u:\b)|(?P<colour>\x1b\[[0-9;]*m)){URL_SCHEME}"
     ))
-    .expect("the url in text pattern is valid")
+    .expect("the url start pattern is valid")
+});
+
+static URL_AT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(
+        r#"^{URL_SCHEME}(?:[^\s'"<>`/\\?#@:\x00-\x1f]*:[0-9]*(?:[^\s'"<>`/\\?#@0-9\x00-\x1f][^\s"<>`/\\?#@\x00-\x1f]*)?@)?[^\s'"<>`\\\x00-\x1f]+"#
+    ))
+    .expect("the url at pattern is valid")
 });
 
 static AUTHORITY_ENDED: LazyLock<Regex> = LazyLock::new(|| {
@@ -210,30 +214,55 @@ fn scrub_urls_in_text(text: &str) -> Cow<'_, str> {
 }
 
 // The full URL match runs to the end of a run of comma-joined fields, so a host followed by a comma
-// and a field name is checked first, and a long run of such fields is read once.
-fn next_url(text: &str, from: usize) -> Option<(usize, usize)> {
-    let prefix = URL_PREFIX.captures_at(text, from)?;
-    let prefix_start = url_start(&prefix);
-    if let Some(host) = HOST_THEN_FIELD
-        .captures(&text[prefix_start..])
-        .and_then(|captures| captures.name("host"))
-    {
-        return Some((prefix_start, prefix_start + host.end()));
+// and a field name is checked first, and a long run of such fields is read once. The match is
+// anchored at the start the prefix found, so no later start is matched and thrown away.
+fn next_url(text: &str, mut from: usize) -> Option<(usize, usize)> {
+    loop {
+        let prefix = URL_PREFIX.captures_at(text, from)?;
+        let start = url_start(&prefix);
+        let scheme_end = prefix.get(0)?.end();
+        from = scheme_end;
+        if text[..scheme_end].ends_with("/\\") && ends_on_escape(text, scheme_end - 1) {
+            continue;
+        }
+        if let Some(host_end) = host_then_field(text, start) {
+            return Some((start, host_end));
+        }
+        let Some(found) = URL_AT.find(&text[start..]) else {
+            continue;
+        };
+        let mut end = extend_over_escaped_backslashes(text, start + found.end());
+        if text[end..].starts_with('\'') && AUTHORITY_ENDED.is_match(&text[start..end]) {
+            end = end_of_quoted_url(text, start);
+        }
+        return Some((start, end));
     }
-    let captures = URL_IN_TEXT.captures_at(text, from)?;
-    let start = url_start(&captures);
-    let mut end = extend_over_escaped_backslashes(text, captures.get(0)?.end());
-    if let Some(host) = HOST_THEN_FIELD
-        .captures(&text[start..])
-        .and_then(|captures| captures.name("host"))
-        .filter(|host| start + host.end() < end)
-    {
-        end = start + host.end();
-    }
-    if text[end..].starts_with('\'') && AUTHORITY_ENDED.is_match(&text[start..end]) {
-        end = end_of_quoted_url(text, start);
-    }
-    Some((start, end))
+}
+
+// In a JSON line `https:/\n` is a slash and a newline escape, so the backslash is not a second
+// slash, and stripping user info after it would leave an invalid escape.
+fn ends_on_escape(text: &str, backslash: usize) -> bool {
+    text[backslash..]
+        .bytes()
+        .take_while(|&byte| byte == b'\\')
+        .count()
+        % 2
+        == 1
+}
+
+// A host then a comma and a field name ends the URL at the comma, unless a `:` comes before the
+// next `@`, which reads as a user name and password such as `https://user,tag=x:pass@host`.
+fn host_then_field(text: &str, start: usize) -> Option<usize> {
+    let host_end = start
+        + HOST_THEN_FIELD
+            .captures(&text[start..])?
+            .name("host")?
+            .end();
+    let after_comma = &text[host_end + 1..];
+    let stop = after_comma
+        .find(|c: char| matches!(c, ':' | '@' | '/' | '?' | '#' | '\'') || closes_url(c));
+    let reads_as_password = stop.is_some_and(|offset| after_comma[offset..].starts_with(':'));
+    (!reads_as_password).then_some(host_end)
 }
 
 fn url_start(captures: &Captures) -> usize {
@@ -790,6 +819,8 @@ mod tests {
             ("bearer_search_term_of_short_words_kept", "GET https://example.com/search?q=bearer+bond+market+prices done", "GET https://example.com/search?q=bearer+bond+market+prices done"),
             ("short_jwt_like_bearer_in_url", "GET https://example.com/?h=Bearer%20fake.jwt-token done", "GET https://example.com/?h=[REDACTED] done"),
             ("key_then_encoded_space_keeps_next_word", "GET https://example.com/?q=phx_example%20public done", "GET https://example.com/?q=[REDACTED]%20public done"),
+            ("user_name_with_a_field_then_password", "GET https://user,tag=x:example-pass@example.com/path failed", "GET https://example.com/path failed"),
+            ("json_newline_after_two_slash_scheme_kept", r#"{"msg":"see https:/\ncontact@example.com"}"#, r#"{"msg":"see https:/\ncontact@example.com"}"#),
             ("host_only_url_then_email_field_kept", "url=https://docs.example.org,owner=someone@example.com done", "url=https://docs.example.org,owner=someone@example.com done"),
             ("bearer_with_an_encoded_digit", "auth failed: Bearer%20abcdefghijklmnop%31 sent", "auth failed: [REDACTED] sent"),
             ("bearer_search_term_with_encoded_slash_kept", "GET https://example.com/search?q=bearer+bond%2Fyield done", "GET https://example.com/search?q=bearer+bond%2Fyield done"),
