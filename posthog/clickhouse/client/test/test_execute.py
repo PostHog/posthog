@@ -1,3 +1,4 @@
+import traceback
 from datetime import date
 from ipaddress import IPv4Address, IPv6Address
 from types import SimpleNamespace
@@ -6,8 +7,12 @@ from typing import Any
 import pytest
 from unittest.mock import MagicMock, patch
 
+from clickhouse_connect.driver.exceptions import DatabaseError
 from clickhouse_driver.columns.datecolumn import DateColumn
+from clickhouse_driver.errors import ServerException
 
+from posthog.hogql.context import HogQLContext
+from posthog.hogql.database.s3_table import build_function_call
 from posthog.hogql.query_stats import query_stats_scope
 
 from posthog.clickhouse.client.connection import (
@@ -20,6 +25,7 @@ from posthog.clickhouse.client.connection import (
 from posthog.clickhouse.client.execute import clickhouse_query_counter, query_with_columns, sync_execute
 from posthog.clickhouse.client.limit import ConcurrencySlot, RateLimit, get_llm_analytics_rate_limiter
 from posthog.clickhouse.query_tagging import AccessMethod, Feature, Product, QueryCounter, tags_context
+from posthog.errors import CHQueryErrorS3Error
 
 
 @pytest.fixture
@@ -29,6 +35,40 @@ def client_from_pool():
         client.execute.return_value = [(1,)]
         mock.return_value.__enter__.return_value = client
         yield mock
+
+
+@pytest.mark.parametrize(("transport", "prefix"), [("native", "AKIA"), ("http", "ASIA")])
+def test_query_error_masks_its_own_access_key_id(client_from_pool: MagicMock, transport: str, prefix: str) -> None:
+    access_key = prefix + "A" * 16
+    other_id = prefix + "B" * 16
+    context = HogQLContext(team_id=1)
+    table = build_function_call(
+        "https://bucket.example.com/data.parquet",
+        "Parquet",
+        access_key=access_key,
+        access_secret="example",
+        context=context,
+    )
+    label = context.add_value(other_id)
+    diagnostic = f"Could not read object for {access_key} (label {other_id})"
+    error: Exception
+    if transport == "native":
+        error = ServerException(diagnostic, code=499, nested=ServerException(f"Storage key {access_key}"))
+    else:
+        error = DatabaseError(f"Code: 499. DB::Exception: {diagnostic}")
+        error.__cause__ = RuntimeError(f"Storage key {access_key}")
+    client = client_from_pool.return_value.__enter__.return_value
+    client.execute.side_effect = error
+
+    with pytest.raises(CHQueryErrorS3Error) as raised:
+        sync_execute(f"SELECT {label} FROM {table}", context.values, flush=False)
+
+    assert access_key in client.execute.call_args.args[0]
+    assert raised.value.code == 499
+    assert f"Could not read object for [HIDDEN] (label {other_id})" in str(raised.value)
+    assert raised.value.__cause__ is error
+    assert access_key not in "".join(traceback.format_exception(raised.value))
+    assert access_key not in repr(error)
 
 
 @pytest.fixture
