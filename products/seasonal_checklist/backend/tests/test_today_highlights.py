@@ -11,8 +11,8 @@ from posthog.models import Team, User
 
 from products.seasonal_checklist.backend.facade.today_highlights import SEASONAL_FACTS
 
-TEAM = cast(Team, SimpleNamespace(id=1))
-USER = cast(User, SimpleNamespace(id=2))
+TEAM = cast(Team, SimpleNamespace(id=1, pk=1, parent_team_id=None))
+USER = cast(User, SimpleNamespace(id=2, pk=2))
 
 
 class TestHasNewIssueAlert(SimpleTestCase):
@@ -33,3 +33,24 @@ class TestHasNewIssueAlert(SimpleTestCase):
             patch(f"{module}.native_alerts_enabled", return_value=native_on),
         ):
             assert SEASONAL_FACTS["has_new_issue_alert"](TEAM, USER) is expected
+
+
+class TestUsesFeatureFlags(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("sees every flag", True, True, [], True),
+            ("denied some flags", True, True, ["7"], False),
+            ("allowed only listed flags", True, False, ["7"], False),
+            ("access not resolved", False, True, [], False),
+        ]
+    )
+    def test_uses_feature_flags(
+        self, _name: str, complete: bool, excluded: bool, ids: list[str], expected: bool
+    ) -> None:
+        module = "products.seasonal_checklist.backend.facade.api"
+        allowed = SimpleNamespace(complete=complete, excluded=excluded, ids=ids)
+        with (
+            patch(f"{module}.authorization.list_objects", return_value=allowed),
+            patch(f"{module}.has_active_flags", return_value=True),
+        ):
+            assert SEASONAL_FACTS["has_active_flags"](TEAM, USER) is expected

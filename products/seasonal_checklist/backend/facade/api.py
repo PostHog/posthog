@@ -1,5 +1,8 @@
 from posthog.models import Team, User
 
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource, Subject
+from products.authorization.backend.facade.enums import Action, ResourceType
 from products.error_tracking.backend.facade.alerts import list_alerts, native_alerts_enabled
 from products.error_tracking.backend.facade.api import issue_exists
 from products.experiments.backend.facade.api import list_own_running_experiments
@@ -22,4 +25,10 @@ def has_running_experiment(team: Team, user: User) -> bool:
 
 
 def uses_feature_flags(team: Team, user: User) -> bool:
-    return has_active_flags(team)
+    allowed = authorization.list_objects(
+        resource=Resource(type=ResourceType.FEATURE_FLAG, project_id=team.parent_team_id or team.pk),
+        action=Action.VIEW,
+        subject=Subject(user_id=user.pk),
+    )
+    sees_every_flag = allowed.complete and allowed.excluded and not allowed.ids
+    return sees_every_flag and has_active_flags(team)

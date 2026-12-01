@@ -162,6 +162,7 @@ class _Scout(Rule):
 class _ActiveFlags(Rule):
     scopes = ("feature_flag:read",)
     reads_project_owner = True
+    uncached = True
 
     def evaluate(self, facts: Facts) -> RuleResult:
         return RuleResult(shown=True) if facts.has_active_flags else HIDDEN
