@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 from django.utils import timezone
 
+from parameterized import parameterized
 from rest_framework.exceptions import PermissionDenied
 from rest_framework.status import HTTP_429_TOO_MANY_REQUESTS
 from temporalio.exceptions import ApplicationError, WorkflowAlreadyStartedError
@@ -49,6 +50,7 @@ from products.replay_vision.backend.models.replay_scanner import (
 from products.replay_vision.backend.models.replay_scanner_backfill import BackfillStatus, ReplayScannerBackfill
 from products.replay_vision.backend.queries import excluded_sessions
 from products.replay_vision.backend.queries.scanner_candidate_query import CandidateSession
+from products.replay_vision.backend.queries.variant_sampling import plan_variant_sampling
 from products.replay_vision.backend.quota import QuotaState, compute_quota_snapshot, spend_projection
 from products.replay_vision.backend.temporal.activities.backfill import (
     _active_backfills_by_id,
@@ -795,6 +797,32 @@ class TestBackfillsApi(APIBaseTest):
         response = self.client.post(f"{self.base_url}/estimate/", after_the_end, format="json")
         assert response.status_code == 400
         assert "ended before the start of the range" in response.json()["detail"]
+
+    @parameterized.expand([("sampled", 0.1, True), ("every_session", 1.0, False)])
+    @patch("products.replay_vision.backend.api.backfills.WindowedCandidateQuery")
+    def test_the_quote_samples_each_variant_at_the_rate_the_tick_uses(
+        self, _name: str, sampling_rate: float, balanced: bool, mock_query: MagicMock
+    ) -> None:
+        # A quote counted with the plain rate enumerates a different set of sessions than the tick dispatches.
+        mock_query.return_value.count.return_value = 3
+        experiment = create_experiment(self.team, "running-flag", launched=True, variants=["control", "test"])
+        self.scanner.scanner_type = ScannerType.EXPERIMENT
+        self.scanner.scanner_config = {"prompt": "p", "experiment_id": experiment.id}
+        self.scanner.sampling_rate = sampling_rate
+        self.scanner.save()
+        exposed = {"control": 900.0, "test": 100.0}
+
+        with patch(
+            "products.replay_vision.backend.queries.variant_sampling._variant_exposure_counts", return_value=exposed
+        ) as counted:
+            response = self.client.post(f"{self.base_url}/estimate/", self._window_body(), format="json")
+
+        assert response.status_code == 200, response.json()
+        plan = plan_variant_sampling(sampling_rate, exposed, None)
+        assert plan is not None
+        assert mock_query.call_args.kwargs["variant_sampling_rates"] == (plan.rates if balanced else None)
+        # At full sampling the exposure count changes nothing, so the quote must not pay for it.
+        assert counted.called is balanced
 
     def test_window_entirely_inside_the_settle_horizon_is_rejected(self) -> None:
         body = {
