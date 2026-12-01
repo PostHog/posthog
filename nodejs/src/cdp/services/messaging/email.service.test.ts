@@ -3196,6 +3196,29 @@ describe('EmailService', () => {
                 }
             )
 
+            it('gives SES its whole send window when the delivery claim held the send past its deadline', async () => {
+                const emailService = sender({ attachmentSendDeadlineMs: 500 })
+                emailService.deliverThrough(async (_attempt, call) => {
+                    await new Promise((resolve) => setTimeout(resolve, 600))
+                    return { kind: 'attempted', outcome: await call() }
+                })
+                invocation.queueLockId = randomUUID()
+
+                const result = await emailService.executeSendEmail(invocation)
+
+                expect({
+                    error: result.error,
+                    finished: result.finished,
+                    delivered: deliveredTo(ses, recipient),
+                }).toEqual({
+                    error: undefined,
+                    finished: true,
+                    delivered: [
+                        { to: [expect.stringContaining(recipient)], attachments: deliveredFiles.map((file) => file()) },
+                    ],
+                })
+            })
+
             it.each<[string, FakeSesFault, number, number]>([
                 ['SES receives the request and does not answer past the deadline', 'no-answer', 0, 1],
                 ['SES answers 200 and its body stalls past the deadline', 'stalled-body', 0, 1],
