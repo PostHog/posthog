@@ -1202,28 +1202,52 @@ describe('EmailSuppressionService', () => {
                 }
             )
 
-            it('drops a write whose tries each fail just inside the budget', async () => {
-                const fake = dropping()
-                fake.postgres.query = () => {
-                    now += 13_000
-                    return dropped()
-                }
-                const sleeps = jest.spyOn(global, 'setTimeout').mockImplementation(((
-                    resolve: () => void,
-                    ms: number
-                ) => {
+            // Sleeps move the controlled clock too, so a retry's wait counts toward the window.
+            const slowRetries = (query: PostgresRouter['query']): EmailSuppressionService => {
+                jest.spyOn(global, 'setTimeout').mockImplementation(((resolve: () => void, ms: number) => {
                     now += ms
                     resolve()
                 }) as unknown as typeof setTimeout)
-                const svc = new EmailSuppressionService(fake.postgres, {
-                    ...emailSuppressionConfigFromEnv(),
-                    writeRetry: { budgetMs: 15_000, initialDelayMs: 1_000 },
+                return new EmailSuppressionService(
+                    { query },
+                    { ...emailSuppressionConfigFromEnv(), writeRetry: { budgetMs: 15_000, initialDelayMs: 1_000 } }
+                )
+            }
+            const landed = (): Promise<never> => Promise.resolve({ rows: [], rowCount: 1 }) as Promise<never>
+
+            it('gives up within the budget and one try when each try fails just inside the budget', async () => {
+                const svc = slowRetries(() => {
+                    now += 13_000
+                    return dropped()
                 })
+                const started = now
 
                 await svc.recordHardBounces(team.id, [email('slow-tries')])
-                sleeps.mockRestore()
 
-                expect(await stored(TEAM_LIST, email('slow-tries'))).toBe(false)
+                expect(now - started).toBeLessThanOrEqual(15_000 + 14_000)
+            })
+
+            it('keeps a write inside the window of its first failure when a later write opens a new one', async () => {
+                let releaseFirst: () => void = () => {}
+                const firstHeld = new Promise<void>((resolve) => (releaseFirst = resolve))
+                let firstTries = 0
+                let laterTries = 0
+                const svc = slowRetries(((...args: Parameters<PostgresRouter['query']>) => {
+                    if (!(args[2] as unknown[]).includes(email('first-window'))) {
+                        return ++laterTries === 1 ? dropped() : landed()
+                    }
+                    firstTries++
+                    return firstTries === 1 ? dropped() : firstTries === 2 ? firstHeld.then(dropped) : landed()
+                }) as PostgresRouter['query'])
+
+                const firstWrite = svc.recordHardBounces(team.id, [email('first-window')])
+                await new Promise((resolve) => setImmediate(resolve))
+                now += 15_000
+                await svc.recordHardBounces(team.id, [email('later-window')])
+                releaseFirst()
+                await firstWrite
+
+                expect(firstTries).toBe(2)
             })
 
             it('gives each write one try once the outage window ends, until Postgres stays quiet for the budget', async () => {
