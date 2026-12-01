@@ -217,6 +217,10 @@ class TestCodeSendFieldRefusals(SimpleTestCase):
             ),
             ("header_that_is_not_a_string", {"headers": {"X-Count": 5}}, ("headers",), "invalid_header"),
             ("header_with_an_unpaired_surrogate", {"headers": {"X-Note": "\ud800"}}, ("headers",), "invalid_header"),
+            ("tag_with_a_space", {"tags": {"plan": "pro plan"}}, ("tags",), "invalid_tag"),
+            ("tag_name_a_json_parser_drops", {"tags": {"__proto__": "pro"}}, ("tags",), "invalid_tag"),
+            ("tag_name_too_long", {"tags": {"p" * 65: "pro"}}, ("tags",), "invalid_tag"),
+            ("too_many_tags", {"tags": {f"tag{i}": "x" for i in range(11)}}, ("tags",), "invalid_tag"),
             ("too_many_attachments", {"attachments": [_attachment()] * 11}, ("attachments",), "max_length"),
             ("too_many_attachments_that_are_also_invalid", {"attachments": [{}] * 11}, ("attachments",), "max_length"),
             (
@@ -365,6 +369,7 @@ class TestCodeSendFieldRefusals(SimpleTestCase):
             ("empty_lists", {"cc": [], "bcc": [], "attachments": []}),
             ("ten_addresses", {"bcc": [f"user{i}@example.com" for i in range(10)]}),
             ("ten_attachments", {"attachments": [_attachment()] * 10}),
+            ("ten_tags_at_their_longest", {"tags": {f"{i}{'n' * 63}": "v" * 256 for i in range(10)}}),
         ]
     )
     def test_accepts_extra_fields_at_their_limits(self, _name: str, fields: dict[str, Any]) -> None:
