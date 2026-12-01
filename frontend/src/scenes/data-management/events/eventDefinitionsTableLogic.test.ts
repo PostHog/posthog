@@ -192,15 +192,21 @@ describe('eventDefinitionsTableLogic', () => {
             expect(listRequests().map(([url]) => String(url).includes('include=query_usage'))).toEqual([expected])
         })
 
-        it('loads the list again with query usage when the flag turns on after the first request', () => {
+        it('loads the list again with query usage when the flag turns on after the first request', async () => {
             router.actions.push(urls.eventDefinitions())
             logic = eventDefinitionsTableLogic({ key: '1', syncWithUrl: true })
             logic.mount()
+            await expectLogic(logic)
+                .toDispatchActions(['loadEventDefinitionsSuccess'])
+                .toMatchValues({ queryUsageRequested: false })
 
             featureFlagLogic.actions.setFeatureFlags([FEATURE_FLAGS.DEFINITION_USAGE_SECTION], {
                 [FEATURE_FLAGS.DEFINITION_USAGE_SECTION]: true,
             })
 
+            await expectLogic(logic)
+                .toDispatchActions(['loadEventDefinitionsSuccess'])
+                .toMatchValues({ queryUsageRequested: true })
             expect(listRequests().map(([url]) => String(url).includes('include=query_usage'))).toEqual([false, true])
         })
 

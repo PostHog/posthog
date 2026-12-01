@@ -216,6 +216,7 @@ export interface eventDefinitionsTableLogicValues {
     eventPropertiesCacheMapLoading: boolean
     filters: Filters
     paramsFromFilters: Record<string, any>
+    queryUsageRequested: boolean
     showBulkHide: boolean
     showQueryUsage: boolean
     showVerifiedFilter: boolean
@@ -521,6 +522,7 @@ export interface eventDefinitionsTableLogicMeta {
         bulkEditLoading: (bulkVerifiedResultLoading: boolean, bulkHiddenResultLoading: boolean) => boolean
         showBulkHide: (showVerifiedFilter: boolean, featureFlags: FeatureFlagsSet) => boolean
         showQueryUsage: (featureFlags: FeatureFlagsSet) => boolean
+        queryUsageRequested: (eventDefinitions: EventDefinitionsPaginatedResponse) => boolean
         paramsFromFilters: (filters: Filters, showQueryUsage: boolean) => Record<string, any>
     }
 }
@@ -845,11 +847,20 @@ export const eventDefinitionsTableLogic = kea<eventDefinitionsTableLogicType>([
             (showVerifiedFilter: boolean, featureFlags: FeatureFlagsSet): boolean =>
                 showVerifiedFilter && !!featureFlags[FEATURE_FLAGS.EVENT_DEFINITIONS_BULK_HIDE],
         ],
-        // Convert filters to API params
         showQueryUsage: [
             (s) => [s.featureFlags],
             (featureFlags: FeatureFlagsSet): boolean => !!featureFlags[FEATURE_FLAGS.DEFINITION_USAGE_SECTION],
         ],
+        // A page loaded before the flags resolved holds no counts, and its null usage is not a failed load.
+        queryUsageRequested: [
+            (s) => [s.eventDefinitions],
+            (eventDefinitions: EventDefinitionsPaginatedResponse): boolean =>
+                !!eventDefinitions.current &&
+                String(combineUrl(eventDefinitions.current).searchParams.include ?? '')
+                    .split(',')
+                    .includes(EventDefinitionsListIncludeItem.QueryUsage),
+        ],
+        // Convert filters to API params
         paramsFromFilters: [
             (s) => [s.filters, s.showQueryUsage],
             (filters: Filters, showQueryUsage: boolean) => {

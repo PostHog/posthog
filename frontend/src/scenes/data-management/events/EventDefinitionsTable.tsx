@@ -52,6 +52,7 @@ export function EventDefinitionsTable(): JSX.Element {
         showVerifiedFilter,
         showBulkHide,
         showQueryUsage,
+        queryUsageRequested,
         bulkEditLoading,
     } = useValues(eventDefinitionsTableLogic)
     const { loadEventDefinitions, setFilters, applyBulkTagUpdates, bulkUpdateVerified, bulkUpdateHidden } =
@@ -98,7 +99,9 @@ export function EventDefinitionsTable(): JSX.Element {
                       align: 'right',
                       tooltip: 'How often queries used this event in the last 30 days, including today.',
                       render: function Render(_, definition: EventDefinition) {
-                          return <DefinitionQueryUsageCell usage={definition.query_usage} />
+                          return (
+                              <DefinitionQueryUsageCell usage={definition.query_usage} loading={!queryUsageRequested} />
+                          )
                       },
                   } as LemonTableColumn<EventDefinition, keyof EventDefinition | undefined>,
               ]
