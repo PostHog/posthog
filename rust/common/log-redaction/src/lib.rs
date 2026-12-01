@@ -143,12 +143,12 @@ static SCHEME_AHEAD: LazyLock<Regex> = LazyLock::new(|| {
         .expect("the scheme ahead pattern is valid")
 });
 
-// A host, with an optional port, before a comma and a field name, as in
-// `url=https://a.example.com:443,owner=x@y`, ends the URL at the comma, so the `@` of a later field
-// is not read as the end of user info. The host may be a bracketed IPv6 address.
+// A host, with optional user info and port, before a comma and a field name, as in
+// `url=https://u:p@a.example.com:443,owner=x@y`, ends the URL at the comma, so the `@` of a later
+// field is not read as the end of user info. The host may be a bracketed IPv6 address.
 static HOST_THEN_FIELD: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r#"^(?P<host>[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2}(?:\[[0-9A-Fa-f:.]*\]|[^/\\?#@:,\s'"<>`\x00-\x1f]*)(?::[0-9]*)?),[A-Za-z_][A-Za-z0-9_.-]*="#,
+        r#"^(?P<host>[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2}(?:[^/\\?#@\s'"<>`\x00-\x1f]*@)?(?:\[[0-9A-Fa-f:.]*\]|[^/\\?#@:,\s'"<>`\x00-\x1f]*)(?::[0-9]*)?),[A-Za-z_][A-Za-z0-9_.-]*="#,
     )
     .expect("the host then field pattern is valid")
 });
@@ -178,18 +178,7 @@ pub fn scrub_url_for_logs(input: &str) -> String {
 // A URL inside a log line keeps its fragment, because the URL match runs to the next space and the
 // fragment can hold the rest of the line. Credential parameters in the fragment are still redacted.
 pub fn scrub_log_text(text: &str) -> Cow<'_, str> {
-    let with_urls = scrub_urls_in_text(text);
-    let with_bearer = replace_if_changed(with_urls, |text| {
-        BEARER.replace_all(text, |found: &Captures| {
-            let start = found.get(0).expect("a match has a whole group").start();
-            if looks_like_token(&found["token"]) && !starts_on_escape_letter(text, start) {
-                redaction(found)
-            } else {
-                found[0].to_owned()
-            }
-        })
-    });
-    replace_if_changed(with_bearer, redact_secret_shapes)
+    replace_if_changed(scrub_urls_in_text(text), redact_secret_shapes)
 }
 
 // In a JSON line `\bearer` is a backspace escape and then `earer`, so the escape letter is not the
@@ -203,21 +192,48 @@ fn starts_on_escape_letter(text: &str, start: usize) -> bool {
     backslashes % 2 == 1
 }
 
-// An apostrophe often closes a quoted URL, but a path or a credential value can also hold one.
+// A URL gets only the URL rules, so the bearer rule for the text between URLs does not read a search
+// term such as `q=bearer+bond+market+prices+2026` as a token.
 fn scrub_urls_in_text(text: &str) -> Cow<'_, str> {
     let mut scrubbed = String::new();
+    let mut changed = false;
     let mut kept_until = 0;
     let mut closing_brackets = ClosingBrackets::default();
-    while let Some((start, end)) = next_url(text, kept_until, &mut closing_brackets) {
-        scrubbed.push_str(&text[kept_until..start]);
-        scrubbed.push_str(&scrub_url(&text[start..end], Place::InText));
+    loop {
+        let url = next_url(text, kept_until, &mut closing_brackets);
+        let between_end = url.map_or(text.len(), |(start, _)| start);
+        changed |= redact_bearer_between_urls(&mut scrubbed, text, kept_until, between_end);
+        let Some((start, end)) = url else {
+            break;
+        };
+        let scrubbed_url = scrub_url(&text[start..end], Place::InText);
+        changed |= scrubbed_url != text[start..end];
+        scrubbed.push_str(&scrubbed_url);
         kept_until = end;
     }
-    if kept_until == 0 {
-        return Cow::Borrowed(text);
+    if changed {
+        Cow::Owned(scrubbed)
+    } else {
+        Cow::Borrowed(text)
     }
-    scrubbed.push_str(&text[kept_until..]);
-    Cow::Owned(scrubbed)
+}
+
+// The search runs on the text up to the next URL, so a match cannot run into the URL, while a word
+// boundary or an escape before `from` still counts.
+fn redact_bearer_between_urls(scrubbed: &mut String, text: &str, from: usize, to: usize) -> bool {
+    let mut kept = from;
+    let mut search_from = from;
+    while let Some(found) = BEARER.captures_at(&text[..to], search_from) {
+        let whole = found.get(0).expect("a match has a whole group");
+        search_from = whole.end();
+        if looks_like_token(&found["token"]) && !starts_on_escape_letter(text, whole.start()) {
+            scrubbed.push_str(&text[kept..whole.start()]);
+            scrubbed.push_str(&redaction(&found));
+            kept = whole.end();
+        }
+    }
+    scrubbed.push_str(&text[kept..to]);
+    kept != from
 }
 
 // The full URL match runs to the end of a run of comma-joined fields, so a host followed by a comma
@@ -876,17 +892,21 @@ mod tests {
             ("user_name_with_a_field_then_password", "GET https://user,tag=x:example-pass@example.com/path failed", "GET https://example.com/path failed"),
             ("json_newline_after_two_slash_scheme_kept", r#"{"msg":"see https:/\ncontact@example.com"}"#, r#"{"msg":"see https:/\ncontact@example.com"}"#),
             ("host_with_port_then_email_field_kept", "url=https://example.com:443,owner=someone@example.org done", "url=https://example.com:443,owner=someone@example.org done"),
+            ("user_info_host_then_email_field_kept", "url=https://u:p@api.example.com,owner=someone@example.org done", "url=https://api.example.com,owner=someone@example.org done"),
             ("ipv6_host_then_email_field_kept", "url=https://[::1]:443,owner=someone@example.org done", "url=https://[::1]:443,owner=someone@example.org done"),
             ("host_only_url_then_email_field_kept", "url=https://docs.example.org,owner=someone@example.com done", "url=https://docs.example.org,owner=someone@example.com done"),
             ("bearer_with_an_encoded_digit", "auth failed: Bearer%20abcdefghijklmnop%31 sent", "auth failed: [REDACTED] sent"),
             ("bearer_with_encoded_punctuation_in_url", "GET https://example.com/?h=Bearer%20opaque%2Etoken done", "GET https://example.com/?h=[REDACTED] done"),
             ("bearer_search_term_with_encoded_comma_kept", "GET https://example.com/search?q=bearer+bond%2Cyield done", "GET https://example.com/search?q=bearer+bond%2Cyield done"),
+            ("bearer_long_search_term_with_a_year_kept", "GET https://example.com/search?q=bearer+bond+market+prices+2026 done", "GET https://example.com/search?q=bearer+bond+market+prices+2026 done"),
+            ("bearer_short_letters_token_in_url_kept", "GET https://example.com/?h=Bearer%20abcdefghijkl done", "GET https://example.com/?h=Bearer%20abcdefghijkl done"),
             ("bearer_search_term_with_a_year_kept", "GET https://example.com/search?q=bearer+bond+2026 done", "GET https://example.com/search?q=bearer+bond+2026 done"),
             ("key_then_encoded_slash_keeps_path", "GET https://example.com/keys/phx_fake%2Fdetails done", "GET https://example.com/keys/[REDACTED]%2Fdetails done"),
             ("nested_url_then_email_field_kept", "GET https://example.com/cb?next=https://example.org,owner=someone@example.net done", "GET https://example.com/cb?next=https://example.org,owner=someone@example.net done"),
             ("bracketed_url_then_fields_kept", "(https://example.com/?token=fake),status=failed&code=503", "(https://example.com/?token=[REDACTED]),status=failed&code=503"),
             ("bracketed_url_then_comma_joined_url", "(https://a.example.com/?token=fake),https://b.example.com/?token=fake done", "(https://a.example.com/?token=[REDACTED]),https://b.example.com/?token=[REDACTED] done"),
             ("bracketed_urls_in_a_row", "(https://a.example.com/?token=fake) (https://b.example.com/?token=fake) done", "(https://a.example.com/?token=[REDACTED]) (https://b.example.com/?token=[REDACTED]) done"),
+            ("bracketed_url_with_apostrophe_then_fields_kept", "see (https://example.com/O'Brien?token=fake),status=failed", "see (https://example.com/O'Brien?token=[REDACTED]),status=failed"),
             ("bracketed_url_with_parens_in_path", "see (https://example.com/wiki/Foo_(bar)?token=fake) done", "see (https://example.com/wiki/Foo_(bar)?token=[REDACTED]) done"),
             ("quoted_safe_query_then_fields_kept", "url='https://example.com/?event=signup',result=ok&code=200 done", "url='https://example.com/?event=signup',result=ok&code=200 done"),
             ("json_newline_after_scheme_kept", r#"{"message":"see https:\ncontact@example.com"}"#, r#"{"message":"see https:\ncontact@example.com"}"#),
