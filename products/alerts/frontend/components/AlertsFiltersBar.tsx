@@ -21,6 +21,7 @@ export function AlertsFiltersBar(): JSX.Element {
             <div className="flex items-center gap-2">
                 <span>Created by:</span>
                 <MemberSelect
+                    includeServiceAccounts
                     value={filters.createdBy === 'All users' ? null : filters.createdBy}
                     onChange={(user) => setFilters({ createdBy: user?.uuid || 'All users' })}
                 />

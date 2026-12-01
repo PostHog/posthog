@@ -234,6 +234,7 @@ export function BroadcastsTable(): JSX.Element {
                     />
                     <b className="ml-1">Created by</b>
                     <MemberSelect
+                        includeServiceAccounts
                         value={filters.createdBy}
                         onChange={(user) => setFilters({ createdBy: user?.uuid || null })}
                     />

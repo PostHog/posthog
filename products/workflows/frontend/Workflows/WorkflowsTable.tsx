@@ -522,6 +522,7 @@ export function WorkflowsTable(): JSX.Element {
                             <b>Created by</b>
                         </span>
                         <MemberSelect
+                            includeServiceAccounts
                             value={filters.createdBy}
                             onChange={(user) => setFilters({ createdBy: user?.uuid || null })}
                         />

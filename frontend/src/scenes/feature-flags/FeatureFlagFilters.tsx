@@ -157,6 +157,7 @@ export function FeatureFlagFiltersSection({
                                 <b>Created by</b>
                             </span>
                             <MemberMultiSelect
+                                includeServiceAccounts
                                 defaultLabel="Any user"
                                 value={filters.created_by_id ?? []}
                                 onChange={(userIds) => {

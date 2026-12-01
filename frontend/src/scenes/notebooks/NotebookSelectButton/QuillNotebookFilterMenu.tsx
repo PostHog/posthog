@@ -26,9 +26,9 @@ export function QuillNotebookFilterMenu({
     createdBy: string | null
     setCreatedBy: (userUuid: string | null) => void
 }): JSX.Element {
-    const { meFirstMembers } = useValues(membersLogic)
+    const { meFirstMembers } = useValues(membersLogic({ includeServiceAccounts: true }))
     const { user } = useValues(userLogic)
-    const { ensureAllMembersLoaded } = useActions(membersLogic)
+    const { ensureAllMembersLoaded } = useActions(membersLogic({ includeServiceAccounts: true }))
 
     const createdByOptions = useMemo(
         () => [

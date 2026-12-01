@@ -189,6 +189,7 @@ export function ActionsTable(): JSX.Element {
                     <span>Filter to:</span>
                     <TagSelect defaultLabel="Any tags" value={filters.tags} onChange={(tags) => setFilters({ tags })} />
                     <MemberSelectMultiplePopover
+                        includeServiceAccounts
                         value={filters.createdBy}
                         onChange={(ids) => setFilters({ createdBy: ids })}
                     />

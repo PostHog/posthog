@@ -91,7 +91,7 @@ export function BIWorksheetsScene(): JSX.Element {
                         { value: 'recent', label: 'Recently viewed' },
                     ]}
                 />
-                <MemberSelectMultiplePopover value={createdBy} onChange={setCreatedBy} />
+                <MemberSelectMultiplePopover includeServiceAccounts value={createdBy} onChange={setCreatedBy} />
                 <LemonButton
                     type="secondary"
                     size="small"

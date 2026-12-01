@@ -184,6 +184,7 @@ function ActivityContextControls({
                 />
             </div>
             <MemberSelect
+                includeServiceAccounts
                 value={activeFilters?.user ?? null}
                 onChange={(user) =>
                     setActiveFilters({

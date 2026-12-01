@@ -266,6 +266,7 @@ export function Cohorts(): JSX.Element {
                     <b>Created by</b>
                 </span>
                 <MemberSelect
+                    includeServiceAccounts
                     defaultLabel="Any user"
                     value={cohortFilters.created_by_id ?? null}
                     onChange={(user) => {

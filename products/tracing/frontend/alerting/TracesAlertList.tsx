@@ -265,7 +265,11 @@ export function TracesAlertList(): JSX.Element {
             <div className="flex justify-end gap-2 flex-wrap">
                 <div className="flex items-center gap-2">
                     <span>Created by:</span>
-                    <MemberSelect value={createdByFilter} onChange={(user) => setCreatedByFilter(user?.uuid ?? null)} />
+                    <MemberSelect
+                        includeServiceAccounts
+                        value={createdByFilter}
+                        onChange={(user) => setCreatedByFilter(user?.uuid ?? null)}
+                    />
                 </div>
                 <LemonButton
                     type="primary"
