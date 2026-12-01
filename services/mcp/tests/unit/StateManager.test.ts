@@ -1387,19 +1387,31 @@ describe('StateManager', () => {
 
     it.each([
         {
-            project: 'without events',
+            reader: 'a caller without a max age',
+            maxAgeMs: undefined,
             age: 'two minutes',
             ageMs: 2 * 60 * 1000,
-            ingestedEvent: false,
+            expected: 'cached',
+        },
+        {
+            reader: 'a one-minute max age',
+            maxAgeMs: 60 * 1000,
+            age: 'two minutes',
+            ageMs: 2 * 60 * 1000,
             expected: 'fresh',
         },
-        { project: 'without events', age: '30 seconds', ageMs: 30 * 1000, ingestedEvent: false, expected: 'cached' },
-        { project: 'with events', age: 'two minutes', ageMs: 2 * 60 * 1000, ingestedEvent: true, expected: 'cached' },
+        {
+            reader: 'a one-minute max age',
+            maxAgeMs: 60 * 1000,
+            age: '30 seconds',
+            ageMs: 30 * 1000,
+            expected: 'cached',
+        },
     ])(
-        'serves the $expected copy of a project $project $age after the last read',
-        async ({ ageMs, ingestedEvent, expected }) => {
+        'serves $reader the $expected copy of a project without events read $age ago',
+        async ({ maxAgeMs, ageMs, expected }) => {
             await cache.set('projectId', '42')
-            await cache.set('cachedProject:42', { id: 42, name: 'cached', ingested_event: ingestedEvent } as any)
+            await cache.set('cachedProject:42', { id: 42, name: 'cached', ingested_event: false } as any)
             await cache.set('cachedProjectFetchedAt:42', Date.now() - ageMs)
             ;(stateManager as any)._api = {
                 projects: () => ({
@@ -1407,7 +1419,9 @@ describe('StateManager', () => {
                 }),
             }
 
-            const project = await stateManager.getCachedOrFetchProject()
+            const project = await stateManager.getCachedOrFetchProject(
+                maxAgeMs === undefined ? undefined : { maxAgeMs }
+            )
 
             expect(project?.name).toBe(expected)
         }

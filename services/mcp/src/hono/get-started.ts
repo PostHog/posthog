@@ -10,6 +10,7 @@ import type { FlagValue } from '@/lib/posthog/flags'
 import { MCP_SCOPE_PRESET, resolveScopePreset } from '@/lib/scope-preset'
 import { formatPrompt } from '@/lib/utils'
 import { GET_STARTED_RESOURCE_URI } from '@/resources/ui-apps.generated'
+import BY_HAND from '@/templates/get-started/by-hand.md'
 import CHAT_STEPS from '@/templates/get-started/chat.md'
 import CODING_AGENT_STEPS from '@/templates/get-started/coding-agent.md'
 import EITHER_STEPS from '@/templates/get-started/either.md'
@@ -47,8 +48,13 @@ const CLOUDS = [
     { region: 'eu', label: 'EU Cloud', apiHost: 'https://eu.i.posthog.com' },
 ] as const
 
-const NO_EVENTS = '{project} has no events yet.'
-const FIRST_EVENT = '{project} received its first event, so event queries can return rows.'
+// The call re-reads a project without events once a minute, so it reports the first event soon after it arrives. Other callers keep the usual cache.
+const NO_EVENTS_PROJECT_MAX_AGE_MS = 60 * 1000
+
+const NO_EVENTS = 'PostHog project {project_id} has no events yet.'
+const FIRST_EVENT = 'PostHog project {project_id} received its first event, so event queries can return rows.'
+const HOG_FALLBACK =
+    'If hog cannot be installed, for example because the environment blocks package installs, add PostHog by hand. {by_hand}'
 const REGION_NOTE =
     'The project is on {cloud}. When `hog setup` asks for `--reason` and `--products`, also pass `--region {region}`.'
 const SETUP_AGENT =
@@ -170,7 +176,11 @@ export function createGetStartedTool(state: ResolvedState): {
 }
 
 async function readProject(context: Context): Promise<CachedProject> {
-    const project = await context.stateManager.getCachedOrFetchProject()
+    const cached = await context.stateManager.getCachedOrFetchProject()
+    const project =
+        cached?.ingested_event === false
+            ? await context.stateManager.getCachedOrFetchProject({ maxAgeMs: NO_EVENTS_PROJECT_MAX_AGE_MS })
+            : cached
     if (!project) {
         throw new Error('The active project could not be read.')
     }
@@ -197,23 +207,26 @@ async function getStartedCard(context: Context, state: ResolvedState): Promise<R
 }
 
 async function getStartedText(context: Context, state: ResolvedState, project: CachedProject): Promise<string> {
-    // JSON quoting keeps a name with line breaks on one line, so a renamed project cannot add a step of its own.
-    const label = `PostHog project ${JSON.stringify(project.name)} (ID ${project.id})`
+    const projectId = String(project.id)
     if (project.ingested_event) {
-        return formatPrompt(FIRST_EVENT, { project: label })
+        return formatPrompt(FIRST_EVENT, { project_id: projectId })
     }
     const { mcpVendorClient } = getEffectiveMCPClientIdentity(state.requestContext, state.sessionContext)
     const shellAccess = vendorShellAccess(mcpVendorClient)
     const steps =
         shellAccess === 'yes'
-            ? hogSteps(project)
+            ? codingAgentSteps(context, project)
             : shellAccess === 'maybe'
               ? formatPrompt(EITHER_STEPS, {
                     hog_steps: hogSteps(project),
                     chat_steps: await chatSteps(context, state, project),
                 })
               : await chatSteps(context, state, project)
-    return `${formatPrompt(NO_EVENTS, { project: label })}\n\n${steps}`
+    return `${formatPrompt(NO_EVENTS, { project_id: projectId })}\n\n${steps}`
+}
+
+function codingAgentSteps(context: Context, project: CachedProject): string {
+    return `${hogSteps(project)}\n\n${formatPrompt(HOG_FALLBACK, { by_hand: byHand(context, project) })}`
 }
 
 function hogSteps(project: CachedProject): string {
@@ -224,13 +237,18 @@ function hogSteps(project: CachedProject): string {
     })
 }
 
-async function chatSteps(context: Context, state: ResolvedState, project: CachedProject): Promise<string> {
-    const projectId = String(project.id)
-    return formatPrompt(CHAT_STEPS, {
-        setup_agent: await setupAgentStep(context, state, projectId),
+function byHand(context: Context, project: CachedProject): string {
+    return formatPrompt(BY_HAND, {
         api_token: project.api_token,
         api_host: project.api_host,
-        settings_url: settingsUrl(context, projectId),
+        settings_url: settingsUrl(context, String(project.id)),
+    })
+}
+
+async function chatSteps(context: Context, state: ResolvedState, project: CachedProject): Promise<string> {
+    return formatPrompt(CHAT_STEPS, {
+        setup_agent: await setupAgentStep(context, state, String(project.id)),
+        by_hand: byHand(context, project),
     }).replace(/\n{3,}/g, '\n\n')
 }
 
