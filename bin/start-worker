@@ -16,14 +16,39 @@ python manage.py run_autoreload_celery --type=worker &
 python manage.py run_autoreload_celery --type=beat &
 
 if [[ "$PLUGIN_SERVER_IDLE" != "1" && "$PLUGIN_SERVER_IDLE" != "true" ]]; then
+  # Ingestion writes persons through PersonHog, so its services start with it.
+  docker exec posthog-etcd-1 etcdctl put /personhog/config/changelog '{"topic":"personhog_updates","partitions":1,"epoch":1,"writer_group":"personhog-writer","retire_groups":["personhog-changelog-relay"],"draining":[]}'
+  for personhog_service in personhog-replica personhog-router personhog-router-leader personhog-leader personhog-writer \
+    personhog-identity personhog-publisher personhog-changelog-relay; do
+    ./bin/start-rust-service "$personhog_service" &
+  done
+
   # Runs separate node processes for each server class:
   # - default: CDP, logs, evaluation scheduler (PluginServer)
-  # - ingestion-v2-combined: event ingestion (IngestionGeneralServer)
+  # - ingestion-api: one event ingestion processor per pipeline (IngestionApiServer),
+  #   each fed by Rust consumers started below
+  # - ingestion-v2 with INGESTION_PIPELINE=ai: AI event ingestion (IngestionGeneralServer)
   # - recordings-blob-ingestion-v2: session replay ingestion (IngestionSessionReplayServer)
   # - recording-api: session replay API (RecordingApiServer)
   # - ingestion-errortracking: error tracking ingestion (ErrorTrackingServer)
   ./bin/posthog-node &
-  PLUGIN_SERVER_MODE=ingestion-v2-combined HTTP_SERVER_PORT=6739 ./bin/posthog-node &
+  PLUGIN_SERVER_MODE=ingestion-api INGESTION_PIPELINE=analytics HTTP_SERVER_PORT=6739 INGESTION_API_GRPC_PORT=6839 \
+    PERSONS_STORE_MODE=personhog PERSONHOG_ADDR=127.0.0.1:50054 PERSONHOG_IDENTITY_ADDR=127.0.0.1:50054 ./bin/posthog-node &
+  PLUGIN_SERVER_MODE=ingestion-api INGESTION_PIPELINE=heatmaps HTTP_SERVER_PORT=6747 INGESTION_API_GRPC_PORT=6847 ./bin/posthog-node &
+  PLUGIN_SERVER_MODE=ingestion-api INGESTION_PIPELINE=clientwarnings HTTP_SERVER_PORT=6748 INGESTION_API_GRPC_PORT=6848 ./bin/posthog-node &
+  PLUGIN_SERVER_MODE=ingestion-v2 INGESTION_PIPELINE=ai HTTP_SERVER_PORT=6749 \
+    INGESTION_CONSUMER_CONSUME_TOPIC=events_plugin_ingestion_ai INGESTION_CONSUMER_GROUP_ID=clickhouse-ingestion-ai \
+    PERSONHOG_ENABLED=true PERSONHOG_ADDR=127.0.0.1:50052 ./bin/posthog-node &
+  INGESTION_CONSUMER_CONSUME_TOPIC=events_plugin_ingestion INGESTION_CONSUMER_GROUP_ID=clickhouse-ingestion \
+    WORKER_ADDRESSES=http://127.0.0.1:6739 BIND_PORT=3321 ./bin/start-rust-service ingestion-consumer &
+  INGESTION_CONSUMER_CONSUME_TOPIC=events_plugin_ingestion_historical INGESTION_CONSUMER_GROUP_ID=clickhouse-ingestion-historical \
+    WORKER_ADDRESSES=http://127.0.0.1:6739 BIND_PORT=3322 ./bin/start-rust-service ingestion-consumer &
+  INGESTION_CONSUMER_CONSUME_TOPIC=events_plugin_ingestion_overflow INGESTION_CONSUMER_GROUP_ID=clickhouse-ingestion-overflow \
+    WORKER_ADDRESSES=http://127.0.0.1:6739 BIND_PORT=3323 ./bin/start-rust-service ingestion-consumer &
+  INGESTION_CONSUMER_CONSUME_TOPIC=heatmaps_ingestion INGESTION_CONSUMER_GROUP_ID=heatmaps_ingestion \
+    WORKER_ADDRESSES=http://127.0.0.1:6747 BIND_PORT=3324 ./bin/start-rust-service ingestion-consumer &
+  INGESTION_CONSUMER_CONSUME_TOPIC=ingestion-clientwarnings-main-1 INGESTION_CONSUMER_GROUP_ID=ingestion-clientwarnings-main \
+    WORKER_ADDRESSES=http://127.0.0.1:6748 BIND_PORT=3325 ./bin/start-rust-service ingestion-consumer &
   PLUGIN_SERVER_MODE=recordings-blob-ingestion-v2 HTTP_SERVER_PORT=6740 ./bin/posthog-node &
   PLUGIN_SERVER_MODE=recording-api HTTP_SERVER_PORT=6741 ./bin/posthog-node &
   PLUGIN_SERVER_MODE=ingestion-errortracking HTTP_SERVER_PORT=6742 ./bin/posthog-node &

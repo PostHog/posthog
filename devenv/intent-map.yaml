@@ -20,7 +20,7 @@ capabilities:
 
     event_ingestion:
         description: 'Kafka-based event pipeline for event capture'
-        # The combined-mode ingestion server's AI consumer reads persons through PersonHog
+        # The ingestion processors write and read persons through PersonHog
         requires: [core_infra, personhog]
         docker_profiles: []
 

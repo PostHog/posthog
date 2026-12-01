@@ -35,6 +35,28 @@ except ImportError:
     HAVE_SDK = False
 
 
+INGESTION_AND_LEADER_STACK = [
+    "etcd",
+    "personhog-etcd-init",
+    "personhog-topics-init",
+    "personhog-router-leader",
+    "personhog-leader",
+    "personhog-writer",
+    "personhog-identity",
+    "personhog-publisher",
+    "personhog-changelog-relay",
+    "ingestion-analytics-processor",
+    "ingestion-heatmaps-processor",
+    "ingestion-clientwarnings-processor",
+    "ingestion-analytics-main-consumer",
+    "ingestion-analytics-historical-consumer",
+    "ingestion-analytics-overflow-consumer",
+    "ingestion-heatmaps-consumer",
+    "ingestion-clientwarnings-consumer",
+    "ingestion-ai",
+]
+
+
 class _RecordingBackend:
     """Duck-typed PreviewBackend. ``exec`` returns a scripted result keyed off
     the command so we can drive the probe down a pass or a fail path without a
@@ -87,12 +109,25 @@ class OverridePersonhogParityTest(unittest.TestCase):
         self.assertIn("file: docker-compose.base.yml", override)
         # replica points at the MAIN posthog DB (persons live there single-node).
         self.assertIn("PRIMARY_DATABASE_URL: postgres://posthog:posthog@db:5432/posthog", override)
+        for service in INGESTION_AND_LEADER_STACK:
+            with self.subTest(service=service):
+                self.assertIn(f"\n  {service}:\n", override)
 
     def test_image_tag_flows_into_personhog_images(self):
         # The personhog tag is the part of self.image after the last ':'.
         override = self._override(image="ghcr.io/posthog/posthog:abc123")
         self.assertIn("ghcr.io/posthog/posthog/personhog-replica:abc123", override)
         self.assertIn("ghcr.io/posthog/posthog/personhog-router:abc123", override)
+        self.assertIn("ghcr.io/posthog/posthog/personhog-leader:abc123", override)
+        self.assertIn("ghcr.io/posthog/posthog/ingestion-consumer:abc123", override)
+
+    def test_up_web_starts_ingestion_and_its_leader_stack(self):
+        backend = _RecordingBackend()
+        PostHogPreviewStack(backend).up_web()
+        started = backend.long_runs[-1].split("up -d --no-build ", 1)[1].split()
+        for service in INGESTION_AND_LEADER_STACK:
+            with self.subTest(service=service):
+                self.assertIn(service, started)
 
 
 @unittest.skipUnless(HAVE_SDK, "posthog-hogland SDK not installed")
@@ -146,7 +181,7 @@ class OverrideTemporalParityTest(unittest.TestCase):
 
     def test_feature_flags_reads_the_caches_django_writes(self):
         override = self._override()
-        flags_block = override.split("  feature-flags:", 1)[1].split("  ingestion-general:", 1)[0]
+        flags_block = override.split("  feature-flags:", 1)[1].split("  etcd:", 1)[0]
         self.assertIn(f"FLAGS_REDIS_URL={PostHogPreviewStack.FLAGS_REDIS_URL}", flags_block)
         self.assertIn("OBJECT_STORAGE_ENDPOINT=http://objectstorage:19000", flags_block)
         self.assertEqual(override.count(f"FLAGS_REDIS_URL={PostHogPreviewStack.FLAGS_REDIS_URL}"), 4)

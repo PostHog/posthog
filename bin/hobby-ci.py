@@ -56,11 +56,19 @@ HOBBY_REQUIRED_SERVICES = (
     "kafka",
     "capture",
     "plugins",
-    "ingestion-general",
+    "ingestion-analytics-processor",
+    "ingestion-heatmaps-processor",
+    "ingestion-clientwarnings-processor",
+    "ingestion-analytics-main-consumer",
+    "ingestion-analytics-historical-consumer",
+    "ingestion-analytics-overflow-consumer",
+    "ingestion-heatmaps-consumer",
+    "ingestion-clientwarnings-consumer",
+    "ingestion-ai",
     "ingestion-error-tracking",
     "cymbal",
 )
-HOBBY_GEOIP_SERVICES = ("plugins", "ingestion-general", "ingestion-error-tracking")
+HOBBY_GEOIP_SERVICES = ("plugins", "ingestion-analytics-processor", "ingestion-error-tracking")
 # GeoIPService resolves the default '../share' path from the image's /code working directory.
 HOBBY_MMDB_CHECK_SCRIPT = (
     "const {Reader} = require(require.resolve('@maxmind/geoip2-node', {paths: ['/code/nodejs']}));"

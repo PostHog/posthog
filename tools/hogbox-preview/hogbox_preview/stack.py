@@ -137,11 +137,26 @@ receivers:
                   metrics_path: /_metrics
                   static_configs:
                       - targets: ['plugins:6738']
-                - job_name: ingestion-general
+                - job_name: ingestion-analytics-processor
                   scrape_interval: 15s
                   metrics_path: /_metrics
                   static_configs:
-                      - targets: ['ingestion-general:6738']
+                      - targets: ['ingestion-analytics-processor:6738']
+                - job_name: ingestion-heatmaps-processor
+                  scrape_interval: 15s
+                  metrics_path: /_metrics
+                  static_configs:
+                      - targets: ['ingestion-heatmaps-processor:6738']
+                - job_name: ingestion-clientwarnings-processor
+                  scrape_interval: 15s
+                  metrics_path: /_metrics
+                  static_configs:
+                      - targets: ['ingestion-clientwarnings-processor:6738']
+                - job_name: ingestion-ai
+                  scrape_interval: 15s
+                  metrics_path: /_metrics
+                  static_configs:
+                      - targets: ['ingestion-ai:6738']
 
 exporters:
     otlphttp:
@@ -214,7 +229,43 @@ class PostHogPreviewStack:
     STATIC_PROXY_CADDYFILE = "preview-static.Caddyfile"
     OTEL_COLLECTOR_CONFIG = "preview-otel-collector.yaml"
     COMPOSE_PROJECT = "posthog"
-    SELF_CAPTURE_SERVICES = ["capture", "feature-flags", "property-defs-rs", "ingestion-general"]
+    # Ingestion writes persons through PersonHog, so the leader stack starts with it.
+    PERSONHOG_LEADER_SERVICES = [
+        "etcd",
+        "personhog-etcd-init",
+        "personhog-topics-init",
+        "personhog-router-leader",
+        "personhog-leader",
+        "personhog-writer",
+        "personhog-identity",
+        "personhog-publisher",
+        "personhog-changelog-relay",
+    ]
+    INGESTION_PROCESSORS = [
+        "ingestion-analytics-processor",
+        "ingestion-heatmaps-processor",
+        "ingestion-clientwarnings-processor",
+    ]
+    INGESTION_CONSUMERS = [
+        "ingestion-analytics-main-consumer",
+        "ingestion-analytics-historical-consumer",
+        "ingestion-analytics-overflow-consumer",
+        "ingestion-heatmaps-consumer",
+        "ingestion-clientwarnings-consumer",
+    ]
+    SELF_CAPTURE_SERVICES = [
+        "capture",
+        "feature-flags",
+        "property-defs-rs",
+        *PERSONHOG_LEADER_SERVICES,
+        *INGESTION_PROCESSORS,
+        *INGESTION_CONSUMERS,
+        "ingestion-ai",
+    ]
+    CHANGELOG_SEED = (
+        '{"topic":"personhog_updates","partitions":1,"epoch":1,"writer_group":"personhog-writer",'
+        '"retire_groups":["personhog-changelog-relay"],"draining":[]}'
+    )
     TELEMETRY_SERVICES = ["capture-logs", "ingestion-logs", "ingestion-traces", "ingestion-metrics", "otel-collector"]
     CELERY_SERVICES = ["worker"]
     CELERY_CONCURRENCY = 2
@@ -756,10 +807,129 @@ class PostHogPreviewStack:
             "      - OBJECT_STORAGE_ENDPOINT=http://objectstorage:19000",
             "      - AWS_ACCESS_KEY_ID=object_storage_root_user",
             "      - AWS_SECRET_ACCESS_KEY=object_storage_root_password",
-            "  ingestion-general:",
+            *self._personhog_leader_services(),
+            *self._ingestion_services(),
+        ]
+
+    def _rust_image_tag(self) -> str:
+        return self.image.rsplit(":", 1)[-1] if self.image else "master"
+
+    def _personhog_leader_services(self) -> list[str]:
+        tag = self._rust_image_tag()
+        persons_db = "postgres://posthog:posthog@db:5432/posthog"
+        lines = [
+            "  etcd:",
+            "    image: quay.io/coreos/etcd:v3.6.8",
+            "    restart: on-failure",
+            "    environment:",
+            "      - ETCD_NAME=etcd0",
+            "      - ETCD_ADVERTISE_CLIENT_URLS=http://etcd:2379",
+            "      - ETCD_LISTEN_CLIENT_URLS=http://0.0.0.0:2379",
+            "    healthcheck:",
+            "      test: ['CMD', 'etcdctl', 'endpoint', 'health']",
+            "      interval: 5s",
+            "      timeout: 5s",
+            "      retries: 10",
+            "  personhog-etcd-init:",
+            "    image: quay.io/coreos/etcd:v3.6.8",
+            "    restart: 'no'",
+            "    entrypoint:",
+            "      - etcdctl",
+            "      - --endpoints=http://etcd:2379",
+            "      - put",
+            "      - /personhog/config/changelog",
+            f"      - '{self.CHANGELOG_SEED}'",
+            "    depends_on:",
+            "      etcd:",
+            "        condition: service_healthy",
+            # The leader refuses to start unless the changelog topic exists with the seeded partition count.
+            "  personhog-topics-init:",
+            "    image: docker.io/redpandadata/redpanda:v25.1.9",
+            "    restart: 'no'",
+            "    entrypoint:",
+            "      - /bin/sh",
+            "      - -c",
+            "      - >-",
+            "        until rpk topic list --brokers kafka:9092 >/dev/null 2>&1; do sleep 2; done;",
+            "        for topic in personhog_updates personhog_changelog_relay_dlq; do",
+            '        rpk topic create "$$topic" --brokers kafka:9092 -p 1 -r 1',
+            '        || rpk topic describe "$$topic" --brokers kafka:9092 >/dev/null || exit 1;',
+            "        done",
+            "    depends_on:",
+            "      - kafka",
+        ]
+        services: list[tuple[str, str, list[str], list[str]]] = [
+            ("personhog-router-leader", "personhog-router", [], ["personhog-etcd-init"]),
+            (
+                "personhog-leader",
+                "personhog-leader",
+                [f"FALLBACK_DATABASE_URL: {persons_db}"],
+                ["personhog-etcd-init", "personhog-topics-init"],
+            ),
+            (
+                "personhog-writer",
+                "personhog-writer",
+                [f"DATABASE_URL: {persons_db}"],
+                ["personhog-etcd-init", "personhog-topics-init"],
+            ),
+            ("personhog-identity", "personhog-identity", [f"PRIMARY_DATABASE_URL: {persons_db}"], []),
+            ("personhog-publisher", "personhog-publisher", [f"PRIMARY_DATABASE_URL: {persons_db}"], []),
+            (
+                "personhog-changelog-relay",
+                "personhog-changelog-relay",
+                [],
+                ["personhog-etcd-init", "personhog-topics-init"],
+            ),
+        ]
+        for service, image, environment, init_services in services:
+            lines += [
+                f"  {service}:",
+                "    extends:",
+                "      file: docker-compose.base.yml",
+                f"      service: {service}",
+                f"    image: ghcr.io/posthog/posthog/{image}:{tag}",
+            ]
+            if environment:
+                lines += ["    environment:", *(f"      {entry}" for entry in environment)]
+            if init_services:
+                lines += ["    depends_on:"]
+                for init_service in init_services:
+                    lines += [f"      {init_service}:", "        condition: service_completed_successfully"]
+        return lines
+
+    def _ingestion_services(self) -> list[str]:
+        tag = self._rust_image_tag()
+        lines: list[str] = []
+        for service in self.INGESTION_PROCESSORS:
+            lines += [
+                f"  {service}:",
+                "    extends:",
+                "      file: docker-compose.base.yml",
+                f"      service: {service}",
+                f"    image: {self.CDP_IMAGE}",
+                "    environment:",
+                *_OTEL_ENV,
+                "    depends_on:",
+                "      - db",
+                "      - redis7",
+                "      - clickhouse",
+                "      - kafka",
+            ]
+        for service in self.INGESTION_CONSUMERS:
+            lines += [
+                f"  {service}:",
+                "    extends:",
+                "      file: docker-compose.base.yml",
+                f"      service: {service}",
+                f"    image: ghcr.io/posthog/posthog/ingestion-consumer:{tag}",
+                "    depends_on:",
+                "      - kafka",
+            ]
+        lines += [
+            "  ingestion-ai:",
             "    extends:",
             "      file: docker-compose.base.yml",
-            "      service: ingestion-general",
+            "      service: ingestion-ai",
             f"    image: {self.CDP_IMAGE}",
             "    environment:",
             "      - PERSONHOG_ADDR=personhog-router:50052",
@@ -773,6 +943,7 @@ class PostHogPreviewStack:
             "      - objectstorage",
             "      - personhog-router",
         ]
+        return lines
 
     def _telemetry_services(self) -> list[str]:
         node_consumer = ["    depends_on:", "      - db", "      - redis7", "      - kafka"]

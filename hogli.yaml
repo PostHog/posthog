@@ -126,7 +126,7 @@ metadata:
         ingestion:
             name: Ingestion
             about: Event ingestion pipeline that processes incoming events and writes to
-                Kafka (then ClickHouse). Runs as IngestionGeneralServer.
+                Kafka (then ClickHouse). Rust consumers read Kafka and feed Node processors.
         django:
             name: Django
             about: Python web framework powering PostHog's backend API, admin interface,
