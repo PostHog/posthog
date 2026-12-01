@@ -13,7 +13,6 @@ from structlog.types import FilteringBoundLogger
 from products.warehouse_sources.sources.sdk import (
     SourceResponse,
     make_tracked_session,
-    reach_safe_point,
     redact_literal_values,
     validate_via_probe,
 )
@@ -227,8 +226,6 @@ def _player_stats(
     for steam_id in steam_ids:
         key = player_key(team_id, steam_id)
         for app_id in _played_app_ids_with_stats(session, api_key, steam_id):
-            # Many games can return no stats, so the run can stop here between games.
-            reach_safe_point()
             response = _send(
                 session,
                 api_key,
@@ -335,8 +332,6 @@ def _global_achievement_percentages(
 
 def _game_schema(session: Session, api_key: str, steam_ids: list[str]) -> Iterator[list[dict[str, Any]]]:
     for app_id in _owned_app_ids(session, api_key, steam_ids, with_stats_only=True):
-        # Many games can return no schema, so the run can stop here between games.
-        reach_safe_point()
         response = _send(session, api_key, "/ISteamUserStats/GetSchemaForGame/v2/", {"appid": app_id, "l": "english"})
         # Steam answers 400 for an app it has no schema for. A rejected key gets a 403.
         if response.status_code == 400:

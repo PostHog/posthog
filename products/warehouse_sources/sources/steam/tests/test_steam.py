@@ -11,13 +11,7 @@ from requests import (
     HTTPError,
 )
 
-from products.warehouse_sources.sources.sdk.testing import (
-    RecordedRequest,
-    ScriptedResponse,
-    SourceDriver,
-    activate_safe_point,
-    always,
-)
+from products.warehouse_sources.sources.sdk.testing import RecordedRequest, ScriptedResponse, SourceDriver, always
 from products.warehouse_sources.sources.steam._config import SteamSourceConfig
 from products.warehouse_sources.sources.steam.source import SteamSource
 from products.warehouse_sources.sources.steam.steam import parse_steam_ids, player_key
@@ -248,28 +242,6 @@ class TestSteam:
 
         assert result.raised is None
         assert len(result.rows) == expected_rows
-
-    @parameterized.expand(
-        [
-            ("player_stats", ScriptedResponse(status=400, json={"playerstats": {"success": False}})),
-            ("game_schema", ScriptedResponse(json={"game": {}})),
-        ]
-    )
-    def test_games_with_no_data_reach_a_safe_point_between_requests(
-        self, endpoint: str, empty_response: ScriptedResponse
-    ) -> None:
-        games = [{**PORTAL, "appid": app_id} for app_id in range(1, 6)]
-        safe_points: list[None] = []
-
-        def script(request: RecordedRequest) -> ScriptedResponse:
-            return _ok({"games": games}) if request.path == OWNED_GAMES_PATH else empty_response
-
-        with activate_safe_point(lambda: safe_points.append(None), covers_framework_checkpoints=False):
-            result = _driver().run(endpoint, script)
-
-        assert result.raised is None
-        assert result.rows == []
-        assert len(safe_points) == len(games)
 
     def test_friends_are_keyed_like_players_so_listed_friends_join(self) -> None:
         friends = [{"steamid": GRACE, "relationship": "friend", "friend_since": 1791288000}]
