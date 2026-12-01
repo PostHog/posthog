@@ -217,4 +217,30 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "breakdown": "Each balance the change moved, with its values before and after. Null for tracks.",
         },
     },
+    "LicenseAssignments": {
+        "description": "An active assignment of a license seat to one of a customer's entities.",
+        "docs_url": "https://docs.useautumn.com/api-reference/licenses/listLicenseAssignments",
+        "columns": {
+            "id": "Unique identifier for the license assignment.",
+            "customer_id": "ID of the customer that owns the license.",
+            "entity_id": "ID of the entity that holds the seat.",
+            "license_plan_id": "The license plan the seat belongs to.",
+            "started_at": "Time the assignment started, as a Unix timestamp in milliseconds.",
+            "ended_at": "Time the assignment ended, as a Unix timestamp in milliseconds, or null while it is active.",
+        },
+    },
+    "ReferralPrograms": {
+        "description": "A referral program configured for the organization, linked to the reward it grants.",
+        "docs_url": "https://docs.useautumn.com/api-reference/referrals/listReferralPrograms",
+        "columns": {
+            "id": "The unique identifier for the referral program.",
+            "reward_id": "The ID of the reward granted when a code is redeemed.",
+            "redeem_on": "When the reward is granted: on customer creation, or when the redeemer checks out.",
+            "received_by": "Who receives the reward: the referrer only, or both parties.",
+            "max_redemptions": "The maximum number of times a referral code can be redeemed.",
+            "plan_ids": "The plans whose checkout triggers the reward. Only used when redeem_on is checkout.",
+            "exclude_trial": "Whether checkouts that start a trial skip granting the reward.",
+            "created_at": "Time the referral program was created, as a Unix timestamp in milliseconds.",
+        },
+    },
 }

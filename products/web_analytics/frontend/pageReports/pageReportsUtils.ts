@@ -86,8 +86,18 @@ export const pageUrlForHost = (page: string, host: string | null): string => {
     return url.startsWith('/') ? `https://${host}${url}` : url.replace(/^([a-z]+:\/\/)[^/?#]*/i, `$1${host}`)
 }
 
-export const pageReportPath = (page: string, searchParams: Record<string, any> = {}): string =>
-    combineUrl(urls.webAnalyticsPageReports(), { ...searchParams, pageURL: pageReportUrlForPage(page) }).url
+export const PAGE_REPORT_HOST_PARAM = 'page_report_host'
+
+export const PAGE_REPORT_NO_HOST = 'none'
+
+export const pageReportPath = (page: string, searchParams: Record<string, any> = {}): string => {
+    const { [PAGE_REPORT_HOST_PARAM]: _host, ...otherParams } = searchParams
+    return combineUrl(urls.webAnalyticsPageReports(), {
+        ...otherParams,
+        pageURL: pageReportUrlForPage(page),
+        ...(page.startsWith('/') ? { [PAGE_REPORT_HOST_PARAM]: PAGE_REPORT_NO_HOST } : {}),
+    }).url
+}
 
 export const looksLikePageUrl = (search: string): boolean => {
     const trimmed = search.trim()

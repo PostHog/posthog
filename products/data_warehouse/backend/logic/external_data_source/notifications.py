@@ -10,7 +10,7 @@ import structlog
 from posthog.models import Team
 from posthog.tasks.email import send_external_data_failure_digest
 
-from products.warehouse_sources.backend.facade.api import mask_source_errors
+from products.warehouse_sources.backend.facade.api import redact_source_error_messages
 from products.warehouse_sources.backend.facade.models import (
     ExternalDataDestination,
     ExternalDataJob,
@@ -137,7 +137,7 @@ def notify_external_data_sync_failures(team_id: int) -> None:
             for name, destination_pk in destinations:
                 destinations_by_name.setdefault(name, str(destination_pk))
 
-        masked_errors = mask_source_errors(
+        masked_errors = redact_source_error_messages(
             team_id, [(schema.source_id, schema.latest_error) for schema in listed_schemas]
         )
         items = []

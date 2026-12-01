@@ -151,9 +151,9 @@ def find_scheduled_recalculation_candidates() -> ScheduledRecalculationSelection
     time_filter = recalculation_hour_filter(hour)
 
     rows = (
-        Experiment.objects.filter(
+        Experiment.objects.not_deleted()
+        .filter(
             time_filter,
-            deleted=False,
             status=Experiment.Status.RUNNING,
             # A paused experiment keeps status RUNNING and only deactivates its flag, so the stored
             # status alone would select one that collects no new data.

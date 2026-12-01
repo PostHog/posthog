@@ -8,8 +8,18 @@ import type { PanelType } from './panelDefinition'
 import { PanelHostContext } from './panelHostContext'
 import { type SavedPanel } from './panelSchema'
 
-// A panel that suspends before its query starts would otherwise let the load end without it.
-function HoldsLoad(): null {
+export function PanelCrashed(): JSX.Element {
+    return (
+        <PanelMessage
+            problem="error"
+            title="This panel hit an error"
+            description="Refresh the page, and if it keeps happening contact support."
+        />
+    )
+}
+
+/** Keeps the dashboard load open while code downloads. A fallback that suspends would otherwise let the load end without its panel. */
+export function HoldsLoad(): null {
     const { timing } = useContext(PanelHostContext)
     useLayoutEffect(() => timing?.hold(), [timing])
     return null
@@ -50,7 +60,8 @@ export function PanelLoading(): JSX.Element {
 
 /**
  * A title and an optional line of detail in place of a panel's content, such as when it is empty, fails or can't be
- * shown. A narrow tile gets smaller text and a smaller picture, so the title is never cut off.
+ * shown. A narrow tile gets smaller text and a smaller picture, and a short one drops the picture, so the title is
+ * never cut off.
  */
 export function PanelMessage({
     problem,
@@ -62,13 +73,13 @@ export function PanelMessage({
     description?: string
 }): JSX.Element {
     return (
-        <Empty className="@container min-h-0 flex-1 overflow-hidden border-none p-2 @min-[20rem]:px-4 @min-[20rem]:py-6">
+        <Empty className="@container [container-type:size] min-h-0 flex-1 overflow-hidden border-none p-2 @min-[20rem]:px-4 @min-[20rem]:py-6">
             <EmptyHeader>
-                {problem && ILLUSTRATIONS[problem]}
+                {problem && <div className="[@container(max-height:8rem)]:hidden">{ILLUSTRATIONS[problem]}</div>}
                 <EmptyTitle className="text-sm @min-[20rem]:text-lg">{title}</EmptyTitle>
                 {description && (
                     <EmptyDescription
-                        className="line-clamp-2 text-xs @min-[20rem]:line-clamp-3 @min-[20rem]:text-sm"
+                        className="line-clamp-2 text-xs [overflow-wrap:anywhere] @min-[20rem]:line-clamp-3 @min-[20rem]:text-sm"
                         title={description}
                     >
                         {description}
@@ -113,17 +124,7 @@ export const PanelView = memo(function PanelView({
     const Loading: ComponentType<{ panel: SavedPanel }> = definition.Loading ?? PanelLoading
     // One panel that throws or suspends shows its own state, and the rest of the dashboard keeps working.
     return (
-        <ErrorBoundary
-            resetKey={panel}
-            tag={PANEL_ERROR_TAG}
-            fallback={
-                <PanelMessage
-                    problem="error"
-                    title="This panel hit an error"
-                    description="Refresh the page, and if it keeps happening contact support."
-                />
-            }
-        >
+        <ErrorBoundary resetKey={panel} tag={PANEL_ERROR_TAG} fallback={<PanelCrashed />}>
             <Suspense
                 fallback={
                     <>

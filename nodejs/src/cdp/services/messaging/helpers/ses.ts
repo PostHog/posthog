@@ -17,7 +17,7 @@ import {
     TRACKING_CODE_HEADER_NAME,
     trackingCodeFormatCounter,
 } from './tracking-code'
-import { sentTransactionalEmailIdentity } from './transactional-email-identity'
+import { sentCallerEmailTags, sentTransactionalEmailIdentity } from './transactional-email-identity'
 
 // Below the default, so a batch records well within the 30s heartbeat health check.
 export const SES_NOTIFICATIONS_PER_BATCH = 200
@@ -106,6 +106,7 @@ export const SES_LINK_INDEX_TAG = 'phl'
 // reset token, so its events keep no subject and only each clicked link's origin. `$link_index` still
 // tells the links apart.
 export const SES_SENSITIVE_TAG = 'ph_sensitive'
+export const SES_MESSAGE_ID_TAG = 'ph_msg'
 
 // SES message tag set at send time on transactional emails, the only emails whose status is recorded,
 // and echoed back on every event for that message. SES allows only ASCII letters, digits, underscores
@@ -679,7 +680,11 @@ export class SesWebhookHandler extends SnsEnvelopeVerifier {
                     $email_message_id: rec.mail.messageId,
                     ...(isSensitive ? {} : { $email_subject: rec.mail.commonHeaders?.subject }),
                     ...(isTransactionalMail(rec.mail)
-                        ? { $email_transactional: true, ...sentTransactionalEmailIdentity(rec.mail.tags) }
+                        ? {
+                              $email_transactional: true,
+                              ...sentTransactionalEmailIdentity(rec.mail.tags),
+                              ...sentCallerEmailTags(rec.mail.tags),
+                          }
                         : {}),
                 }
 

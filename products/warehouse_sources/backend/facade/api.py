@@ -96,7 +96,7 @@ __all__ = [
     "get_source",
     "list_sources",
     "list_source_health",
-    "mask_source_errors",
+    "redact_source_error_messages",
     "list_revenue_sources",
     "list_revenue_source_settings",
     "get_schema",
@@ -349,7 +349,7 @@ def list_source_health(team_id: int) -> list[contracts.ExternalDataSourceHealth]
     ):
         active_schemas_by_source[schema.source_id].append(schema)
     source_rows = list(rows)
-    errors = mask_source_errors(team_id, [(row["id"], row["latest_error"]) for row in source_rows])
+    errors = redact_source_error_messages(team_id, [(row["id"], row["latest_error"]) for row in source_rows])
     return [
         contracts.ExternalDataSourceHealth(
             source_type=row["source_type"],
@@ -363,23 +363,24 @@ def list_source_health(team_id: int) -> list[contracts.ExternalDataSourceHealth]
     ]
 
 
-def mask_source_errors(team_id: int, errors: Sequence[tuple[UUID, str | None]]) -> list[str | None]:
-    """Each `(source_id, error)` error with its source's stored secrets and common credential patterns masked.
+def redact_source_error_messages(team_id: int, messages: Sequence[tuple[UUID, str | None]]) -> list[str | None]:
+    """Mask credentials in error messages, each paired with the id of the source that raised it.
 
-    An error whose source's inputs can't be read becomes `UNMASKABLE_SOURCE_ERROR`, since its secrets are unknown.
+    The result keeps the input order. A message of a source whose credentials cannot be read is replaced
+    whole, since it cannot be masked. The stored secrets of each source load once for all of its messages.
     """
     from products.warehouse_sources.backend.logic.source_secrets import (  # noqa: PLC0415
         redact_error_message,
         source_secret_values_by_source,
     )
 
-    failing_source_ids = {source_id for source_id, error in errors if error}
-    secrets = source_secret_values_by_source(
-        _ExternalDataSource.objects.filter(team_id=team_id, id__in=failing_source_ids)
-    )
+    source_ids = {source_id for source_id, message in messages if message}
+    secrets = source_secret_values_by_source(_ExternalDataSource.objects.filter(team_id=team_id, id__in=source_ids))
     return [
-        redact_error_message(error, secrets[source_id]) if source_id in secrets else error and UNMASKABLE_SOURCE_ERROR
-        for source_id, error in errors
+        redact_error_message(message, secrets[source_id])
+        if source_id in secrets
+        else message and UNMASKABLE_SOURCE_ERROR
+        for source_id, message in messages
     ]
 
 

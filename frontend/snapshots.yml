@@ -2644,10 +2644,6 @@ snapshots:
         hash: v1.k794b7964.6fb2d5feff1fa62c3ed888268602b4eb017f75d33178538542ee4a6d28072fc3.tHRCmCQubhMPmffxXOGXE0jpd1kSvcnGMay-GOjl-J0
     components-product-empty-state--product-introduction--light:
         hash: v1.k794b7964.80a94ce3b72b30fc78f17c3df97f60b02513da190f16b10b785ddc6410e29610.4XhHHGq7prdUMyvvHE7cOA3EgP4Ia_lrdFQCDxvt470
-    components-product-empty-state--product-tours-needs-setup--dark:
-        hash: v1.k794b7964.02fe8679003a9244b40ba91604dac96a35b92ff2bfcd9107876eb0979b360e3e.mu4_7tWLakBe6_SV2yoD1TdtKFWEu3LwiBfkcAxM0xU
-    components-product-empty-state--product-tours-needs-setup--light:
-        hash: v1.k794b7964.d27489bf38ccef6ee9acf481525b75f8788461619de2f59cef2808ee7a129cc3.YNswH85tui0FuNDL0f3pq_HS_5yKBNXu-72kufRXM7o
     components-product-empty-state--pulse-needs-setup--dark:
         hash: v1.k794b7964.bd2d483068c315b50470af80852f8f62ce8555992ae68e1001202e8e81dcac78.Y9erf8kVRfgMPhVGKX_GzF_Z883Qbexj_oj0C3wum6I
     components-product-empty-state--pulse-needs-setup--light:
@@ -11559,9 +11555,9 @@ snapshots:
     scenes-app-data-warehouse-query-index-usage-fix-actions--report-still-catching-up--wide--light:
         hash: v1.k794b7964.0c5a2526511088eca0ef17402714414283b393d4ca94fb375a3f63f32e13999a.Am5ahhnXBQ0aZ3GyFwRzL_3wes-0XTj4uS5pw4WAJCY
     scenes-app-data-warehouse-rename-view-modal--with-known-references--dark:
-        hash: v1.k794b7964.eb22a575000714f6695e91cbeac695e1999232d8b628cf059cff3cff6f3ebb9b.Jg5TpsINiav24GVDoQ2Ra4XIKWet2w8bbw3wLEAKdzk
+        hash: v1.k794b7964.d15eb4de4451f037e2069bdd7cc8b71cdc1bf12d4b10ad3aca5e84bfb94af17c.qohAiXg0nO2XdWsUsaZ76Iepj_ePpaUTNKmGdr7oLTk
     scenes-app-data-warehouse-rename-view-modal--with-known-references--light:
-        hash: v1.k794b7964.e677d5b5fc832a7c6799a9b514e4f202ed8d272235aec67c32c73901f02afe34.zRrN3Lp3uzPAXR5PsGfjWMvVwCk6TYEUqFEz6JaTdWY
+        hash: v1.k794b7964.169ff7b7d2ea2341a6a06c0ddabd914611ae4d2f9646e454f91e18f76a5fa79e.SU8VsNc9eoTOgbDTS8NuxnuM3qZ7b3stlVHlrukBlFw
     scenes-app-data-warehouse-settings-api-version-deprecation-banner--with-sunset-date--dark:
         hash: v1.k794b7964.5a4d9d3ac30fd4e7a83925bb77a89685f5ad1b95e44431dc87696251acd62941.STCVyoJPmpKL8izqztWRz12VuY1AJPSbVh74dSG4k4U
     scenes-app-data-warehouse-settings-api-version-deprecation-banner--with-sunset-date--light:
@@ -11706,14 +11702,6 @@ snapshots:
         hash: v1.k794b7964.830f8d33641c75dbfeaede4bd29c0edc58f40cdd916677f0baac85ef593ea194.qMsZ5-qJcWXPxpWgXzritzZko4lZ0ep9US04_k4nT0s
     scenes-app-data-warehouse-sql-editor--edited-insight--light:
         hash: v1.k794b7964.52d8d9f10372af496b6f127a057cb3f1e80ba3d19e16de9269348be20c207511.AnbKMhD6dlUGObYwkXctGBn_fENXWGG9a1S88DZmDZw
-    scenes-app-data-warehouse-sql-editor--edited-insight-legacy-save-menu--dark:
-        hash: v1.k794b7964.4cb9f8b5a5bd702f165e7e4c15bfd3198f7f913ff7adca8ed8bc945bad74a940.xBg2NpOcIc3JPHuMYX1dhxZhxV5VKDVstoorCmwtbSk
-    scenes-app-data-warehouse-sql-editor--edited-insight-legacy-save-menu--light:
-        hash: v1.k794b7964.acc752ae40c7581a4138471fd3281a6600444071040b9e633b4b109db7503ca6.9bF3axgq_ofM_ORcBHVmhIWlv32SVZjZEtmL5ALdt4g
-    scenes-app-data-warehouse-sql-editor--edited-insight-legacy-save-menu-quill--dark:
-        hash: v1.k794b7964.50d2f9f0446a1c8e1dc3e205096b0ddbebf6e7330882fbec6939f71de0fc8e87.WIDJL1niYVToT3SeKZRWy2wVaFpoMg5MiH8qIULKv74
-    scenes-app-data-warehouse-sql-editor--edited-insight-legacy-save-menu-quill--light:
-        hash: v1.k794b7964.516ff9de89d5a4aa238f72c0e41ab413d788b76dbeeb2288c7b2d9bce6e84bf4.Ga0vILDuytZHo4diUYSc2F4lrb-2dQTHdckAZISakWw
     scenes-app-data-warehouse-sql-editor--edited-insight-save-as-flow--dark:
         hash: v1.k794b7964.21fbd099a1f9bd5138bfcd6bbd9ea63fc36731e250ddc6f3e650f90893b690da.uEd_R1vnWbOBHEgkN61o8m6LplI4XkzbDmZUV9VhDAU
     scenes-app-data-warehouse-sql-editor--edited-insight-save-as-flow--light:
