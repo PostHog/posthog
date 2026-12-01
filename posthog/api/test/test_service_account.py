@@ -19,6 +19,23 @@ from posthog.service_accounts.emails import generated_service_account_email
 from products.access_control.backend.models.access_control import AccessControl
 from products.access_control.backend.models.role import Role, RoleMembership
 
+NEW_KEY: dict[str, object] = {"label": "Terraform", "scopes": ["insight:read"]}
+# name -> (HTTP method, path below the service accounts list, body)
+ACCOUNT_REQUESTS: dict[str, tuple[str, str, dict[str, object]]] = {
+    "list": ("get", "", {}),
+    "create": ("post", "", {"name": "Changed"}),
+    "retrieve": ("get", "{account}/", {}),
+    "rename": ("patch", "{account}/", {"name": "Changed"}),
+    "list_keys": ("get", "{account}/api_keys/", {}),
+    "create_key": ("post", "{account}/api_keys/", NEW_KEY),
+}
+KEY_REQUESTS: dict[str, tuple[str, str, dict[str, object]]] = {
+    "create": ("post", "{account}/api_keys/", NEW_KEY),
+    "edit": ("patch", "{account}/api_keys/{key}/", {"label": "Changed"}),
+    "delete": ("delete", "{account}/api_keys/{key}/", {}),
+    "roll": ("post", "{account}/api_keys/{key}/roll/", {}),
+}
+
 
 class TestServiceAccountAPI(APIBaseTest):
     def setUp(self) -> None:
@@ -31,6 +48,17 @@ class TestServiceAccountAPI(APIBaseTest):
         self.flag = self.enterContext(
             patch("posthog.api.service_account.posthoganalytics.feature_enabled", return_value=True)
         )
+
+    def send(
+        self,
+        spec: tuple[str, str, dict[str, object]],
+        account: User | None = None,
+        key: PersonalAPIKey | None = None,
+        **extra,
+    ):
+        method, path, body = spec
+        url = self.url + path.format(account=(account or self.account).uuid, key=key.id if key else "")
+        return getattr(self.client, method)(url, body, format="json", **extra)
 
     def test_create_generates_identity_and_member_access(self) -> None:
         role = Role.objects.create(organization=self.organization, name="Default role")
@@ -87,16 +115,10 @@ class TestServiceAccountAPI(APIBaseTest):
         assert self.client.patch(f"{self.url}{self.account.uuid}/", {"name": "Renamed"}).status_code == 200
         assert self.client.post(self.url, {"name": "New bot"}).status_code == 201
 
-    @parameterized.expand(["get", "post", "retrieve", "patch", "api_keys", "create_api_key"])
-    def test_members_cannot_manage_accounts(self, method: str) -> None:
+    @parameterized.expand(ACCOUNT_REQUESTS.items())
+    def test_members_cannot_manage_accounts(self, _name: str, spec: tuple[str, str, dict[str, object]]) -> None:
         self.organization.memberships.filter(user=self.user).update(level=OrganizationMembership.Level.MEMBER)
-        url = self.url if method in ("get", "post") else f"{self.url}{self.account.uuid}/"
-        if method in ("api_keys", "create_api_key"):
-            url += "api_keys/"
-        response = getattr(
-            self.client,
-            "get" if method in ("retrieve", "api_keys") else "post" if method == "create_api_key" else method,
-        )(url, {"label": "Test", "scopes": ["insight:read"]} if method == "create_api_key" else {"name": "Changed"})
+        response = self.send(spec)
         assert response.status_code == 403
         self.account.refresh_from_db()
         assert self.account.first_name == "Deploy"
@@ -110,28 +132,18 @@ class TestServiceAccountAPI(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("human", "get"),
-            ("human", "patch"),
-            ("other_org", "get"),
-            ("other_org", "patch"),
-            ("human", "api_keys"),
-            ("other_org", "api_keys"),
-            ("human", "create_api_key"),
-            ("other_org", "create_api_key"),
+            (target, name)
+            for target in ("human", "other_org")
+            for name in ("retrieve", "rename", "list_keys", "create_key")
         ]
     )
-    def test_rejects_targets_outside_service_accounts_in_this_organization(self, target: str, method: str) -> None:
+    def test_rejects_targets_outside_service_accounts_in_this_organization(self, target: str, name: str) -> None:
         if target == "human":
             user = self.user
         else:
             other_org = Organization.objects.create(name="Other organization")
             user = User.objects.create_and_join(other_org, "other@example.com", None, type=UserType.SERVICE_ACCOUNT)
-        url = f"{self.url}{user.uuid}/"
-        if method in ("api_keys", "create_api_key"):
-            url += "api_keys/"
-        response = getattr(
-            self.client, "get" if method == "api_keys" else "post" if method == "create_api_key" else method
-        )(url, {"label": "Test", "scopes": ["insight:read"]} if method == "create_api_key" else {"name": "Changed"})
+        response = self.send(ACCOUNT_REQUESTS[name], account=user)
         assert response.status_code == 404
         user.refresh_from_db()
         assert user.first_name != "Changed"
@@ -368,11 +380,7 @@ class TestServiceAccountAPI(APIBaseTest):
         assert PersonalAPIKey.objects.count() == count
 
     @parameterized.expand(
-        [
-            (policy, action)
-            for policy in ("ip", "two_factor", "impersonation")
-            for action in ("create", "patch", "delete", "roll")
-        ]
+        [(policy, action) for policy in ("ip", "two_factor", "impersonation") for action in KEY_REQUESTS]
     )
     @override_settings(IS_BEHIND_PROXY=False, TRUST_ALL_PROXIES=False)
     def test_api_key_writes_enforce_admin_session_policies(self, policy: str, action: str) -> None:
@@ -392,19 +400,8 @@ class TestServiceAccountAPI(APIBaseTest):
             session["loginas_from_user"] = str(self.user.id)
             session.save()
         key = PersonalAPIKey.objects.create(user=self.account, label="Original", scopes=["insight:read"])
-        url = f"{self.url}{self.account.uuid}/api_keys/"
-        if action != "create":
-            url += f"{key.id}/" + ("roll/" if action == "roll" else "")
         count = PersonalAPIKey.objects.count()
-        response = getattr(self.client, "post" if action in ("create", "roll") else action)(
-            url,
-            {
-                "label": "Terraform",
-                "scopes": ["insight:read"],
-            },
-            format="json",
-            REMOTE_ADDR="198.51.100.7",
-        )
+        response = self.send(KEY_REQUESTS[action], key=key, REMOTE_ADDR="198.51.100.7")
         assert response.status_code == 403, response.json()
         assert PersonalAPIKey.objects.count() == count
 
@@ -453,7 +450,7 @@ class TestServiceAccountAPI(APIBaseTest):
     @parameterized.expand(
         [
             (method, actor)
-            for method in ("patch", "delete", "roll")
+            for method in ("edit", "delete", "roll")
             for actor in ("member", "token", "impersonation", "other_account", "other_org", "human")
         ]
     )
@@ -487,24 +484,18 @@ class TestServiceAccountAPI(APIBaseTest):
                 organization, "other-service@example.com", None, type=UserType.SERVICE_ACCOUNT
             )
             expected = 404
-        url = f"{self.url}{target.uuid}/api_keys/{key.id}/" + ("roll/" if method == "roll" else "")
-        response = getattr(self.client, "post" if method == "roll" else method)(
-            url, {"label": "Changed"} if method == "patch" else {}, format="json"
-        )
+        response = self.send(KEY_REQUESTS[method], account=target, key=key)
         assert response.status_code == expected, response.content
         key.refresh_from_db()
         assert key.label == "Original"
         assert key.last_rolled_at is None
 
-    @parameterized.expand([("patch", 200), ("delete", 204), ("roll", 400)])
+    @parameterized.expand([("edit", 200), ("delete", 204), ("roll", 400)])
     def test_disabled_accounts_allow_key_cleanup_but_not_rotation(self, method: str, expected: int) -> None:
         self.account.is_active = False
         self.account.save(update_fields=["is_active"])
         key = PersonalAPIKey.objects.create(user=self.account, label="Original", scopes=["insight:read"])
-        url = f"{self.url}{self.account.uuid}/api_keys/{key.id}/" + ("roll/" if method == "roll" else "")
-        response = getattr(self.client, "post" if method == "roll" else method)(
-            url, {"label": "Renamed"} if method == "patch" else {}, format="json"
-        )
+        response = self.send(KEY_REQUESTS[method], key=key)
         assert response.status_code == expected, response.content
 
     def test_key_edits_keep_a_passed_expiry_and_drop_retired_scopes(self) -> None:
