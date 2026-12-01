@@ -185,6 +185,16 @@ TEAM_ID_FILTER_PATTERNS: dict[str, str | tuple[str, ...]] = {
         "system___platform_logs_alert_instances.team_id",
         "system___platform_logs_alerts.team_id",
     ),
+    # Checks read from ClickHouse, kept to the alerts in the guarded platform table and joined to it for the public id
+    "alert_checks": (
+        "platform_alert_events.team_id",
+        "system___platform_insight_alerts.team_id",
+        "c.team_id",
+    ),
+    "_platform_insight_alert_events": (
+        "platform_alert_events.team_id",
+        "system___platform_insight_alerts.team_id",
+    ),
     "ingestion_warnings": "ingestion_warnings.team_id",  # ClickHouse-native table, no system__ prefix
     "teams": "system__teams.id",  # team_id is aliased to id column
     # Junction tables without team_id; isolation is enforced via an account_id IN system.accounts predicate
@@ -269,6 +279,9 @@ class TestSystemTablesTeamScoping(BaseTest):
             "_logs_alert_rows",
             "_platform_logs_alerts",
             "_platform_logs_alert_instances",
+            # ClickHouse-backed check history of the platform's insight alerts; covered by TestSystemAlertTablesReadPlatform.
+            "alert_checks",
+            "_platform_insight_alert_events",
         }
 
         untested = all_tables - tested_tables - excluded_tables
@@ -1460,6 +1473,7 @@ class TestSystemAlertTablesAccess(BaseTest):
     @parameterized.expand(
         [
             ("alerts", "alert:read", "alert"),
+            ("alert_checks", "alert:read", "alert"),
             ("logs_alerts", "logs:read", "logs"),
         ]
     )
@@ -1477,10 +1491,10 @@ class TestSystemAlertTablesAccess(BaseTest):
         assert "insights" in denied
         database = Database.create_for(team=self.team, user=ProjectSecretAPIKeyUser(psak))
         context = HogQLContext(team_id=self.team.pk, enable_select_queries=True, database=database)
-        prepare_and_print_ast(parse_select(f"SELECT id FROM system.{table_name}"), context, dialect="clickhouse")
+        prepare_and_print_ast(parse_select(f"SELECT count() FROM system.{table_name}"), context, dialect="clickhouse")
 
         resources = queried_access_controlled_resources(
-            HogQLQuery(query=f"SELECT id FROM system.{table_name}"), self.team
+            HogQLQuery(query=f"SELECT count() FROM system.{table_name}"), self.team
         )
         assert resources is not None and resource in resources
 
@@ -1610,6 +1624,74 @@ class TestSystemAlertTablesReadPlatform(NonAtomicBaseTest):
             str(moved.id): ("copy name", 7, "errored", 1),
             str(native): ("native alert", 7, "not_firing", 1),
         }
+
+    def test_alert_checks_shows_the_checks_of_readable_platform_insight_alerts_under_their_public_id(self):
+        insight = Insight.objects.create(team=self.team, name="watched")
+        source = {"source_kind": "insight", "source_config": {"insight_id": insight.id}}
+        moved = AlertConfiguration.objects.create(team=self.team, insight=insight, name="moved", owner="platform")
+        copy = self._copy(moved.id, check_interval_minutes=60, owner="platform", **source)
+        native = self._platform_alert(check_interval_minutes=60, owner="platform", **source)
+        own = AlertConfiguration.objects.create(team=self.team, insight=insight, name="own")
+        shadow = self._copy(own.id, check_interval_minutes=60, owner="source", **source)
+        logs = self._platform_alert(
+            check_interval_minutes=5, owner="platform", source_kind="logs", source_config={"filters": {}}
+        )
+        hidden = Insight.objects.create(team=self.team, name="denied")
+        denied = self._platform_alert(
+            check_interval_minutes=60, owner="platform", source_kind="insight", source_config={"insight_id": hidden.id}
+        )
+
+        now = timezone.now()
+        fired = {"previous_state": "not_firing", "state": "firing", "value": 120.0}
+        alerts_platform_testing.record_check(
+            copy, team_id=self.team.pk, at=now - timedelta(hours=2), source_detail={"breaches": ["above 100"]}, **fired
+        )
+        alerts_platform_testing.record_check(
+            native,
+            team_id=self.team.pk,
+            at=now - timedelta(hours=1),
+            previous_state="firing",
+            state="errored",
+            error_message="query failed",
+        )
+        for unread in (shadow, logs, denied):
+            alerts_platform_testing.record_check(unread, team_id=self.team.pk, at=now - timedelta(hours=1), **fired)
+
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+        ]
+        self.organization.save()
+        self.organization_membership.level = OrganizationMembership.Level.MEMBER
+        self.organization_membership.save()
+        AccessControl.objects.create(
+            team=self.team,
+            resource="insight",
+            resource_id=str(hidden.id),
+            access_level="none",
+            organization_member=self.organization_membership,
+        )
+
+        checks = execute_hogql_query(
+            """
+            SELECT a.id, c.previous_state, c.state, c.value, c.error_message, c.breaches
+            FROM system.alert_checks AS c
+            INNER JOIN system.alerts AS a ON a.id = c.alert_id
+            ORDER BY c.checked_at
+            """,
+            team=self.team,
+            user=self.user,
+        ).results
+        raw = execute_hogql_query(
+            "SELECT DISTINCT toString(configuration_id) FROM system._platform_insight_alert_events",
+            team=self.team,
+            user=self.user,
+        ).results
+
+        assert checks == [
+            (str(moved.id), "not_firing", "firing", 120.0, "", ["above 100"]),
+            (str(native), "firing", "errored", None, "query failed", []),
+        ]
+        assert {row[0] for row in raw} == {str(copy), str(native)}
 
 
 class TestDataWarehouseSourcesLiveQueryability(BaseTest):

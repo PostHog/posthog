@@ -668,6 +668,147 @@ alerts: _InsightAlertsTable = _InsightAlertsTable(
     },
 )
 
+
+class _PlatformInsightAlertEventsTable(Table):
+    """The check history of the insight alerts in `system._platform_insight_alerts`, from the alerts platform's
+    ClickHouse table. That table carries the scope gate and the insight read gate, and the predicate keeps only
+    its alerts, so a reader without either gets no rows or an error rather than every check of the team."""
+
+    def get_predicates(self, context: Optional[HogQLContext] = None) -> list[Expr]:
+        # `configuration_id` is the second column of the sort key, so the IN prunes the read.
+        return [parse_expr("configuration_id IN (SELECT id FROM system._platform_insight_alerts)")]
+
+    def to_printed_clickhouse(self, context: HogQLContext) -> str:
+        return "platform_alert_events"
+
+    def to_printed_hogql(self) -> str:
+        return "_platform_insight_alert_events"
+
+
+# The labels, the group's key and the raw source detail stay out, because they hold raw breakdown values.
+platform_insight_alert_events: _PlatformInsightAlertEventsTable = _PlatformInsightAlertEventsTable(
+    description="Internal table of the check history of insight alerts the alerts platform holds; not for direct querying, use `system.alert_checks`.",
+    fields={
+        "team_id": IntegerDatabaseField(name="team_id", nullable=False, hidden=True),
+        "configuration_id": UUIDDatabaseField(name="configuration_id", nullable=False),
+        "alert_id": UUIDDatabaseField(name="alert_id", nullable=False),
+        "evaluation_key": StringDatabaseField(name="evaluation_key", nullable=False),
+        "kind": StringDatabaseField(name="kind", nullable=False),
+        "previous_state": StringDatabaseField(name="previous_state", nullable=False),
+        "state": StringDatabaseField(name="state", nullable=False),
+        "episode_started_at": DateTimeDatabaseField(name="episode_started_at"),
+        "value": FloatDatabaseField(name="value"),
+        "query_duration_ms": IntegerDatabaseField(name="query_duration_ms"),
+        "error_message": StringDatabaseField(name="error_message", nullable=False),
+        "consecutive_failures": IntegerDatabaseField(name="consecutive_failures", nullable=False),
+        "muted_notification": StringDatabaseField(name="muted_notification", nullable=False),
+        "occurred_at": DateTimeDatabaseField(name="occurred_at", nullable=False),
+        "source_detail": StringDatabaseField(name="source_detail", nullable=False, hidden=True),
+    },
+)
+
+# The history table has no unique key, so a retried insert can leave two copies of one check. The inner read keeps one
+# row per `(configuration_id, alert_id, evaluation_key)`, the key the platform's own reads deduplicate on. A row with
+# the nil `alert_id` belongs to the whole check rather than to a group, as `CONFIGURATION_ROW_ALERT_ID` defines it.
+_ALERT_CHECKS_SELECT = """
+    SELECT
+        toString(coalesce(c.legacy_configuration_id, c.id)) AS alert_id,
+        if(
+            JSONExtractString(c.grouping, 'mode') = 'single' OR e.alert_id = toUUID('00000000-0000-0000-0000-000000000000'),
+            NULL,
+            toString(e.alert_id)
+        ) AS group_id,
+        e.occurred_at AS checked_at,
+        e.previous_state AS previous_state,
+        e.state AS state,
+        e.episode_started_at AS episode_started_at,
+        e.value AS value,
+        e.error_message AS error_message,
+        e.consecutive_failures AS consecutive_failures,
+        e.muted_notification AS muted_notification,
+        e.query_duration_ms AS query_duration_ms,
+        JSONExtract(e.source_detail, 'triggered_dates', 'Array(String)') AS triggered_dates,
+        JSONExtract(e.source_detail, 'breaches', 'Array(String)') AS breaches
+    FROM (
+        SELECT
+            configuration_id, alert_id, occurred_at, previous_state, state, episode_started_at, value, error_message,
+            consecutive_failures, muted_notification, query_duration_ms, source_detail
+        FROM system._platform_insight_alert_events
+        WHERE kind IN {check_kinds}
+        LIMIT 1 BY configuration_id, alert_id, evaluation_key
+    ) AS e
+    INNER JOIN system._platform_insight_alerts AS c ON c.id = e.configuration_id
+"""
+
+
+class _AlertChecksTable(ScopedLazyTable):
+    def lazy_select(
+        self, table_to_add: LazyTableToAdd, context: HogQLContext, node: ast.SelectQuery
+    ) -> ast.SelectQuery | ast.SelectSetQuery:
+        from products.alerts_platform.backend.facade.api import check_kinds  # noqa: PLC0415
+
+        return parse_select(_ALERT_CHECKS_SELECT, placeholders={"check_kinds": ast.Constant(value=list(check_kinds()))})
+
+    def to_printed_clickhouse(self, context: HogQLContext) -> str:
+        return "alert_checks"
+
+    def to_printed_hogql(self) -> str:
+        return "alert_checks"
+
+
+alert_checks: _AlertChecksTable = _AlertChecksTable(
+    access_scope="alert",
+    description=(
+        "Check history of insight alerts; one row per check, or one per group per check for an alert that groups "
+        "by breakdown. Only alerts the alerts platform evaluates have rows here: an alert its own stack still "
+        "evaluates returns none. Checks are kept for 90 days."
+    ),
+    fields={
+        "alert_id": StringDatabaseField(name="alert_id", description="Alert the check belongs to; joins to alerts.id."),
+        "group_id": StringDatabaseField(
+            name="group_id",
+            nullable=True,
+            description="Id of the breakdown group this row is for, in an alert that groups by breakdown; NULL for a row about the whole alert.",
+        ),
+        "checked_at": DateTimeDatabaseField(name="checked_at", description="When the check ran."),
+        "previous_state": StringDatabaseField(
+            name="previous_state",
+            description="State before the check: 'not_firing', 'firing', 'errored', 'snoozed' or 'broken'.",
+        ),
+        "state": StringDatabaseField(
+            name="state",
+            description="State after the check, with the same values as previous_state. The check changed the state when the two differ.",
+        ),
+        "episode_started_at": DateTimeDatabaseField(
+            name="episode_started_at",
+            nullable=True,
+            description="Start of the firing this check concerns; on the check that resolved it, the firing it ended. NULL for a check that concerns no firing.",
+        ),
+        "value": FloatDatabaseField(
+            name="value", nullable=True, description="Value the check compared against the condition."
+        ),
+        "error_message": StringDatabaseField(
+            name="error_message", description="Why the check failed; empty for a check that succeeded."
+        ),
+        "consecutive_failures": IntegerDatabaseField(
+            name="consecutive_failures", description="Failed checks in a row up to and including this one."
+        ),
+        "muted_notification": StringDatabaseField(
+            name="muted_notification",
+            description="Notification that a snooze or cooldown held back on this check; empty when none was held back.",
+        ),
+        "query_duration_ms": IntegerDatabaseField(
+            name="query_duration_ms", nullable=True, description="How long the insight query took, in milliseconds."
+        ),
+        "triggered_dates": StringArrayDatabaseField(
+            name="triggered_dates", description="Dates of the insight points an anomaly detector flagged on this check."
+        ),
+        "breaches": StringArrayDatabaseField(
+            name="breaches", description="Descriptions of the threshold breaches this check found."
+        ),
+    },
+)
+
 cohort_calculation_history: PostgresTable = PostgresTable(
     name="cohort_calculation_history",
     postgres_table_name="posthog_cohortcalculationhistory",
@@ -5147,6 +5288,10 @@ class SystemTables(TableNode):
         ),
         "_platform_insight_alert_instances": TableNode(
             name="_platform_insight_alert_instances", table=platform_insight_alert_instances, hidden=True
+        ),
+        "alert_checks": TableNode(name="alert_checks", table=alert_checks),
+        "_platform_insight_alert_events": TableNode(
+            name="_platform_insight_alert_events", table=platform_insight_alert_events, hidden=True
         ),
         "annotations": TableNode(name="annotations", table=annotations),
         "batch_export_backfills": TableNode(name="batch_export_backfills", table=batch_export_backfills),
