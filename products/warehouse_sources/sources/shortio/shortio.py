@@ -12,6 +12,7 @@ from products.warehouse_sources.sources.sdk import (
     ResumableSourceManager,
     SinglePagePaginator,
     SourceResponse,
+    format_datetime,
     frozen,
     make_tracked_session,
     rest_api_resources,
@@ -29,8 +30,9 @@ TOP_LIMIT = 100
 TOP_DIMENSIONS = ("country", "city", "browser", "os", "refhost", "social", "utm_source", "utm_medium", "utm_campaign")
 # A link has one path, so path rankings only apply to a whole domain.
 DOMAIN_TOP_DIMENSIONS = ("path", *TOP_DIMENSIONS)
-# Raw clicks ignore the beforeDate cursor under the "total" period, so pagination asks for a custom
-# period that starts before any Short.io domain existed.
+# Short.io's docs do not say when raw clicks honour the beforeDate cursor. A third-party client
+# observed that "total" ignores it and that a custom period with ISO millisecond dates honours it,
+# so pagination asks for a custom period that starts before any Short.io domain existed.
 CLICKS_START_DATE = "2010-01-01T00:00:00.000Z"
 
 
@@ -68,7 +70,7 @@ class LastClicksPaginator(StatisticsPaginator):
         self.limit = 30
 
     def init_request(self, request: Request) -> None:
-        end_date = datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+        end_date = format_datetime(datetime.now(UTC), "iso_z_millis")
         request.json = {"period": "custom", "startDate": CLICKS_START_DATE, "endDate": end_date, "tz": "UTC"}
         self.update_request(request)
 
