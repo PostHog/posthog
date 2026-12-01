@@ -1065,6 +1065,7 @@ def build_sandbox_credentials(ctx: "TaskProcessingContext") -> list[SandboxCrede
     if (
         ctx.has_github_credentials
         or ctx.github_api_read_access_requested
+        or ctx.github_read_access
         or ctx.agent_egress_git_reads
         or (ctx.state or {}).get("agent_egress_git_reads") is True
     ):
