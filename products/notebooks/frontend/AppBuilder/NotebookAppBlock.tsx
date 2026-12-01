@@ -18,6 +18,8 @@ import { canOpenFunnelActors } from 'scenes/trends/persons-modal/canOpenFunnelAc
 
 import { NodeKind } from '~/queries/schema/schema-general'
 
+import { NotebookAppDateRange } from 'products/notebooks/frontend/AppBuilder/NotebookAppDateRange'
+
 import type { NotebookAppBlockApi } from '../generated/api.schemas'
 import { notebookFunnel } from './launchReview'
 import { NotebookAppInput } from './NotebookAppInput'
@@ -118,6 +120,16 @@ export function NotebookAppBlock({
                 columns={lists}
                 disabled={!canInteract}
                 onApply={onInput}
+            />
+        )
+    }
+    if (block.kind === 'input' && block.input_kind === 'date_range') {
+        return (
+            <NotebookAppDateRange
+                block={block}
+                variables={variables}
+                disabled={!canInteract}
+                onChange={(name, value) => onInput({ [name]: value })}
             />
         )
     }

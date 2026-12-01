@@ -29,6 +29,7 @@ class AppBlockSource:
     input_kind: str = ""
     table_columns: list[str] = field(default_factory=list)
     option_column: str = ""
+    end_variable: str = ""
 
     @property
     def needs_query_choices(self) -> bool:

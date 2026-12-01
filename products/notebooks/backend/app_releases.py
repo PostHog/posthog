@@ -20,6 +20,7 @@ from products.notebooks.backend.sql_v2_state import (
 from products.notebooks.backend.sql_v2_variables import (
     NotebookVariable,
     build_notebook_variables,
+    notebook_date_range_is_reversed,
     python_variable_bindings,
     substitute_duckdb_variables,
 )
@@ -110,7 +111,7 @@ def review_sources(notebook: Notebook, markdown: str, blocks: list[AppBlockSourc
                 for node_id in widget_sources.keys() - displayed
             ),
         ]
-    variables = {variable["name"]: variable.get("type") for variable in notebook.variables or []}
+    variables = {variable["name"]: variable for variable in notebook.variables or []}
     result_ids = {
         block.node_id
         for block in blocks
@@ -125,8 +126,17 @@ def review_sources(notebook: Notebook, markdown: str, blocks: list[AppBlockSourc
         if block.kind == "input" and block.variable not in variables:
             problems.append(f"{name}: choose an existing notebook variable.")
         if block.kind == "input" and block.input_kind == "table":
-            if any(variables.get(column) != "list" for column in [block.variable, *block.table_columns]):
+            if any(
+                variables.get(column, {}).get("type") != "list" for column in [block.variable, *block.table_columns]
+            ):
                 problems.append(f"{name}: bind each table column to a list variable.")
+        if block.kind == "input" and block.input_kind == "date_range":
+            start = variables.get(block.variable, {})
+            end = variables.get(block.end_variable, {})
+            if start.get("type") != "date" or end.get("type") != "date" or block.variable == block.end_variable:
+                problems.append(f"{name}: choose two different date variables.")
+            elif notebook_date_range_is_reversed(start.get("value"), end.get("value")):
+                problems.append(f"{name}: the start date must be on or before the end date.")
         if block.kind != "cell" and not block.needs_query_choices:
             continue
         node_id = block.node_id
