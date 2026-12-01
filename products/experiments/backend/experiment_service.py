@@ -2972,7 +2972,7 @@ class ExperimentService:
                 experiment.save(update_fields=["repository"])
 
             plan = cleanup_plan(conclusion, experiment.feature_flag.variants or [])
-            title, description = build_cleanup_prompt(experiment, flag_key, plan, self._cleanup_pr_assignee_login())
+            prompt = build_cleanup_prompt(experiment, flag_key, plan, self._cleanup_pr_assignee_login())
             team = experiment.team
             user_id = self.user.id
             experiment_id = experiment.id
@@ -2981,8 +2981,8 @@ class ExperimentService:
                 try:
                     created = tasks_facade.create_and_run_task(
                         team=team,
-                        title=title,
-                        description=description,
+                        title=prompt.title,
+                        description=prompt.description,
                         profile=CLEANUP,
                         user_id=user_id,
                         repository=repository,

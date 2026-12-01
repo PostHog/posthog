@@ -40,10 +40,10 @@ _GITHUB_REF_RE = re.compile(r"^[A-Za-z0-9._\-/]+$")
 
 _GITHUB_COMMIT_SHA_RE = re.compile(r"^[0-9a-fA-F]{7,40}$")
 
+# GitHub's own login rule: alphanumerics and single hyphens, never leading or trailing. Keeps a
+# crafted login out of the collaborator-permission URL path.
 GITHUB_ASSIGNEES_CACHE_TTL_SECONDS = 5 * 60
 
-# GitHub's own login rule: alphanumerics and single hyphens, never leading or trailing. Keeps a
-# crafted login out of URL paths and out of commands an agent runs.
 GITHUB_LOGIN_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}$")
 
 # Upper bound on the diff text we return, to keep a pathological diff (generated/vendored

@@ -242,7 +242,6 @@ class TestExperimentCleanupPr(APIBaseTest):
             # (name, social_auth_login, team_integration_login, expected_assign_command or None)
             ("own_github_login", "octo-dev", None, "gh pr edit --add-assignee octo-dev"),
             ("no_github_login", None, None, None),
-            # Linking an existing installation copies the installer's login onto the linker's integration.
             ("only_team_integration_login", None, "installer-dev", None),
             ("malformed_login", "octo-dev; rm -rf /", None, None),
         ]

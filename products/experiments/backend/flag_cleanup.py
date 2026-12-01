@@ -10,6 +10,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from posthog.dataclasses import frozen
+
 from products.feature_flags.backend.facade.sdk_calls import FLAG_SDK_CALLS
 
 if TYPE_CHECKING:
@@ -97,10 +99,15 @@ def cleanup_plan(conclusion: str, variants: list[dict]) -> CleanupPlan:
     )
 
 
+@frozen
+class CleanupPrompt:
+    title: str
+    description: str
+
+
 def build_cleanup_prompt(
     experiment: Experiment, flag_key: str, plan: CleanupPlan, assignee_login: str | None = None
-) -> tuple[str, str]:
-    """Return (title, description) — the task title and the agent's full instructions."""
+) -> CleanupPrompt:
     title = f"Clean up feature flag {flag_key} after experiment {experiment.id}"
     remove = ", ".join(f'"{k}"' for k in plan.remove_variants) or "(none)"
     keep_line = (
@@ -156,4 +163,4 @@ def build_cleanup_prompt(
             *assign_lines,
         ]
     )
-    return title, description
+    return CleanupPrompt(title=title, description=description)
