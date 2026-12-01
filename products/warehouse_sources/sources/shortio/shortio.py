@@ -48,6 +48,16 @@ class StatisticsPaginator(SinglePagePaginator):
         request.json = {"period": "total", "tz": "UTC", "clicksChartInterval": "day"}
 
 
+def _invalid_interval_statistics(body: Any) -> ValueError:
+    keys = (
+        sorted(key for key in body if not key.startswith("_"))[:20] if isinstance(body, dict) else type(body).__name__
+    )
+    return ValueError(
+        f"Short.io returned interval statistics in an unknown shape (body keys: {keys}). "
+        "The API response shape may have changed."
+    )
+
+
 class IntervalStatisticsPaginator(StatisticsPaginator):
     def update_state(self, response: Response, data: list[Any] | None = None) -> None:
         # The interval resources select the whole body, so a null or list body would sync no rows
@@ -154,16 +164,6 @@ def _click_rows(row: dict[str, Any]) -> list[dict[str, Any]]:
     if any(not isinstance(clicks, int | float) or isinstance(clicks, bool) for clicks in row.values()):
         raise ValueError("Short.io returned an invalid link click count")
     return [{"domain_id": domain_id, "link_id": link_id, "clicks": clicks} for link_id, clicks in row.items()]
-
-
-def _invalid_interval_statistics(body: Any) -> ValueError:
-    keys = (
-        sorted(key for key in body if not key.startswith("_"))[:20] if isinstance(body, dict) else type(body).__name__
-    )
-    return ValueError(
-        f"Short.io returned interval statistics in an unknown shape (body keys: {keys}). "
-        "The API response shape may have changed."
-    )
 
 
 def _interval_points(body: dict[str, Any]) -> list[dict[str, Any]]:

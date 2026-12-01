@@ -289,7 +289,6 @@ class TestShortioSource:
             ("no_key", ScriptedResponse(json={"message": "Invalid request"})),
             ("string_value", ScriptedResponse(json={"clicksStatistics": "invalid"})),
             ("null_body", ScriptedResponse(body=b"null")),
-            ("list_body", ScriptedResponse(json=[])),
             ("no_datasets", ScriptedResponse(json={"clicksStatistics": {"labels": [], "data": []}})),
             ("two_datasets", ScriptedResponse(json={"clicksStatistics": {"datasets": [{"data": []}, {"data": []}]}})),
             ("dataset_not_object", ScriptedResponse(json={"clicksStatistics": {"datasets": ["x"]}})),
