@@ -248,9 +248,12 @@ func (o *Operation) Forward(w http.ResponseWriter) (err error) {
 	}
 	out := o.request.Clone(ctx)
 	if out.Method == http.MethodPost {
+		// Ctx carries the earlier of the caller's deadline and the operation's own
+		// bound, so a stalled upload cannot outlive either by overwriting the socket
+		// deadline the caller set before this operation started.
 		readDeadline := o.leaseExpiresAt
-		if o.deadline.Before(readDeadline) {
-			readDeadline = o.deadline
+		if deadline, ok := ctx.Deadline(); ok && deadline.Before(readDeadline) {
+			readDeadline = deadline
 		}
 		if http.NewResponseController(w).SetReadDeadline(readDeadline) != nil {
 			return ErrUnavailable

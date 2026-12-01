@@ -90,6 +90,81 @@ func TestIncompleteUploadCannotRenewItsReadDeadline(t *testing.T) {
 	}
 }
 
+func TestUploadReadStopsAtTheCallerDeadline(t *testing.T) {
+	for _, http2 := range []bool{false, true} {
+		t.Run(fmt.Sprint(http2), func(t *testing.T) {
+			t.Parallel()
+			reg := registration()
+			reg.LeaseExpiresAt = time.Now().Add(30 * time.Second)
+			upstream := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+				t.Error("incomplete request reached the upstream")
+			}))
+			t.Cleanup(upstream.Close)
+			adapter, err := New(Config{
+				Authorize: func(*http.Request) (identity.Authorization, error) {
+					return authorization(reg), nil
+				},
+				Lookup: func(_ context.Context, request LookupRequest) (ReadGrant, error) {
+					return readGrant(request.Identity), nil
+				},
+				Transport: transport(t, upstream), LookupTimeout: time.Second, RequestTimeout: 30 * time.Second,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			result := make(chan error, 1)
+			server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				// The caller bound is shorter than both the lease and the Git timeout,
+				// so a stalled upload must stop at the caller's deadline.
+				caller, cancel := context.WithTimeout(r.Context(), time.Second)
+				defer cancel()
+				op, err := adapter.Prepare(r.WithContext(caller), authorization(reg))
+				if err == nil {
+					err = op.Forward(w)
+				}
+				result <- err
+				w.WriteHeader(http.StatusBadRequest)
+			}))
+			server.EnableHTTP2 = http2
+			server.StartTLS()
+			t.Cleanup(server.Close)
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			body, sender := io.Pipe()
+			defer body.Close()
+			defer sender.Close()
+			go func() {
+				_, _ = io.WriteString(sender, strings.Repeat("a", maxRequestBytes-1))
+				<-ctx.Done()
+				_ = sender.CloseWithError(ctx.Err())
+			}()
+			request, _ := http.NewRequestWithContext(ctx, http.MethodPost, server.URL+"/v1/git/example/repo.git/git-upload-pack", body)
+			request.ContentLength = maxRequestBytes
+			request.Header.Set("Content-Type", "application/x-git-upload-pack-request")
+			started := time.Now()
+			response, err := server.Client().Do(request)
+			elapsed := time.Since(started)
+			if response != nil {
+				response.Body.Close()
+			}
+			if errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
+				t.Fatalf("incomplete body survived its caller deadline: %v", err)
+			}
+			if elapsed >= 2*time.Second {
+				t.Fatalf("stalled upload outlasted the caller deadline: %v", elapsed)
+			}
+			select {
+			case err := <-result:
+				if !errors.Is(err, ErrInvalidRequest) {
+					t.Fatalf("stalled upload = %v; want invalid request", err)
+				}
+			case <-time.After(time.Second):
+				t.Fatal("stalled upload did not stop")
+			}
+		})
+	}
+}
+
 func TestTransferRechecksAuthority(t *testing.T) {
 	for _, scenario := range []string{"renewed", "sequential lookups", "short initial lease", "revoked", "rebound", "withdrawn", "registry unavailable", "registry stalled", "lease not renewed", "credential expired", "capability expired", "hard deadline", "hard deadline revoked", "request timeout", "client disconnected"} {
 		t.Run(scenario, func(t *testing.T) {

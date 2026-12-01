@@ -453,8 +453,9 @@ Upload-pack requests accept plain or gzip bodies, with a 4 MiB limit on both wir
 and decoded sizes. Partial-clone checkouts can request tens of thousands of blobs
 at once. The adapter buffers this bounded negotiation before forwarding
 it uncompressed. The client must finish sending the body within the initial
-authorization lease, capped by the request's hard deadline. Renewal starts after
-the body is complete. Pack responses stream without whole-response buffering.
+authorization lease, capped by the earlier of the request's hard deadline and the
+caller's deadline. Renewal starts after the body is complete. Pack responses stream
+without whole-response buffering.
 During a transfer, the proxy schedules the next run-identity and repository-grant
 check within ten seconds, or halfway through the remaining lease if sooner.
 It starts earlier when needed to leave time for both lookup budgets.
