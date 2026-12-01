@@ -704,7 +704,6 @@ describe('engineeringAnalyticsLogic', () => {
             'Jun 5 · no completed runs',
         ],
     ])('workflowFailureSeries: %s', (_label, counts, completed, failures, label) => {
-        // Midnight Jun 5 in the team timezone (UTC+2), which is still Jun 4 in UTC.
         const series = workflowFailureSeries(
             [{ bucketStart: '2026-06-04T22:00:00Z', runCount: 30, ...counts }],
             'day',

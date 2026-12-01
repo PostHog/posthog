@@ -265,8 +265,6 @@ class TestCostPerMergeSeries(SimpleTestCase):
 
     _TEAM_TZ = ZoneInfo("America/Los_Angeles")
 
-    # Each case pairs the bucket value HogQL returns (a team-local datetime, or a date for a week)
-    # with the UTC bucket start the series must carry.
     @parameterized.expand(
         [
             (
