@@ -13,6 +13,7 @@ from unittest.mock import MagicMock, patch
 from django.apps import apps
 from django.conf import settings
 from django.core import mail
+from django.test import override_settings
 from django.utils import timezone
 
 from parameterized import parameterized
@@ -21,15 +22,12 @@ from posthog.api.authentication import password_reset_token_generator
 from posthog.constants import AvailableFeature
 from posthog.models import Comment, Organization, Team, User
 from posthog.models.app_metrics2.sql import TRUNCATE_APP_METRICS2_TABLE_SQL
-from posthog.models.instance_setting import override_instance_config, set_instance_setting
 from posthog.models.messaging import MessagingRecord, get_email_hashes
 from posthog.models.organization import OrganizationMembership
 from posthog.models.organization_invite import OrganizationInvite
 from posthog.tasks.email import (
     get_members_to_notify_for_pipeline_error,
     login_from_new_device_notification,
-    send_async_migration_complete_email,
-    send_async_migration_errored_email,
     send_batch_export_run_failure,
     send_canary_email,
     send_code_based_verification,
@@ -105,6 +103,7 @@ def create_org_team_and_user(creation_date: str, email: str, ingested_event: boo
         return org, user
 
 
+@override_settings(EMAIL_HOST="fake_host", EMAIL_ENABLED=True)
 @patch("posthog.tasks.email.EmailMessage")
 class TestEmail(APIBaseTest, ClickhouseTestMixin):
     """
@@ -116,8 +115,6 @@ class TestEmail(APIBaseTest, ClickhouseTestMixin):
     @classmethod
     def setUpTestData(cls) -> None:
         super().setUpTestData()
-        set_instance_setting("EMAIL_HOST", "fake_host")
-        set_instance_setting("EMAIL_ENABLED", True)
         create_org_team_and_user("2022-01-01 00:00:00", "too_late_user@posthog.com")
         create_org_team_and_user(
             "2022-01-02 00:00:00",
@@ -1630,26 +1627,6 @@ class TestEmail(APIBaseTest, ClickhouseTestMixin):
         assert mocked_email_messages[0].send.call_count == 1
         assert mocked_email_messages[0].html_body
 
-    def test_send_async_migration_complete_email(self, MockEmailMessage: MagicMock) -> None:
-        mocked_email_messages = mock_email_messages(MockEmailMessage)
-
-        User.objects.create(email="staff-user@posthog.com", password="password", is_staff=True)
-        send_async_migration_complete_email("migration_1", "20:00")
-
-        assert len(mocked_email_messages) == 1
-        assert mocked_email_messages[0].send.call_count == 1
-        assert mocked_email_messages[0].html_body
-
-    def test_send_async_migration_errored_email(self, MockEmailMessage: MagicMock) -> None:
-        mocked_email_messages = mock_email_messages(MockEmailMessage)
-
-        User.objects.create(email="staff-user@posthog.com", password="password", is_staff=True)
-        send_async_migration_errored_email("migration_1", "20:00", "It exploded!")
-
-        assert len(mocked_email_messages) == 1
-        assert mocked_email_messages[0].send.call_count == 1
-        assert mocked_email_messages[0].html_body
-
     def test_send_hog_functions_digest_email(self, MockEmailMessage: MagicMock) -> None:
         mocked_email_messages = mock_email_messages(MockEmailMessage)
         self._create_user("inactive@example.com", is_active=False)
@@ -2681,7 +2658,7 @@ class TestEmailSendingNoticeDelivery(APIBaseTest):
         super().setUp()
         self.organization_membership.level = OrganizationMembership.Level.ADMIN
         self.organization_membership.save()
-        self.enterContext(override_instance_config("EMAIL_HOST", "localhost"))
+        self.enterContext(override_settings(EMAIL_HOST="localhost"))
 
     def delivered_to(self) -> list[str]:
         return sorted(address for message in mail.outbox for address in message.to)

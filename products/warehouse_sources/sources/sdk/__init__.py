@@ -31,7 +31,7 @@ from posthog.models.integration import (
 from posthog.models.integration.databricks import NOT_A_DATABRICKS_HOST_MESSAGE, is_databricks_workspace_host
 from posthog.schema_enums import ProductKey
 from posthog.security.postgres_hosts import SUPABASE_DIRECT_HOST_IPV4_HINT, SUPABASE_DIRECT_HOST_RE
-from posthog.security.url_validation import is_url_allowed
+from posthog.security.url_validation import UNRESOLVED_HOST_REASON, is_url_allowed
 from posthog.temporal.common.client import connect
 from posthog.temporal.common.errors import NonReportableError
 from posthog.temporal.common.shutdown import WorkerShuttingDownError
@@ -254,11 +254,6 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.obj
     parse_gcs_url,
     parse_r2_url,
     parse_s3_url,
-)
-from products.warehouse_sources.backend.temporal.data_imports.sources.common.object_store.self_managed import (
-    SelfManagedCredential,
-    SelfManagedLocation,
-    UnmappableTableError,
 )
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.object_store.source_base import (
     ObjectStorageSource,
@@ -570,8 +565,6 @@ __all__ = [
     "SUPABASE_DIRECT_HOST_RE",
     "SafeSQL",
     "SelectQueryBuilder",
-    "SelfManagedCredential",
-    "SelfManagedLocation",
     "SimpleSource",
     "SinglePagePaginator",
     "SortMode",
@@ -604,9 +597,9 @@ __all__ = [
     "TemporaryHostResolutionError",
     "TrackedHTTPAdapter",
     "UNKNOWN_RESOURCE_PREFIX",
+    "UNRESOLVED_HOST_REASON",
     "UNVERSIONED_API_VERSION",
     "UnknownResourceError",
-    "UnmappableTableError",
     "ValidateDatabaseHostMixin",
     "ValidatedRowFilter",
     "VersionDeprecation",

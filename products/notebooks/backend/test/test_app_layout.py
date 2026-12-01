@@ -1,4 +1,5 @@
 from typing import Any
+from uuid import uuid4
 
 import pytest
 from posthog.test.base import APIBaseTest
@@ -12,13 +13,32 @@ from parameterized import parameterized
 from posthog.models import Team
 
 from products.notebooks.backend.markdown_conversion import build_markdown_notebook_content
-from products.notebooks.backend.models import Notebook, NotebookAppRelease, NotebookNodeRun, NotebookRun
+from products.notebooks.backend.models import (
+    GeneratedWidget,
+    GeneratedWidgetVersion,
+    Notebook,
+    NotebookAppRelease,
+    NotebookNodeRun,
+    NotebookRun,
+    NotebookWidgetInstance,
+)
+from products.notebooks.backend.presentation.app_serializers import (
+    NotebookAppLayoutSerializer,
+    NotebookAppSelectionSerializer,
+)
 from products.notebooks.backend.presentation.views.notebook import NotebookSerializer
 
 LAYOUT = {
     "tabs": [{"id": "overview", "title": "Overview"}],
     "blocks": [{"id": "intro", "kind": "text", "tab_id": "overview", "text": "## Results"}],
 }
+
+
+def test_selection_compiler_limit_returns_a_condition_error() -> None:
+    serializer = NotebookAppSelectionSerializer(data={"column": "count", "variable": "count", "condition": "value > 0"})
+    with patch("posthog.hogql.compiler.bytecode.to_bytecode", side_effect=RecursionError):
+        assert not serializer.is_valid()
+    assert "simpler expression" in serializer.errors["condition"][0]
 
 
 @pytest.mark.parametrize(
@@ -44,6 +64,44 @@ def test_partial_notebook_update_requires_a_complete_valid_app_layout(layout: di
     serializer = NotebookSerializer(data={"app_draft": layout}, partial=True)
     assert not serializer.is_valid()
     assert "app_draft" in serializer.errors
+
+
+@pytest.mark.parametrize(
+    ("condition", "variable", "tab", "valid"),
+    [
+        ("value > 0", "account", "overview", True),
+        ("value >", "account", "", False),
+        ("", "unpublished", "", False),
+        ("", "account", "removed", False),
+    ],
+)
+def test_app_selection_compiles_conditions_and_resolves_targets(
+    condition: str, variable: str, tab: str, valid: bool
+) -> None:
+    layout = NotebookAppLayoutSerializer(
+        data={
+            "tabs": LAYOUT["tabs"],
+            "blocks": [
+                {"id": "account", "kind": "input", "tab_id": "overview", "variable": "account"},
+                {
+                    "id": "table",
+                    "kind": "cell",
+                    "tab_id": "overview",
+                    "node_id": "rows",
+                    "selection": {
+                        "column": "id",
+                        "variable": variable,
+                        "tab_id": tab,
+                        "condition": condition,
+                        "condition_bytecode": ["provided"],
+                    },
+                },
+            ],
+        }
+    )
+    assert layout.is_valid() is valid
+    if valid:
+        assert layout.validated_data["blocks"][1]["selection"]["condition_bytecode"][0] == "_H"
 
 
 class TestNotebookAppLayout(APIBaseTest):
@@ -174,6 +232,36 @@ class TestNotebookAppLayout(APIBaseTest):
         assert notebook.app_published is None
         assert notebook.app_draft["title"] == "Draft title"
 
+    def test_table_input_requires_distinct_list_variables_before_publication(self) -> None:
+        variables = [
+            {"name": "regions", "type": "list", "value": ["North"]},
+            {"name": "labels", "type": "string", "value": "First"},
+        ]
+        notebook = Notebook.objects.create(team=self.team, created_by=self.user, variables=variables)
+        url = f"/api/projects/{self.team.pk}/notebooks/{notebook.short_id}/"
+        table = {
+            "id": "inputs",
+            "kind": "input",
+            "input_kind": "table",
+            "tab_id": "overview",
+            "variable": "regions",
+            "table_columns": ["labels"],
+        }
+        duplicate = {**LAYOUT, "blocks": [{**table, "table_columns": ["regions"]}]}
+        rejected = self.client.patch(url, {"app_revision": 0, "app_draft": duplicate}, format="json")
+        assert rejected.status_code == 400
+        assert "Choose distinct list variables" in str(rejected.json())
+
+        layout = {**LAYOUT, "blocks": [table]}
+        preview = self.client.post(url + "app_preview/", layout, format="json")
+        assert preview.json()["problems"] == ["inputs: bind each table column to a list variable."]
+        notebook.variables = [variables[0], {"name": "labels", "type": "list", "value": ["First"]}]
+        notebook.save(update_fields=["variables"])
+        assert self.client.post(url + "app_preview/", layout, format="json").json()["problems"] == []
+        published = self.client.patch(url, {"app_revision": 0, "app_published": layout}, format="json")
+        assert published.status_code == 200, published.json()
+        assert self.client.get(url + "app_release/").json()["layout"]["blocks"][0]["table_columns"] == ["labels"]
+
     def test_release_pins_defaults_and_restores_without_overwriting_the_draft(self) -> None:
         variables = [{"name": "region", "type": "string", "value": "Europe"}]
         notebook = Notebook.objects.create(
@@ -255,6 +343,7 @@ class TestNotebookAppLayout(APIBaseTest):
         notebook.save(update_fields=["content"])
         preview = self.client.post(url + "app_preview/", layout, format="json").json()
         assert preview["problems"] == [] and preview["results_as_of"]
+        assert preview["dependencies"][0]["node_id"] == "proof"
         assert self.client.patch(url, {"app_revision": 0, "app_published": layout}, format="json").status_code == 200
         release = self.client.get(url + "app_release/").json()
         assert release["results_as_of"] == preview["results_as_of"]
@@ -356,6 +445,42 @@ class TestNotebookAppLayout(APIBaseTest):
         assert response.status_code == 404
         notebook.refresh_from_db()
         assert notebook.app_draft is None
+
+    def test_widget_only_preview_includes_mapped_frame_and_its_dependency(self) -> None:
+        notebook = Notebook.objects.create(
+            team=self.team,
+            content=build_markdown_notebook_content(
+                '<PythonV2 nodeId="initial" code="a = 1" returnVariable="a" />\n\n'
+                '<PythonV2 nodeId="result" code="b = a" returnVariable="b" />\n\n'
+                '<Widget nodeId="chart" />'
+            ),
+        )
+        widget = GeneratedWidget.objects.for_team(self.team.pk).create(team=self.team, name="Chart", canvas_id=uuid4())
+        version = GeneratedWidgetVersion.objects.for_team(self.team.pk).create(
+            team=self.team,
+            widget=widget,
+            canvas_source_version_id=uuid4(),
+            title="Chart",
+            operation="initial",
+            input_contract=[{"slot": "values", "sourceName": "original"}],
+        )
+        NotebookWidgetInstance.objects.for_team(self.team.pk).create(
+            team=self.team,
+            notebook=notebook,
+            widget=widget,
+            node_id="chart",
+            pinned_version=version,
+            input_bindings={"values": {"source": "b"}},
+        )
+        layout = {**LAYOUT, "blocks": [{"id": "chart", "tab_id": "overview", "kind": "cell", "node_id": "chart"}]}
+        response = self.client.post(
+            f"/api/projects/{self.team.pk}/notebooks/{notebook.short_id}/app_preview/", layout, format="json"
+        )
+        assert response.status_code == 200
+        assert {item["dataframe"]: item["upstream"] for item in response.json()["dependencies"]} == {
+            "a": [],
+            "b": ["a"],
+        }
 
     @parameterized.expand(
         [
