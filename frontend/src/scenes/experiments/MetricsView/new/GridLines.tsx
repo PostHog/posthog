@@ -1,4 +1,4 @@
-import { COLORS } from '../shared/colors'
+import { COLORS } from 'products/experiments/frontend/components/MetricsView/shared/colors'
 
 interface GridLinesProps {
     tickValues: number[]

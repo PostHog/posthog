@@ -380,14 +380,15 @@ pub struct Config {
     /// event in it, not just the offender. The multipart handler counts no
     /// drop at all: like every other error it raises, the refusal shows up
     /// only on `capture_error_by_stage_and_type`.
-    /// Keep this under the deployment's `KAFKA_INGESTION_PRODUCER_MESSAGE_MAX_BYTES`.
-    /// Above it the ceiling stops being a guard: capture reads the body, builds
-    /// the event, and the producer refuses it anyway. A deployment that has not
-    /// raised its producer cap wants a lower value than this default; the boot
+    /// In AI mode, capture lowers this to half of `KAFKA_INGESTION_PRODUCER_MESSAGE_MAX_BYTES`
+    /// minus the envelope, because escaping the event into the Kafka message can
+    /// double its size. Other modes use it as set, so keep it under the deployment's
+    /// producer limit there. Above it the ceiling stops being a guard: capture reads
+    /// the body, builds the event, and the producer refuses it anyway. The boot
     /// warning says so when the two are out of order.
     ///
     /// Must equal `AI_MAX_EVENT_BYTES_DEFAULT`, or `tests/ai_event_limits_parity.rs` fails.
-    #[envconfig(default = "8388608")] // 8MiB
+    #[envconfig(default = "12000000")]
     pub ai_max_event_bytes: u64,
 
     /// CSV list of `token=bytes` pairs raising `ai_max_event_bytes` for those

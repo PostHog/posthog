@@ -117,6 +117,31 @@ describe('AlertPreviewCard', () => {
         expect(within(container).queryByText('No insight data available to preview.')).toBeNull()
     })
 
+    it.each([
+        ['metrics', { type: 'MetricsAlertConfig' }],
+        ['trends', { type: 'TrendsAlertConfig', series_index: 0 }],
+    ])('shows a skeleton, not an empty state, while a new %s alert preview loads', (_, config) => {
+        const { container } = render(
+            <AlertPreviewCard
+                alertForm={
+                    {
+                        ...alertForm,
+                        config,
+                        threshold: { configuration: { type: InsightThresholdType.ABSOLUTE, bounds: {} } },
+                    } as AlertFormType
+                }
+                trendsValues={null}
+                funnelPreview={null}
+                hogqlPreview={null}
+                metricsPreview={null}
+                loading
+            />
+        )
+
+        expect(container.querySelector('.LemonSkeleton')).not.toBeNull()
+        expect(within(container).queryByText(/to preview/)).toBeNull()
+    })
+
     it.each([false, true])('explains when the delayed %s preview runs out of loaded history', (isBreakdown) => {
         const { container } = render(
             <AlertPreviewCard
