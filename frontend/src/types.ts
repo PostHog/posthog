@@ -378,6 +378,7 @@ export enum AccessControlResourceType {
 }
 
 interface UserBaseType {
+    readonly type?: 'human' | 'service_account'
     uuid: string
     distinct_id: string
     first_name: string
@@ -5250,6 +5251,11 @@ export interface InstanceSetting {
     description?: string
     editable: boolean
     is_secret: boolean
+}
+
+export interface MovedInstanceSetting {
+    key: string
+    status: 'env_var_not_set' | 'env_var_differs'
 }
 
 export enum FunnelMathType {
