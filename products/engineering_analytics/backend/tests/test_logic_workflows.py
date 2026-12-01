@@ -1,5 +1,6 @@
 import json
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from itertools import count
 from types import SimpleNamespace
 from typing import Any
@@ -380,9 +381,9 @@ class TestWorkflowEndpointsWarehouse(_EndpointsWarehouseMixin, BaseTest):
         assert overview.success_rate == pytest.approx(4 / 7)  # 4 successes of 7 conclusive runs
         assert overview.rerun_cycles == 1
         assert overview.billable_minutes == pytest.approx(7.0)  # two 120s jobs and one 180s Depot CI attempt
-        # 4 min x $0.004 x 2 (4-core) on GitHub Actions, plus 3 min x $0.004 on the default Depot CI sandbox
-        assert overview.estimated_cost_usd == pytest.approx(0.044)
-        assert overview.cost_per_merge_usd == pytest.approx(0.044 / 5)
+        # 4 min x $0.004 x 2 (4-core) on GitHub Actions, plus 180s x 2 vCPU x $0.00005 on the default Depot CI sandbox
+        assert overview.estimated_cost_usd == pytest.approx(0.050)
+        assert overview.cost_per_merge_usd == pytest.approx(0.050 / 5)
         assert overview.merge_queue_billable_minutes == pytest.approx(2.0)
         assert overview.merge_queue_billable_minutes_prev is None
         assert overview.depot_ci_billable_minutes == pytest.approx(3.0)
@@ -497,7 +498,36 @@ class TestWorkflowEndpointsWarehouse(_EndpointsWarehouseMixin, BaseTest):
         assert overview.median_time_to_green_seconds == pytest.approx(1650.0)
         assert overview.median_time_to_green_seconds_prev is None
 
-    def test_repo_overview_merge_queue_landing_stats(self) -> None:
+    @parameterized.expand(
+        [
+            ("failed_gate_run", "failure", "cancelled", 0.5),
+            ("cancelled_gate_run_with_failed_job", "cancelled", "failure", 0.5),
+            ("cancelled_gate_run_without_failed_job", "cancelled", "cancelled", 0.0),
+        ]
+    )
+    def test_repo_overview_merge_queue_landing_stats(
+        self, _name: str, failed_attempt_conclusion: str, failed_attempt_job_conclusion: str, failed_gate_share: float
+    ) -> None:
+        gate_80_job = partial(
+            _job_row, run_id=9701, started=_ago(4), completed=_ago(4), head_branch="trunk-merge/pr-80/eeee-bisection"
+        )
+        self._create_table(
+            "github_workflow_jobs",
+            WORKFLOW_JOBS_COLUMNS,
+            [
+                gate_80_job(1, name="Frontend Tests Pass", conclusion=failed_attempt_job_conclusion),
+                gate_80_job(2, name="Backend Tests Pass", conclusion="cancelled"),
+                _job_row(
+                    3,
+                    9703,
+                    "Optional Check",
+                    "failure",
+                    started=_ago(4),
+                    completed=_ago(4),
+                    head_branch="trunk-merge/pr-81/cccc",
+                ),
+            ],
+        )
         self._create_table(
             "github_pull_requests",
             PULL_REQUESTS_COLUMNS,
@@ -511,27 +541,15 @@ class TestWorkflowEndpointsWarehouse(_EndpointsWarehouseMixin, BaseTest):
             "github_workflow_runs",
             WORKFLOW_RUNS_COLUMNS,
             [
-                # PR 80: a failed attempt, its bisection probe (same attempt), then a green attempt.
-                _run_row(
-                    9700,
-                    "CI",
-                    "g80a",
-                    "completed",
-                    "failure",
-                    _ago(4),
-                    _ago(4),
-                    head_branch="trunk-merge/pr-80/aaaa",
-                    actor="trunk-io[bot]",
-                ),
                 _run_row(
                     9701,
                     "CI",
                     "g80ab",
                     "completed",
-                    "failure",
+                    failed_attempt_conclusion,
                     _ago(4),
                     _ago(4),
-                    head_branch="trunk-merge/pr-80/aaaa-bisection",
+                    head_branch="trunk-merge/pr-80/eeee-bisection",
                     actor="trunk-io[bot]",
                 ),
                 _run_row(
@@ -574,10 +592,10 @@ class TestWorkflowEndpointsWarehouse(_EndpointsWarehouseMixin, BaseTest):
         overview = api.get_repo_overview(team=self.team, include_series=False)
         assert overview.merge_queue_merged_pr_count == 2
         assert overview.merge_queue_merged_pr_count_prev == 0
-        # PR 80 took two attempts because its bisection probe folds into the failed one.
+        # PR 80 took two attempts, because a bisection probe is an attempt of its own.
         assert overview.merge_queue_avg_attempts_per_merge == pytest.approx(1.5)
         assert overview.merge_queue_multi_attempt_merge_share == pytest.approx(0.5)
-        assert overview.merge_queue_failed_gate_merge_share == pytest.approx(0.5)
+        assert overview.merge_queue_failed_gate_merge_share == pytest.approx(failed_gate_share)
         # PR 80: first gate at -4d, merged -2d (2 days); PR 81: -4d to -3d (1 day).
         assert overview.merge_queue_median_first_gate_to_merge_seconds == pytest.approx(1.5 * 86400)
         assert overview.merge_queue_p90_first_gate_to_merge_seconds == pytest.approx(1.9 * 86400)
@@ -1507,6 +1525,8 @@ class TestWorkflowEndpointsWarehouse(_EndpointsWarehouseMixin, BaseTest):
             assert jobs and {job.ci_engine for job in jobs} == {engine}
             assert all(job.native_attempt_id and job.native_workflow_run_id for job in jobs)
             assert all(job.steps == [] for job in jobs)
+            expected_cost = {CIEngine.GITHUB_ACTIONS: 0.016, CIEngine.DEPOT_CI: 0.012}[engine]
+            assert all(job.estimated_cost_usd == pytest.approx(expected_cost) for job in jobs)
 
     def test_job_aggregates_rate_and_queue_time_use_verdicts(self) -> None:
         self._create_table(
