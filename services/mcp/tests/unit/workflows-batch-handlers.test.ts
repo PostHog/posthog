@@ -1,12 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { isFeatureFlagEnabled } from '@/lib/posthog/flags'
 import type { Context } from '@/tools/types'
 import { workflowsBlastRadius, workflowsRunBatch, workflowsScheduleCreate } from '@/tools/workflows/batch'
-
-vi.mock('@/lib/posthog/flags', () => ({
-    isFeatureFlagEnabled: vi.fn().mockResolvedValue(false),
-}))
 
 // Default per-team audience cap the mocked blast-radius endpoint returns unless a test overrides it.
 const DEFAULT_LIMIT = 50_000
@@ -70,7 +65,6 @@ const scheduleCreateTool = workflowsScheduleCreate()
 describe('workflows batch handlers', () => {
     beforeEach(() => {
         vi.clearAllMocks()
-        vi.mocked(isFeatureFlagEnabled).mockResolvedValue(false)
     })
 
     describe('workflows-blast-radius', () => {
@@ -157,26 +151,11 @@ describe('workflows batch handlers', () => {
         })
 
         it.each([
-            {
-                name: 'an email workflow with the flag on for its project',
-                actions: [{ type: 'function_email' }],
-                flagOn: true,
-                pointsAtTier: true,
-            },
-            {
-                name: 'an email workflow with the flag off',
-                actions: [{ type: 'function_email' }],
-                flagOn: false,
-                pointsAtTier: false,
-            },
-            { name: 'a non-email workflow', actions: [], flagOn: true, pointsAtTier: false },
+            { name: 'an email workflow', actions: [{ type: 'function_email' }], pointsAtTier: true },
+            { name: 'a non-email workflow', actions: [], pointsAtTier: false },
         ])(
             'rejects and does not fire when the audience exceeds the per-team cap for $name',
-            async ({ actions, flagOn, pointsAtTier }) => {
-                // The flag targets the workspace, so it reads as on only when the project group is passed.
-                vi.mocked(isFeatureFlagEnabled).mockImplementation(
-                    async (_key, _distinctId, groups) => flagOn && groups?.project === 'project-uuid-1'
-                )
+            async ({ actions, pointsAtTier }) => {
                 const { context, request } = createMockContext({
                     trigger: { type: 'batch', filters: BATCH_FILTERS },
                     blastRadius: { affected: 5001, total: 1_000_000, limit: 5000 },
