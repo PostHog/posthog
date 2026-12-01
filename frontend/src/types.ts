@@ -378,6 +378,7 @@ export enum AccessControlResourceType {
 }
 
 interface UserBaseType {
+    readonly type?: 'human' | 'service_account'
     uuid: string
     distinct_id: string
     first_name: string
@@ -4918,6 +4919,7 @@ export interface Experiment {
     saved_metrics: any[]
     parameters: {
         custom_exposure_filter?: FilterType
+        minimum_detectable_effect?: number
         variant_screenshot_media_ids?: Record<string, string[]>
         variant_notes?: Record<string, string>
         /** Present when the experiment was created from an LLM prompt via /create_from_prompt/. */
@@ -5248,7 +5250,11 @@ export interface InstanceSetting {
     value_type: 'bool' | 'str' | 'int' | 'list[int]'
     description?: string
     editable: boolean
-    is_secret: boolean
+}
+
+export interface MovedInstanceSetting {
+    key: string
+    status: 'env_var_not_set' | 'env_var_differs'
 }
 
 export enum FunnelMathType {

@@ -24,10 +24,11 @@ func GetLogger() *LogBuffer {
 }
 
 func InitLogFile() error {
-	f, err := os.OpenFile(logFilePath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
+	f, err := os.OpenFile(logFilePath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
 	if err != nil {
 		return err
 	}
+	_ = os.Chmod(logFilePath, 0600)
 	globalLog.mu.Lock()
 	globalLog.logFile = f
 	globalLog.mu.Unlock()
