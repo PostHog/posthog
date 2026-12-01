@@ -5250,7 +5250,6 @@ export interface InstanceSetting {
     value_type: 'bool' | 'str' | 'int' | 'list[int]'
     description?: string
     editable: boolean
-    is_secret: boolean
 }
 
 export interface MovedInstanceSetting {
@@ -5454,6 +5453,7 @@ export const INTEGRATION_KINDS = [
     'google-pubsub',
     'google-cloud-service-account',
     'google-cloud-storage',
+    'google-admob',
     'google-ads',
     'google-analytics',
     'google-calendar',

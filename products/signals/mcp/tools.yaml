@@ -546,8 +546,6 @@ tools:
         required_when_set:
             priority:
                 - priority_explanation
-        feature_flag: inbox-reports-create-mcp
-        feature_flag_behavior: enable
     inbox-reports-feedback-create:
         operation: signals_reports_feedback_create
         enabled: true
@@ -1324,6 +1322,7 @@ tools:
             readOnly: true
             destructive: false
             idempotent: true
+        enrich_url: scouts/{skill_name}
         title: Get a scout config
         description: >
             Return one scout config by its `id` from `scout-config-list`, with every field: schedule, `enabled`, `emit`,
@@ -1356,7 +1355,7 @@ tools:
             readOnly: false
             destructive: false
             idempotent: true
-        enrich_url: '{id}'
+        enrich_url: scouts/{skill_name}
         title: Update a scout config
         description: >
             Tune one scout by its config `id`: change its schedule, `enabled`, `emit` (dry-run), `output_destinations`,
@@ -2303,7 +2302,7 @@ tools:
             readOnly: false
             destructive: false
             idempotent: true
-        enrich_url: '{id}'
+        enrich_url: scouts/{skill_name}
         title: Update a scout config (deprecated)
         description:
             'DEPRECATED: renamed to scout-config-update. This alias forwards to the same endpoint and will be removed.
