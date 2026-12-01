@@ -18,24 +18,40 @@ from posthog.models.webauthn_credential import WebauthnCredential
 
 
 class TestOrganizationMembersAPI(APIBaseTest, QueryMatchingTest):
-    def test_list_organization_members(self) -> None:
+    @parameterized.expand([(None, False), ("false", False), ("true", True)])
+    def test_list_organization_members(
+        self, include_service_accounts: str | None, includes_service_account: bool
+    ) -> None:
         member = User.objects.create_and_join(self.organization, "member@example.com", None)
         User.objects.create_and_join(self.organization, "2@posthog.com", None, is_active=False)
-        User.objects.create_and_join(self.organization, "service@example.com", None, type=UserType.SERVICE_ACCOUNT)
+        service_account = User.objects.create_and_join(
+            self.organization, "service@example.com", None, type=UserType.SERVICE_ACCOUNT
+        )
+        User.objects.create_and_join(
+            self.organization, "disabled-service@example.com", None, type=UserType.SERVICE_ACCOUNT, is_active=False
+        )
+        other_org = Organization.objects.create(name="Other organization")
+        User.objects.create_and_join(other_org, "other-service@example.com", None, type=UserType.SERVICE_ACCOUNT)
 
-        response = self.client.get("/api/organizations/@current/members/", {"limit": 2})
+        params: dict[str, int | str] = {"limit": 10}
+        if include_service_accounts is not None:
+            params["include_service_accounts"] = include_service_accounts
+        response = self.client.get("/api/organizations/@current/members/", params)
         response_data = response.json()["results"]
 
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         instance = OrganizationMembership.objects.get(id=response_data[0]["id"])
-        self.assertEqual(response.json()["count"], 2)
+        expected_ids = {str(self.user.uuid), str(member.uuid)}
+        if includes_service_account:
+            expected_ids.add(str(service_account.uuid))
+        self.assertEqual(response.json()["count"], len(expected_ids))
         self.assertIsNone(response.json()["next"])
-        self.assertEqual(len(response_data), 2)
+        self.assertEqual(len(response_data), len(expected_ids))
         self.assertEqual(response_data[0]["user"]["uuid"], str(instance.user.uuid))
         self.assertEqual(response_data[0]["user"]["first_name"], instance.user.first_name)
         self.assertEqual(
             {item["user"]["uuid"] for item in response_data},
-            {str(self.user.uuid), str(member.uuid)},
+            expected_ids,
         )
 
     # def test_list_organization_members_is_not_nplus1(self):
@@ -87,17 +103,22 @@ class TestOrganizationMembersAPI(APIBaseTest, QueryMatchingTest):
         self.organization.save()
         return project_mate, outsider, admin
 
-    def test_members_only_see_project_mates_when_org_restricts_member_list_visibility(self):
+    @parameterized.expand([UserType.HUMAN, UserType.SERVICE_ACCOUNT])
+    def test_members_only_see_project_mates_when_org_restricts_member_list_visibility(
+        self, user_type: UserType
+    ) -> None:
         project_mate, outsider, admin = self._restrict_member_list_visibility()
+        User.objects.filter(id__in=[project_mate.id, outsider.id]).update(type=user_type)
+        params = {"include_service_accounts": "true"} if user_type == UserType.SERVICE_ACCOUNT else {}
 
         # Restricted members see themselves and their project mates — not org admins or other members
-        response = self.client.get("/api/organizations/@current/members/")
+        response = self.client.get("/api/organizations/@current/members/", params)
         assert {m["user"]["email"] for m in response.json()["results"]} == {self.user.email, project_mate.email}
 
         self.organization_membership.level = OrganizationMembership.Level.ADMIN
         self.organization_membership.save()
 
-        response = self.client.get("/api/organizations/@current/members/")
+        response = self.client.get("/api/organizations/@current/members/", params)
         assert {m["user"]["email"] for m in response.json()["results"]} == {
             self.user.email,
             project_mate.email,
@@ -533,8 +554,10 @@ class TestOrganizationMembersAPI(APIBaseTest, QueryMatchingTest):
 
         mock_sync_delay.assert_not_called()
 
-    @parameterized.expand(["patch", "delete"])
-    def test_service_accounts_are_not_found_through_the_members_api(self, method: str) -> None:
+    @parameterized.expand(
+        [(method, query) for method in ("patch", "delete") for query in ("", "?include_service_accounts=true")]
+    )
+    def test_service_accounts_are_not_found_through_the_members_api(self, method: str, query: str) -> None:
         self.organization_membership.level = OrganizationMembership.Level.OWNER
         self.organization_membership.save()
         service_account = User.objects.create_and_join(
@@ -542,7 +565,7 @@ class TestOrganizationMembersAPI(APIBaseTest, QueryMatchingTest):
         )
 
         response = getattr(self.client, method)(
-            f"/api/organizations/@current/members/{service_account.uuid}/",
+            f"/api/organizations/@current/members/{service_account.uuid}/{query}",
             {"level": OrganizationMembership.Level.ADMIN},
         )
 
