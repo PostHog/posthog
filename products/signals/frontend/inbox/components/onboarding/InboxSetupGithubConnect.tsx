@@ -12,7 +12,7 @@ interface InboxSetupGithubConnectProps {
 }
 
 export function InboxSetupGithubConnect({ connectDescription }: InboxSetupGithubConnectProps): JSX.Element {
-    const { saving, savedState } = useValues(inboxSetupLogic)
+    const { saving } = useValues(inboxSetupLogic)
     const { connectGithub } = useActions(inboxSetupLogic)
     return (
         <GithubIntegration
@@ -23,7 +23,7 @@ export function InboxSetupGithubConnect({ connectDescription }: InboxSetupGithub
             connectText="Connect GitHub"
             emphasizeConnect
             showPersonalConnectionHelp={false}
-            showManageButton={savedState?.github_repository_access === false}
+            showManageButton={false}
             integrationSuffix={<></>}
             connectDescription={connectDescription}
         />

@@ -72,7 +72,6 @@ from products.signals.backend.models import (
     SignalScoutRun,
     SignalScratchpad,
     SignalScratchpadRevision,
-    SignalTeamConfig,
 )
 from products.signals.backend.personal_ranking_tasks import build_personal_inbox_ranking as build_personal_inbox_ranking
 from products.signals.backend.pr_origin import write_origin_section
@@ -132,21 +131,6 @@ from products.signals.backend.tracker_issues import (
 from products.tasks.backend.facade.repo_activity import RepositoryCommitActivityError
 
 logger = structlog.get_logger(__name__)
-
-
-@shared_task(ignore_result=True)
-@skip_team_scope_audit
-def retry_githubless_onboarding_exposures() -> None:
-    from products.signals.backend.githubless_onboarding import (
-        send_exposure,  # noqa: PLC0415 - onboarding loads scout tasks
-    )
-
-    pending = SignalTeamConfig.objects.filter(
-        onboarding__githubless_exposure_pending=True,
-        onboarding__githubless_exposure_at__lt=(timezone.now() - timedelta(minutes=5)).isoformat(),
-    ).select_related("team")
-    for entry in pending.order_by("onboarding__githubless_exposure_at")[:100]:
-        send_exposure(entry)
 
 
 @shared_task(ignore_result=True)

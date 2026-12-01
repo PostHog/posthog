@@ -3,8 +3,6 @@ import { useActions, useValues } from 'kea'
 import { IconLock } from '@posthog/icons'
 import { LemonButton, LemonModal, Link } from '@posthog/lemon-ui'
 
-import { urls } from 'scenes/urls'
-
 import { inboxSetupLogic } from '../../logics/inboxSetupLogic'
 import { InboxGithubAccessReasons } from './InboxGithubAccessReasons'
 import { InboxSetupGithubConnect } from './InboxSetupGithubConnect'
@@ -14,8 +12,7 @@ interface InboxSetupGithubSkipDialogProps {
 }
 
 export function InboxSetupGithubSkipDialog({ canConnectGithub }: InboxSetupGithubSkipDialogProps): JSX.Element {
-    const { githubSkipConfirmationVisible, githubIntegrations, savedState } = useValues(inboxSetupLogic)
-    const inExperiment = savedState?.githubless_onboarding_variant === 'test'
+    const { githubSkipConfirmationVisible, githubIntegrations } = useValues(inboxSetupLogic)
     const { setGithubSkipConfirmationOpen, activate } = useActions(inboxSetupLogic)
     return (
         <LemonModal
@@ -32,7 +29,7 @@ export function InboxSetupGithubSkipDialog({ canConnectGithub }: InboxSetupGithu
                         onClick={() => activate()}
                         data-attr="inbox-setup-skip-github-confirm"
                     >
-                        {inExperiment ? 'Continue with PostHog data' : 'Activate without GitHub'}
+                        Activate without GitHub
                     </LemonButton>
                     {/* The connect card lists an existing connection, and a list does not fit this row of buttons.
                         One exists when GitHub reports it as unavailable, and briefly after a link from this dialog. */}
@@ -41,24 +38,10 @@ export function InboxSetupGithubSkipDialog({ canConnectGithub }: InboxSetupGithu
                             <InboxSetupGithubConnect connectDescription="" />
                         </div>
                     )}
-                    {inExperiment && canConnectGithub && githubIntegrations.length > 0 && (
-                        <LemonButton
-                            type="primary"
-                            to={urls.settings('environment-integrations', 'integration-github')}
-                        >
-                            Manage GitHub access
-                        </LemonButton>
-                    )}
                 </div>
             }
         >
             <div className="flex flex-col gap-3 text-sm text-secondary">
-                {inExperiment && (
-                    <p className="m-0">
-                        Self-driving can generate reports from your PostHog data. You can connect GitHub later for code
-                        context.
-                    </p>
-                )}
                 <InboxGithubAccessReasons
                     pullRequests={{
                         title: 'Pull requests only when you ask.',

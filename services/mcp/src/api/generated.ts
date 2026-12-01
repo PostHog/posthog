@@ -69105,7 +69105,7 @@ export namespace Schemas {
        * * `app` - App
        * * `agent` - Agent */
       onboarding_origin?: InboxOnboardingOriginEnum;
-      /** Continue without GitHub in an eligible setup and leave automatic implementation off.
+      /** Activate the GitHub-optional pilot. Requires project eligibility and leaves automatic implementation off.
        *
        * * `github_optional` - GitHub optional */
       activation_mode?: InboxActivationModeEnum;
@@ -69189,18 +69189,6 @@ export namespace Schemas {
     }
 
     export interface InboxOnboardingState {
-      /** Whether guided setup can offer to continue without GitHub at this visit. */
-      can_skip_github?: boolean;
-      /**
-         * Organization assignment at regular web onboarding entry.
-         * @nullable
-         */
-      githubless_onboarding_variant?: string | null;
-      /**
-         * Verified repository access at experiment entry or re-entry.
-         * @nullable
-         */
-      github_repository_access?: boolean | null;
       /** Whether this project can activate Self-driving without connecting GitHub. */
       github_optional_available?: boolean;
       /** Canonical scout skill names that quick setup enables for this project, with the general scout first. */

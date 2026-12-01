@@ -1,8 +1,7 @@
 from __future__ import annotations
 
-from django.db.models import Q, QuerySet
+from django.db.models import Q
 
-import structlog
 import posthoganalytics
 from requests import RequestException
 from rest_framework.exceptions import APIException
@@ -10,21 +9,20 @@ from rest_framework.exceptions import APIException
 from posthog.egress.github.transport import GitHubRateLimitError
 from posthog.egress.limiter.policies import Priority
 from posthog.egress.transport.transport import EgressBudgetExhausted
+from posthog.event_usage import groups
+from posthog.exceptions_capture import capture_exception
 from posthog.integrations import IntegrationManager
 from posthog.models.github_integration_base import _is_safe_github_repo_path
 from posthog.models.integration import GitHubIntegration, GitHubIntegrationError
 from posthog.models.team.team import Team
-from posthog.ph_client import feature_enabled_or_false
+from posthog.ph_client import get_feature_flag_or_none, ph_scoped_capture
+from posthog.utils import get_instance_region
 
 from products.signals.backend.models import SignalTeamConfig
 
-logger = structlog.get_logger(__name__)
-
 GITHUB_OPTIONAL_FLAG = "self-driving-github-optional"
 GITHUB_OPTIONAL_ACTIVATION = "github_optional"
-PILOT_ACTIVATION = Q(onboarding__draft__activation_mode=GITHUB_OPTIONAL_ACTIVATION) | Q(
-    onboarding__github_optional_access="pilot", onboarding__draft__setup_mode="quick"
-)
+GITHUB_OPTIONAL_TREATMENT = "test"
 
 
 class RepositoryAccessTemporarilyUnavailable(APIException):
@@ -64,73 +62,82 @@ class ResearchAccessPolicy:
         return ResearchAccessPolicy.repository_integration_id(team_id, repository, priority=priority) is not None
 
     @staticmethod
+    def variant(project: Team, *, only_evaluate_locally: bool = False) -> str | bool | None:
+        return get_feature_flag_or_none(
+            GITHUB_OPTIONAL_FLAG,
+            str(project.uuid),
+            groups={"project": str(project.uuid)},
+            group_properties={"project": {"id": project.id, "uuid": str(project.uuid)}},
+            send_feature_flag_events=False,
+            only_evaluate_locally=only_evaluate_locally,
+        )
+
+    @staticmethod
     def enabled_for_project(project: Team, *, only_evaluate_locally: bool = False) -> bool:
-        try:
-            return (
-                feature_enabled_or_false(
-                    GITHUB_OPTIONAL_FLAG,
-                    str(project.uuid),
-                    groups={"project": str(project.uuid)},
-                    group_properties={"project": {"id": project.id, "uuid": str(project.uuid)}},
-                    send_feature_flag_events=False,
-                    only_evaluate_locally=only_evaluate_locally,
-                )
-                is True
-            )
-        except Exception:
-            logger.warning("github_optional_pilot_flag_failed", team_id=project.id, exc_info=True)
-            return False
+        # A boolean flag returns `True` and a multivariate flag returns a variant name. Only the `test` variant
+        # enables research access, so `control` stays off although it is truthy.
+        variant = ResearchAccessPolicy.variant(project, only_evaluate_locally=only_evaluate_locally)
+        return variant is True or variant == GITHUB_OPTIONAL_TREATMENT
 
     @staticmethod
     def enabled(team_id: int) -> bool:
         team = Team.objects.select_related("parent_team").get(id=team_id)
-        project = team.parent_team or team
-        return ResearchAccessPolicy.activated_treatments().filter(
-            Q(team_id=project.id) | Q(team__parent_team_id=project.id)
-        ).exists() or ResearchAccessPolicy.enabled_for_project(project)
-
-    @staticmethod
-    def activated_treatments() -> QuerySet[SignalTeamConfig]:
-        return SignalTeamConfig.objects.filter(onboarding__github_optional_access="experiment")
+        return ResearchAccessPolicy.enabled_for_project(team.parent_team or team)
 
     @staticmethod
     def enrolled(team_id: int) -> bool:
-        project = Q(team_id=team_id) | Q(team__parent_team_id=team_id)
-        if ResearchAccessPolicy.activated_treatments().filter(project).exists():
-            return True
         return SignalTeamConfig.objects.filter(
-            project,
-            PILOT_ACTIVATION,
+            Q(team_id=team_id) | Q(team__parent_team_id=team_id),
+            onboarding__draft__activation_mode=GITHUB_OPTIONAL_ACTIVATION,
             onboarding__completed_at__isnull=False,
         ).exclude(onboarding__completed_at=None).exists() and ResearchAccessPolicy.enabled(team_id)
 
     @staticmethod
     def enrolled_team_ids(*, exclude_team_ids: set[int] | None = None) -> set[int]:
-        treatments = {
-            parent_id or team_id
-            for team_id, parent_id in ResearchAccessPolicy.activated_treatments().values_list(
-                "team_id", "team__parent_team_id"
-            )
-        } - (exclude_team_ids or set())
         # Even local-only evaluation loads definitions synchronously when the SDK is cold.
         client = posthoganalytics.default_client
         if client is None or client.feature_flags is None:
-            return treatments
+            return set()
         projects = {
             parent_id or team_id
             for team_id, parent_id in SignalTeamConfig.objects.filter(
-                PILOT_ACTIVATION,
+                onboarding__draft__activation_mode=GITHUB_OPTIONAL_ACTIVATION,
                 onboarding__completed_at__isnull=False,
             )
             .exclude(onboarding__completed_at=None)
             .values_list("team_id", "team__parent_team_id")
         }
-        projects -= treatments | (exclude_team_ids or set())
-        return treatments | {
+        projects -= exclude_team_ids or set()
+        return {
             project.id
             for project in Team.objects.filter(id__in=projects).only("id", "uuid")
             if ResearchAccessPolicy.enabled_for_project(project, only_evaluate_locally=True)
         }
+
+
+def capture_github_optional_exposure(team: Team, onboarding_origin: str) -> None:
+    project = team.parent_team or team
+    variant = ResearchAccessPolicy.variant(project)
+    # The `test` arm changes nothing for a project that reaches a repository at entry, so only projects
+    # without code access count as exposed.
+    if not isinstance(variant, str) or team_has_code_access(team.id):
+        return
+    try:
+        with ph_scoped_capture(event_region=get_instance_region()) as capture:
+            capture(
+                distinct_id=str(project.uuid),
+                event="$experiment_exposure",
+                groups=groups(team.organization, project),
+                properties={
+                    "$feature_flag": GITHUB_OPTIONAL_FLAG,
+                    "$feature_flag_response": variant,
+                    f"$feature/{GITHUB_OPTIONAL_FLAG}": variant,
+                    "project_id": team.id,
+                    "onboarding_origin": onboarding_origin,
+                },
+            )
+    except Exception as error:
+        capture_exception(error)
 
 
 def team_has_code_access(team_id: int) -> bool:

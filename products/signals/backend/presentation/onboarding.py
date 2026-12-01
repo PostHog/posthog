@@ -16,7 +16,6 @@ from rest_framework.views import APIView
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.auth import OAuthAccessTokenAuthentication, PersonalAPIKeyAuthentication, SessionAuthentication
 from posthog.exceptions import InsufficientScope
-from posthog.helpers.impersonation import is_impersonated
 from posthog.models.user import User
 from posthog.oauth_provenance import is_sandbox_oauth_request
 from posthog.permissions import APIScopePermission, get_authenticator_scopes
@@ -90,7 +89,7 @@ class InboxOnboardingDraftSerializer(serializers.Serializer):
     activation_mode = serializers.ChoiceField(
         choices=InboxActivationMode.choices,
         required=False,
-        help_text="Continue without GitHub in an eligible setup and leave automatic implementation off.",
+        help_text="Activate the GitHub-optional pilot. Requires project eligibility and leaves automatic implementation off.",
     )
     step = serializers.ChoiceField(choices=InboxOnboardingStep.choices, help_text="Step to resume after returning.")
     setup_mode = serializers.ChoiceField(
@@ -169,15 +168,6 @@ class FirstReportStateSerializer(serializers.Serializer):
 
 @extend_schema_serializer(many=False)
 class InboxOnboardingStateSerializer(serializers.Serializer):
-    can_skip_github = serializers.BooleanField(
-        required=False, help_text="Whether guided setup can offer to continue without GitHub at this visit."
-    )
-    githubless_onboarding_variant = serializers.CharField(
-        required=False, allow_null=True, help_text="Organization assignment at regular web onboarding entry."
-    )
-    github_repository_access = serializers.BooleanField(
-        required=False, allow_null=True, help_text="Verified repository access at experiment entry or re-entry."
-    )
     github_optional_available = serializers.BooleanField(
         required=False, help_text="Whether this project can activate Self-driving without connecting GitHub."
     )
@@ -250,8 +240,6 @@ class InboxOnboardingViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             self.team,
             cast(User, self.request.user),
             lambda write: self._check_suggestion_access(self.request, write=write),
-            regular_web_session=isinstance(self.request.successful_authenticator, SessionAuthentication)
-            and not is_impersonated(self.request),
         )
 
     @extend_schema(request=InboxOnboardingExposureSerializer, responses=InboxOnboardingStateSerializer)

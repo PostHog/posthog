@@ -24,12 +24,10 @@ from products.signals.backend.first_report_experiment import (
 from products.signals.backend.first_report_notification import register_first_report_notification
 from products.signals.backend.first_report_scout import first_report_state
 from products.signals.backend.first_report_scout_types import FirstReportStatus
-from products.signals.backend.github_optional import GITHUB_OPTIONAL_ACTIVATION, ResearchAccessPolicy
-from products.signals.backend.githubless_onboarding import (
-    enter_onboarding,
-    is_experiment_traffic,
-    lock_onboarding_organization,
-    organization_entry,
+from products.signals.backend.github_optional import (
+    GITHUB_OPTIONAL_ACTIVATION,
+    ResearchAccessPolicy,
+    capture_github_optional_exposure,
 )
 from products.signals.backend.models import (
     AutonomyPriority,
@@ -86,19 +84,13 @@ def can_create_onboarding_scout(user: User, team: Team) -> bool:
 
 
 class InboxOnboarding:
-    def __init__(
-        self, team: Team, user: User, authorize_scouts: Callable[[bool], None], *, regular_web_session: bool
-    ) -> None:
+    def __init__(self, team: Team, user: User, authorize_scouts: Callable[[bool], None]) -> None:
         self.team = team
         self.team_id = team.id
         self.user = user
         self.authorize_scouts = authorize_scouts
-        self.regular_web_session = regular_web_session
 
-    def _pilot_enabled(self) -> bool:
-        return ResearchAccessPolicy.enabled_for_project(self.team.parent_team or self.team)
-
-    def _state(self, config: SignalTeamConfig) -> dict[str, Any]:
+    def _state(self, config: SignalTeamConfig, *, pilot_enabled: bool = False) -> dict[str, Any]:
         state = config.onboarding or {}
         if (
             self.team.parent_team_id
@@ -120,9 +112,7 @@ class InboxOnboarding:
         ):
             jobs["recommendations"] = "failed"
         return {
-            "github_optional_available": ResearchAccessPolicy.enabled(self.team_id)
-            if state.get("completed_at")
-            else self._pilot_enabled(),
+            "github_optional_available": pilot_enabled or ResearchAccessPolicy.enabled(self.team_id),
             "setup_default_skills": setup_default_skills_for_team(self.team.parent_team_id or self.team_id),
             "draft": state.get("draft"),
             "completed_at": state.get("completed_at"),
@@ -153,31 +143,8 @@ class InboxOnboarding:
     def state(self) -> dict[str, Any]:
         return self._state(get_or_create_team_extension(self.team, SignalTeamConfig))
 
-    def _experiment_visit(self, config: SignalTeamConfig, origin: str) -> bool:
-        state = config.onboarding or {}
-        return (
-            self.regular_web_session
-            and origin == "app"
-            and (state.get("draft") or {}).get("onboarding_origin") != "agent"
-            and not state.get("completed_at")
-            and is_experiment_traffic(self.team, self.user)
-        )
-
-    def _assigned_variant(self, config: SignalTeamConfig, draft: dict[str, Any]) -> str | None:
-        if self._experiment_visit(config, draft.get("onboarding_origin", "app")):
-            entry = organization_entry(self.team.organization_id)
-            if entry and entry.onboarding:
-                return entry.onboarding["githubless_onboarding_variant"]
-        return None
-
     def expose(self, onboarding_origin: str = "app") -> dict[str, Any]:
         config = get_or_create_team_extension(self.team, SignalTeamConfig)
-        response = self._state(config)
-        variant, has_repository = None, None
-        if self._experiment_visit(config, onboarding_origin):
-            variant, has_repository = enter_onboarding(self.team)
-        if response["github_optional_available"] and has_repository is None and not response["completed_at"]:
-            has_repository = InboxOnboardingReconciler(self.team_id).has_repository()
         with transaction.atomic():
             config = SignalTeamConfig.objects.select_for_update().get(pk=config.pk, team_id=self.team_id)
             state = config.onboarding or {}
@@ -190,29 +157,25 @@ class InboxOnboarding:
                 }
                 config.save(update_fields=["onboarding", "updated_at"])
                 transaction.on_commit(lambda: self._report_exposure(self.user, config), robust=True)
-        return {
-            **response,
-            "githubless_onboarding_variant": variant,
-            "github_repository_access": has_repository,
-            "can_skip_github": has_repository is False and (response["github_optional_available"] or variant == "test"),
-        }
+                transaction.on_commit(
+                    lambda: capture_github_optional_exposure(self.team, onboarding_origin), robust=True
+                )
+        return self._state(config)
 
-    @staticmethod
-    def _validate_activation_mode(draft: dict[str, Any], *, variant: str | None, pilot: bool) -> None:
-        skipping = draft.get("activation_mode") == GITHUB_OPTIONAL_ACTIVATION
-        if skipping and not pilot and not (variant == "test" and draft.get("setup_mode") == "guided"):
-            raise InboxOnboardingValidationError("Connect GitHub to activate Self-driving in this project.")
-        if draft["automatic_implementation"] and (skipping or (pilot and is_quick_setup({"draft": draft}))):
+    def _validate_pilot(self, draft: dict[str, Any]) -> bool:
+        if draft.get("activation_mode") != GITHUB_OPTIONAL_ACTIVATION:
+            return False
+        if not ResearchAccessPolicy.enabled(self.team_id):
+            raise InboxOnboardingValidationError("The GitHub-optional pilot is not enabled for this project.")
+        if draft["automatic_implementation"]:
             raise InboxOnboardingValidationError(
                 "Activate without automatic implementation. You can enable it later in settings."
             )
+        return True
 
     def save_draft(self, draft: dict[str, Any]) -> dict[str, Any]:
+        pilot = self._validate_pilot(draft)
         config = get_or_create_team_extension(self.team, SignalTeamConfig)
-        if draft.get("activation_mode"):
-            self._validate_activation_mode(
-                draft, variant=self._assigned_variant(config, draft), pilot=self._pilot_enabled()
-            )
         with transaction.atomic():
             config = SignalTeamConfig.objects.select_for_update().get(team_id=self.team_id, pk=config.pk)
             state = config.onboarding or {}
@@ -223,7 +186,7 @@ class InboxOnboarding:
             if not state.get("completed_at"):
                 config.onboarding = {**state, "draft": draft}
                 config.save(update_fields=["onboarding", "updated_at"])
-        return self._state(config)
+        return self._state(config, pilot_enabled=pilot)
 
     def complete(self, draft: dict[str, Any]) -> dict[str, Any]:
         # Activation enqueues scout jobs after commit, so the scout write check has to pass before anything is saved.
@@ -233,18 +196,16 @@ class InboxOnboarding:
             self._enqueue_activation_jobs(config)
             return self._state(config)
 
-        pilot_available = self._pilot_enabled()
-        skipping = draft.get("activation_mode") == GITHUB_OPTIONAL_ACTIVATION
-        quick = is_quick_setup({"draft": draft})
-        restrict_implementation = skipping or (quick and pilot_available)
-        if restrict_implementation and self.team.parent_team_id:
+        pilot = self._validate_pilot(draft)
+        if pilot and self.team.parent_team_id:
             if not UserAccessControl(user=self.user, team=self.team.parent_team).check_access_level_for_resource(
                 "task", "editor"
             ):
                 raise InboxOnboardingPermissionError(
-                    "Activating this setup requires task editor access on the parent project."
+                    "Activating this pilot requires task editor access on the parent project."
                 )
-        if pilot_available and quick:
+        quick = is_quick_setup({"draft": draft})
+        if pilot and quick:
             if not any(
                 item["kind"] == "canonical" and item["skill_name"] == "signals-scout-general"
                 for item in draft["suggestions"]
@@ -257,7 +218,7 @@ class InboxOnboarding:
                     "Scout findings are disabled. Enable the scout source before activating."
                 )
 
-        if not skipping and not InboxOnboardingReconciler(self.team_id).has_repository():
+        if not pilot and not InboxOnboardingReconciler(self.team_id).has_repository():
             raise InboxOnboardingValidationError("Connect GitHub with access to at least one repository.")
 
         selected_source = False
@@ -302,13 +263,10 @@ class InboxOnboarding:
         experiment = resolve_first_report_experiment(self.team.parent_team or self.team)
         user = self.user
         with transaction.atomic():
-            lock_onboarding_organization(self.team.organization_id)
             config = SignalTeamConfig.objects.select_for_update().get(team_id=self.team_id, pk=config.pk)
             state = config.onboarding or {}
             if not state.get("completed_at"):
-                variant = self._assigned_variant(config, draft)
-                self._validate_activation_mode(draft, variant=variant, pilot=pilot_available)
-                if restrict_implementation and (parent_team := self.team.parent_team) is not None:
+                if pilot and (parent_team := self.team.parent_team) is not None:
                     parent_config = get_or_create_team_extension(parent_team, SignalTeamConfig)
                     SignalTeamConfig.objects.filter(pk=parent_config.pk, team_id=scout_team_id).update(
                         autostart_enabled=False, updated_at=timezone.now()
@@ -321,10 +279,6 @@ class InboxOnboarding:
                     "completed_at": timezone.now().isoformat(),
                     "activated_by": user.pk,
                 }
-                if variant == "test":
-                    config.onboarding["github_optional_access"] = "experiment"
-                elif pilot_available:
-                    config.onboarding["github_optional_access"] = "pilot"
                 config.onboarding["first_report_scout"] = True
                 config.onboarding["jobs"] = {
                     "scout": "pending",
@@ -338,9 +292,9 @@ class InboxOnboarding:
                 register_first_report_notification(team=self.team, user=user)
                 if resume_operational_scouts:
                     InboxOnboardingScouts.resume(scout_team_id, withheld, lambda: self.authorize_scouts(True))
-                transaction.on_commit(lambda: self._report_completion(user, config, variant), robust=True)
+                transaction.on_commit(lambda: self._report_completion(user, config), robust=True)
                 transaction.on_commit(lambda: self._enqueue_activation_jobs(config))
-        return self._state(config)
+        return self._state(config, pilot_enabled=pilot)
 
     def _enqueue_activation_jobs(self, config: SignalTeamConfig) -> None:
         state = config.onboarding or {}
@@ -352,11 +306,11 @@ class InboxOnboarding:
             if status in ("pending", "failed"):
                 launch_inbox_onboarding_job.delay(self.team_id, job)
 
-    def _report_completion(self, user: User, config: SignalTeamConfig, variant: str | None) -> None:
+    def _report_completion(self, user: User, config: SignalTeamConfig) -> None:
         report_user_action(
             user,
             "self-driving onboarding completed",
-            InboxOnboardingAnalytics.completion_properties(config, user, variant),
+            InboxOnboardingAnalytics.completion_properties(config, user),
             team=self.team,
             organization=self.team.organization,
         )

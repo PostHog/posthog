@@ -1,5 +1,4 @@
-from datetime import datetime, timedelta
-from uuid import NAMESPACE_URL, uuid5
+from datetime import timedelta
 
 from posthog.test.base import APIBaseTest, BaseTest
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -25,8 +24,6 @@ from posthog.models.utils import generate_random_token_personal, hash_key_value
 from posthog.oauth_provenance import SANDBOX_OAUTH_APP_CLIENT_IDS
 
 from products.signals.backend.first_report_experiment import DISPATCHED_VARIANT_KEY
-from products.signals.backend.github_optional import ResearchAccessPolicy
-from products.signals.backend.githubless_onboarding import EXPERIMENT_KEY
 from products.signals.backend.models import (
     SignalFirstReportNotification,
     SignalScoutConfig,
@@ -35,10 +32,10 @@ from products.signals.backend.models import (
     SignalTeamConfig,
 )
 from products.signals.backend.onboarding_activation import InboxOnboardingActivation
-from products.signals.backend.onboarding_completion import InboxOnboardingReconciler, RepositoryCheckUnavailable
+from products.signals.backend.onboarding_completion import InboxOnboardingReconciler
 from products.signals.backend.scout_harness.config_registry import register_missing_configs
 from products.signals.backend.scout_harness.lazy_seed import seed_canonical_skills
-from products.signals.backend.tasks import launch_inbox_onboarding_job, retry_githubless_onboarding_exposures
+from products.signals.backend.tasks import launch_inbox_onboarding_job
 
 
 class TestInboxOnboarding(APIBaseTest):
@@ -81,194 +78,6 @@ class TestInboxOnboarding(APIBaseTest):
         assert self.source.enabled is False
         assert SignalTeamConfig.objects.get(team=self.team).autostart_enabled is None
 
-    @parameterized.expand([("control", False), ("control", True), ("test", False), ("test", True)])
-    def test_assignment_survives_reentry_and_closing_recruitment(self, arm: str, connect_later: bool) -> None:
-        self.user.email = "entrant@example.com"
-        self.user.save(update_fields=["email"])
-        self.draft["setup_mode"] = "guided"
-        SignalTeamConfig.objects.filter(team=self.team).update(
-            onboarding={"draft": self.draft, "exposed_at": "2026-01-01"}
-        )
-        colleague = self.create_user_with_organization(self.organization)
-        sibling = Team.objects.create(organization=self.organization)
-        with (
-            patch("products.signals.backend.githubless_onboarding.get_instance_region", return_value="US"),
-            patch(
-                "products.signals.backend.githubless_onboarding.get_feature_flag_or_none",
-                side_effect=lambda key, *args, **kwargs: arm if key == EXPERIMENT_KEY else False,
-            ) as flag,
-            patch("products.signals.backend.githubless_onboarding.ph_scoped_capture") as capture,
-            patch.object(ResearchAccessPolicy, "enabled_for_project", return_value=False),
-            patch.object(InboxOnboardingReconciler, "has_repository", return_value=False) as repository,
-            patch("products.signals.backend.tasks.launch_inbox_onboarding_job.delay"),
-        ):
-            entry = self.client.post(f"{self.url}expose/", {}, format="json")
-            assert entry.status_code == 200, entry.content
-            assert entry.json()["githubless_onboarding_variant"] == arm
-            assert entry.json()["can_skip_github"] is (arm == "test")
-            assert flag.call_args_list[0].args == (EXPERIMENT_KEY, str(self.organization.id))
-            assert flag.call_args_list[0].kwargs["groups"] == {"organization": str(self.organization.id)}
-            assert all(call.kwargs["send_feature_flag_events"] is False for call in flag.call_args_list)
-            entry_config = SignalTeamConfig.objects.get(team=self.team)
-            exposure = entry_config.onboarding or {}
-            assert exposure["githubless_exposure_org"] == str(self.organization.id)
-            assert exposure["githubless_exposure_pending"] is False
-            exposed = capture.return_value.__enter__.return_value
-            exposed.assert_called_once_with(
-                event="$experiment_exposure",
-                distinct_id=str(self.organization.id),
-                uuid=str(uuid5(NAMESPACE_URL, f"{EXPERIMENT_KEY}/{self.organization.id}")),
-                timestamp=datetime.fromisoformat(exposure["githubless_exposure_at"]),
-                groups={"organization": str(self.organization.id), "project": str(self.team.uuid)},
-                properties={
-                    "$feature_flag": EXPERIMENT_KEY,
-                    "$feature_flag_response": arm,
-                    f"$feature/{EXPERIMENT_KEY}": arm,
-                    "project_id": self.team.id,
-                    "baseline_github_access": False,
-                },
-            )
-            flag.side_effect = AssertionError("Existing assignments must survive recruitment closing")
-            self.client.force_login(colleague)
-            for team_id in (sibling.id, self.team.id):
-                response = self.client.post(f"/api/projects/{team_id}/signals/onboarding/expose/", {}, format="json")
-                assert response.json()["githubless_onboarding_variant"] == arm, response.content
-            exposed.assert_called_once()
-            assert list(
-                SignalTeamConfig.objects.filter(
-                    onboarding__githubless_exposure_org=str(self.organization.id)
-                ).values_list("team_id", flat=True)
-            ) == [self.team.id]
-            self.client.force_login(self.user)
-            sibling_url = f"/api/projects/{sibling.id}/signals/onboarding/"
-            assert "githubless_onboarding_variant" not in (SignalTeamConfig.objects.get(team=sibling).onboarding or {})
-            agent_draft = {**self.draft, "onboarding_origin": "agent", "activation_mode": "github_optional"}
-            assert self.client.post(sibling_url, agent_draft, format="json").status_code == 400
-            SignalSourceConfig.objects.create(
-                team=sibling, source_product="error_tracking", source_type="issue_created", enabled=True
-            )
-            repository.return_value = connect_later
-            if connect_later:
-                connected = self.client.post(f"{sibling_url}expose/", {}, format="json").json()
-                assert connected["githubless_onboarding_variant"] == arm
-                assert connected["can_skip_github"] is False
-            else:
-                self.draft["activation_mode"] = "github_optional"
-            with (
-                patch("products.signals.backend.facade.onboarding.report_user_action") as completion,
-                self.captureOnCommitCallbacks(execute=True),
-            ):
-                response = self.client.post(f"{sibling_url}complete/", self.draft, format="json")
-            assert response.status_code == (200 if connect_later or arm == "test" else 400), response.content
-            if response.status_code == 200:
-                properties = completion.call_args.args[2]
-                assert properties["githubless_onboarding_variant"] == arm
-                assert properties["github_optional_available"] is (arm == "test")
-                assert properties["github_skipped"] is (not connect_later)
-                assert "githubless_onboarding_variant" not in (
-                    SignalTeamConfig.objects.get(team=sibling).onboarding or {}
-                )
-                assert ResearchAccessPolicy.enabled(sibling.id) is (arm == "test")
-                assert (sibling.id in ResearchAccessPolicy.enrolled_team_ids()) is (arm == "test")
-                assert not ResearchAccessPolicy.enabled(self.team.id)
-
-    def test_unknown_repository_access_retries_and_pilot_sibling_excludes_the_org(self) -> None:
-        self.user.email = "entrant@example.com"
-        self.user.save(update_fields=["email"])
-        self.source.delete()
-        sibling = Team.objects.create(organization=self.organization)
-        with (
-            patch("products.signals.backend.githubless_onboarding.get_instance_region", return_value="US"),
-            patch("products.signals.backend.githubless_onboarding.get_feature_flag_or_none") as flag,
-            patch.object(
-                InboxOnboardingReconciler, "has_repository", side_effect=RepositoryCheckUnavailable
-            ) as repository,
-        ):
-            flag.side_effect = lambda key, subject, **kwargs: (
-                "test" if key == EXPERIMENT_KEY else subject == str(sibling.uuid)
-            )
-            assert (
-                self.client.post(f"{self.url}expose/", {}, format="json").json()["githubless_onboarding_variant"]
-                is None
-            )
-            repository.assert_not_called()
-            flag.side_effect = lambda key, *args, **kwargs: "test" if key == EXPERIMENT_KEY else False
-            response = self.client.post(f"{self.url}expose/", {}, format="json")
-            assert response.status_code == 503
-            repository.side_effect = None
-            repository.return_value = True
-            assert (
-                self.client.post(f"{self.url}expose/", {}, format="json").json()["githubless_onboarding_variant"]
-                is None
-            )
-            assert not SignalTeamConfig.objects.filter(
-                onboarding__githubless_exposure_org=str(self.organization.id)
-            ).exists()
-
-    def test_exposure_delivery_recovers_without_another_visit(self) -> None:
-        self.user.email = "entrant@example.com"
-        self.user.save(update_fields=["email"])
-        self.source.delete()
-        with (
-            patch("products.signals.backend.githubless_onboarding.get_instance_region", return_value="US"),
-            patch(
-                "products.signals.backend.githubless_onboarding.get_feature_flag_or_none",
-                side_effect=lambda key, *args, **kwargs: "control" if key == EXPERIMENT_KEY else False,
-            ),
-            patch("products.signals.backend.githubless_onboarding.ph_scoped_capture") as capture,
-            patch("products.signals.backend.githubless_onboarding.capture_exception"),
-        ):
-            emitted = capture.return_value.__enter__.return_value
-            emitted.side_effect = TimeoutError
-            response = self.client.post(f"{self.url}expose/", {}, format="json")
-            assert response.json()["githubless_onboarding_variant"] == "control"
-            original_event = emitted.call_args.kwargs
-            exposure = SignalTeamConfig.objects.get(team=self.team).onboarding or {}
-            assert exposure["githubless_exposure_pending"] is True
-            emitted.side_effect = None
-            with patch(
-                "products.signals.backend.tasks.timezone.now",
-                return_value=original_event["timestamp"] + timedelta(minutes=6),
-            ):
-                retry_githubless_onboarding_exposures()
-                retry_githubless_onboarding_exposures()
-            assert emitted.call_count == 2
-            assert emitted.call_args.kwargs == original_event
-
-    @parameterized.expand(["agent", "agent_draft", "internal", "demo", "activated", "watching"])
-    def test_ineligible_visit_never_assigns(self, reason: str) -> None:
-        self.user.email = "entrant@example.com"
-        self.user.save(update_fields=["email"])
-        if reason != "watching":
-            self.source.delete()
-        if reason == "demo":
-            Team.objects.filter(pk=self.team.id).update(is_demo=True)
-        if reason == "activated":
-            other = Team.objects.create(organization=self.organization)
-            SignalTeamConfig.objects.update_or_create(
-                team=other, defaults={"onboarding": {"completed_at": timezone.now().isoformat()}}
-            )
-        if reason == "agent_draft":
-            SignalTeamConfig.objects.filter(team=self.team).update(
-                onboarding={"draft": {**self.draft, "onboarding_origin": "agent"}}
-            )
-        with (
-            self.settings(POSTHOG_INTERNAL_ORG_IDS=[str(self.organization.id)] if reason == "internal" else []),
-            patch("products.signals.backend.githubless_onboarding.get_instance_region", return_value="US"),
-            patch(
-                "products.signals.backend.githubless_onboarding.get_feature_flag_or_none",
-                side_effect=lambda key, *args, **kwargs: "test" if key == EXPERIMENT_KEY else False,
-            ),
-        ):
-            response = self.client.post(
-                f"{self.url}expose/", {"onboarding_origin": "agent" if reason == "agent" else "app"}, format="json"
-            )
-            assert response.status_code == 200, response.content
-            assert response.json()["githubless_onboarding_variant"] is None
-            assert not SignalTeamConfig.objects.filter(
-                onboarding__githubless_exposure_org=str(self.organization.id)
-            ).exists()
-
     @parameterized.expand([(None,), ("agent",)])
     def test_exposure_is_recorded_once(self, onboarding_origin: str | None) -> None:
         body = {"onboarding_origin": onboarding_origin} if onboarding_origin else {}
@@ -297,6 +106,38 @@ class TestInboxOnboarding(APIBaseTest):
         assert capture.call_args.kwargs["groups"]["organization"] == str(self.organization.id)
         assert flag.call_args.args == ("self-driving-ubp", str(self.user.distinct_id))
         assert flag.call_args.kwargs["groups"]["organization"] == str(self.organization.id)
+
+    @parameterized.expand(
+        [
+            ("test", False, True),
+            ("control", False, True),
+            (None, False, False),
+            ("test", True, False),
+        ]
+    )
+    def test_github_optional_experiment_exposes_projects_without_github_once(
+        self, variant: str | None, connected: bool, exposed: bool
+    ) -> None:
+        if connected:
+            Integration.objects.create(team=self.team, kind="github")
+        with (
+            patch("products.signals.backend.github_optional.get_feature_flag_or_none", return_value=variant),
+            patch("products.signals.backend.github_optional.ph_scoped_capture") as scoped_capture,
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            for _ in range(2):
+                response = self.client.post(f"{self.url}expose/", {}, format="json")
+                assert response.status_code == 200, response.json()
+        capture = scoped_capture.return_value.__enter__.return_value
+        if not exposed:
+            capture.assert_not_called()
+            return
+        capture.assert_called_once()
+        assert capture.call_args.kwargs["event"] == "$experiment_exposure"
+        assert capture.call_args.kwargs["distinct_id"] == str(self.team.uuid)
+        assert capture.call_args.kwargs["groups"]["project"] == str(self.team.uuid)
+        assert capture.call_args.kwargs["properties"]["$feature/self-driving-github-optional"] == variant
+        assert capture.call_args.kwargs["properties"]["$feature_flag_response"] == variant
 
     @parameterized.expand(
         [
@@ -360,7 +201,6 @@ class TestInboxOnboarding(APIBaseTest):
                 "products.signals.backend.onboarding_analytics.posthoganalytics.feature_enabled",
                 return_value=not automatic_implementation,
             ),
-            patch.object(ResearchAccessPolicy, "enabled_for_project", return_value=False),
             patch("products.signals.backend.tasks.launch_inbox_onboarding_job.delay") as launch,
             patch(
                 "products.signals.backend.first_report_experiment.posthoganalytics.get_feature_flag",
@@ -395,9 +235,6 @@ class TestInboxOnboarding(APIBaseTest):
             "inbox_client": "cloud",
             "onboarding_origin": onboarding_origin or "app",
             "setup_mode": setup_mode or "guided",
-            "githubless_onboarding_variant": None,
-            "github_optional_available": False,
-            "github_skipped": False,
             "self_driving_ubp": not automatic_implementation,
             "automatic_implementation": automatic_implementation,
             "implementation_priority": "P1",
@@ -450,7 +287,7 @@ class TestInboxOnboarding(APIBaseTest):
         config.onboarding = {"variant": "control"}
         config.save()
         with (
-            patch.object(ResearchAccessPolicy, "enabled_for_project", return_value=eligible),
+            patch("products.signals.backend.github_optional.ResearchAccessPolicy.enabled", return_value=eligible),
             patch("products.signals.backend.facade.onboarding.UserAccessControl") as parent_access,
             patch.object(
                 InboxOnboardingReconciler,

@@ -2032,7 +2032,7 @@ export interface InboxOnboardingDraftApi {
      * * `app` - App
      * * `agent` - Agent */
     onboarding_origin?: InboxOnboardingOriginEnumApi
-    /** Continue without GitHub in an eligible setup and leave automatic implementation off.
+    /** Activate the GitHub-optional pilot. Requires project eligibility and leaves automatic implementation off.
      *
      * * `github_optional` - GitHub optional */
     activation_mode?: InboxActivationModeEnumApi
@@ -2075,18 +2075,6 @@ export interface InboxOnboardingDraftApi {
 }
 
 export interface InboxOnboardingStateApi {
-    /** Whether guided setup can offer to continue without GitHub at this visit. */
-    can_skip_github?: boolean
-    /**
-     * Organization assignment at regular web onboarding entry.
-     * @nullable
-     */
-    githubless_onboarding_variant?: string | null
-    /**
-     * Verified repository access at experiment entry or re-entry.
-     * @nullable
-     */
-    github_repository_access?: boolean | null
     /** Whether this project can activate Self-driving without connecting GitHub. */
     github_optional_available?: boolean
     /** Canonical scout skill names that quick setup enables for this project, with the general scout first. */

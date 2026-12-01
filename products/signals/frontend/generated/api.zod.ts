@@ -248,7 +248,7 @@ export const SignalsOnboardingCreateBody = /* @__PURE__ */ zod.object({
         .describe('\* `github_optional` - GitHub optional')
         .optional()
         .describe(
-            'Continue without GitHub in an eligible setup and leave automatic implementation off.\n\n\* `github_optional` - GitHub optional'
+            'Activate the GitHub-optional pilot. Requires project eligibility and leaves automatic implementation off.\n\n\* `github_optional` - GitHub optional'
         ),
     step: zod
         .enum(['signals', 'scouts', 'github'])
@@ -553,7 +553,7 @@ export const SignalsOnboardingCompleteCreateBody = /* @__PURE__ */ zod.object({
         .describe('\* `github_optional` - GitHub optional')
         .optional()
         .describe(
-            'Continue without GitHub in an eligible setup and leave automatic implementation off.\n\n\* `github_optional` - GitHub optional'
+            'Activate the GitHub-optional pilot. Requires project eligibility and leaves automatic implementation off.\n\n\* `github_optional` - GitHub optional'
         ),
     step: zod
         .enum(['signals', 'scouts', 'github'])

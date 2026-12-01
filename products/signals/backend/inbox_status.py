@@ -42,19 +42,18 @@ def resolve_setup_state(
     return InboxSetupState.NOT_STARTED
 
 
-def has_report_history(team_id: int) -> bool:
-    return (
-        SignalReport.objects.filter(team_id=team_id)
+def get_inbox_status(team: Team, user: User) -> InboxStatus:
+    canonical_team = team.parent_team or team
+    config = SignalTeamConfig.objects.filter(team_id=team.id).only("onboarding").first()
+    onboarding = (config.onboarding or {}) if config else {}
+    has_reports = (
+        SignalReport.objects.filter(team_id=team.id)
         .filter(
             models.Q(first_visible_at__isnull=False)
             | models.Q(status__in=[SignalReport.Status.READY, SignalReport.Status.PENDING_INPUT])
         )
         .exists()
     )
-
-
-def has_active_watcher(team: Team) -> bool:
-    canonical_team = team.parent_team or team
     sources = (
         SignalSourceConfig.objects.filter(team_id=team.id, enabled=True)
         .exclude(source_product="signals_scout", source_type="cross_source_issue")
@@ -67,7 +66,7 @@ def has_active_watcher(team: Team) -> bool:
         .exclude(managed_by="background")
         .exclude(operational_config_q())
     )
-    return (
+    watching = (
         sources.exists()
         or (
             SignalSourceConfig.is_source_enabled(canonical_team.id, "signals_scout", "cross_source_issue")
@@ -75,18 +74,11 @@ def has_active_watcher(team: Team) -> bool:
         )
         or has_signal_emitting_scanner(team.id)
     )
-
-
-def get_inbox_status(team: Team, user: User) -> InboxStatus:
-    canonical_team = team.parent_team or team
-    config = SignalTeamConfig.objects.filter(team_id=team.id).only("onboarding").first()
-    onboarding = (config.onboarding or {}) if config else {}
-    has_reports = has_report_history(team.id)
     setup_state = resolve_setup_state(
         ai_approved=team.organization.is_ai_data_processing_approved is True,
         has_draft=bool(onboarding.get("draft")),
         completed=bool(onboarding.get("completed_at")),
-        watching=has_active_watcher(team),
+        watching=watching,
         has_reports=has_reports,
     )
     first_status = None

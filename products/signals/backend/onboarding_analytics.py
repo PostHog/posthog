@@ -6,7 +6,6 @@ import posthoganalytics
 
 from posthog.event_usage import groups
 
-from products.signals.backend.github_optional import GITHUB_OPTIONAL_ACTIVATION
 from products.signals.backend.onboarding_state import setup_mode
 
 if TYPE_CHECKING:
@@ -46,15 +45,10 @@ class InboxOnboardingAnalytics:
         }
 
     @classmethod
-    def completion_properties(cls, config: SignalTeamConfig, user: User, variant: str | None) -> dict[str, object]:
-        state = config.onboarding or {}
-        draft = state.get("draft") or {}
+    def completion_properties(cls, config: SignalTeamConfig, user: User | None = None) -> dict[str, object]:
+        draft = (config.onboarding or {}).get("draft") or {}
         return {
             **cls.properties(config, user),
-            "githubless_onboarding_variant": variant,
-            "github_optional_available": state.get("github_optional_access") == "pilot"
-            or (variant == "test" and setup_mode(state) == "guided"),
-            "github_skipped": draft.get("activation_mode") == GITHUB_OPTIONAL_ACTIVATION,
             "automatic_implementation": config.autostart_enabled,
             "implementation_priority": config.default_autostart_priority,
             "enabled_source_products": sorted(

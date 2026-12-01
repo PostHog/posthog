@@ -145,7 +145,6 @@ from products.signals.backend.facade.tasks import (
     recover_incomplete_spend,
     refresh_signal_repository_activity,
     refresh_signal_scout_background_bands,
-    retry_githubless_onboarding_exposures,
     sweep_first_report_notifications,
     sweep_implementation_dispatches,
     sweep_monitoring_research_requests,
@@ -1253,13 +1252,6 @@ def setup_periodic_tasks(sender: Celery, **kwargs: Any) -> None:
     )
 
     if settings.CLOUD_DEPLOYMENT:
-        add_periodic_task_with_expiry(
-            sender,
-            crontab(minute="*/5"),
-            retry_githubless_onboarding_exposures.s(),
-            name="retry self-driving onboarding experiment exposures",
-            expires_seconds=5 * 60,
-        )
         add_periodic_task_with_expiry(
             sender,
             crontab(hour="3", minute="17"),
