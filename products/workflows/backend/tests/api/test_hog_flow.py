@@ -6809,7 +6809,7 @@ class TestHogFlowAPI(APIBaseTest):
 
         assert response.status_code == expected_status, response.json()
         if masked:
-            assert "property you don't have access to" in str(response.json())
+            assert "hides from sends" in str(response.json())
         assert mock_create_invocation.called == (endpoint == "batch_jobs" and not masked)
 
     def test_programmatic_schedule_on_schedule_trigger_needs_no_audience_token(self):

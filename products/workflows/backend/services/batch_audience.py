@@ -59,8 +59,8 @@ BATCH_FLAG_CONDITION_REJECTION = (
 
 INCOMPLETE_AUDIENCE_CONDITION = "An audience filter is incomplete. Finish it or remove it."
 RESTRICTED_AUDIENCE_PROPERTY = (
-    "This audience filters on a property you don't have access to. "
-    "Ask an admin for access, or remove that filter to size and send it."
+    "This audience filters on a property that this project hides from sends, so the count can't match who the "
+    "send reaches. Remove that filter, or ask an admin to change the property's access rule."
 )
 
 
