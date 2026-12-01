@@ -251,6 +251,7 @@ describe('Hogflow Executor', () => {
                 sesEndpoint: ses?.endpoint ?? hub.SES_ENDPOINT,
                 sesTrackedConfigurationSet: hub.SES_TRACKED_CONFIGURATION_SET,
                 sesUntrackedConfigurationSet: hub.SES_UNTRACKED_CONFIGURATION_SET,
+                sesOneAttemptTeams: '*',
                 ...(teamDailyCap ? { teamEmailCapMode: 'enforce', teamEmailTierDailyCaps: [teamDailyCap] } : {}),
             },
             hub.integrationManager,
