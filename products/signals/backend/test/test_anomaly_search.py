@@ -675,12 +675,14 @@ class TestAnomalySearchAPI(ClickhouseTestMixin, APIBaseTest):
     def test_search_reads_chart_shares_only_for_series_of_insights_the_user_can_read(self) -> None:
         self._score(_day(22), score=0.99, flag=1)
         missing = Insight(id=2_000_000_000, team=self.team)
-        self._score(_day(22), score=0.99, flag=1, series_key="forged", insight=missing)
+        self._score(_day(22), score=0.99, flag=1, series_key="forged_series_key", insight=missing)
 
-        with patch("products.signals.backend.anomaly_scores.search.chart_shares", wraps=chart_shares) as shares:
+        with self.capture_select_queries() as queries:
             self._get("search", date_from="2026-10-19")
 
-        assert list(shares.call_args.kwargs["series"]) == [(self.insight.id, "signups")]
+        shares_queries = [query for query in queries if "'signups'" in query]
+        assert len(shares_queries) == 1
+        assert "forged_series_key" not in shares_queries[0]
 
     def test_chart_shares_count_each_requested_series_in_the_window_of_its_requested_interval(self) -> None:
         # The insight was hourly before it turned daily, and its series kept the same key.
