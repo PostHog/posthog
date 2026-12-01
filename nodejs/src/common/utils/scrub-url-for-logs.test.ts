@@ -359,6 +359,21 @@ describe('scrubUrlForLogs', () => {
             'GET https://example.com/search?q=bearer+bond+market+prices+2026 done',
         ],
         [
+            'bracketed_url_then_colon_field',
+            'Fetch (https://example.com/?token=fake):status=503',
+            'Fetch (https://example.com/?token=[REDACTED]):status=503',
+        ],
+        [
+            'bracketed_url_with_ipv6_host_and_port',
+            'see [https://[::1]:8443/?token=fake] done',
+            'see [https://[::1]:8443/?token=[REDACTED]] done',
+        ],
+        [
+            'question_mark_in_search_text_kept',
+            'GET https://example.com/search?q=what?code=404 done',
+            'GET https://example.com/search?q=what?code=404 done',
+        ],
+        [
             'bearer_search_term_with_a_year_kept',
             'GET https://example.com/search?q=bearer+bond+2026 done',
             'GET https://example.com/search?q=bearer+bond+2026 done',
@@ -431,9 +446,9 @@ describe('scrubUrlForLogs', () => {
             'GET https://example.com:bad/manual#contact=alice@example.com failed',
         ],
         [
-            'json_escaped_quote_in_credential',
-            '{"url":"https://example.com/?token=ab\\"cd","status":500}',
-            '{"url":"https://example.com/?token=[REDACTED]\\"cd","status":500}',
+            'json_inside_a_json_string',
+            '{"log":"{\\"url\\":\\"https://example.com/?token=fake\\",\\"status\\":500}"}',
+            '{"log":"{\\"url\\":\\"https://example.com/?token=[REDACTED]\\",\\"status\\":500}"}',
         ],
         [
             'json_escaped_backslash_before_closing_quote',

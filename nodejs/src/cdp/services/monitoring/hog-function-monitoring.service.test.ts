@@ -208,21 +208,31 @@ describe('HogFunctionMonitoringService', () => {
 
     it('scrubs credentials from urls in log messages before they reach log_entries or the logs product', async () => {
         const fetchMock = jest.mocked(internalFetch).mockResolvedValue({ status: 200, dump: jest.fn() } as any)
-        service = new HogFunctionMonitoringService(outputs, internalLogsProducer(), new Set(['hog_flow']))
+        const logEntries = jest.fn().mockResolvedValue(undefined)
+        const output = (produce: jest.Mock): any => ({
+            produce,
+            queueMessages: jest.fn().mockResolvedValue(undefined),
+            checkHealth: jest.fn().mockResolvedValue(undefined),
+            checkTopicExists: jest.fn().mockResolvedValue(undefined),
+        })
+        const separateOutputs = new IngestionOutputs<MonitoringOutput>({
+            [APP_METRICS_OUTPUT]: output(jest.fn().mockResolvedValue(undefined)),
+            [LOG_ENTRIES_OUTPUT]: output(logEntries),
+        })
+        service = new HogFunctionMonitoringService(separateOutputs, internalLogsProducer(), new Set(['hog_flow']))
         service.queueLogs(
             [{ ...log(2), message: "Event: 'https://user:pw@example.com/p?personal_api_key=phx_fake&event=signup'" }],
             'hog_flow'
         )
 
         await service.flush()
-        await new Promise((resolve) => setImmediate(resolve))
+        await service.stop()
 
         const expected = "Event: 'https://example.com/p?personal_api_key=[REDACTED]&event=signup'"
-        const stored = produceMock.mock.calls.map(([message]) => parseJSON(message.value.toString()).message)
+        const stored = logEntries.mock.calls.map(([message]) => parseJSON(message.value.toString()).message)
         expect(stored).toEqual([expected])
         const body = parseJSON(fetchMock.mock.calls[0][1]!.body as string) as any
         expect(body.resourceLogs[0].scopeLogs[0].logRecords.map((r: any) => r.body.stringValue)).toEqual([expected])
-        await service.stop()
     })
 
     it('sends accepted logs to the logs product with the log entry timestamps, and drains them on stop', async () => {

@@ -40,7 +40,27 @@ describe('Logger', () => {
         `)
     })
 
-    const captureLogger = (): { logger: Logger; records: () => Record<string, unknown>[] } => {
+    const loggerClassAtLevel = (level: string): typeof Logger => {
+        const previous = process.env.LOG_LEVEL
+        process.env.LOG_LEVEL = level
+        try {
+            let loaded: typeof Logger = Logger
+            jest.isolateModules(() => {
+                loaded = jest.requireActual<typeof import('./logger')>('./logger').Logger
+            })
+            return loaded
+        } finally {
+            if (previous === undefined) {
+                delete process.env.LOG_LEVEL
+            } else {
+                process.env.LOG_LEVEL = previous
+            }
+        }
+    }
+
+    const captureLogger = (
+        LoggerClass: typeof Logger = Logger
+    ): { logger: Logger; records: () => Record<string, unknown>[] } => {
         let output = ''
         const destination = new Writable({
             write(chunk, _encoding, callback) {
@@ -49,7 +69,7 @@ describe('Logger', () => {
             },
         })
         return {
-            logger: new Logger('test', destination),
+            logger: new LoggerClass('test', destination),
             records: () =>
                 output
                     .split('\n')
@@ -118,8 +138,7 @@ describe('Logger', () => {
         ],
         ['a proxied function', 1, (logger: Logger) => logger.error('lookup failed', { handler: throwingProxy })],
     ])('does not read throwing getters for %s', (_name, emitted, log) => {
-        const { logger, records } = captureLogger()
-        logger['pino'].level = 'info'
+        const { logger, records } = captureLogger(loggerClassAtLevel('info'))
         expect(() => log(logger)).not.toThrow()
         expect(records()).toHaveLength(emitted)
     })
