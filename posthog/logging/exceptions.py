@@ -1,9 +1,12 @@
+import re
 import sys
 import logging
 import traceback
 from types import TracebackType
 
 import structlog
+
+_AWS_ACCESS_KEY_ID = re.compile(r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b")
 
 
 def _resolve_exc_info(exc_info: object) -> tuple[BaseException, TracebackType | None] | None:
@@ -39,6 +42,7 @@ def add_otel_exception_attributes(
     # The bare class name matches what the OTel Python SDK `LoggingHandler` writes, although the spec asks
     # for a qualified name. Services that log through the SDK then group with these logs.
     event_dict["exception.type"] = type(exc).__name__
-    event_dict["exception.message"] = _exception_message(exc)
-    event_dict["exception.stacktrace"] = "".join(traceback.format_exception(type(exc), exc, tb))
+    event_dict["exception.message"] = _AWS_ACCESS_KEY_ID.sub("[HIDDEN]", _exception_message(exc))
+    stacktrace = "".join(traceback.format_exception(type(exc), exc, tb))
+    event_dict["exception.stacktrace"] = _AWS_ACCESS_KEY_ID.sub("[HIDDEN]", stacktrace)
     return event_dict
