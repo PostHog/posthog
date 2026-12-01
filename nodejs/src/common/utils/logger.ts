@@ -43,7 +43,8 @@ const scrubLogValue = (value: unknown, depth: number): unknown => {
             return value.toJSON === URL.prototype.toJSON ? scrubLogText(value.href) : value
         }
         // Pino serializes a value through its own toJSON, which can leave out fields, so a copy would expose them.
-        if (depth <= 0 || typeof (value as { toJSON?: unknown }).toJSON === 'function') {
+        // The `in` check reads no getter, so it cannot change what Pino later reads.
+        if (depth <= 0 || 'toJSON' in value) {
             return value
         }
         if (Array.isArray(value)) {

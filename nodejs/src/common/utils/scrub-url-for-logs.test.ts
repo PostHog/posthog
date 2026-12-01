@@ -334,6 +334,26 @@ describe('scrubUrlForLogs', () => {
             'GET https://example.com/cb?next=https://example.org,owner=someone@example.net done',
         ],
         [
+            'bracketed_url_then_comma_joined_url',
+            '(https://a.example.com/?token=fake),https://b.example.com/?token=fake done',
+            '(https://a.example.com/?token=[REDACTED]),https://b.example.com/?token=[REDACTED] done',
+        ],
+        [
+            'bracketed_url_with_parens_in_path',
+            'see (https://example.com/wiki/Foo_(bar)?token=fake) done',
+            'see (https://example.com/wiki/Foo_(bar)?token=[REDACTED]) done',
+        ],
+        [
+            'bearer_search_term_with_a_year_kept',
+            'GET https://example.com/search?q=bearer+bond+2026 done',
+            'GET https://example.com/search?q=bearer+bond+2026 done',
+        ],
+        [
+            'key_then_encoded_slash_keeps_path',
+            'GET https://example.com/keys/phx_fake%2Fdetails done',
+            'GET https://example.com/keys/[REDACTED]%2Fdetails done',
+        ],
+        [
             'bracketed_url_then_fields_kept',
             '(https://example.com/?token=fake),status=failed&code=503',
             '(https://example.com/?token=[REDACTED]),status=failed&code=503',

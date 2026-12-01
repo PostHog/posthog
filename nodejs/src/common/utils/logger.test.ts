@@ -58,6 +58,13 @@ describe('Logger', () => {
         }
     }
 
+    const readOnceSerializer = <T extends { state: string }>(value: T): T => {
+        let reads = 0
+        return Object.defineProperty(value, 'toJSON', {
+            get: () => (reads++ === 0 ? () => ({ state: value.state }) : undefined),
+        })
+    }
+
     it('scrubs credentials from urls in the message and the extra values', () => {
         const { logger, records } = captureLogger()
         logger.error('fetch failed for https://user:pw@example.com/a?token=abc', {
@@ -72,6 +79,7 @@ describe('Logger', () => {
                 status: Object.defineProperty({ state: 'failed', source: 'https://u:pw@example.com' }, 'toJSON', {
                     value: () => ({ state: 'failed' }),
                 }),
+                report: readOnceSerializer({ state: 'failed', source: 'https://u:pw@example.com' }),
             },
         })
         expect(records()).toEqual([
@@ -82,7 +90,7 @@ describe('Logger', () => {
                 target: 'https://example.com/c?token=[REDACTED]#setup',
                 list: ['https://example.com/d?token=[REDACTED]'],
                 origin: 'https://example.com',
-                nested: { status: { state: 'failed' } },
+                nested: { status: { state: 'failed' }, report: { state: 'failed' } },
             }),
         ])
     })

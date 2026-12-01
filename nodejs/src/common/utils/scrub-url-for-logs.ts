@@ -41,9 +41,11 @@ const SPECIAL_SCHEMES = new Set(['http', 'https', 'ws', 'wss', 'ftp'])
 const START = String.raw`(?:(?<=%[0-9A-Fa-f]{2})|\b)`
 const UNDERSCORE = String.raw`(?:_|%5[Ff])`
 const HYPHEN = String.raw`(?:-|%2[Dd])`
-// An encoded space, tab or line break ends a key or a token, as the raw character would.
+// An encoded space, tab or line break ends a token, as the raw character would.
 const ESCAPE = String.raw`%(?!20|09|0[AaDd])[0-9A-Fa-f]{2}`
-const body = (chars: string): string => String.raw`(?:[${chars}]|${ESCAPE})`
+// A key continues only through encoded letters, digits, `_` and `-`, so an encoded `/` after it stays.
+const KEY_ESCAPE = String.raw`%(?:3[0-9]|[46][1-9A-Fa-f]|[57][0-9Aa]|5[Ff]|2[Dd])`
+const body = (chars: string, escape = KEY_ESCAPE): string => String.raw`(?:[${chars}]|${escape})`
 
 const SECRET_SHAPES = new RegExp(
     [
@@ -58,7 +60,12 @@ const SECRET_SHAPES = new RegExp(
 )
 
 const BEARER_TOKEN = new RegExp(
-    String.raw`${START}[Bb][Ee][Aa][Rr][Ee][Rr](?:\s+|%20|\+)(${body('A-Za-z0-9._~+/=_-')}+)`,
+    String.raw`${START}[Bb][Ee][Aa][Rr][Ee][Rr](?:\s+|%20|\+)(${body('A-Za-z0-9._~+/=_-', ESCAPE)}+)`,
+    'g'
+)
+// In a query or a fragment, a `+` encodes a space, so it ends the token as a space does.
+const BEARER_TOKEN_IN_URL = new RegExp(
+    String.raw`${START}[Bb][Ee][Aa][Rr][Ee][Rr](?:\s|%20|\+)+(${body('A-Za-z0-9._~/=_-', ESCAPE)}+)`,
     'g'
 )
 
@@ -67,15 +74,12 @@ const decodeEscapes = (token: string): string =>
     token.replace(/%([0-9A-Fa-f]{2})/g, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)))
 const hasDigit = (token: string): boolean => /[0-9]/.test(decodeEscapes(token))
 const looksLikeToken = (token: string): boolean => token.length >= 16 && hasDigit(token)
-// In a URL, a `+` encodes a space, so a run of short words such as `bond+market+prices` is a search term.
 // Token punctuation, such as the dots of a JWT, marks a credential however short it is.
 const looksLikeTokenInUrl = (token: string): boolean =>
-    hasDigit(token) || /[._~/=-]/.test(decodeEscapes(token)) || token.split('+').some((word) => word.length >= 16)
+    token.length >= 16 || hasDigit(token) || /[._~/=-]/.test(decodeEscapes(token))
 
-const redactSecretShapes = (text: string, isToken: (token: string) => boolean): string =>
-    text
-        .replace(BEARER_TOKEN, (match, token: string) => (isToken(token) ? REDACTED : match))
-        .replace(SECRET_SHAPES, REDACTED)
+const redactSecretShapes = (text: string, bearer: RegExp, isToken: (token: string) => boolean): string =>
+    text.replace(bearer, (match, token: string) => (isToken(token) ? REDACTED : match)).replace(SECRET_SHAPES, REDACTED)
 
 const asText = (value: unknown): string => {
     if (value === null || value === undefined) {
@@ -182,47 +186,13 @@ const isCredentialName = (name: string): boolean => {
 const NAME_END = /[=&?]/g
 const SAFE_VALUE_END = /[&?]/g
 
-const CLOSER: Record<string, string> = { '(': ')', '[': ']', '{': '}' }
-const CLOSER_OF = { ')': '(', ']': '[', '}': '{' }
-const VALUE_IN_TEXT_STOP = /[&,()[\]{}]/g
-const AFTER_CLOSER = /[\s,;]/
-
-// In log text a credential value also ends at a comma before another URL. When a bracket opens right before
-// the URL, the matching bracket ends the value too, unless the value opened one itself, so `(url#token=x)`
-// keeps its `)` while `password=[REDACTED]` stays whole on a second pass.
-const credentialValueEnd = (params: string, from: number, inText: boolean, closer?: string): number => {
-    if (!inText) {
-        return params.indexOf('&', from)
-    }
-    let depth = 0
-    for (
-        let at = nextMatch(VALUE_IN_TEXT_STOP, params, from);
-        at >= 0;
-        at = nextMatch(VALUE_IN_TEXT_STOP, params, at + 1)
-    ) {
-        const char = params[at]
-        if (char === '&' || (char === ',' && startsUrl(params, at + 1))) {
-            return at
-        }
-        if (closer === undefined) {
-            continue
-        }
-        if (CLOSER[char] === closer) {
-            depth++
-        } else if (char === closer) {
-            const next = params[at + 1]
-            if (depth === 0 && (next === undefined || AFTER_CLOSER.test(next))) {
-                return at
-            }
-            depth = Math.max(0, depth - 1)
-        }
-    }
-    return -1
-}
+const CREDENTIAL_VALUE_END = /&/g
+// In log text, a comma before another URL also ends a credential value, so a comma-joined second URL is kept.
+const CREDENTIAL_VALUE_END_IN_TEXT = /&|,(?=[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2})/g
 
 // A `?` in a name or a safe value starts a nested query, such as an unencoded redirect URL, so the scan
 // goes on after it. A credential value runs to the next `&`, because a `?` in it is part of the secret.
-const redactParams = (params: string, inText: boolean, closer?: string): string => {
+const redactParams = (params: string, inText: boolean): string => {
     let output = ''
     let start = 0
     while (start < params.length) {
@@ -231,13 +201,14 @@ const redactParams = (params: string, inText: boolean, closer?: string): string 
             return output + params.slice(start)
         }
         if (params[nameEnd] === '=' && isCredentialName(params.slice(start, nameEnd))) {
-            const valueEnd = credentialValueEnd(params, nameEnd + 1, inText, closer)
+            const valueEnd = nextMatch(
+                inText ? CREDENTIAL_VALUE_END_IN_TEXT : CREDENTIAL_VALUE_END,
+                params,
+                nameEnd + 1
+            )
             output += `${params.slice(start, nameEnd)}=${REDACTED}`
             if (valueEnd < 0) {
                 return output
-            }
-            if (params[valueEnd] in CLOSER_OF) {
-                return output + params.slice(valueEnd)
             }
             start = params[valueEnd] === '&' ? valueEnd + 1 : valueEnd
             output += params[valueEnd] === '&' ? '&' : ''
@@ -255,25 +226,47 @@ const redactParams = (params: string, inText: boolean, closer?: string): string 
 
 const NESTED_USER_INFO = /(\b[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2})(?:[^/\\?#&',]|,(?![A-Za-z_][\w.-]*=))*@/g
 
-const scrubUrl = (value: unknown, inText: boolean, closer?: string): string => {
+const scrubUrl = (value: unknown, inText: boolean): string => {
     const outerScrubbed = clearParsedUserInfo(stripUserInfo(asText(value)))
     const withoutUserInfo = inText ? outerScrubbed.replace(NESTED_USER_INFO, '$1') : outerScrubbed
     const hash = withoutUserInfo.indexOf('#')
     const beforeFragment = hash < 0 ? withoutUserInfo : withoutUserInfo.slice(0, hash)
-    const fragment = inText && hash >= 0 ? `#${redactParams(withoutUserInfo.slice(hash + 1), true, closer)}` : ''
+    const fragment = inText && hash >= 0 ? `#${redactParams(withoutUserInfo.slice(hash + 1), true)}` : ''
     const queryStart = beforeFragment.indexOf('?')
     const head = queryStart < 0 ? beforeFragment : beforeFragment.slice(0, queryStart)
-    const query = queryStart < 0 ? '' : `?${redactParams(beforeFragment.slice(queryStart + 1), inText, closer)}`
-    return redactSecretShapes(`${head}${query}${fragment}`, looksLikeTokenInUrl)
+    const query = queryStart < 0 ? '' : `?${redactParams(beforeFragment.slice(queryStart + 1), inText)}`
+    return (
+        redactSecretShapes(head, BEARER_TOKEN, looksLikeTokenInUrl) +
+        redactSecretShapes(`${query}${fragment}`, BEARER_TOKEN_IN_URL, looksLikeTokenInUrl)
+    )
 }
 
 export const scrubUrlForLogs = (value: unknown): string => scrubUrl(value, false)
 
+const URL_SCHEME = String.raw`\b[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2}`
 // A host, with an optional port, that a comma and a field name follow, as in
 // `url=https://a.example.com,owner=x@y`, ends the URL at the comma, so the `@` of a later field is not read
 // as the end of user info.
-const URL_IN_TEXT =
-    /\b[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2}(?:(?:\[[0-9A-Fa-f:.]*\]|[^\s'"<>`/\\?#@:,]*)(?::[0-9]*)?(?=,[A-Za-z_][\w.-]*=)|(?:[^\s'"<>`/\\?#@:]*:(?![0-9]*')[^\s"<>`/\\?#@]*@)?[^\s'"<>`]+)/g
+const HOST_BEFORE_FIELD = String.raw`(?:\[[0-9A-Fa-f:.]*\]|[^\s'"<>\x60/\\?#@:,]*)(?::[0-9]*)?(?=,[A-Za-z_][\w.-]*=)`
+const USER_INFO = String.raw`(?:[^\s'"<>\x60/\\?#@:]*:(?![0-9]*')[^\s"<>\x60/\\?#@]*@)?`
+// A URL that a bracket opens before ends at the matching bracket when a separator or the end of the text
+// follows it, so `(url#token=x),status=401` keeps its fields. One regex finds both kinds, so the scan never
+// goes back over text it read.
+const urlUntil = (closer?: string): string => {
+    const rest = closer ? `(?:[^\\s'"<>\\x60\\${closer}]|\\${closer}(?![\\s,;]|$))+` : String.raw`[^\s'"<>\x60]+`
+    return `${URL_SCHEME}(?:${HOST_BEFORE_FIELD}|${USER_INFO}${rest})`
+}
+const URL_IN_TEXT = new RegExp(
+    [
+        ...[
+            ['(', ')'],
+            ['[', ']'],
+            ['{', '}'],
+        ].map(([opener, closer]) => `(?<=\\${opener})${urlUntil(closer)}`),
+        urlUntil(),
+    ].join('|'),
+    'g'
+)
 
 const AUTHORITY_ENDED = /^[^:]*:[/\\]{2}[^/\\?#]*[/\\?#]/
 
@@ -347,8 +340,7 @@ const scrubUrlsInText = (text: string): string => {
             end = endOfQuotedUrl(text, match.index)
         }
         end -= escapingBackslash(text, match.index, end)
-        const closer = match.index > 0 ? CLOSER[text[match.index - 1]] : undefined
-        output += text.slice(last, match.index) + scrubUrl(text.slice(match.index, end), true, closer)
+        output += text.slice(last, match.index) + scrubUrl(text.slice(match.index, end), true)
         last = end
         URL_IN_TEXT.lastIndex = end
     }
@@ -356,4 +348,4 @@ const scrubUrlsInText = (text: string): string => {
 }
 
 export const scrubLogText = (text: string): string =>
-    typeof text === 'string' ? redactSecretShapes(scrubUrlsInText(text), looksLikeToken) : text
+    typeof text === 'string' ? redactSecretShapes(scrubUrlsInText(text), BEARER_TOKEN, looksLikeToken) : text
