@@ -19,7 +19,7 @@ class ReplayCountMetricsWorkflow(PostHogWorkflow):
         scheduled_time = (
             get_scheduled_start_time()
             if "TemporalScheduledStartTime" in workflow.info().search_attributes
-            else workflow.now()
+            else workflow.info().workflow_start_time
         )
         await workflow.execute_activity(
             collect_replay_count_metrics,

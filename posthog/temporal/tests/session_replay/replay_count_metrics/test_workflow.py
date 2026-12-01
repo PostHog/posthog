@@ -43,9 +43,13 @@ async def test_workflow_calls_activity():
 
 
 @pytest.mark.asyncio
-async def test_workflow_uses_scheduled_start_time() -> None:
+@pytest.mark.parametrize("scheduled_run", [False, True])
+async def test_workflow_uses_start_time(scheduled_run: bool) -> None:
     scheduled_time = datetime.fromisoformat("2026-01-02T10:02:00+00:00")
-    info = MagicMock(search_attributes={"TemporalScheduledStartTime": [scheduled_time]})
+    info = MagicMock(
+        search_attributes={"TemporalScheduledStartTime": [scheduled_time]} if scheduled_run else {},
+        workflow_start_time=scheduled_time,
+    )
 
     with (
         patch("posthog.temporal.session_replay.replay_count_metrics.workflow.workflow.info", return_value=info),
@@ -57,6 +61,10 @@ async def test_workflow_uses_scheduled_start_time() -> None:
             "posthog.temporal.session_replay.replay_count_metrics.workflow.workflow.execute_activity",
             new_callable=AsyncMock,
         ) as execute_activity,
+        patch(
+            "posthog.temporal.session_replay.replay_count_metrics.workflow.workflow.now",
+            return_value=datetime.fromisoformat("2026-01-02T11:01:00+00:00"),
+        ),
     ):
         await ReplayCountMetricsWorkflow().run(ReplayCountMetricsInput())
 
