@@ -3,6 +3,8 @@ from unittest.mock import AsyncMock, patch
 
 from django.conf import settings
 
+from temporalio.client import ScheduleOverlapPolicy
+
 from products.experiments.backend.temporal.models import SCHEDULED_RECALCULATION_WORKFLOW_NAME
 from products.experiments.backend.temporal.schedule import (
     SCHEDULED_RECALCULATION_SCHEDULE_ID,
@@ -36,6 +38,8 @@ async def test_creates_one_hourly_schedule_offset_from_the_timeseries_run():
     assert schedule.action.task_queue == settings.GENERAL_PURPOSE_TASK_QUEUE
     # No input: discovery resolves the hour, so one schedule serves every hour.
     assert schedule.action.args == []
+    # SKIP would drop the next hour's teams while a firing waits on the worker queue backlog.
+    assert schedule.policy.overlap == ScheduleOverlapPolicy.ALLOW_ALL
 
 
 async def test_an_existing_schedule_is_updated_not_recreated():
