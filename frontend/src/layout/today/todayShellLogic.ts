@@ -25,7 +25,7 @@ import { isErrorTrackingIssuePath } from './todayMonitor'
 import { isTodayHomePaneEnabled, isTodayPaneEnabled } from './todayPaneFlags'
 import { paneConfigProductForPath } from './todayPaneProducts'
 import { isPeopleDetailPath, isPeopleListPath } from './todayPeople'
-import { TODAY_PRODUCT_PANES, isProductPane } from './todayProductPanes'
+import { TODAY_PRODUCT_PANES, isProductPane, productPaneConfig } from './todayProductPanes'
 
 export type TodayRailPane =
     | 'home'
@@ -259,6 +259,14 @@ function paneAfterNavigation(
         return shownPane
     }
     if (shownPane === 'analytics' && analyticsPaneKeepsPath(path, routePane)) {
+        return shownPane
+    }
+    // A page Analytics lists too, like MCP analytics, stays in the product pane it was opened from.
+    if (
+        isProductPane(shownPane) &&
+        isTodayPaneEnabled(shownPane, featureFlags) &&
+        paneConfigProductForPath(productPaneConfig(shownPane), path)
+    ) {
         return shownPane
     }
     return routePane ?? openPane
