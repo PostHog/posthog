@@ -72,6 +72,7 @@ class TestObserveAction(_VisionAPITestCase):
         for url, body in cases:
             resp = self.client.post(url, data=body, format="json")
             self.assertEqual(resp.status_code, 400, f"{url}: {resp.json()}")
+            self.assertEqual(resp.json()["code"], "ai_data_processing_not_approved", url)
         start_workflow.assert_not_called()
 
     def test_a_settled_session_returns_the_existing_observation_and_starts_nothing(
@@ -750,6 +751,7 @@ class TestRetryActions(_VisionAPITestCase):
 
         resp = self.client.post(self.retry_url(str(observation.id)))
         self.assertEqual(resp.status_code, 400, resp.json())
+        self.assertEqual(resp.json()["code"], "ai_data_processing_not_approved")
         self.assertTrue(ReplayObservation.objects.filter(id=observation.id).exists())
         start_workflow.assert_not_called()
 
