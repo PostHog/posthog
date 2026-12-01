@@ -1,6 +1,6 @@
 // hog-worker does the file work of `hog error-tracking` with the Rust code posthog-cli runs, so
 // both write the same bytes. hog starts one worker per command and talks to it in JSON lines over
-// stdin and stdout. The worker sends {"type":"hello","protocol":1,"version":"0.1.0"}, then answers
+// stdin and stdout. The worker sends {"type":"hello","protocol":1,"version":"1.0.0"}, then answers
 // each request in order with {"ok":true,"result":R} or {"ok":false,"error":{"code","message"}},
 // and keeps running after a failure. R for each `op`:
 //   detect             {"sourcemap":[index],"composed":[],"mapping":[],"elf":[],"macho":[]}

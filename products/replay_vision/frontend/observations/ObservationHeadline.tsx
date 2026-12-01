@@ -30,8 +30,7 @@ const HEADLINE_LABEL: Record<ScannerTypeEnumApi, string> = {
 
 /** The scale's name, stamped on each result from the scanner config. Older results may lack it. */
 function scoreLabel(observation: ReplayObservationApi): string | null {
-    const resultLabel = readModelOutput(observation)?.label
-    return typeof resultLabel === 'string' && resultLabel ? resultLabel : scorerScale(observation).label
+    return readModelOutput(observation)?.label || scorerScale(observation).label
 }
 
 // A few teams write a sentence as the scale name, which would push the confidence badge off the heading line.
