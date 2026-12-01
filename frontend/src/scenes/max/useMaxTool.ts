@@ -128,8 +128,8 @@ export function useMaxTool({
     const definition = useToolDefinitions(active)?.getToolDefinition(identifier) ?? null
     const isMaxOpen = sidePanelOpen && selectedTab === SidePanelTab.Max
     const activeIdentifierRef = useRef<string | null>(null)
-    // oxlint-disable-next-line react-doctor/rerender-lazy-ref-init
-    const hookIdRef = useRef<string>(uuid())
+    const [initialHookId] = useState(uuid)
+    const hookIdRef = useRef<string>(initialHookId)
     const unmountedRef = useRef(false)
     // openMax reads these after the chunk loads, so a change made meanwhile decides what reaches the chat.
     const latestRef = useRef({ context, active })

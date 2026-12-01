@@ -805,8 +805,8 @@ function MarkdownNotebookEditor({
     const remoteCaretAnchorsRef = useRef<Record<string, RemoteCaretAnchor>>({})
     const [adjustedRemoteCarets, setAdjustedRemoteCarets] = useState<RemoteNotebookCaret[] | undefined>(remoteCarets)
     const initialInsertMenuAppliedRef = useRef(false)
-    // oxlint-disable-next-line react-doctor/rerender-lazy-ref-init
-    const emptyNodeRef = useRef<NotebookTextBlockNode>(makeEmptyParagraph('initial-empty'))
+    const [initialEmptyNode] = useState(() => makeEmptyParagraph('initial-empty'))
+    const emptyNodeRef = useRef<NotebookTextBlockNode>(initialEmptyNode)
     const initializedComponentPanelNodeIdsRef = useRef<Set<string> | null>(null)
 
     const setLocalComponentPanels = useCallback((nodeId: string, panels: ComponentPanelVisibility): void => {

@@ -546,8 +546,8 @@ function SecretDictionaryField({
     onChange?: (value: CyclotronJobInputType) => void
 }): JSX.Element {
     const [rows, setRows] = useState<SecretDictionaryRow[]>(() => secretRowsFromInput(input))
-    // oxlint-disable-next-line react-doctor/rerender-lazy-ref-init
-    const lastValue = useRef<unknown>(secretRowsToValue(rows))
+    const [initialValue] = useState<unknown>(() => secretRowsToValue(rows))
+    const lastValue = useRef<unknown>(initialValue)
 
     // A save response or a row made secret in the plain field replaces the stored entries.
     useEffect(() => {
