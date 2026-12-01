@@ -67,6 +67,16 @@ _TIMESTAMP_INCREMENTAL: list[IncrementalField] = [
     },
 ]
 
+# Stamped onto incident child rows from the parent incident.
+_INCIDENT_CREATED_AT_INCREMENTAL: list[IncrementalField] = [
+    {
+        "label": "incident_created_at",
+        "type": IncrementalFieldType.DateTime,
+        "field": "incident_created_at",
+        "field_type": IncrementalFieldType.DateTime,
+    },
+]
+
 
 SQUADCAST_ENDPOINTS: dict[str, SquadcastEndpointConfig] = {
     "incidents": SquadcastEndpointConfig(
@@ -142,11 +152,10 @@ SQUADCAST_ENDPOINTS: dict[str, SquadcastEndpointConfig] = {
         partition_key="timestamp",
         incremental_fields=_TIMESTAMP_INCREMENTAL,
     ),
-    # The two incident child tables are full refresh and off by default. Notes and responders are
-    # added while an incident is open, after its creation, and no filter selects incidents by
-    # their child changes. Each sync reads one child list per exported incident.
+    # The incident child tables are off by default: each sync reads one child list per exported
+    # incident. Notes and responders are added while an incident is open, after its creation.
     "incident_notes": SquadcastEndpointConfig(
-        # The export's `notes=present` filter skips the incidents with no notes.
+        # Full refresh: the export's `notes=present` filter keeps the fan-out to incidents with notes.
         path="/v3/incidents/{incident_id}/warroom",
         pagination="incident_children",
         team_param="owner_id",
@@ -156,13 +165,17 @@ SQUADCAST_ENDPOINTS: dict[str, SquadcastEndpointConfig] = {
         sync_by_default=False,
     ),
     "incident_additional_responders": SquadcastEndpointConfig(
-        # A responder id is a user or squad id, so it repeats across incidents.
+        # No export filter selects incidents with responders, so an incremental run re-reads only
+        # the incidents of a trailing window (INCIDENT_CHILD_LOOKBACK_DAYS), and merge dedupes them.
+        # A responder added to an older incident appears after a full refresh. A responder id is a
+        # user or squad id, so it repeats across incidents.
         path="/v3/incidents/{incident_id}/additional-responders",
         pagination="incident_children",
         team_param="owner_id",
         envelope=("data", "additional_responders"),
         primary_keys=("incident_id", "type", "id"),
         partition_key="incident_created_at",
+        incremental_fields=_INCIDENT_CREATED_AT_INCREMENTAL,
         sync_by_default=False,
     ),
     "schedule_overrides": SquadcastEndpointConfig(

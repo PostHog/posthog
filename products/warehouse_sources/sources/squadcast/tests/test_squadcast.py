@@ -23,6 +23,7 @@ from products.warehouse_sources.sources.squadcast.settings import SQUADCAST_ENDP
 from products.warehouse_sources.sources.squadcast.source import SquadcastSource
 from products.warehouse_sources.sources.squadcast.squadcast import (
     FULL_REFRESH_START,
+    INCIDENT_CHILD_LOOKBACK_DAYS,
     PAGE_SIZE,
     SquadcastAuthError,
     SquadcastResumeConfig,
@@ -503,9 +504,14 @@ class TestScheduleRotations:
             [{"id": 10, "scheduleID": 1, "team_id": "t1"}, {"id": 11, "scheduleID": 1, "team_id": "t1"}],
             [{"id": 10, "scheduleID": 3, "team_id": "t1"}],
         ]
-        # The cursor staged before each page's rows points at that page, so a resume re-reads
-        # the page instead of skipping its remaining schedules.
-        assert [(s.team_id, s.cursor) for s in result.saved_states] == [("t1", None), ("t1", "cur_2")]
+        # Each schedule's position is staged before its rows, so a resume continues after them.
+        assert [(s.team_id, s.cursor, s.schedule_id) for s in result.saved_states] == [
+            ("t1", None, None),
+            ("t1", None, "1"),
+            ("t1", None, "2"),
+            ("t1", "cur_2", None),
+            ("t1", "cur_2", "3"),
+        ]
         assert result.response is not None
         assert result.response.primary_keys == ["scheduleID", "id"]
 
@@ -603,6 +609,40 @@ class TestScheduleOverrides:
         assert len(_calls_to(result.requests, "/v4/schedules/1/overrides")) == 2
         assert "truncated" in logger.warning.call_args.args[0]
 
+    @pytest.mark.parametrize(
+        "schedule_id,child_cursor,expected_calls",
+        [
+            ("2", "o_2", [("2", "o_2"), ("3", None)]),
+            ("2", None, [("3", None)]),
+            ("9", None, [("1", None), ("2", None), ("3", None)]),
+        ],
+    )
+    def test_resume_continues_inside_the_schedules_page(
+        self, schedule_id: str, child_cursor: str | None, expected_calls: list[tuple[str, str | None]]
+    ) -> None:
+        pages: dict[str | None, dict[str, Any]] = {
+            "cur_1": {"data": [{"id": 1}, {"id": 2}, {"id": 3}], "pageInfo": {"hasNext": False}}
+        }
+        responses: dict[str, Handler] = {"/v4/schedules": _schedules_handler(pages)}
+        for sid in ("1", "2", "3"):
+            responses[f"/v4/schedules/{sid}/overrides"] = _constant(_json({"data": [{"id": 7}], "pageInfo": {}}))
+
+        result = _run(
+            "schedule_overrides",
+            _standard_handler(teams=[{"id": "t1"}], endpoint_responses=responses),
+            resume_state=SquadcastResumeConfig(
+                team_id="t1", cursor="cur_1", schedule_id=schedule_id, child_cursor=child_cursor
+            ),
+        )
+
+        assert result.raised is None
+        calls = [
+            (request.path.split("/")[3], _params(request).get("cursor"))
+            for request in result.requests
+            if request.path.endswith("/overrides")
+        ]
+        assert calls == expected_calls
+
 
 def _windowed_export(incidents: list[dict[str, Any]]) -> Handler:
     def handler(request: RecordedRequest) -> ScriptedResponse:
@@ -674,56 +714,72 @@ class TestIncidentChildren:
                     f"/v3/incidents/inc_2/{child}": _constant(_json(empty_body)),
                 },
             ),
-            should_use_incremental_field=True,
-            db_incremental_field_last_value=datetime.now(UTC) - timedelta(days=2),
         )
 
         assert result.raised is None
         assert result.items == [[{**expected_row, "incident_created_at": "2016-03-01T00:00:00Z", "team_id": "t1"}]]
         export_calls = _calls_to(result.requests, "/v3/incidents/export")
-        # A full read of history even when the pipeline passes a cursor: children change after creation.
-        assert _params(export_calls[0])["start_time"] == _iso(FULL_REFRESH_START)
+        first_params = _params(export_calls[0])
+        assert first_params["start_time"] == _iso(FULL_REFRESH_START)
         assert all(_params(call)["owner_id"] == "t1" for call in export_calls)
-        assert {key: _params(export_calls[0])[key] for key in ("notes",) if key in _params(export_calls[0])} == (
-            expected_filters
-        )
-        assert result.response is not None
-        assert result.response.sort_mode == "asc"
+        assert {key: first_params[key] for key in ("notes",) if key in first_params} == expected_filters
 
-    def test_resume_reads_incidents_in_creation_order_from_the_staged_position(self) -> None:
-        window_start = datetime.now(UTC) - timedelta(days=3)
-        first, second = window_start + timedelta(hours=1), window_start + timedelta(hours=2)
+    def test_incremental_responders_read_only_the_trailing_window(self) -> None:
         incidents = [
-            {"id": "inc_2", "created_at": _iso(second)},
-            {"id": "inc_1", "created_at": _iso(first)},
-            {"id": "inc_0"},
+            {"id": "inc_old", "created_at": _iso(datetime.now(UTC) - timedelta(days=90))},
+            {"id": "inc_new", "created_at": _iso(datetime.now(UTC) - timedelta(days=10))},
         ]
+        responders = _constant(_json({"data": {"additional_responders": [{"id": "u_1", "type": "user"}]}}))
 
         result = _run(
-            "incident_notes",
+            "incident_additional_responders",
             _standard_handler(
                 teams=[{"id": "t1"}],
                 endpoint_responses={
                     "/v3/incidents/export": _windowed_export(incidents),
-                    "/v3/incidents/inc_0/warroom": _constant(_json({"data": [{"id": "n_0"}]})),
-                    "/v3/incidents/inc_1/warroom": _constant(_json({"data": [{"id": "n_1"}]})),
-                    "/v3/incidents/inc_2/warroom": _constant(_json({"data": [{"id": "n_2"}]})),
+                    "/v3/incidents/inc_old/additional-responders": responders,
+                    "/v3/incidents/inc_new/additional-responders": responders,
                 },
             ),
+            should_use_incremental_field=True,
+            # A watermark long before the window: the run still reads only the trailing window.
+            db_incremental_field_last_value=datetime(2020, 1, 1, tzinfo=UTC),
+        )
+
+        assert result.raised is None
+        assert [row["incident_id"] for batch in result.items for row in batch] == ["inc_new"]
+        start = datetime.fromisoformat(
+            _params(_calls_to(result.requests, "/v3/incidents/export")[0])["start_time"].replace("Z", "+00:00")
+        )
+        assert abs(start - (datetime.now(UTC) - timedelta(days=INCIDENT_CHILD_LOOKBACK_DAYS))) < timedelta(minutes=5)
+
+    def test_resume_reads_incidents_in_creation_order_after_the_staged_incident(self) -> None:
+        window_start = (datetime.now(UTC) - timedelta(days=3)).replace(microsecond=0)
+        first, second, third = (window_start + timedelta(hours=hours) for hours in (1, 2, 3))
+        incidents = [
+            {"id": "inc_3", "created_at": _iso(third)},
+            {"id": "inc_2", "created_at": _iso(second)},
+            {"id": "inc_1", "created_at": _iso(first)},
+            {"id": "inc_0"},
+        ]
+        responses: dict[str, Handler] = {"/v3/incidents/export": _windowed_export(incidents)}
+        for number in range(4):
+            responses[f"/v3/incidents/inc_{number}/warroom"] = _constant(_json({"data": [{"id": f"n_{number}"}]}))
+
+        result = _run(
+            "incident_notes",
+            _standard_handler(teams=[{"id": "t1"}], endpoint_responses=responses),
             resume_state=SquadcastResumeConfig(
-                team_id="t1", cursor=_iso(window_start), incident_created_at=_iso(first)
+                team_id="t1", cursor=_iso(window_start), incident_created_at=first.isoformat(), incident_id="inc_1"
             ),
         )
 
         assert result.raised is None
         # inc_0 has no creation time, so it sorts first and the earlier attempt already read it.
-        assert [row["id"] for batch in result.items for row in batch] == ["n_1", "n_2"]
+        assert [row["id"] for batch in result.items for row in batch] == ["n_2", "n_3"]
         assert _params(_calls_to(result.requests, "/v3/incidents/export")[0])["start_time"] == _iso(window_start)
-        # Each incident's position is staged before its rows, and the position only moves forward.
-        assert [s.incident_created_at for s in result.saved_states if s.incident_created_at] == [
-            _iso(first),
-            _iso(second),
-        ]
+        # Each incident is staged as read before its rows, so a resume does not append them again.
+        assert [s.incident_id for s in result.saved_states if s.incident_id] == ["inc_2", "inc_3"]
 
     @pytest.mark.parametrize("failing_status,expect_raised", [(404, False), (403, False), (400, True)])
     def test_child_fetch_error_for_one_incident(self, failing_status: int, expect_raised: bool) -> None:
