@@ -1,3 +1,5 @@
+import { ROLLOUT_SUM_TOLERANCE } from 'scenes/feature-flags/featureFlagLogic'
+
 import type { MultivariateFlagVariant } from '~/types'
 
 import type { FeatureFlagKeyValidation } from './variantsPanelLogic'
@@ -34,7 +36,7 @@ export const validateVariants = ({
     const hasFlagKeyError = mode === 'link' ? false : featureFlagKeyValidation?.valid === false
     const hasEnoughVariants = variants.length >= 2
     const totalRollout = variants.reduce((sum, v) => sum + (v.rollout_percentage || 0), 0)
-    const isValidRollout = totalRollout === 100
+    const isValidRollout = Math.abs(totalRollout - 100) <= ROLLOUT_SUM_TOLERANCE
 
     // Variant key validation
     const areVariantKeysValid = variants.every(({ key }) => key && key.trim().length > 0)

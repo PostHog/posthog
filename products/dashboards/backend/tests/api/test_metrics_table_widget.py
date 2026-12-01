@@ -145,10 +145,9 @@ class TestMetricsTableWidgetRun(ClickhouseTestMixin, APIBaseTest):
     def setUp(self) -> None:
         super().setUp()
         self.dashboard_api = DashboardAPI(self.client, self.team, self.assertEqual)
-        self.metrics_flag_enabled = True
+        # Metrics is open alpha, so the widget must work with every flag off.
         flag_patcher = patch(
-            "products.dashboards.backend.feature_flags.posthoganalytics.feature_enabled",
-            side_effect=lambda flag, *args, **kwargs: flag == "metrics" and self.metrics_flag_enabled,
+            "products.dashboards.backend.feature_flags.posthoganalytics.feature_enabled", return_value=False
         )
         flag_patcher.start()
         self.addCleanup(flag_patcher.stop)
@@ -213,17 +212,7 @@ class TestMetricsTableWidgetRun(ClickhouseTestMixin, APIBaseTest):
         assert result["totalCount"] == 3
         assert result["hasMore"] is True
 
-    def test_existing_tile_stops_returning_metrics_when_the_metrics_flag_is_off(self) -> None:
-        dashboard_id, tile_id = self._create_tile({"groupBy": "route", "columns": [QUEUE_COLUMN]})
-        self.metrics_flag_enabled = False
-
-        tile_result = self._run_tile(dashboard_id, tile_id)
-
-        assert tile_result["result"] is None
-        assert tile_result["error"] is not None
-
-    def test_new_tile_is_rejected_when_the_metrics_flag_is_off(self) -> None:
-        self.metrics_flag_enabled = False
+    def test_new_tile_is_accepted_without_any_feature_flag(self) -> None:
         dashboard_id, _ = self.dashboard_api.create_dashboard({"name": "Endpoints"})
 
         response = self.client.post(
@@ -232,7 +221,7 @@ class TestMetricsTableWidgetRun(ClickhouseTestMixin, APIBaseTest):
             format="json",
         )
 
-        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.content
+        assert response.status_code < 400, response.content
 
     def test_many_label_values_over_a_long_range_stay_within_the_row_budget(self) -> None:
         # At the default 6-hour interval, 5 routes over 14 days make 280 bucket rows, above the patched budget.

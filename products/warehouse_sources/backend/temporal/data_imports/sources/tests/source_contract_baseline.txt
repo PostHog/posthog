@@ -32,6 +32,7 @@ Framer not-checkable:no-request
 GcpCloudBilling not-checkable:no-request
 Ghost not-checkable:no-request
 Github not-checkable:schemas
+GoogleAdMob not-checkable:database
 GoogleAds not-checkable:driver:google.ads
 GoogleAnalytics not-checkable:database
 GoogleCloudStorage not-checkable:schemas
@@ -39,6 +40,7 @@ GooglePlayConsole not-checkable:no-request
 GoogleSearchConsole not-checkable:database
 GoogleSheets not-checkable:schemas
 GrafanaIRM not-checkable:no-request
+Hasura not-checkable:schemas
 Hatchet not-checkable:no-request
 HelpScout not-checkable:database
 Hubspot not-checkable:database
@@ -66,6 +68,7 @@ PlanetScaleMySQL not-checkable:driver:psycopg
 PlanetScalePostgres not-checkable:driver:psycopg
 Postgres not-checkable:driver:psycopg
 ProofpointTap not-checkable:no-request
+R2DataCatalog not-checkable:schemas
 RedditAds not-checkable:database
 Redshift not-checkable:driver:psycopg
 SFTP not-checkable:transport

@@ -29,6 +29,7 @@ from products.engineering_analytics.backend.logic.queries._buckets import (
 )
 from products.engineering_analytics.backend.logic.queries._curated import CuratedGitHubSource, opt_float
 from products.engineering_analytics.backend.logic.queries._workflow_filters import (
+    default_branch_predicate,
     run_started_floor_constant,
     success_rate_expr,
     window_pair_predicates,
@@ -48,6 +49,9 @@ from products.engineering_analytics.backend.logic.queries.workflow_health import
     query_time_to_green_window,
 )
 
+_MASTER_RUN = default_branch_predicate("'master'")
+_MAIN_RUN = default_branch_predicate("'main'")
+
 _RUNS_SELECT = f"""
     SELECT
         countIf(__CUR__) AS run_count,
@@ -56,8 +60,8 @@ _RUNS_SELECT = f"""
         {success_rate_expr("__PREV__")} AS success_rate_prev,
         countIf(run_attempt > 1 AND __CUR__) AS rerun_cycles,
         countIf(run_attempt > 1 AND __PREV__) AS rerun_cycles_prev,
-        countIf(head_branch = 'master' AND __CUR__) AS master_runs,
-        countIf(head_branch = 'main' AND __CUR__) AS main_runs
+        countIf({_MASTER_RUN} AND __CUR__) AS master_runs,
+        countIf({_MAIN_RUN} AND __CUR__) AS main_runs
     FROM __RUNS_SOURCE__ AS r
     WHERE run_started_at >= {{prev_from}} __DATE_TO__
 """
@@ -82,10 +86,10 @@ _PR_SELECT = f"""
     WHERE merged_at IS NOT NULL AND merged_at >= {{prev_from}}
 """
 
-_DEFAULT_BRANCH_SELECT = """
-    SELECT countIf(head_branch = 'master') AS master_runs, countIf(head_branch = 'main') AS main_runs
+_DEFAULT_BRANCH_SELECT = f"""
+    SELECT countIf({_MASTER_RUN}) AS master_runs, countIf({_MAIN_RUN}) AS main_runs
     FROM __RUNS_SOURCE__ AS r
-    WHERE run_started_at >= {date_from} __DATE_TO__
+    WHERE run_started_at >= {{date_from}} __DATE_TO__
 """
 
 

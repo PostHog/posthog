@@ -76,7 +76,7 @@ export function stableSeriesColors(
     return colors
 }
 
-function timeOf(label: string): number {
+export function timeOf(label: string): number {
     return label.trim() !== '' && Number.isFinite(Number(label)) ? Number(label) : Date.parse(label)
 }
 
@@ -92,6 +92,22 @@ export function timeKey(value: unknown): string {
     const text = String(value)
     const ms = timeOf(text)
     return Number.isFinite(ms) ? String(ms) : text
+}
+
+/** Each frame's series key and label. Frames from several targets are told apart by their target. */
+export function seriesNames(frames: DataFrame[]): { key: string; label: string }[] {
+    const multiTarget = frames.some((frame) => frame.refId !== undefined)
+    // A legend such as `{{job}}` can give several frames of one target the same name, and the chart needs unique keys.
+    const keyCounts = new Map<string, number>()
+    return frames.map((frame, index) => {
+        const baseKey = multiTarget ? `${frame.refId}:${frame.name ?? index}` : (frame.name ?? `series-${index}`)
+        const repeats = keyCounts.get(baseKey) ?? 0
+        keyCounts.set(baseKey, repeats + 1)
+        return {
+            key: repeats === 0 ? baseKey : `${baseKey}#${repeats + 1}`,
+            label: frame.name ?? (multiTarget ? `${frame.refId}` : `Series ${index + 1}`),
+        }
+    })
 }
 
 /**
@@ -117,7 +133,17 @@ export function timeSeriesFromFrames(
         return key
     }
     const labelByKey = new Map<string, string>()
-    for (const time of frames.flatMap((frame) => fieldValues(frame, 'time').map(String))) {
+    // Epoch milliseconds become ISO strings, the form the chart's date formatting reads.
+    const labelOf = new Map<string, string>()
+    const asLabel = (time: string): string => {
+        let label = labelOf.get(time)
+        if (label === undefined) {
+            label = /^\d+$/.test(time) ? new Date(Number(time)).toISOString() : time
+            labelOf.set(time, label)
+        }
+        return label
+    }
+    for (const time of frames.flatMap((frame) => fieldValues(frame, 'time').map((value) => asLabel(String(value))))) {
         const key = keyOf(time)
         const existing = labelByKey.get(key)
         if (existing === undefined || time.length > existing.length) {
@@ -133,19 +159,13 @@ export function timeSeriesFromFrames(
         units.length > 1 || units[0]
             ? units.map((unit, index) => ({ id: index === 0 ? LEFT_AXIS : `unit-${index}`, unit }))
             : []
-    // A legend such as `{{job}}` can give several frames of one target the same name, and the chart needs unique keys.
-    const keyCounts = new Map<string, number>()
+    const names = seriesNames(frames)
     const series = frames.map((frame, index): Series => {
         const values = fieldValues(frame, 'number')
         const axis = axes.find((candidate) => candidate.unit === unitOf(frame))
         const byTime = new Map(fieldValues(frame, 'time').map((time, position) => [keyOf(time), values[position]]))
-        const name = frame.name ?? (multiTarget ? `${frame.refId}` : `Series ${index + 1}`)
-        const baseKey = multiTarget ? `${frame.refId}:${frame.name ?? index}` : (frame.name ?? `series-${index}`)
-        const repeats = keyCounts.get(baseKey) ?? 0
-        keyCounts.set(baseKey, repeats + 1)
         return {
-            key: repeats === 0 ? baseKey : `${baseKey}#${repeats + 1}`,
-            label: name,
+            ...names[index],
             data: labelKeys.map((labelKey) => {
                 const value = byTime.get(labelKey)
                 return typeof value === 'number' ? value : NaN

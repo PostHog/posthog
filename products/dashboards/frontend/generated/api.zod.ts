@@ -445,6 +445,16 @@ export const dashboardV2QueryBatchCreateBodyQueriesItemSwrDefault = false
 export const dashboardV2QueryBatchCreateBodyQueriesItemCacheOnlyDefault = false
 export const dashboardV2QueryBatchCreateBodyQueriesItemTileMax = 64
 
+export const dashboardV2QueryBatchCreateBodyQueriesItemPropertiesItemKeyMax = 400
+
+export const dashboardV2QueryBatchCreateBodyQueriesItemPropertiesItemOperatorMax = 40
+
+export const dashboardV2QueryBatchCreateBodyQueriesItemPropertiesItemValueItemMax = 1000
+
+export const dashboardV2QueryBatchCreateBodyQueriesItemPropertiesItemValueMax = 100
+
+export const dashboardV2QueryBatchCreateBodyQueriesItemPropertiesMax = 50
+
 export const dashboardV2QueryBatchCreateBodyQueriesMax = 500
 
 export const dashboardV2QueryBatchCreateBodyFormatDefault = `result`
@@ -495,18 +505,22 @@ export const DashboardV2QueryBatchCreateBody = /* @__PURE__ */ zod.object({
                     })
                     .describe('What to run.'),
                 time: zod
-                    .object({
-                        to: zod
-                            .string()
-                            .max(dashboardV2QueryBatchCreateBodyQueriesItemTimeOneToMax)
-                            .describe('End of the range: `now`, `now-1h`, or ISO 8601.'),
-                        from: zod
-                            .string()
-                            .max(dashboardV2QueryBatchCreateBodyQueriesItemTimeOneFromMax)
-                            .describe('Start of the range: `now-7d`, `now-30m`, or ISO 8601.'),
-                    })
+                    .union([
+                        zod.object({
+                            to: zod
+                                .string()
+                                .max(dashboardV2QueryBatchCreateBodyQueriesItemTimeOneToMax)
+                                .describe('End of the range: `now`, `now-1h`, or ISO 8601.'),
+                            from: zod
+                                .string()
+                                .max(dashboardV2QueryBatchCreateBodyQueriesItemTimeOneFromMax)
+                                .describe('Start of the range: `now-7d`, `now-30m`, or ISO 8601.'),
+                        }),
+                        zod.null(),
+                    ])
+                    .optional()
                     .describe(
-                        "The panel's time range. Relative expressions keep the cache key the same across reloads."
+                        "The panel's time range. Relative expressions keep the cache key the same across reloads. Left out, a query node runs over its own saved range, SQL has no date filter, and PromQL or LogQL covers the last hour."
                     ),
                 variables: zod
                     .record(zod.string(), zod.unknown())
@@ -542,6 +556,41 @@ export const DashboardV2QueryBatchCreateBody = /* @__PURE__ */ zod.object({
                     .max(dashboardV2QueryBatchCreateBodyQueriesItemTileMax)
                     .optional()
                     .describe("The tile this target belongs to. Only labels the query's run in the query log."),
+                properties: zod
+                    .array(
+                        zod.object({
+                            key: zod
+                                .string()
+                                .max(dashboardV2QueryBatchCreateBodyQueriesItemPropertiesItemKeyMax)
+                                .describe("The property's name, such as `$browser`."),
+                            type: zod
+                                .enum(['event', 'person'])
+                                .describe('\* `event` - Event\n\* `person` - Person')
+                                .describe(
+                                    'Whether `key` is an event or a person property.\n\n\* `event` - Event\n\* `person` - Person'
+                                ),
+                            operator: zod
+                                .string()
+                                .max(dashboardV2QueryBatchCreateBodyQueriesItemPropertiesItemOperatorMax)
+                                .describe('A PostHog property operator, such as `exact`, `is_not` or `icontains`.'),
+                            value: zod
+                                .array(
+                                    zod
+                                        .string()
+                                        .max(dashboardV2QueryBatchCreateBodyQueriesItemPropertiesItemValueItemMax)
+                                )
+                                .max(dashboardV2QueryBatchCreateBodyQueriesItemPropertiesItemValueMax)
+                                .optional()
+                                .describe(
+                                    'The values the operator compares against. Left out for `is_set` and `is_not_set`.'
+                                ),
+                        })
+                    )
+                    .max(dashboardV2QueryBatchCreateBodyQueriesItemPropertiesMax)
+                    .optional()
+                    .describe(
+                        "Property filters around the panel, such as a dashboard's. They apply to query targets as dashboard filters do, and to hogql targets through `{filters}`. Ignored by promql and logql targets."
+                    ),
             })
         )
         .max(dashboardV2QueryBatchCreateBodyQueriesMax)

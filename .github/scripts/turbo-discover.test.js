@@ -67,7 +67,7 @@ function parseCoreStep(text) {
 }
 
 function parseTemporalTargets(text) {
-    const invocation = text.match(/pytest [^\n]*junit_duration_report=call (posthog\/temporal[^\n]*?) -m /)
+    const invocation = text.match(/pytest [^\n]*junit_duration_report=call (posthog\/temporal[^\n\\]*?)\s*\\\n/)
     assert.notEqual(invocation, null, 'missing the full Temporal pytest invocation')
     return invocation[1].split(/\s+/)
 }

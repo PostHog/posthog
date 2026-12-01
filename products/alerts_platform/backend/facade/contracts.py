@@ -1469,6 +1469,37 @@ class NativeAlertRemoveDestinations(Protocol):
 
 
 @frozen
+class PlatformAlertReader:
+    """A person, or a person's API key, that reads alerts through the platform API."""
+
+    user_id: int
+    # The API key's scopes, or None for a session, which carries no scopes.
+    key_scopes: frozenset[str] | None
+
+
+class ViewableSourceObjects(Protocol):
+    """Which of `object_ids` the reader may view. The ids are the values alerts of the kind store under
+    the `source_config` key that names what they watch. Ids the reader may not view are left out."""
+
+    def __call__(
+        self, *, team_id: int, object_ids: Collection[int | str], reader: PlatformAlertReader
+    ) -> Collection[int | str]: ...
+
+
+@frozen
+class SourceObjectAccess:
+    """For a kind whose alerts each show one object of the source product: access to the kind does not
+    give access to every object, so a read checks the object of each alert.
+
+    The hook replaces the kind's read gate. A read skips the resource access check and the
+    `<resource>:read` token scope, so `viewable` must apply the object's access level and any token
+    scope itself, as `viewable_alert_insights` does."""
+
+    source_config_key: str
+    viewable: ViewableSourceObjects
+
+
+@frozen
 class NativeAlertLifecycle:
     """How the platform creates and deletes alerts of a kind whose source keeps no row for them.
 
@@ -1558,6 +1589,13 @@ class SourceConfigSpec:
     kept_source_config_keys: frozenset[str] = frozenset()
     # What an alert watches, by team and `source_config`, for its activity log entries.
     activity_source: ActivitySourceLookup | None = None
+    # Decides alone which alerts a read through the platform API returns: the kind's read gate does not
+    # run, so the hook must check object access and token scopes itself. None when the kind's read gate
+    # is enough.
+    object_access: SourceObjectAccess | None = None
+    # The platform API only reads the kind: it refuses creates (400) and every write (409), and a read
+    # shows only the alerts the platform holds (a copy its source owns is a shadow).
+    read_only: bool = False
 
     @property
     def creatable(self) -> bool:

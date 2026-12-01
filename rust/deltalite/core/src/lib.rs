@@ -52,7 +52,8 @@ pub use compact::{compact, CompactOptions, CompactStats};
 pub use errors::{Error, Result};
 pub use handle::{LiveFile, TableHandle};
 pub use history::{
-    history_upsert, key_buckets, HistoryUpsertOptions, HistoryUpsertStats, KEY_BUCKET_SEED,
+    close_missing_keys, history_upsert, key_buckets, CloseMissingKeysStats, HistoryUpsertOptions,
+    HistoryUpsertStats, KeyBucket, KEY_BUCKET_SEED,
 };
 pub use limits::{Budget, BudgetSnapshot, LimitsSnapshot, ProcessLimits};
 pub use prefetch::CheckpointCache;
