@@ -42835,6 +42835,11 @@ export namespace Schemas {
       CosineDistance: 'cosineDistance',
     } as const;
 
+    export interface DistributedTraceLink {
+      /** The distributed trace, as lowercase hex. Tracing stores at least one span of it. */
+      traceId: string;
+    }
+
     export interface DixaConversationSignalExtra {
       status: string | null;
       channel: string | null;
@@ -64054,6 +64059,11 @@ export namespace Schemas {
     export interface HogFunctionRevisionRestoreRequest {
       /** Replace the open staged draft with this revision's config. Without it, restoring while a draft is open returns 409. */
       overwrite?: boolean;
+      /**
+         * The draft_updated_at of the staged draft this overwrite was confirmed against. If a draft exists with a different stamp (it was staged or edited since the confirmation was shown), the restore returns 409 instead of overwriting it. Omit to overwrite unconditionally.
+         * @nullable
+         */
+      expected_draft_updated_at?: string | null;
     }
 
     /**
@@ -123403,6 +123413,12 @@ export namespace Schemas {
      */
     export type SendEmailHeaders = {[key: string]: string} | null;
 
+    /**
+     * Tags for the email your code rendered, as an object of name and value, such as `{"plan": "pro"}`: up to 10, each a name of 1 to 64 and a value of 1 to 256 letters, numbers, `_` and `-`, with the name starting with a letter or digit. Needs a JSON body. PostHog adds them as `$email_tags` to the email's sent, delivered, opened, clicked and bounced events. Break down by one with `properties.$email_tags.plan`.
+     * @nullable
+     */
+    export type SendEmailTags = {[key: string]: string} | null;
+
     export interface SendEmail {
       /** Email address of the recipient. */
       to: string;
@@ -123455,6 +123471,11 @@ export namespace Schemas {
          * @nullable
          */
       headers?: SendEmailHeaders;
+      /**
+         * Tags for the email your code rendered, as an object of name and value, such as `{"plan": "pro"}`: up to 10, each a name of 1 to 64 and a value of 1 to 256 letters, numbers, `_` and `-`, with the name starting with a letter or digit. Needs a JSON body. PostHog adds them as `$email_tags` to the email's sent, delivered, opened, clicked and bounced events. Break down by one with `properties.$email_tags.plan`.
+         * @nullable
+         */
+      tags?: SendEmailTags;
       /**
          * When to send the email, as `YYYY-MM-DDThh:mm:ss.sss` followed by a UTC offset, such as `2026-11-20T09:00:00Z` or `2026-11-20T10:00:00+01:00`. Seconds and their fraction are optional. PostHog holds the email until then, at most 7 days after the request, and rounds a finer time up to the next millisecond. A time that has passed sends the email now. Leave it out or send null to send now. Send it once: a JSON body that repeats it keeps the last value, and a form body that repeats it gets a 400. Scheduling is on only in some projects so far, and a project without it refuses a time with a 400.
          * @nullable
@@ -126543,6 +126564,16 @@ export namespace Schemas {
          * @nullable
          */
       updated_at: string | null;
+      /**
+         * When someone in this channel approved PostHog to answer in it. Only externally shared channels need approval. Null when nobody approved it.
+         * @nullable
+         */
+      approved_at: string | null;
+      /**
+         * First name of the person who approved PostHog in this channel. Null when nobody approved it or the name is unknown.
+         * @nullable
+         */
+      approved_by_name: string | null;
     }
 
     export interface SlackAppChannelSettingsList {
@@ -128279,6 +128310,15 @@ export namespace Schemas {
        * * `chatgpt` - ChatGPT
        * * `other` - Other */
       agent: TranscriptAgentEnum;
+    }
+
+    export interface StepDistributedTraceLink {
+      /** The tree node of the step: its event uuid. */
+      nodeId: string;
+      /** The distributed trace, as lowercase hex. Tracing stores at least one span of it. */
+      traceId: string;
+      /** The step's span in that trace, as lowercase hex. Null when the step sent no valid span id. */
+      spanId: string | null;
     }
 
     /**
@@ -133222,6 +133262,13 @@ export namespace Schemas {
     export interface TraceClusters {
       /** The clusters that list the trace: for each clustering job, the newest scheduled run that lists it. Manual runs are left out. Clusters come before outliers, then newest first. */
       clusters: TraceCluster[];
+    }
+
+    export interface TraceDistributedTraces {
+      /** The distributed trace the AI trace as a whole links to: its own id when Tracing stores it, else its trace event's, else the earliest step's that Tracing stores. Null when none holds spans or the viewer cannot view Tracing. */
+      trace: DistributedTraceLink | null;
+      /** One link per step whose distributed trace Tracing stores, in time order. At most 20 distinct traces are checked per AI trace: the AI trace's own, its trace event's, then its steps' by time. */
+      steps: StepDistributedTraceLink[];
     }
 
     export type TraceEvaluationResultOutcomeEnum = typeof TraceEvaluationResultOutcomeEnum[keyof typeof TraceEvaluationResultOutcomeEnum];
@@ -145345,6 +145392,13 @@ export namespace Schemas {
      * When the trace started, as the trace resource's createdAt. Bounds which clustering runs are read.
      */
     created_at: string;
+    };
+
+    export type AiObservabilityTracesDistributedTracesRetrieveParams = {
+    /**
+     * When the trace happened, as carried by links into it. Lets a trace older than the AI events retention load from the shared events table.
+     */
+    timestamp_hint?: string;
     };
 
     export type AiObservabilityTracesExportsContentRetrieveParams = {
