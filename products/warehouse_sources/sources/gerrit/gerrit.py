@@ -411,24 +411,24 @@ def _derive_batches(
     api_base: str,
     fetch: Callable[[str, frozenset[int]], Optional[str]],
     logger: FilteringBoundLogger,
-) -> Iterator[list[dict[str, Any]]]:
+) -> Iterator[tuple[int, list[dict[str, Any]]]]:
     """Turn a page of listing rows into the endpoint's rows: the rows themselves, the files of
     each change's current revision, the reviewers of each change, or the child rows fetched per
-    parent."""
+    parent. Each batch comes with the number of listing rows of the page already finished."""
     if config.expand == "current_files":
-        yield [file_row for change in rows for file_row in _current_revision_file_rows(config, change)]
+        yield 0, [file_row for change in rows for file_row in _current_revision_file_rows(config, change)]
         return
     if config.expand == "reviewers":
-        yield [reviewer_row for change in rows for reviewer_row in _reviewer_rows(config, change)]
+        yield 0, [reviewer_row for change in rows for reviewer_row in _reviewer_rows(config, change)]
         return
 
     fanout = config.fanout
     if fanout is None:
-        yield rows
+        yield 0, rows
         return
 
     # One batch per parent (or per child page) so fan-out children are never held in memory at once.
-    for parent in rows:
+    for parents_done, parent in enumerate(rows):
         path = _fanout_path(fanout, parent)
         if path is None:
             continue
@@ -439,10 +439,10 @@ def _derive_batches(
             body = fetch(url, fanout.ignore_statuses)
             if body is None:
                 # An ignored status still yields an empty batch, so the caller reaches a safe point.
-                yield []
+                yield parents_done, []
                 break
             data = parse_gerrit_response(body)
-            yield _fanout_rows_from_response(config, fanout, parent, data)
+            yield parents_done, _fanout_rows_from_response(config, fanout, parent, data)
             # A short page ends the list; a long one means the server ignored `n` and sent everything.
             if not fanout.page_size or not isinstance(data, list) or len(data) != fanout.page_size:
                 break
@@ -531,13 +531,20 @@ def get_rows(
         if not rows:
             break
 
+        page_start = offset
         offset += len(rows)
-        for batch in _derive_batches(config, rows, api_base, fetch, logger):
+        staged = page_start
+        for parents_done, batch in _derive_batches(config, rows, api_base, fetch, logger):
+            # Stage the finished parents of a fan-out page before the next parent's rows, so a
+            # hand-off mid-page re-reads one parent rather than the whole page.
+            if page_start + parents_done > staged:
+                staged = page_start + parents_done
+                resumable_source_manager.save_state(GerritResumeConfig(offset=staged))
             if batch:
                 yield batch
             else:
-                # The staged offset covers only pages whose rows are all yielded, so resuming from
-                # it loses nothing after a request that returned no rows.
+                # The staged offset covers only listing rows whose rows are all yielded, so
+                # resuming from it loses nothing after a request that returned no rows.
                 resumable_source_manager.safe_point()
 
         if not has_more:

@@ -239,6 +239,9 @@ class TestGetRows:
         assert result.raised is None
         assert result.urls[1:] == [f"https://gerrit.example.com{path}" for path in expected_child_paths]
         assert result.items == expected_batches
+        # The first parent is staged as done before the second parent's rows, so a hand-off
+        # mid-page resumes at the second parent instead of the start of the page.
+        assert result.saved_states == [GerritResumeConfig(offset=1)]
 
     @pytest.mark.parametrize(
         "page_sizes, max_pages, expected_queries",
