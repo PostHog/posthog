@@ -71553,6 +71553,7 @@ export namespace Schemas {
       /**
          * Slack message link (Copy link in Slack) to the thread's first message or any reply in it. The bot must be a member of the channel.
          * @maxLength 2048
+         * @pattern ^\s*https://([A-Za-z0-9-]+\.)*slack\.com/archives/[A-Z0-9]+/p\d{16}/?([?#]\S*)?\s*$
          */
       url: string;
     }
