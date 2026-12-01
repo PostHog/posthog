@@ -315,7 +315,7 @@ def _claim_anonymous_session_tickets(team: Team, verified_distinct_id: str, data
                 "team_id": team.id,
                 "claimed_ticket_count": claimed,
                 "anonymous_session_digest": hashlib.sha256(str(anonymous_session_id).encode()).hexdigest()[:16],
-                "verified_distinct_id": verified_distinct_id,
+                "verified_distinct_id_digest": hashlib.sha256(verified_distinct_id.encode()).hexdigest()[:16],
             },
         )
         invalidate_identity_tickets_cache(team.id)
