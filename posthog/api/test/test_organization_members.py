@@ -533,39 +533,22 @@ class TestOrganizationMembersAPI(APIBaseTest, QueryMatchingTest):
 
         mock_sync_delay.assert_not_called()
 
-    @parameterized.expand(
-        [("admin", OrganizationMembership.Level.ADMIN), ("owner", OrganizationMembership.Level.OWNER)]
-    )
-    def test_service_account_cannot_be_raised_above_member(self, _name, level):
+    @parameterized.expand(["patch", "delete"])
+    def test_service_accounts_are_not_found_through_the_members_api(self, method: str) -> None:
         self.organization_membership.level = OrganizationMembership.Level.OWNER
         self.organization_membership.save()
         service_account = User.objects.create_and_join(
             self.organization, "deploys@example.com", None, type=UserType.SERVICE_ACCOUNT
         )
 
-        response = self.client.patch(f"/api/organizations/@current/members/{service_account.uuid}", {"level": level})
-
-        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST, response.content)
-        self.assertEqual(response.json()["code"], "service_account_level")
-        self.assertEqual(
-            OrganizationMembership.objects.get(user=service_account, organization=self.organization).level,
-            OrganizationMembership.Level.MEMBER,
+        response = getattr(self.client, method)(
+            f"/api/organizations/@current/members/{service_account.uuid}/",
+            {"level": OrganizationMembership.Level.ADMIN},
         )
 
-    def test_admin_making_a_service_account_owner_gets_the_permission_error(self):
-        self.organization_membership.level = OrganizationMembership.Level.ADMIN
-        self.organization_membership.save()
-        service_account = User.objects.create_and_join(
-            self.organization, "deploys@example.com", None, type=UserType.SERVICE_ACCOUNT
-        )
-
-        response = self.client.patch(
-            f"/api/organizations/@current/members/{service_account.uuid}",
-            {"level": OrganizationMembership.Level.OWNER},
-        )
-
-        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN, response.content)
-        self.assertEqual(response.json()["code"], "permission_denied")
+        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND, response.content)
+        membership = OrganizationMembership.objects.get(user=service_account, organization=self.organization)
+        self.assertEqual(membership.level, OrganizationMembership.Level.MEMBER)
 
     def test_cannot_change_own_organization_member_level(self):
         self.organization_membership.level = OrganizationMembership.Level.ADMIN
