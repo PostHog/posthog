@@ -169,7 +169,7 @@ class AppleSearchAdsSource(
 
 Choose **Sign in with Apple** and authorize PostHog. Apple sends you back here, and the **Ad account** list fills with the accounts you can read.
 
-Apple keeps one active sign-in for each Apple Ads user, so signing in again ends the older connection. Use one PostHog project for each Apple Ads user, or connect the other projects with the **API key pair** option.
+Apple keeps one active sign-in for each Apple Ads user, so signing in again, in any project, ends the older connection. Choose the existing connection for other sources in the same project, use one PostHog project for each Apple Ads user, or connect the other projects with the **API key pair** option.
 
 Either way, your Apple Ads user needs an API role first, or the connection reads nothing. An account admin grants one in [Apple Ads](https://ads.apple.com) under **Account settings > User management**.
 
