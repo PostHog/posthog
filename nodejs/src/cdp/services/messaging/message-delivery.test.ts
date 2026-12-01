@@ -131,7 +131,12 @@ describe('MessageDelivery', () => {
         messageId: string,
         outcome: SesSendOutcome,
         mode: DeliveryMode = 'enforce'
-    ): Promise<DeliveryResult> => delivery(mode).deliverOnce(await attemptFor(messageId), provider(outcome).call)
+    ): Promise<DeliveryResult> => {
+        const once = delivery(mode)
+        const result = await once.deliverOnce(await attemptFor(messageId), provider(outcome).call)
+        await once.drain()
+        return result
+    }
 
     const holdRowLock = async (messageId: string): Promise<PoolClient> => {
         const holder = await pool.connect()
@@ -512,10 +517,9 @@ describe('MessageDelivery', () => {
         const counted = await countOf({ mode, result: label })
 
         try {
-            const result = await delivery(mode, { pool: firstSettleFails.pool }).deliverOnce(
-                await attemptFor(messageId),
-                provider(ACCEPTED).call
-            )
+            const failingSettle = delivery(mode, { pool: firstSettleFails.pool })
+            const result = await failingSettle.deliverOnce(await attemptFor(messageId), provider(ACCEPTED).call)
+            await failingSettle.drain()
             expect(result).toEqual({ kind: 'attempted', outcome: ACCEPTED })
         } finally {
             await firstSettleFails.pool.end()
@@ -703,6 +707,25 @@ describe('MessageDelivery', () => {
             expect(await rowOf(messageId)).toMatchObject({ state: 'sent', provider_message_id: 'ses-message-1' })
         })
 
+        it('returns the send before its settle finishes, and settles the row in the background', async () => {
+            const messageId = uuidv7()
+            const settleHeld = instrumentedPool({}, 2)
+            const shadow = delivery('shadow', { pool: settleHeld.pool })
+
+            try {
+                const result = await shadow.deliverOnce(await attemptFor(messageId), provider(ACCEPTED).call)
+
+                expect(result).toEqual({ kind: 'attempted', outcome: ACCEPTED })
+                expect(await rowOf(messageId)).toMatchObject({ state: 'attempt_started' })
+                settleHeld.open()
+                await shadow.drain()
+            } finally {
+                settleHeld.open()
+                await settleHeld.pool.end()
+            }
+            expect(await rowOf(messageId)).toMatchObject({ state: 'sent', provider_message_id: 'ses-message-1' })
+        })
+
         it('counts a send enforcement would stop and sends it anyway', async () => {
             const messageId = uuidv7()
             await deliveredOnce(messageId, ACCEPTED, 'shadow')
@@ -730,13 +753,12 @@ describe('MessageDelivery', () => {
                 const call = throws ? () => Promise.reject(new Error('socket hang up')) : ses.call
 
                 try {
-                    const result = delivery('shadow', {
-                        pool: claimReplyLost.pool,
-                        maxNotAttemptedRetries,
-                    }).deliverOnce(await attemptFor(messageId), call)
+                    const lostReply = delivery('shadow', { pool: claimReplyLost.pool, maxNotAttemptedRetries })
+                    const result = lostReply.deliverOnce(await attemptFor(messageId), call)
                     await (throws
                         ? expect(result).rejects.toThrow('socket hang up')
                         : expect(result).resolves.toEqual({ kind: 'attempted', outcome: ACCEPTED }))
+                    await lostReply.drain()
                 } finally {
                     await claimReplyLost.pool.end()
                 }
