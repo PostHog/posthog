@@ -6,6 +6,7 @@ import { urls } from 'scenes/urls'
 
 import { aiPromptLogic } from '~/layout/ai/aiPromptLogic'
 import { sidePanelStateLogic } from '~/layout/navigation-3000/sidepanel/sidePanelStateLogic'
+import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
 
 import type { SeasonalChecklistApi } from '../generated/api.schemas'
@@ -23,6 +24,8 @@ const checklist: SeasonalChecklistApi = {
     accessories: [],
     snow: false,
     lights: false,
+    completed_keys: [],
+    dismissed: false,
     items: [
         {
             key: 'alerts',
@@ -76,6 +79,47 @@ describe('todaySeasonalChecklistLogic', () => {
         logic.actions.closeChecklist()
 
         expect([afterSwitch, afterSecondClick, logic.values.openChoicesKey]).toEqual(['flags', null, null])
+        logic.unmount()
+    })
+
+    it('starts from the saved progress and saves every change to the server', async () => {
+        const saved: unknown[] = []
+        useMocks({
+            put: {
+                '/api/projects/:team_id/today/seasonal_checklist/progress/': async ({ request }) => {
+                    saved.push(await request.json())
+                    return [200, saved[saved.length - 1]]
+                },
+            },
+        })
+        const logic = todaySeasonalChecklistLogic({ checklist: { ...checklist, completed_keys: ['alerts'] } })
+        logic.mount()
+        const startedDone = logic.values.doneKeys.has('alerts')
+
+        logic.actions.setItemDone('alerts', false, 'checkbox')
+        logic.actions.dismissChecklist()
+
+        await waitFor(() => expect(saved).toHaveLength(2))
+        expect([startedDone, saved]).toEqual([
+            true,
+            [
+                { campaign: 'test-campaign', completed_keys: [], dismissed: false },
+                { campaign: 'test-campaign', completed_keys: [], dismissed: true },
+            ],
+        ])
+        logic.unmount()
+    })
+
+    it('puts the progress back when the server does not save it', async () => {
+        useMocks({
+            put: { '/api/projects/:team_id/today/seasonal_checklist/progress/': () => [500, {}] },
+        })
+        const logic = todaySeasonalChecklistLogic({ checklist })
+        logic.mount()
+
+        logic.actions.setItemDone('alerts', true, 'checkbox')
+
+        await waitFor(() => expect(logic.values.completedKeys).toEqual([]))
         logic.unmount()
     })
 })

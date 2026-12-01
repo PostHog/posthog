@@ -295,6 +295,76 @@ class TestSeasonalChecklistAPI(APIBaseTest):
 
         assert items == ["first", "second"]
 
+    def _progress(self, method: str, team: Team | None = None, **body: Any) -> Any:
+        with (
+            patch(
+                "products.today.backend.feature_flags.feature_enabled_or_false",
+                side_effect=lambda flag, *args, **kwargs: flag in BOTH_FLAGS,
+            ),
+            serve(item("first"), item("second")),
+        ):
+            url = f"/api/projects/{(team or self.team).id}/today/seasonal_checklist/"
+            if method == "get":
+                return self.client.get(url)
+            return getattr(self.client, method)(f"{url}progress/", body, format="json")
+
+    def test_progress_is_saved_for_the_person_and_follows_them_to_every_environment(self) -> None:
+        saved = self._progress(
+            "put", campaign="winter-2026", completed_keys=["second", "unknown", "second"], dismissed=True
+        )
+        environment = self._environment()
+
+        body = self._progress("get", team=environment).json()
+
+        assert (saved.status_code, saved.json()["completed_keys"]) == (status.HTTP_200_OK, ["second"])
+        assert (body["completed_keys"], body["dismissed"]) == (["second"], True)
+
+    def test_resetting_forgets_the_progress(self) -> None:
+        self._progress("put", campaign="winter-2026", completed_keys=["first"], dismissed=True)
+
+        reset = self._progress("delete")
+        body = self._progress("get").json()
+
+        assert (reset.status_code, body["completed_keys"], body["dismissed"]) == (
+            status.HTTP_204_NO_CONTENT,
+            [],
+            False,
+        )
+
+    @parameterized.expand(
+        [
+            ("another campaign", {"campaign": "summer-2027"}, status.HTTP_404_NOT_FOUND),
+            ("too many keys", {"completed_keys": [f"k{index}" for index in range(21)]}, status.HTTP_400_BAD_REQUEST),
+        ]
+    )
+    def test_refuses_progress_it_cannot_save(self, _name: str, override: dict[str, Any], expected: int) -> None:
+        body = {"campaign": "winter-2026", "completed_keys": ["first"], "dismissed": False, **override}
+
+        assert self._progress("put", **body).status_code == expected
+
+    def test_a_read_only_token_cannot_save_progress(self) -> None:
+        raw_key = "today_read_only_key"
+        PersonalAPIKey.objects.create(
+            user=self.user, label="Today", secure_value=hash_key_value(raw_key), scopes=["today:read"]
+        )
+        self.client.logout()
+
+        with (
+            patch(
+                "products.today.backend.feature_flags.feature_enabled_or_false",
+                side_effect=lambda flag, *args, **kwargs: flag in BOTH_FLAGS,
+            ),
+            serve(item("first"), item("second")),
+        ):
+            response = self.client.put(
+                f"/api/projects/{self.team.id}/today/seasonal_checklist/progress/",
+                {"campaign": "winter-2026", "completed_keys": ["first"], "dismissed": False},
+                format="json",
+                HTTP_AUTHORIZATION=f"Bearer {raw_key}",
+            )
+
+        assert response.status_code == status.HTTP_403_FORBIDDEN
+
     def test_hides_the_checklist_when_no_campaign_is_active(self) -> None:
         with patch(f"{CHECKLIST_MODULE}.active_campaign", return_value=None):
             assert self._get(BOTH_FLAGS).status_code == status.HTTP_404_NOT_FOUND

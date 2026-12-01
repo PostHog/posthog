@@ -123052,6 +123052,26 @@ export namespace Schemas {
       lights: boolean;
       /** Items in order. Items with a broken action are left out. */
       items: SeasonalChecklistItem[];
+      /** Keys of the items the person ticked in this campaign, saved for them in this project. */
+      completed_keys: string[];
+      /** Whether the person chose not to see this checklist again. */
+      dismissed: boolean;
+    }
+
+    export interface SeasonalProgress {
+      /**
+         * Key of the active campaign. A request for another campaign returns 404.
+         * @maxLength 100
+         */
+      campaign: string;
+      /**
+         * Keys of every item the person ticked. Replaces the saved ticks; keys of items the campaign does not have are dropped. At most 20 keys.
+         * @maxItems 20
+         * @items.maxLength 100
+         */
+      completed_keys: string[];
+      /** Whether the person chose not to see the checklist again. */
+      dismissed: boolean;
     }
 
     /**

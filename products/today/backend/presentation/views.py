@@ -37,6 +37,7 @@ from .serializers import (
     ReportKeyClausesSerializer,
     ReportPageSerializer,
     SeasonalChecklistSerializer,
+    SeasonalProgressSerializer,
     SetHiddenPulseNumbersSerializer,
 )
 
@@ -91,10 +92,20 @@ def _jev_errors_as_responses(team_id: int) -> Iterator[None]:
 class TodayViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
     scope_object = "today"
     scope_object_read_actions = ["excerpt_choice", "highlights", "pulse_pins", "seasonal_checklist"]
-    scope_object_write_actions = ["set_pulse_pins", "set_hidden_pulse_numbers"]
+    scope_object_write_actions = [
+        "set_pulse_pins",
+        "set_hidden_pulse_numbers",
+        "set_seasonal_progress",
+        "reset_seasonal_progress",
+    ]
 
     def get_throttles(self) -> list[BaseThrottle]:
-        if self.action in ("set_pulse_pins", "set_hidden_pulse_numbers"):
+        if self.action in (
+            "set_pulse_pins",
+            "set_hidden_pulse_numbers",
+            "set_seasonal_progress",
+            "reset_seasonal_progress",
+        ):
             return [throttle() for throttle in PULSE_PIN_THROTTLES]
         return super().get_throttles()
 
@@ -151,6 +162,43 @@ class TodayViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         if found is None:
             raise NotFound()
         return Response(SeasonalChecklistSerializer(found).data)
+
+    @validated_request(
+        request_serializer=SeasonalProgressSerializer,
+        responses={
+            200: OpenApiResponse(response=SeasonalProgressSerializer),
+            404: OpenApiResponse(description="No checklist for this person, or the campaign is not the active one."),
+        },
+        summary="Save the person's seasonal checklist progress",
+        description="Replaces the items the person ticked in the active campaign and whether they hid the checklist. Saved per person and project, so it follows them to every device. Item keys the campaign does not have are dropped. 404 when the person does not have the new navigation or the seasonal checklist flag, or when the campaign is not the active one.",
+    )
+    @action(detail=False, methods=["put"], url_path="seasonal_checklist/progress")
+    def set_seasonal_progress(self, request: Request, **kwargs) -> Response:
+        data = request.validated_data
+        saved = api.set_seasonal_progress(
+            team=self.team,
+            user=cast(User, request.user),
+            campaign=data.campaign,
+            completed_keys=data.completed_keys,
+            dismissed=data.dismissed,
+        )
+        if saved is None:
+            raise NotFound()
+        return Response(SeasonalProgressSerializer(saved).data)
+
+    @validated_request(
+        responses={
+            204: OpenApiResponse(description="Progress forgotten."),
+            404: OpenApiResponse(description="No checklist for this person."),
+        },
+        summary="Reset the person's seasonal checklist progress",
+        description="Forgets the items the person ticked and whether they hid the checklist, for the active campaign. Items PostHog sees as done stay done. 404 when the person does not have the new navigation or the seasonal checklist flag, or when no campaign is active.",
+    )
+    @set_seasonal_progress.mapping.delete
+    def reset_seasonal_progress(self, request: Request, **kwargs) -> Response:
+        if not api.reset_seasonal_progress(team=self.team, user=cast(User, request.user)):
+            raise NotFound()
+        return Response(status=204)
 
     @validated_request(
         responses={200: OpenApiResponse(response=PulsePinsSerializer)},
