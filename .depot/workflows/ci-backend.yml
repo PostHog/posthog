@@ -1170,9 +1170,10 @@ jobs:
               run: nohup bin/ci-wait-for-docker launch --background --down db redis7 clickhouse </dev/null >"${RUNNER_TEMP:-/tmp}/compose-launch.log" 2>&1
             - name: Set up Python
               if: steps.schema-cache.outputs.cache-matched-key == ''
-              uses: ./.depot/actions/setup-python-cached
+              uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
               with:
-                  python-version: 3.14.7
+                  # The base commit can pin a different Python than this workflow.
+                  python-version-file: pyproject.toml
                   token: ${{ secrets.POSTHOG_BOT_PAT }}
             - name: Install uv
               id: setup-uv
@@ -2337,6 +2338,12 @@ jobs:
                   # Trunk can delete a trunk-merge/ branch before this step runs.
                   ref: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'PostHog/posthog') && github.event.pull_request.head.sha || github.event_name == 'push' && github.sha || github.ref }}
                   clean: false
+            # The PR head can pin a different Python than this workflow.
+            - name: Set up Python for this PR
+              uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+              with:
+                  python-version-file: pyproject.toml
+                  token: ${{ steps.setup-gh-token.outputs.token || github.token }}
             - name: Install python dependencies for this PR
               timeout-minutes: 5
               retry: 1
@@ -2929,9 +2936,10 @@ jobs:
                   private-key: ${{ secrets.GH_APP_POSTHOG_DEVEX_GENERAL_PRIVATE_KEY }}
                   skip-token-revoke: true
             - name: Set up Python
-              uses: ./.depot/actions/setup-python-cached
+              uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
               with:
-                  python-version: 3.14.7
+                  # The PR head can pin a different Python than this workflow.
+                  python-version-file: pyproject.toml
                   token: ${{ steps.setup-gh-token.outputs.token || github.token }}
             # Direct install: Generated changes target the PR head, which may predate the local action.
             - name: Install uv
