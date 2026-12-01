@@ -353,6 +353,7 @@ from posthog.schema_enums import (
     TraceSpanBreakdownOrderBy as TraceSpanBreakdownOrderBy,
     TraceSpanBreakdownType as TraceSpanBreakdownType,
     TwitterAdsDefaultSources as TwitterAdsDefaultSources,
+    Type as Type,
     UrlMatching as UrlMatching,
     UsageMetricDisplay as UsageMetricDisplay,
     UsageMetricFormat as UsageMetricFormat,
@@ -3816,6 +3817,7 @@ class UserBasicType(BaseModel):
     is_email_verified: Any | None = None
     last_name: str | None = None
     role_at_organization: str | None = None
+    type: Type | None = None
     uuid: str
 
 

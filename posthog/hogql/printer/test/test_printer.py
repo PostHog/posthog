@@ -1302,6 +1302,13 @@ class TestPrinter(BaseTest):
             expected_skip_indexes_used={"properties_group_custom_keys_bf", "properties_group_custom_values_bf"},
         )
 
+        # Only the flag_evaluations table reads one flag from its subcolumn. The events table reads the map.
+        self._test_property_group_comparison(
+            "properties.`$feature/beta` = 'value' as eq",
+            "equals(events.properties_group_feature_flags[%(hogql_val_0)s], %(hogql_val_1)s) AS eq",
+            {"hogql_val_0": "$feature/beta", "hogql_val_1": "value"},
+        )
+
         # Don't optimize comparisons to types that require non-trivial type conversions.
         self._test_property_group_comparison("properties.key = 1", None)
 
@@ -1718,6 +1725,10 @@ class TestPrinter(BaseTest):
         self._test_property_group_comparison(
             "properties.key in [NULL, NULL, NULL]",
             "in(if(has(events.properties_group_custom, %(hogql_val_0)s), events.properties_group_custom[%(hogql_val_1)s], NULL), [NULL, NULL, NULL])",
+        )
+        self._test_property_group_comparison(
+            "properties.`$feature/beta` in NULL",
+            "in(if(has(events.properties_group_feature_flags, %(hogql_val_0)s), events.properties_group_feature_flags[%(hogql_val_1)s], NULL), NULL)",
         )
 
         # Don't optimize comparisons to types that require additional type conversions.
@@ -5886,30 +5897,57 @@ class TestPrinter(BaseTest):
 
     @parameterized.expand(
         [
-            ("json_extract_nested", "JSONExtract(properties, 'content', 1, 'Array(Int64)')"),
-            ("json_extract_no_path", "JSONExtract('[1]', 'Array(Nullable(Int64))')"),
-            ("json_extract_keys_and_values", "JSONExtractKeysAndValues(properties, 'content', 'String')"),
+            ("json_extract_nested", "JSONExtract(properties, 'content', 1, 'Array(Int64)')", "JSONExtract"),
+            ("json_extract_no_path", "JSONExtract('[1]', 'Array(Nullable(Int64))')", "JSONExtract"),
+            (
+                "json_extract_keys_and_values",
+                "JSONExtractKeysAndValues(properties, 'content', 'String')",
+                "JSONExtractKeysAndValues",
+            ),
+            (
+                "json_extract_folded_constant",
+                "JSONExtract(properties, 'content', concat('Array(', 'String', ')'))",
+                "JSONExtract",
+            ),
+            (
+                "default_value_of_type_name",
+                "defaultValueOfTypeName('Array(Nullable(Int64))')",
+                "defaultValueOfTypeName",
+            ),
+            (
+                "default_value_of_type_name_folded_constant",
+                "defaultValueOfTypeName(concat('U', 'Int64'))",
+                "defaultValueOfTypeName",
+            ),
         ]
     )
-    def test_json_extract_type_names_print(self, _name, expr):
-        assert "JSONExtract" in self._expr(expr)
+    def test_type_name_functions_print(self, _name, expr, function_name):
+        assert function_name in self._expr(expr)
 
     @parameterized.expand(
         [
-            ("json_extract_words", "JSONExtract(properties.content, 1, 'content class years')", "JSONExtract"),
-            ("json_extract_empty", "JSONExtract('{}', 'a', '')", "JSONExtract"),
-            ("json_extract_unbalanced", "JSONExtract('{}', 'a', 'Array(Int64')", "JSONExtract"),
+            ("json_extract_words", "JSONExtract(properties.content, 1, 'content class years')", "JSONExtract", "last"),
+            ("json_extract_empty", "JSONExtract('{}', 'a', '')", "JSONExtract", "last"),
+            ("json_extract_unbalanced", "JSONExtract('{}', 'a', 'Array(Int64')", "JSONExtract", "last"),
             (
                 "json_extract_keys_and_values_words",
                 "JSONExtractKeysAndValues(properties, 'content', 'key value')",
                 "JSONExtractKeysAndValues",
+                "last",
+            ),
+            ("default_value_of_type_name_empty", "defaultValueOfTypeName('')", "defaultValueOfTypeName", "first"),
+            (
+                "default_value_of_type_name_words",
+                "defaultValueOfTypeName('content class years')",
+                "defaultValueOfTypeName",
+                "first",
             ),
         ]
     )
-    def test_json_extract_invalid_type_name_rejected(self, _name, expr, function_name):
+    def test_invalid_type_name_rejected(self, _name, expr, function_name, position):
         with self.assertRaises(QueryError) as ctx:
             self._expr(expr)
-        assert f"The last argument of {function_name} must be a ClickHouse data type" in str(ctx.exception)
+        assert f"The {position} argument of {function_name} must be a ClickHouse data type" in str(ctx.exception)
 
     def test_cte_materialization_hint_materialized(self):
         self.assertEqual(

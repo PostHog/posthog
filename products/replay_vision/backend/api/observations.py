@@ -45,6 +45,7 @@ from posthog.session_recordings.models.session_recording import SessionRecording
 
 from products.exports.backend.facade.api import get_export_asset_content_response
 from products.exports.backend.models.exported_asset import ExportedAsset
+from products.replay_vision.backend.api.access import require_recording_access
 from products.replay_vision.backend.api.cloud_only import ReplayVisionCloudOnly
 from products.replay_vision.backend.api.errors import ReplayVisionErrorSerializer
 from products.replay_vision.backend.api.filters import (
@@ -57,7 +58,7 @@ from products.replay_vision.backend.api.filters import (
 )
 from products.replay_vision.backend.api.observation_progress import stream_observation_progress
 from products.replay_vision.backend.api.schema_fields import ScannerModelOutputField
-from products.replay_vision.backend.consent import AI_CONSENT_REQUIRED_CODE, is_ai_data_processing_approved
+from products.replay_vision.backend.consent import is_ai_data_processing_approved, require_ai_consent
 from products.replay_vision.backend.core.constants import VISION_SIGNALS_SOURCE_PRODUCT, VISION_SIGNALS_SOURCE_TYPE
 from products.replay_vision.backend.core.scanners.monitor import MonitorVerdict
 from products.replay_vision.backend.error_kinds import ERROR_REASON_HELP_TEXT
@@ -91,10 +92,9 @@ from products.replay_vision.backend.observation_stats import compute_observation
 from products.replay_vision.backend.prompt_questions import question_for_snapshot, valence_for_snapshot
 from products.replay_vision.backend.scanner_access import (
     accessible_observations,
-    can_read_targeted_experiment,
     readable_observation_scanner_ids,
     readable_scanner_ids_in_scope,
-    scanner_for_reading_observations,
+    scanner_for_recording_derived_read,
 )
 from products.replay_vision.backend.scanning import RetryOutcome, retry_observation
 from products.replay_vision.backend.scout_writes import refuse_scout_scanner_scan
@@ -1109,22 +1109,7 @@ class ReplayObservationViewSet(
         cached = getattr(self, "_scanner_for_url_cache", None)
         if cached is not None:
             return cached
-        try:
-            scanner_id = uuid.UUID(self.kwargs["parent_lookup_scanner_id"])
-        except (KeyError, ValueError):
-            raise NotFound()
-        scanner = scanner_for_reading_observations(self.team_id, scanner_id)
-        if scanner is None:
-            raise NotFound()
-        # Observations expose recording-derived output, so they inherit the scanner's RBAC and also require session_recording read.
-        self.check_object_permissions(self.request, scanner)
-        if not self.user_access_control.check_access_level_for_resource("session_recording", required_level="viewer"):
-            raise PermissionDenied("Reading replay observations requires session_recording read access.")
-        # An experiment scanner's observations are that experiment's exposed sessions, so reading them
-        # needs experiment access too. Not-found, not 403: a denied experiment scanner reads as if it
-        # doesn't exist, matching the serializer's targeting redaction.
-        if not can_read_targeted_experiment(self.user_access_control, self.team_id, scanner):
-            raise NotFound()
+        scanner = scanner_for_recording_derived_read(self)
         self._scanner_for_url_cache = scanner
         return scanner
 
@@ -1460,11 +1445,7 @@ class ReplayObservationViewSet(
         # Consent is gated before the row is touched: the replacement workflow fails closed at create
         # time when consent is off, and the sweep never revisits past sessions, so a delete would leave
         # nothing behind.
-        if not is_ai_data_processing_approved(self.team.id):
-            raise ValidationError(
-                "AI data processing is turned off for this organization, so the scan can't run. "
-                "An organization admin can turn it on in organization settings."
-            )
+        require_ai_consent(self.team.id, "retry a Replay Vision scan")
         outcome, workflow_id = retry_observation(observation=observation, user=cast(User, request.user))
         if outcome is RetryOutcome.NOT_RETRYABLE:
             # Re-read under the row lock disagreed with the check above; a racing retry won.
@@ -1702,9 +1683,7 @@ class SessionReplayObservationViewSet(ReplayObservationViewSet):
     filter_backends: list = []
 
     def safely_get_queryset(self, queryset: QuerySet[ReplayObservation]) -> QuerySet[ReplayObservation]:
-        # Observations expose recording-derived output, so reading them requires session_recording read.
-        if not self.user_access_control.check_access_level_for_resource("session_recording", required_level="viewer"):
-            raise PermissionDenied("Reading replay observations requires session_recording read access.")
+        require_recording_access(self, "Reading replay observations")
         # Observations inherit their scanner's RBAC. The generic access filter keys on the ReplayObservation
         # row rather than its scanner, so scope explicitly to the scanners this caller can read (current
         # targeting included), then gate each row against the experiment in its own snapshot so a
@@ -1752,12 +1731,7 @@ class SessionReplayObservationViewSet(ReplayObservationViewSet):
         if not scanner_ids:
             return self._search_response([])
         # Gate before the embedding call so an opted-out org gets an actionable 400, not an opaque failure.
-        if not is_ai_data_processing_approved(self.team.id):
-            raise ValidationError(
-                "AI data processing is turned off for your organization. Turn it on in organization settings "
-                "to search Replay Vision observations.",
-                code=AI_CONSENT_REQUIRED_CODE,
-            )
+        require_ai_consent(self.team.id, "search Replay Vision observations")
         filters = ObservationSearchFilters.from_raw(
             verdict=_csv_values(validated.get("verdict")),
             tags=_csv_values(validated.get("tags")),

@@ -305,7 +305,7 @@ export async function trackExecuteSqlGeneration(
         const sessionUuid = await state.reqCtx.getEffectiveSessionUuid(state.requestContext)
         const { properties, groups } = buildBaseProperties(state, analyticsContext)
 
-        getPostHogClient().capture({
+        getPostHogClient().captureAi({
             distinctId: state.distinctId,
             event: '$ai_generation',
             groups,
@@ -675,7 +675,7 @@ export async function trackToolSpan(toolName: string, state: ResolvedState, meta
             state.clientProfile.consumer === 'posthog_ai' ? omitAppData(meta.output) : meta.output
         )
 
-        getPostHogClient().capture({
+        getPostHogClient().captureAi({
             distinctId: state.distinctId,
             event: '$ai_span',
             groups,

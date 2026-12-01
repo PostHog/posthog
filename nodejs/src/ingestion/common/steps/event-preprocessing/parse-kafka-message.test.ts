@@ -7,7 +7,12 @@ import { createTestMessage } from '~/tests/helpers/kafka-message'
 import { createRecordingTopHog } from '~/tests/helpers/tophog'
 import { EventHeaders } from '~/types'
 
-import { createParseKafkaMessageStep, parseMessageTopHogMetrics, v1OptionsAppliedTotal } from './parse-kafka-message'
+import {
+    createParseKafkaMessageStep,
+    parseMessageTopHogMetrics,
+    v1GatewayProvenanceTotal,
+    v1OptionsAppliedTotal,
+} from './parse-kafka-message'
 
 // Mock dependencies
 jest.mock('~/common/utils/logger')
@@ -789,6 +794,92 @@ describe('createParseKafkaMessageStep', () => {
                 'session_id:same:on': 1,
                 'process_person_profile:same:on': 1,
                 'req_lib:same:on': 1,
+            })
+        })
+
+        describe('AI gateway provenance', () => {
+            const CLIENT_GATEWAY_PROPERTIES = {
+                $ai_gateway_verified: true,
+                $ai_gateway_request_id: 'client-request',
+                $ai_gateway: true,
+                $ai_model: 'model',
+            }
+
+            beforeEach(() => {
+                v1GatewayProvenanceTotal.reset()
+            })
+
+            async function gatewayOutcomes(): Promise<Record<string, number>> {
+                const { values } = await v1GatewayProvenanceTotal.get()
+                return Object.fromEntries(values.map(({ labels, value }) => [labels.outcome, value]))
+            }
+
+            it('stamps a verified event and keeps the other gateway properties', async () => {
+                const properties = await parseProperties(
+                    {
+                        event: '$ai_generation',
+                        properties: { ...CLIENT_GATEWAY_PROPERTIES, $ai_gateway_verified: false },
+                    },
+                    { options: { ai_gateway_verified: true, ai_gateway_request_id: 'signed-request' } }
+                )
+
+                expect(properties).toMatchObject({
+                    $ai_gateway_verified: true,
+                    $ai_gateway_request_id: 'signed-request',
+                    $ai_gateway: true,
+                    $ai_model: 'model',
+                })
+                expect(await gatewayOutcomes()).toEqual({ stamped: 1 })
+            })
+
+            it.each([
+                ['a forged marker', CLIENT_GATEWAY_PROPERTIES, 'stripped_forged'],
+                ['a leftover gateway key', { $ai_gateway: true, $ai_model: 'model' }, 'stripped'],
+                ['no gateway key', { $ai_model: 'model' }, 'unverified'],
+            ])('cleans an unverified event with %s', async (_case, clientProperties, outcome) => {
+                const properties = await parseProperties(
+                    { event: '$ai_generation', properties: clientProperties },
+                    { options: { ai_gateway_verified: false } }
+                )
+
+                expect(properties).toEqual({ $ai_model: 'model' })
+                expect(await gatewayOutcomes()).toEqual({ [outcome]: 1 })
+            })
+
+            it.each([
+                ['a verified flag that is not a boolean', { ai_gateway_verified: 'true', ai_gateway_request_id: 'id' }],
+                ['a verified event without a request id', { ai_gateway_verified: true }],
+                ['a verified event with an empty request id', { ai_gateway_verified: true, ai_gateway_request_id: '' }],
+            ])('strips the gateway properties for %s', async (_case, options) => {
+                const properties = await parseProperties(
+                    { event: '$ai_generation', properties: CLIENT_GATEWAY_PROPERTIES },
+                    { options }
+                )
+
+                expect(properties).toEqual({ $ai_model: 'model' })
+                expect(await gatewayOutcomes()).toEqual({ invalid: 1 })
+            })
+
+            it('strips a forged marker whose key the client escaped', async () => {
+                const data = `{"event":"$ai_generation","distinct_id":"test_user","properties":{"\\u0024ai_gateway_verified":true,"$ai_model":"model"}}`
+                const properties = await parseMessage({
+                    value: Buffer.from(
+                        JSON.stringify({ data, uuid: VALID_UUID, options: { ai_gateway_verified: false } })
+                    ),
+                } as Message)
+
+                expect(properties).toEqual({ $ai_model: 'model' })
+                expect(await gatewayOutcomes()).toEqual({ stripped_forged: 1 })
+            })
+
+            it('leaves the properties alone when capture published no gateway result', async () => {
+                const properties = await parseProperties(
+                    { event: '$ai_generation', properties: CLIENT_GATEWAY_PROPERTIES },
+                    { options: { session_id: 'server-session' } }
+                )
+
+                expect(properties).toMatchObject(CLIENT_GATEWAY_PROPERTIES)
+                expect(await gatewayOutcomes()).toEqual({})
             })
         })
     })

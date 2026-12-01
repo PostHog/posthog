@@ -167,7 +167,7 @@ The commands `posthog-cli` keeps under `exp` (`query`, `endpoints`, `logs`, `tas
 ## What's left
 
 The plan to replace posthog-cli with hog, and its calendar, is in the [posthog-cli deprecation RFC](https://github.com/PostHog/requests-for-comments-internal/pull/1378), which is internal to PostHog.
-[MIGRATING.md](MIGRATING.md) is the guide for moving from posthog-cli to hog, and lists the posthog-cli commands that don't come to hog.
+The [migration guide](https://posthog.com/docs/cli/migrating) moves a repository from posthog-cli to hog, and lists the posthog-cli commands that don't come to hog.
 
 ## Agents, people and pipes
 

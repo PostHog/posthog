@@ -63,6 +63,7 @@ export interface dashboardSceneLogicValues {
     activeTabId: string | null
     boardCreationStatus: 'creating' | 'failed' | 'idle'
     disabledReasonFor: (action: DashboardAction) => string | null
+    filterValues: Record<string, unknown>
     isCreatingBoard: boolean
     isUnsavedBoard: boolean
     saveAsBoardDisabledReason: string | null
@@ -77,8 +78,14 @@ export interface dashboardSceneLogicActions {
         edit: DashboardEdit
         view: View | undefined
     } // saved
+    openSavedDashboard: (dashboard: Dashboard) => {
+        dashboard: Dashboard
+    } // saved
     redoSavedEdit: () => {
         value: true
+    } // saved
+    stepHistory: (step: 'back' | 'forward') => {
+        step: 'back' | 'forward'
     } // saved
     undoSavedEdit: () => {
         value: true
@@ -89,6 +96,9 @@ export interface dashboardSceneLogicActions {
     ) => {
         edit: DashboardEdit
         view: View | undefined
+    }
+    openDashboard: (dashboard: Dashboard) => {
+        dashboard: Dashboard
     }
     redo: () => {
         value: true
@@ -101,6 +111,16 @@ export interface dashboardSceneLogicActions {
     }
     setBoardCreationStatus: (status: 'creating' | 'failed' | 'idle') => {
         status: 'creating' | 'failed' | 'idle'
+    }
+    setFilterValue: (
+        id: string,
+        value: unknown
+    ) => {
+        id: string
+        value: unknown
+    }
+    setFilterValues: (values: Record<string, unknown>) => {
+        values: Record<string, unknown>
     }
     undo: () => {
         value: true
@@ -134,6 +154,10 @@ export type dashboardSceneLogicType = MakeLogicType<
 >
 
 /** The scene's own layer over `savedDashboardLogic`: which tab shows, kept in the URL. */
+// History holds only boards, so stepping onto a board whose tabs don't include the selected one (an import and its
+// undo) reselects the tab last shown on that board.
+const tabWhenLeft = new WeakMap<Dashboard, string>()
+
 export const dashboardSceneLogic = kea<dashboardSceneLogicType>([
     props({} as DashboardSceneLogicProps),
     key((props) => props.uid ?? 'fixture'),
@@ -151,7 +175,13 @@ export const dashboardSceneLogic = kea<dashboardSceneLogicType>([
             ],
             actions: [
                 saved,
-                ['applyDashboardEdit as applySavedEdit', 'undo as undoSavedEdit', 'redo as redoSavedEdit'],
+                [
+                    'applyDashboardEdit as applySavedEdit',
+                    'undo as undoSavedEdit',
+                    'redo as redoSavedEdit',
+                    'openDashboard as openSavedDashboard',
+                    'stepHistory',
+                ],
             ],
         }
     }),
@@ -162,9 +192,23 @@ export const dashboardSceneLogic = kea<dashboardSceneLogicType>([
         setBoardCreationStatus: (status: 'idle' | 'creating' | 'failed') => ({ status }),
         undo: true,
         redo: true,
+        /** Shows an imported dashboard in place of this one, on its first tab. */
+        openDashboard: (dashboard: Dashboard) => ({ dashboard }),
+        setFilterValue: (id: string, value: unknown) => ({ id, value }),
+        setFilterValues: (values: Record<string, unknown>) => ({ values }),
     }),
     reducers({
         activeTabId: [null as string | null, { setActiveTab: (_, { tabId }) => tabId }],
+        filterValues: [
+            {} as Record<string, unknown>,
+            {
+                setFilterValue: (state, { id, value }) => {
+                    const { [id]: _, ...rest } = state
+                    return value === undefined ? rest : { ...rest, [id]: value }
+                },
+                setFilterValues: (_, { values }) => values,
+            },
+        ],
         boardCreationStatus: [
             'idle' as 'idle' | 'creating' | 'failed',
             { setBoardCreationStatus: (_, { status }) => status },
@@ -255,6 +299,32 @@ export const dashboardSceneLogic = kea<dashboardSceneLogicType>([
                 actions.redoSavedEdit()
             }
         },
+        openDashboard: ({ dashboard }) => {
+            if (values.disabledReasonFor('addTab')) {
+                return
+            }
+            const { dashboard: before, activeTab } = values
+            actions.openSavedDashboard(dashboard)
+            const next = values.dashboard
+            if (!next || next === before) {
+                return
+            }
+            if (before && activeTab) {
+                tabWhenLeft.set(before, activeTab.id)
+            }
+            actions.setActiveTab(activeGridTab(next, null).id)
+        },
+        setActiveTab: ({ tabId }) => {
+            if (values.dashboard && tabId !== null) {
+                tabWhenLeft.set(values.dashboard, tabId)
+            }
+        },
+        stepHistory: () => {
+            const { activeTabId, dashboard } = values
+            if (dashboard && activeTabId !== null && !dashboard.tabs.some((tab) => tab.id === activeTabId)) {
+                actions.setActiveTab(tabWhenLeft.get(dashboard) ?? activeGridTab(dashboard, null).id)
+            }
+        },
         applyDashboardEdit: ({ edit, view }) => {
             if (values.disabledReasonFor(edit.edit)) {
                 return
@@ -275,6 +345,17 @@ export const dashboardSceneLogic = kea<dashboardSceneLogicType>([
         },
     })),
     actionToUrl(({ values }) => ({
+        // Filters, time range included, live in the URL so a shared or reloaded link shows the same view.
+        setFilterValue: () => {
+            const { filters: _, ...rest } = router.values.searchParams
+            const filters = values.filterValues
+            return [
+                router.values.location.pathname,
+                Object.keys(filters).length > 0 ? { ...rest, filters } : rest,
+                router.values.hashParams,
+                { replace: true },
+            ]
+        },
         setActiveTab: ({ tabId }) => {
             if (tabId === null) {
                 return
@@ -293,6 +374,14 @@ export const dashboardSceneLogic = kea<dashboardSceneLogicType>([
     }),
     urlToAction(({ actions, values }) => ({
         '*': (_, searchParams) => {
+            const filters = searchParams.filters
+            const nextFilters =
+                filters && typeof filters === 'object' && !Array.isArray(filters)
+                    ? (filters as Record<string, unknown>)
+                    : {}
+            if (JSON.stringify(nextFilters) !== JSON.stringify(values.filterValues)) {
+                actions.setFilterValues(nextFilters)
+            }
             // A link to the board with no tab shows its first tab, not the one that was open.
             const tabId = searchParams.tab ?? null
             if (tabId !== values.activeTabId) {

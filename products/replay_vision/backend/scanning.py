@@ -19,16 +19,9 @@ from posthog.models.team import Team
 from posthog.models.user import User
 
 from products.replay_vision.backend.billing import observation_credits_for_model
-from products.replay_vision.backend.core.constants import (
-    MAX_IN_FLIGHT_APPLIES_PER_SCANNER,
-    MAX_IN_FLIGHT_APPLIES_PER_TEAM,
-    build_apply_scanner_workflow_id,
-)
-from products.replay_vision.backend.enqueue_claims import (
-    pending_enqueue_claims_for_scanner,
-    pending_enqueue_claims_for_team,
-    release_enqueue_claim,
-)
+from products.replay_vision.backend.capacity import count_in_flight, count_in_flight_rows, in_flight_headroom
+from products.replay_vision.backend.core.constants import build_apply_scanner_workflow_id
+from products.replay_vision.backend.enqueue_claims import release_enqueue_claim
 from products.replay_vision.backend.inline_scan import create_inline_scanner, find_inline_scanner, inline_scan_key
 from products.replay_vision.backend.models.replay_observation import (
     TERMINAL_STATUSES,
@@ -85,20 +78,9 @@ def scan_headroom(*, team: Team, model: str, scanner: ReplayScanner | None) -> S
     decide whether minting one is worth it. The per-scanner terms are zero by definition there, which is
     also why the caller can pass the answer straight into `start_observations`.
     """
-    team_in_flight = ReplayObservation.in_flight_for_team(team.id).count()
-    scanner_in_flight = 0
-    scanner_claims = 0
-    if scanner is not None:
-        scanner_in_flight = ReplayObservation.in_flight_for_team(team.id).filter(scanner_id=scanner.id).count()
-        scanner_claims = pending_enqueue_claims_for_scanner(scanner.id)
-    # Enqueued-but-not-yet-persisted scans hold claims instead of rows.
-    in_flight_limit = max(
-        0,
-        min(
-            MAX_IN_FLIGHT_APPLIES_PER_SCANNER - scanner_in_flight - scanner_claims,
-            MAX_IN_FLIGHT_APPLIES_PER_TEAM - team_in_flight - pending_enqueue_claims_for_team(team.id),
-        ),
-    )
+    scanner_id = scanner.id if scanner is not None else None
+    rows = count_in_flight_rows(team.id, scanner_id)
+    in_flight_limit = max(0, in_flight_headroom(count_in_flight(team.id, scanner_id, rows=rows), scheduled=False))
     snapshot = quota_state(team.organization_id)
     if snapshot.awaiting_billing_sync:
         raise BillingSyncPending()
@@ -115,21 +97,21 @@ def scan_headroom(*, team: Team, model: str, scanner: ReplayScanner | None) -> S
         return ScanHeadroom(
             max_starts=scanner_limit,
             skip_reason=ScanOutcome.SKIPPED_SCANNER_LIMIT,
-            team_rows=team_in_flight,
-            scanner_rows=scanner_in_flight,
+            team_rows=rows.team,
+            scanner_rows=rows.scanner,
         )
     if quota_limit < in_flight_limit:
         return ScanHeadroom(
             max_starts=quota_limit,
             skip_reason=ScanOutcome.SKIPPED_QUOTA,
-            team_rows=team_in_flight,
-            scanner_rows=scanner_in_flight,
+            team_rows=rows.team,
+            scanner_rows=rows.scanner,
         )
     return ScanHeadroom(
         max_starts=in_flight_limit,
         skip_reason=ScanOutcome.SKIPPED_LIMIT,
-        team_rows=team_in_flight,
-        scanner_rows=scanner_in_flight,
+        team_rows=rows.team,
+        scanner_rows=rows.scanner,
     )
 
 

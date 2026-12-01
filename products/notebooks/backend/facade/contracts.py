@@ -28,6 +28,16 @@ class AppBlockSource:
     display: str = ""
     input_kind: str = ""
     table_columns: list[str] = field(default_factory=list)
+    option_column: str = ""
+    end_variable: str = ""
+
+    @property
+    def needs_query_choices(self) -> bool:
+        return self.kind == "input" and self.input_kind == "query_select"
+
+    @property
+    def needs_result(self) -> bool:
+        return (self.kind == "cell" and self.display != "source") or self.needs_query_choices
 
 
 @dataclass(frozen=True, kw_only=True)

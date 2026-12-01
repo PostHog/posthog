@@ -98,22 +98,17 @@ STRIPE_OAUTH_REFRESH_FAILED_ERROR = (
 )
 
 # Stripe's 403 for an OAuth (Stripe App) token names this scope when the app's granted permissions
-# don't cover the endpoint. The user can't grant it on the token: only an accepted app permission
-# update or a restricted API key gives access.
-STRIPE_OAUTH_MISSING_SCOPE_PATTERN = "Having the 'read_only' permission"
-STRIPE_OAUTH_MISSING_SCOPE_NEXT_STEP = (
-    "If your Stripe dashboard shows a pending permission update for the PostHog app, approve it. "
-    "Otherwise, connect with a restricted API key that has read access to this table."
-)
+# don't cover the endpoint. The user can't add a permission to the app, so a restricted API key is
+# the way to read the table.
+STRIPE_OAUTH_MISSING_SCOPE_PATTERN = "Having the 'read_only' scope"
+STRIPE_OAUTH_MISSING_SCOPE_NEXT_STEP = "Connect Stripe with a restricted API key that has read access instead."
 STRIPE_OAUTH_MISSING_SCOPE_ERROR = (
     f"The PostHog Stripe app doesn't have access to this table. {STRIPE_OAUTH_MISSING_SCOPE_NEXT_STEP}"
 )
 # get_non_retryable_errors has no auth method, so this copy also has to hold for an API key.
 STRIPE_READ_ONLY_SCOPE_SYNC_ERROR = (
     "Your Stripe connection doesn't have read access to this table, so syncing for it was turned off. "
-    "If you connected with OAuth and your Stripe dashboard shows a pending permission update for the PostHog app, "
-    "approve it. Otherwise, connect with a restricted API key that has read access to this table. "
-    "Then turn syncing back on."
+    "Connect Stripe with a restricted API key that has read access, then turn syncing back on."
 )
 
 STRIPE_FULL_ACCESS_KEY_REJECTED_PATTERN = "Full access secret keys aren't allowed for this API"
@@ -481,6 +476,11 @@ If automatic creation failed with a permissions error, the fix depends on how yo
             # so it fails identically. The message `str(stripe.PermissionError)` gives inside the
             # activity has no class name, so the "PermissionError" catch-all below does not match it.
             STRIPE_FULL_ACCESS_KEY_REJECTED_PATTERN: "Stripe's Money Management tables (OutboundPayment, PayoutIntent, ReceivedCredit, and InboundTransfer) don't accept a full access secret key, so syncing for this table was turned off. To sync it, reconnect the source with a restricted API key, then turn syncing back on.",
+            # The connected Stripe account's plan doesn't include billing credit grants in livemode.
+            # Raised from `client.billing.credit_grants.list`, the parent call for BillingCreditGrant,
+            # BillingCreditBalanceTransaction, and BillingCreditBalanceSummary, so every retry against
+            # any of the three fails the same way until the plan changes.
+            "does not include billing credit grants": "Your Stripe account's plan doesn't include billing credit grants, so syncing for this table was turned off. BillingCreditGrant, BillingCreditBalanceTransaction, and BillingCreditBalanceSummary all list through the same Stripe call, so each will fail the same way until the plan changes. Contact the Stripe sales team to upgrade your plan if you need this data, then turn syncing back on.",
             # The customer pasted an Organization API key, which Stripe scopes to no single account —
             # every request needs a target account via a Stripe-Context header. Only the v2 money-
             # management lists send one, and only when an "Account id" is configured (_stripe_v2_client),
@@ -505,6 +505,11 @@ If automatic creation failed with a permissions error, the fix depends on how yo
             # the account/key configuration, not any one table. Same customer misconfiguration as the
             # platform-only rejection above, just Stripe's other wording for it.
             "connected accounts of your platform's connected accounts": "Stripe rejected the request because your API key belongs to a connected account, which cannot access other connected accounts. Remove the 'Account id' in your source settings, or use a platform API key instead, then reconnect.",
+            # The connected Stripe account's plan doesn't include a feature in live mode (seen for
+            # billing credit grants). Every retry hits the same account/plan combination and fails
+            # identically, so there's nothing to do but stop. Stripe's own text already tells the
+            # customer who to contact, so surface it as-is (None).
+            "does not include billing credit grants in livemode": None,
             # Deterministic credential/config errors from _get_api_key and OAuthMixin
             "Missing Stripe API key": "Stripe API key is not configured. Please update the source configuration.",
             "Missing Stripe integration ID": "Stripe integration ID is not configured. Please reconnect your Stripe account.",

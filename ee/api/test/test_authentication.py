@@ -50,7 +50,6 @@ from posthog.models import OrganizationInvite, OrganizationMembership, Team, Use
 from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.models.identity_provider_config import IdentityProviderConfig
 from posthog.models.identity_provider_email_verification import IdentityProviderEmailVerification
-from posthog.models.instance_setting import override_instance_config
 from posthog.models.linked_identity_provider_config import LinkedIdentityProviderConfig
 from posthog.models.organization_domain import OrganizationDomain
 from posthog.models.user import UserType
@@ -90,6 +89,31 @@ CHATGPT_ISSUER = "https://auth.openai.com"
 CHATGPT_SIGNING_KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
 
 CURRENT_FOLDER = os.path.dirname(__file__)
+
+
+@pytest.mark.parametrize(
+    "code, replay_code, provider_code",
+    [
+        (" AbC ", "abc", "AbC"),
+        ("a\tb\u2003c", "abc", "a\tb\u2003c"),
+        ("a-b_.+/c\u200b", "abc", "a-b_.+/c\u200b"),
+        ("ＡＢⅢ", "abiii", "ＡＢⅢ"),
+        ("Straße", "strasse", "Straße"),
+        ("e\u0301x", "éx", "e\u0301x"),
+        (" _-+/ ", "_-+/", "_-+/"),
+        (" \t ", None, ""),
+        (42, None, 42),
+        (None, None, None),
+    ],
+)
+def test_oidc_normalizes_authorization_code_for_replay_detection(
+    code: str | int | None, replay_code: str | None, provider_code: str | int | None
+) -> None:
+    backend = MultitenantOIDCAuth(load_strategy())
+    backend.data = {} if code is None else {"code": code}
+
+    assert backend._normalized_authorization_code() == replay_code
+    assert backend.data.get("code") == provider_code
 
 
 class TestOIDCAuthentication(APILicensedTest):
@@ -195,10 +219,12 @@ class TestOIDCAuthentication(APILicensedTest):
         invite_id: str | None = None,
         code: str | None = None,
         callback_delay_seconds: int = 0,
+        issuer_supported: bool = False,
     ) -> HttpResponse:
         private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
         public_key = {**json.loads(jwt.algorithms.RSAAlgorithm.to_jwk(private_key.public_key())), "kid": "example-key"}
         token_response: dict[str, Any] = {}
+        callback_code = code or uuid.uuid4().hex
 
         def oidc_response(url, method="GET", *args, **kwargs):
             response = Response()
@@ -211,6 +237,7 @@ class TestOIDCAuthentication(APILicensedTest):
                     "token_endpoint": "https://idp.example.com/token",
                     "userinfo_endpoint": "https://idp.example.com/userinfo",
                     "jwks_uri": "https://idp.example.com/keys",
+                    **({"authorization_response_iss_parameter_supported": True} if issuer_supported else {}),
                 }
             elif url.endswith("/keys"):
                 data = {"keys": [public_key]}
@@ -228,6 +255,7 @@ class TestOIDCAuthentication(APILicensedTest):
                 self.assertEqual(url, "https://idp.example.com/token")
                 self.assertEqual(method, "POST")
                 self.assertIn("code_verifier", kwargs["data"])
+                self.assertEqual(kwargs["data"]["code"], callback_code.strip())
                 data = token_response
             response._content = json.dumps(data).encode()
             return response
@@ -263,15 +291,29 @@ class TestOIDCAuthentication(APILicensedTest):
                     "id_token": jwt.encode(claims, private_key, algorithm="RS256", headers={"kid": "example-key"}),
                 }
             )
-            return self.client.get("/complete/oidc/", {"state": params["state"][0], "code": code or uuid.uuid4().hex})
+            callback = {"state": params["state"][0], "code": callback_code}
+            if issuer_supported:
+                callback["iss"] = self.config.oidc_issuer_url
+            return self.client.get("/complete/oidc/", callback)
 
-    @parameterized.expand([("verified", True), ("unverified", False), ("missing", None)])
-    def test_oidc_login_completes_without_storing_tokens(self, _name: str, email_verified: bool | None) -> None:
+    @parameterized.expand(
+        [
+            ("verified", True, False),
+            ("unverified", False, False),
+            ("missing", None, False),
+            ("response_issuer", True, True),
+        ]
+    )
+    def test_oidc_login_completes_without_storing_tokens(
+        self, _name: str, email_verified: bool | None, issuer_supported: bool
+    ) -> None:
         self.user.email = "member@example.com"
         self.user.save()
         self.client.logout()
 
-        response = self._complete_oidc_login("member@example.com", email_verified=email_verified)
+        response = self._complete_oidc_login(
+            "member@example.com", email_verified=email_verified, issuer_supported=issuer_supported
+        )
 
         self.assertEqual(response.status_code, 302)
         self.assertEqual(self.client.session["_auth_user_id"], str(self.user.pk))
@@ -560,7 +602,7 @@ class TestOIDCAuthentication(APILicensedTest):
             override_settings(
                 EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend", POSTHOG_HOST="http://localhost"
             ),
-            override_instance_config("EMAIL_HOST", "localhost"),
+            override_settings(EMAIL_HOST="localhost"),
             patch("posthog.helpers.two_factor_session.is_dev_mode", return_value=True),
             patch("posthog.helpers.two_factor_session.is_email_code_exempt", return_value=True),
             patch("posthog.email.is_http_email_service_available", return_value=False),
@@ -629,7 +671,7 @@ class TestOIDCAuthentication(APILicensedTest):
 
         with (
             override_settings(POSTHOG_TRANSACTIONAL_EMAIL_API_KEY="phs_example", POSTHOG_HOST="https://example.com"),
-            override_instance_config("EMAIL_HOST", "localhost"),
+            override_settings(EMAIL_HOST="localhost"),
             patch.dict("posthog.email.WORKFLOWS_TEMPLATE_ID_MAP", {"code_based_verification": "example-template"}),
             patch("posthog.email.requests.post", side_effect=send_email),
             patch("posthog.email._send_email.apply_async", side_effect=lambda **kwargs: queued.append(kwargs)),
@@ -704,7 +746,7 @@ class TestOIDCAuthentication(APILicensedTest):
         self.client.logout()
         with (
             override_settings(DEBUG=True),
-            override_instance_config("EMAIL_HOST", "localhost"),
+            override_settings(EMAIL_HOST="localhost"),
             enable_code_sending() as sent,
         ):
             response = self._complete_oidc_login("signup@example.com", sub="signup-user")
@@ -975,7 +1017,7 @@ class TestOIDCAuthentication(APILicensedTest):
         self.assertEqual(response.status_code, 200, response.content)
         with (
             override_settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend"),
-            override_instance_config("EMAIL_HOST", "localhost"),
+            override_settings(EMAIL_HOST="localhost"),
         ):
             login_from_new_device_notification(*queued.call_args.args)
         self.assertTrue(any(message.subject == "A new device logged into your account" for message in mail.outbox))
@@ -1105,7 +1147,7 @@ class TestOIDCAuthentication(APILicensedTest):
         self.client.logout()
         with (
             override_settings(DEBUG=True),
-            override_instance_config("EMAIL_HOST", "localhost"),
+            override_settings(EMAIL_HOST="localhost"),
             time_machine.travel("2026-01-10T12:00:00Z", tick=False) as clock,
         ):
             self._complete_oidc_login("new@example.com")
@@ -1462,6 +1504,8 @@ class TestOIDCAuthentication(APILicensedTest):
             ("mismatch", "https://idp.example.com", "https://other.example.com", False),
             ("configured_trailing_slash", "https://idp.example.com/", "https://idp.example.com", True),
             ("discovered_trailing_slash", "https://idp.example.com", "https://idp.example.com/", True),
+            ("uppercase_https_scheme", "HTTPS://idp.example.com", "HTTPS://idp.example.com", True),
+            ("mixed_case_https_scheme", "Https://idp.example.com", "Https://idp.example.com", True),
         ]
     )
     def test_oidc_checks_discovery_issuer(self, _name, configured_issuer, discovered_issuer, accepted):
@@ -1483,6 +1527,67 @@ class TestOIDCAuthentication(APILicensedTest):
             else:
                 with self.assertRaises(AuthFailed):
                     self.backend.oidc_config()
+
+    @parameterized.expand(
+        [
+            ("missing_required_issuer", True, (), False, "social_login_failure"),
+            ("support_removed_during_login", True, (), False, "social_login_failure", True),
+            ("different_issuer", True, ("https://other-idp.example.com",), False, "social_login_failure"),
+            ("different_unadvertised_issuer", False, ("https://other-idp.example.com",), False, "social_login_failure"),
+            ("trailing_slash_differs", True, ("https://idp.example.com/",), False, "social_login_failure"),
+            (
+                "duplicate_issuer",
+                True,
+                ("https://idp.example.com", "https://idp.example.com"),
+                False,
+                "social_login_failure",
+            ),
+            ("error_from_different_issuer", True, ("https://other-idp.example.com",), True, "social_login_failure"),
+            ("error_from_expected_issuer", True, ("https://idp.example.com",), True, "oauth_cancelled"),
+            ("error_with_unadvertised_issuer", False, ("https://idp.example.com",), True, "oauth_cancelled"),
+            ("legacy_error_without_issuer", False, (), True, "oauth_cancelled"),
+        ]
+    )
+    def test_oidc_callback_validates_the_issuer_before_exchange(
+        self,
+        _name: str,
+        issuer_supported: bool,
+        issuers: tuple[str, ...],
+        provider_error: bool,
+        error_code: str,
+        remove_support_before_callback: bool = False,
+    ) -> None:
+        issuer = self.config.oidc_issuer_url
+        metadata = {
+            "issuer": issuer,
+            "authorization_endpoint": f"{issuer}/authorize",
+            "token_endpoint": f"{issuer}/token",
+            "jwks_uri": f"{issuer}/keys",
+            **({"authorization_response_iss_parameter_supported": True} if issuer_supported else {}),
+        }
+
+        def discovery_only(url: str, *args: Any, **kwargs: Any) -> Response:
+            self.assertEqual(url, f"{issuer}/.well-known/openid-configuration")
+            response = Response()
+            response.status_code = 200
+            response._content = json.dumps(metadata).encode()
+            return response
+
+        with patch.object(MultitenantOIDCAuth, "request", side_effect=discovery_only):
+            start = self.client.get("/login/oidc/", {"email": "member@example.com"})
+            state = parse_qs(urlparse(start["Location"]).query)["state"][0]
+            if remove_support_before_callback:
+                metadata.pop("authorization_response_iss_parameter_supported")
+            callback = {"state": state, "iss": issuers}
+            if provider_error:
+                callback["error"] = "access_denied"
+            else:
+                callback["code"] = uuid.uuid4().hex
+            response = self.client.get("/complete/oidc/", callback)
+
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(parse_qs(urlparse(response["Location"]).query)["error_code"], [error_code])
+        self.assertNotIn("_auth_user_id", self.client.session)
 
     def test_oidc_does_not_share_discovery_between_tenants(self):
         other_backend = MultitenantOIDCAuth(self.backend.strategy, self.backend.redirect_uri)

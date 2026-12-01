@@ -1145,6 +1145,19 @@ class ClickHousePrinter(BasePrinter):
         right_type = node.right.type.resolve_constant_type(self.context)
         return isinstance(left_type, ast.DecimalType) and isinstance(right_type, ast.DecimalType)
 
+    @staticmethod
+    def _check_type_name_arg(function_name: str, position: str, type_arg: ast.Expr) -> None:
+        # Only literals are checked: ClickHouse also accepts expressions that it folds to a constant string.
+        if (
+            isinstance(type_arg, ast.Constant)
+            and isinstance(type_arg.value, str)
+            and not looks_like_clickhouse_type_name(type_arg.value)
+        ):
+            raise QueryError(
+                f"The {position} argument of {function_name} must be a ClickHouse data type, such as 'String' or "
+                f"'Array(Int64)'. '{type_arg.value}' is not a data type."
+            )
+
     def visit_call(self, node: ast.Call):
         if is_decision_call(node.name):
             raise QueryError(f"{node.name} must run through the HogQL query executor. It cannot be embedded in SQL.")
@@ -1175,16 +1188,9 @@ class ClickHousePrinter(BasePrinter):
                 raise QueryError(f"Unsupported type in {node.name}: '{type_arg.value}'")
         # ClickHouse reports a malformed type name as SYNTAX_ERROR, which we treat as our own bad SQL.
         if node.name in JSON_TYPED_PATH_FUNCTIONS and len(node.args) >= 2:
-            type_arg = node.args[-1]
-            if (
-                isinstance(type_arg, ast.Constant)
-                and isinstance(type_arg.value, str)
-                and not looks_like_clickhouse_type_name(type_arg.value)
-            ):
-                raise QueryError(
-                    f"The last argument of {node.name} must be a ClickHouse data type, such as 'String' or "
-                    f"'Array(Int64)'. '{type_arg.value}' is not a data type."
-                )
+            self._check_type_name_arg(node.name, "last", node.args[-1])
+        elif node.name == "defaultValueOfTypeName" and node.args:
+            self._check_type_name_arg(node.name, "first", node.args[0])
 
         return super().visit_call(node)
 

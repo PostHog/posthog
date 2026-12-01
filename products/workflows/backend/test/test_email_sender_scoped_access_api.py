@@ -14,7 +14,6 @@ from django.utils import timezone
 from parameterized import parameterized
 from rest_framework import status
 
-from posthog.api.integration import EMAIL_FROM_CODE_FLAG
 from posthog.constants import AvailableFeature
 from posthog.models.integration import Integration
 from posthog.models.oauth import OAuthAccessToken, OAuthApplication
@@ -37,22 +36,10 @@ from products.workflows.backend.tests.fakes.world import domain_connect_signing_
 SENDER = f"hello@{DOMAIN}"
 TOKEN_AUTHENTICATIONS = ["pak", "oauth"]
 ALL_AUTHENTICATIONS = [*TOKEN_AUTHENTICATIONS, "session"]
-NO_TOKEN_ACCESS = "This action is not available to API keys or OAuth tokens in this project."
 MISSING_WRITE_SCOPE = "API key missing required scope 'integration:write'"
 NO_ADDRESS = object()
 REDIRECT_OUTSIDE_POSTHOG = "redirect_uri must point back to PostHog."
 SHARED_MAIL_FROM = "Other projects send from this domain, so change its MAIL FROM subdomain in PostHog."
-
-
-def email_from_code(enabled: bool | None | list[bool]) -> Any:
-    answers: list[bool | None] = list(enabled) if isinstance(enabled, list) else [enabled]
-
-    def answer(key: str, *_args: Any, **_kwargs: Any) -> bool | None:
-        if key != EMAIL_FROM_CODE_FLAG:
-            return False
-        return answers.pop(0) if len(answers) > 1 else answers[0]
-
-    return patch("posthoganalytics.feature_enabled", side_effect=answer)
 
 
 @override_settings(DOMAIN_CONNECT_PRIVATE_KEY=domain_connect_signing_key_pem(), CLOUD_DEPLOYMENT="US")
@@ -117,36 +104,16 @@ class TestEmailSenderScopedAccess(EmailDomainApiTestCase):
     def mail_from_domain(self, domain: str = DOMAIN) -> str | None:
         return self.world.ses.identities[domain].mail_from_domain
 
-    @parameterized.expand(
-        [
-            (f"{authentication}_flag_{flag}", authentication, flag)
-            for authentication in ALL_AUTHENTICATIONS
-            for flag in (False, True, None)
-        ]
-    )
-    def test_sender_update_needs_the_flag_for_token_callers(
-        self, _name: str, authentication: str, flag: bool | None
-    ) -> None:
+    @parameterized.expand([(authentication,) for authentication in ALL_AUTHENTICATIONS])
+    def test_sender_update_works_for_every_caller(self, authentication: str) -> None:
         config_before = self.config()
         changes = {"name": "Updated sender", "mail_from_subdomain": "notifications", "reply_to": "support@example.com"}
 
-        with email_from_code(flag):
-            response = self.update_sender(changes, **self.credentials(authentication))
-
-        allowed = bool(flag) or authentication == "session"
-        assert response.status_code == (status.HTTP_200_OK if allowed else status.HTTP_403_FORBIDDEN), response.json()
-        assert self.config() == ({**config_before, **changes} if allowed else config_before)
-        assert self.mail_from_domain() == f"{'notifications' if allowed else 'feedback'}.{DOMAIN}"
-
-    def test_flag_released_to_a_project_id_reaches_the_sender_update(self) -> None:
-        def released_to_this_project(key: str, distinct_id: str, **kwargs: Any) -> bool:
-            return str(kwargs["group_properties"]["project"]["id"]) == str(self.team.id)
-
-        with patch("posthoganalytics.feature_enabled", side_effect=released_to_this_project):
-            response = self.update_sender({"name": "Updated sender"}, **self.credentials("pak"))
+        response = self.update_sender(changes, **self.credentials(authentication))
 
         assert response.status_code == status.HTTP_200_OK, response.json()
-        assert self.config()["name"] == "Updated sender"
+        assert self.config() == {**config_before, **changes}
+        assert self.mail_from_domain() == f"notifications.{DOMAIN}"
 
     @parameterized.expand(
         [
@@ -183,28 +150,18 @@ class TestEmailSenderScopedAccess(EmailDomainApiTestCase):
             self.organization.save()
         config_before = self.config()
 
-        with email_from_code(True):
-            response = self.update_sender(
-                {"name": "Denied sender", "mail_from_subdomain": "bounce"},
-                sender=sender,
-                team_id=team_id,
-                HTTP_USER_AGENT="posthog/mcp-server",
-                **headers,
-            )
+        response = self.update_sender(
+            {"name": "Denied sender", "mail_from_subdomain": "bounce"},
+            sender=sender,
+            team_id=team_id,
+            HTTP_USER_AGENT="posthog/mcp-server",
+            **headers,
+        )
 
         assert response.status_code == expected_status, response.json()
         assert detail in response.json()["detail"]
         assert self.config() == config_before
         assert self.mail_from_domain() == f"feedback.{DOMAIN}"
-
-    def test_token_cannot_check_a_dns_host_while_the_flag_is_off(self) -> None:
-        with email_from_code(False):
-            response = self.client.get(
-                f"/api/projects/{self.team.id}/integrations/domain-connect/check?domain=mail.example.com",
-                **self.credentials("pak"),
-            )
-
-        assert (response.status_code, response.json()["detail"]) == (status.HTTP_403_FORBIDDEN, NO_TOKEN_ACCESS)
 
     @parameterized.expand(
         [
@@ -289,49 +246,42 @@ class TestEmailSenderScopedAccess(EmailDomainApiTestCase):
             body = {key: ids.get(value, value) if isinstance(value, str) else value for key, value in body.items()}
         config_before = self.config()
 
-        with email_from_code(True):
-            response = getattr(self.client, method)(
-                f"/api/projects/{self.team.id}/integrations/{path.format(**{key[1:-1]: v for key, v in ids.items()})}",
-                body,
-                format="json",
-                **headers,
-            )
+        response = getattr(self.client, method)(
+            f"/api/projects/{self.team.id}/integrations/{path.format(**{key[1:-1]: v for key, v in ids.items()})}",
+            body,
+            format="json",
+            **headers,
+        )
 
         assert response.status_code == expected_status, response.json()
         assert response.json() == {**response.json(), **expected_body}
         assert self.config() == config_before
 
-    @parameterized.expand(
-        [
-            (f"{authentication}_flag_{flag}", authentication, flag)
-            for authentication in ALL_AUTHENTICATIONS
-            for flag in (False, True)
-        ]
-    )
-    def test_proxy_domain_connect_needs_a_session(self, _name: str, authentication: str, flag: bool) -> None:
+    @parameterized.expand([(authentication,) for authentication in ALL_AUTHENTICATIONS])
+    def test_proxy_domain_connect_needs_a_session(self, authentication: str) -> None:
         proxy = ProxyRecord.objects.create(
             organization=self.organization, domain=f"events.{ROOT_DOMAIN}", target_cname="proxy.example.net"
         )
 
-        with email_from_code(flag):
-            response = self.apply_url(
-                {"context": "proxy", "proxy_record_id": str(proxy.pk)}, **self.credentials(authentication)
-            )
+        response = self.apply_url(
+            {"context": "proxy", "proxy_record_id": str(proxy.pk)}, **self.credentials(authentication)
+        )
 
         if authentication == "session":
             assert response.status_code == status.HTTP_200_OK, response.json()
             self.world.domain_connect.apply(response.json()["url"])
             assert self.world.dns.cname_target(f"events.{ROOT_DOMAIN}") == "proxy.example.net"
         else:
-            expected_detail = "Scoped credentials only support email Domain Connect." if flag else NO_TOKEN_ACCESS
-            assert (response.status_code, response.json()["detail"]) == (status.HTTP_403_FORBIDDEN, expected_detail)
+            assert (response.status_code, response.json()["detail"]) == (
+                status.HTTP_403_FORBIDDEN,
+                "Scoped credentials only support email Domain Connect.",
+            )
             assert self.world.dns.cname_target(f"events.{ROOT_DOMAIN}") is None
 
     @parameterized.expand(
         [
             (
                 "token_us",
-                True,
                 "pak",
                 "https://us.posthog.com",
                 "us.posthog.com",
@@ -340,7 +290,6 @@ class TestEmailSenderScopedAccess(EmailDomainApiTestCase):
             ),
             (
                 "token_eu",
-                True,
                 "pak",
                 "https://eu.posthog.com",
                 "eu.posthog.com",
@@ -349,7 +298,6 @@ class TestEmailSenderScopedAccess(EmailDomainApiTestCase):
             ),
             (
                 "token_self_hosted_port",
-                True,
                 "pak",
                 "http://posthog.internal:8010",
                 "posthog.internal:8010",
@@ -358,7 +306,6 @@ class TestEmailSenderScopedAccess(EmailDomainApiTestCase):
             ),
             (
                 "token_foreign_host",
-                True,
                 "pak",
                 "https://us.posthog.com",
                 "us.posthog.com",
@@ -367,7 +314,6 @@ class TestEmailSenderScopedAccess(EmailDomainApiTestCase):
             ),
             (
                 "token_foreign_request_host",
-                True,
                 "pak",
                 "https://us.posthog.com",
                 "attacker.example",
@@ -376,7 +322,6 @@ class TestEmailSenderScopedAccess(EmailDomainApiTestCase):
             ),
             (
                 "token_scheme_relative",
-                True,
                 "pak",
                 "https://us.posthog.com",
                 "us.posthog.com",
@@ -385,7 +330,6 @@ class TestEmailSenderScopedAccess(EmailDomainApiTestCase):
             ),
             (
                 "token_relative_path",
-                True,
                 "pak",
                 "https://us.posthog.com",
                 "us.posthog.com",
@@ -394,7 +338,6 @@ class TestEmailSenderScopedAccess(EmailDomainApiTestCase):
             ),
             (
                 "token_javascript",
-                True,
                 "pak",
                 "https://us.posthog.com",
                 "us.posthog.com",
@@ -403,7 +346,6 @@ class TestEmailSenderScopedAccess(EmailDomainApiTestCase):
             ),
             (
                 "token_malformed_url",
-                True,
                 "pak",
                 "https://us.posthog.com",
                 "us.posthog.com",
@@ -412,16 +354,6 @@ class TestEmailSenderScopedAccess(EmailDomainApiTestCase):
             ),
             (
                 "session",
-                True,
-                "session",
-                "https://us.posthog.com",
-                "us.posthog.com",
-                "https://us.posthog.com/channels",
-                status.HTTP_200_OK,
-            ),
-            (
-                "session_flag_off",
-                False,
                 "session",
                 "https://us.posthog.com",
                 "us.posthog.com",
@@ -430,7 +362,6 @@ class TestEmailSenderScopedAccess(EmailDomainApiTestCase):
             ),
             (
                 "session_other_site_url",
-                True,
                 "session",
                 "http://localhost:8010",
                 "us.posthog.com",
@@ -442,7 +373,6 @@ class TestEmailSenderScopedAccess(EmailDomainApiTestCase):
     def test_apply_url_for_a_token_only_redirects_back_to_posthog(
         self,
         _name: str,
-        flag: bool,
         authentication: str,
         site_url: str,
         request_host: str,
@@ -452,7 +382,7 @@ class TestEmailSenderScopedAccess(EmailDomainApiTestCase):
         config_before = self.config()
         region = "EU" if redirect_uri.startswith("https://eu.posthog.com/") else "US"
 
-        with email_from_code(flag), self.settings(SITE_URL=site_url, CLOUD_DEPLOYMENT=region):
+        with self.settings(SITE_URL=site_url, CLOUD_DEPLOYMENT=region):
             response = self.apply_url(
                 {"context": "email", "integration_id": self.sender, "redirect_uri": redirect_uri},
                 HTTP_HOST=request_host,
@@ -471,49 +401,18 @@ class TestEmailSenderScopedAccess(EmailDomainApiTestCase):
     @parameterized.expand(
         [
             (
-                "app_with_the_flag_keeps_the_stored_case",
-                True,
+                "app_keeps_the_stored_case",
                 "session",
                 "Hello@mail.example.com",
                 "Hello@mail.example.com",
                 status.HTTP_200_OK,
             ),
-            (
-                "app_without_the_flag_ignores_a_new_address",
-                False,
-                "session",
-                SENDER,
-                f"team@{DOMAIN}",
-                status.HTTP_200_OK,
-            ),
-            ("token_cannot_change_the_address", True, "pak", SENDER, f"team@{DOMAIN}", status.HTTP_400_BAD_REQUEST),
-            (
-                "token_cannot_change_the_address_when_a_later_flag_answer_is_off",
-                [True, False],
-                "pak",
-                SENDER,
-                f"team@{DOMAIN}",
-                status.HTTP_400_BAD_REQUEST,
-            ),
-            (
-                "app_with_the_flag_renames_a_sender_stored_without_an_address",
-                True,
-                "session",
-                NO_ADDRESS,
-                SENDER,
-                status.HTTP_200_OK,
-            ),
-            (
-                "app_with_the_flag_renames_a_sender_stored_with_a_null_address",
-                True,
-                "session",
-                None,
-                SENDER,
-                status.HTTP_200_OK,
-            ),
+            ("app_cannot_change_the_address", "session", SENDER, f"team@{DOMAIN}", status.HTTP_400_BAD_REQUEST),
+            ("token_cannot_change_the_address", "pak", SENDER, f"team@{DOMAIN}", status.HTTP_400_BAD_REQUEST),
+            ("app_renames_a_sender_stored_without_an_address", "session", NO_ADDRESS, SENDER, status.HTTP_200_OK),
+            ("app_renames_a_sender_stored_with_a_null_address", "session", None, SENDER, status.HTTP_200_OK),
             (
                 "token_cannot_change_a_sender_stored_without_an_address",
-                True,
                 "pak",
                 NO_ADDRESS,
                 f"team@{DOMAIN}",
@@ -524,7 +423,6 @@ class TestEmailSenderScopedAccess(EmailDomainApiTestCase):
     def test_sender_update_keeps_the_sender_address(
         self,
         _name: str,
-        flag: bool | list[bool],
         authentication: str,
         stored_email: object,
         sent_email: str,
@@ -535,8 +433,7 @@ class TestEmailSenderScopedAccess(EmailDomainApiTestCase):
             stored_config["email"] = stored_email
         Integration.objects.filter(id=self.sender).update(config=stored_config)
 
-        with email_from_code(flag):
-            response = self.update_sender({"email": sent_email, "name": "Acme"}, **self.credentials(authentication))
+        response = self.update_sender({"email": sent_email, "name": "Acme"}, **self.credentials(authentication))
 
         assert response.status_code == expected_status, response.json()
         if expected_status == status.HTTP_400_BAD_REQUEST:
@@ -551,8 +448,7 @@ class TestEmailSenderScopedAccess(EmailDomainApiTestCase):
         Integration.objects.filter(id=self.sender).update(config={**self.config(), "provider": "mailjet"})
         config_before = self.config()
 
-        with email_from_code(True):
-            response = self.update_sender({"name": "Acme"}, **self.credentials(authentication))
+        response = self.update_sender({"name": "Acme"}, **self.credentials(authentication))
 
         assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
         assert response.json()["detail"] == (
@@ -576,8 +472,7 @@ class TestEmailSenderScopedAccess(EmailDomainApiTestCase):
         self.client.logout()
         config_before = self.config()
 
-        with email_from_code(True):
-            response = self.update_sender(changes, **self.credentials(authentication))
+        response = self.update_sender(changes, **self.credentials(authentication))
 
         assert response.status_code == expected_status, response.json()
         if expected_status == status.HTTP_403_FORBIDDEN:
@@ -676,7 +571,7 @@ class TestMailFromChangeRacingSenderCreation(EmailDomainApi, NonAtomicAPIBaseTes
                 second_request.start_and_let_it_reach_the_domain()
             return call_ses(**kwargs)
 
-        with email_from_code(True), patch.object(self.world.ses, ses_call, let_the_second_request_reach_the_domain):
+        with patch.object(self.world.ses, ses_call, let_the_second_request_reach_the_domain):
             first_response = first()
             second_response = second_request.response()
 

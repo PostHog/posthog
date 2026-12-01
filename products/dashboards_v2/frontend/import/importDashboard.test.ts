@@ -41,6 +41,21 @@ describe('importDashboard', () => {
     test.each([
         ['not JSON', 'dashboard', "This isn't JSON"],
         ['JSON of another tool', '{"widgets": []}', "doesn't look like"],
+        [
+            'a board too large to save',
+            JSON.stringify({ panels: [{ type: 'text', title: 'Notes', options: { content: 'é'.repeat(200_000) } }] }),
+            'too large to save',
+        ],
+        [
+            'a null character',
+            JSON.stringify({ panels: [{ type: 'text', title: 'Notes', options: { content: 'a\u0000b' } }] }),
+            "can't be saved",
+        ],
+        [
+            'an unpaired surrogate',
+            JSON.stringify({ panels: [{ type: 'text', title: 'Notes', options: { content: 'a\ud800b' } }] }),
+            "can't be saved",
+        ],
     ])('explains input it can not read: %s', (_name, text, error) => {
         expect(importDashboard(text)).toEqual({ error: expect.stringContaining(error) })
     })
@@ -309,15 +324,33 @@ describe('importDashboard', () => {
         expect(JSON.stringify(result.dashboard)).not.toContain('1234567')
     })
 
-    it('keeps a New Relic widget whose visualization is named like an object property as a note', () => {
-        const widget = {
-            title: 'Odd',
-            visualization: { id: '__proto__' },
-            rawConfiguration: { nrqlQueries: [{ query: 'SELECT count(*) FROM OrderPlaced TIMESERIES' }] },
-        }
-        const result = imported({ name: 'Odd', pages: [{ name: 'Page', widgets: [widget] }] })
-
-        expect(statuses(result)).toEqual({ Odd: 'unsupported' })
+    test.each([
+        [
+            'New Relic widget',
+            {
+                name: 'Odd',
+                pages: [
+                    {
+                        name: 'Page',
+                        widgets: [
+                            {
+                                title: 'Odd',
+                                visualization: { id: '__proto__' },
+                                rawConfiguration: {
+                                    nrqlQueries: [{ query: 'SELECT count(*) FROM OrderPlaced TIMESERIES' }],
+                                },
+                            },
+                        ],
+                    },
+                ],
+            },
+        ],
+        [
+            'Grafana panel',
+            { title: 'Odd', panels: [{ type: '__proto__', title: 'Odd', targets: [{ refId: 'A', expr: 'up' }] }] },
+        ],
+    ])('keeps a %s whose type is named like an object property as a note', (_name, input) => {
+        expect(statuses(imported(input))).toEqual({ Odd: 'unsupported' })
     })
 
     it('leaves a New Relic query out when its SQL is longer than a board query can be', () => {

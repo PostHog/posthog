@@ -48,7 +48,7 @@ export interface PushCISampleApi {
     /** Earliest workflow-run start on this push. */
     started_at: string
     /**
-     * Wall-clock CI seconds for this push: earliest run start to latest completed run end. Null while nothing has completed.
+     * Wall-clock CI seconds for this push, from the earliest start to the latest completed end among runs that did CI work. A skipped run, or one that finishes in seconds without failing, sets neither end. Null until a run that did CI work completes.
      * @nullable
      */
     wall_seconds: number | null
@@ -864,7 +864,7 @@ export interface DeliverySummaryApi {
     before_first_approval_share: ScopeRepoFigureApi
     /** Mean pushes after the first approval per merged PR, over PRs with an approval. */
     pushes_after_approval_per_merged_pr: ScopeRepoFigureApi
-    /** Mean merge-queue gate attempts per merged PR that went through the queue. A bisection probe folds into its attempt. */
+    /** Mean merge-queue gate attempts per merged PR that went through the queue. A bisection probe counts as its own attempt. */
     merge_queue_attempts_per_merged_pr: ScopeRepoFigureApi
     /** Share (0 to 1) of queue-landed merged PRs with at least one failed gate attempt. A failure caused by another PR ahead in the queue also counts, because the queue history is not in the warehouse. */
     failed_merge_queue_share: ScopeRepoFigureApi
@@ -1317,7 +1317,7 @@ export interface PRCostSummaryApi {
     /** Billable CI minutes: each costed (self-hosted) job's elapsed time, summed. Parallel jobs add up, so this is compute time spent, not wall-clock run duration. */
     billable_minutes: number
     /**
-     * Estimated dollar cost (sum of per-job estimates: elapsed x tier multiplier x reference rate). Null when no job was costable.
+     * Estimated dollar cost, summed over jobs. A GitHub Actions job is priced per runner minute and tier, and a Depot CI job per vCPU-second. Null when no job was costable.
      * @nullable
      */
     estimated_cost_usd: number | null
@@ -1545,7 +1545,7 @@ export interface PullRequestFrictionBreakdownApi {
      */
     queue_seconds: number | null
     /**
-     * Merge queue attempts where at least one workflow run failed. A failed check the queue does not require leaves the pull request in the queue, so this is an upper bound on the times the queue removed it. Null when the pull request never entered the merge queue.
+     * Merge queue attempts where a workflow run failed, or where a job failed in a run that did not succeed. A failed check the queue does not require leaves the pull request in the queue, so this is an upper bound on the times the queue removed it. Null when the pull request never entered the merge queue.
      * @nullable
      */
     kickout_count: number | null
@@ -2169,7 +2169,7 @@ export interface RepoOverviewApi {
      */
     merge_queue_p99_first_gate_to_merge_seconds_prev: number | null
     /**
-     * Mean distinct gate attempts (distinct gate branches, flake-bisection branches collapsed) per queue-landed merge. Null when no queue-landed merges.
+     * Mean gate attempts (distinct gate branches, each bisection probe included) per queue-landed merge. Null when no queue-landed merges.
      * @nullable
      */
     merge_queue_avg_attempts_per_merge: number | null
@@ -2189,7 +2189,7 @@ export interface RepoOverviewApi {
      */
     merge_queue_multi_attempt_merge_share_prev: number | null
     /**
-     * Fraction (0-1) of queue-landed merges with at least one failed gate run before merging. Derived from CI run conclusions, not the queue's own eviction records. Null when no queue-landed merges.
+     * Fraction (0-1) of queue-landed merges with at least one failed gate run before merging. Derived from CI run and job conclusions, not the queue's own eviction records. Null when no queue-landed merges.
      * @nullable
      */
     merge_queue_failed_gate_merge_share: number | null

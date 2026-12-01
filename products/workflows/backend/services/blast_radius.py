@@ -85,6 +85,7 @@ def _cached_count_audience(
     group_type_index: GroupTypeIndex | None,
     dedupe_key: str | None,
     user: User | None,
+    reuse_cached: bool,
 ) -> BlastRadiusResult:
     # get_audience_size first refuses any filter that the user's property rules mask differently from the
     # default rules, so a count that reaches here depends only on the default rules. Their fingerprint in the key
@@ -104,9 +105,10 @@ def _cached_count_audience(
         default=str,
     )
     cache_key = f"workflows:audience_count:{team.pk}:{hashlib.sha256(audience.encode()).hexdigest()}"
-    cached = cache.get(cache_key)
+    cached = cache.get(cache_key) if reuse_cached else None
     if isinstance(cached, tuple) and len(cached) == 2:
         return BlastRadiusResult(affected=cached[0], total=cached[1])
+    # A fresh count is stored too, so a preview right after a send check shows the number the check used.
     result = _count_audience(team, filters, group_type_index, dedupe_key, user)
     cache.set(cache_key, (result.affected, result.total), AUDIENCE_COUNT_CACHE_SECONDS)
     return result
@@ -175,8 +177,9 @@ def get_audience_size(
         # send, which runs without a user, can read email. The person count is never smaller than the deduped
         # count, so a launch that checks it against the audience limit stays safe.
         applied_dedupe_key = None
-    count = _cached_count_audience if use_cached_counts else _count_audience
-    blast_radius = count(team, filters, group_type_index, applied_dedupe_key, user)
+    blast_radius = _cached_count_audience(
+        team, filters, group_type_index, applied_dedupe_key, user, reuse_cached=use_cached_counts
+    )
 
     mixed_realtime_cohort = (
         find_realtime_behavioral_cohort(team.project_id, _top_level_cohort_ids(filters))

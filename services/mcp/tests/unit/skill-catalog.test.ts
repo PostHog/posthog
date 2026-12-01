@@ -113,11 +113,14 @@ describe('SkillCatalog and exec learn', () => {
                 makeArchive({
                     'funnels/SKILL.md': makeSkill('funnels', 'Product funnels.', '# Funnels'),
                     'retention-analysis/SKILL.md': makeSkill('retention-analysis', 'Retention.', '# Retention'),
-                }),
-                makeArchive({
-                    'funnels/SKILL.md': makeSkill('funnels', 'Overlay funnels.', '# Overlay funnels'),
-                    'instrument-logs/SKILL.md': makeSkill('instrument-logs', 'Add logs.', '# Add logs'),
                 })
+            ).withOverlay(
+                SkillCatalog.fromZip(
+                    makeArchive({
+                        'funnels/SKILL.md': makeSkill('funnels', 'Overlay funnels.', '# Overlay funnels'),
+                        'instrument-logs/SKILL.md': makeSkill('instrument-logs', 'Add logs.', '# Add logs'),
+                    })
+                )
             )
 
             expect(catalog.listNames()).toEqual(['funnels', 'instrument-logs', 'retention-analysis'])
