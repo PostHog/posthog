@@ -103,7 +103,7 @@ def vulnerable_get_with_flag_only(request, feature_flag_id):
 
 
 # ok: idor-lookup-without-team
-experiment = Experiment.objects.on_exact_team(team_id).deleted_is_false().select_related("team").get(pk=experiment_id)
+experiment = Experiment.objects.on_exact_team(team_id).not_deleted().select_related("team").get(pk=experiment_id)
 
 # ok: idor-lookup-without-team
 experiments = Experiment.objects.in_project(project_id).not_deleted().filter(pk__in=experiment_ids)
@@ -115,7 +115,7 @@ experiment = Experiment.objects.for_team(team_id).not_deleted().get(id=experimen
 experiment = Experiment.objects.not_deleted().get(pk=experiment_id)
 
 # ruleid: idor-lookup-without-team
-experiment = Experiment.objects.deleted_is_false().get(id=experiment_id)
+experiment = Experiment.objects.not_deleted().get(id=experiment_id)
 
 # ruleid: idor-lookup-without-team
 experiment = Experiment.objects.for_feature_flags([feature_flag_id]).not_deleted().get(pk=experiment_id)

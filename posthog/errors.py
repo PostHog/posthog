@@ -375,6 +375,16 @@ def _is_udf_timeout(name: str, raw_message: str) -> bool:
     )
 
 
+def sanitize_clickhouse_query_error(err: Exception) -> InternalCHQueryError:
+    """Replace database error details with a generic failure while preserving numeric error codes."""
+    err = _server_exception_from_http_client_error(err) or err
+    code = getattr(err, "code", None)
+    return InternalCHQueryError(
+        "ClickHouse query failed. Retry the operation.",
+        code=code if isinstance(code, int) and not isinstance(code, bool) else None,
+    )
+
+
 def wrap_clickhouse_query_error(err: Exception) -> Exception:
     "Beautifies clickhouse client errors, using custom error classes for every code"
     if isinstance(err, UnknownTypeError):
