@@ -541,6 +541,38 @@ def test_bigquery_get_rows_to_sync_skips_capture_when_table_missing():
     mock_capture.assert_not_called()
 
 
+def test_bigquery_get_rows_to_sync_skips_capture_when_permission_denied():
+    # A service account without the right BigQuery/Drive/IAM grant makes the COUNT query raise a
+    # terminal Forbidden. The main read path already surfaces this non-retryably, so the
+    # best-effort probe must fall back to 0 without capturing error-tracking noise.
+    table = mock.MagicMock(project="proj", dataset_id="ds", table_id="t")
+    table.schema = [SimpleNamespace(name="age", field_type="INTEGER")]
+    client = mock.MagicMock()
+    job = mock.MagicMock()
+    job.result.side_effect = Forbidden(
+        "403 GET https://bigquery.googleapis.com/bigquery/v2/projects/proj/queries/abc123: "
+        "Access Denied: BigQuery BigQuery: Permission denied while getting Drive credentials."
+    )
+    client.query.return_value = job
+
+    with mock.patch(
+        "products.warehouse_sources.backend.temporal.data_imports.sources.bigquery.bigquery.capture_exception"
+    ) as mock_capture:
+        result = _get_rows_to_sync(
+            table=table,
+            client=client,
+            should_use_incremental_field=False,
+            db_incremental_field_last_value=None,
+            logger=mock.MagicMock(),
+            row_filters=[
+                ValidatedRowFilter(column="age", operator="IN", value=[21, 30], category=ColumnTypeCategory.INTEGER)
+            ],
+        )
+
+    assert result == 0
+    mock_capture.assert_not_called()
+
+
 def test_bigquery_get_rows_to_sync_captures_unexpected_error():
     # A NotFound is only skipped for the missing-table/region wording; an unrelated failure must
     # still be captured so genuine bugs stay visible.
