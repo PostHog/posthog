@@ -280,6 +280,7 @@ class ClickHouseAdapter:
         from products.warehouse_sources.backend.facade.source_management import (
             ClickHouseConnectionError,
             HostNotAllowedError,
+            SSHTunnelConnectError,
             TemporaryHostResolutionError,
         )
 
@@ -320,6 +321,7 @@ class ClickHouseAdapter:
             ClickHouseConnectionError,
             OSError,
             BaseSSHTunnelForwarderError,
+            SSHTunnelConnectError,
             ExposedHogQLError,
             HostNotAllowedError,
             TemporaryHostResolutionError,
