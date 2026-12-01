@@ -48,6 +48,8 @@ WEBHOOK_BATCH_BYTE_LIMIT = 64 * 1024 * 1024
 WEBHOOK_FALLBACK_SNAPSHOT_KEY = "webhook_fallback"
 # Informational key on the job that polls once more after the webhook starts to deliver (see `WebhookState.CATCH_UP`).
 WEBHOOK_CATCH_UP_SNAPSHOT_KEY = "webhook_catch_up"
+# Key on a catch-up job whose poll stopped before it read every row, so the next run catches up again.
+WEBHOOK_CATCH_UP_INCOMPLETE_SNAPSHOT_KEY = "webhook_catch_up_incomplete"
 
 
 class WebhookState(StrEnum):
@@ -58,8 +60,8 @@ class WebhookState(StrEnum):
     # The table is on webhook sync, but no webhook delivers its rows: the source has no enabled webhook,
     # or the webhook drops every delivery because a required input such as the signing secret is missing.
     NO_WEBHOOK = "no_webhook"
-    # The webhook delivers now, but the last completed run polled because it did not. Rows created
-    # after that poll and before the first delivery reach no webhook, so this run polls once more.
+    # The webhook delivers now, but the last completed run polled because it did not, or its catch-up poll
+    # stopped early. Rows created before the first delivery reach no webhook, so this run polls once more.
     CATCH_UP = "catch_up"
 
 
@@ -86,7 +88,7 @@ def _stamp_job_snapshot(job_id: str, team_id: int, key: str, value: Any) -> None
         ExternalDataJob.objects.filter(id=job.id, team_id=team_id).update(schema_snapshot=snapshot)
 
 
-def _last_completed_run_polled_for_missing_webhook(job_id: str, team_id: int, schema_id: str) -> bool:
+def _last_completed_run_left_rows_unread(job_id: str, team_id: int, schema_id: str) -> bool:
     from products.warehouse_sources.backend.models.external_data_job import ExternalDataJob
 
     snapshot = (
@@ -96,7 +98,9 @@ def _last_completed_run_polled_for_missing_webhook(job_id: str, team_id: int, sc
         .values_list("schema_snapshot", flat=True)
         .first()
     )
-    return isinstance(snapshot, dict) and WEBHOOK_FALLBACK_SNAPSHOT_KEY in snapshot
+    if not isinstance(snapshot, dict):
+        return False
+    return WEBHOOK_FALLBACK_SNAPSHOT_KEY in snapshot or snapshot.get(WEBHOOK_CATCH_UP_INCOMPLETE_SNAPSHOT_KEY) is True
 
 
 @frozen
@@ -252,7 +256,7 @@ class WebhookSourceManager:
             return self._state
 
         needs_catch_up = await database_sync_to_async_pool(db_read_with_retry)(
-            lambda: _last_completed_run_polled_for_missing_webhook(
+            lambda: _last_completed_run_left_rows_unread(
                 self._inputs.job_id, self._inputs.team_id, self._inputs.schema_id
             )
         )
@@ -294,6 +298,16 @@ class WebhookSourceManager:
         await database_sync_to_async_pool(_stamp_job_snapshot)(
             self._inputs.job_id, self._inputs.team_id, WEBHOOK_FALLBACK_SNAPSHOT_KEY, fallback.value
         )
+
+    def record_catch_up_incomplete(self) -> None:
+        """Mark this catch-up run as one whose poll stopped before it read every row, so the next run catches up again.
+
+        A poll can stop at its time budget and still complete. It does nothing outside a catch-up run, because a
+        fallback poll already makes the next run poll. The source calls it while it iterates, on a worker thread.
+        """
+        if self._state is not WebhookState.CATCH_UP:
+            return
+        _stamp_job_snapshot(self._inputs.job_id, self._inputs.team_id, WEBHOOK_CATCH_UP_INCOMPLETE_SNAPSHOT_KEY, True)
 
     async def schema_is_webhook(self) -> bool:
         from products.warehouse_sources.backend.models.external_data_schema import ExternalDataSchema

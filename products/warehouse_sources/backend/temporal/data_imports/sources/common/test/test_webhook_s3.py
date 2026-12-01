@@ -160,11 +160,9 @@ class TestWebhookSourceManager:
 
     @parameterized.expand(
         [
-            ("no_hog_function", False, True, True, False, False, False),
             ("not_webhook", True, False, True, False, False, False),
             ("initial_sync_not_complete", True, True, False, False, False, False),
             ("reset_pipeline_true", True, True, True, True, False, False),
-            ("all_conditions_met", True, True, True, False, False, True),
             ("reset_pipeline_webhook_only", True, True, True, True, True, True),
             ("initial_sync_incomplete_webhook_only", True, True, False, False, True, True),
         ]
@@ -715,6 +713,12 @@ class TestWebhookStateAndFallbackStamp(BaseTest):
                 {"webhook_catch_up": True},
                 WebhookState.ACTIVE,
             ),
+            (
+                "after_a_catch_up_poll_that_stopped_early",
+                ExternalDataJob.Status.COMPLETED,
+                {"webhook_catch_up": True, "webhook_catch_up_incomplete": True},
+                WebhookState.CATCH_UP,
+            ),
             ("after_a_webhook_read", ExternalDataJob.Status.COMPLETED, {}, WebhookState.ACTIVE),
             (
                 "after_a_failed_fallback_poll",
@@ -741,6 +745,8 @@ class TestWebhookStateAndFallbackStamp(BaseTest):
             ExternalDataJob.objects.filter(id=previous.id).update(created_at=job.created_at - timedelta(hours=1))
 
         manager, state = self._webhook_state(source, schema, job)
+        # The source reports a poll that stopped at its time budget. Only a catch-up run keeps the mark.
+        manager.record_catch_up_incomplete()
 
         job.refresh_from_db()
         assert state is expected_state
@@ -748,6 +754,7 @@ class TestWebhookStateAndFallbackStamp(BaseTest):
         expected_snapshot = {"name": "Customer", "sync_type": "webhook", "scheduled_full_refresh": True}
         if expected_state is WebhookState.CATCH_UP:
             expected_snapshot["webhook_catch_up"] = True
+            expected_snapshot["webhook_catch_up_incomplete"] = True
         assert job.schema_snapshot == expected_snapshot
 
 

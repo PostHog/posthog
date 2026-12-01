@@ -1221,6 +1221,7 @@ def get_rows(
     include_zero_balance_customers: bool = False,
     warehouse_table_id: Optional[str] = None,
     use_parent_gated_expand: bool = False,
+    on_stopped_early: Optional[Callable[[], None]] = None,
 ) -> Iterator[pa.Table]:
     new_client = _client_factory(api_key, account_id, api_version)
     client = new_client(None)
@@ -1534,6 +1535,7 @@ def get_rows(
             incremental_field_name,
             logger,
             started_at=incremental_started_at,
+            on_stopped_early=on_stopped_early,
         )
         yield from _batch_and_yield(latest_objects, batcher)
 
@@ -1545,6 +1547,7 @@ def _latest_objects_oldest_first(
     incremental_field_name: str,
     logger: FilteringBoundLogger,
     started_at: float,
+    on_stopped_early: Optional[Callable[[], None]] = None,
 ) -> Iterator[Any]:
     """Yield the objects created after `watermark`, oldest first when they fill more than a page.
 
@@ -1584,6 +1587,8 @@ def _latest_objects_oldest_first(
                 f"Stripe: this sync read objects created up to {datetime.fromtimestamp(last_value, tz=UTC).isoformat()}. "
                 "The next sync continues from there."
             )
+            if on_stopped_early is not None:
+                on_stopped_early()
             return
         last_value = value
         yield obj
@@ -2016,6 +2021,7 @@ def stripe_source(
             include_zero_balance_customers=include_zero_balance_customers,
             warehouse_table_id=warehouse_table_id,
             use_parent_gated_expand=use_parent_gated_expand,
+            on_stopped_early=webhook_source_manager.record_catch_up_incomplete,
         )
 
     # A few Stripe objects carry no timestamp at all, so there is nothing to partition on — the
