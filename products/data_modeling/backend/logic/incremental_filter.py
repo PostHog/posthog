@@ -19,7 +19,6 @@ from typing import Any, Optional, Union
 from posthog.hogql import ast
 from posthog.hogql.errors import ExposedHogQLError
 from posthog.hogql.parser import parse_select
-from posthog.hogql.property import has_aggregation
 from posthog.hogql.visitor import CloningVisitor, TraversingVisitor, clone_expr
 
 from products.data_modeling.backend.facade.contracts import IncrementalFilterError, IncrementalKeyValue
@@ -143,6 +142,9 @@ def _ungroup(node: SelectLike) -> SelectLike:
 
 
 def _without_aggregate(item: ast.Expr) -> ast.Expr:
+    # Deferred: posthog.hogql.property pulls in posthog.schema, which must stay off the django.setup() path.
+    from posthog.hogql.property import has_aggregation  # noqa: PLC0415
+
     if not has_aggregation(item):
         return item
     null = ast.Constant(value=None)
