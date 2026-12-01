@@ -6,15 +6,9 @@ import { parseJSON } from '~/common/utils/json-parse'
 import { logger } from '~/common/utils/logger'
 import { FetchResponse, internalFetch } from '~/common/utils/request'
 
-/** Submits the person update through the same capture path Django uses.
- *
- * The plugin server's shared `InternalCaptureService` posts a single flat event to the public
- * capture endpoint, with no Authorization header. Django posts a v1 batch envelope carrying
- * `capture_internal: true` to `/i/v1/analytics/events` with the project token as a bearer. Those are
- * different doors into ingestion: the internal one is how an event submitted on a customer's behalf
- * is marked as such, and quota and routing read that marking. Serving this endpoint from Node
- * through the public door would change how the same registration is ingested and counted, which is
- * not a change this move is supposed to make.
+/** Submits the person update through the same capture path Django uses: a v1 batch envelope carrying
+ * `capture_internal: true`, sent to `/i/v1/analytics/events` with the project token as a bearer. The
+ * internal flag is how capture marks an event submitted on a customer's behalf.
  */
 
 const SDK_INFO = 'posthog-capture-v1-internal/1.0'
