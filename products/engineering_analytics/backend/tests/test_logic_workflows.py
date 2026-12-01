@@ -541,7 +541,6 @@ class TestWorkflowEndpointsWarehouse(_EndpointsWarehouseMixin, BaseTest):
             "github_workflow_runs",
             WORKFLOW_RUNS_COLUMNS,
             [
-                # PR 80: a failed bisection probe, then a green attempt.
                 _run_row(
                     9701,
                     "CI",
