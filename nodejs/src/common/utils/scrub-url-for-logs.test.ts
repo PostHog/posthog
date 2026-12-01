@@ -299,6 +299,16 @@ describe('scrubUrlForLogs', () => {
             'GET https://example.com/search?q=bearer+bond%2Fyield done',
         ],
         [
+            'bearer_search_term_of_short_words_kept',
+            'GET https://example.com/search?q=bearer+bond+market+prices done',
+            'GET https://example.com/search?q=bearer+bond+market+prices done',
+        ],
+        [
+            'closing_paren_not_opened_before_the_url',
+            'GET https://example.com/?password=one);two&page=2 failed',
+            'GET https://example.com/?password=[REDACTED]&page=2 failed',
+        ],
+        [
             'bearer_in_url_without_digit',
             'GET https://example.com/?h=Bearer%20onlyletterstoken done',
             'GET https://example.com/?h=[REDACTED] done',
@@ -409,6 +419,11 @@ describe('scrubUrlForLogs', () => {
             'quoted_credential_url_then_fields',
             "url='https://example.com/?token=fake',status=failed",
             "url='https://example.com/?token=[REDACTED]',status=failed",
+        ],
+        [
+            'quoted_url_without_query_then_fields_kept',
+            "from='https://example.com/help',reason='upstream?code=503'",
+            "from='https://example.com/help',reason='upstream?code=503'",
         ],
         [
             'quoted_credential_urls_joined_by_comma',

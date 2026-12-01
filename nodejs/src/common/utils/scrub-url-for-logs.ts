@@ -63,7 +63,9 @@ const BEARER_TOKEN = new RegExp(
 // The digits of a percent escape, such as the `2` in `%2F`, say nothing about whether the token is random.
 const hasDigit = (token: string): boolean => /[0-9]/.test(token.replace(/%[0-9A-Fa-f]{2}/g, ''))
 const looksLikeToken = (token: string): boolean => token.length >= 16 && hasDigit(token)
-const looksLikeTokenInUrl = (token: string): boolean => token.length >= 16 || hasDigit(token)
+// In a URL, a `+` encodes a space, so a run of short words such as `bond+market+prices` is a search term.
+const looksLikeTokenInUrl = (token: string): boolean =>
+    hasDigit(token) || token.split('+').some((word) => word.length >= 16)
 
 const redactSecretShapes = (text: string, isToken: (token: string) => boolean): string =>
     text
@@ -172,39 +174,38 @@ const isCredentialName = (name: string): boolean => {
 const NAME_END = /[=&?]/g
 const SAFE_VALUE_END = /[&?]/g
 
-const OPENER: Record<string, string> = { ')': '(', ']': '[', '}': '{' }
+const CLOSER: Record<string, string> = { '(': ')', '[': ']', '{': '}' }
 const VALUE_IN_TEXT_STOP = /[&,()[\]{}]/g
 const AFTER_CLOSER = /[\s,;]/
 
-// In log text a credential value also ends at a comma before another URL, and at a closing bracket that
-// the value did not open, so `(url#token=x)` keeps its `)` while `password=[REDACTED]` stays whole.
-const credentialValueEnd = (params: string, from: number, inText: boolean): number => {
+// In log text a credential value also ends at a comma before another URL. When a bracket opens right before
+// the URL, the matching bracket ends the value too, unless the value opened one itself, so `(url#token=x)`
+// keeps its `)` while `password=[REDACTED]` stays whole on a second pass.
+const credentialValueEnd = (params: string, from: number, inText: boolean, closer?: string): number => {
     if (!inText) {
         return params.indexOf('&', from)
     }
-    const opened = new Set<string>()
+    let depth = 0
     for (
         let at = nextMatch(VALUE_IN_TEXT_STOP, params, from);
         at >= 0;
         at = nextMatch(VALUE_IN_TEXT_STOP, params, at + 1)
     ) {
         const char = params[at]
-        if (char === '&') {
+        if (char === '&' || (char === ',' && startsUrl(params, at + 1))) {
             return at
         }
-        if (char === ',') {
-            if (startsUrl(params, at + 1)) {
+        if (closer === undefined) {
+            continue
+        }
+        if (CLOSER[char] === closer) {
+            depth++
+        } else if (char === closer) {
+            const next = params[at + 1]
+            if (depth === 0 && (next === undefined || AFTER_CLOSER.test(next))) {
                 return at
             }
-            continue
-        }
-        if (!(char in OPENER)) {
-            opened.add(char)
-            continue
-        }
-        const next = params[at + 1]
-        if ((next === undefined || AFTER_CLOSER.test(next)) && !opened.has(OPENER[char])) {
-            return at
+            depth = Math.max(0, depth - 1)
         }
     }
     return -1
@@ -212,7 +213,7 @@ const credentialValueEnd = (params: string, from: number, inText: boolean): numb
 
 // A `?` in a name or a safe value starts a nested query, such as an unencoded redirect URL, so the scan
 // goes on after it. A credential value runs to the next `&`, because a `?` in it is part of the secret.
-const redactParams = (params: string, inText: boolean): string => {
+const redactParams = (params: string, inText: boolean, closer?: string): string => {
     let output = ''
     let start = 0
     while (start < params.length) {
@@ -221,7 +222,7 @@ const redactParams = (params: string, inText: boolean): string => {
             return output + params.slice(start)
         }
         if (params[nameEnd] === '=' && isCredentialName(params.slice(start, nameEnd))) {
-            const valueEnd = credentialValueEnd(params, nameEnd + 1, inText)
+            const valueEnd = credentialValueEnd(params, nameEnd + 1, inText, closer)
             output += `${params.slice(start, nameEnd)}=${REDACTED}`
             if (valueEnd < 0) {
                 return output
@@ -242,15 +243,15 @@ const redactParams = (params: string, inText: boolean): string => {
 
 const NESTED_USER_INFO = /(\b[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2})[^/\\?#&']*@/g
 
-const scrubUrl = (value: unknown, inText: boolean): string => {
+const scrubUrl = (value: unknown, inText: boolean, closer?: string): string => {
     const outerScrubbed = clearParsedUserInfo(stripUserInfo(asText(value)))
     const withoutUserInfo = inText ? outerScrubbed.replace(NESTED_USER_INFO, '$1') : outerScrubbed
     const hash = withoutUserInfo.indexOf('#')
     const beforeFragment = hash < 0 ? withoutUserInfo : withoutUserInfo.slice(0, hash)
-    const fragment = inText && hash >= 0 ? `#${redactParams(withoutUserInfo.slice(hash + 1), true)}` : ''
+    const fragment = inText && hash >= 0 ? `#${redactParams(withoutUserInfo.slice(hash + 1), true, closer)}` : ''
     const queryStart = beforeFragment.indexOf('?')
     const head = queryStart < 0 ? beforeFragment : beforeFragment.slice(0, queryStart)
-    const query = queryStart < 0 ? '' : `?${redactParams(beforeFragment.slice(queryStart + 1), inText)}`
+    const query = queryStart < 0 ? '' : `?${redactParams(beforeFragment.slice(queryStart + 1), inText, closer)}`
     return redactSecretShapes(`${head}${query}${fragment}`, looksLikeTokenInUrl)
 }
 
@@ -271,14 +272,16 @@ const startsUrl = (text: string, at: number): boolean => {
 }
 
 // Once the authority has ended, a quoted URL runs on to the next whitespace, double quote, angle bracket or
-// backtick, because a path can hold a quote. In the query or the fragment, a quote that is followed by a
-// field separator, a closing bracket or the end of the text ends the URL instead, so the fields after it
-// are not read as parameters, and a credential value, which has no end marker, does not take them.
+// backtick, because a path can hold a quote. In the query or the fragment, or in a URL that opens after a
+// quote, a quote that is followed by a field separator, a closing bracket or the end of the text ends the
+// URL instead, so the fields after it are not read as parameters, and a credential value, which has no end
+// marker, does not take them.
 const endOfQuotedUrl = (text: string, start: number): number => {
     let nameStart = start
     let sawEquals = false
     let inCredential = false
     let inQuery = false
+    const quoted = text[start - 1] === "'"
     for (let i = start; i < text.length; i++) {
         const char = text[i]
         if (QUOTED_URL_END.test(char)) {
@@ -299,7 +302,7 @@ const endOfQuotedUrl = (text: string, start: number): number => {
             inCredential = isCredentialName(text.slice(nameStart, i))
         } else if (
             char === "'" &&
-            (inCredential || inQuery) &&
+            (inCredential || inQuery || quoted) &&
             (i + 1 === text.length || CLOSES_QUOTE.test(text[i + 1]))
         ) {
             return i
@@ -329,7 +332,8 @@ const scrubUrlsInText = (text: string): string => {
             end = endOfQuotedUrl(text, match.index)
         }
         end -= escapingBackslash(text, match.index, end)
-        output += text.slice(last, match.index) + scrubUrl(text.slice(match.index, end), true)
+        const closer = match.index > 0 ? CLOSER[text[match.index - 1]] : undefined
+        output += text.slice(last, match.index) + scrubUrl(text.slice(match.index, end), true, closer)
         last = end
         URL_IN_TEXT.lastIndex = end
     }
