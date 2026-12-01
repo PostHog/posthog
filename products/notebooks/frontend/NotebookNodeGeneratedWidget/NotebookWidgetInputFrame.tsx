@@ -16,7 +16,7 @@ type ProposedInput = {
 
 function visibleInputValue(value: NotebookVariableValue): string {
     return JSON.stringify(value).replace(
-        /[\p{Default_Ignorable_Code_Point}\p{Cf}\p{Cc}\p{Zl}\p{Zp}]/gu,
+        /[^\x21-\x7e]/gu,
         (char) => `\\u{${char.codePointAt(0)!.toString(16).toUpperCase()}}`
     )
 }

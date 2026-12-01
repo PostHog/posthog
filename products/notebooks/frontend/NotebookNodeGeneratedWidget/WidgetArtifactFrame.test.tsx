@@ -267,12 +267,12 @@ describe('WidgetArtifactFrame', () => {
                     type: 'data-request',
                     method: 'stateSet',
                     id: 'text',
-                    payload: { key: '__posthog_notebook_input__:label', value: 'North\u200dwest' },
+                    payload: { key: '__posthog_notebook_input__:label', value: 'North west\u200d\u2007\u2800' },
                 },
             })
         })
-        expect(screen.getByText('"North\\u{200D}west"')).toBeInTheDocument()
-        expect(screen.getByText('10 characters')).toBeInTheDocument()
+        expect(screen.getByText('"North\\u{20}west\\u{200D}\\u{2007}\\u{2800}"')).toBeInTheDocument()
+        expect(screen.getByText('13 characters')).toBeInTheDocument()
         fireEvent.click(screen.getByText('Dismiss'))
         await act(async () => {
             await request
