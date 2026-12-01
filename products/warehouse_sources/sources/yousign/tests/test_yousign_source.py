@@ -1,3 +1,4 @@
+import pytest
 from unittest import mock
 
 from products.warehouse_sources.sources.yousign._config import YouSignSourceConfig
@@ -14,6 +15,23 @@ class TestYousignSource:
     def test_lists_tables_without_credentials(self) -> None:
         # Static endpoint catalog with no I/O — powers the public docs table list.
         assert self.source.lists_tables_without_credentials is True
+
+    @pytest.mark.parametrize(
+        "endpoint, supports_incremental",
+        [
+            ("signature_requests", True),
+            ("invited_signer_consumption_records", True),
+            ("identification_consumption_records", True),
+            ("electronic_seal_consumption_records", True),
+            ("custom_properties", False),
+            ("identity_document_verifications", False),
+        ],
+    )
+    def test_incremental_endpoints_are_merge_only(self, endpoint: str, supports_incremental: bool) -> None:
+        # Yousign gives no ordering guarantee, so append mode would drop rows behind the watermark.
+        (schema,) = self.source.get_schemas(self.config, self.team_id, names=[endpoint])
+        assert schema.supports_incremental is supports_incremental
+        assert schema.supports_append is False
 
     def test_webhook_resource_map_matches_event_name_prefixes(self) -> None:
         # The hog template routes on the event name prefix (`signature_request.done` ->

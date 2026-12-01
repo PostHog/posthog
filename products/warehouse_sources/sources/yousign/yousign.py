@@ -66,10 +66,10 @@ def _client_config(api_key: str, environment: str | None) -> ClientConfig:
     }
 
 
-def _cursor_paginator() -> JSONResponseCursorPaginator:
-    # Yousign paginates with an `after` query param; the body carries `meta.next_cursor`
-    # (null on the last page).
-    return JSONResponseCursorPaginator(cursor_path="meta.next_cursor", cursor_param="after")
+def _cursor_paginator(cursor_path: str = "meta.next_cursor") -> JSONResponseCursorPaginator:
+    # Yousign paginates with an `after` query param; the body carries the next cursor (null on
+    # the last page).
+    return JSONResponseCursorPaginator(cursor_path=cursor_path, cursor_param="after")
 
 
 def _date_filter_value(value: Any) -> str | None:
@@ -171,7 +171,7 @@ def get_resource(
         "path": config.path,
         "params": params,
         "data_selector": config.data_selector,
-        "paginator": _cursor_paginator() if config.paginated else SinglePagePaginator(),
+        "paginator": _cursor_paginator(config.cursor_path) if config.paginated else SinglePagePaginator(),
     }
 
     return {

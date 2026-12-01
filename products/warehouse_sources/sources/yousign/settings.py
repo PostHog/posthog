@@ -18,13 +18,15 @@ SIGNATURE_REQUEST_SOURCES = (
     "app,public_api,hubspot_integration,connector_salesforce_api,connector_google_api,connector_zapier_api"
 )
 
-# Server-side date filters on the signature requests list (`<field>[after]=yyyy-mm-dd`). These
-# are the only timestamp filters the v3 API exposes; every other list endpoint is full refresh.
+# Server-side date filters (`<field>[after]=yyyy-mm-dd`). The signature requests list and the
+# consumption records lists are the only v3 endpoints with timestamp filters; every other list
+# endpoint is full refresh.
 SIGNATURE_REQUEST_INCREMENTAL_FIELDS: list[IncrementalField] = [
     incremental_field("created_at"),
     incremental_field("activated_at"),
     incremental_field("completed_at"),
 ]
+CONSUMPTION_RECORD_INCREMENTAL_FIELDS: list[IncrementalField] = [incremental_field("created_at")]
 
 
 @dataclass
@@ -38,6 +40,8 @@ class YousignEndpointConfig:
     # Cursor pagination (`after` param, `meta.next_cursor` in the body). Child endpoints return
     # everything in one response.
     paginated: bool = True
+    # Most lists nest the cursor under `meta`; the custom properties list returns it at the root.
+    cursor_path: str = "meta.next_cursor"
     page_size: int = DEFAULT_PAGE_SIZE
     # Stable creation-time field for datetime partitioning; never an updated-style field.
     partition_key: Optional[str] = None
@@ -195,6 +199,94 @@ YOUSIGN_ENDPOINTS: dict[str, YousignEndpointConfig] = {
             parent_field_renames={"id": "workflow_session_id"},
         ),
         description="Applicants verified inside each workflow session, one row per applicant.",
+    ),
+    "custom_properties": YousignEndpointConfig(
+        name="custom_properties",
+        path="/custom_properties",
+        data_selector="data",
+        primary_key="id",
+        cursor_path="next_cursor",
+        partition_key="created_at",
+        description="Custom properties defined by the organization, with their type and list options.",
+    ),
+    # Consumption records carry no id of their own, and `created_at` is a "yyyy-mm-dd hh:mm:ss"
+    # string rather than ISO 8601, so these tables are not partitioned.
+    "invited_signer_consumption_records": YousignEndpointConfig(
+        name="invited_signer_consumption_records",
+        path="/consumptions/records/invited_signers",
+        data_selector="data",
+        primary_key=["signer_id", "created_at"],
+        incremental_fields=CONSUMPTION_RECORD_INCREMENTAL_FIELDS,
+        default_incremental_field="created_at",
+        description="Billable invited signer records, one row per signer invited to a signature request.",
+    ),
+    "identification_consumption_records": YousignEndpointConfig(
+        name="identification_consumption_records",
+        path="/consumptions/records/identifications",
+        data_selector="data",
+        primary_key=["signer_id", "created_at"],
+        incremental_fields=CONSUMPTION_RECORD_INCREMENTAL_FIELDS,
+        default_incremental_field="created_at",
+        description="Billable signer identification records, with the identification outcome.",
+    ),
+    "electronic_seal_consumption_records": YousignEndpointConfig(
+        name="electronic_seal_consumption_records",
+        path="/consumptions/records/electronic_seals",
+        data_selector="data",
+        primary_key="seal_id",
+        incremental_fields=CONSUMPTION_RECORD_INCREMENTAL_FIELDS,
+        default_incremental_field="created_at",
+        description="Billable electronic seal records, one row per seal applied to a document.",
+    ),
+    # The verification lists return status metadata only; the extracted personal data is on the
+    # per-verification detail endpoints, which we don't call.
+    "identity_document_verifications": YousignEndpointConfig(
+        name="identity_document_verifications",
+        path="/verifications/identity_documents",
+        data_selector="data",
+        primary_key="id",
+        partition_key="created_at",
+        description="Identity document verifications and their outcome.",
+    ),
+    "identity_video_verifications": YousignEndpointConfig(
+        name="identity_video_verifications",
+        path="/verifications/identity_videos",
+        data_selector="data",
+        primary_key="id",
+        partition_key="created_at",
+        description="Identity video verifications and their outcome.",
+    ),
+    "company_verifications": YousignEndpointConfig(
+        name="company_verifications",
+        path="/verifications/companies",
+        data_selector="data",
+        primary_key="id",
+        partition_key="created_at",
+        description="Company registry verifications and their outcome.",
+    ),
+    "watchlist_verifications": YousignEndpointConfig(
+        name="watchlist_verifications",
+        path="/verifications/watchlists",
+        data_selector="data",
+        primary_key="id",
+        partition_key="created_at",
+        description="Watchlist (sanctions and PEP) screenings and their outcome.",
+    ),
+    "proof_of_address_verifications": YousignEndpointConfig(
+        name="proof_of_address_verifications",
+        path="/verifications/proofs_of_address",
+        data_selector="data",
+        primary_key="id",
+        partition_key="created_at",
+        description="Proof of address verifications and their outcome.",
+    ),
+    "bank_account_lookup_verifications": YousignEndpointConfig(
+        name="bank_account_lookup_verifications",
+        path="/verifications/bank_account_lookups",
+        data_selector="data",
+        primary_key="id",
+        partition_key="created_at",
+        description="Bank account lookup (IBAN) verifications and their outcome.",
     ),
 }
 
