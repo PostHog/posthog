@@ -4426,6 +4426,18 @@ export namespace Schemas {
     }
 
     /**
+     * * `human` - Human
+     * * `service_account` - Service account
+     */
+    export type UserTypeEnum = typeof UserTypeEnum[keyof typeof UserTypeEnum];
+
+
+    export const UserTypeEnum = {
+      Human: 'human',
+      ServiceAccount: 'service_account',
+    } as const;
+
+    /**
      * * `engineering` - Engineering
      * * `data` - Data
      * * `product` - Product Management
@@ -4471,6 +4483,11 @@ export namespace Schemas {
          * @nullable
          */
       distinct_id?: string | null;
+      /** Whether this user is a human or a service account.
+       *
+       * * `human` - Human
+       * * `service_account` - Service account */
+      readonly type: UserTypeEnum;
       /** @maxLength 150 */
       first_name?: string;
       /** @maxLength 150 */
@@ -36672,11 +36689,8 @@ export namespace Schemas {
     }
 
     export interface CustomerioSegment {
-      /**
-         * The segment's id.
-         * @maxLength 200
-         */
-      id: string;
+      /** The segment's id. */
+      id: string | number;
       /** The segment's name. */
       name: string;
       /** The segment's type: `dynamic`, or `static` for a hand-made list. */
@@ -36687,7 +36701,7 @@ export namespace Schemas {
 
     export interface CustomerioSenderIdentity {
       /** The sender identity's id, which templates name in `from_identity_id`. */
-      id: string;
+      id: string | number;
       /** The address the sender sends from. */
       email: string;
       /** The sender's display name. */
@@ -40267,10 +40281,10 @@ export namespace Schemas {
       use_as_profile: boolean;
     }
 
-    export type Type = typeof Type[keyof typeof Type];
+    export type UserTypeEnumApi = typeof UserTypeEnumApi[keyof typeof UserTypeEnumApi];
 
 
-    export const Type = {
+    export const UserTypeEnumApi = {
       Human: 'human',
       ServiceAccount: 'service_account',
     } as const;
@@ -40284,7 +40298,7 @@ export namespace Schemas {
       is_email_verified?: unknown;
       last_name?: string | null;
       role_at_organization?: string | null;
-      type?: Type | null;
+      type?: UserTypeEnumApi | null;
       uuid: string;
     }
 
@@ -90942,6 +90956,20 @@ export namespace Schemas {
       results: TicketMessage[];
     }
 
+    export interface TicketTag {
+      /** Tag name, as it appears on tickets. */
+      name: string;
+    }
+
+    export interface PaginatedTicketTagList {
+      count: number;
+      /** @nullable */
+      next?: string | null;
+      /** @nullable */
+      previous?: string | null;
+      results: TicketTag[];
+    }
+
     /**
      * * `widget` - widget
      * * `email` - email
@@ -91548,6 +91576,11 @@ export namespace Schemas {
       readonly uuid: string;
       /** @nullable */
       readonly distinct_id: string | null;
+      /** Whether this user is a human or a service account.
+       *
+       * * `human` - Human
+       * * `service_account` - Service account */
+      readonly type: UserTypeEnum;
       /** @maxLength 150 */
       first_name?: string;
       /** @maxLength 150 */
@@ -104358,6 +104391,11 @@ export namespace Schemas {
       readonly uuid?: string;
       /** @nullable */
       readonly distinct_id?: string | null;
+      /** Whether this user is a human or a service account.
+       *
+       * * `human` - Human
+       * * `service_account` - Service account */
+      readonly type?: UserTypeEnum;
       /** @maxLength 150 */
       first_name?: string;
       /** @maxLength 150 */
@@ -110911,8 +110949,8 @@ export namespace Schemas {
     export interface QueryBatchQuery {
       /** What to run. */
       target: QueryBatchTarget;
-      /** The panel's time range. Relative expressions keep the cache key the same across reloads. */
-      time: QueryBatchTime;
+      /** The panel's time range. Relative expressions keep the cache key the same across reloads. Left out, a query node runs over its own saved range, SQL has no date filter, and PromQL or LogQL covers the last hour. */
+      time?: QueryBatchTime | null;
       /**
          * SQL variable values by variable ID, as `/query` takes in `variables_override`.
          * @nullable
@@ -121083,6 +121121,35 @@ export namespace Schemas {
       task_id: string;
     }
 
+    export interface SlackScoutChat {
+      /** Id of the Slack data warehouse source the scout reads. */
+      source_id: string;
+      /**
+         * Ids of the channels the scout reads, at most 20. Every channel must already have synced its message table.
+         * @minItems 1
+         * @maxItems 20
+         * @items.maxLength 64
+         */
+      channel_ids: string[];
+      /**
+         * What the person typed in the form's 'What to look for' field, if anything.
+         * @maxLength 4000
+         */
+      steer?: string;
+      /**
+         * The scout name the person typed in the form, if any.
+         * @maxLength 200
+         */
+      display_name?: string;
+      /**
+         * The schedule picked in the form, as a five-field cron expression. Null for the daily default.
+         * @maxLength 100
+         * @nullable
+         * @pattern ^[0-9*\/,\- ]+$
+         */
+      run_cron_schedule?: string | null;
+    }
+
     export interface ScoutChatTaskCreate {
       /** Which scout chat to start: `author_scout` (guided scout authoring), `fleet_overview` (health of the scout fleet), or `recent_signals` (walk through recently emitted signals). The prompt template is owned server-side.
        *
@@ -121100,6 +121167,8 @@ export namespace Schemas {
          * @maxLength 2000
          */
       user_prompt?: string;
+      /** Optional Slack source and channels from the Slack channel scout form. The chat then samples recent messages in those channels, drafts the scout with the user, and creates it with the Slack source as owner. `author_scout` only, and not together with `suggestion_id` or `user_prompt`. */
+      slack_channels?: SlackScoutChat;
     }
 
     /**
@@ -126766,10 +126835,20 @@ export namespace Schemas {
          */
       channel_ids: string[];
       /**
-         * What the scout looks for in the messages, in plain words. Blank uses a default focus on bug reports, repeated requests, and complaints.
+         * What the scout looks for in the messages, in plain words. Blank uses a default focus on bug reports, repeated requests, and complaints. Ignored when `instructions` is set.
          * @maxLength 4000
          */
       steer?: string;
+      /**
+         * Optional drafted instructions, in markdown, that replace the default 'What to look for' and 'Each run' sections of the scout. Write what to look for in the messages, how to group them, and when to file a report. Do not list the channel tables: the scout text always lists them, and always keeps the rule against copying Slack user ids, names, or emails into a report. Blank uses the default sections.
+         * @maxLength 20000
+         */
+      instructions?: string;
+      /**
+         * Optional one-sentence summary of what the scout reports, shown in the scout list. Blank uses a default that names the channels.
+         * @maxLength 1000
+         */
+      description?: string;
       /**
          * Optional five-field cron expression evaluated in the project timezone, e.g. '0 9 * * 1-5'. Occurrences must be at least 30 minutes apart. Omit for the daily default.
          * @maxLength 100
@@ -147292,6 +147371,22 @@ export namespace Schemas {
      * The initial index from which to return the results.
      */
     offset?: number;
+    };
+
+    export type ConversationsTicketsTagsListParams = {
+    /**
+     * Number of results to return per page.
+     * @maximum 1000
+     */
+    limit?: number;
+    /**
+     * The initial index from which to return the results.
+     */
+    offset?: number;
+    /**
+     * Only return tags whose name contains this text (case-insensitive).
+     */
+    search?: string;
     };
 
     export type ConversationsViewsListParams = {
