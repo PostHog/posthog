@@ -2,7 +2,7 @@
 
 Sourced from the official Checkout.com API reference (https://api-reference.checkout.com/).
 Keyed by the schema names `get_schemas` returns: the endpoint names in `checkout_com.py`
-`ENDPOINTS`, plus the reports tables from `reports.py` (`reports` and the per-type
+`ENDPOINTS`, the payments, dispute evidence and issuing tables, plus the reports tables from `reports.py` (`reports` and the per-type
 `{type}_report` tables). Report file columns are account-configurable, so `{type}_report`
 entries only describe the injected metadata columns; the rest fall back to LLM enrichment.
 """
@@ -161,6 +161,51 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "issuer": "Issuing bank of the card.",
             "issuer_country": "Country of the issuing bank.",
             "payment_requested_on": "Request time of the payment that referenced this instrument. Used as the incremental sync cursor.",
+        },
+    },
+    "dispute_evidence": {
+        "description": "Evidence provided in response to a Checkout.com dispute: file identifiers and their descriptions.",
+        "docs_url": "https://api-reference.checkout.com/#operation/getDisputeEvidence",
+        "columns": {
+            "dispute_id": "Identifier of the dispute the evidence belongs to.",
+            "dispute_last_update": "Last update time of the dispute. Used as the incremental sync cursor.",
+            "dispute_received_on": "Time at which the dispute was received.",
+            "proof_of_delivery_or_service_file": "File containing proof of delivery of goods or services.",
+            "proof_of_delivery_or_service_text": "Description of the proof of delivery file, or a link to it.",
+            "invoice_or_receipt_file": "File containing an invoice or receipt.",
+            "invoice_or_receipt_text": "Description of the invoice or receipt file, or a link to it.",
+            "customer_communication_file": "File containing proof of communication with the customer.",
+            "customer_communication_text": "Description of the customer communication file, or a link to it.",
+            "refund_or_cancellation_policy_file": "File containing the refund or cancellation policy.",
+            "additional_evidence_file": "File containing additional supporting documents.",
+            "additional_evidence_text": "Description of the additional evidence file, or a link to it.",
+        },
+    },
+    "dispute_scheme_files": {
+        "description": "Card scheme files of a Checkout.com dispute. Only Visa disputes have scheme files.",
+        "docs_url": "https://api-reference.checkout.com/#operation/getDisputeSchemeFiles",
+        "columns": {
+            "dispute_id": "Identifier of the dispute the scheme file belongs to.",
+            "file": "Identifier of the scheme file.",
+            "dispute_status": "Status of the dispute that the scheme file relates to.",
+            "dispute_last_update": "Last update time of the dispute. Used as the incremental sync cursor.",
+            "dispute_received_on": "Time at which the dispute was received.",
+        },
+    },
+    "issuing_transactions": {
+        "description": "A transaction made with a card issued through Checkout.com Issuing.",
+        "docs_url": "https://api-reference.checkout.com/#operation/getTransactions",
+        "columns": {
+            "id": "Unique identifier for the transaction.",
+            "created_on": "Time at which the transaction was created. Used as the incremental sync cursor.",
+            "status": "Stage of the transaction lifecycle (authorized, declined, canceled, cleared, refunded or disputed).",
+            "transaction_type": "Nature of the transaction (e.g. purchase, withdrawal, refund).",
+            "card": "Basic information about the card used for the transaction.",
+            "cardholder": "Cardholder the transaction belongs to.",
+            "entity": "Entity the transaction belongs to.",
+            "amounts": "Aggregated amounts of the transaction.",
+            "merchant": "Merchant details from the first message of the transaction.",
+            "messages": "Summary of the messages associated with the transaction.",
         },
     },
 }
