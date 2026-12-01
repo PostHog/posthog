@@ -264,6 +264,9 @@ SHOULD_SYNC_DEFAULT: dict[str, bool] = {
     name: False for name, config in BREX_ENDPOINTS.items() if not config.sync_by_default
 }
 
+# A lookback re-reads rows at the watermark, which only a merge dedupes, so append is not offered.
+MERGE_ONLY = tuple(name for name, config in BREX_ENDPOINTS.items() if config.incremental_lookback is not None)
+
 DESCRIPTIONS: dict[str, str] = {
     name: config.description for name, config in BREX_ENDPOINTS.items() if config.description is not None
 }

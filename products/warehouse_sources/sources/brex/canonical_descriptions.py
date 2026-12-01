@@ -303,7 +303,7 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
         },
     },
     "trip_bookings": {
-        "description": "A booking within a Brex Travel trip — a flight, hotel, car rental or rail booking.",
+        "description": "A flight, hotel, car rental or rail booking within a Brex Travel trip.",
         "docs_url": "https://developer.brex.com/openapi/travel_api/trips/listtripbookings",
         "columns": {
             "id": "Unique identifier of the booking within its trip.",

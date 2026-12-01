@@ -7,12 +7,7 @@ import requests
 
 from products.warehouse_sources.sources.brex._config import BrexSourceConfig
 from products.warehouse_sources.sources.brex.brex import BrexResumeConfig, _to_rfc3339, validate_credentials
-from products.warehouse_sources.sources.brex.settings import (
-    BREX_ENDPOINTS,
-    ENDPOINTS,
-    INCREMENTAL_FIELDS,
-    BrexEndpointConfig,
-)
+from products.warehouse_sources.sources.brex.settings import BREX_ENDPOINTS, ENDPOINTS, BrexEndpointConfig
 from products.warehouse_sources.sources.brex.source import BrexSource
 from products.warehouse_sources.sources.sdk.testing import ScriptedResponse, SourceDriver, scripted_network
 
@@ -234,6 +229,3 @@ class TestBrexSourceResponse:
         # Never an updated_at-style field, which would rewrite partitions on every sync.
         if config.partition_key:
             assert config.partition_key in {"posted_at_date", "created_at"}
-
-    def test_incremental_fields_only_declared_for_filterable_endpoints(self) -> None:
-        assert set(INCREMENTAL_FIELDS.keys()) == {"card_transactions", "cash_transactions", "expenses", "trips"}

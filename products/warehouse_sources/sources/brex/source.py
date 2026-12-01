@@ -12,6 +12,7 @@ from products.warehouse_sources.sources.brex.settings import (
     DESCRIPTIONS,
     ENDPOINTS,
     INCREMENTAL_FIELDS,
+    MERGE_ONLY,
     SHOULD_SYNC_DEFAULT,
 )
 from products.warehouse_sources.sources.sdk import (
@@ -106,6 +107,7 @@ Note: Brex tokens expire after 90 days without API activity, so a token that has
             ENDPOINTS,
             INCREMENTAL_FIELDS,
             names,
+            merge_only=MERGE_ONLY,
             descriptions=DESCRIPTIONS,
             should_sync_default=SHOULD_SYNC_DEFAULT,
         )
