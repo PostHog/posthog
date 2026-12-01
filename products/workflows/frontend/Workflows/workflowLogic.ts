@@ -4067,6 +4067,7 @@ export const workflowLogic = kea<workflowLogicType>([
                               : liveBase
 
                         try {
+                            // nosemgrep: prefer-codegen-api-namespaced-workflows
                             const result = await api.hogFlows.updateHogFlow(props.id, {
                                 ...payload,
                                 ...(stagingDraft ? { stage_draft: true } : {}),

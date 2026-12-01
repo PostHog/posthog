@@ -288,6 +288,7 @@ export const broadcastTestSendLogic = kea<broadcastTestSendLogicType>([
                         }
                     }
 
+                    // nosemgrep: prefer-codegen-api-namespaced-workflows
                     return await api.hogFlows.createTestInvocation('new', {
                         configuration,
                         globals,
