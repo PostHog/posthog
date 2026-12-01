@@ -7,7 +7,6 @@ import { Pool } from 'pg'
 import { HogFlow } from '~/cdp/schema/hogflow'
 import { defaultConfig } from '~/common/config/config'
 import { closeHub, createHub } from '~/common/utils/db/hub'
-import { waitForExpect } from '~/tests/helpers/expectations'
 
 import { createCdpConsumerDeps } from '../../../tests/helpers/cdp'
 import { createTestTeamFixture, updateOrganizationAvailableFeatures } from '../../../tests/helpers/sql'
@@ -38,6 +37,7 @@ describe('CdpEventsConsumer when Cyclotron refuses an enqueue', () => {
     let enqueuesSeen: number
     let enqueuesRefused: number
     let processor: CdpEventsConsumer | undefined
+    let onRefusalAnswered: () => void
 
     const faults: PgFaults = {
         refusePg: () => {
@@ -47,7 +47,7 @@ describe('CdpEventsConsumer when Cyclotron refuses an enqueue', () => {
             enqueuesRefused++
             return randomUUID().replace(/-/g, '')
         },
-        pgRefusalAnswered: () => undefined,
+        pgRefusalAnswered: () => onRefusalAnswered(),
         losePgCommitReply: () => plan.lostCommitReplies-- > 0,
     }
 
@@ -75,6 +75,7 @@ describe('CdpEventsConsumer when Cyclotron refuses an enqueue', () => {
         plan = { refuses: () => false, lostCommitReplies: 0 }
         enqueuesSeen = 0
         enqueuesRefused = 0
+        onRefusalAnswered = () => {}
         edge = await startPgProxy(schemaUrl(), faults)
     })
 
@@ -193,7 +194,7 @@ describe('CdpEventsConsumer when Cyclotron refuses an enqueue', () => {
         expect(await queuedJobIds()).toEqual([])
     })
 
-    it('stops retrying an enqueue once a destination enqueue of the batch fails during its backoff', async () => {
+    it('stops retrying an enqueue once a destination enqueue of the batch fails after the first refusal', async () => {
         await insertEventFlow()
         await insertHogFunction(hub.postgres, team.id, {
             ...HOG_EXAMPLES.simple_fetch,
@@ -201,12 +202,15 @@ describe('CdpEventsConsumer when Cyclotron refuses an enqueue', () => {
             ...HOG_FILTERS_EXAMPLES.no_filters,
             type: 'destination',
         })
+        const refusalAnswered = new Promise<void>((resolve) => {
+            onRefusalAnswered = resolve
+        })
         const hogQueue = createMockJobQueue()
         hogQueue.queueInvocations.mockImplementation(async (invocations) => {
             if (invocations.length === 0) {
                 return
             }
-            await waitForExpect(() => expect(enqueuesRefused).toBe(1), 2_000, 5)
+            await refusalAnswered
             throw new Error('hog queue down')
         })
         const consumer = await startConsumer({ chunkSize: 100, retryBudgetMs: 5_000, hogQueue })

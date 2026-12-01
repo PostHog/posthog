@@ -481,15 +481,23 @@ describe('Cyclotron V2', () => {
                 await blocker.query('BEGIN')
                 await blocker.query('LOCK TABLE cyclotron_jobs IN EXCLUSIVE MODE')
                 try {
-                    const insert = manager.bulkCreateJobs([{ teamId: 1, queueName: QUEUE }], {
-                        deadline: Date.now() + 10_000,
-                    })
-                    await waitForExpect(async () => expect(await backendsWaitingOnLocks()).toBe(1), 2000, 10)
-                    await assertPool.query(
-                        `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`
-                    )
+                    const refused = expect(
+                        manager.bulkCreateJobs([{ teamId: 1, queueName: QUEUE }], { deadline: Date.now() + 10_000 })
+                    ).rejects.toBeInstanceOf(CyclotronEnqueueRefusedError)
+                    const { rows } = await blocker.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')
+                    const blocked = async (): Promise<number[]> =>
+                        (
+                            await assertPool.query<{ pid: number }>(
+                                'SELECT pid FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))',
+                                [rows[0].pid]
+                            )
+                        ).rows.map((row) => row.pid)
+                    await waitForExpect(async () => expect(await blocked()).toHaveLength(1), 2000, 10)
+                    await assertPool.query('SELECT pg_terminate_backend(pid) FROM unnest($1::int[]) AS pid', [
+                        await blocked(),
+                    ])
 
-                    await expect(insert).rejects.toBeInstanceOf(CyclotronEnqueueRefusedError)
+                    await refused
                 } finally {
                     await blocker.query('ROLLBACK')
                     blocker.release()

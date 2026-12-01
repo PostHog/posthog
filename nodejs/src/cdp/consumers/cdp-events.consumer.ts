@@ -204,7 +204,7 @@ export class CdpEventsConsumer<
         const fence = new AbortController()
         const fenced = <T>(task: Promise<T>): Promise<T> =>
             task.catch((error: unknown) => {
-                fence.abort()
+                fence.abort(error)
                 throw error
             })
         const tasks = [

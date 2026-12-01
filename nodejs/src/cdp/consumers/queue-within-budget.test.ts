@@ -102,14 +102,18 @@ describe('queueWithinBudget', () => {
     })
 
     it.each([
-        { name: 'with the failed attempt', closeAfterMs: 0 },
-        { name: 'during the backoff', closeAfterMs: 50 },
-    ])('stops retrying once the fence closes $name', async ({ closeAfterMs }) => {
+        { name: 'with the failed attempt', closeAfterMs: 0, close: (fence: AbortController) => fence.abort() },
+        {
+            name: 'during the backoff',
+            closeAfterMs: 50,
+            close: (fence: AbortController) => setTimeout(() => fence.abort(), 50),
+        },
+    ])('stops retrying once the fence closes $name', async ({ closeAfterMs, close }) => {
         const fence = new AbortController()
         const result = await run(
             invocationsOf(1),
             () => {
-                setTimeout(() => fence.abort(), closeAfterMs)
+                close(fence)
                 return refusedTable()
             },
             { fence: fence.signal }

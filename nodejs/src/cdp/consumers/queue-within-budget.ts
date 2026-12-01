@@ -1,14 +1,13 @@
 import { chunk } from 'lodash'
 import { DatabaseError } from 'pg'
 
-import { CyclotronEnqueueRefusedError } from '../services/cyclotron-v2/manager'
+import { isDefiniteDatabaseAnswer } from '../services/cyclotron-v2/manager'
 import { CyclotronJobInvocation } from '../types'
 
 const FIRST_RETRY_DELAY_MS = 100
 const MAX_RETRY_DELAY_MS = 2_000
 const UNIQUE_VIOLATION = '23505'
 const JOB_ID_KEY = 'cyclotron_jobs_pkey'
-const CONNECTION_LOST_SQLSTATE_PREFIXES = ['08', '57P']
 
 export type BudgetedEnqueue = {
     queue: (invocations: CyclotronJobInvocation[], deadline: number) => Promise<void>
@@ -112,12 +111,5 @@ function isJobIdTaken(error: unknown): boolean {
 }
 
 function isRefused(error: unknown): boolean {
-    if (error instanceof CyclotronEnqueueRefusedError) {
-        return true
-    }
-    return (
-        error instanceof DatabaseError &&
-        error.code !== undefined &&
-        !CONNECTION_LOST_SQLSTATE_PREFIXES.some((prefix) => error.code!.startsWith(prefix))
-    )
+    return isDefiniteDatabaseAnswer(error)
 }

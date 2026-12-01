@@ -289,7 +289,10 @@ export class CyclotronEnqueueRefusedError extends Error {
     }
 }
 
-const isDefiniteDatabaseAnswer = (error: unknown): boolean =>
+const notCommittedBeforeDeadline = (cause?: unknown): CyclotronEnqueueRefusedError =>
+    new CyclotronEnqueueRefusedError('Cyclotron V2 enqueue did not commit before its deadline', { cause })
+
+export const isDefiniteDatabaseAnswer = (error: unknown): boolean =>
     error instanceof CyclotronEnqueueRefusedError ||
     (error instanceof DatabaseError && !/^(08|57P)/.test(error.code ?? '08'))
 
@@ -471,9 +474,9 @@ export class CyclotronV2Manager {
         const jobs = inputs.map((input) => CyclotronV2JobInitSchema.parse(input))
         const overwriteExisting = jobs.some((j) => j.overwriteExisting)
 
-        if (deadline === undefined) {
-            await this.insertGuard()
-        }
+        await (deadline === undefined
+            ? this.insertGuard()
+            : beforeDeadline(this.insertGuard(), deadline, () => {}, notCommittedBeforeDeadline))
 
         const ids = jobs.map((job) => job.id ?? uuidv7())
 
@@ -511,7 +514,8 @@ export class CyclotronV2Manager {
                     : this.insertJobRowsBefore(deadline, jobs, ids, dequeueSeqs, upsertClause)
             )
         } catch (err) {
-            dbWriteFailureCounter.labels({ kind: isTransientPgError(err) ? 'transient' : 'logical' }).inc()
+            const cause = err instanceof CyclotronEnqueueRefusedError && err.cause !== undefined ? err.cause : err
+            dbWriteFailureCounter.labels({ kind: isTransientPgError(cause) ? 'transient' : 'logical' }).inc()
             throw err
         }
 
@@ -744,9 +748,7 @@ export class CyclotronV2Manager {
         dequeueSeqs: (string | null)[],
         conflictClause: string
     ): Promise<{ rows: { id: string }[] }> {
-        const notCommitted = (cause?: unknown): CyclotronEnqueueRefusedError =>
-            new CyclotronEnqueueRefusedError('Cyclotron V2 enqueue did not commit before its deadline', { cause })
-        await beforeDeadline(this.insertGuard(), deadline, () => {}, notCommitted)
+        const notCommitted = notCommittedBeforeDeadline
         const client = await beforeDeadline(
             this.pool.connect(),
             deadline,
