@@ -158,8 +158,10 @@ def _header(
     )
 
 
-def _run_detail(run_id: int, workflow_name: str, run_started_at: datetime | None, updated_at: datetime | None) -> tuple:
-    # Mirrors RUN_DETAIL_COLUMNS for a completed, successful run of PR 10.
+def _run_detail(
+    run_id: int, workflow_name: str | None, run_started_at: datetime | None, updated_at: datetime | None
+) -> tuple:
+    # Mirrors RUN_DETAIL_SELECT for a completed, successful run of PR 10.
     return (
         run_id,
         workflow_name,

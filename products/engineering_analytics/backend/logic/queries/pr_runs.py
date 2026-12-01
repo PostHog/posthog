@@ -8,14 +8,11 @@ from posthog.hogql import ast
 
 from products.engineering_analytics.backend.facade.contracts import WorkflowRunDetail
 from products.engineering_analytics.backend.logic.queries._curated import CuratedGitHubSource
-from products.engineering_analytics.backend.logic.queries._run_detail import RUN_DETAIL_COLUMNS, to_run_detail
+from products.engineering_analytics.backend.logic.queries._run_detail import RUN_DETAIL_SELECT, to_run_detail
 from products.engineering_analytics.backend.logic.queries._workflow_filters import UNPAGED_SCAN_LIMIT
 
-_SELECT = f"""
-    SELECT
-        {RUN_DETAIL_COLUMNS}
-    FROM __RUNS_SOURCE__ AS r
-    WHERE pr_number = {{pr_number}} AND repo_owner = {{repo_owner}} AND repo_name = {{repo_name}}
+_SELECT = f"""{RUN_DETAIL_SELECT}
+    AND pr_number = {{pr_number}} AND repo_owner = {{repo_owner}} AND repo_name = {{repo_name}}
     ORDER BY run_started_at DESC, run_attempt DESC
     LIMIT {UNPAGED_SCAN_LIMIT}
 """
