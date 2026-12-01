@@ -2386,6 +2386,9 @@ class DashboardSerializer(DashboardMetadataSerializer):
         if source_tile.widget is None:
             raise serializers.ValidationError("Tile is not a widget tile.")
 
+        DashboardSerializer._check_delivered_dashboard_filters_access(
+            user, destination, {"tiles": [{"filters_overrides": source_tile.filters_overrides}]}
+        )
         _check_dashboard_widget_count_limit(dashboard=destination, user=user)
 
         widget_name = source_tile.widget.name
@@ -2429,6 +2432,7 @@ class DashboardSerializer(DashboardMetadataSerializer):
             raise exceptions.PermissionDenied(access_error)
 
     @monitor(feature=Feature.DASHBOARD, endpoint="dashboard", method="PATCH")
+    @transaction.atomic
     def update(self, instance: Dashboard, validated_data: dict, *args: Any, **kwargs: Any) -> Dashboard:
         previous_layout_compaction = _effective_layout_compaction(instance.customization)
         previous_group_display = instance.group_display
@@ -3886,6 +3890,9 @@ class DashboardsViewSet(
         )
         to_dashboard_obj = get_object_or_404(Dashboard, id=to_dashboard, team__project_id=self.team.project_id)
         self.check_object_permissions(request, to_dashboard_obj)
+        DashboardSerializer._check_delivered_dashboard_filters_access(
+            cast(User, request.user), to_dashboard_obj, {"tiles": [{"filters_overrides": tile.filters_overrides}]}
+        )
         if tile.widget_id is not None:
             request_user = cast(User, request.user)
             user_access_control = UserAccessControl(user=request_user, team=self.team)
@@ -3942,6 +3949,10 @@ class DashboardsViewSet(
             dashboard_id=from_dashboard_id,
             id=tile_id,
             dashboard__team__project_id=self.team.project_id,
+        )
+
+        DashboardSerializer._check_delivered_dashboard_filters_access(
+            cast(User, request.user), destination, {"tiles": [{"filters_overrides": tile.filters_overrides}]}
         )
 
         if tile.widget_id is not None:
@@ -4014,6 +4025,12 @@ class DashboardsViewSet(
         )
         if not tiles:
             raise exceptions.NotFound("Tile group not found.")
+
+        DashboardSerializer._check_delivered_dashboard_filters_access(
+            cast(User, request.user),
+            destination,
+            {"tiles": [{"filters_overrides": tile.filters_overrides} for tile in tiles]},
+        )
 
         new_key = uuid.uuid4().hex
         for tile in tiles:
