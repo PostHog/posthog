@@ -605,7 +605,6 @@ export-shape	products.product_analytics.backend.hogql_queries.trends.trends_acto
 export-shape	products.product_analytics.backend.models.insight.Insight	products.product_analytics.backend.facade.models	export-denied(model)	1
 export-shape	products.product_analytics.backend.models.insight_variable.InsightVariable	products.product_analytics.backend.facade.models	export-denied(model)	1
 export-shape	products.product_analytics.backend.temporal.WORKFLOWS	products.product_analytics.backend.facade.temporal	export-unknown	1
-export-shape	products.product_analytics.backend.temporal.upgrade_queries_workflow.WorkflowState	products.product_analytics.backend.facade.temporal	export-shape(class)	1
 export-shape	products.review_hog.backend.facade.contracts.Unset	products.review_hog.backend.facade.api	export-shape(class)	1
 export-shape	products.review_hog.backend.facade.contracts.Unset	products.review_hog.backend.facade.contracts	export-shape(class)	1
 export-shape	products.security.backend.logic.hub_auth.INTERNAL_PURPOSE	products.security.backend.facade.hub	export-unknown	1
@@ -2822,7 +2821,6 @@ no-product-lists-in-core	posthog.temporal.schedule	posthog.temporal.ai_observabi
 no-product-lists-in-core	posthog.temporal.schedule	products.ai_observability.backend.temporal.eval_suggestions_client	1
 no-product-lists-in-core	posthog.temporal.schedule	products.error_tracking.backend.temporal.recommendations_refresh.types	1
 no-product-lists-in-core	posthog.temporal.schedule	products.managed_warehouse.backend.temporal.compaction_types	1
-no-product-lists-in-core	posthog.temporal.schedule	products.product_analytics.backend.temporal.upgrade_queries_workflow	1
 no-product-lists-in-core	posthog.temporal.schedule	products.web_analytics.backend.temporal.digest_notification.types	1
 no-product-lists-in-core	posthog.temporal.schedule	products.web_analytics.backend.temporal.weekly_digest.types	1
 presentation-uses-facade	products.access_control.backend.presentation.access_control	products.access_control.backend.models.access_control	1
