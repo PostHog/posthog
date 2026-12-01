@@ -29,6 +29,8 @@ import {
     ItemTitle,
 } from '@posthog/quill'
 
+import { LinkPrimitive } from 'lib/lemon-ui/Link'
+
 import type { SeasonalChecklistItemApi, SeasonalItemIconEnumApi } from '../generated/api.schemas'
 import { todaySeasonalChecklistLogic } from './todaySeasonalChecklistLogic'
 
@@ -59,14 +61,25 @@ function TodaySeasonalActionButton({
     primary: boolean
     onClick: () => void
 }): JSX.Element | null {
-    const text = item.action.kind === 'open_page' ? item.action.button_text : 'Do it with PostHog AI'
-    if (!text) {
-        return null
+    const variant = primary ? 'primary' : 'outline'
+    if (item.action.kind === 'open_page') {
+        if (!item.action.path || !item.action.button_text) {
+            return null
+        }
+        return (
+            <Button
+                variant={variant}
+                render={<LinkPrimitive to={item.action.path} onClickCapture={onClick} />}
+                data-attr="today-seasonal-checklist-action"
+            >
+                {item.action.button_text}
+            </Button>
+        )
     }
     return (
-        <Button variant={primary ? 'primary' : 'outline'} onClick={onClick} data-attr="today-seasonal-checklist-action">
-            {item.action.kind === 'ask_ai' ? <IconSparkles /> : null}
-            {text}
+        <Button variant={variant} onClick={onClick} data-attr="today-seasonal-checklist-action">
+            <IconSparkles />
+            Do it with PostHog AI
         </Button>
     )
 }

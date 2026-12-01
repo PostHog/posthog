@@ -89,4 +89,4 @@ def get_seasonal_checklist(
 ) -> contracts.SeasonalChecklist | None:
     if not is_seasonal_checklist_enabled_for(user, team):
         return None
-    return seasonal_checklist(team, user, timezone.now(), scopes, project_owner_access)
+    return seasonal_checklist(team, user, timezone.now(), scopes=scopes, project_owner_access=project_owner_access)

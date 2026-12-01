@@ -2,7 +2,6 @@ from abc import ABC, abstractmethod
 from datetime import datetime
 from typing import Annotated
 
-from django.core.cache import cache
 from django.db.models import F, Q
 
 import structlog
@@ -70,8 +69,6 @@ HANDLERS: dict[SeasonalActionKind, ActionHandler] = {
     SeasonalActionKind.ASK_AI: _AskAiHandler(),
     SeasonalActionKind.OPEN_PAGE: _OpenPageHandler(),
 }
-
-RULE_RESULTS_CACHE_SECONDS = 600
 
 
 class InvalidActionSettings(ValueError):
@@ -145,24 +142,13 @@ def _rule_results(
         if rule in SeasonalItemRule.values
         and _allowed(team, user, scopes, project_owner_access, RULES[SeasonalItemRule(rule)])
     }
-    fresh = {rule for rule in allowed if RULES[SeasonalItemRule(rule)].uncached}
-    cacheable = allowed - fresh
     facts = Facts(team, user)
-    key = f"today:seasonal_rules:{team.id}:{user.id}:{','.join(sorted(cacheable))}"
-    cached = cache.get(key)
-    if isinstance(cached, dict):
-        found = {rule: RuleResult(*value) for rule, value in cached.items()}
-    else:
-        found = {rule: evaluate(rule, facts) for rule in cacheable}
-        cache.set(
-            key, {rule: (result.shown, result.done) for rule, result in found.items()}, RULE_RESULTS_CACHE_SECONDS
-        )
-    found.update({rule: evaluate(rule, facts) for rule in fresh})
+    found = {rule: evaluate(rule, facts) for rule in allowed}
     return {rule: found.get(rule, HIDDEN) for rule in rules}
 
 
 def seasonal_checklist(
-    team: Team, user: User, now: datetime, scopes: frozenset[str] | None = None, project_owner_access: bool = True
+    team: Team, user: User, now: datetime, *, scopes: frozenset[str] | None, project_owner_access: bool
 ) -> SeasonalChecklist | None:
     campaign = active_campaign(now)
     if campaign is None:

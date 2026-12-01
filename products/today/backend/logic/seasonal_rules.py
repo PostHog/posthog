@@ -16,24 +16,32 @@ from products.product_analytics.backend.facade.api import recently_viewed_insigh
 from products.signals.backend.facade.inbox_status import InboxSetupState, get_inbox_status
 
 from ..facade.enums import SeasonalItemRule
+from .highlight_registry import SOURCES_MODULE
 
 MAX_ITEMS = 4
-MIN_OPEN_ITEMS = 2
+MIN_ITEMS = 2
 INSIGHT_VIEW_DAYS = 30
 RECENT_INSIGHTS_SCANNED = 20
-SOURCES_MODULE = "facade.today_highlights"
-
-
 FACTS_ATTRIBUTE = "SEASONAL_FACTS"
+
+
+class SeasonalFactsError(Exception):
+    pass
 
 
 @cache
 def declared_facts() -> dict[str, Callable[[Team, User], bool]]:
     readers: dict[str, Callable[[Team, User], bool]] = {}
     for module in load_product_modules(SOURCES_MODULE):
-        for name, read in getattr(module, FACTS_ATTRIBUTE, {}).items():
-            if isinstance(name, str) and callable(read):
-                readers[name] = read
+        declared = getattr(module, FACTS_ATTRIBUTE, {})
+        if not isinstance(declared, dict):
+            raise SeasonalFactsError(f"{module.__name__}.{FACTS_ATTRIBUTE} must be a dict of fact readers")
+        for name, read in declared.items():
+            if not isinstance(name, str) or not callable(read):
+                raise SeasonalFactsError(f"{module.__name__} declares {name!r}, which is not a usable fact reader")
+            if name in readers:
+                raise SeasonalFactsError(f"{module.__name__} declares the fact {name!r} that another product declares")
+            readers[name] = read
     return readers
 
 
@@ -116,7 +124,6 @@ HIDDEN = RuleResult(shown=False)
 class Rule(ABC):
     scopes: tuple[str, ...] = ()
     reads_project_owner: bool = False
-    uncached: bool = False
 
     @abstractmethod
     def evaluate(self, facts: Facts) -> RuleResult: ...
@@ -139,7 +146,6 @@ class _ErrorAlerts(Rule):
 
 class _MetricAlert(Rule):
     scopes = ("insight:read", "alert:read")
-    uncached = True
 
     def evaluate(self, facts: Facts) -> RuleResult:
         if not facts.viewed_trends_insight:
@@ -162,7 +168,6 @@ class _Scout(Rule):
 class _ActiveFlags(Rule):
     scopes = ("feature_flag:read",)
     reads_project_owner = True
-    uncached = True
 
     def evaluate(self, facts: Facts) -> RuleResult:
         return RuleResult(shown=True) if facts.has_active_flags else HIDDEN
@@ -194,11 +199,10 @@ RULES: dict[SeasonalItemRule, Rule] = {
 }
 
 
-def evaluate(rule: str, facts: Facts, allowed: Callable[[Rule], bool] = lambda rule: True) -> RuleResult:
+def evaluate(rule: str, facts: Facts) -> RuleResult:
     if rule not in SeasonalItemRule.values:
         return HIDDEN
-    found = RULES[SeasonalItemRule(rule)]
-    return found.evaluate(facts) if allowed(found) else HIDDEN
+    return RULES[SeasonalItemRule(rule)].evaluate(facts)
 
 
 T = TypeVar("T")
@@ -208,6 +212,4 @@ def select(candidates: Sequence[tuple[T, bool | None]]) -> list[tuple[T, bool | 
     open_items = [candidate for candidate in candidates if candidate[1] is not True]
     done_items = [candidate for candidate in candidates if candidate[1] is True]
     picked = (open_items + done_items)[:MAX_ITEMS]
-    if sum(1 for _, done in picked if done is not True) < MIN_OPEN_ITEMS:
-        return None
-    return picked
+    return picked if len(picked) >= MIN_ITEMS else None

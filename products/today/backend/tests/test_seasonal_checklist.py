@@ -19,7 +19,14 @@ from products.access_control.backend.facade.testing import create_access_control
 from products.signals.backend.facade.inbox_status import InboxSetupState
 from products.today.backend.admin import SeasonalCampaignItemForm
 from products.today.backend.logic.seasonal_checklist import InvalidActionSettings, parse_action_settings
-from products.today.backend.logic.seasonal_rules import Facts, RuleResult, declared_facts, evaluate, select
+from products.today.backend.logic.seasonal_rules import (
+    Facts,
+    RuleResult,
+    SeasonalFactsError,
+    declared_facts,
+    evaluate,
+    select,
+)
 from products.today.backend.models import SeasonalCampaign, SeasonalCampaignItem
 
 BOTH_FLAGS = frozenset({"today-rail-nav", "today-seasonal-checklist"})
@@ -40,7 +47,14 @@ def make_campaign(**overrides: object) -> SeasonalCampaign:
     return SeasonalCampaign.objects.create(**fields)
 
 
-def add_item(campaign: SeasonalCampaign, key: str, order: int, settings: object, rule: str = "always") -> None:
+def add_item(
+    campaign: SeasonalCampaign,
+    key: str,
+    order: int,
+    settings: object,
+    rule: str = "always",
+    action_kind: str = "ask_ai",
+) -> None:
     SeasonalCampaignItem.objects.create(
         campaign=campaign,
         key=key,
@@ -49,7 +63,7 @@ def add_item(campaign: SeasonalCampaign, key: str, order: int, settings: object,
         title=f"Item {key}",
         description="Why it matters.",
         icon="bell",
-        action_kind="ask_ai",
+        action_kind=action_kind,
         action_settings=settings,
     )
 
@@ -68,6 +82,7 @@ class TestSeasonalChecklistAPI(APIBaseTest):
         add_item(campaign, "broken", 1, {"prompt": ""})
         add_item(campaign, "first", 0, {"prompt": "Connect Slack"})
         add_item(campaign, "errors", 3, {"prompt": "Alert on new errors"}, rule="error_alerts")
+        add_item(campaign, "page", 4, {"path": "/feature_flags", "label": "Review flags"}, action_kind="open_page")
 
         response = self._get(BOTH_FLAGS)
 
@@ -78,6 +93,11 @@ class TestSeasonalChecklistAPI(APIBaseTest):
         assert [(item["key"], item["action"], item["done"]) for item in body["items"]] == [
             ("first", {"kind": "ask_ai", "prompt": "Connect Slack", "path": None, "button_text": None}, None),
             ("second", {"kind": "ask_ai", "prompt": "Set up an alert", "path": None, "button_text": None}, None),
+            (
+                "page",
+                {"kind": "open_page", "prompt": None, "path": "/feature_flags", "button_text": "Review flags"},
+                None,
+            ),
         ]
 
     @parameterized.expand(
@@ -268,6 +288,8 @@ class TestParseActionSettings(SimpleTestCase):
             ("page on another site", "open_page", {"path": "https://example.com/x", "label": "Open"}),
             ("protocol-relative page", "open_page", {"path": "//example.com/x", "label": "Open"}),
             ("page without a label", "open_page", {"path": "/error_tracking"}),
+            ("page path with a backslash", "open_page", {"path": "/\\example.com", "label": "Open"}),
+            ("page path without a leading slash", "open_page", {"path": "error_tracking", "label": "Open"}),
         ]
     )
     def test_rejects(self, _name: str, kind: str, settings: object) -> None:
@@ -346,6 +368,29 @@ class TestSeasonalRules(SimpleTestCase):
     def test_rule(self, rule: str, values: dict[str, object], expected: RuleResult) -> None:
         assert evaluate(rule, facts(**values)) == expected
 
+    @parameterized.expand(
+        [
+            ("a fact that is not a function", [SimpleNamespace(__name__="one", SEASONAL_FACTS={"fact": True})]),
+            (
+                "the same fact in two products",
+                [
+                    SimpleNamespace(__name__="one", SEASONAL_FACTS={"fact": lambda team, user: True}),
+                    SimpleNamespace(__name__="two", SEASONAL_FACTS={"fact": lambda team, user: True}),
+                ],
+            ),
+        ]
+    )
+    def test_a_broken_fact_declaration_raises(self, _name: str, modules: list[SimpleNamespace]) -> None:
+        declared_facts.cache_clear()
+        try:
+            with (
+                patch("products.today.backend.logic.seasonal_rules.load_product_modules", return_value=modules),
+                self.assertRaises(SeasonalFactsError),
+            ):
+                declared_facts()
+        finally:
+            declared_facts.cache_clear()
+
     def test_every_fact_the_rules_read_is_declared(self) -> None:
         assert set(declared_facts()) == {
             "has_active_flags",
@@ -365,7 +410,9 @@ class TestSelect(SimpleTestCase):
                 [("a", True), *[(key, None) for key in "bcde"]],
                 ["b", "c", "d", "e"],
             ),
-            ("one open item is not a checklist", [("a", None), ("b", True), ("c", True)], None),
+            ("one item is not a checklist", [("a", None)], None),
+            ("done items count toward the minimum", [("a", True), ("b", None)], ["b", "a"]),
+            ("a finished checklist still shows", [("a", True), ("b", True)], ["a", "b"]),
             ("nothing shown", [], None),
         ]
     )
