@@ -1034,6 +1034,35 @@ class TestMarketingRecommendations(SimpleTestCase):
 
     @parameterized.expand(
         [
+            ("broad_negative_of_the_campaign", "c1", None, "tool", "BROAD", False),
+            ("phrase_negative_of_the_campaign", "c1", None, "tracking tool", "PHRASE", False),
+            ("exact_negative_of_the_whole_search", "c1", None, "funnel tracking tool", "EXACT", False),
+            ("exact_negative_of_a_shorter_search", "c1", None, "tracking tool", "EXACT", True),
+            ("negative_of_another_campaign", "c2", None, "tool", "BROAD", True),
+            ("negative_of_one_ad_group", "c1", "ag1", "tool", "BROAD", True),
+        ]
+    )
+    def test_keyword_gap_skips_searches_the_campaign_negatives_block(
+        self,
+        _name: str,
+        campaign_id: str,
+        ad_group_id: str | None,
+        negative: str,
+        match_type: str,
+        expected: bool,
+    ) -> None:
+        terms = (_term("funnel tracking", "c1", cost=100, conversions=10),)
+        organic = (OrganicQueryStats(query="funnel tracking tool", clicks=1, impressions=5000, position=25),)
+        negatives = (
+            NegativeKeyword(campaign_id=campaign_id, ad_group_id=ad_group_id, text=negative, match_type=match_type),
+        )
+
+        recs = recommend(replace(_inputs((_campaign(),), terms, organic), negative_keywords=negatives))
+
+        assert any(rec.rule == "keyword_gap" for rec in recs) == expected
+
+    @parameterized.expand(
+        [
             ("keyword_in_active_search_campaign", "SEARCH", "ENABLED", "keyword_added"),
             ("keyword_in_paused_campaign", "SEARCH", "PAUSED", None),
             ("keyword_in_display_campaign", "DISPLAY", "ENABLED", None),
