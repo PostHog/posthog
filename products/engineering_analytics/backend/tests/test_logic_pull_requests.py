@@ -622,7 +622,7 @@ class TestPullRequestEndpointsWarehouse(_EndpointsWarehouseMixin, BaseTest):
     def test_push_wall_time_spans_only_runs_that_did_ci_work(self) -> None:
         early_skip_start, early_skip_end = _ago_offset_with_duration(6, 0, 3)
         ci_start, ci_end = _ago_offset_with_duration(5, 0, 600)
-        label_start, label_end = _ago_offset_with_duration(3, 0, 3)
+        label_start, label_end = _ago_offset_with_duration(3, 0, 30)
         review_start, review_end = _ago_offset_with_duration(3, 60, 2)
         skipped_start, skipped_end = _ago_offset_with_duration(1, 0, 2)
         self._create_table(

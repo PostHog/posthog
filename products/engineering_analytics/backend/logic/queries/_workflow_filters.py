@@ -36,14 +36,15 @@ def failure_rate_expr(scope: str | None = None) -> str:
     return f"countIf({FAILED_RUN_CONDITION}{guard}) / nullIf(countIf({CONCLUSIVE_RUN_CONDITION}{guard}), 0)"
 
 
+# A skipped run ran no job and its duration is only queue time, so it is a no-op at any duration.
 # A run that settled this fast with a benign conclusion did no CI work. Usually a gate job skipped the
 # rest of the workflow. A run that failed in seconds is never a no-op. Mirrors ``isNoOpRun`` in
 # ``frontend/lib/runHealth.ts`` (keep the two in sync).
 NO_OP_RUN_MAX_SECONDS = 10
 NO_OP_RUN_FLAG = (
     # A NULL duration (in-flight run) or a NULL conclusion must read as a real run, not as a no-op.
-    f"ifNull(r.duration_seconds < {NO_OP_RUN_MAX_SECONDS} "
-    "AND r.conclusion IN ('success', 'skipped', 'neutral', 'completed', 'cancelled'), 0)"
+    f"ifNull(r.conclusion = 'skipped' OR (r.duration_seconds < {NO_OP_RUN_MAX_SECONDS} "
+    "AND r.conclusion IN ('success', 'neutral', 'completed', 'cancelled')), 0)"
 )
 
 RUN_DURATION_PERCENTILE_CONDITION = f"{DURATION_PERCENTILE_CONDITION} AND NOT {NO_OP_RUN_FLAG}"
