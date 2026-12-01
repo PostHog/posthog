@@ -771,9 +771,10 @@ def _is_invalid_resume_cursor(exc: HTTPError) -> bool:
     return names_pagination and any(marker in text for marker in ("invalid", "expired", "not found"))
 
 
-def _url_key(url: str) -> tuple[str, str, list[tuple[str, str]]]:
+def _url_key(url: str) -> str:
     parts = urlsplit(url)
-    return parts.netloc.lower(), parts.path, sorted(parse_qsl(parts.query, keep_blank_values=True))
+    query = urlencode(sorted(parse_qsl(parts.query, keep_blank_values=True)))
+    return urlunsplit(("", parts.netloc.lower(), parts.path, query, ""))
 
 
 def _clear_rejected_resume_cursor(
