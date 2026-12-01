@@ -4822,7 +4822,7 @@ def _handle_connect_tool_skip(payload: dict) -> HttpResponse:
     )
     value = read_action_value(action) if action else None
     workflow_id = value.get("workflow_id") if value else None
-    if isinstance(workflow_id, str) and workflow_id:
+    if value and isinstance(workflow_id, str) and workflow_id:
         resume_mention_workflow(workflow_id)
         capture_connect_resolved(
             value.get("integration_id"),
