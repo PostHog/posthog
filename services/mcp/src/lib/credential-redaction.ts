@@ -2,14 +2,34 @@ import { assignKey, isRecord } from '@/lib/plain-object'
 
 export const REDACTED_VALUE = '[REDACTED]'
 const MAX_ENCODING_LAYERS = 8
-const CREDENTIAL_NAME_FRAGMENTS = ['apikey', 'token', 'secret', 'password', 'passwd', 'credential', 'signature']
-const CREDENTIAL_NAMES = new Set(['key', 'pwd', 'auth', 'authorization', 'sig', 'code', 'jwt', 'session', 'sessionid'])
+const CREDENTIAL_NAME_FRAGMENTS = [
+    'apikey',
+    'token',
+    'secret',
+    'password',
+    'passwd',
+    'passphrase',
+    'credential',
+    'signature',
+    'privatekey',
+    'accountkey',
+    'sharedaccesskey',
+]
+// Suffixes catch namespaced headers such as `http.request.header.authorization` and `set-cookie`.
+const CREDENTIAL_NAME_SUFFIXES = ['authorization', 'cookie', 'cookies']
+const CREDENTIAL_NAMES = new Set(['key', 'pwd', 'auth', 'sig', 'code', 'jwt', 'session', 'sessionid'])
 
 // Receives a name lowercased with every non-alphanumeric character removed, for example `accesstoken`.
 export type CredentialNameRule = (name: string) => boolean
 
 export const isLogCredentialName: CredentialNameRule = (name) =>
-    CREDENTIAL_NAMES.has(name) || CREDENTIAL_NAME_FRAGMENTS.some((part) => name.includes(part))
+    CREDENTIAL_NAMES.has(name) ||
+    CREDENTIAL_NAME_FRAGMENTS.some((part) => name.includes(part)) ||
+    CREDENTIAL_NAME_SUFFIXES.some((suffix) => name.endsWith(suffix))
+
+// Span attributes such as `session.id` carry PostHog session IDs, which link traces to replays and are not secret. Apply
+// it to field names only: in text, `sessionid=` is usually a framework session cookie.
+export const isSpanCredentialName: CredentialNameRule = (name) => name !== 'sessionid' && isLogCredentialName(name)
 
 const NAME_PREFIX_PATTERN = /[?&;\s{,("'\\]/
 const NAME_CHAR_PATTERN = /[A-Za-z0-9_%.[\]-]/
@@ -67,6 +87,25 @@ export function decodeEscapes(text: string): string | null {
 export function isCredentialName(name: string, rule: CredentialNameRule = isLogCredentialName): boolean {
     const decoded = decodeEscapes(name)
     return decoded === null || rule(decoded.toLowerCase().replace(/[^a-z0-9]/g, ''))
+}
+
+// Normalized names ending in these, such as `gen_ai.usage.input_tokens`, are LLM usage counts, not credentials.
+const TOKEN_COUNT_NAME_PATTERN = /(?:input|output|prompt|completion|total|max|num|cached|reasoning)tokens$/
+// Span attribute values arrive as strings, so a digit string counts as an integer too.
+function isTokenCount(name: string, value: unknown): boolean {
+    const isInteger = Number.isSafeInteger(value)
+        ? (value as number) >= 0
+        : typeof value === 'string' && /^\d+$/.test(value)
+    const decoded = isInteger ? decodeEscapes(name) : null
+    return decoded !== null && TOKEN_COUNT_NAME_PATTERN.test(decoded.toLowerCase().replace(/[^a-z0-9]/g, ''))
+}
+
+export function isCredentialField(
+    name: string,
+    value: unknown,
+    rule: CredentialNameRule = isLogCredentialName
+): boolean {
+    return isCredentialName(name, rule) && !isTokenCount(name, value)
 }
 
 interface RedactionRange {
@@ -240,7 +279,9 @@ function findCredentialRanges(text: string, rule: CredentialNameRule): Redaction
         }
         const quotedEnd = text[start] === '"' || text[start] === "'" ? stringEnd(start) : -1
         if (quotedEnd >= 0) {
-            ranges.push({ start: start + 1, end: quotedEnd - 1 })
+            if (!isTokenCount(name, text.slice(start + 1, quotedEnd - 1))) {
+                ranges.push({ start: start + 1, end: quotedEnd - 1 })
+            }
         } else if (text[start] === '{' || text[start] === '[') {
             ranges.push({ start, end: containerEnd(start) })
         } else if (text.startsWith(REDACTED_VALUE, start)) {
@@ -251,7 +292,9 @@ function findCredentialRanges(text: string, rule: CredentialNameRule): Redaction
             const value = pattern.exec(text)?.[0].trimEnd()
             if (value) {
                 scannedTo[operator] = pattern.lastIndex
-                ranges.push({ start, end: start + value.length })
+                if (!isTokenCount(name, value)) {
+                    ranges.push({ start, end: start + value.length })
+                }
             }
         }
     }
@@ -335,12 +378,17 @@ export function redactCredentialsInText(text: string, rule: CredentialNameRule =
     return result + text.slice(previous)
 }
 
-export function redactCredentials(value: unknown, rule: CredentialNameRule = isLogCredentialName): unknown {
+// `fieldRule` classifies object keys and `rule` scans text.
+export function redactCredentials(
+    value: unknown,
+    rule: CredentialNameRule = isLogCredentialName,
+    fieldRule: CredentialNameRule = rule
+): unknown {
     if (typeof value === 'string') {
         return redactCredentialsInText(value, rule)
     }
     if (Array.isArray(value)) {
-        return value.map((entry) => redactCredentials(entry, rule))
+        return value.map((entry) => redactCredentials(entry, rule, fieldRule))
     }
     if (isRecord(value)) {
         const redacted: Record<string, unknown> = {}
@@ -348,7 +396,7 @@ export function redactCredentials(value: unknown, rule: CredentialNameRule = isL
             assignKey(
                 redacted,
                 redactCredentialsInText(key, rule),
-                isCredentialName(key, rule) ? REDACTED_VALUE : redactCredentials(entry, rule)
+                isCredentialField(key, entry, fieldRule) ? REDACTED_VALUE : redactCredentials(entry, rule, fieldRule)
             )
         }
         return redacted
@@ -367,6 +415,6 @@ export function redactKeyValuePair(pair: unknown, rule: CredentialNameRule = isL
     return {
         ...(redactCredentials(rest, rule) as Record<string, unknown>),
         key: redactCredentialsInText(key, rule),
-        value: isCredentialName(key, rule) ? REDACTED_VALUE : redactCredentials(value, rule),
+        value: isCredentialField(key, value, rule) ? REDACTED_VALUE : redactCredentials(value, rule),
     }
 }
