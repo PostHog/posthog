@@ -13,6 +13,16 @@ import {
     type ContextMenuSubContent,
     type ContextMenuSubTrigger,
     Button,
+    DropdownMenuCheckboxItem,
+    DropdownMenuGroup,
+    DropdownMenuItem,
+    DropdownMenuLabel,
+    DropdownMenuRadioGroup,
+    DropdownMenuRadioItem,
+    DropdownMenuSeparator,
+    DropdownMenuSub,
+    DropdownMenuSubContent,
+    DropdownMenuSubTrigger,
     Input,
     Spinner,
 } from '@posthog/quill'
@@ -31,6 +41,19 @@ export type MenuParts = {
     SubContent: typeof ContextMenuSubContent
     RadioGroup: typeof ContextMenuRadioGroup
     RadioItem: typeof ContextMenuRadioItem
+}
+
+export const DROPDOWN_PARTS: MenuParts = {
+    Group: DropdownMenuGroup,
+    Label: DropdownMenuLabel,
+    Separator: DropdownMenuSeparator,
+    Item: DropdownMenuItem,
+    CheckboxItem: DropdownMenuCheckboxItem,
+    Sub: DropdownMenuSub,
+    SubTrigger: DropdownMenuSubTrigger,
+    SubContent: DropdownMenuSubContent,
+    RadioGroup: DropdownMenuRadioGroup,
+    RadioItem: DropdownMenuRadioItem,
 }
 
 /** A disabled entry says why under its label, since a tooltip never shows on a touch screen. */
@@ -276,7 +299,9 @@ function menuGroups(actions: MenuAction[]): { key: string; label?: string; actio
         })),
         { key: 'destructive', actions: actions.filter((action) => action.destructive) },
     ]
-    return groups.filter((group) => group.actions.length > 0)
+    const shown = groups.filter((group) => group.actions.length > 0)
+    // A lone "Actions" heading names nothing the menu's entries don't already say.
+    return shown.length === 1 && shown[0].key === 'actions' ? [{ ...shown[0], label: undefined }] : shown
 }
 
 export function MenuActionList({ actions, parts }: { actions: MenuAction[]; parts: MenuParts }): JSX.Element {

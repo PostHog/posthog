@@ -4,7 +4,8 @@ Read this before changing a workflow listed in `.github/workflows/actions.lock`,
 
 The lockfile's `workflows` section lists the onboarded workflows.
 Onboard another workflow in its own change.
-Action bumps are manual, and Renovate does not bump actions.
+Renovate bumps actions in a weekly PR and regenerates the lockfile in the same PR.
+The `ghActionsLock` constraint in `.github/renovate.json5` must name the same `gh-actions-lock` version as `ci-lint-workflows.yml`.
 
 ## Update and verify
 

@@ -50,10 +50,11 @@ type PanelHead = z.infer<typeof panelHeadSchema>
 const tileHeadSchema = tileSchema.extend({ panel: z.union([panelHeadSchema, panelRefSchema.loose()]) })
 type TileHead = z.infer<typeof tileHeadSchema>
 const sectionHeadSchema = sectionPanelSchema.extend({ tiles: z.array(tileHeadSchema) })
+const gridTabHeadSchema = gridTabSchema.extend({ tiles: z.array(tileHeadSchema) })
 const dashboardHeadSchema = dashboardDocumentSchema.extend({
     panels: z.record(z.string(), panelHeadSchema).optional(),
     tabs: z
-        .array(z.union([gridTabSchema.extend({ tiles: z.array(tileHeadSchema) }), linkTabSchema]))
+        .array(z.union([gridTabHeadSchema, linkTabSchema]))
         .refine((tabs) => tabs.some((tab) => 'tiles' in tab), ONE_GRID_TAB),
 })
 
@@ -74,7 +75,26 @@ export function isDashboardDocument(document: unknown): document is DashboardDoc
     return parsed.success && parsed.data.tabs.every((tab) => !('tiles' in tab) || sectionsHaveTiles(tab.tiles, 0))
 }
 
-function issuesAt(path: string, error: z.ZodError): DashboardProblem[] {
+// A failed union only says "Invalid input", so a tab is checked again as the kind it looks like, which names the field.
+function explainTabUnions(document: unknown, issues: z.core.$ZodIssue[]): z.core.$ZodIssue[] {
+    return issues.flatMap((issue) => {
+        const [key, index] = issue.path
+        if (issue.code !== 'invalid_union' || key !== 'tabs' || typeof index !== 'number' || issue.path.length !== 2) {
+            return [issue]
+        }
+        const rawTab = (document as { tabs: unknown[] }).tabs[index]
+        if (typeof rawTab !== 'object' || rawTab === null) {
+            return [issue]
+        }
+        const schema = 'href' in rawTab && !('tiles' in rawTab) ? linkTabSchema : gridTabHeadSchema
+        const retried = schema.safeParse(rawTab)
+        return retried.success
+            ? [issue]
+            : retried.error.issues.map((inner) => ({ ...inner, path: [...issue.path, ...inner.path] }))
+    })
+}
+
+function issuesAt(path: string, error: { issues: z.core.$ZodIssue[] }): DashboardProblem[] {
     return error.issues.map((issue) => ({
         path: [path, ...issue.path.map((key) => (typeof key === 'number' ? `[${key}]` : `.${String(key)}`))]
             .join('')
@@ -96,7 +116,7 @@ export function validateDashboard(
 ): DashboardProblem[] {
     const parsed = dashboardHeadSchema.safeParse(document)
     if (!parsed.success) {
-        return issuesAt('', parsed.error)
+        return issuesAt('', { issues: explainTabUnions(document, parsed.error.issues) })
     }
     const problems: DashboardProblem[] = []
     const sizeOf = sizeOfPanels(panels)
@@ -271,4 +291,47 @@ export function validateDashboard(
         }
     })
     return problems
+}
+
+export type LocatedProblem = DashboardProblem & { location: string | null }
+
+function titleOf(value: unknown): string | null {
+    const title = (value as { title?: unknown } | undefined)?.title
+    return typeof title === 'string' && title.trim() ? title : null
+}
+
+export function problemLocation(document: unknown, path: string): string | null {
+    const keys = path.match(/[^.[\]]+/g) ?? []
+    const names: string[] = []
+    let node: unknown = document
+    for (let i = 0; i < keys.length; i++) {
+        const key = keys[i]
+        const next = keys[i + 1]
+        const child = (node as Record<string, unknown> | undefined)?.[key]
+        if ((key === 'tabs' || key === 'tiles' || key === 'filters') && next !== undefined && /^\d+$/.test(next)) {
+            const item = (child as unknown[] | undefined)?.[Number(next)]
+            const position = Number(next) + 1
+            if (key === 'tabs') {
+                const title = titleOf(item)
+                names.push(title ? `${title} tab` : `Tab ${position}`)
+            } else if (key === 'tiles') {
+                const panel = (item as { panel?: unknown } | undefined)?.panel
+                const title = titleOf(panel)
+                names.push(title ? `${title} tile` : `Tile ${position}`)
+            } else {
+                names.push(`Filter ${position}`)
+            }
+            node = item
+            i++
+            continue
+        }
+        if (key === 'panels' && next !== undefined) {
+            names.push(`Shared panel "${next}"`)
+            node = (child as Record<string, unknown> | undefined)?.[next]
+            i++
+            continue
+        }
+        node = child
+    }
+    return names.length ? names.join(' › ') : null
 }

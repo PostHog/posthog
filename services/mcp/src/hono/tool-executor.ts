@@ -1056,12 +1056,15 @@ export class ToolExecutor {
     }
 
     private servedSkillCatalog(state: ResolvedState): SkillCatalog | undefined {
-        const catalog = this.skillCatalogService?.getCatalog()
-        if (!catalog || state.toolFeatureFlags?.[MCP_SERVED_SKILLS_LIST_FLAG] !== true) {
+        const service = this.skillCatalogService
+        const catalog = service?.getCatalog()
+        if (!service || !catalog || state.toolFeatureFlags?.[MCP_SERVED_SKILLS_LIST_FLAG] !== true) {
             return catalog
         }
         const consumer = getEffectiveMCPClientContext(state.requestContext, state.sessionContext).mcpConsumer
-        return catalog.filter((name) => isSkillServed(name, { featureFlags: state.toolFeatureFlags, consumer }))
+        return catalog.filter((name) =>
+            isSkillServed(name, { featureFlags: state.toolFeatureFlags, consumer }, service.getServedSkills())
+        )
     }
 
     /**

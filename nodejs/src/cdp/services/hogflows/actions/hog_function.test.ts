@@ -770,6 +770,100 @@ describe('HogFunctionHandler', () => {
     })
 
     it.each([
+        ['an email step', 'function_email', null],
+        ['a function step whose own template calls sendEmail', 'function', `let res := sendEmail(inputs.email)`],
+        [
+            'a function step whose own template calls sendEmail through a variable',
+            'function',
+            `let send := sendEmail\nlet res := send(inputs.email)`,
+        ],
+    ] as const)(
+        'defers %s that follows a sent email on the email queue before it renders or claims a cap slot',
+        async (_name, type, templateCode) => {
+            const templateId = templateCode
+                ? (
+                      await insertHogFunctionTemplate(hub.postgres, {
+                          id: `template-test-custom-send-email-${team.id}`,
+                          name: 'Custom Send Email Template',
+                          code: templateCode,
+                          inputs_schema: [{ key: 'email', type: 'native_email', integration: 'email', required: true }],
+                      })
+                  ).template_id
+                : action.config.template_id
+            const emailStep = {
+                ...action,
+                type,
+                config: { ...action.config, template_id: templateId },
+            } as Extract<HogFlowAction, { type: 'function_email' }>
+            invocation.queue = 'email'
+            const invocationResult = createInvocationResult<CyclotronJobInvocationHogFlow>(invocation, {
+                queue: 'email',
+                queuePriority: 0,
+            })
+
+            const handlerResult = await hogFunctionHandler.execute({
+                invocation,
+                action: emailStep,
+                result: invocationResult,
+                emailSentEarlierInDequeue: true,
+            })
+
+            expect({
+                rescheduled: !!handlerResult.scheduledAt,
+                nextAction: handlerResult.nextAction,
+                priority: invocationResult.invocation.queuePriority,
+                savedStep: invocationResult.invocation.state.currentAction?.hogFunctionState,
+                sent: invocationResult.emailSendResult,
+                metrics: invocationResult.metrics,
+                logs: invocationResult.logs,
+            }).toEqual({
+                rescheduled: true,
+                nextAction: undefined,
+                priority: 1,
+                savedStep: undefined,
+                sent: undefined,
+                metrics: [],
+                logs: [],
+            })
+        }
+    )
+
+    it.each([
+        ['a string', `let label := 'sendEmail'`],
+        ['a local function', `fun sendEmail(email) {\n  return email\n}\nlet res := sendEmail(inputs.email)`],
+    ])(
+        'runs a function step inline after a sent email when its template only has %s named sendEmail',
+        async (_name, code) => {
+            const { template_id } = await insertHogFunctionTemplate(hub.postgres, {
+                id: `template-test-names-send-email-${team.id}`,
+                name: 'Names Send Email Template',
+                code,
+                inputs_schema: [{ key: 'email', type: 'native_email', integration: 'email', required: true }],
+            })
+            const step = {
+                ...action,
+                type: 'function',
+                config: { ...action.config, template_id },
+            } as unknown as Extract<HogFlowAction, { type: 'function_email' }>
+            invocation.queue = 'email'
+            const invocationResult = createInvocationResult<CyclotronJobInvocationHogFlow>(invocation, {
+                queue: 'email',
+                queuePriority: 0,
+            })
+
+            const handlerResult = await hogFunctionHandler.execute({
+                invocation,
+                action: step,
+                result: invocationResult,
+                emailSentEarlierInDequeue: true,
+            })
+
+            expect(invocationResult.invocation.state.currentAction?.routingOnlyReschedule).toBeFalsy()
+            expect(handlerResult.nextAction?.id).toBe('exit')
+        }
+    )
+
+    it.each([
         ['a workflow run', undefined],
         ['a broadcast run', 'broadcast-run-id'],
     ])(

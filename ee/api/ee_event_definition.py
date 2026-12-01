@@ -14,6 +14,7 @@ from posthog.api.tagged_item import TaggedItemSerializerMixin
 from posthog.event_usage import groups
 from posthog.models import ObjectMediaPreview
 from posthog.models.organization import OrganizationMembership
+from posthog.taxonomy.query_usage import QueryUsageFieldMixin
 
 from products.event_definitions.backend.facade.api import update_definition_metadata
 from products.event_definitions.backend.facade.contracts import DefinitionMetadataChange
@@ -73,7 +74,7 @@ class EnterpriseEventDefinitionSerializerExtension(OpenApiSerializerExtension):
         return schema
 
 
-class EnterpriseEventDefinitionSerializer(TaggedItemSerializerMixin, serializers.ModelSerializer):
+class EnterpriseEventDefinitionSerializer(QueryUsageFieldMixin, TaggedItemSerializerMixin, serializers.ModelSerializer):
     updated_by = UserBasicSerializer(read_only=True)
     verified_by = UserBasicSerializer(read_only=True)
     created_by = UserBasicSerializer(read_only=True)
@@ -126,6 +127,7 @@ class EnterpriseEventDefinitionSerializer(TaggedItemSerializerMixin, serializers
             "post_to_slack",
             "default_columns",
             "media_preview_urls",
+            "query_usage",
         )
         extra_kwargs = {
             "owner": {"help_text": "ID of the user responsible for the event. Null removes the owner."},

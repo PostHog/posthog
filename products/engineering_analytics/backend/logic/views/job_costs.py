@@ -84,6 +84,7 @@ _PASSTHROUGH: tuple[tuple[str, DatabaseField], ...] = (
     # Run columns that the endpoint queries read and the public view leaves out.
     ("r.run_started_at", DateTimeDatabaseField(name="run_started_at", nullable=True)),
     ("r.head_branch", StringDatabaseField(name="run_head_branch", nullable=True)),
+    ("r.event", StringDatabaseField(name="run_event", nullable=True)),
 )
 
 BUILDER_FIELDS: dict[str, FieldOrTable] = {**FIELDS, **{field.name: field for _, field in _PASSTHROUGH}}

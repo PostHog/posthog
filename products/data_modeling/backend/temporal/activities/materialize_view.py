@@ -90,6 +90,9 @@ from products.data_modeling.backend.facade.system_tables import DATA_MODELING_AL
 from products.data_modeling.backend.logic.incremental import (
     finish_first_build,
     finish_sink_catch_up,
+    finish_windows,
+    forget_progress_by,
+    save_window_span,
     start_first_build,
     start_sink_catch_up,
 )
@@ -103,8 +106,10 @@ from products.data_modeling.backend.logic.incremental_windows import (
     initial_span,
     integer_span,
     precedes,
+    restored_span,
     search_lower_bound,
     skip_empty_ranges,
+    span_value,
     temporal_span_for,
     windowed_materialization_enabled,
 )
@@ -122,6 +127,7 @@ from products.data_modeling.backend.temporal.activities.incremental_write import
 )
 from products.data_modeling.backend.temporal.activities.utils import (
     bind_data_modeling_log_context,
+    built_through_error,
     strip_hostname_from_error,
 )
 from products.data_quality.backend.facade import api as data_quality_facade
@@ -270,8 +276,10 @@ def _adaptive_retry_base_delay(error: Exception) -> dt.timedelta | None:
 KILL_SWITCH_MAX_THREADS: dict[KillSwitchLevel, int] = {KillSwitchLevel.LIGHT: 16, KillSwitchLevel.FULL: 8}
 
 # Above this many files, the per-run compaction is worth its full-table rewrite. Below it, skipping
-# keeps an incremental run's cost proportional to the rows it changed rather than the table's size.
-INCREMENTAL_COMPACT_FILE_THRESHOLD = 200
+# keeps an incremental run's cost proportional to the rows it changed, and spares a full refresh a
+# second pass over files that are already about one batch each.
+COMPACT_FILE_THRESHOLD = 200
+FULL_REFRESH_WRITER_PROPERTIES = deltalake.WriterProperties(compression="ZSTD", compression_level=4)
 
 # how often the producer/consumer wake from a blocking queue op to re-check the
 # stop flag
@@ -1182,6 +1190,7 @@ async def _materialize_fully(
                         mode="overwrite",
                         schema_mode="overwrite",
                         storage_options=storage_options,
+                        writer_properties=FULL_REFRESH_WRITER_PROPERTIES,
                     )
                     delta_table = await _open_delta_table(table_uri, storage_options)
                 else:
@@ -1192,6 +1201,7 @@ async def _materialize_fully(
                         mode="append",
                         schema_mode="merge",
                         storage_options=storage_options,
+                        writer_properties=FULL_REFRESH_WRITER_PROPERTIES,
                     )
             # Staged only once the batch is committed: a run that announces rows it then fails to write
             # cannot take the announcement back.
@@ -1212,9 +1222,7 @@ async def _materialize_fully(
     await logger.ainfo(f"Finished writing to delta table. row_count={row_count}")
     files = LiveFiles(uris=[], sizes_by_relative_path={})
     if delta_table is not None:
-        await logger.ainfo("Compacting delta table")
-        progress.enter("compacting the Delta table")
-        await _compact(delta_table)
+        await _compact_when_fragmented(delta_table, logger, progress)
         progress.enter("vacuuming the Delta table")
         await _vacuum(delta_table, logger)
         files = live_files(delta_table)
@@ -1356,17 +1364,55 @@ async def _materialize_incrementally(
     progress.enter("reopening the Delta table")
     delta_table = await _open_delta_table(table_uri, storage_options)
 
-    file_uris = delta_table.file_uris()
-    if len(file_uris) > INCREMENTAL_COMPACT_FILE_THRESHOLD:
-        await logger.ainfo(f"Compacting delta table ({len(file_uris)} files)")
-        progress.enter("compacting the Delta table")
-        await _compact(delta_table)
+    await _compact_when_fragmented(delta_table, logger, progress)
     progress.enter("vacuuming the Delta table")
     await _vacuum(delta_table, logger)
 
     # Re-listed after maintenance: compaction rewrites files, so the pre-compaction list would
     # name parquet the publish can no longer copy.
     return row_count, live_files(delta_table)
+
+
+async def _compact_when_fragmented(
+    delta_table: deltalake.DeltaTable, logger: FilteringBoundLogger, progress: _AttemptProgress
+) -> None:
+    file_count = len(delta_table.file_uris())
+    if file_count <= COMPACT_FILE_THRESHOLD:
+        return
+    await logger.ainfo(f"Compacting delta table ({file_count} files)")
+    progress.enter("compacting the Delta table")
+    await _compact(delta_table)
+
+
+@tracer.start_as_current_span("materialize_view.compact")
+async def _compact(delta_table: deltalake.DeltaTable) -> None:
+    await asyncio.to_thread(delta_table.optimize.compact)
+
+
+@tracer.start_as_current_span("materialize_view.vacuum")
+async def _vacuum(delta_table: deltalake.DeltaTable, logger: FilteringBoundLogger) -> None:
+    """Full vacuum, not the delta-rs 1.x default of lite.
+
+    A killed upsert leaves parquet that was never committed, so it carries no tombstone, and lite
+    vacuum only reclaims tombstoned files. Those orphans would otherwise accumulate forever and
+    inflate every later publish copy and folder-size read.
+
+    The vacuum commits to the delta log, so it can lose a commit race with a concurrent writer. The
+    run's data and watermark are already committed when this runs, and the next run vacuums again,
+    so a conflict here only logs a warning. It must not fail the run and make Temporal redo all the
+    work.
+    """
+    await logger.ainfo("Vacuuming delta table")
+    try:
+        await asyncio.to_thread(
+            delta_table.vacuum,
+            retention_hours=DELTA_TABLE_RETENTION_HOURS,
+            enforce_retention_duration=False,
+            dry_run=False,
+            full=True,
+        )
+    except deltalake.exceptions.CommitFailedError as e:
+        await logger.awarning(f"Skipped the delta table vacuum because of a commit conflict: {e}")
 
 
 KEY_RANGE_ALIAS = "__ph_key_range"
@@ -1376,6 +1422,7 @@ HAS_ROWS_ALIAS = "__ph_has_rows"
 WINDOW_DEADLINE_MARGIN = dt.timedelta(minutes=5)
 FIRST_BUILD_RESUMED_REASON = "first build resumed"
 SINK_STAGING_BATCH_ROWS = 100_000
+FIRST_BUILD_UNFINISHED_REASON = "first build unfinished and windowed materialization is off"
 # HogQL prints a date bound as toDate(), which ClickHouse clamps to 1970-01-01, so a window cannot
 # bound a Date32 or DateTime64 key earlier than that. Such data builds in one query.
 UNIX_EPOCH = dt.datetime(1970, 1, 1, tzinfo=dt.UTC)
@@ -1401,6 +1448,7 @@ class _WindowPlan:
     resumed_first_build: bool
     backfill_until: int | None = None
     backfill_span: int | None = None
+    window_span: int | None = None
 
     @property
     def rebuilds(self) -> bool:
@@ -1577,12 +1625,23 @@ async def _plan_windows(
     state = get_incremental_state(objects.saved_query)
     if plan.incremental:
         return _catch_up_windows(plan.since, state)
-    return await _first_build_windows(objects, hogql_query, config, logger, progress)
+    try:
+        return await _first_build_windows(objects, hogql_query, config, state.window_span, logger, progress)
+    except Exception as error:
+        # A probe that cannot run, for a query shape this planning does not support, must not stop a
+        # build that one query serves. That query reports the query's own error if there is one.
+        await logger.awarning(f"Building in one query: the windows could not be planned: {error}")
+        return None
 
 
 def _catch_up_windows(since: IncrementalKeyValue, state: IncrementalState) -> _WindowPlan | None:
     span: WindowSpan | None
     end: IncrementalKeyValue
+    if state.first_build_in_progress:
+        # The saved watermark is where the unfinished build stopped. The lookback is for an update to a
+        # finished table, and subtracting it here would repeat windows each attempt.
+        saved = deserialize_watermark(state.watermark, state.watermark_type)
+        since = since if saved is None else saved
     if state.first_build_in_progress and state.backfill_until is not None and state.backfill_span is not None:
         span, end = integer_span(state.backfill_span), state.backfill_until
     else:
@@ -1591,6 +1650,7 @@ def _catch_up_windows(since: IncrementalKeyValue, state: IncrementalState) -> _W
             return None
         assert isinstance(since, dt.date)
         end = _shaped_like(since, timezone.now())
+    span = restored_span(span, state.window_span)
     try:
         fits = fits_in_one_window(since, end, span)
     except TypeError:
@@ -1598,7 +1658,12 @@ def _catch_up_windows(since: IncrementalKeyValue, state: IncrementalState) -> _W
     if fits and not state.first_build_in_progress and state.sink_pending_since is None:
         return None
     return _WindowPlan(
-        start=since, end=end, span=span, first_build=False, resumed_first_build=state.first_build_in_progress
+        start=since,
+        end=end,
+        span=span,
+        first_build=False,
+        resumed_first_build=state.first_build_in_progress,
+        window_span=state.window_span,
     )
 
 
@@ -1606,6 +1671,7 @@ async def _first_build_windows(
     objects: MatviewInputObjects,
     hogql_query: str,
     config: IncrementalConfig,
+    saved_span: int | None,
     logger: FilteringBoundLogger,
     progress: _AttemptProgress,
 ) -> _WindowPlan | None:
@@ -1616,10 +1682,12 @@ async def _first_build_windows(
     span = temporal_span_for(sample)
     if span is not None:
         assert isinstance(sample, dt.date)
-        return await _first_temporal_build_windows(objects, hogql_query, key, sample, span, logger, progress)
+        return await _first_temporal_build_windows(
+            objects, hogql_query, key, sample, restored_span(span, saved_span), saved_span, logger, progress
+        )
     if isinstance(sample, bool) or not isinstance(sample, int):
         return None
-    return await _first_integer_build_windows(objects, hogql_query, key, logger, progress)
+    return await _first_integer_build_windows(objects, hogql_query, key, saved_span, logger, progress)
 
 
 async def _first_temporal_build_windows(
@@ -1628,6 +1696,7 @@ async def _first_temporal_build_windows(
     key: str,
     sample: dt.date,
     span: WindowSpan,
+    saved_span: int | None,
     logger: FilteringBoundLogger,
     progress: _AttemptProgress,
 ) -> _WindowPlan | None:
@@ -1640,13 +1709,16 @@ async def _first_temporal_build_windows(
         start = (await _probe_key_range(hogql_query, objects.team, logger, key, progress=progress)).minimum
     if start is None or precedes(start, _shaped_like(start, UNIX_EPOCH)) or fits_in_one_window(start, end, span):
         return None
-    return _WindowPlan(start=start, end=end, span=span, first_build=True, resumed_first_build=False)
+    return _WindowPlan(
+        start=start, end=end, span=span, first_build=True, resumed_first_build=False, window_span=saved_span
+    )
 
 
 async def _first_integer_build_windows(
     objects: MatviewInputObjects,
     hogql_query: str,
     key: str,
+    saved_span: int | None,
     logger: FilteringBoundLogger,
     progress: _AttemptProgress,
 ) -> _WindowPlan | None:
@@ -1656,8 +1728,11 @@ async def _first_integer_build_windows(
         return None
     # The observed maximum is inclusive and window ends are exclusive.
     end = key_max + 1
-    span = initial_span(key_min, end)
-    if span is None or not isinstance(span.size, int) or fits_in_one_window(key_min, end, span):
+    initial = initial_span(key_min, end)
+    if initial is None or not isinstance(initial.size, int):
+        return None
+    span = restored_span(initial, saved_span)
+    if fits_in_one_window(key_min, end, span):
         return None
     return _WindowPlan(
         start=key_min,
@@ -1666,7 +1741,8 @@ async def _first_integer_build_windows(
         first_build=True,
         resumed_first_build=False,
         backfill_until=end,
-        backfill_span=span.size,
+        backfill_span=initial.size,
+        window_span=saved_span,
     )
 
 
@@ -1769,6 +1845,30 @@ async def _write_window(
             tracker.close()
 
 
+def _built_through_by(saved_query: DataWarehouseSavedQuery, job_id: str) -> IncrementalKeyValue | None:
+    """The saved key, when ``job_id`` is the job that moved it there."""
+    state = get_incremental_state(saved_query)
+    if state.progress_job_id != job_id:
+        return None
+    return deserialize_watermark(state.watermark, state.watermark_type)
+
+
+def _no_retry_fixes(error: Exception) -> bool:
+    # Imported here because the workflow module imports this one.
+    from products.data_modeling.backend.temporal.workflows.materialize_view import NON_RETRYABLE_ERRORS
+
+    return type(error).__name__ in NON_RETRYABLE_ERRORS
+
+
+def _keys_repeat_only_within_a_window(config: IncrementalConfig) -> bool:
+    """True when the unique key holds the incremental key.
+
+    Windows cover separate ranges of the incremental key, and both the source filter and the guard
+    on the output column keep every row inside its window, so two rows in different windows always
+    differ in their unique key."""
+    return config.incremental_key in config.unique_key
+
+
 def _seed_unique_keys(
     tracker: UniqueKeyTracker,
     table_uri: str,
@@ -1825,7 +1925,10 @@ async def _materialize_in_windows(
         # Cleared before the delete for the reason _materialize_fully gives.
         await database_sync_to_async_pool(clear_incremental_state)(objects.saved_query)
         await database_sync_to_async_pool(start_first_build)(
-            objects.saved_query, backfill_until=windows.backfill_until, backfill_span=windows.backfill_span
+            objects.saved_query,
+            backfill_until=windows.backfill_until,
+            backfill_span=windows.backfill_span,
+            window_span=windows.window_span,
         )
         s3 = get_s3_client()
         try:
@@ -1838,11 +1941,17 @@ async def _materialize_in_windows(
     target_schema = None if seeding else await _target_schema(table_uri, storage_options)
     # A window that only re-reads the rows at the saved key saves the same key again, which is not
     # progress, so a job counts as moving the build only when the saved key changes.
+    # The saved key only ever moves forward. An update starts below it for the lookback, and a window
+    # that ends there must not save a key below it.
     saved_state = get_incremental_state(objects.saved_query)
-    saved_watermark = deserialize_watermark(saved_state.watermark, saved_state.watermark_type)
+    written.watermark = deserialize_watermark(saved_state.watermark, saved_state.watermark_type)
 
     async def has_rows_between(since: IncrementalKeyValue, until: IncrementalKeyValue) -> bool:
-        return await _has_rows(hogql_query, objects.team, logger, key, since=since, until=until, progress=progress)
+        try:
+            return await _has_rows(hogql_query, objects.team, logger, key, since=since, until=until, progress=progress)
+        except (ClickHouseQueryTimeoutError, TimeoutError) as error:
+            await logger.awarning(f"Could not confirm the range from {since} to {until} is empty: {error}")
+            return True
 
     async def keys_written_below(below: IncrementalKeyValue) -> UniqueKeyTracker:
         tracker = UniqueKeyTracker(config.unique_key)
@@ -1864,13 +1973,17 @@ async def _materialize_in_windows(
             raise
         return tracker
 
-    # A first build checks every key it writes, across all windows, as a build in one query does.
+    # A first build checks every key it writes, across all windows, as a build in one query does,
+    # unless no key can repeat across windows. Then each window checks its own keys.
     build_tracker: UniqueKeyTracker | None = None
-    if windows.resumed_first_build:
-        build_tracker = await keys_written_below(start)
-    elif windows.first_build:
-        build_tracker = UniqueKeyTracker(config.unique_key)
+    if not _keys_repeat_only_within_a_window(config):
+        if windows.resumed_first_build:
+            build_tracker = await keys_written_below(start)
+        elif windows.first_build:
+            build_tracker = UniqueKeyTracker(config.unique_key)
 
+    # A size restored from an earlier attempt was halved there, so the first window keeps it too.
+    just_halved = windows.window_span is not None
     try:
         while True:
             until = None if fits_in_one_window(start, windows.end, span) else advance(start, span.size)
@@ -1906,12 +2019,13 @@ async def _materialize_in_windows(
                 smaller = span.halved()
                 if smaller is None:
                     raise WindowCannotShrinkError(
-                        f"The window {label} did not finish at the smallest window size ({span.size}). "
-                        f"Reduce the rows the query returns for each {key} value, or turn off incremental "
-                        f"materialization for this view."
+                        f"The window from {start} did not finish even at its smallest size ({span.size}), so the "
+                        f"next run will stop here too. Add a filter on {key} or simplify the query."
                     ) from error
                 await logger.awarning(f"Retrying the window {label} with a span of {smaller.size}: {error}")
                 span = smaller
+                just_halved = True
+                await database_sync_to_async_pool(save_window_span)(objects.saved_query, span_value(smaller.size))
                 # Rows a failed window streamed are read again by its retry, so they must not move the
                 # saved watermark past rows the retry has not written yet, nor sit in the key check.
                 written = before
@@ -1928,9 +2042,8 @@ async def _materialize_in_windows(
                     fingerprint=plan.fingerprint,
                     mode=mode,
                     table_uri=table_uri,
-                    progress_job_id=str(objects.job.id) if written.watermark != saved_watermark else None,
+                    progress_job_id=str(objects.job.id),
                 )
-                saved_watermark = written.watermark
             await logger.ainfo(progress.finish_window())
             if seeding:
                 target_schema = await _target_schema(table_uri, storage_options)
@@ -1941,8 +2054,11 @@ async def _materialize_in_windows(
             start = until
             if written.row_count == before.row_count:
                 start = await skip_empty_ranges(has_rows_between, until, span.size, windows.end)
-            if window_seconds < FAST_WINDOW.total_seconds():
+            # The window after a halve keeps the smaller span, so the next window is not straight
+            # back at the size that just timed out.
+            if window_seconds < FAST_WINDOW.total_seconds() and not just_halved:
                 span = span.grown()
+            just_halved = False
     except (DuplicateUniqueKeyError, UniqueKeyCapError):
         # See _materialize_incrementally: a rebuild would fail on the same keys.
         raise
@@ -1955,9 +2071,12 @@ async def _materialize_in_windows(
         if build_tracker is not None:
             build_tracker.close()
 
+    progress.enter("finishing the windows")
+    await database_sync_to_async_pool(finish_windows)(objects.saved_query)
+
     progress.enter("reopening the Delta table")
     delta_table = await _open_delta_table(table_uri, storage_options)
-    if windows.rebuilds or len(delta_table.file_uris()) > INCREMENTAL_COMPACT_FILE_THRESHOLD:
+    if windows.rebuilds or len(delta_table.file_uris()) > COMPACT_FILE_THRESHOLD:
         progress.enter("compacting the Delta table")
         await _compact(delta_table)
     progress.enter("vacuuming the Delta table")
@@ -1968,6 +2087,14 @@ async def _materialize_in_windows(
         empty_parquet_uri = await _write_empty_parquet_for_zero_rows(table_uri, written.schema, logger)
         files = LiveFiles(uris=[empty_parquet_uri], sizes_by_relative_path={})
 
+    row_count = written.row_count
+    if windows.resumed_first_build:
+        # The windows this attempt wrote are only the end of the table, and the table is published
+        # with the count this returns.
+        progress.enter("counting the rows")
+        row_count = await asyncio.to_thread(lambda: delta_table.to_pyarrow_dataset().count_rows())
+        objects.job.rows_materialized = row_count
+        await database_sync_to_async_pool(objects.job.save)()
     # Staged before the state is cleared. A failure while staging leaves the state set, so the next
     # attempt or run stages the same rows again.
     person_property_complete_table_read = False
@@ -1993,7 +2120,7 @@ async def _materialize_in_windows(
             )
             await database_sync_to_async_pool(finish_sink_catch_up)(objects.saved_query)
     return _FullMaterializationResult(
-        row_count=written.row_count,
+        row_count=row_count,
         files=files,
         person_property_complete_table_read=person_property_complete_table_read,
     )
@@ -2037,37 +2164,6 @@ async def _stage_table_for_sinks(
         batch_index += 1
         await cdp_sink.stage(batch)
     return complete
-
-
-@tracer.start_as_current_span("materialize_view.compact")
-async def _compact(delta_table: deltalake.DeltaTable) -> None:
-    await asyncio.to_thread(delta_table.optimize.compact)
-
-
-@tracer.start_as_current_span("materialize_view.vacuum")
-async def _vacuum(delta_table: deltalake.DeltaTable, logger: FilteringBoundLogger) -> None:
-    """Full vacuum, not the delta-rs 1.x default of lite.
-
-    A killed upsert leaves parquet that was never committed, so it carries no tombstone, and lite
-    vacuum only reclaims tombstoned files. Those orphans would otherwise accumulate forever and
-    inflate every later publish copy and folder-size read.
-
-    The vacuum commits to the delta log, so it can lose a commit race with a concurrent writer. The
-    run's data and watermark are already committed when this runs, and the next run vacuums again,
-    so a conflict here only logs a warning. It must not fail the run and make Temporal redo all the
-    work.
-    """
-    await logger.ainfo("Vacuuming delta table")
-    try:
-        await asyncio.to_thread(
-            delta_table.vacuum,
-            retention_hours=DELTA_TABLE_RETENTION_HOURS,
-            enforce_retention_duration=False,
-            dry_run=False,
-            full=True,
-        )
-    except deltalake.exceptions.CommitFailedError as e:
-        await logger.awarning(f"Skipped the delta table vacuum because of a commit conflict: {e}")
 
 
 @dataclasses.dataclass(frozen=True, kw_only=True, slots=True)
@@ -2203,24 +2299,49 @@ async def materialize_view_activity(inputs: MaterializeViewInputs) -> Materializ
                         person_property_sink=person_property_sink,
                         progress=progress,
                     )
+                    if windows is None and plan.incremental:
+                        unfinished = get_incremental_state(objects.saved_query).first_build_in_progress
+                        if unfinished:
+                            plan = dataclasses.replace(
+                                plan, incremental=False, reason=FIRST_BUILD_UNFINISHED_REASON, since=None
+                            )
+                            objects.job.run_mode = DataModelingJob.RunMode.FULL_REFRESH
+                            objects.job.full_refresh_reason = FIRST_BUILD_UNFINISHED_REASON
+                            await database_sync_to_async_pool(objects.job.save)()
                     if windows is not None and windows.resumed_first_build:
                         objects.job.run_mode = DataModelingJob.RunMode.FULL_REFRESH
                         objects.job.full_refresh_reason = FIRST_BUILD_RESUMED_REASON
                         await database_sync_to_async_pool(objects.job.save)()
                     if windows is not None:
-                        windowed = await _materialize_in_windows(
-                            objects,
-                            plan,
-                            windows,
-                            hogql_query,
-                            table_uri,
-                            storage_options,
-                            logger,
-                            cdp_sink,
-                            person_property_sink,
-                            person_property_staging_cleared,
-                            progress=progress,
-                        )
+                        try:
+                            windowed = await _materialize_in_windows(
+                                objects,
+                                plan,
+                                windows,
+                                hogql_query,
+                                table_uri,
+                                storage_options,
+                                logger,
+                                cdp_sink,
+                                person_property_sink,
+                                person_property_staging_cleared,
+                                progress=progress,
+                            )
+                        except Exception as error:
+                            if not _no_retry_fixes(error):
+                                raise
+                            # The next run stops at the same error, so the windows this job wrote do not
+                            # make it partly done, and its failure counts toward suspension. The error
+                            # still says how far the build got.
+                            through = _built_through_by(objects.saved_query, str(objects.job.id))
+                            await database_sync_to_async_pool(forget_progress_by)(
+                                objects.saved_query, str(objects.job.id)
+                            )
+                            if through is not None and isinstance(
+                                error, DuplicateUniqueKeyError | WindowCannotShrinkError
+                            ):
+                                raise type(error)(built_through_error(through, str(error))) from error
+                            raise
                         row_count = windowed.row_count
                         files = windowed.files
                         person_property_complete_table_read = windowed.person_property_complete_table_read

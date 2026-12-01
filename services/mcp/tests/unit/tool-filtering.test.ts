@@ -1187,6 +1187,7 @@ describe('Tool Filtering - Feature Flags', () => {
             'error-tracking-issue-tags',
             'inbox-plan-edits-mcp',
             'scout-send-message',
+            'inbox-slack-channel-scouts',
         ]
         expect(allFlags).toEqual(expect.arrayContaining(branchFlags))
         // The flags branches add are asserted on the line above and held out of the list and

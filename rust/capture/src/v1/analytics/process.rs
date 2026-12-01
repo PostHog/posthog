@@ -17,7 +17,9 @@ use super::constants::{
     DETAIL_PERSON_PROCESSING_DISABLED, FUTURE_EVENT_HOURS_CUTOFF_MS, ILLEGAL_DISTINCT_IDS,
 };
 use super::response::BatchResponse;
-use super::types::{Batch, Event, EventResult, OptionKeys, Options, ValidatedEvent, WrappedEvent};
+use super::types::{
+    Batch, Event, EventResult, GatewayProvenance, OptionKeys, Options, ValidatedEvent, WrappedEvent,
+};
 use crate::event_restrictions::{EventContext, EventRestrictionService};
 use crate::events::ai_byte_limit::charge_ai_bytes;
 use crate::global_rate_limiter::{GlobalRateLimitKey, GlobalRateLimiter};
@@ -267,7 +269,8 @@ fn apply_gateway_provenance(state: &router::State, context: &Context, events: &m
     let now = context.server_received_at;
 
     for ev in events.iter_mut() {
-        if ev.result != EventResult::Ok || !ev.event.event.starts_with("$ai_") {
+        // Any published `$ai_*` event without a result keeps a forged marker.
+        if !ev.should_publish() || !ev.event.event.starts_with("$ai_") {
             continue;
         }
 
@@ -287,6 +290,23 @@ fn apply_gateway_provenance(state: &router::State, context: &Context, events: &m
         // Trust needs a non-empty request_id — billing dedups exemptions by it.
         let request_id = sig.map(|s| s.request_id.as_str()).unwrap_or_default();
         let trusted = outcome == gp::Provenance::Verified && !request_id.is_empty();
+
+        // Ingestion stamps or strips `$ai_gateway*` from this result. Unverified events
+        // need it too, or a forged `$ai_gateway_verified` survives.
+        if state.capture_v1_gateway_provenance_in_options {
+            ev.is_gateway_verified = trusted;
+            ev.gateway_provenance = Some(if trusted {
+                GatewayProvenance::Verified
+            } else {
+                GatewayProvenance::Unverified
+            });
+            if trusted {
+                metrics::counter!(gp::PROVENANCE_METRIC, "reason" => "verified").increment(1);
+            } else if outcome == gp::Provenance::Stale {
+                metrics::counter!(gp::PROVENANCE_METRIC, "reason" => "stale").increment(1);
+            }
+            continue;
+        }
 
         if trusted {
             match gp::stamp_verified_raw(&ev.event.properties, request_id) {
@@ -3728,6 +3748,130 @@ mod tests {
 
     fn ai_event(distinct_id: &str, properties: &str) -> WrappedEvent {
         wrapped_event("$ai_generation", distinct_id).with_properties(properties)
+    }
+
+    #[rstest]
+    #[case::signed(
+        GW_SECRET,
+        Some("req-1"),
+        "user-1",
+        0,
+        Some(GatewayProvenance::Verified)
+    )]
+    #[case::signed_without_request_id(
+        GW_SECRET,
+        Some(""),
+        "user-1",
+        0,
+        Some(GatewayProvenance::Unverified)
+    )]
+    #[case::unsigned(GW_SECRET, None, "user-1", 0, Some(GatewayProvenance::Unverified))]
+    #[case::stale(
+        GW_SECRET,
+        Some("req-1"),
+        "user-1",
+        600,
+        Some(GatewayProvenance::Unverified)
+    )]
+    #[case::signed_for_another_user(
+        GW_SECRET,
+        Some("req-1"),
+        "user-2",
+        0,
+        Some(GatewayProvenance::Unverified)
+    )]
+    #[case::no_secret_configured(
+        "",
+        Some("req-1"),
+        "user-1",
+        0,
+        Some(GatewayProvenance::Unverified)
+    )]
+    #[tokio::test]
+    async fn gateway_provenance_in_options_leaves_the_properties_untouched(
+        #[case] secret: &str,
+        #[case] request_id: Option<&str>,
+        #[case] event_distinct_id: &str,
+        #[case] signed_secs_ago: i64,
+        #[case] expected: Option<GatewayProvenance>,
+    ) {
+        let token = "phc_test_token";
+        let now = Utc::now();
+        let state = TestStateBuilder::new()
+            .with_ai_gateway_signing_secret(secret)
+            .with_gateway_provenance_in_options()
+            .build()
+            .state;
+        let sig = request_id.map(|request_id| {
+            let signed_at = (now - chrono::Duration::seconds(signed_secs_ago)).to_rfc3339();
+            GatewaySignature {
+                signature: sign_for_test(
+                    GW_SECRET.as_bytes(),
+                    token,
+                    "user-1",
+                    request_id,
+                    &signed_at,
+                ),
+                signed_at,
+                request_id: request_id.to_string(),
+            }
+        });
+        let ctx = gateway_context(token, now, sig);
+        let properties = r#"{"$ai_gateway_verified": true, "$ai_gateway_request_id": "client", "$ai_model": "claude"}"#;
+
+        let mut events = vec![ai_event(event_distinct_id, properties)];
+        apply_gateway_provenance(&state, &ctx, &mut events);
+
+        assert_eq!(events[0].gateway_provenance, expected);
+        assert_eq!(
+            events[0].is_gateway_verified,
+            expected == Some(GatewayProvenance::Verified)
+        );
+        assert_eq!(events[0].event.properties.get(), properties);
+        assert_eq!(events[0].result, EventResult::Ok);
+    }
+
+    #[rstest]
+    #[case::ok(EventResult::Ok, Some(GatewayProvenance::Unverified))]
+    #[case::warning(EventResult::Warning, Some(GatewayProvenance::Unverified))]
+    #[case::dropped(EventResult::Drop, None)]
+    #[tokio::test]
+    async fn gateway_provenance_covers_every_published_event(
+        #[case] result: EventResult,
+        #[case] expected: Option<GatewayProvenance>,
+    ) {
+        let state = TestStateBuilder::new()
+            .with_ai_gateway_signing_secret(GW_SECRET)
+            .with_gateway_provenance_in_options()
+            .build()
+            .state;
+        let ctx = gateway_context("phc_test_token", Utc::now(), None);
+        let mut event = ai_event("user-1", r#"{"$ai_gateway_verified": true}"#);
+        event.result = result;
+
+        let mut events = vec![event];
+        apply_gateway_provenance(&state, &ctx, &mut events);
+
+        assert_eq!(events[0].gateway_provenance, expected);
+    }
+
+    #[tokio::test]
+    async fn gateway_provenance_in_options_skips_non_ai_events() {
+        let token = "phc_test_token";
+        let now = Utc::now();
+        let state = TestStateBuilder::new()
+            .with_ai_gateway_signing_secret(GW_SECRET)
+            .with_gateway_provenance_in_options()
+            .build()
+            .state;
+        let ctx = gateway_context(token, now, None);
+
+        let mut events =
+            vec![wrapped_event("$pageview", "user-1").with_properties(r#"{"$ai_gateway": true}"#)];
+        apply_gateway_provenance(&state, &ctx, &mut events);
+
+        assert_eq!(events[0].gateway_provenance, None);
+        assert_eq!(events[0].event.properties.get(), r#"{"$ai_gateway": true}"#);
     }
 
     #[tokio::test]

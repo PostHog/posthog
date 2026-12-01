@@ -45,6 +45,9 @@ The run is a Tasks sandbox, but the PostHog Desktop entitlement and usage rules 
 
 Training never ends, but exploration comes first.
 The daily sweep starts research runs on scoring days until a run fails to promote a better model or 5 research runs have run, then one run every `research_interval_days` after the latest run (`backend/training/schedule.py`).
+Repeated failed research runs back the schedule off: from the second failed run in a row, each failure doubles the gap to the next scheduled run (one day in explore, `research_interval_days` in maintain), up to `FAILED_RUN_BACKOFF_MAX_DAYS` (28).
+A completed run of any kind, a manual run included, ends the backoff. Rescue runs that fail do not count, and the backoff never refuses a manual run.
+The pipeline API returns `research_backoff_failed_runs` next to `next_research_at`, so a person can see why the next run is late.
 Each run takes `iterations_per_run` iterations, and records why it started in `kickoff_reason`.
 Per-project limits in `backend/limits.py` bound every sandbox run, however it starts (sweep, UI, API or MCP).
 A project starts at most `max_training_runs_per_day` sandbox runs (default 3) in a rolling window of 22 hours (`TRAINING_RUN_WINDOW`), across all its pipelines, and no run gets more than `max_iterations_per_run` iterations (default 10).

@@ -43,15 +43,26 @@ class WindowSpan(Generic[Size]):
     maximum: Size
 
     def halved(self) -> Optional["WindowSpan[Size]"]:
-        """None at the minimum. The halved size is also the new maximum, so a window never grows
-        back to a size that already failed."""
+        """None at the minimum. The maximum stays, so later windows can grow again once they finish fast."""
         if self.size <= self.minimum:
             return None
-        smaller = max(self.size // 2, self.minimum)
-        return dataclasses.replace(self, size=smaller, maximum=smaller)
+        return dataclasses.replace(self, size=max(self.size // 2, self.minimum))
 
     def grown(self) -> "WindowSpan[Size]":
         return dataclasses.replace(self, size=min(self.size * 2, self.maximum))
+
+
+def restored_span(span: WindowSpan, saved: Optional[int]) -> WindowSpan:
+    """``span`` at the size an earlier attempt halved it to. The maximum stays, so windows that finish
+    fast can grow again, as they do after a halve within one attempt."""
+    if saved is None:
+        return span
+    size = timedelta(seconds=saved) if isinstance(span.size, timedelta) else saved
+    return dataclasses.replace(span, size=max(min(size, span.size), span.minimum))
+
+
+def span_value(size: SpanSize) -> int:
+    return int(size.total_seconds()) if isinstance(size, timedelta) else size
 
 
 def advance(key: IncrementalKeyValue, step: SpanSize) -> IncrementalKeyValue:

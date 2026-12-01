@@ -22,7 +22,7 @@ Read `products/dashboards_v2/.agents/composing.md` ("Your own component in a til
 
 ## Migrate a component
 
-1. **Find or create the product's package.** One per product, in that product's own folder, such as `products/web_analytics/frontend/dashboard/webAnalyticsContents.ts` (use `/placing-product-frontend-code` when unsure).
+1. **Find or create the product's package.** One per product, in that product's own folder, such as `products/<name>/frontend/dashboard/<name>Contents.ts` (use `/placing-product-frontend-code` when unsure).
    The namespace is the product's name in kebab case. It is saved in every document that uses the content, so pick it once and never rename it.
 2. **Add the content with a short name.**
 
