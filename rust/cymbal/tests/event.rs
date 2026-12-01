@@ -816,12 +816,28 @@ fn retry_code(result: &JsonValue) -> Option<&str> {
 }
 
 #[sqlx::test(migrations = "./tests/test_migrations")]
-async fn enforced_slots_shed_new_fingerprints_on_the_main_lane_and_wait_on_overflow(db: PgPool) {
-    let events: Vec<AnyEvent> = (0..4)
-        .map(|i| make_event(vec![make_exception(&format!("FloodError{i}"), "new value")]))
-        .collect();
-
-    for (lane, sheds) in [("redirect", true), ("consume", false)] {
+async fn enforced_slots_shed_new_fingerprints_on_the_main_lane_and_on_overflow_past_the_wait(
+    db: PgPool,
+) {
+    // A 1 ms wait has run out before Linking starts, so every overflow call that has to wait is
+    // shed.
+    for (case, (lane, overflow_wait_ms, sheds)) in [
+        ("redirect", 30_000, true),
+        ("consume", 30_000, false),
+        ("consume", 1, true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        // A fingerprint that an earlier case created takes no slot, so each case gets new ones.
+        let events: Vec<AnyEvent> = (0..4)
+            .map(|i| {
+                make_event(vec![make_exception(
+                    &format!("FloodError{case}-{i}"),
+                    "new value",
+                )])
+            })
+            .collect();
         let ctx = utils::build_context(
             db.clone(),
             STORAGE_BUCKET.to_string(),
@@ -829,6 +845,7 @@ async fn enforced_slots_shed_new_fingerprints_on_the_main_lane_and_wait_on_overf
             |config| {
                 config.team_db_slots_mode = "enforce".to_string();
                 config.team_db_slots = 1;
+                config.team_db_slots_overflow_wait_ms = overflow_wait_ms;
             },
         )
         .await;
@@ -854,7 +871,6 @@ async fn enforced_slots_shed_new_fingerprints_on_the_main_lane_and_wait_on_overf
 }
 
 #[sqlx::test(migrations = "./tests/test_migrations")]
-#[ignore = "races a real Postgres pool against a wall-clock budget"]
 async fn an_enforcing_budget_sheds_events_still_waiting_for_a_connection(
     _: PgPoolOptions,
     connect: PgConnectOptions,

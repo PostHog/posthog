@@ -92,7 +92,7 @@ Pods do not share the count, so a team whose events reach N pods can hold N time
 
 When a team goes over its limit, it is hot for a window.
 The exceptions that arrive for a hot team in that window are counted.
-In enforce mode, a main-lane call that finds its team at the limit is refused as `retry` / `team_busy`, and the main-lane exceptions of a hot team are shed before resolution. An overflow-lane call at the limit waits for a slot. Cymbal reads the lane from the `x-cymbal-overflow-mode` header (`redirect` is the main lane, `consume` is the overflow lane), and only for a caller that takes per-item results. A request with no lane is never capped.
+In enforce mode, a main-lane call that finds its team at the limit is refused as `retry` / `team_busy`, and the main-lane exceptions of a hot team are shed before resolution. An overflow-lane call at the limit waits for a slot, up to the overflow wait after its batch started, and is refused as `retry` / `team_busy` when the wait runs out. Cymbal reads the lane from the `x-cymbal-overflow-mode` header (`redirect` is the main lane, `consume` is the overflow lane), and only for a caller that takes per-item results. A request with no lane is never capped.
 A warning log names the team, at most once a minute for each team.
 
 | Variable | Default | Effect |
@@ -101,10 +101,11 @@ A warning log names the team, at most once a minute for each team.
 | `CYMBAL_TEAM_DB_SLOTS` | `8` | The limit for each team on each pod. It must be at least 1. |
 | `CYMBAL_TEAM_DB_SLOTS_OVERRIDES` | empty | Comma-separated `team_id:limit` pairs that replace the limit for those teams. A malformed or duplicate entry stops startup. |
 | `CYMBAL_TEAM_HOT_WINDOW_SECS` | `10` | How long a team stays hot after it goes over its limit. |
+| `CYMBAL_TEAM_DB_SLOTS_OVERFLOW_WAIT_MS` | `30000` | How long after its batch starts an overflow-lane call can wait for a slot. Keep it below the consumer's Cymbal timeout, so a waiting request returns before the consumer resends its events one at a time. It must be at least 1. |
 
 | Metric | Records |
 | --- | --- |
-| `cymbal_team_db_slots_calls_total` | slot calls, by `outcome`: `within`, `over_limit`, `refused` or `waited` |
+| `cymbal_team_db_slots_calls_total` | slot calls, by `outcome`: `within`, `over_limit`, `refused`, `waited` or `wait_expired`. A call that waits is counted when the wait ends. |
 | `cymbal_shed_events_total` | events given back as `retry`, by `stage` and `code` (`team_busy` or `deadline_exceeded`) |
 | `cymbal_team_db_slots_in_flight` | the team's count when a call takes a slot |
 | `cymbal_team_db_slots_hot_events_total` | exceptions that arrive for a hot team, by `team_id`. Only hot teams get a series, up to 50 teams per pod. Later hot teams share `team_id="other"`. |

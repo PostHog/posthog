@@ -6,7 +6,11 @@ use crate::{
     app_context::AppContext,
     error::{EventError, UnhandledError},
     metric_consts::EXCEPTION_PROCESSING_PIPELINE,
-    modes::processing::{batch_budget::BatchBudget, lane::Lane, team_db_slots::ConnectionLimits},
+    modes::processing::{
+        batch_budget::BatchBudget,
+        lane::Lane,
+        team_db_slots::{ConnectionLimits, TeamDbSlots},
+    },
     stages::{
         adaptive_ingestion::AdaptiveIngestionStage,
         alerting::AlertingStage,
@@ -72,6 +76,10 @@ impl Stage for ExceptionEventPipeline {
         let limits = ConnectionLimits {
             lane: self.lane,
             deadline: budget.shed_deadline(),
+            slot_wait_deadline: ctx
+                .team_db_slots
+                .as_deref()
+                .map(TeamDbSlots::slot_wait_deadline),
         };
 
         // Resolve stack traces and the event-level release

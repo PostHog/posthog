@@ -168,7 +168,7 @@ pub async fn acquire_before<T>(
 
 /// `timeout_at` polls the future once before it checks the timer, so a future that is ready at
 /// once would still run after the deadline. Checking first keeps a spent budget from starting work.
-async fn finish_before<F: Future>(deadline: Instant, work: F) -> Option<F::Output> {
+pub async fn finish_before<F: Future>(deadline: Instant, work: F) -> Option<F::Output> {
     if is_spent(Some(deadline), now()) {
         return None;
     }
@@ -196,7 +196,7 @@ pub fn record_linked_event(deadline: Option<Instant>) {
 }
 
 // Reads the clock that `timeout_at` waits on, so a deadline check and the timer always agree.
-fn now() -> Instant {
+pub fn now() -> Instant {
     tokio::time::Instant::now().into_std()
 }
 
