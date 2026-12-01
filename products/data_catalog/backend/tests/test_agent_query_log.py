@@ -13,15 +13,17 @@ from posthog.models.oauth import OAuthApplication
 from posthog.temporal.oauth import SIGNALS_APP_CLIENT_ID_DEV
 
 from products.data_catalog.backend.logic.agent_query_log import (
+    MAX_AGENT_WINDOW,
     AgentQueriesTruncated,
-    AgentRun,
+    AgentWindowTooLong,
     fetch_agent_runs,
     scout_client_names,
 )
 from products.data_catalog.backend.logic.usage_proposed_metrics import ForeignTeamIds
 
-# The archive table is not cleared between tests, so this test reads a day of its own.
+# The archive table is not cleared between tests, so each test reads a day of its own.
 AT = datetime(2026, 9, 14, 12, 0, tzinfo=UTC)
+TRUNCATION_AT = AT + timedelta(days=7)
 REVENUE = "SELECT sum(properties.amount) FROM events WHERE event = 'purchase'"
 ERRORS = "SELECT count() FROM events WHERE event = '$exception'"
 SCOUT_CLIENT = "Invented scout app"
@@ -84,19 +86,13 @@ class TestFetchAgentRuns(ClickhouseTestMixin, BaseTest):
             ]
         )
 
-        def read() -> list[AgentRun]:
-            return fetch_agent_runs(
-                team=self.team,
-                window_start=AT - timedelta(days=1),
-                window_end=AT + timedelta(days=1),
-                excluded_client_names=[SCOUT_CLIENT],
-                team_ids=(self.team.id, environment_id),
-            )
-
-        runs = read()
-        with patch("products.data_catalog.backend.logic.agent_query_log.MAX_AGENT_ROWS", 3):
-            with self.assertRaises(AgentQueriesTruncated):
-                read()
+        runs = fetch_agent_runs(
+            team=self.team,
+            window_start=AT - timedelta(days=1),
+            window_end=AT + timedelta(days=1),
+            excluded_client_names=[SCOUT_CLIENT],
+            team_ids=(self.team.id, environment_id),
+        )
 
         assert sorted((run.query.trace_id, run.query.sql, run.query.distinct_id, run.runs) for run in runs) == [
             ("conversation-1", ERRORS, self.user.distinct_id, 2),
@@ -107,18 +103,39 @@ class TestFetchAgentRuns(ClickhouseTestMixin, BaseTest):
             ("session-2", ERRORS, self.user.distinct_id, 1),
         ]
 
+    @parameterized.expand([("rows", "MAX_AGENT_ROWS", 3), ("bytes", "_MAX_RESULT_BYTES", 100)])
+    def test_a_read_past_a_cap_raises_one_error(self, _name: str, cap: str, value: int) -> None:
+        self._insert([{"sql": REVENUE, "at": TRUNCATION_AT, "tags": {"mcp_session_id": f"s{n}"}} for n in range(4)])
+
+        with patch(f"products.data_catalog.backend.logic.agent_query_log.{cap}", value):
+            with self.assertRaises(AgentQueriesTruncated):
+                fetch_agent_runs(
+                    team=self.team,
+                    window_start=TRUNCATION_AT - timedelta(days=1),
+                    window_end=TRUNCATION_AT + timedelta(days=1),
+                    excluded_client_names=[],
+                )
+
 
 class TestAgentReadInputs(BaseTest):
-    def test_a_team_id_outside_the_project_raises_before_the_query(self) -> None:
+    @parameterized.expand(
+        [
+            ("team_outside_the_project", True, timedelta(days=2), ForeignTeamIds),
+            ("window_past_the_tag_lifetime", False, MAX_AGENT_WINDOW + timedelta(days=1), AgentWindowTooLong),
+        ]
+    )
+    def test_a_bad_input_raises_before_the_query(
+        self, _name: str, foreign_team: bool, window: timedelta, error: type[Exception]
+    ) -> None:
         other = Team.objects.create(organization=Organization.objects.create(name="Other"), name="Other")
 
-        with self.assertRaises(ForeignTeamIds):
+        with self.assertRaises(error):
             fetch_agent_runs(
                 team=self.team,
-                window_start=AT - timedelta(days=1),
-                window_end=AT + timedelta(days=1),
+                window_start=AT - window,
+                window_end=AT,
                 excluded_client_names=[],
-                team_ids=(self.team.id, other.id),
+                team_ids=(self.team.id, other.id) if foreign_team else None,
             )
 
     @parameterized.expand(
