@@ -51,7 +51,7 @@ export const AI_TASK_BUILT_IN_RESULTS = [
 ]
 const BUILT_IN_RESULT_PATHS = new Set(AI_TASK_BUILT_IN_RESULTS.map((result) => result.result_path))
 // The final message is text, so a saved path into it, such as `final_message.dates`, never reads a value.
-const READS_INTO_FINAL_MESSAGE = /^(final_message|\[["']final_message["']\])[.[]/
+const READS_INTO_FINAL_MESSAGE = /^(final_message|\[["']final_message["']\])(\.|\[["'])/
 const CANONICAL_FIELD = /^output\.([A-Za-z_][A-Za-z0-9_]*)$/
 // The tasks API refuses any other agent field name, and more than MAX_AGENT_FIELDS fields.
 const AGENT_FIELD_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/
@@ -75,10 +75,7 @@ function isFieldInUse(field: string, rows: OutputMapping[], exceptIndex: number)
 // One key per row: the agent returns a field named after the variable it fills. A saved `final_message.<x>`
 // row asks the agent for its key instead; every other saved row stays as it is.
 function toKeyRows(mappings: OutputMapping[], takenKeys: Set<string>): OutputMapping[] {
-    // A spread row writes `<key>_<property>` variables, never `<key>` itself.
-    const keys = new Set(
-        mappings.filter((m) => !READS_INTO_FINAL_MESSAGE.test(m.result_path) && !m.spread).map((m) => m.key)
-    )
+    const keys = new Set(mappings.filter((m) => !READS_INTO_FINAL_MESSAGE.test(m.result_path)).map((m) => m.key))
     const fields = new Set(mappings.flatMap((m) => CANONICAL_FIELD.exec(m.result_path)?.slice(1, 2) ?? []))
     const rows = mappings.flatMap((mapping) => {
         if (!READS_INTO_FINAL_MESSAGE.test(mapping.result_path)) {
@@ -101,10 +98,8 @@ function toKeyRows(mappings: OutputMapping[], takenKeys: Set<string>): OutputMap
         return [{ key: mapping.key, result_path: `output.${mapping.key}` }]
     })
     const taken = new Set([...takenKeys, ...rows.map((row) => row.key)])
-    // A mapping of the whole result already carries the built-in results, and a second copy would crowd the variable budget.
-    const keepsWholeResult = rows.some((row) => row.key && !row.result_path)
     for (const builtIn of AI_TASK_BUILT_IN_RESULTS) {
-        if (!keepsWholeResult && !rows.some((row) => row.result_path === builtIn.result_path)) {
+        if (!rows.some((row) => row.result_path === builtIn.result_path)) {
             let key = builtIn.key
             for (let n = 2; taken.has(key); n++) {
                 key = `${builtIn.key}_${n}`

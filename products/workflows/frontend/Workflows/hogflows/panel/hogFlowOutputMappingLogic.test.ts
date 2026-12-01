@@ -649,13 +649,16 @@ describe('hogFlowOutputMappingLogic', () => {
                 expect(wfLogic.values.workflow.variables).toEqual(variables)
             })
 
-            it('adds no built-in rows next to a mapping of the whole result', async () => {
-                await openAiTask(
-                    [{ key: 'task', result_path: '' }],
-                    [{ key: 'task', label: 'task', type: 'json', default: '' }]
-                )
+            it('adds the built-in rows next to the whole-result mapping a new step starts with', async () => {
+                await openAiTask({ key: 'task', result_path: null }, [
+                    { key: 'task', label: 'Task', type: 'json', default: '' },
+                ])
 
-                expect(savedRows()).toEqual([{ key: 'task', result_path: '' }])
+                expect(savedRows()).toEqual([
+                    { key: 'task', result_path: null },
+                    { key: 'final_message', result_path: 'final_message' },
+                    { key: 'pr_urls', result_path: 'pr_urls' },
+                ])
             })
 
             it('converts final message rows only up to the 20 fields the tasks API accepts', async () => {
@@ -696,6 +699,7 @@ describe('hogFlowOutputMappingLogic', () => {
                     { key: 'report_score', result_path: 'output.details.score' },
                     { key: 'details', result_path: 'final_message.details' },
                     { key: 'deep', result_path: 'output.meta.score' },
+                    { key: 'first_letter', result_path: 'final_message[0]' },
                     { key: 'headline', result_path: 'output.head', spread: true },
                     { key: 'task_final_message', result_path: 'final_message' },
                 ]
@@ -727,7 +731,6 @@ describe('hogFlowOutputMappingLogic', () => {
                     { key: 'period', result_path: 'output.period' },
                     { key: 'notes', result_path: 'output.notes' },
                     { key: 'meta', result_path: 'output.meta' },
-                    { key: 'headline', result_path: 'output.headline' },
                     ...untouched,
                     { key: 'pr_urls_3', result_path: 'pr_urls' },
                 ])
