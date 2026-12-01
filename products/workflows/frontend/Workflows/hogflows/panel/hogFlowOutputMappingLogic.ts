@@ -86,26 +86,31 @@ function toKeyRows(mappings: OutputMapping[], takenKeys: Set<string>): OutputMap
         return READS_INTO_FINAL_MESSAGE.test(m.result_path) || (!!nested && !fields.has(nested))
     }
     const keys = new Set(mappings.filter((m) => !suppliesNothing(m)).map((m) => m.key))
-    const rows = mappings.flatMap((mapping) => {
-        if (!READS_INTO_FINAL_MESSAGE.test(mapping.result_path)) {
-            return [mapping]
-        }
-        // The row never stored a value, so another row that writes its variable keeps it.
-        if (keys.has(mapping.key)) {
-            return []
-        }
-        if (
-            !AGENT_FIELD_NAME.test(mapping.key) ||
-            RESERVED_AGENT_FIELD_NAMES.has(mapping.key) ||
-            fields.has(mapping.key) ||
-            fields.size >= MAX_AGENT_FIELDS
-        ) {
-            return [mapping]
-        }
-        keys.add(mapping.key)
-        fields.add(mapping.key)
-        return [{ key: mapping.key, result_path: `output.${mapping.key}` }]
-    })
+    const converted = new Set<string>()
+    const rows = mappings
+        .flatMap((mapping) => {
+            if (!READS_INTO_FINAL_MESSAGE.test(mapping.result_path)) {
+                return [mapping]
+            }
+            // The row never stored a value, so another row that writes its variable keeps it.
+            if (keys.has(mapping.key)) {
+                return []
+            }
+            if (
+                !AGENT_FIELD_NAME.test(mapping.key) ||
+                RESERVED_AGENT_FIELD_NAMES.has(mapping.key) ||
+                fields.has(mapping.key) ||
+                fields.size >= MAX_AGENT_FIELDS
+            ) {
+                return [mapping]
+            }
+            keys.add(mapping.key)
+            fields.add(mapping.key)
+            converted.add(mapping.key)
+            return [{ key: mapping.key, result_path: `output.${mapping.key}` }]
+        })
+        // The engine stores rows in order, so a row that supplies nothing would overwrite the converted value.
+        .filter((row) => !(converted.has(row.key) && suppliesNothing(row)))
     const taken = new Set([...takenKeys, ...rows.map((row) => row.key)])
     for (const builtIn of AI_TASK_BUILT_IN_RESULTS) {
         if (!rows.some((row) => row.result_path === builtIn.result_path)) {
