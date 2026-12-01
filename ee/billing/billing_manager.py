@@ -507,6 +507,43 @@ _ORGANIZATION_FIELDS_BESIDES_FEATURES = [
     if not field.primary_key and field.name != "available_product_features"
 ]
 
+# The fields a billing status sets. Other code owns the rest, such as is_active and enforce_2fa.
+_BILLING_STATUS_FIELDS = frozenset(
+    {
+        "customer_id",
+        "usage",
+        "available_product_features",
+        "never_drop_data",
+        "has_active_subscription",
+        "customer_trust_scores",
+    }
+)
+_ORGANIZATION_FIELDS_BESIDES_BILLING_STATUS = [
+    field.attname
+    for field in Organization._meta.concrete_fields
+    if not field.primary_key and field.name not in _BILLING_STATUS_FIELDS
+]
+
+
+def _save_billing_status_fields(
+    organization: Organization,
+    modified_fields: set[str],
+    checkpoints: list[OrganizationEntitlementAppliedState],
+    *,
+    reload_other_fields: bool,
+) -> None:
+    if reload_other_fields:
+        # The caller loaded this instance before the billing request. The save hooks and the quota
+        # check read fields such as is_active, so they must see a change made during the request.
+        organization.refresh_from_db(using="default", fields=_ORGANIZATION_FIELDS_BESIDES_BILLING_STATUS)
+    if not modified_fields:
+        return
+    with transaction.atomic(using="default"):
+        # A full save would still write back a field that another request changes after the reload.
+        organization.save(using="default", update_fields=[*sorted(modified_fields), "updated_at"])
+        if checkpoints:
+            OrganizationEntitlementAppliedState.objects.using("default").bulk_create(checkpoints, ignore_conflicts=True)
+
 
 class BillingManager:
     license: License | None
@@ -924,7 +961,7 @@ class BillingManager:
             )
             return organization
 
-        org_modified = False
+        modified_fields: set[str] = set()
 
         data = billing_status["customer"]
         available_product_features = data.get("available_product_features", None)
@@ -934,7 +971,7 @@ class BillingManager:
 
         if data.get("customer_id") and organization.customer_id != data["customer_id"]:
             organization.customer_id = data["customer_id"]
-            org_modified = True
+            modified_fields.add("customer_id")
 
         # Billing's word on whether a partner pays decides the billing lock once customer_id is set.
         if "paid_by_partner" in data:
@@ -983,7 +1020,7 @@ class BillingManager:
                     cast(dict, organization.usage).pop(key, None)
 
             if usage_changed:
-                org_modified = True
+                modified_fields.add("usage")
 
             should_update_org_billing_quotas = usage_changed or had_quota_limiting_markers
 
@@ -1007,12 +1044,12 @@ class BillingManager:
             previous_standard_retention = has_standard_retention(organization)
             organization.available_product_features = data["available_product_features"]
             events_retention_changed = organization_events_retention_months(organization) != previous_retention_months
-            org_modified = True
+            modified_fields.add("available_product_features")
 
         never_drop_data = cast(bool | None, data.get("never_drop_data"))
         if never_drop_data != organization.never_drop_data:
             organization.never_drop_data = never_drop_data
-            org_modified = True
+            modified_fields.add("never_drop_data")
 
         # A missing key (partial or error-path response) must not reset a known value to unknown.
         if "has_active_subscription" in data:
@@ -1023,7 +1060,7 @@ class BillingManager:
                 has_active_subscription = True
             if has_active_subscription != organization.has_active_subscription:
                 organization.has_active_subscription = has_active_subscription
-                org_modified = True
+                modified_fields.add("has_active_subscription")
 
         customer_trust_scores = data.get("customer_trust_scores", {})
 
@@ -1049,14 +1086,15 @@ class BillingManager:
             }
             if updated_customer_trust_scores != current_customer_trust_scores:
                 organization.customer_trust_scores = updated_customer_trust_scores
-                org_modified = True
+                modified_fields.add("customer_trust_scores")
 
         # The stamp goes out only with a save that a change already needs. A save for the stamp
         # alone writes this in-memory copy back over counters and quota markers that the quota
         # run wrote in the meantime.
-        if org_modified and computed_at is not None and organization.usage is not None:
+        if modified_fields and computed_at is not None and organization.usage is not None:
             organization.usage["billing_status_computed_at"] = computed_at.isoformat()
             organization.usage["billing_latest_usage_report_date"] = billing_status.get("latest_usage_report_date")
+            modified_fields.add("usage")
 
         checkpoints: list[OrganizationEntitlementAppliedState] = []
         if previous_entitlements is not None:
@@ -1074,13 +1112,12 @@ class BillingManager:
                         )
                     )
 
-        if org_modified:
-            with transaction.atomic(using="default"):
-                organization.save(using="default")
-                if checkpoints:
-                    OrganizationEntitlementAppliedState.objects.using("default").bulk_create(
-                        checkpoints, ignore_conflicts=True
-                    )
+        _save_billing_status_fields(
+            organization,
+            modified_fields,
+            checkpoints,
+            reload_other_fields=bool(modified_fields) or should_update_org_billing_quotas,
+        )
 
         if events_retention_changed:
             apply_events_retention_change(organization, previous_retention_months, previous_standard_retention)
