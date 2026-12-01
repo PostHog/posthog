@@ -1229,6 +1229,13 @@ describe('notebook cell tools', () => {
                 title: undefined,
             },
             {
+                name: 'sends no title when the leading heading has inline formatting',
+                markdown: '# Old title\n\nBody.',
+                code: '# Old title',
+                replacement: '# **New** title',
+                title: undefined,
+            },
+            {
                 name: 'sends no title when the notebook has no leading heading',
                 markdown: 'Intro.\n\n```python\n# not a title\n```',
                 code: 'Intro.',

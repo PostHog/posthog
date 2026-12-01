@@ -6,6 +6,8 @@ import type { Context } from '@/tools/types'
 const MARKDOWN_NOTEBOOK_NODE_TYPE = 'ph-markdown-notebook'
 const MARKDOWN_NOTEBOOK_NODE_ID = 'markdown-notebook-v2'
 const NOTEBOOK_TITLE_MAX_LENGTH = 256
+const NODE_ANCHOR_LINE_REGEX = /^<!--ph:phb-[A-Za-z0-9._-]{1,124}-->$/
+const INLINE_TOKEN_REGEX = /[\\*_`[]|~~|<(?:u>|ref|mention)/
 
 export interface MarkdownNotebookState {
     notebookPath: string
@@ -65,14 +67,17 @@ export async function fetchMarkdownNotebook(context: Context, shortId: string): 
     return { notebookPath, notebook, version: notebook.version, markdown: attrs.markdown as string }
 }
 
-// Only the first block is read, because a later `# ` line can sit inside a code fence.
+// Matches the editor's title only where that needs no parser: a leading `# heading` with no inline tokens.
 export function leadingHeadingTitle(markdown: string): string | null {
-    for (const line of markdown.split(/\r\n|\r|\n/)) {
-        if (!line.trim() || /^<!--ph:[^>]*-->$/.test(line.trim())) {
+    for (const line of markdown.split(/\r\n?|\n/)) {
+        if (!line.trim() || NODE_ANCHOR_LINE_REGEX.test(line)) {
             continue
         }
-        const title = /^ {0,3}#[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$/.exec(line)?.[1]?.trim()
-        return title && title.length <= NOTEBOOK_TITLE_MAX_LENGTH ? title : null
+        const title = /^#\s+(.*)$/.exec(line)?.[1]?.trim()
+        if (!title || title.length > NOTEBOOK_TITLE_MAX_LENGTH || INLINE_TOKEN_REGEX.test(title)) {
+            return null
+        }
+        return title
     }
     return null
 }
