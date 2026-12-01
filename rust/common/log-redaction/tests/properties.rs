@@ -1,4 +1,4 @@
-use common_log_redaction::{scrub_log_text, scrub_url_for_logs};
+use common_log_redaction::scrub_log_text;
 use proptest::prelude::*;
 use proptest::sample::select;
 use regex::Regex;
@@ -61,11 +61,23 @@ const SAFE_PARAM_NAMES: &[&str] = &[
 ];
 const SEPARATORS: &[&str] = &[" ", ", ", "\n", "'", " | "];
 
-const CREDENTIAL_URLS: &[&str] = &[
-    "https://user:hunter2@example.com/a",
-    "https://example.com/cb?code=fake&state=s",
-    "https://example.com/?personal_api_key=phx_fakeSecret123&event=signup",
-    "redis://:fake@example.com:6379/0",
+const CREDENTIAL_URLS: &[(&str, &str)] = &[
+    (
+        "https://user:hunter2@example.com/a",
+        "https://example.com/a",
+    ),
+    (
+        "https://example.com/cb?code=fake&state=s",
+        "https://example.com/cb?code=[REDACTED]&state=s",
+    ),
+    (
+        "https://example.com/?personal_api_key=phx_fakeSecret123&event=signup",
+        "https://example.com/?personal_api_key=[REDACTED]&event=signup",
+    ),
+    (
+        "redis://:fake@example.com:6379/0",
+        "redis://example.com:6379/0",
+    ),
 ];
 
 const CHAOS_ALPHABET: &str = "abcdefxyzABCDEXYZ0123456789 :/?&=#@%._-+'\"[]{}()<>\n\t";
@@ -120,11 +132,11 @@ proptest! {
     #[test]
     fn keeps_the_text_around_a_credential_url(
         before in safe_text(),
-        url in select(CREDENTIAL_URLS),
+        (url, scrubbed) in select(CREDENTIAL_URLS),
         after in safe_text(),
     ) {
         let line = format!("{before} {url} {after}");
-        let expected = format!("{before} {} {after}", scrub_url_for_logs(url));
+        let expected = format!("{before} {scrubbed} {after}");
         prop_assert_eq!(scrub_log_text(&line), expected.as_str());
     }
 

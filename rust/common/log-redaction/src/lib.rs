@@ -147,20 +147,10 @@ fn scrub_url(input: &str, keep_fragment: bool) -> String {
     };
     if let (true, Some(fragment)) = (keep_fragment, fragment) {
         scrubbed.push('#');
-        scrubbed.push_str(&redact_fragment(fragment));
+        scrubbed.push_str(&redact_credential_params(fragment));
     }
     let without_bearer = BEARER.replace_all(&scrubbed, redaction);
     redact_secret_shapes(&without_bearer).into_owned()
-}
-
-// A hash router puts a query inside the fragment, so each `?` starts another run of parameters.
-fn redact_fragment(fragment: &str) -> String {
-    NESTED_USER_INFO
-        .replace_all(fragment, "$1")
-        .split('?')
-        .map(redact_credential_params)
-        .collect::<Vec<_>>()
-        .join("?")
 }
 
 fn redact_secret_shapes(text: &str) -> Cow<'_, str> {
@@ -270,15 +260,40 @@ fn has_invalid_port(authority: &str) -> bool {
     authority.contains(':') && (host.is_empty() || !port.chars().all(|c| c.is_ascii_digit()))
 }
 
-fn redact_credential_params(query: &str) -> String {
-    query
+// A parameter value can hold another URL, such as a redirect target, and a hash router puts a
+// query inside the fragment. So a `?name=` inside a value starts another parameter, and user info
+// after a nested scheme is removed.
+fn redact_credential_params(params: &str) -> String {
+    NESTED_USER_INFO
+        .replace_all(params, "$1")
         .split('&')
-        .map(|param| match param.split_once('=') {
-            Some((name, _)) if is_credential_name(name) => Cow::Owned(format!("{name}={REDACTED}")),
-            _ => Cow::Borrowed(param),
-        })
+        .map(redact_param)
         .collect::<Vec<_>>()
         .join("&")
+}
+
+// A credential value runs to the end of the parameter, so a `?` inside it keeps no tail.
+fn redact_param(param: &str) -> String {
+    let mut kept = String::with_capacity(param.len());
+    let mut rest = param;
+    let mut nested = false;
+    while let Some((name_part, value)) = rest.split_once('=') {
+        let name = match name_part.rfind('?') {
+            Some(question) => &name_part[question + 1..],
+            None if nested => break,
+            None => name_part,
+        };
+        kept.push_str(name_part);
+        kept.push('=');
+        if is_credential_name(name) {
+            kept.push_str(REDACTED);
+            return kept;
+        }
+        rest = value;
+        nested = true;
+    }
+    kept.push_str(rest);
+    kept
 }
 
 fn is_credential_name(raw_name: &str) -> bool {
@@ -384,6 +399,7 @@ mod tests {
             ("rust_extra_slash_in_password_and_at_in_credential", "postgres://u:pa/ss@example.com/db?token=left@right".into(), "postgres://example.com/db?token=[REDACTED]".into()),
             ("rust_extra_invalid_percent_escape_in_name_kept", "https://example.com/?%+1oken=a&%zz=b".into(), "https://example.com/?%+1oken=a&%zz=b".into()),
             ("rust_extra_fallback_question_mark_in_credential_value", "https://example.com:bad/path?token=a?b@c".into(), "https://[REDACTED]".into()),
+            ("rust_extra_redirect_url_in_query_value", "https://example.com/auth?next=https://u:pw@example.org/cb?token=fake&page=2".into(), "https://example.com/auth?next=https://example.org/cb?token=[REDACTED]&page=2".into()),
             ("rust_extra_empty", "".into(), "".into()),
             (
                 "rust_extra_fallback_at_in_credential_query_value",
@@ -427,6 +443,8 @@ mod tests {
             ("file_url_in_fragment", "See https://example.com/ci#file:///build@cache/report.log for details", "See https://example.com/ci#file:///build@cache/report.log for details"),
             ("url_in_json_string", r#"{"message":"fetch \"https://example.com/?token=fake\" failed"}"#, r#"{"message":"fetch \"https://example.com/?token=[REDACTED]\" failed"}"#),
             ("special_scheme_with_one_slash", "see https:/user:pw@example.com/a", "see https:/example.com/a"),
+            ("redirect_url_in_query_value", "login https://example.com/auth?next=https://u:pw@example.org/cb?token=fake&page=2 done", "login https://example.com/auth?next=https://example.org/cb?token=[REDACTED]&page=2 done"),
+            ("question_mark_in_fragment_credential", "open https://example.com/#/reset?token=fake?tail&step=2 now", "open https://example.com/#/reset?token=[REDACTED]&step=2 now"),
             ("text_without_urls", "Function completed in 3ms.", "Function completed in 3ms."),
             ("completion_line", "Function completed in 12ms. Event: 'https://us.posthog.com/project/1/events/0190a1b2-c3d4/2026-12-01T12:00:00.000Z'", "Function completed in 12ms. Event: 'https://us.posthog.com/project/1/events/0190a1b2-c3d4/2026-12-01T12:00:00.000Z'"),
             ("flag_call_link", "Event: 'https://us.posthog.com/project/1/events/0190a1b2/2026-12-01T12:00:00Z?event=%24feature_flag_called'", "Event: 'https://us.posthog.com/project/1/events/0190a1b2/2026-12-01T12:00:00Z?event=%24feature_flag_called'"),
