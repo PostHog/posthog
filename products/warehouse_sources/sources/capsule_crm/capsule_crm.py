@@ -70,7 +70,7 @@ class CapsuleCRMLinkPaginator(HeaderLinkPaginator):
         super().set_resume_state(state)
 
 
-@dataclasses.dataclass
+@dataclasses.dataclass(frozen=True)
 class CapsuleCRMResumeConfig:
     # Absolute URL of the next page (from the RFC 5988 Link header). Capsule echoes the original
     # query params — perPage, embed and `since` — into this URL, so resuming from it preserves the
@@ -177,6 +177,9 @@ def _fanout_source(
             child_endpoint_extra={"paginator": CapsuleCRMLinkPaginator(), "data_selector": config.data_key},
             resume_hook=save_checkpoint,
             initial_paginator_state=initial_paginator_state,
+            # Saves the parent listing's page, so a checkpoint stays small and a resume skips the
+            # parent pages it already walked.
+            resume_parent_pagination=True,
         ),
     )
     return _source_response(config, resource)

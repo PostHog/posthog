@@ -289,6 +289,19 @@ class TestFanout:
         assert [(row["goal_id"], row["id"]) for row in result.rows] == [(2, 12)]
         assert "/api/v2/goals/1/periods" not in result.paths
 
+    def test_resume_starts_parent_listing_at_saved_page(self) -> None:
+        parent_page2 = f"{CAPSULE_CRM_BASE_URL}/goals?perPage=100&page=2"
+        resume = CapsuleCRMResumeConfig(
+            fanout_state={"completed": [], "current": None, "child_state": None, "parent": {"next_url": parent_page2}}
+        )
+        result = _driver().run(
+            "goal_periods", _fanout_script("goals", "goals", "/goals/{}/periods", "goalPeriods"), resume_state=resume
+        )
+
+        assert result.raised is None
+        assert result.urls[0] == parent_page2
+        assert [(row["goal_id"], row["id"]) for row in result.rows] == [(2, 12)]
+
     def test_hostile_child_next_url_is_rejected(self) -> None:
         def respond(request: RecordedRequest) -> ScriptedResponse:
             if request.path == "/api/v2/goals":
