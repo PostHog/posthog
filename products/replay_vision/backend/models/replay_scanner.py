@@ -676,9 +676,14 @@ class ReplayScanner(Taggable, ModelActivityMixin, UUIDModel):
             ReplayScannerSweepState(scanner_id=self.pk, team_id=self.team_id, **values).save(force_insert=True)
             return
         written = SWEEP_STATE_FIELDS if update_fields is None else [f for f in SWEEP_STATE_FIELDS if f in update_fields]
-        if written:
-            ReplayScannerSweepState.objects.unscoped().filter(pk=self.pk).update(
-                **{name: getattr(self, name) for name in written}
+        if not written:
+            return
+        values = {name: getattr(self, name) for name in written}
+        copied = ReplayScannerSweepState.objects.unscoped().filter(pk=self.pk).update(**values)
+        if not copied and update_fields is None:
+            # A full save re-inserts a scanner that a concurrent delete removed, and that scanner needs its row back.
+            ReplayScannerSweepState.objects.unscoped().get_or_create(
+                scanner_id=self.pk, defaults={"team_id": self.team_id, **values}
             )
 
     def turn_off(self, reason: ScannerDisabledReason) -> None:

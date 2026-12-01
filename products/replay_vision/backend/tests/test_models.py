@@ -320,6 +320,15 @@ class TestSweepStateMirror(BaseTest):
         assert moved == 0
         assert self._state(scanner).last_swept_at == scanner.last_swept_at
 
+    def test_a_full_save_restores_a_missing_sweep_state_row(self) -> None:
+        # A save racing a delete re-inserts the scanner after the cascade removed its row.
+        scanner = _make_scanner(self.team)
+        ReplayScannerSweepState.objects.for_team(self.team.id).filter(pk=scanner.pk).delete()
+
+        scanner.save()
+
+        assert self._state(scanner).last_swept_at == scanner.last_swept_at
+
     def test_a_child_environments_sweep_state_is_found_through_its_own_team(self) -> None:
         # The row is stored under the project's main environment, so a lookup by the scanner's own team must resolve to it.
         child = Team.objects.create(organization=self.organization, project=self.team.project, parent_team=self.team)
