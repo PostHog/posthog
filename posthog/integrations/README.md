@@ -251,6 +251,32 @@ Nothing calls it yet.
 
 `outcome` is a service outcome, `oversized`, a refusal (`team_mismatch`, `lossy_number`, `unallocated_id`), `unavailable`, `database`, or `failed` (the task or the service failed in another way).
 
+### Reconcile
+
+`mirror/reconcile.py` compares the Django rows of one kind with the copies in the service.
+It pages `POST /v1/integrations/mirror/digests` with a new random 32-byte salt for each request, and computes the same salted digest of each Django row.
+No config, secret or digest leaves either store, and the logs carry ids and categories only.
+A mismatch counts only when a second read, `--settle-seconds` later (default 90), still shows it.
+
+| Category             | Meaning                                                        | Repair                                 |
+| -------------------- | -------------------------------------------------------------- | -------------------------------------- |
+| `match`              | Same version and content, or deleted in both stores            |                                        |
+| `missing_in_service` | The Django row has no copy                                     | Mirror the row                         |
+| `service_behind`     | The copy has an older version                                  | Mirror the row                         |
+| `orphan_in_service`  | The copy is live, and the Django row is gone                   | Mirror the delete                      |
+| `content`            | Same version, different digest                                 | Mirror with `force`, only on `--force` |
+| `metadata`           | The team, the creator or the deleted flag differ               | None                                   |
+| `service_ahead`      | The copy has a newer version than Django                       | None. Alert, never repair              |
+| `digest_error`       | The service cannot read the secret, or Django cannot digest it | None                                   |
+| `not_enrolled`       | The team does not dual write the kind                          | Ignored                                |
+
+A repair enqueues `mirror_integration_row` with origin `repair`.
+A retried repair keeps origin `repair`; only a write becomes `retry`.
+An hourly Celery beat task (`reconcile_enrolled_integration_kinds`) runs a count-only reconcile for each kind that at least one team dual writes.
+To repair, run `python manage.py reconcile_integrations_with_service --kind <kind> --repair [--force]`.
+The command only enqueues the Celery task, because toolbox pods cannot sign service requests.
+Each run pushes `integrations_mirror_reconcile_rows{kind, category}` to the Pushgateway, and repairs count in `integrations_mirror_reconcile_repairs_total{kind, category}`.
+
 ## Metrics
 
 `observability.py` records Prometheus metrics for every operation.

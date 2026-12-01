@@ -39,8 +39,10 @@ DATABASE = "database"
 KEY_CONFLICT = "key_conflict"
 
 
-def _send(client: MirrorClient, team_id: int, row: MirrorRow, origin: MirrorOrigin) -> MirrorResult:
-    [result] = client.mirror(team_id, [row], origin=origin)
+def _send(
+    client: MirrorClient, team_id: int, row: MirrorRow, origin: MirrorOrigin, force: bool = False
+) -> MirrorResult:
+    [result] = client.mirror(team_id, [row], origin=origin, force=force)
     MIRROR_ROWS.labels(kind=row.kind, outcome=result.outcome.value).inc()
     return result
 
@@ -52,6 +54,7 @@ def mirror_row(
     legacy_id: int,
     origin: MirrorOrigin,
     client: MirrorClient | None = None,
+    force: bool = False,
 ) -> MirrorResult:
     """Mirrors the current state of one row. On a key conflict with another mirrored row, mirrors that row first.
 
@@ -60,7 +63,7 @@ def mirror_row(
     """
     client = client or MirrorClient()
     row = read_snapshot(team_id=team_id, kind=kind, legacy_id=legacy_id)
-    result = _send(client, team_id, row, origin)
+    result = _send(client, team_id, row, origin, force)
     if (
         isinstance(row, MirrorUpsert)
         and result.outcome == MirrorOutcome.CONFLICT
@@ -72,7 +75,7 @@ def mirror_row(
         repaired = _send(client, team_id, holder, MirrorOrigin.REPAIR)
         if repaired.retryable:
             return repaired
-        result = _send(client, team_id, row, origin)
+        result = _send(client, team_id, row, origin, force)
     return result
 
 
@@ -97,10 +100,15 @@ def mirror_integration_row(
     legacy_id: int,
     deleted: bool,
     committed_at: str | None = None,
+    origin: str | None = None,
+    force: bool = False,
 ) -> None:
     if not settings.CREDENTIALS_SERVICE_URL:
         return
     attempt = self.request.retries
+    requested = MirrorOrigin(origin) if origin else MirrorOrigin.WRITE
+    # Only a write becomes `retry` on a retry. A retried repair or backfill keeps its origin.
+    sent_origin = MirrorOrigin.RETRY if attempt and requested == MirrorOrigin.WRITE else requested
     code: str | None
     ids = {"team_id": team_id, "kind": kind, "legacy_id": legacy_id, "deleted": deleted, "attempt": attempt}
     try:
@@ -108,7 +116,8 @@ def mirror_integration_row(
             team_id=team_id,
             kind=kind,
             legacy_id=legacy_id,
-            origin=MirrorOrigin.RETRY if attempt else MirrorOrigin.WRITE,
+            origin=sent_origin,
+            force=force,
         )
     except IntegrationServiceUnavailable as error:
         MIRROR_ROWS.labels(kind=kind, outcome=UNAVAILABLE).inc()
