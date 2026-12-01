@@ -356,9 +356,10 @@ function applyOnce(dashboard: Dashboard, edit: DashboardEdit, view: View, sizeOf
             }
             return { ...dashboard, tabs: [...rest.slice(0, index), tab, ...rest.slice(index)] }
         }
-        case 'setAllowFilters':
+        case 'setShowFilterBar':
         case 'addFilter':
         case 'removeFilter':
+        case 'setFilterLocked':
             return applyFilterEdit(dashboard, edit)
         default:
             return applyPresentationEdit(dashboard, edit)
