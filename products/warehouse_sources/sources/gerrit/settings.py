@@ -17,6 +17,8 @@ class GerritFanoutConfig:
     map_key_column: str = "path"
     # Parents that disappear or can't serve the child between the list and the child request.
     ignore_statuses: frozenset[int] = frozenset({404})
+    # When set, the child list is paged with `n`/`S`; otherwise one request returns all of it.
+    page_size: Optional[int] = None
 
 
 @dataclass(frozen=False)
@@ -170,8 +172,8 @@ GERRIT_ENDPOINTS: dict[str, GerritEndpointConfig] = {
         expand="reviewers",
         include_from_parent=CHANGE_PARENT_FIELDS,
         partition_key="change_created",
-        # Adding or removing a reviewer bumps the change's `updated`.
-        supports_incremental=True,
+        # Full refresh only: current servers leave a removed reviewer out of the map, so an
+        # incremental merge would keep its old row forever.
         sort_mode="desc",
     ),
     "project_tags": GerritEndpointConfig(
@@ -180,7 +182,8 @@ GERRIT_ENDPOINTS: dict[str, GerritEndpointConfig] = {
         more_flag="_more_projects",
         primary_keys=["project", "ref"],
         response_kind="map",
-        fanout=GerritFanoutConfig(path="/projects/{key}/tags/", key_field="name", quote_key=True),
+        # Release-per-build projects can hold tens of thousands of tags, past the response size cap.
+        fanout=GerritFanoutConfig(path="/projects/{key}/tags/", key_field="name", quote_key=True, page_size=500),
         include_from_parent={"name": "project"},
     ),
     "project_labels": GerritEndpointConfig(
@@ -236,6 +239,6 @@ INCREMENTAL_FIELDS: dict[str, list[IncrementalField]] = {
                 "field_type": IncrementalFieldType.DateTime,
             },
         ]
-        for endpoint in ("change_comments", "change_files", "change_reviewers")
+        for endpoint in ("change_comments", "change_files")
     },
 }

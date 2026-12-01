@@ -3,6 +3,7 @@ import json
 import socket
 import threading
 import dataclasses
+from collections import Counter
 from collections.abc import Callable, Iterator
 from datetime import UTC, date, datetime
 from typing import Any, Optional
@@ -421,14 +422,26 @@ def _derive_batches(
         yield rows
         return
 
-    # One batch per parent so a page of fan-out children is never held in memory at once.
+    # One batch per parent (or per child page) so fan-out children are never held in memory at once.
     for parent in rows:
         path = _fanout_path(fanout, parent)
         if path is None:
             continue
-        body = fetch(f"{api_base}{path}", fanout.ignore_statuses)
-        # An ignored status still yields an empty batch, so the caller reaches a safe point.
-        yield [] if body is None else _fanout_rows_from_response(config, fanout, parent, parse_gerrit_response(body))
+        start = 0
+        while True:
+            page_params = {"n": str(fanout.page_size), **({"S": str(start)} if start else {})}
+            url = f"{api_base}{path}?{urlencode(page_params)}" if fanout.page_size else f"{api_base}{path}"
+            body = fetch(url, fanout.ignore_statuses)
+            if body is None:
+                # An ignored status still yields an empty batch, so the caller reaches a safe point.
+                yield []
+                break
+            data = parse_gerrit_response(body)
+            yield _fanout_rows_from_response(config, fanout, parent, data)
+            # A short page ends the list; a long one means the server ignored `n` and sent everything.
+            if not fanout.page_size or not isinstance(data, list) or len(data) != fanout.page_size:
+                break
+            start += len(data)
 
 
 def get_rows(
@@ -459,6 +472,7 @@ def get_rows(
     if config.path == "/changes/":
         params["q"] = build_changes_query(db_incremental_field_last_value if should_use_incremental_field else None)
 
+    skipped_statuses: Counter[int] = Counter()
     offset = 0
     resume = resumable_source_manager.load_state() if resumable_source_manager.can_resume() else None
     if resume is not None and resume.offset:
@@ -486,6 +500,7 @@ def get_rows(
                     f"Gerrit API returned an unexpected redirect (status={response.status_code}); refusing to follow it"
                 )
             if response.status_code in ignore_statuses:
+                skipped_statuses[response.status_code] += 1
                 return None
             if not response.ok:
                 logger.error(
@@ -524,6 +539,11 @@ def get_rows(
         # Save AFTER yielding every batch of the page so a crash re-yields the last page rather than skipping it —
         # merge dedupes on the primary key.
         resumable_source_manager.save_state(GerritResumeConfig(offset=offset))
+
+    # Skipped parents otherwise look like a clean sync with fewer rows, e.g. every project when the
+    # account cannot read refs/meta/config.
+    for status, count in sorted(skipped_statuses.items()):
+        logger.warning(f"Gerrit: {endpoint} skipped {count} parent resources that answered HTTP {status}")
 
 
 def gerrit_source(

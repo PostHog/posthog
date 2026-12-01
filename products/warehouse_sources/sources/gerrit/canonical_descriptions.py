@@ -149,7 +149,7 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
         "columns": {
             "_change_number": "The number of the change the row belongs to. Joins to changes._number.",
             "project": "The name of the project the change belongs to.",
-            "change_updated": "The timestamp of when the change was last updated (UTC). Used as the incremental sync cursor.",
+            "change_updated": "The timestamp of when the change was last updated (UTC).",
             "change_created": "The timestamp of when the change was created (UTC).",
             "reviewer_id": "The numeric account ID of the reviewer as a string, or the email address for a reviewer added by email without a Gerrit account.",
             "state": "The reviewer state: REVIEWER (at least one non-zero vote), CC (added but has not voted), or REMOVED on older servers.",

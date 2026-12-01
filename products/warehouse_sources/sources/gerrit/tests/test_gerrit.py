@@ -8,6 +8,7 @@ import pytest
 from unittest import mock
 
 import requests
+from structlog.testing import capture_logs
 
 from products.warehouse_sources.sources.gerrit import gerrit as gerrit_module
 from products.warehouse_sources.sources.gerrit._config import GerritSourceConfig
@@ -238,6 +239,46 @@ class TestGetRows:
         assert result.raised is None
         assert result.urls[1:] == [f"https://gerrit.example.com{path}" for path in expected_child_paths]
         assert result.items == expected_batches
+
+    @pytest.mark.parametrize(
+        "page_sizes, expected_queries",
+        [
+            # A full page asks for the next one; the short page ends the project's tag list.
+            ([500, 1], ["n=500", "n=500&S=500"]),
+            # More rows than asked for means the server ignored `n` and sent the whole list.
+            ([501], ["n=500"]),
+        ],
+    )
+    def test_project_tags_pages_each_project(self, page_sizes, expected_queries):
+        def tag_page(size: int, start: int) -> ScriptedResponse:
+            tags = ",".join(f'{{"ref": "refs/tags/v{start + i}", "revision": "r{start + i}"}}' for i in range(size))
+            return _response(text=")]}'\n[" + tags + "]")
+
+        starts = [sum(page_sizes[:i]) for i in range(len(page_sizes))]
+        responses = [tag_page(size, start) for size, start in zip(page_sizes, starts)]
+        result = _driver().run("project_tags", [_response(text=")]}'\n" + '{"gerrit": {"id": "gerrit"}}'), *responses])
+
+        assert result.raised is None
+        assert result.urls[1:] == [f"https://gerrit.example.com/a/projects/gerrit/tags/?{q}" for q in expected_queries]
+        assert [len(batch) for batch in result.items] == page_sizes
+        assert result.items[-1][-1] == {
+            "ref": f"refs/tags/v{sum(page_sizes) - 1}",
+            "revision": f"r{sum(page_sizes) - 1}",
+            "project": "gerrit",
+        }
+
+    def test_skipped_fanout_parents_are_logged(self):
+        parent_body = ")]}'\n" + '{"gerrit": {"id": "gerrit"}, "infra": {"id": "infra"}}'
+        with capture_logs() as logs:
+            result = _driver().run(
+                "project_labels", [_response(text=parent_body), _response(status_code=403), _response(status_code=403)]
+            )
+
+        assert result.raised is None
+        assert result.items == []
+        assert "Gerrit: project_labels skipped 2 parent resources that answered HTTP 403" in [
+            log["event"] for log in logs
+        ]
 
     def test_fanout_child_error_other_than_ignored_statuses_fails_the_sync(self):
         parent_body = ")]}'\n" + '{"gerrit": {"id": "gerrit"}}'
