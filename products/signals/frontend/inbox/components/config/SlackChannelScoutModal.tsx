@@ -2,15 +2,7 @@ import { useActions, useValues } from 'kea'
 import { Form } from 'kea-forms'
 import { useId } from 'react'
 
-import {
-    LemonButton,
-    LemonInput,
-    LemonInputSelect,
-    LemonModal,
-    LemonSelect,
-    LemonSwitch,
-    LemonTextArea,
-} from '@posthog/lemon-ui'
+import { LemonButton, LemonInput, LemonInputSelect, LemonModal, LemonSelect, LemonTextArea } from '@posthog/lemon-ui'
 
 import { LemonField } from 'lib/lemon-ui/LemonField'
 
@@ -129,21 +121,6 @@ export function SlackChannelScoutModal(): JSX.Element {
                                 options={SLACK_SCOUT_SCHEDULE_OPTIONS}
                                 fullWidth
                                 data-attr="signal-slack-scout-schedule"
-                            />
-                        )}
-                    </LemonField>
-                    <LemonField
-                        name="emit"
-                        help="The scout runs and logs what it finds, but files nothing in the inbox."
-                    >
-                        {({ value, onChange }) => (
-                            <LemonSwitch
-                                checked={!value}
-                                onChange={(dryRun) => onChange(!dryRun)}
-                                label="Dry run"
-                                bordered
-                                fullWidth
-                                data-attr="signal-slack-scout-dry-run"
                             />
                         )}
                     </LemonField>
