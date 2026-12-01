@@ -2719,6 +2719,40 @@ describe('sqlEditorLogic', () => {
             expect(logic.values.suggestionPayload).toBeNull()
         })
 
+        it.each(['view', 'insight'])(
+            'reviews unsaved %s edits against the saved query and discards them on accept',
+            async (kind) => {
+                logic = sqlEditorLogic({ tabId: TAB_ID, monaco: createMockMonaco(), editor: createMockEditor() })
+                logic.mount()
+                const savedQuery = kind === 'insight' ? MOCK_INSIGHT_QUERY.source.query : MOCK_VIEW.query.query
+                logic.actions.createTab(
+                    savedQuery,
+                    kind === 'view' ? MOCK_VIEW : undefined,
+                    kind === 'insight' ? MOCK_INSIGHT : undefined
+                )
+                await expectLogic(logic).toDispatchActions(['createTab', 'updateTab'])
+                logic.actions.setQueryInput('SELECT 2')
+
+                logic.actions.reviewEditorChanges()
+                expect(logic.values.suggestionPayload).toMatchObject({
+                    originalValue: savedQuery,
+                    suggestedValue: 'SELECT 2',
+                    acceptText: 'Discard changes',
+                })
+                logic.actions.onRejectSuggestedQueryInput()
+                expect(logic.values).toMatchObject({ queryInput: 'SELECT 2', hasEditorChanges: true })
+
+                logic.actions.reviewEditorChanges()
+                logic.actions.onAcceptSuggestedQueryInput()
+                await expectLogic(logic).toFinishAllListeners()
+                expect(logic.values).toMatchObject({
+                    queryInput: savedQuery,
+                    hasEditorChanges: false,
+                    suggestionPayload: null,
+                })
+            }
+        )
+
         it('updateEditingView builds the update from the open view, the edit and the last run', async () => {
             logic = sqlEditorLogic({
                 tabId: TAB_ID,

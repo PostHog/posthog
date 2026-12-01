@@ -735,6 +735,7 @@ export interface sqlEditorLogicValues {
     rejectText: string
     saveAsMetricModal: SaveAsMetricModalState | null
     saveAsViewDisabledReason: string | null
+    savedQueryInput: string
     savingMetricAs: MetricSaveAction | null
     selectedConnectionId: string | undefined
     selectedConnectionSupportsHogQL: boolean
@@ -1069,6 +1070,9 @@ export interface sqlEditorLogicActions {
     reviewEditingViewUpdate: () => {
         value: true
     }
+    reviewEditorChanges: () => {
+        value: true
+    }
     reviewQuerySave: (save: (candidates?: SaveCandidates) => void) => {
         save: (candidates?: SaveCandidates) => void
     }
@@ -1348,6 +1352,11 @@ export interface sqlEditorLogicMeta {
         editingView: (activeTab: QueryTab | null) => DataWarehouseSavedQuery | undefined
         editingMetricName: (activeTab: QueryTab | null) => string | null
         changesToSave: (editingView: DataWarehouseSavedQuery | undefined, queryInput: string | null) => boolean
+        savedQueryInput: (
+            editingView: DataWarehouseSavedQuery | undefined,
+            editingInsight: InsightModel | null,
+            lastRunQuery: DataVisualizationNode | null
+        ) => string
         hasEditorChanges: (
             activeTab: QueryTab | null,
             queryInput: string | null,
@@ -1620,6 +1629,7 @@ export const sqlEditorLogic = kea<sqlEditorLogicType>([
         deleteInProgressDraftEdit: (draftId: string) => ({ draftId }),
         updateEditingView: (review: boolean = false) => ({ review }),
         reviewEditingViewUpdate: true,
+        reviewEditorChanges: true,
         reviewViewUpdate: (view: UpdateViewPayload, draftId?: string) => ({ view, draftId }),
         reviewQuerySave: (save: (candidates?: SaveCandidates) => void) => ({ save }),
         updateView: (view: UpdateViewPayload, draftId?: string) => ({
@@ -3619,14 +3629,9 @@ export const sqlEditorLogic = kea<sqlEditorLogicType>([
             },
             reviewQuerySave: ({ save }) => {
                 const candidates = resolveSaveCandidates()
-                const savedQuery =
-                    values.editingView?.query?.query ??
-                    toDataVisualizationNode(values.editingInsight?.query)?.source.query ??
-                    values.lastRunQuery?.source.query ??
-                    ''
                 actions._setSuggestionPayload({
                     suggestedValue: values.queryInput ?? '',
-                    originalValue: savedQuery,
+                    originalValue: values.savedQueryInput,
                     acceptText: values.editingView
                         ? values.editingView.is_materialized
                             ? 'Update and re-materialize view'
@@ -3637,6 +3642,22 @@ export const sqlEditorLogic = kea<sqlEditorLogicType>([
                     rejectText: 'Cancel',
                     diffShowRunButton: false,
                     onAccept: () => save(candidates),
+                    onReject: () => {},
+                    readOnly: true,
+                })
+            },
+            reviewEditorChanges: () => {
+                if (values.suggestionPayload) {
+                    return
+                }
+                posthog.capture('sql-editor-unsaved-changes-diff-opened')
+                actions._setSuggestionPayload({
+                    suggestedValue: values.queryInput ?? '',
+                    originalValue: values.savedQueryInput,
+                    acceptText: 'Discard changes',
+                    rejectText: 'Keep editing',
+                    diffShowRunButton: false,
+                    onAccept: (_, actions) => actions.discardChanges(),
                     onReject: () => {},
                     readOnly: true,
                 })
@@ -3934,6 +3955,18 @@ export const sqlEditorLogic = kea<sqlEditorLogicType>([
             (editingView: DataWarehouseSavedQuery | undefined, queryInput: string | null) => {
                 return editingView?.query?.query !== queryInput
             },
+        ],
+        savedQueryInput: [
+            (s) => [s.editingView, s.editingInsight, s.lastRunQuery],
+            (
+                editingView: DataWarehouseSavedQuery | undefined,
+                editingInsight: InsightModel | null,
+                lastRunQuery: DataVisualizationNode | null
+            ): string =>
+                editingView?.query?.query ??
+                toDataVisualizationNode(editingInsight?.query)?.source.query ??
+                lastRunQuery?.source.query ??
+                '',
         ],
         hasEditorChanges: [
             (s) => [s.activeTab, s.queryInput, s.sourceQuery],
