@@ -180,9 +180,9 @@ impl Desktop {
             deferred(
                 div()
                     .absolute()
-                    .top(relative(1.))
-                    .left_0()
-                    .pt(px(6.))
+                    .top_0()
+                    .left(relative(1.))
+                    .pl(px(ui::nav::INSET + 6.))
                     .child(anchored().snap_to_window().child(card)),
             )
             .into_any_element(),
