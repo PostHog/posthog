@@ -11,6 +11,7 @@ from posthog.models import Team
 
 from products.signals.backend.models import SignalReport
 from products.signals.backend.report_tags import (
+    MAX_REFERENCE_TAGS,
     REFERENCE_TAG_TYPES,
     coerce_report_tags,
     reference_tag,
@@ -22,6 +23,7 @@ from products.signals.backend.report_tags import (
 
 ACCOUNT = "ref-account-0b1e2f6a-9c3d-4e5f-8a7b-6c5d4e3f2a1b"
 OTHER_ACCOUNT = "ref-account-5f4e3d2c-1b0a-4f9e-8d7c-6b5a4f3e2d1c"
+FULL_REFERENCES = [f"ref-account-{uuid.UUID(int=i)}" for i in range(MAX_REFERENCE_TAGS)]
 
 
 class TestSetReportTags(BaseTest):
@@ -72,14 +74,29 @@ class TestSetReportTags(BaseTest):
         report.refresh_from_db()
         assert report.tags == expected
 
-    def test_kept_reference_tags_count_toward_the_cap(self):
-        report = SignalReport.objects.create(team=self.team, tags=[ACCOUNT])
+    @parameterized.expand(
+        [
+            ("passes_the_tag_cap", [ACCOUNT], [f"tag-{i}" for i in range(SignalReport.MAX_TAGS)]),
+            ("passes_the_reference_tag_limit", FULL_REFERENCES, [ACCOUNT]),
+        ]
+    )
+    def test_kept_reference_tags_count_toward_the_limits(self, _name: str, stored: list[str], tags: list[str]):
+        report = SignalReport.objects.create(team=self.team, tags=stored)
 
         with pytest.raises(ValueError, match="reference tags"):
-            set_report_tags(report, [f"tag-{i}" for i in range(SignalReport.MAX_TAGS)])
+            set_report_tags(report, tags)
 
         report.refresh_from_db()
-        assert report.tags == [ACCOUNT]
+        assert report.tags == stored
+
+    def test_a_report_full_of_reference_tags_still_takes_free_form_tags(self):
+        report = SignalReport.objects.create(team=self.team, tags=FULL_REFERENCES)
+        free_form = [f"tag-{i}" for i in range(SignalReport.MAX_TAGS - MAX_REFERENCE_TAGS)]
+
+        assert set_report_tags(report, free_form) is True
+
+        report.refresh_from_db()
+        assert report.tags == [*free_form, *FULL_REFERENCES]
 
 
 class TestUnionReportTags(SimpleTestCase):
@@ -96,6 +113,12 @@ class TestUnionReportTags(SimpleTestCase):
                 [f"own-{i}" for i in range(SignalReport.MAX_TAGS)],
                 [ACCOUNT],
                 [*(f"own-{i}" for i in range(SignalReport.MAX_TAGS - 1)), ACCOUNT],
+            ),
+            (
+                "keeps_the_first_reference_tags_up_to_the_limit",
+                FULL_REFERENCES,
+                [ACCOUNT, "src-a"],
+                [*FULL_REFERENCES, "src-a"],
             ),
         ]
     )

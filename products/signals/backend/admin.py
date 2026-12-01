@@ -99,7 +99,16 @@ class SignalReportAdmin(admin.ModelAdmin):
 
     fieldsets = (
         (None, {"fields": ("id", "team", "status", "user_authored", "created_by")}),
-        ("Content", {"fields": ("title", "summary", "error")}),
+        (
+            "Content",
+            {
+                "fields": ("title", "summary", "error", "tags"),
+                # `tags` is editable so staff can remove a reference tag (`ref-<type>-<id>`), which no
+                # API can: every scout and research write re-appends the stored reference tags. A
+                # direct save here bypasses that re-append path.
+                "description": "Edit tags to remove a stored reference tag that no API path can take off.",
+            },
+        ),
         ("Stats", {"fields": ("signal_count", "total_weight", "signals_at_run")}),
         ("Dates", {"fields": ("created_at", "updated_at", "promoted_at", "last_run_at")}),
     )

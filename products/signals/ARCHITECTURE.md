@@ -502,6 +502,8 @@ A product builds the tag with `reference_tag` from `facade/reports.py`, and list
 A reference tag is a convention, not a validated link.
 Nothing checks that the object exists or belongs to the report's project.
 A product that needs a checked link keeps its own table and can read the tags to backfill it.
+No API removes a reference tag, so a report holds at most `MAX_REFERENCE_TAGS` of them, well under `MAX_TAGS`, which keeps room for free-form tags and stops a scout from freezing a report's set.
+A staff member removes a wrong one through the Django admin, where `tags` is editable.
 
 ### `SignalReportArtefact`
 

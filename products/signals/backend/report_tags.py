@@ -17,13 +17,16 @@ the Inbox report list. Two rules apply to reference tags, and every other tag st
 - A replace keeps them. `set_report_tags` and the research write keep the reference tags a report
   already holds when the new set leaves them out, so no agent can remove one. They count toward
   `SignalReport.MAX_TAGS` and are kept first: research output is cut to fit, and a scout write that
-  passes the cap fails. Research output cannot add one, because the research agent has no checked id
-  to give, so `coerce_report_tags` drops it.
+  passes the cap fails. A report holds at most `MAX_REFERENCE_TAGS`, so free-form tags always have
+  room. Research output cannot add one, because the research agent has no checked id to give, so
+  `coerce_report_tags` drops it.
 - They stay out of the vocabulary. `team_tag_vocabulary` and `scout_report_tags_in_use` skip them,
   because an id is not a slug that another writer should reuse.
 
 A reference tag is a convention, not a validated link: nothing checks that the object exists or
-belongs to the report's project.
+belongs to the report's project. No API removes one, so a report caps its reference tags at
+`MAX_REFERENCE_TAGS`, well under `SignalReport.MAX_TAGS`, which keeps room for free-form tags and
+stops a scout from freezing the set. A staff member removes a wrong one through the Django admin.
 
 Tags live in the `SignalReport.tags` column, not in the shared `TaggedItem` system. Every reader
 filters one column with no join, `Tag` rows would show report tags in the tag picker for other
@@ -57,6 +60,11 @@ REFERENCE_TAG_TYPES: dict[str, str] = {
     "account": _UUID_PATTERN,
 }
 
+# Kept well under `SignalReport.MAX_TAGS`. No writer can remove a reference tag, so a report that
+# filled the whole cap with them could never take a free-form tag again, and every later tag write on
+# it would fail.
+MAX_REFERENCE_TAGS = 5
+
 _REFERENCE_TAG = re.compile(
     "|".join(f"ref-{re.escape(type_name)}-{id_pattern}" for type_name, id_pattern in REFERENCE_TAG_TYPES.items())
 )
@@ -86,8 +94,11 @@ def keep_reference_tags(stored: Sequence[str], tags: Sequence[str]) -> list[str]
 
 
 def cap_report_tags(tags: Sequence[str]) -> list[str]:
-    """Distinct `tags` cut to `SignalReport.MAX_TAGS`, in their order, cutting free-form tags first."""
-    references = [tag for tag in tags if is_reference_tag(tag)][: SignalReport.MAX_TAGS]
+    """Distinct `tags` cut to `SignalReport.MAX_TAGS`, in their order, cutting free-form tags first.
+
+    Keeps the first `MAX_REFERENCE_TAGS` reference tags and drops the rest.
+    """
+    references = [tag for tag in tags if is_reference_tag(tag)][:MAX_REFERENCE_TAGS]
     free_form = [tag for tag in tags if not is_reference_tag(tag)][: SignalReport.MAX_TAGS - len(references)]
     kept = {*references, *free_form}
     return [tag for tag in tags if tag in kept]
@@ -164,13 +175,18 @@ def team_tag_vocabulary(team_id: int) -> list[str]:
 def set_report_tags(report: SignalReport, tags: list[str] | None) -> bool:
     """Replace the report's tags with `normalize_report_tags(tags)`, keeping its reference tags.
 
-    Returns True when the stored set changed. Raises `ValueError` from `normalize_report_tags`, or
-    when the kept reference tags take the set past `SignalReport.MAX_TAGS`, and leaves the stored set
-    as it was.
+    Returns True when the stored set changed. Raises `ValueError` from `normalize_report_tags`, when
+    the set holds more than `MAX_REFERENCE_TAGS` reference tags, or when the kept reference tags take
+    the set past `SignalReport.MAX_TAGS`, and leaves the stored set as it was.
     """
     if tags is None:
         return False
     normalized = keep_reference_tags(report.tags, normalize_report_tags(tags))
+    reference_count = sum(1 for tag in normalized if is_reference_tag(tag))
+    if reference_count > MAX_REFERENCE_TAGS:
+        raise ValueError(
+            f"tags has {reference_count} reference tags with the ones the report keeps, max is {MAX_REFERENCE_TAGS}"
+        )
     if len(normalized) > SignalReport.MAX_TAGS:
         raise ValueError(
             f"tags has {len(normalized)} entries with the reference tags the report keeps, max is "
