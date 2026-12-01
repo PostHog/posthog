@@ -936,10 +936,12 @@ def credential_admits_team(request: Request | None, team_id: int, organization_i
 
 def organization_refuses_personal_api_key(request: Request, organization: Organization) -> bool:
     """Whether `organization` bars the request's personal API key: it turned off personal API keys for
-    members and the user is not an admin. Credentials other than personal API keys are never barred."""
+    human members and the user is not an admin. Service accounts and other credential types are exempt."""
     if not isinstance(
         get_authenticator_user_credential(getattr(request, "successful_authenticator", None)), PersonalAPIKey
     ):
+        return False
+    if cast(User, request.user).is_service_account:
         return False
     if not organization.is_feature_available(AvailableFeature.ORGANIZATION_SECURITY_SETTINGS):
         return False
