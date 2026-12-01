@@ -1390,6 +1390,12 @@ class TestInsight(ClickhouseTestMixin, APIBaseTest, QueryMatchingTest):
         matched_insights = [insight["id"] for insight in any_on_dashboard_one.json()["results"]]
         assert sorted(matched_insights) == [insight_one_id]
 
+        # "²" passes str.isdigit() but int() rejects it.
+        for not_an_id in ("[null]", '["²"]'):
+            response = self.client.get(f"/api/projects/{self.team.id}/insights/", {"dashboards": not_an_id})
+            self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST, not_an_id)
+            assert response.json()["attr"] == "dashboards"
+
     @time_machine.travel("2012-01-14T03:21:34.000Z", tick=False)
     def test_create_insight_items(self) -> None:
         response = self.client.post(
@@ -4340,6 +4346,29 @@ class TestInsight(ClickhouseTestMixin, APIBaseTest, QueryMatchingTest):
 
         response = self.client.get(f"/api/projects/{self.team.id}/insights/", data={"properties": "not json"})
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_listing_insights_filtered_by_event_name(self):
+        def insight_with_events(*names: str) -> Insight:
+            # No query, so the save hook keeps the seeded metadata.
+            return Insight.objects.create(
+                team=self.team,
+                created_by=self.user,
+                query_metadata={"events": list(names), "properties": [], "updated_at": "2026-01-01T00:00:00Z"},
+            )
+
+        pageview_insight = insight_with_events("$pageview")
+        pageview_and_signup_insight = insight_with_events("$pageview", "signed_up")
+        insight_with_events("signed_up")
+
+        def listed_ids(events_param: str) -> list[int]:
+            response = self.client.get(f"/api/projects/{self.team.id}/insights/", data={"events": events_param})
+            self.assertEqual(response.status_code, status.HTTP_200_OK)
+            return [insight["id"] for insight in response.json()["results"]]
+
+        self.assertCountEqual(
+            listed_ids(json.dumps(["$pageview"])), [pageview_insight.id, pageview_and_signup_insight.id]
+        )
+        self.assertCountEqual(listed_ids(json.dumps(["$pageview", "signed_up"])), [pageview_and_signup_insight.id])
 
     def test_updating_insight_with_no_query_changes_does_not_update_query_metadata(self):
         """

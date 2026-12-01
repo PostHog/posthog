@@ -10,13 +10,8 @@ import { urls } from 'scenes/urls'
 import { navProductHrefForPath } from '~/layout/panel-layout/navbar/tabs/navProductItems'
 import { initKeaTests } from '~/test/init'
 
-import {
-    TODAY_RAIL_WIDTH,
-    TODAY_SIDEBAR_MAX_WIDTH,
-    railPaneForPath,
-    railPaneHref,
-    todayShellLogic,
-} from './todayShellLogic'
+import { TODAY_SIDEBAR_MAX_WIDTH, railPaneForPath, railPaneHref, todayShellLogic } from './todayShellLogic'
+import { TODAY_RAIL_WIDTH } from './todayShellSizes'
 
 describe('todayShellLogic', () => {
     beforeEach(() => {
@@ -249,6 +244,15 @@ describe('todayShellLogic', () => {
         ['/project/1/data-management/properties', 'data', 'products'],
         ['/project/1/models/0190-model', 'data', 'products'],
         ['/project/1/data-catalog', 'data', 'products'],
+        ['/project/1/warehouse', 'data', null],
+        ['/project/1/warehouse/usage', 'data', null],
+        ['/project/1/warehouse/queries', 'data', null],
+        ['/project/1/warehouse/storage', 'data', null],
+        ['/project/1/warehouse/posthog-data', 'data', null],
+        ['/project/1/warehouse/source-data', 'data', null],
+        ['/project/1/warehouse/access', 'data', null],
+        ['/project/1/warehouse/connect', 'data', null],
+        ['/project/1/warehouse/settings', 'data', null],
         ['/project/1/sql', 'products', 'products'],
     ])('puts %s under %s with data-area on, and under %s with it off', (pathname, pane, paneWithoutData) => {
         expect(railPaneForPath(pathname, { [FEATURE_FLAGS.DATA_AREA]: true })).toBe(pane)

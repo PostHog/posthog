@@ -27,7 +27,9 @@ The helper skips publication with a warning if the build digest, destination reg
 
 The helper's `read` operation prints the resolved digest and emits the same outcome as publication through one ECR readback function. Only `present-at-expected-digest` establishes publication. `absent`, `integrity-mismatch` and `unknown` do not. A copy error can reconcile to exact presence; a successful copy can have unknown readback. A green fail-soft job or an annotation does not prove publication. Same-digest reruns reconcile, while immutable conflicts retain their mismatch outcome. Never copy publisher/readback shell per service.
 
-Set `id: publish-alias` on the publish step. End every alias job with `bash .github/scripts/ordered-image-release.sh require TAG OUTCOME`, passing the computed tag and the publish step's `outcome`. A missing tag fails as `tag-unavailable`. With a tag, an empty outcome fails as `outcome-not-reported`.
+Set `id: publish-alias` on the publish step. End every helper-based alias job with `bash .github/scripts/ordered-image-release.sh require TAG OUTCOME`, passing the computed tag and the publish step's `outcome`. A missing tag fails as `tag-unavailable`. With a tag, an empty outcome fails as `outcome-not-reported`.
+
+A workflow that builds one image of its own may call `PostHog/.github/.github/actions/container-image-metadata` in place of the helper: in two invocations (generate, then publish) it computes the same ordered tag, publishes it as an alias of the built digest, reads it back and fails its final check when the alias is not confirmed. Run the alias in a job of its own after the build with only the digest passed as a job output, nothing depending on it, no `continue-on-error` on the job or its steps, `timeout-minutes: 30` and `alert-slack-bot-token` passed to the publish call so the action reports an unconfirmed alias. Pin the action by full commit, and for a workflow listed in `.github/workflows/actions.lock` regenerate its lock entry (see [Maintaining workflow lockfiles](../../authoring-ci-workflows/references/workflow-lockfiles.md#update-and-verify) for the branch-tip rewrite exception and follow-up). The repository-owner, `CD_DEPLOY_ENABLED`, `ORDERED_IMAGE_ALIAS_PAUSED` and default-branch gates and the alert registration below apply unchanged. See `.github/workflows/cd-llm-analytics-image.yml` for the reference caller.
 
 When adding a publisher, add its workflow and job to the lane table in `.github/scripts/ordered-image-alias-alerts.js` and its workflow to the trigger list in `.github/workflows/ordered-image-alias-alerts.yml`. Include the new workflow file in the name contract test and the Script tests path list. The name contract test fails if either registration is missing or its names differ from the workflow.
 
@@ -88,27 +90,39 @@ Stop at code the base lists and at code the worker does not run. The base lists 
 
 The table shows the waits on 2026-11-19 at `master` tip `adf1f847400`. It covers the 20,646 first-parent commits on `master` in the previous 90 days. For each commit that no row matches, the wait is the committer time from that commit to the next commit that a row matches. Unmatched commits after the last matching commit have no wait and are left out, 20 of them for the base alone. The table measures the time to the next matching commit, not the time to a publication.
 
-| Filter                              | Commits that match | Median wait | 90th percentile | 99th percentile | Longest wait |
-| ----------------------------------- | -----------------: | ----------: | --------------: | --------------: | -----------: |
-| `sharedWorkerBase` alone            |              12.5% |      21 min |           1.9 h |          17.1 h |       37.9 h |
-| `dataWarehouseMetadata`             |              32.5% |       9 min |           1.2 h |          10.2 h |       25.5 h |
-| `experimentsRecalculationActivity`  |              17.9% |      14 min |           1.5 h |          11.4 h |       37.9 h |
-| `wizardWorker`                      |              18.4% |      13 min |           1.4 h |          13.2 h |       37.9 h |
-| `genericWorker`                     |              19.9% |      12 min |           1.4 h |          12.0 h |       33.1 h |
-| `alertsPlatformSharedOrchestration` |              17.3% |      15 min |           1.5 h |          13.1 h |       32.8 h |
-| `alertsPlatformEvaluation`          |              40.5% |       6 min |          52 min |           6.3 h |       21.0 h |
-| `alertsPlatformDelivery`            |              25.4% |       9 min |           1.1 h |           7.8 h |       27.3 h |
-| `webAnalyticsWorker`                |              12.6% |      21 min |           1.9 h |          17.1 h |       37.9 h |
-| `signupEnrichmentWorker`            |              15.4% |      16 min |           1.7 h |          15.7 h |       37.9 h |
-| `healthCheckWorker`                 |              35.4% |       8 min |           1.0 h |           6.9 h |       21.0 h |
-| `batchExportsWorker`                |              16.3% |      15 min |           1.7 h |          14.4 h |       36.3 h |
-| `dataWarehouseWorker`               |              28.6% |      11 min |           1.3 h |          12.7 h |       25.5 h |
-| `dataWarehouseCdpProducerWorker`    |              13.5% |      19 min |           1.9 h |          15.7 h |       36.3 h |
-| `generalPurposeWorker`              |              26.0% |       9 min |           1.1 h |           8.8 h |       33.1 h |
-| `errorTrackingWorker`               |              16.1% |      16 min |           1.7 h |          14.4 h |       36.3 h |
-| `errorTrackingLifecycleWorker`      |              16.8% |      15 min |           1.6 h |          13.7 h |       36.3 h |
-| `videoExportWorker`                 |              50.0% |       5 min |          46 min |           5.1 h |       17.1 h |
-| `maxAiWorker`                       |              28.2% |       8 min |          60 min |           7.3 h |       24.4 h |
+| Filter                                | Commits that match | Median wait | 90th percentile | 99th percentile | Longest wait |
+| ------------------------------------- | -----------------: | ----------: | --------------: | --------------: | -----------: |
+| `sharedWorkerBase` alone              |              12.5% |      21 min |           1.9 h |          17.1 h |       37.9 h |
+| `dataWarehouseMetadata`               |              32.5% |       9 min |           1.2 h |          10.2 h |       25.5 h |
+| `experimentsRecalculationActivity`    |              17.9% |      14 min |           1.5 h |          11.4 h |       37.9 h |
+| `wizardWorker`                        |              18.4% |      13 min |           1.4 h |          13.2 h |       37.9 h |
+| `genericWorker`                       |              19.9% |      12 min |           1.4 h |          12.0 h |       33.1 h |
+| `alertsPlatformSharedOrchestration`   |              17.3% |      15 min |           1.5 h |          13.1 h |       32.8 h |
+| `alertsPlatformEvaluation`            |              40.5% |       6 min |          52 min |           6.3 h |       21.0 h |
+| `alertsPlatformDelivery`              |              25.4% |       9 min |           1.1 h |           7.8 h |       27.3 h |
+| `webAnalyticsWorker`                  |              12.6% |      21 min |           1.9 h |          17.1 h |       37.9 h |
+| `signupEnrichmentWorker`              |              15.4% |      16 min |           1.7 h |          15.7 h |       37.9 h |
+| `healthCheckWorker`                   |              35.4% |       8 min |           1.0 h |           6.9 h |       21.0 h |
+| `batchExportsWorker`                  |              16.3% |      15 min |           1.7 h |          14.4 h |       36.3 h |
+| `dataWarehouseWorker`                 |              28.6% |      11 min |           1.3 h |          12.7 h |       25.5 h |
+| `dataWarehouseCdpProducerWorker`      |              13.5% |      19 min |           1.9 h |          15.7 h |       36.3 h |
+| `generalPurposeWorker`                |              26.0% |       9 min |           1.1 h |           8.8 h |       33.1 h |
+| `errorTrackingWorker`                 |              16.1% |      16 min |           1.7 h |          14.4 h |       36.3 h |
+| `errorTrackingLifecycleWorker`        |              16.8% |      15 min |           1.6 h |          13.7 h |       36.3 h |
+| `videoExportWorker`                   |              50.0% |       5 min |          46 min |           5.1 h |       17.1 h |
+| `maxAiWorker`                         |              28.2% |       8 min |          60 min |           7.3 h |       24.4 h |
+| `sessionReplayWorker`                 |              16.2% |      15 min |           1.7 h |          14.5 h |       36.3 h |
+| `replayVisionWorker`                  |              19.4% |      12 min |           1.4 h |          12.3 h |       28.8 h |
+| `billingWorker`                       |              15.8% |      16 min |           1.6 h |          13.5 h |       36.3 h |
+| `billingUsageReportAggregationWorker` |              12.7% |      21 min |           1.9 h |          16.8 h |       37.9 h |
+| `weeklyDigestWorker`                  |              19.0% |      13 min |           1.4 h |          12.2 h |       33.1 h |
+| `logsAlertingWorker`                  |              17.1% |      15 min |           1.6 h |          13.7 h |       36.3 h |
+| `experimentsRecalculationWorker`      |              18.4% |      13 min |           1.5 h |          12.1 h |       33.1 h |
+| `stamphogWorker`                      |              16.9% |      15 min |           1.5 h |          14.0 h |       37.9 h |
+| `analyticsPlatformWorker`             |              21.3% |      11 min |           1.3 h |          11.6 h |       33.1 h |
+| `dataModelingWorker`                  |              18.2% |      13 min |           1.5 h |          13.5 h |       33.1 h |
+| `ducklakeWorker`                      |              16.4% |      15 min |           1.7 h |          13.9 h |       34.0 h |
+| `tasksAgentWorker`                    |              21.1% |      11 min |           1.2 h |           9.5 h |       36.3 h |
 
 When a change must reach a worker now, force its channel. Run `container-images-cd.yml` through `workflow_dispatch` on the default branch, with `shared-image-force` set to a JSON array of channel keys, for example `["posthog-cloud/wizard"]`. Force qualifies a newer build that the publication job evaluates when no row matches. The publisher's frontier, image identity and newer-revision checks still apply, as for any publication (see [Selective publication](#selective-publication)). A force dispatch runs the CD workflow under its manual-dispatch conditions, which skip the image boot check, so a successful force is not evidence that the image passed that check. No scheduled job forces a publication.
 
@@ -128,7 +142,7 @@ For each resolved channel destination, list every registry page and select the g
 
 Before comparing paths, require complete history with trees in the executing checkout; missing trees block publication without fetching. Batch-fetch only missing policy blobs from its configured origin, with up to three attempts and 5 and 15 second waits inside the existing fetch budget. Match every entry after the channel frontier through the successful build with that channel's filter at the build revision. This recovers relevant changes from failed or skipped earlier builds. Compare effective policy fingerprints at every policy change in the interval, including reverted changes. Other channels' changes do not qualify this channel, and historical destination rebinding is rejected.
 
-A qualifying channel copies the exact built digest from the common source to its origin repository in the authenticated registry with the existing helper. Results persist in `shared-image-releases/results.json` and per-channel logs. Each run attempt uploads evidence as `shared-image-releases-${{ github.run_attempt }}`. `published` records a new verified publication; `present` records an existing exact publication. Only `present-at-expected-digest` establishes a baseline. `absent`, `integrity-mismatch` and `unknown` remain blocked, and helper crashes, timeouts or missing outcome lines retain their primary reason. One blocked channel does not stop other workers.
+A qualifying channel copies the exact built digest from the common source to its origin repository in the authenticated registry with the existing helper. Results persist in `shared-image-releases/results.json` and per-channel logs. Each run attempt uploads evidence as `shared-image-releases-${{ github.run_attempt }}`. `published` records a new verified publication; `present` records an existing exact publication. Only `present-at-expected-digest` establishes a baseline. A publish attempt uses half of `copySeconds` (60 seconds) first and, when it reports `absent`, retries once at the full `copySeconds` (120 seconds) within the channel's deadline; if the second attempt also ends blocked, the channel remains blocked with the second outcome and both attempts' diagnostics in `reason`, and if the deadline is reached, the channel remains blocked. `integrity-mismatch` and `unknown` are not retried and remain blocked, and helper crashes, timeouts or missing outcome lines retain their primary reason. One blocked channel does not stop other workers.
 
 Invoke `container-images-cd.yml` through `workflow_dispatch` on the default branch. Supply `shared-image-force` as a JSON array of configured image/channel keys, or `shared-image-bootstrap` as the reviewed seed object or array of seed objects described below. Force qualifies unmatched paths but cannot bypass image identity, history or destination rules. Request validation belongs to `publish`. Force and bootstrap dispatches run on the repository with `CD_DEPLOY_ENABLED`, which is `PostHog/posthog-private` today, because the publisher executes only where deploys do.
 
@@ -144,19 +158,19 @@ Before adding the first channel, review the selective role, source reads, origin
 
 ## Bound work before activation
 
-The workflow allows forty channels and eight concurrent registry workers. The time bound covers only thirty-two channels that all publish in one build at the full channel registry work bound, in four waves of eight. The action's committed-policy test checks the committed channel count against this bound. With more channels publishing that slowly, the action total ends the run and blocks every remaining channel: a channel not yet started makes no copy, a channel cut short may already have written its tag, and the next build re-evaluates each from the frontier it finds. The action's tests publish to forty channels with at most eight in progress and refuse a forty-one-channel policy before any registry command; they measure fixture work, not production upload throughput. Recheck these bounds before raising the channel budget or concurrency, or enabling an origin with slower copy or readback behavior.
+The workflow allows forty channels and eight concurrent registry workers. The time bound covers only thirty-two channels that all publish in one build at the full channel registry work bound, in four waves of eight. The action's committed-policy test checks that both publish attempts (half then full `copySeconds`) plus pre-copy registry work (assuming one inventory page of up to 1,000 tags; the channel deadline bounds the worker when a channel paginates further) fit within the channel bound and that the committed channel count fits within the action total. With more channels publishing that slowly, the action total ends the run and blocks every remaining channel: a channel not yet started makes no copy, a channel cut short may already have written its tag, and the next build re-evaluates each from the frontier it finds. The action's tests publish to forty channels with at most eight in progress and refuse a forty-one-channel policy before any registry command; they measure fixture work, not production upload throughput. Recheck these bounds before raising the channel budget or concurrency, or enabling an origin with slower copy or readback behavior.
 
-| Work                           | Bound              |
-| ------------------------------ | ------------------ |
-| Policy-blob fetching           | 60 seconds         |
-| Retry waits within fetching    | 5 and 15 seconds   |
-| History comparison             | 30 seconds         |
-| Combined command output        | 64 MiB             |
-| Registry operation             | 15 seconds         |
-| Selective copy and readback    | 120 and 30 seconds |
-| Channel registry work          | 300 seconds        |
-| Action total                   | 1,320 seconds      |
-| Publish step and selective job | 23 and 28 minutes  |
+| Work                           | Bound                                                      |
+| ------------------------------ | ---------------------------------------------------------- |
+| Policy-blob fetching           | 60 seconds                                                 |
+| Retry waits within fetching    | 5 and 15 seconds                                           |
+| History comparison             | 30 seconds                                                 |
+| Combined command output        | 64 MiB                                                     |
+| Registry operation             | 15 seconds                                                 |
+| Selective copy and readback    | 120 seconds (60 first, 120 on absent retry) and 30 seconds |
+| Channel registry work          | 360 seconds                                                |
+| Action total                   | 1,560 seconds                                              |
+| Publish step and selective job | 27 and 32 minutes                                          |
 
 Commands kill their process group on timeout or output exhaustion; the helper's copy and readback stay in the caller's process group so a supervising runner's cancellation reaches them. The helper's own timeout then signals only the client; its descendants remain bounded by the caller's group kill or the step timeout. Bounded policy-blob fetching, unavailable trees and registry timeouts must leave blocked channels unadvanced. A channel's deadline is its channel registry work bound, or the action total when that comes no later. The worker reports whichever settles first, the channel's work or a timer set for that deadline. A channel is reported blocked when its timer wins, whatever its work is waiting on, including history reads, or when a check before the channel starts finds the deadline already reached, in which case the channel starts no command. Its reason then ends with `channel deadline reached` when its own bound was the deadline, and with `action total reached` when the action total was. A verified result that settles before the timer callback runs is reported as it is. The worker writes a winning seed's receipt before it reports success, so a receipt that cannot be written blocks that row. A registry command requested at or after the deadline is refused before it starts, and one that is running is killed at the deadline to within the time that command took to start. History commands meet the same limit at the action total, so they share the deadline of a channel bounded by it. When the channel's work settles first with an error or a blocked result, the row carries that work's own diagnostic in place of the deadline phrase. That diagnostic can include `budget exhausted` or a timeout from such a refusal or kill, but it is not always the first failed command's error, because the work can handle a command's error and fail later on another. The abandoned work's history reads, including reads it starts after the deadline, continue in each read's own window under the action total. The independent common job retains its own attempt and budget. Activation must verify real fallback copy times, replica visibility, quiet intervals and retained rollback images.
 

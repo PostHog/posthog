@@ -10,6 +10,8 @@ from opentelemetry import trace
 from rest_framework import exceptions, serializers, viewsets
 from rest_framework.parsers import JSONParser
 
+from posthog.schema import PropertyOperator
+
 from posthog.api.mixins import ValidatedRequest, validated_request
 from posthog.api.monitoring import Feature, monitor
 from posthog.api.query import required_scopes_for_query_payload
@@ -33,6 +35,7 @@ from products.dashboards.backend.facade.contracts import QueryBatchInput, QueryB
 from products.dashboards.backend.facade.enums import (
     QueryBatchEngine,
     QueryBatchLanguage,
+    QueryBatchPropertyType,
     QueryBatchTargetFormat,
     ResultFormat,
 )
@@ -94,10 +97,37 @@ class QueryBatchTimeSerializer(serializers.Serializer):
         return fields
 
 
+class QueryBatchPropertySerializer(serializers.Serializer):
+    key = serializers.CharField(max_length=400, help_text="The property's name, such as `$browser`.")
+    type = serializers.ChoiceField(
+        choices=QueryBatchPropertyType.choices, help_text="Whether `key` is an event or a person property."
+    )
+    operator = serializers.CharField(
+        max_length=40, help_text="A PostHog property operator, such as `exact`, `is_not` or `icontains`."
+    )
+    value = serializers.ListField(
+        # A property value is matched exactly, so surrounding spaces and an empty string are kept as sent.
+        child=serializers.CharField(max_length=1000, trim_whitespace=False, allow_blank=True),
+        required=False,
+        max_length=100,
+        help_text="The values the operator compares against. Left out for `is_set` and `is_not_set`.",
+    )
+
+    def validate_operator(self, value: str) -> str:
+        if value not in {operator.value for operator in PropertyOperator}:
+            raise serializers.ValidationError(f"Unknown property operator: {value!r}.")
+        return value
+
+
 class QueryBatchQuerySerializer(serializers.Serializer):
     target = QueryBatchTargetSerializer(help_text="What to run.")
     time = QueryBatchTimeSerializer(
-        help_text="The panel's time range. Relative expressions keep the cache key the same across reloads."
+        required=False,
+        allow_null=True,
+        help_text=(
+            "The panel's time range. Relative expressions keep the cache key the same across reloads. Left out, a "
+            "query node runs over its own saved range, SQL has no date filter, and PromQL or LogQL covers the last hour."
+        ),
     )
     variables = _JSONObjectField(
         required=False,
@@ -134,6 +164,15 @@ class QueryBatchQuerySerializer(serializers.Serializer):
         allow_blank=False,
         max_length=64,
         help_text="The tile this target belongs to. Only labels the query's run in the query log.",
+    )
+    properties = serializers.ListField(
+        child=QueryBatchPropertySerializer(),
+        required=False,
+        max_length=50,
+        help_text=(
+            "Property filters around the panel, such as a dashboard's. They apply to query targets as dashboard "
+            "filters do, and to hogql targets through `{filters}`. Ignored by promql and logql targets."
+        ),
     )
 
 
@@ -239,14 +278,15 @@ class DashboardV2ViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
                     format=QueryBatchTargetFormat(item["target"]["format"]) if "format" in item["target"] else None,
                     engine=QueryBatchEngine(item["target"]["engine"]) if "engine" in item["target"] else None,
                 ),
-                date_from=item["time"]["from"],
-                date_to=item["time"]["to"],
+                date_from=item["time"]["from"] if item.get("time") else None,
+                date_to=item["time"]["to"] if item.get("time") else None,
                 variables=item.get("variables"),
                 interval=item.get("interval"),
                 swr=item["swr"],
                 cache_only=item["cacheOnly"],
                 max_data_points=item.get("maxDataPoints"),
                 tile=item.get("tile"),
+                properties=[dict(prop) for prop in item.get("properties", [])] or None,
             )
             for item in request.validated_data["queries"]
         ]

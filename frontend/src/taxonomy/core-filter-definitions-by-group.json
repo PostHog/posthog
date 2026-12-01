@@ -244,6 +244,11 @@
             "examples": ["550e8400-e29b-41d4-a716-446655440000"],
             "label": "AI Evaluation ID (LLM)"
         },
+        "$ai_evaluation_judge_method": {
+            "description": "How the judge ran: decision for a decision model, llm for a chat completion. Set on completed judge calls.",
+            "examples": ["decision", "llm"],
+            "label": "AI evaluation judge method"
+        },
         "$ai_evaluation_key_id": {
             "description": "The ID of the LLM provider key used for the evaluation.",
             "examples": ["550e8400-e29b-41d4-a716-446655440000"],
@@ -1952,6 +1957,11 @@
         "$mcp_session_id": {
             "description": "Transport-level session handle the MCP SDK observed for this request (e.g. MCP `extra.sessionId` or a framework session cookie). Rotates per process restart, reconnect, or framework boundary \u2014 use $mcp_conversation_id when you need a stable identifier across reconnects.",
             "label": "MCP session ID"
+        },
+        "$mcp_session_source": {
+            "description": "Where $session_id came from. 'client_metadata' means the MCP client named its own conversation in the tool call's `_meta` (such as ChatGPT's `openai/session` or Claude's `com.anthropic/session`), and the session was derived from it. Absent on events whose session came from the conversation handle or the transport session.",
+            "examples": ["client_metadata"],
+            "label": "MCP session source"
         },
         "$mcp_skill_body_offset": {
             "description": "Where in a skill's body a `skill-get` started reading. Long bodies come back in slices, so one skill load is several calls that differ only by this offset, and a first read usually omits the offset \u2014 absent and 0 both mean a first page. Scope the query to `$mcp_tool_name IN ('skill-get', 'llma-skill-get')` before counting: the property is never set on `skill-file-get` or on a failed read, so an absent value outside that scope means 'never paginated' rather than 'first page', and counting it inflates loads. Within the scope, count calls where the offset is absent or 0 for loads, and every call for pages read. Set only on reads that succeeded, like `$mcp_skill_name`.",
@@ -4056,6 +4066,11 @@
             "description": "Transport-level session handle the MCP SDK observed for this request (e.g. MCP `extra.sessionId` or a framework session cookie). Rotates per process restart, reconnect, or framework boundary \u2014 use $mcp_conversation_id when you need a stable identifier across reconnects.",
             "label": "MCP session ID"
         },
+        "$mcp_session_source": {
+            "description": "Where $session_id came from. 'client_metadata' means the MCP client named its own conversation in the tool call's `_meta` (such as ChatGPT's `openai/session` or Claude's `com.anthropic/session`), and the session was derived from it. Absent on events whose session came from the conversation handle or the transport session.",
+            "examples": ["client_metadata"],
+            "label": "MCP session source"
+        },
         "$mcp_skill_body_offset": {
             "description": "Where in a skill's body a `skill-get` started reading. Long bodies come back in slices, so one skill load is several calls that differ only by this offset, and a first read usually omits the offset \u2014 absent and 0 both mean a first page. Scope the query to `$mcp_tool_name IN ('skill-get', 'llma-skill-get')` before counting: the property is never set on `skill-file-get` or on a failed read, so an absent value outside that scope means 'never paginated' rather than 'first page', and counting it inflates loads. Within the scope, count calls where the offset is absent or 0 for loads, and every call for pages read. Set only on reads that succeeded, like `$mcp_skill_name`.",
             "examples": ["0", "5000"],
@@ -4318,6 +4333,11 @@
             "description": "The unique identifier of the evaluation configuration used to judge the AI event.",
             "examples": ["550e8400-e29b-41d4-a716-446655440000"],
             "label": "AI Evaluation ID (LLM)"
+        },
+        "$ai_evaluation_judge_method": {
+            "description": "How the judge ran: decision for a decision model, llm for a chat completion. Set on completed judge calls.",
+            "examples": ["decision", "llm"],
+            "label": "AI evaluation judge method"
         },
         "$ai_evaluation_key_id": {
             "description": "The ID of the LLM provider key used for the evaluation.",
@@ -6359,6 +6379,11 @@
         "$mcp_session_id": {
             "description": "Transport-level session handle the MCP SDK observed for this request (e.g. MCP `extra.sessionId` or a framework session cookie). Rotates per process restart, reconnect, or framework boundary \u2014 use $mcp_conversation_id when you need a stable identifier across reconnects.",
             "label": "MCP session ID"
+        },
+        "$mcp_session_source": {
+            "description": "Where $session_id came from. 'client_metadata' means the MCP client named its own conversation in the tool call's `_meta` (such as ChatGPT's `openai/session` or Claude's `com.anthropic/session`), and the session was derived from it. Absent on events whose session came from the conversation handle or the transport session.",
+            "examples": ["client_metadata"],
+            "label": "MCP session source"
         },
         "$mcp_skill_body_offset": {
             "description": "Where in a skill's body a `skill-get` started reading. Long bodies come back in slices, so one skill load is several calls that differ only by this offset, and a first read usually omits the offset \u2014 absent and 0 both mean a first page. Scope the query to `$mcp_tool_name IN ('skill-get', 'llma-skill-get')` before counting: the property is never set on `skill-file-get` or on a failed read, so an absent value outside that scope means 'never paginated' rather than 'first page', and counting it inflates loads. Within the scope, count calls where the offset is absent or 0 for loads, and every call for pages read. Set only on reads that succeeded, like `$mcp_skill_name`.",

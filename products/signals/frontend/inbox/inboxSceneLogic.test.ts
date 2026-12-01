@@ -13,6 +13,7 @@ import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { removeProjectIdIfPresent } from 'lib/utils/kea-router'
 import { urls } from 'scenes/urls'
 
+import { todayShellLogic } from '~/layout/today/todayShellLogic'
 import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
 
@@ -53,8 +54,10 @@ function scoutRun(overrides: Partial<SignalScoutRunSummary> = {}): SignalScoutRu
         completed_at: null,
         task_id: 'task-scout',
         summary: '',
+        summary_lead: '',
         emitted_count: 0,
         emitted_finding_ids: [],
+        sent_message_count: 0,
         emitted_report_ids: [],
         edited_report_ids: [],
         ...overrides,
@@ -390,6 +393,22 @@ describe('inboxSceneLogic routing', () => {
         })
 
         it.each([
+            { opened: 'from the Home pane', pane: 'home', homeTabs: false, hidesTabs: true },
+            { opened: 'from the Products pane', pane: 'products', homeTabs: false, hidesTabs: false },
+            { opened: 'from the Home pane with home inbox tabs on', pane: 'home', homeTabs: true, hidesTabs: false },
+        ] as const)('drops the inbox tabs only when opened $opened', ({ pane, homeTabs, hidesTabs }) => {
+            featureFlagLogic.actions.setFeatureFlags([], {
+                [FEATURE_FLAGS.TODAY_RAIL_NAV]: true,
+                [FEATURE_FLAGS.TODAY_HOME_PANE]: true,
+                [FEATURE_FLAGS.TODAY_HOME_INBOX_TABS]: homeTabs,
+            })
+            mountLogic()
+            router.actions.push(urls.inbox('reports'))
+            todayShellLogic.actions.pickPane(pane)
+            expect(logic.values.homePaneHidesTabs).toBe(hidesTabs)
+        })
+
+        it.each([
             { opened: 'from the Automate pane', firstPath: urls.workflows(), tab: 'reports' },
             { opened: 'as a tab of the inbox', firstPath: urls.inbox('reports'), tab: 'scouts' },
         ])('opens $tab from the bare inbox URL after Scouts opened $opened', ({ firstPath, tab }) => {
@@ -434,6 +453,11 @@ describe('inboxSceneLogic routing', () => {
         it.each<[string, string, Record<string, string> | undefined]>([
             ['a tab deep link', urls.inboxScout('signals-scout-web-vitals'), { tab: 'runs' }],
             ['a trials deep link', urls.inboxScout('signals-scout-web-vitals'), { tab: 'trials' }],
+            [
+                'an instructions file deep link',
+                urls.inboxScout('signals-scout-web-vitals'),
+                { tab: 'instructions', file: 'references/checks.md' },
+            ],
             ['a finding deep link', urls.inboxScout('signals-scout-web-vitals', 'finding-1'), undefined],
             [
                 'a finding link on another pane',
@@ -470,6 +494,19 @@ describe('inboxSceneLogic routing', () => {
             expect(router.values.searchParams.tab).toBe('runs')
             logic.actions.setScoutDetailTab('signals')
             expect(router.values.searchParams.tab).toBeUndefined()
+        })
+
+        it('opens the file an Instructions link names, and drops it when the reader leaves the pane', () => {
+            mountLogic()
+            router.actions.push(urls.inboxScout('signals-scout-web-vitals'), { tab: 'instructions', file: 'a.md' })
+            expect(logic.values.scoutInstructionsFile).toBe('a.md')
+
+            logic.actions.setScoutInstructionsFile('references/checks.md')
+            expect(router.values.searchParams).toMatchObject({ tab: 'instructions', file: 'references/checks.md' })
+
+            logic.actions.setScoutDetailTab('runs')
+            expect(router.values.searchParams.file).toBeUndefined()
+            expect(logic.values.scoutInstructionsFile).toBeNull()
         })
     })
 

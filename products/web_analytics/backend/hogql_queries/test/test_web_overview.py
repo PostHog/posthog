@@ -22,6 +22,7 @@ from posthog.schema import (
     BounceRatePageViewMode,
     CompareFilter,
     CustomEventConversionGoal,
+    DashboardFilter,
     DateRange,
     EventPropertyFilter,
     HogQLQueryModifiers,
@@ -1476,6 +1477,52 @@ class TestWebOverviewSessionIdSetFastPath(ClickhouseTestMixin, APIBaseTest):
 
     @parameterized.expand(
         [
+            ("flag_on_with_session_filter", True, "session", None, True),
+            ("flag_off", False, "session", None, False),
+            ("flag_on_without_session_filter", True, "event", None, False),
+            ("query_modifier_wins_over_flag", True, "session", False, False),
+        ]
+    )
+    def test_session_filter_global_join_feature_flag_gating(
+        self, _name: str, flag_on: bool, filter_type: str, requested: bool | None, expected: bool
+    ):
+        property_filter = (
+            SessionPropertyFilter(key="$entry_referring_domain", operator=PropertyOperator.EXACT, value="a.example.com")
+            if filter_type == "session"
+            else EventPropertyFilter(key="$pathname", operator=PropertyOperator.EXACT, value="/pricing")
+        )
+        with patch(
+            "products.web_analytics.backend.hogql_queries.first_pageview_flag.posthoganalytics.feature_enabled",
+            return_value=flag_on,
+        ):
+            runner = self._make_runner(
+                properties=[property_filter],
+                modifiers=HogQLQueryModifiers(sessionFilterGlobalJoin=requested),
+            )
+        assert bool(runner.modifiers.sessionFilterGlobalJoin) == expected
+
+    def test_session_filter_global_join_follows_dashboard_session_filter(self):
+        with patch(
+            "products.web_analytics.backend.hogql_queries.first_pageview_flag.posthoganalytics.feature_enabled",
+            return_value=True,
+        ):
+            runner = self._make_runner(
+                properties=[EventPropertyFilter(key="$pathname", operator=PropertyOperator.EXACT, value="/pricing")]
+            )
+            assert not runner.modifiers.sessionFilterGlobalJoin
+            runner.apply_dashboard_filters(
+                DashboardFilter(
+                    properties=[
+                        SessionPropertyFilter(
+                            key="$entry_referring_domain", operator=PropertyOperator.EXACT, value="a.example.com"
+                        )
+                    ]
+                )
+            )
+        assert runner.modifiers.sessionFilterGlobalJoin
+
+    @parameterized.expand(
+        [
             (
                 "event_test_filter",
                 [{"key": "$host", "type": "event", "operator": "exact", "value": "example.com"}],
@@ -1512,6 +1559,60 @@ class TestWebOverviewSessionIdSetFastPath(ClickhouseTestMixin, APIBaseTest):
 
         for fast, join in zip(fast_results, join_results):
             assert fast.value == join.value, f"{fast.key}: {fast.value} != {join.value}"
+
+    @parameterized.expand(
+        [
+            ("unfiltered", [], False),
+            ("unfiltered_compare", [], True),
+            ("filtered", None, False),
+        ]
+    )
+    def test_session_restriction_keeps_join_results(self, _name: str, properties: Optional[list], compare: bool):
+        self._create_pageviews()
+        # Sessions with only server-side events: the restriction drops them from the sessions side.
+        for day in ("2025-01-09", "2025-01-10", "2025-01-11", "2025-01-12", "2025-01-13"):
+            _create_event(
+                team=self.team,
+                event="$ai_generation",
+                distinct_id="user_a",
+                timestamp=f"{day}T08:00:00Z",
+                properties={"$session_id": str(uuid7(day))},
+            )
+        kwargs: dict[str, Any] = {"compareFilter": CompareFilter(compare=True)} if compare else {}
+        if properties is not None:
+            kwargs["properties"] = properties
+
+        def run(restrict: bool) -> tuple[list, str]:
+            executed_sql: list[str] = []
+
+            def record_sql(*args, **query_kwargs):
+                response = execute_hogql_query(*args, **query_kwargs)
+                if query_kwargs.get("query_type") == "web_overview_query":
+                    executed_sql.append(" ".join((response.clickhouse or "").split()))
+                return response
+
+            with (
+                patch.object(WebOverviewQueryRunner, "_session_restriction_flag_enabled", restrict),
+                patch(
+                    "products.web_analytics.backend.hogql_queries.web_analytics_query_runner.SESSION_RESTRICTION_MIN_SESSIONS_IN_RANGE",
+                    0,
+                ),
+                patch(
+                    "products.web_analytics.backend.hogql_queries.web_overview.execute_hogql_query",
+                    side_effect=record_sql,
+                ),
+            ):
+                results = self._make_runner(**kwargs).calculate().results
+            assert len(executed_sql) == 1
+            return [(r.key, r.value, r.previous) for r in results], executed_sql[0]
+
+        with time_machine.travel(self.QUERY_TIMESTAMP, tick=False):
+            restricted, restricted_sql = run(True)
+            unrestricted, unrestricted_sql = run(False)
+
+        assert "globalIn(raw_sessions.session_id_v7" in restricted_sql, restricted_sql
+        assert "globalIn(raw_sessions.session_id_v7" not in unrestricted_sql, unrestricted_sql
+        assert restricted == unrestricted
 
     def test_session_id_set_requires_team_allowlist(self):
         runner = self._make_runner()

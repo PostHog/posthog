@@ -254,6 +254,10 @@ export const PRODUCT_PUSH_DISPLAY: Partial<Record<ProductKey, ProductPushDisplay
     },
 }
 
+export function findProductPushDisplay(productKey: string | undefined): ProductPushDisplay | undefined {
+    return productKey ? PRODUCT_PUSH_DISPLAY[productKey as ProductKey] : undefined
+}
+
 export function getProductPushDisplay(productKey: string): ProductPushDisplay {
-    return PRODUCT_PUSH_DISPLAY[productKey as ProductKey] ?? DEFAULT_PRODUCT_PUSH_DISPLAY
+    return findProductPushDisplay(productKey) ?? DEFAULT_PRODUCT_PUSH_DISPLAY
 }

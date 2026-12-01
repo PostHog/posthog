@@ -24,7 +24,6 @@ logger = structlog.get_logger(__name__)
 BK_AI_PRODUCT = "business_knowledge"
 
 INGEST_SAFETY_FEATURE = "bk_ingest_safety"
-INGEST_SAFETY_SHADOW_FEATURE = "bk_ingest_safety_shadow"
 INGEST_EMBEDDING_FEATURE = "bk_ingest_embedding"
 INGEST_EMBEDDING_REFRESH_FEATURE = "bk_ingest_embedding_refresh"
 RETRIEVAL_EMBEDDING_FEATURE = "bk_retrieval_embedding"
@@ -37,7 +36,7 @@ EMBEDDING_COST_PROVIDER = "openai"
 # The Kafka embedding path returns no token usage, so ingestion estimates it.
 CHARS_PER_TOKEN_ESTIMATE = 4
 
-RetrievalSurface = Literal["api", "support", "posthog_ai", "docs_shadow", "learning"]
+RetrievalSurface = Literal["api", "support", "posthog_ai", "learning"]
 EventProperties = dict[str, str | int]
 
 

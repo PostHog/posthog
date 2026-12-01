@@ -8,7 +8,13 @@ from parameterized import parameterized
 from posthog.schema import ExperimentFunnelMetric, ExperimentMeanMetric, ExperimentQueryResponse, ExperimentRatioMetric
 
 from products.experiments.backend.metric_resolution import ExperimentMetric
-from products.experiments.backend.running_time_target import project_outlook, size_target
+from products.experiments.backend.models.experiment import Experiment
+from products.experiments.backend.models.team_experiments_config import TeamExperimentsConfig
+from products.experiments.backend.running_time_target import (
+    planned_minimum_detectable_effect,
+    project_outlook,
+    size_target,
+)
 from products.feature_flags.backend.facade.edits import FlagVariant
 
 REVENUE = ExperimentMeanMetric.model_validate(
@@ -289,3 +295,34 @@ class TestProjectOutlook:
         response = _response(("test", stats), control=stats)
 
         assert project_outlook(metric=metric, response=response, split=_split(*EVEN), days_since_launch=10) is None
+
+
+class TestPlannedMinimumDetectableEffect:
+    @parameterized.expand(
+        [
+            ("parameters_without_running_time_settings", {}, {"minimum_detectable_effect": 10}, 20, 10),
+            (
+                "running_time_settings_before_parameters",
+                {"minimum_detectable_effect": 12},
+                {"minimum_detectable_effect": 10},
+                None,
+                12,
+            ),
+            ("parameters_not_positive", {}, {"minimum_detectable_effect": 0}, 20, 20),
+            ("parameters_past_the_float_range", {}, {"minimum_detectable_effect": 10**400}, 20, 20),
+            ("team_default", {}, {}, 20, 20),
+            ("product_default", {}, {}, None, 30),
+        ]
+    )
+    def test_reads_the_effect_the_experiment_plans_for(
+        self,
+        _name: str,
+        running_time_calculation: dict[str, Any],
+        parameters: dict[str, Any],
+        team_effect: int | None,
+        expected: float,
+    ) -> None:
+        experiment = Experiment(running_time_calculation=running_time_calculation, parameters=parameters)
+        team_config = TeamExperimentsConfig(default_minimum_detectable_effect=team_effect)
+
+        assert planned_minimum_detectable_effect(experiment, team_config) == expected

@@ -13,9 +13,14 @@ covered. A per-team lease stops two dispatches from running at once.
 
 from __future__ import annotations
 
+import time
+import datetime as dt
 import threading
+import contextlib
+from collections.abc import Iterator
 
 from django.db import InterfaceError, OperationalError
+from django.utils import timezone
 
 import structlog
 from celery import Task, shared_task
@@ -23,22 +28,32 @@ from redis.exceptions import LockError, LockNotOwnedError
 from redis.lock import Lock
 
 from posthog.celery_queues import CeleryQueue
+from posthog.models.scoping import team_scope
 from posthog.models.team import Team
 from posthog.ph_client import feature_enabled_or_false
 from posthog.redis import get_client
 from posthog.scoping_audit import skip_team_scope_audit
 
-from products.aeo.backend import auto_setup, keyword_suggestions, suggestions
+from products.aeo.backend import auto_setup, jev, keyword_suggestions, run_stop, shadow, suggestions
 from products.aeo.backend.catalog import recompute_own_citations, sync_brands_from_run
 from products.aeo.backend.check_brands import enrich_check_brands, enrich_lock, has_stale_brands, has_unresolved_checks
+from products.aeo.backend.check_keywords import enrich_check_keywords, has_pending_keyword_rows, keyword_enrich_lock
+from products.aeo.backend.credits import out_of_ai_credits
 from products.aeo.backend.facade.contracts import (
     AEO_CITATION_TRACKING_FLAG,
+    SETUP_PROMPT_COUNT,
     KeywordSuggestionRequest,
     PromptSuggestionRequest,
     SetupRequest,
 )
-from products.aeo.backend.facts import backfill_facts, has_checks_without_facts
+from products.aeo.backend.facts import (
+    backfill_answer_snippets,
+    backfill_facts,
+    has_checks_without_answer_snippet,
+    has_checks_without_facts,
+)
 from products.aeo.backend.models import AEOCitationCheck, AEOPrompt
+from products.aeo.backend.run_stats import has_pending_run_stats, request_open_run_stats, write_pending_run_stats
 from products.aeo.backend.runner import run_citation_checks
 from products.aeo.backend.temporal.brand_sentiment import start_backlog_sentiment_scoring
 
@@ -61,6 +76,8 @@ SUGGESTION_TIME_LIMIT_SECONDS = SUGGESTION_SOFT_TIME_LIMIT_SECONDS + 60
 # stalled on slow engine retries keeps its lease.
 RUN_LEASE_SECONDS = 10 * 60
 RUN_LEASE_RENEW_SECONDS = 60
+RUN_LEASE_WAIT_RETRIES = 40
+RUN_LEASE_WAIT_SECONDS = 15
 
 # One recompute per team at a time. The lock outlives the time limit, so a killed task cannot leave
 # two passes writing the same checks.
@@ -91,6 +108,16 @@ def citation_tracking_enabled(team: Team) -> bool:
     )
 
 
+def citation_checks_can_run(team: Team) -> bool:
+    if not citation_tracking_enabled(team):
+        logger.info("aeo_citation_task_flag_disabled", team_id=team.id)
+        return False
+    if out_of_ai_credits(team):
+        logger.info("aeo_citation_run_skipped_no_credits", team_id=team.id)
+        return False
+    return True
+
+
 def _teams_with_active_prompts() -> list[Team]:
     active = AEOPrompt.objects.unscoped().filter(active=True, archived_at__isnull=True).values("team_id")
     return list(Team.objects.filter(id__in=active).select_related("organization").order_by("id"))
@@ -101,10 +128,8 @@ def _teams_with_active_prompts() -> list[Team]:
 def run_aeo_citation_checks_task() -> None:
     """Beat entrypoint: fan out one runner task per team with active prompts that passes the gate."""
     for team in _teams_with_active_prompts():
-        if not citation_tracking_enabled(team):
-            logger.info("aeo_citation_task_flag_disabled", team_id=team.id)
-            continue
-        run_aeo_citation_checks_for_team_task.delay(team.id)
+        if citation_checks_can_run(team):
+            run_aeo_citation_checks_for_team_task.delay(team.id, queued_at=time.time())
 
 
 @shared_task(ignore_result=True)
@@ -123,17 +148,34 @@ def score_aeo_sentiment_backlog_task() -> None:
 
 @shared_task(ignore_result=True)
 @skip_team_scope_audit  # Team is the tenant, not tenant data; the per-team gate scopes what follows
-def refresh_aeo_stored_results_task() -> None:
-    """Beat entrypoint: fan out one refresh per enabled team. It keeps the default views stored, and
-    bounds how long a write that forgot to bump the version can leave an old result in use."""
+def start_pending_aeo_passes_task() -> None:
+    """Beat entrypoint: start the passes that wait for each enabled team, such as a brand pass whose enqueue
+    failed after an edit. It computes no stored result: each pass stores them when it finishes."""
     for team in _teams_with_active_prompts():
         if citation_tracking_enabled(team):
-            refresh_aeo_stored_results_for_team_task.delay(team.id)
+            start_pending_aeo_passes_for_team_task.delay(team.id)
+
+
+@shared_task(ignore_result=True, queue=CeleryQueue.LONG_RUNNING.value)
+@skip_team_scope_audit  # Team is the tenant; the reads go through AEOCitationCheck.objects.for_team
+def start_pending_aeo_passes_for_team_task(team_id: int) -> None:
+    try:
+        team = Team.objects.select_related("organization").get(id=team_id)
+    except Team.DoesNotExist:
+        return
+    # The task can wait in the queue behind long runs, so the gate may have closed since the beat checked it.
+    if not citation_tracking_enabled(team):
+        return
+    # A long run shows its checks every sweep, and a run stopped before its last step gets its stats.
+    request_open_run_stats(team.id, run_live=run_stop.checks_running(team.id))
+    _start_pending_pass(team.id)
 
 
 @shared_task(ignore_result=True, queue=CeleryQueue.LONG_RUNNING.value)
 @skip_team_scope_audit  # Team is the tenant; the reads go through AEOCitationCheck.objects.for_team
 def refresh_aeo_stored_results_for_team_task(team_id: int) -> None:
+    """Store the views the page opens on. The reconcile and the brand and keyword passes start it when they
+    finish, so the views are computed once for each change and never when nothing changed."""
     # The facade imports this module for its tasks, so the import cannot sit at the top.
     from products.aeo.backend.facade.api import refresh_stored_results  # noqa: PLC0415 -- breaks an import cycle
 
@@ -141,50 +183,89 @@ def refresh_aeo_stored_results_for_team_task(team_id: int) -> None:
         team = Team.objects.get(id=team_id)
     except Team.DoesNotExist:
         return
-    # Checks recorded before the stored flag or the fact rows existed would read as empty. The
-    # reconcile fills both and then starts this task again, so a deploy needs no manual backfill.
-    # The oldest check tells for the flag: the reconcile fills every check without one together.
-    oldest = AEOCitationCheck.objects.for_team(team.id).order_by("created_at", "id")
-    if list(oldest.values_list("prompt_branded", flat=True)[:1]) == [None] or has_checks_without_facts(team.id):
-        recompute_aeo_own_citations_task.delay(team.id)
-        return
-    # Checks without brand rows, or brands whose rows predate an edit, would read as not named. The pass
-    # fills them and then starts this task again.
-    if has_unresolved_checks(team.id) or has_stale_brands(team.id):
-        enrich_aeo_check_brands_task.delay(team.id)
+    if _start_pending_pass(team.id):
         return
     refresh_stored_results(team.id, timezone_name=team.timezone)
 
 
+def _start_pending_pass(team_id: int) -> bool:
+    """Start the first pass the team's stored values wait for, and say whether one was started. Each pass
+    starts the refresh again when it finishes."""
+    # No count reads the snippet, so its backfill runs beside the other passes rather than ahead of them.
+    if has_checks_without_answer_snippet(team_id):
+        backfill_aeo_answer_snippets_task.delay(team_id)
+    # Checks recorded before the stored flag or the fact rows existed would read as empty. The
+    # reconcile fills both, so a deploy needs no manual backfill.
+    # The oldest check tells for the flag: the reconcile fills every check without one together.
+    oldest = AEOCitationCheck.objects.for_team(team_id).order_by("created_at", "id")
+    if list(oldest.values_list("prompt_branded", flat=True)[:1]) == [None] or has_checks_without_facts(team_id):
+        recompute_aeo_own_citations_task.delay(team_id)
+        return True
+    # Checks without brand rows, or brands whose rows predate an edit, would read as not named.
+    if has_unresolved_checks(team_id) or has_stale_brands(team_id):
+        enrich_aeo_check_brands_task.delay(team_id)
+        return True
+    # A keyword whose history is not matched yet, or a check without its keyword rows, would read as unused.
+    if has_pending_keyword_rows(team_id):
+        enrich_aeo_check_keywords_task.delay(team_id)
+        return True
+    # A run whose checks or brand rows changed since its stats were written would count the old ones.
+    if has_pending_run_stats(team_id):
+        write_aeo_run_stats_task.delay(team_id)
+        return True
+    return False
+
+
 @shared_task(
+    bind=True,
     ignore_result=True,
     queue=CeleryQueue.LONG_RUNNING.value,
     soft_time_limit=RUN_SOFT_TIME_LIMIT_SECONDS,
     time_limit=RUN_TIME_LIMIT_SECONDS,
+    # Celery's default of 3 would end a first run's wait for the lease long before the 40 tries it is allowed.
+    max_retries=RUN_LEASE_WAIT_RETRIES,
 )
 @skip_team_scope_audit  # Team is the tenant, not tenant data; prompts are read via AEOPrompt.objects.for_team
-def run_aeo_citation_checks_for_team_task(team_id: int) -> None:
+def run_aeo_citation_checks_for_team_task(
+    self: Task, team_id: int, wait_for_lease: bool = False, queued_at: float | None = None
+) -> None:
+    # A stop asked for after the run was queued ends it; a stop from before leaves it alone. A task queued without
+    # the time counts from when it first runs.
+    since = queued_at if queued_at is not None else time.time()
     try:
         team = Team.objects.select_related("organization").get(id=team_id)
     except Team.DoesNotExist:
         logger.warning("aeo_citation_task_unknown_team", team_id=team_id)
+        run_stop.clear_run_queued(team_id)
         return
     # Re-check the gate here too, so this task fails closed even if it is queued
     # outside the dispatcher (which already checks before fan-out).
-    if not citation_tracking_enabled(team):
-        logger.info("aeo_citation_task_flag_disabled", team_id=team_id)
+    if not citation_checks_can_run(team):
+        run_stop.clear_run_queued(team_id)
         return
     # thread_local=False: the renewal thread must see the token the task thread acquired.
-    lease = get_client().lock(f"aeo_citation_run:{team_id}", timeout=RUN_LEASE_SECONDS, thread_local=False)
+    lease = get_client().lock(run_stop.lease_key(team_id), timeout=RUN_LEASE_SECONDS, thread_local=False)
     if not lease.acquire(blocking=False):
+        if wait_for_lease and self.request.retries < RUN_LEASE_WAIT_RETRIES:
+            # Setup's first run must not be lost to a run still finishing, such as one stopped before a restart.
+            raise self.retry(countdown=RUN_LEASE_WAIT_SECONDS, kwargs={"wait_for_lease": True, "queued_at": since})
         logger.info("aeo_citation_task_already_running", team_id=team_id)
+        run_stop.clear_run_queued(team_id)
         return
+    run_stop.clear_run_queued(team_id)
     stop_renewing = threading.Event()
-    lease_lost = threading.Event()
-    renewer = threading.Thread(target=_renew_lease, args=(lease, stop_renewing, lease_lost, team_id), daemon=True)
-    renewer.start()
+    stop = threading.Event()
+    renewer = threading.Thread(target=_renew_lease, args=(lease, stop_renewing, stop, team_id), daemon=True)
+    stop_watcher = threading.Thread(
+        target=run_stop.watch_for_stop, args=(team_id, stop_renewing, stop), kwargs={"since": since}, daemon=True
+    )
     try:
-        summary, _ = run_citation_checks(team, stop=lease_lost)
+        if run_stop.stop_requested(team_id, since=since):
+            logger.info("aeo_citation_task_stopped_before_start", team_id=team_id)
+            return
+        renewer.start()
+        stop_watcher.start()
+        summary, _ = run_citation_checks(team, stop=stop)
         if summary.run_id:
             result = sync_brands_from_run(team.id, summary.run_id)
             logger.info("aeo_brand_sync_done", team_id=team_id, domains=result.domains, created=result.created)
@@ -194,6 +275,10 @@ def run_aeo_citation_checks_for_team_task(team_id: int) -> None:
                 enrich_aeo_check_brands_task.delay(team_id, summary.run_id)
             except Exception:
                 logger.exception("aeo_check_brands_enqueue_failed", team_id=team_id)
+            try:
+                enrich_aeo_check_keywords_task.delay(team_id, summary.run_id)
+            except Exception:
+                logger.exception("aeo_check_keywords_enqueue_failed", team_id=team_id)
             # Repairs checks recorded against own domains that changed during the run, and any
             # recompute that a failed task or broker left undone. Queued rather than run inline, so it
             # keeps the recompute's time limit and lock.
@@ -208,12 +293,35 @@ def run_aeo_citation_checks_for_team_task(team_id: int) -> None:
         raise
     finally:
         stop_renewing.set()
-        renewer.join(timeout=RUN_LEASE_RENEW_SECONDS)
+        if renewer.is_alive():
+            renewer.join(timeout=RUN_LEASE_RENEW_SECONDS)
         try:
             lease.release()
         except LockError:
             # The lease expired during a gap longer than its TTL and a later dispatch may own it now.
             logger.warning("aeo_citation_task_lease_expired", team_id=team_id)
+
+
+@contextlib.contextmanager
+def holding_run_lease(team_id: int) -> Iterator[threading.Event | None]:
+    """Hold the task's run lease for a run started outside a task, so no task run overlaps it and the stats
+    sweep sees it as live. Yields the event that ends the run once the lease is lost, or None when another
+    run holds the lease."""
+    lease = get_client().lock(run_stop.lease_key(team_id), timeout=RUN_LEASE_SECONDS, thread_local=False)
+    if not lease.acquire(blocking=False):
+        yield None
+        return
+    stop_renewing = threading.Event()
+    stop = threading.Event()
+    renewer = threading.Thread(target=_renew_lease, args=(lease, stop_renewing, stop, team_id), daemon=True)
+    renewer.start()
+    try:
+        yield stop
+    finally:
+        stop_renewing.set()
+        renewer.join(timeout=RUN_LEASE_RENEW_SECONDS)
+        with contextlib.suppress(LockError):
+            lease.release()
 
 
 def _renew_lease(lease: Lock, stop: threading.Event, lost: threading.Event, team_id: int) -> None:
@@ -305,6 +413,7 @@ def set_up_aeo_task(team_id: int, job_id: str, request: dict) -> None:
                 run_first_check=request.get("run_first_check", False),
                 only_first_run=request.get("only_first_run", False),
                 activate_paused_prompts=request.get("activate_paused_prompts", False),
+                prompt_count=request.get("prompt_count", SETUP_PROMPT_COUNT),
             ),
         )
     except Exception:
@@ -352,6 +461,31 @@ def recompute_aeo_own_citations_task(self: Task, team_id: int) -> None:
             logger.warning("aeo_own_citations_recompute_lock_expired", team_id=team_id)
 
 
+@shared_task(
+    ignore_result=True,
+    autoretry_for=(OperationalError, InterfaceError),
+    retry_backoff=RECOMPUTE_RETRY_SECONDS,
+    max_retries=5,
+    queue=CeleryQueue.LONG_RUNNING.value,
+    soft_time_limit=RECOMPUTE_SOFT_TIME_LIMIT_SECONDS,
+    time_limit=RECOMPUTE_TIME_LIMIT_SECONDS,
+)
+@skip_team_scope_audit  # Team is the tenant; checks are read and written via AEOCitationCheck.objects.for_team
+def backfill_aeo_answer_snippets_task(team_id: int) -> None:
+    """Store the answer snippet of checks recorded before it existed. The beat asks for it every 10 minutes
+    until it is done, so a pass that finds another under way leaves the work to it."""
+    lock = get_client().lock(f"aeo_answer_snippets_backfill:{team_id}", timeout=RECOMPUTE_LOCK_SECONDS)
+    if not lock.acquire(blocking=False):
+        return
+    try:
+        logger.info("aeo_answer_snippets_backfilled", team_id=team_id, checks=backfill_answer_snippets(team_id))
+    finally:
+        try:
+            lock.release()
+        except LockError:
+            logger.warning("aeo_answer_snippets_backfill_lock_expired", team_id=team_id)
+
+
 class EnrichAlreadyRunning(Exception):
     pass
 
@@ -393,3 +527,95 @@ def enrich_aeo_check_brands_task(self: Task, team_id: int, run_id: str | None = 
             lock.release()
         except LockError:
             logger.warning("aeo_check_brands_enrich_lock_expired", team_id=team_id)
+
+
+@shared_task(ignore_result=True, queue=CeleryQueue.LONG_RUNNING.value, soft_time_limit=5 * 60, time_limit=5 * 60 + 30)
+@skip_team_scope_audit  # The payload carries everything the models read; nothing is written to team tables
+def shadow_aeo_competitors_task(team_id: int, payload: dict) -> None:
+    """Run the models the live competitor read did not use, and capture every model's decisions."""
+    # The gate is read again here: the task can wait in the queue after the flag or AI approval is turned off.
+    if jev.mode(team_id) is None:
+        return
+    shadow.run(team_id, payload)
+
+
+@shared_task(ignore_result=True)
+@skip_team_scope_audit  # The payload carries the review; nothing is read from team tables
+def capture_aeo_brand_reviewed_task(team_id: int, review: dict) -> None:
+    shadow.capture_brand_reviewed(team_id, review)
+
+
+@shared_task(
+    bind=True,
+    ignore_result=True,
+    autoretry_for=(OperationalError, InterfaceError, EnrichAlreadyRunning),
+    retry_backoff=RECOMPUTE_RETRY_SECONDS,
+    max_retries=5,
+    queue=CeleryQueue.LONG_RUNNING.value,
+    soft_time_limit=ENRICH_SOFT_TIME_LIMIT_SECONDS,
+    time_limit=ENRICH_TIME_LIMIT_SECONDS,
+)
+@skip_team_scope_audit  # Team is the tenant; checks, keywords and keyword rows are read and written via for_team
+def enrich_aeo_check_keywords_task(self: Task, team_id: int, run_id: str | None = None) -> None:
+    """Match the team's keywords against its answers: after a run, after keywords are added, and from the
+    refresh when a keyword's history waits for it. One pass per team at a time."""
+    lock = keyword_enrich_lock(team_id, timeout=ENRICH_LOCK_SECONDS)
+    if not lock.acquire(blocking=False):
+        raise EnrichAlreadyRunning()
+    try:
+        result = enrich_check_keywords(team_id, run_id=run_id)
+        logger.info(
+            "aeo_check_keywords_enriched",
+            team_id=team_id,
+            new_keywords=result.new.keywords,
+            new_keyword_rows=result.new.rows,
+            unmatched_checks=result.unmatched.checks,
+            run_checks=result.run.checks if result.run else 0,
+        )
+        try:
+            refresh_aeo_stored_results_for_team_task.delay(team_id)
+        except Exception:
+            logger.exception("aeo_stored_results_refresh_enqueue_failed", team_id=team_id)
+    finally:
+        try:
+            lock.release()
+        except LockError:
+            logger.warning("aeo_check_keywords_enrich_lock_expired", team_id=team_id)
+
+
+class RunStatsAlreadyRunning(Exception):
+    pass
+
+
+@shared_task(
+    bind=True,
+    ignore_result=True,
+    autoretry_for=(OperationalError, InterfaceError, RunStatsAlreadyRunning),
+    retry_backoff=RECOMPUTE_RETRY_SECONDS,
+    max_retries=5,
+    queue=CeleryQueue.LONG_RUNNING.value,
+    soft_time_limit=RECOMPUTE_SOFT_TIME_LIMIT_SECONDS,
+    time_limit=RECOMPUTE_TIME_LIMIT_SECONDS,
+)
+@skip_team_scope_audit  # Team is the tenant; checks, brand rows and run stats are read and written via for_team
+def write_aeo_run_stats_task(self: Task, team_id: int) -> None:
+    """Write the stats of the team's runs that wait for them, the backfill of past runs included. Each run
+    is saved as it is written, so a pass that the time limit stops resumes with the next run."""
+    lock = get_client().lock(f"aeo_run_stats:{team_id}", timeout=RECOMPUTE_LOCK_SECONDS)
+    if not lock.acquire(blocking=False):
+        raise RunStatsAlreadyRunning()
+    try:
+        # Stops short of the soft limit, so the refresh below still runs.
+        deadline = timezone.now() + dt.timedelta(seconds=RECOMPUTE_SOFT_TIME_LIMIT_SECONDS - 60)
+        with team_scope(team_id):
+            written = write_pending_run_stats(team_id, deadline=deadline)
+        logger.info("aeo_run_stats_written", team_id=team_id, runs=written)
+        try:
+            refresh_aeo_stored_results_for_team_task.delay(team_id)
+        except Exception:
+            logger.exception("aeo_stored_results_refresh_enqueue_failed", team_id=team_id)
+    finally:
+        try:
+            lock.release()
+        except LockError:
+            logger.warning("aeo_run_stats_lock_expired", team_id=team_id)

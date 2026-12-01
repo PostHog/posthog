@@ -33,6 +33,7 @@ from pydantic import BaseModel
 from posthog.schema import CacheMissResponse, IntervalType
 
 from posthog.hogql.constants import LimitContext
+from posthog.hogql.database.request_scope import SharedDatabases, sharing_databases
 from posthog.hogql.errors import ExposedHogQLError, ResolutionError
 
 from posthog.api.services.query import (
@@ -53,6 +54,7 @@ from posthog.exceptions import ClickHouseEstimatedQueryExecutionTimeTooLong, Cli
 from posthog.exceptions_capture import capture_exception
 from posthog.hogql_queries.dashboard_v2_batch_scope import DASHBOARD_V2_BATCH_ONLY_KINDS, dashboard_v2_batch_scope
 from posthog.hogql_queries.hogql_query_runner import HogQLQueryRunner, range_based_freshness
+from posthog.models.instance_setting import get_instance_setting
 from posthog.models.team import Team
 from posthog.models.user import User
 from posthog.query_cache.results import decoded_size, prefetched_size
@@ -94,12 +96,15 @@ MAX_UNREAD_BYTES = 64 * 1024 * 1024
 CANCEL_RETRY_SECONDS = 2.0
 CANCEL_WINDOW_SECONDS = 120.0
 _batch_slots = BoundedSemaphore(MAX_CONCURRENT_BATCHES)
-MAX_BATCHES_PER_ORG = 3
-# Below the organization's share, so one member cannot take every running slot their organization has.
-MAX_BATCHES_PER_USER = 1
+MAX_BATCHES_PER_ORG = 4
+# Below the organization's share, so one member cannot take every running slot their organization has. A board sends
+# up to `MAX_STREAMS` batches at once (`queryBatchRunner.ts`), and the queries they run together are still held to
+# `MAX_RUN_QUERIES_PER_USER`.
+MAX_BATCHES_PER_USER = 3
 MAX_OPEN_BATCHES = 16
-MAX_OPEN_BATCHES_PER_ORG = 4
-MAX_OPEN_BATCHES_PER_USER = 2
+MAX_OPEN_BATCHES_PER_ORG = 6
+# One more than a board's streams, so a second tab is not refused while the first board loads.
+MAX_OPEN_BATCHES_PER_USER = 4
 OPEN_WAIT_SECONDS = 10.0
 MAX_STREAM_SECONDS = 600.0
 # A stream that is still reading notices the deadline within a heartbeat and ends with timed-out lines, so only a
@@ -312,14 +317,36 @@ def to_posthog_date(expression: str) -> Optional[str]:
     return expression
 
 
+# A range query needs a range, so a telemetry target the batch gives none covers the last hour, as Grafana does.
+@frozen
+class TelemetryRange:
+    date_from: str
+    date_to: str
+
+
+TELEMETRY_DEFAULT_RANGE = TelemetryRange(date_from="now-1h", date_to="now")
+
+
+def telemetry_range(item: QueryBatchInput) -> TelemetryRange:
+    if not item.date_from:
+        return TELEMETRY_DEFAULT_RANGE
+    return TelemetryRange(date_from=item.date_from, date_to=item.date_to or "now")
+
+
 def resolve_query(item: QueryBatchInput, *, tz: tzinfo = UTC) -> ResolvedQuery:
-    date_from, date_to = to_posthog_date(item.date_from), to_posthog_date(item.date_to)
+    has_time = item.date_from is not None
+    date_from = to_posthog_date(item.date_from) if item.date_from else None
+    date_to = to_posthog_date(item.date_to) if item.date_to else None
     target = item.target
     if target.language == QueryBatchLanguage.PROMQL:
+        telemetry = telemetry_range(item)
+        telemetry_from, telemetry_to = telemetry.date_from, telemetry.date_to
+        if not has_time:
+            date_from, date_to = to_posthog_date(telemetry_from), to_posthog_date(telemetry_to)
         try:
             interval = promql_interval(
-                item.date_from,
-                item.date_to,
+                telemetry_from,
+                telemetry_to,
                 max_data_points=item.max_data_points,
                 min_interval=item.interval,
                 tz=tz,
@@ -345,7 +372,10 @@ def resolve_query(item: QueryBatchInput, *, tz: tzinfo = UTC) -> ResolvedQuery:
                 {
                     "kind": "HogQLQuery",
                     "query": target.query,
-                    "filters": {"dateRange": {"date_from": date_from, "date_to": date_to}},
+                    "filters": {
+                        **({"dateRange": {"date_from": date_from, "date_to": date_to}} if has_time else {}),
+                        **({"properties": item.properties} if item.properties else {}),
+                    },
                     # The rows a chart can draw. `hasMore` still marks the line truncated past it.
                     "limit": HOGQL_TARGET_ROW_LIMIT,
                 },
@@ -376,8 +406,11 @@ def resolve_query(item: QueryBatchInput, *, tz: tzinfo = UTC) -> ResolvedQuery:
     raw_filters = parsed.get("filters")
     filters: dict[str, Any] = raw_filters if isinstance(raw_filters, dict) else {}
     # A target that sets its own date_from pins its range, as a tile's date override does.
-    if "date_from" not in filters:
+    if has_time and "date_from" not in filters:
         filters = {**filters, "date_from": date_from, "date_to": date_to}
+    if item.properties:
+        own = filters.get("properties")
+        filters = {**filters, "properties": [*(own if isinstance(own, list) else []), *item.properties]}
     if item.interval:
         query = _with_interval(query, item.interval)
     variables = item.variables if item.variables is not None else parsed.get("variables")
@@ -782,6 +815,11 @@ class QueryBatch:
         self._deadline = monotonic() + MAX_STREAM_SECONDS
         self._overflow: list[tuple[int, str, ResolvedQuery | QueryBatchInput]] = []
         self._shares = _share_keys(team.organization_id, user.pk)
+        # The kill switch keeps query threads from sharing schema state. It is read at the first build, not here,
+        # because the batch can be built on an event loop.
+        self._databases = SharedDatabases(
+            enabled=lambda: bool(get_instance_setting("HOGQL_SHARED_INSIGHT_DATABASE_ENABLED"))
+        )
         self._open = _OpenSlot(self._shares)
         # The request's trace context, captured while it is current, so the stream span joins the request's trace.
         self._trace = observability.StreamTrace(team_id=team.pk, dashboard_id=dashboard_id)
@@ -792,7 +830,7 @@ class QueryBatch:
         self._admission_wait_ms = (monotonic() - admission_started) * 1000
         weakref.finalize(self, _deferred_releases.append, self._open)
         try:
-            with dashboard_v2_batch_scope():
+            with dashboard_v2_batch_scope(), sharing_databases(self._databases):
                 self._read_cache(inputs)
         except BaseException:
             self._open.release()
@@ -1168,7 +1206,7 @@ class QueryBatch:
             return {"i": index, "error": _FAILED}
         started = monotonic()
         try:
-            with range_based_freshness(), observability.phase("execute"):
+            with range_based_freshness(), sharing_databases(self._databases), observability.phase("execute"):
                 response = process_query_dict(
                     self._team,
                     query.query,
@@ -1194,8 +1232,8 @@ class QueryBatch:
                 response = run_logql(
                     team=self._team,
                     logql=item.target.query,
-                    date_from=item.date_from,
-                    date_to=item.date_to,
+                    date_from=telemetry_range(item).date_from,
+                    date_to=telemetry_range(item).date_to,
                     min_interval=item.interval,
                     max_data_points=item.max_data_points,
                     budget=budget,
@@ -1310,6 +1348,7 @@ class QueryBatch:
             self._cancelled = True
             self._logql_cancelled.set()
             self._shapes.clear()
+            self._databases.clear()
             active = tuple(self._active)
             admitted, self._admitted = self._admitted, False
         if self._pool is not None:

@@ -11,6 +11,7 @@ import { ActivityScope } from '~/types'
 
 import { ExperimentMetaBar } from 'products/experiments/frontend/components/ExperimentMetaBar'
 import { FeatureFlagCalledMetricsBanner } from 'products/experiments/frontend/components/FeatureFlagCalledMetricsBanner'
+import { ExperimentExposuresWindowSync } from 'products/experiments/frontend/exposures/ExperimentExposuresWindowSync'
 import { ExperimentHealthTab } from 'products/experiments/frontend/health/ExperimentHealthTab'
 import { healthIssues } from 'products/experiments/frontend/health/healthPanelFindings'
 import { useHealthFindingReporting } from 'products/experiments/frontend/health/useHealthFindingReporting'
@@ -21,6 +22,7 @@ import { MetricSourceModal } from 'products/experiments/frontend/modals/MetricSo
 import { SharedMetricDetailsModal } from 'products/experiments/frontend/modals/SharedMetricDetailsModal/SharedMetricDetailsModal'
 import { SharedMetricModal } from 'products/experiments/frontend/modals/SharedMetricModal/SharedMetricModal'
 import { sharedMetricModalLogic } from 'products/experiments/frontend/modals/SharedMetricModal/sharedMetricModalLogic'
+import { isLegacyExperiment, isSavedExperiment } from 'products/experiments/frontend/utils'
 
 import { EmptyMetricsPanel } from '../ExperimentForm/MetricsPanel/EmptyMetricsPanel'
 import { ExperimentImplementationDetails } from '../ExperimentImplementationDetails'
@@ -28,7 +30,6 @@ import { experimentLogic } from '../experimentLogic'
 import { DEFAULT_EXPERIMENT_TAB, type ExperimentTab, experimentSceneLogic } from '../experimentSceneLogic'
 import { Metrics } from '../MetricsView/new/Metrics'
 import { RecalculationStatus } from '../MetricsView/shared/RecalculationStatus'
-import { isLegacyExperiment } from '../utils'
 import { DeletedFlagBanner } from './DeletedFlagBanner'
 import { DistributionModal, DistributionTable } from './DistributionTable'
 import { ExperimentDebugPanel } from './ExperimentExecutionPathComparison'
@@ -205,9 +206,14 @@ export function ExperimentView(): JSX.Element {
                 <LoadingState />
             ) : (
                 <>
+                    {isSavedExperiment(experiment) && <ExperimentExposuresWindowSync experiment={experiment} />}
                     <DeletedFlagBanner />
-                    <FeatureFlagCalledMetricsBanner />
-                    {healthFindings === null && <ExperimentWarningBanner />}
+                    {healthFindings === null && (
+                        <>
+                            <FeatureFlagCalledMetricsBanner />
+                            <ExperimentWarningBanner />
+                        </>
+                    )}
                     {showDebugPanel && (
                         <div className="mb-4">
                             <ExperimentDebugPanel
