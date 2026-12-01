@@ -1173,48 +1173,50 @@ def _get_docker_sandbox_class() -> SandboxClass:
     return DockerSandbox
 
 
-def _get_modal_docker_sandbox_class() -> SandboxClass:
-    """Modal sandbox with a separate app name for local development.
+MODAL_LOCAL_BUILD_PROVIDERS = ("MODAL_DOCKER", "MODAL_EVALS")
 
-    Uses a dedicated Modal app (posthog-sandbox-modal-docker-*) so that
-    local image builds with LOCAL_POSTHOG_CODE_MONOREPO_ROOT don't
-    pollute the production app's image cache.
-    """
+
+def _get_modal_local_build_sandbox_class(provider: str) -> SandboxClass:
+    assert provider in MODAL_LOCAL_BUILD_PROVIDERS, provider
     # Allow TEST too: the guard runs at module import, and pytest loads settings with
     # DEBUG off in some paths — blocking there would kill collection, not production.
     if not (settings.DEBUG or settings.TEST):
         raise RuntimeError(
-            "MODAL_DOCKER sandbox is for local development only. Set DEBUG=1 (the flox env sets "
-            "this automatically — are you outside 'flox activate'?) or unset SANDBOX_PROVIDER "
+            f"{provider} sandbox is for local development only. Set DEBUG=1 or TEST=1 (the flox env "
+            "sets DEBUG automatically — are you outside 'flox activate'?) or unset SANDBOX_PROVIDER "
             "(check .env/.env.local and your shell)."
         )
     from .modal_sandbox import ModalSandbox
 
-    class ModalDockerSandbox(ModalSandbox):
-        DEFAULT_APP_NAME = "posthog-sandbox-modal-docker-default"
-        NOTEBOOK_APP_NAME = "posthog-sandbox-modal-docker-notebook"
-        STREAMLIT_APP_NAME = "posthog-sandbox-modal-docker-streamlit"
-        SELF_DRIVING_APP_NAME = "posthog-sandbox-modal-docker-self-driving"
+    class ModalLocalBuildSandbox(ModalSandbox):
+        # Local images build from the Dockerfile inside the create activity, so a cold build
+        # must fit in one attempt. ModalSandbox cannot cancel a create, so a timed-out attempt
+        # keeps running and makes a second sandbox next to the retry's.
+        creation_timeout_seconds = 30 * 60
 
-    return ModalDockerSandbox
+    if provider == "MODAL_DOCKER":
 
+        class ModalDockerSandbox(ModalLocalBuildSandbox):
+            """Uses a dedicated Modal app (posthog-sandbox-modal-docker-*) so that
+            local image builds with LOCAL_POSTHOG_CODE_MONOREPO_ROOT don't
+            pollute the production app's image cache.
+            """
 
-def _get_modal_evals_sandbox_class() -> SandboxClass:
-    """Modal sandbox isolated from both production and local development apps."""
-    if not (settings.DEBUG or settings.TEST):
-        raise RuntimeError("MODAL_EVALS sandbox is for evals only and requires DEBUG=1 or TEST=1.")
-    from .modal_sandbox import ModalSandbox
+            DEFAULT_APP_NAME = "posthog-sandbox-modal-docker-default"
+            NOTEBOOK_APP_NAME = "posthog-sandbox-modal-docker-notebook"
+            STREAMLIT_APP_NAME = "posthog-sandbox-modal-docker-streamlit"
+            SELF_DRIVING_APP_NAME = "posthog-sandbox-modal-docker-self-driving"
 
-    class ModalEvalsSandbox(ModalSandbox):
+        return ModalDockerSandbox
+
+    class ModalEvalsSandbox(ModalLocalBuildSandbox):
+        """Modal sandbox isolated from both production and local development apps."""
+
         DEFAULT_APP_NAME = "posthog-sandbox-evals"
         NOTEBOOK_APP_NAME = "posthog-sandbox-evals"
         STREAMLIT_APP_NAME = "posthog-sandbox-evals"
         # Evals are their own cost centre already — a self-driving eval stays in the evals app.
         SELF_DRIVING_APP_NAME = "posthog-sandbox-evals"
-        # Eval images build from the local Dockerfile inside the create activity, so a cold build
-        # must fit in one attempt. ModalSandbox cannot cancel a create, so a timed-out attempt
-        # keeps running and makes a second sandbox next to the retry's.
-        creation_timeout_seconds = 30 * 60
 
     return ModalEvalsSandbox
 
@@ -1231,11 +1233,8 @@ def get_sandbox_class() -> SandboxClass:
     if provider == "docker":
         return _get_docker_sandbox_class()
 
-    if provider and provider.upper() == "MODAL_DOCKER":
-        return _get_modal_docker_sandbox_class()
-
-    if provider and provider.upper() == "MODAL_EVALS":
-        return _get_modal_evals_sandbox_class()
+    if provider and provider.upper() in MODAL_LOCAL_BUILD_PROVIDERS:
+        return _get_modal_local_build_sandbox_class(provider.upper())
 
     if provider and provider.lower() == "hogland":
         # Global default only for local development — production routes per run via
@@ -1258,10 +1257,8 @@ def get_sandbox_class_for_backend(backend: str) -> SandboxClass:
         from .modal_sandbox import ModalSandbox
 
         return ModalSandbox
-    if backend in ("modal_docker", "MODAL_DOCKER"):
-        return _get_modal_docker_sandbox_class()
-    if backend in ("modal_evals", "MODAL_EVALS"):
-        return _get_modal_evals_sandbox_class()
+    if backend.upper() in MODAL_LOCAL_BUILD_PROVIDERS:
+        return _get_modal_local_build_sandbox_class(backend.upper())
     if backend == "docker":
         return _get_docker_sandbox_class()
     if backend == "hogland":
