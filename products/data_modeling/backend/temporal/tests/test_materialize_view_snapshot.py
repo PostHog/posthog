@@ -1,3 +1,6 @@
+import typing
+import datetime as dt
+
 import pytest
 import unittest.mock
 
@@ -9,10 +12,14 @@ from structlog.testing import capture_logs
 from posthog.sync import database_sync_to_async
 
 from products.data_modeling.backend.facade.contracts import SnapshotDisabledError, SnapshotRunConflictError
-from products.data_modeling.backend.facade.models import DataModelingJob
-from products.data_modeling.backend.logic.snapshot import begin_snapshot_run
+from products.data_modeling.backend.facade.models import DataModelingJob, DataWarehouseSavedQuery
+from products.data_modeling.backend.logic.snapshot import SNAPSHOT_LOCK_TTL, begin_snapshot_run
 from products.data_modeling.backend.temporal.activities.incremental_write import DuplicateUniqueKeyError
-from products.data_modeling.backend.temporal.activities.materialize_view import get_aws_storage_options
+from products.data_modeling.backend.temporal.activities.materialize_view import (
+    MaterializeViewInputs,
+    get_aws_storage_options,
+    materialize_view_activity,
+)
 from products.data_modeling.backend.temporal.activities.snapshot_write import (
     VALID_FROM,
     VALID_TO,
@@ -21,6 +28,10 @@ from products.data_modeling.backend.temporal.activities.snapshot_write import (
     SnapshotHistoryUnreadableError,
 )
 from products.data_modeling.backend.temporal.tests.test_materialize_view_incremental import _run, _settings
+from products.data_modeling.backend.temporal.workflows.materialize_view import (
+    MATERIALIZE_VIEW_RETRY_POLICY,
+    MATERIALIZE_VIEW_TIMEOUT,
+)
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.django_db]
 
@@ -139,6 +150,42 @@ class TestSnapshotMaterialization:
         with _settings(bucket_name), _enabled(), pytest.raises(SnapshotRunConflictError):
             await _snapshot_run(activity_environment, ateam, anode, ajob, adag, [(1, "free")])
 
+    async def test_a_run_that_loses_its_lock_while_reading_stops_before_the_history(
+        self, activity_environment, ateam, anode, asaved_query, ajob, bucket_name, adag
+    ):
+        await _configure(asaved_query)
+        second_job = await _new_job(ateam, asaved_query)
+        read_on: list[bool] = []
+
+        def stolen_after_first_batch(*args, **kwargs):
+            async def generator():
+                yield _batch([(1, "paid")]), TYPES
+                await database_sync_to_async(DataWarehouseSavedQuery.objects.filter(pk=asaved_query.pk).update)(
+                    snapshot_state={**asaved_query.snapshot_state, "lock_job_id": "another-job"}
+                )
+                yield _batch([(2, "paid")]), TYPES
+                read_on.append(True)
+
+            return generator()
+
+        with _settings(bucket_name), _enabled():
+            await _snapshot_run(activity_environment, ateam, anode, ajob, adag, [(1, "free")])
+            await database_sync_to_async(asaved_query.refresh_from_db)()
+            with (
+                unittest.mock.patch(f"{MATERIALIZE_VIEW}.SNAPSHOT_LOCK_RENEW_EVERY", 0),
+                unittest.mock.patch(f"{MATERIALIZE_VIEW}.hogql_table", stolen_after_first_batch),
+                pytest.raises(SnapshotRunConflictError),
+            ):
+                await activity_environment.run(
+                    materialize_view_activity,
+                    MaterializeViewInputs(
+                        team_id=ateam.pk, dag_id=str(adag.id), node_id=str(anode.id), job_id=str(second_job.id)
+                    ),
+                )
+
+        assert read_on == []
+        assert _versions(asaved_query.snapshot_state["history_table_uri"]) == [(1, "free", True)]
+
     async def test_a_run_fails_closed_when_snapshots_are_off(
         self, activity_environment, ateam, anode, asaved_query, ajob, bucket_name, adag
     ):
@@ -149,3 +196,9 @@ class TestSnapshotMaterialization:
 
         await database_sync_to_async(asaved_query.refresh_from_db)()
         assert asaved_query.snapshot_state is None
+
+
+def test_the_snapshot_lock_outlasts_an_attempt_and_its_retry_wait():
+    assert SNAPSHOT_LOCK_TTL > MATERIALIZE_VIEW_TIMEOUT + typing.cast(
+        dt.timedelta, MATERIALIZE_VIEW_RETRY_POLICY.maximum_interval
+    )

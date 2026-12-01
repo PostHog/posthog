@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -7,6 +8,7 @@ from unittest.mock import patch
 import pyarrow as pa
 import deltalake
 
+from products.data_modeling.backend.facade.contracts import SnapshotRunConflictError
 from products.data_modeling.backend.logic.snapshot import SnapshotRun
 from products.data_modeling.backend.temporal.activities.snapshot_write import (
     VALID_FROM,
@@ -38,11 +40,19 @@ class _Snapshot:
         self.table_uri = str(root / "current")
         self.history_uri = str(root / "history")
 
-    def run(self, sequence: int, rows: list[dict], schema: pa.Schema | None = None) -> SnapshotWriteStats:
+    def run(
+        self,
+        sequence: int,
+        rows: list[dict],
+        schema: pa.Schema | None = None,
+        keep_lock: Callable[[], None] = lambda: None,
+    ) -> SnapshotWriteStats:
         data = pa.Table.from_pylist(rows, schema=schema or pa.schema(PLAN_FIELDS))
         deltalake.write_deltalake(self.table_uri, data, mode="overwrite", schema_mode="overwrite")
         create_history(self.history_uri, current_schema(self.table_uri, {}), {})
-        return write_history(self.table_uri, self.history_uri, ("id",), _run(sequence), {}, commit_metadata={})
+        return write_history(
+            self.table_uri, self.history_uri, ("id",), _run(sequence), {}, commit_metadata={}, keep_lock=keep_lock
+        )
 
     def versions(self) -> list[tuple]:
         table = (
@@ -117,13 +127,40 @@ def test_buckets_split_the_write_and_give_the_same_history(snapshot: _Snapshot, 
     assert snapshot.versions() == whole.versions()
 
 
+def test_a_write_that_lost_its_lock_stops_before_the_next_bucket(snapshot: _Snapshot) -> None:
+    checks: list[int] = []
+
+    def keep_lock() -> None:
+        checks.append(len(checks))
+        if len(checks) > 1:
+            raise SnapshotRunConflictError("another run took the model")
+
+    with patch(f"{_MODULE}.BUCKET_TARGET_BYTES", 1):
+        snapshot.run(1, [{"id": i, "plan": "free"} for i in range(50)])
+        before = deltalake.DeltaTable(snapshot.history_uri).version()
+        with pytest.raises(SnapshotRunConflictError):
+            snapshot.run(2, [{"id": i, "plan": "paid"} for i in range(50)], keep_lock=keep_lock)
+
+    # One bucket's history_upsert and close_missing_keys at most.
+    assert deltalake.DeltaTable(snapshot.history_uri).version() - before <= 2
+    assert len(checks) == 2
+
+
 def test_an_unreadable_history_fails_instead_of_starting_over(snapshot: _Snapshot) -> None:
     snapshot.run(1, [{"id": 1, "plan": "free"}])
     deltalake.write_deltalake(snapshot.table_uri, pa.table({"id": [1], "plan": ["paid"]}), mode="overwrite")
 
     with patch("deltalite.DeltaLiteTable.open", side_effect=OSError("connection reset")):
         with pytest.raises(SnapshotHistoryUnreadableError):
-            write_history(snapshot.table_uri, snapshot.history_uri, ("id",), _run(2), {}, commit_metadata={})
+            write_history(
+                snapshot.table_uri,
+                snapshot.history_uri,
+                ("id",),
+                _run(2),
+                {},
+                commit_metadata={},
+                keep_lock=lambda: None,
+            )
 
     assert snapshot.versions() == [(1, "free", 2, None)]
 
@@ -143,7 +180,9 @@ def test_a_changed_output_is_refused_before_any_write(snapshot: _Snapshot, row: 
     )
 
     with pytest.raises(SnapshotSchemaChangeError, match=match):
-        write_history(snapshot.table_uri, snapshot.history_uri, ("id",), _run(2), {}, commit_metadata={})
+        write_history(
+            snapshot.table_uri, snapshot.history_uri, ("id",), _run(2), {}, commit_metadata={}, keep_lock=lambda: None
+        )
 
     assert deltalake.DeltaTable(snapshot.history_uri).version() == version
 

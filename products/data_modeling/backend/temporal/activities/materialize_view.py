@@ -121,6 +121,7 @@ from products.data_modeling.backend.logic.snapshot import (
     finish_snapshot_run,
     parse_snapshot_config,
     record_history_table,
+    renew_snapshot_lock,
     snapshot_materialization_enabled,
 )
 from products.data_modeling.backend.temporal.activities.incremental_write import (
@@ -1122,7 +1123,7 @@ async def _materialize_fully(
     person_property_staging_cleared: bool = False,
     *,
     progress: _AttemptProgress,
-    snapshot_key: tuple[str, ...] | None = None,
+    snapshot: "_SnapshotRunContext | None" = None,
 ) -> _FullMaterializationResult:
     """Rebuild the whole table from the query. The only path that creates a Delta table, and the
     fallback for every case the incremental path cannot serve."""
@@ -1150,6 +1151,7 @@ async def _materialize_fully(
     watermark: typing.Any = None
     # The declared unique key is enforced while seeding too: a table born with null or duplicate
     # keys would break every later upsert's contract, silently.
+    snapshot_key = snapshot.config.unique_key if snapshot is not None else None
     unique_key = snapshot_key or (plan.config.unique_key if plan.config is not None else None)
     tracker = UniqueKeyTracker(unique_key) if unique_key else None
     person_property_complete_table_read = person_property_sink is not None and person_property_staging_cleared
@@ -1172,8 +1174,9 @@ async def _materialize_fully(
             batch = arrow_batch_transforms._transform_date_and_datetimes(batch, ch_types)
             batch = arrow_batch_transforms._transform_unsigned_integers(batch)
             batch = arrow_batch_transforms._force_nullable(batch)
-            if snapshot_key is not None:
-                assert_snapshot_contract(batch, snapshot_key)
+            if snapshot is not None:
+                assert_snapshot_contract(batch, snapshot.config.unique_key)
+                await snapshot.lock.renew_if_due()
             if tracker is not None:
                 await asyncio.to_thread(tracker.check, batch)
             progress.enter("staging person properties")
@@ -2212,7 +2215,7 @@ async def materialize_view_activity(inputs: MaterializeViewInputs) -> Materializ
                             person_property_sink,
                             person_property_staging_cleared,
                             progress=progress,
-                            snapshot_key=snapshot.config.unique_key if snapshot is not None else None,
+                            snapshot=snapshot,
                         )
                         row_count = full_materialization.row_count
                         file_uris = full_materialization.file_uris
@@ -2287,10 +2290,33 @@ async def materialize_view_activity(inputs: MaterializeViewInputs) -> Materializ
         raise
 
 
+# Often enough that a run renews many times within SNAPSHOT_LOCK_TTL, rarely enough to cost nothing.
+SNAPSHOT_LOCK_RENEW_EVERY = 60.0
+
+
+class _SnapshotLock:
+    """Keeps the run's hold on its model while it reads and writes, and stops the run once another
+    job holds it."""
+
+    def __init__(self, saved_query_id: uuid.UUID, job_id: str) -> None:
+        self._saved_query_id = saved_query_id
+        self._job_id = job_id
+        self._renewed_at = time.monotonic()
+
+    async def renew(self) -> None:
+        await database_sync_to_async_pool(renew_snapshot_lock)(self._saved_query_id, self._job_id)
+        self._renewed_at = time.monotonic()
+
+    async def renew_if_due(self) -> None:
+        if time.monotonic() - self._renewed_at >= SNAPSHOT_LOCK_RENEW_EVERY:
+            await self.renew()
+
+
 @dataclasses.dataclass(frozen=True, kw_only=True, slots=True)
 class _SnapshotRunContext:
     config: SnapshotConfig
     run: SnapshotRun
+    lock: _SnapshotLock
 
 
 async def _start_snapshot_run(objects: MatviewInputObjects, logger: FilteringBoundLogger) -> _SnapshotRunContext | None:
@@ -2307,7 +2333,7 @@ async def _start_snapshot_run(objects: MatviewInputObjects, logger: FilteringBou
         raise SnapshotDisabledError("Snapshot models are not turned on for this project. The run stopped.")
     run = await database_sync_to_async_pool(begin_snapshot_run)(objects.saved_query.id, str(objects.job.id))
     await logger.ainfo(f"Snapshot run {run.sequence} started at {run.started_at.isoformat()}")
-    return _SnapshotRunContext(config=config, run=run)
+    return _SnapshotRunContext(config=config, run=run, lock=_SnapshotLock(objects.saved_query.id, run.job_id))
 
 
 @contextlib.asynccontextmanager
@@ -2354,6 +2380,12 @@ async def _write_snapshot_history(
         if not recorded:
             raise SnapshotRunConflictError("Another run of this model took over its history. This run stopped.")
     progress.enter("writing the history")
+    loop = asyncio.get_running_loop()
+
+    def keep_lock() -> None:
+        # write_history runs in a worker thread, and the renewal belongs on the event loop's DB pool.
+        asyncio.run_coroutine_threadsafe(snapshot.lock.renew(), loop).result()
+
     with _rust_panics_as_errors():
         stats = await asyncio.to_thread(
             write_history,
@@ -2363,6 +2395,7 @@ async def _write_snapshot_history(
             snapshot.run,
             storage_options,
             commit_metadata={"posthog_job_id": snapshot.run.job_id},
+            keep_lock=keep_lock,
         )
     await logger.ainfo(
         f"Snapshot run {snapshot.run.sequence}: {stats.added} added, {stats.changed} changed, "

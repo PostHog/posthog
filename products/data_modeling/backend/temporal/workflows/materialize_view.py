@@ -188,6 +188,14 @@ class _StagedAuditVerdict:
 
 
 CLICKHOUSE_ENGINE = DataModelingJobEngine.CLICKHOUSE.value
+# The ClickHouse timeout is 10 minutes, so one attempt gets that plus a margin.
+MATERIALIZE_VIEW_TIMEOUT = dt.timedelta(minutes=20)
+MATERIALIZE_VIEW_RETRY_POLICY = temporalio.common.RetryPolicy(
+    maximum_attempts=3,
+    initial_interval=dt.timedelta(seconds=10),
+    maximum_interval=dt.timedelta(minutes=5),
+    non_retryable_error_types=NON_RETRYABLE_ERRORS,
+)
 MANAGED_WAREHOUSE_ENGINE = DataModelingJobEngine.MANAGED_WAREHOUSE.value
 
 
@@ -359,15 +367,9 @@ class MaterializeViewWorkflow(PostHogWorkflow):
                         dag_id=inputs.dag_id,
                         job_id=job_id,
                     ),
-                    # clickhouse timeout is 10mins so start to close is that plus a bit of margin
-                    start_to_close_timeout=dt.timedelta(minutes=20),
+                    start_to_close_timeout=MATERIALIZE_VIEW_TIMEOUT,
                     heartbeat_timeout=dt.timedelta(minutes=2),
-                    retry_policy=temporalio.common.RetryPolicy(
-                        maximum_attempts=3,
-                        initial_interval=dt.timedelta(seconds=10),
-                        maximum_interval=dt.timedelta(minutes=5),
-                        non_retryable_error_types=NON_RETRYABLE_ERRORS,
-                    ),
+                    retry_policy=MATERIALIZE_VIEW_RETRY_POLICY,
                     cancellation_type=temporalio.workflow.ActivityCancellationType.TRY_CANCEL,
                 )
 

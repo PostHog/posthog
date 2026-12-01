@@ -6,12 +6,14 @@ from parameterized import parameterized
 
 from products.data_modeling.backend.facade.contracts import SnapshotRunConflictError
 from products.data_modeling.backend.logic.snapshot import (
+    SNAPSHOT_LOCK_TTL,
     SnapshotConfig,
     begin_snapshot_run,
     finish_snapshot_run,
     needs_history_reset,
     parse_snapshot_config,
     record_history_table,
+    renew_snapshot_lock,
 )
 from products.data_modeling.backend.models.datawarehouse_saved_query import DataWarehouseSavedQuery
 
@@ -82,6 +84,20 @@ class TestSnapshotRunLock(BaseTest):
         third = begin_snapshot_run(self.saved_query.id, "job-c", now=NOW + timedelta(hours=2))
 
         assert (second.sequence, third.sequence, third.started_at) == (2, 3, NOW + timedelta(hours=2))
+
+    def test_renewal_keeps_the_lock_past_its_ttl(self) -> None:
+        begin_snapshot_run(self.saved_query.id, "job-a", now=NOW)
+        renew_snapshot_lock(self.saved_query.id, "job-a", now=NOW + SNAPSHOT_LOCK_TTL - timedelta(minutes=1))
+
+        with self.assertRaises(SnapshotRunConflictError):
+            begin_snapshot_run(self.saved_query.id, "job-b", now=NOW + SNAPSHOT_LOCK_TTL + timedelta(minutes=1))
+
+    def test_renewal_fails_once_another_job_holds_the_lock(self) -> None:
+        begin_snapshot_run(self.saved_query.id, "job-a", now=NOW)
+        begin_snapshot_run(self.saved_query.id, "job-b", now=NOW + SNAPSHOT_LOCK_TTL + timedelta(minutes=1))
+
+        with self.assertRaises(SnapshotRunConflictError):
+            renew_snapshot_lock(self.saved_query.id, "job-a")
 
     def test_history_table_is_recorded_only_by_the_lock_holder(self) -> None:
         begin_snapshot_run(self.saved_query.id, "job-a", now=NOW)

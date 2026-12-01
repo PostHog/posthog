@@ -11,6 +11,7 @@ import json
 import math
 import struct
 import hashlib
+from collections.abc import Callable
 from typing import Any
 
 from django.conf import settings
@@ -191,7 +192,10 @@ def write_history(
     storage_options: dict[str, str],
     *,
     commit_metadata: dict[str, str],
+    keep_lock: Callable[[], None],
 ) -> SnapshotWriteStats:
+    """``keep_lock`` renews the run's lock, or raises when the run lost it. It runs before every bucket
+    and after the last, so a write that outlived its attempt stops before its next commit."""
     current = deltalake.DeltaTable(table_uri, storage_options=storage_options)
     dataset = current.to_pyarrow_dataset()
     history = open_history(history_table_uri, storage_options)
@@ -206,6 +210,7 @@ def write_history(
     max_row_group_bytes = settings.DATA_WAREHOUSE_DELTALITE_MAX_ROW_GROUP_BYTES or None
     stats = SnapshotWriteStats()
     for bucket in range(n_buckets):
+        keep_lock()
         rows = _bucket_rows(history, dataset, unique_key, bucket, n_buckets)
         keys = rows.select(list(unique_key))
         upserted = history.history_upsert(
@@ -235,6 +240,7 @@ def write_history(
             max_row_group_bytes=max_row_group_bytes,
         )
         stats = stats.plus(upserted, closed)
+    keep_lock()
     return stats
 
 

@@ -23,7 +23,8 @@ LOGGER = structlog.get_logger(__name__)
 SNAPSHOT_MATERIALIZATION_FLAG = "data-modeling-snapshot-materialization"
 SNAPSHOT_STRATEGIES = ("check",)
 RESERVED_COLUMN_PREFIX = "_ph_"
-# Longer than one attempt of the materialization activity, so only a run whose worker died loses it.
+# Longer than one attempt of the materialization activity plus the wait before its retry, so a run
+# keeps the lock between attempts. A run renews it as it goes, so only a run whose worker died loses it.
 SNAPSHOT_LOCK_TTL = timedelta(minutes=30)
 
 
@@ -129,6 +130,16 @@ def record_history_table(saved_query_id: UUID | str, job_id: str, history_table_
     it instead of starting over. A run that lost the lock, such as to a confirmed history reset,
     records nothing and returns False."""
     return _update_held_state(saved_query_id, job_id, history_table_uri=history_table_uri)
+
+
+def renew_snapshot_lock(saved_query_id: UUID | str, job_id: str, *, now: datetime | None = None) -> None:
+    """Extend ``job_id``'s hold on the model. Raises when another job holds it, so a run that outlived
+    its lock, such as an attempt that timed out but kept writing, stops at its next step."""
+    taken_at = (now or datetime.now(UTC)).isoformat()
+    if not _update_held_state(saved_query_id, job_id, lock_taken_at=taken_at):
+        raise SnapshotRunConflictError(
+            "Another run of this model took over its history while this run was writing. This run stopped."
+        )
 
 
 def finish_snapshot_run(saved_query_id: UUID | str, job_id: str) -> None:
