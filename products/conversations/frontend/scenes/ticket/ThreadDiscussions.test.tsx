@@ -86,6 +86,7 @@ describe('ThreadDiscussions', () => {
                             channel_id: 'C123',
                             channel_name: 'support-eng',
                             url: 'https://slack.com/archives/C123/p1',
+                            can_unlink: false,
                         },
                     }),
                 })}
