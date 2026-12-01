@@ -289,11 +289,6 @@ def decide_firing_episode(
         # than taking `now`, because a start later than `last_notified_at` would read as never
         # announced.
         started_at = snapshot.firing_started_at if was_firing else now
-        if started_at is None and outcome.new_state == AlertState.NO_DATA:
-            # NO_DATA marks an open firing only by a recorded start, so a firing without one would
-            # leave its incident open forever. The last announcement is a time the firing had begun
-            # by, and it keeps the firing reading as announced.
-            started_at = snapshot.last_notified_at or now
         return FiringEpisode(started_at=started_at, ended=False)
     if not was_firing:
         return None
@@ -500,7 +495,14 @@ def _no_data(snapshot: AlertSnapshot, check: CheckInput, *, muted: bool) -> Aler
     condition, and whether a firing was announced is read from `last_notified_at`. Nothing records
     whether a move into NO_DATA was announced, so a mute holds the move itself, and the first check
     after the mute ends moves the group and announces it.
+
+    A firing without a recorded start stays where it is. NO_DATA marks an open firing only by its
+    start, and the incident of such a firing is the source's, which a resolve finds only while the
+    start stays unknown.
     """
+    if snapshot.firing_started_at is None and (snapshot.state in FIRING_STATES or snapshot.failed_while_firing):
+        held = snapshot.state if snapshot.state in FIRING_STATES else AlertState.FIRING
+        return replace(_stay(snapshot), new_state=held, consecutive_failures=0)
     entering = snapshot.state != AlertState.NO_DATA and not snapshot.failed_without_data
     if entering and check.notify_no_data and muted:
         return replace(_stay(snapshot), consecutive_failures=0, muted_notification=NotificationAction.NO_DATA)

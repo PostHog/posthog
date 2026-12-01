@@ -3,6 +3,7 @@ from datetime import UTC, datetime, timedelta
 
 from parameterized import parameterized
 
+from products.alerts_platform.backend.delivery.pagerduty import dedup_key, source_incident_key
 from products.alerts_platform.backend.facade.contracts import IncidentAction, InstanceCheckState
 from products.alerts_platform.backend.facade.lifecycle import (
     LOGS_ALERT_POLICY,
@@ -18,6 +19,7 @@ from products.alerts_platform.backend.facade.lifecycle import (
     decide_incident_action,
     evaluate_alert_check,
 )
+from products.alerts_platform.backend.tests.delivery_messages import alert_message, announced_transition
 
 NOW = datetime(2026, 3, 19, 12, 0, tzinfo=UTC)
 
@@ -693,38 +695,46 @@ class TestNoData:
 
     @parameterized.expand(
         [
-            ("back_clear", CLEAR, AlertState.NOT_FIRING, NotificationAction.RESOLVE, IncidentAction.RESOLVE),
-            ("back_breaching", BREACH, AlertState.FIRING, NotificationAction.NONE, None),
+            ("firing_back_clear", AlertState.FIRING, False, CLEAR, AlertState.NOT_FIRING, NotificationAction.RESOLVE, IncidentAction.RESOLVE),
+            ("firing_back_breaching", AlertState.FIRING, False, BREACH, AlertState.FIRING, NotificationAction.NONE, None),
+            ("errored_back_clear", AlertState.ERRORED, True, CLEAR, AlertState.NOT_FIRING, NotificationAction.RESOLVE, IncidentAction.RESOLVE),
         ]
     )  # fmt: skip
-    def test_a_firing_without_a_recorded_start_stays_open_through_no_data(
+    def test_a_firing_without_a_recorded_start_keeps_its_source_incident_through_no_data(
         self,
         _name: str,
+        state: AlertState,
+        failed_while_firing: bool,
         check: CheckInput,
         new_state: AlertState,
         notification: NotificationAction,
         incident: IncidentAction | None,
     ) -> None:
-        firing = snapshot(
-            state=AlertState.FIRING, firing_started_at=None, last_notified_at=STARTED, cooldown=timedelta(0)
+        before = snapshot(
+            state=state,
+            firing_started_at=None,
+            failed_while_firing=failed_while_firing,
+            last_notified_at=STARTED,
+            cooldown=timedelta(0),
         )
-        lost = evaluate_alert_check(firing, NO_DATA, NOW, policy=PLATFORM_LOGS_ALERT_POLICY)
-        kept = decide_firing_episode(firing, lost, NOW, policy=PLATFORM_LOGS_ALERT_POLICY)
-        assert kept is not None and kept.started_at is not None
+        lost = evaluate_alert_check(before, NO_DATA, NOW, policy=PLATFORM_LOGS_ALERT_POLICY)
+        assert lost.new_state == AlertState.FIRING
+        assert decide_firing_episode(before, lost, NOW, policy=PLATFORM_LOGS_ALERT_POLICY) == FiringEpisode(
+            started_at=None, ended=False
+        )
 
-        without_data = replace(firing, state=AlertState.NO_DATA, firing_started_at=kept.started_at)
-        result = evaluate_alert_check(without_data, check, NOW, policy=PLATFORM_LOGS_ALERT_POLICY)
+        back = replace(before, state=lost.new_state, failed_while_firing=False)
+        result = evaluate_alert_check(back, check, NOW, policy=PLATFORM_LOGS_ALERT_POLICY)
+        episode = decide_firing_episode(back, result, NOW, policy=PLATFORM_LOGS_ALERT_POLICY)
+        assert episode is not None
 
         assert (result.new_state, result.notification) == (new_state, notification)
-        assert (
-            decide_incident_action(
-                AlertState.NO_DATA,
-                result.new_state,
-                policy=PLATFORM_LOGS_ALERT_POLICY,
-                firing_started_at=kept.started_at,
-            )
-            == incident
+        assert decide_incident_action(back.state, result.new_state, policy=PLATFORM_LOGS_ALERT_POLICY) == incident
+        message = replace(
+            alert_message(transition=announced_transition(episode_started_at=episode.started_at)),
+            source_incident_key=source_incident_key("legacy-1"),
         )
+        assert dedup_key(message) == source_incident_key("legacy-1")
 
     def test_a_mute_holds_the_move_into_no_data_until_it_ends_so_it_is_announced(self) -> None:
         muted = evaluate_alert_check(
