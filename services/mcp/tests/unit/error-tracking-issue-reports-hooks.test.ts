@@ -40,6 +40,7 @@ describe('errorTrackingIssueReportsHooks.afterResponse', () => {
             method: 'GET',
             path: '/api/projects/7/signals/reports/for_error_tracking_issue/',
             query: { issue_id: ISSUE_ID },
+            signal: expect.any(AbortSignal),
         })
         expect(result).toEqual({ ...ISSUE, inbox_report_ids: [REPORT_ID], inbox_reports_note: INBOX_REPORTS_NOTE })
     })
@@ -73,13 +74,14 @@ describe('errorTrackingIssueReportsHooks.afterResponse', () => {
         )
     })
 
-    it('returns the read unchanged when the lookup outlasts the timeout', async () => {
+    it('returns the read unchanged and cancels the lookup when it outlasts the timeout', async () => {
         vi.useFakeTimers()
-        const { context } = contextWith(() => new Promise(() => {}), true)
+        const { context, request } = contextWith(() => new Promise(() => {}), true)
 
         const result = errorTrackingIssueReportsHooks.afterResponse(context, { issueId: ISSUE_ID }, ISSUE)
         await vi.advanceTimersByTimeAsync(INBOX_REPORTS_TIMEOUT_MS)
 
         await expect(result).resolves.toBe(ISSUE)
+        expect(request.mock.calls[0]![0].signal.aborted).toBe(true)
     })
 })

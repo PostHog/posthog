@@ -42,6 +42,7 @@ class TestErrorTrackingIssueReferences(SimpleTestCase):
         assert references_error_tracking_issue(text, issue_id=UUID(TICKET_ID), team_id=2) is expected
 
 
+@override_settings(SITE_URL="https://us.posthog.com")
 class TestErrorTrackingIssueEvidence(SimpleTestCase):
     @parameterized.expand(
         [
@@ -54,12 +55,27 @@ class TestErrorTrackingIssueEvidence(SimpleTestCase):
             ("no id", [{"source_product": "error_tracking", "entity_id": None}], False),
             ("non-dict entry", ["error_tracking", TICKET_ID], False),
             ("not a list", {"source_product": "error_tracking", "entity_id": TICKET_ID}, False),
+            (
+                "link in summary",
+                [
+                    {
+                        "source_product": "logs",
+                        "summary": f"Spikes with https://us.posthog.com/project/2/error-tracking/{TICKET_ID}",
+                    }
+                ],
+                True,
+            ),
+            (
+                "link to another project",
+                [{"source_product": "logs", "summary": f"https://us.posthog.com/project/3/error-tracking/{TICKET_ID}"}],
+                False,
+            ),
         ]
     )
-    def test_matches_only_error_tracking_evidence_for_the_issue(
+    def test_matches_only_evidence_that_cites_or_links_the_issue(
         self, _name: str, evidence: object, expected: bool
     ) -> None:
-        assert cites_error_tracking_issue(evidence, issue_id=UUID(TICKET_ID)) is expected
+        assert cites_error_tracking_issue(evidence, issue_id=UUID(TICKET_ID), team_id=2) is expected
 
 
 class TestLiveReportIdsForSourceIds(APIBaseTest):

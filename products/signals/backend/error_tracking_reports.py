@@ -80,12 +80,18 @@ def _parse_json(raw: object) -> object:
         return None
 
 
-def cites_error_tracking_issue(evidence: object, *, issue_id: UUID) -> bool:
-    """Whether a scout finding's `extra.evidence` entries name the issue as error tracking evidence."""
+def cites_error_tracking_issue(evidence: object, *, issue_id: UUID, team_id: int) -> bool:
+    """Whether a scout finding's `extra.evidence` entries name the issue as error tracking evidence or link it."""
     if not isinstance(evidence, list):
         return False
     for entry in evidence:
-        if not isinstance(entry, dict) or entry.get("source_product") != SignalSourceProduct.ERROR_TRACKING.value:
+        if not isinstance(entry, dict):
+            continue
+        # `entity_id` is optional, so a scout often names the issue only as a link in the summary.
+        summary = entry.get("summary")
+        if isinstance(summary, str) and references_error_tracking_issue(summary, issue_id=issue_id, team_id=team_id):
+            return True
+        if entry.get("source_product") != SignalSourceProduct.ERROR_TRACKING.value:
             continue
         entity_id = entry.get("entity_id")
         if not isinstance(entity_id, str):
@@ -144,7 +150,7 @@ def _signal_report_ids(team: "Team", issue_id: UUID, *, max_execution_time: int 
     for report_id, source_id, source_product, evidence, content in result.results or []:
         if not (
             (source_product in _SOURCE_ID_PRODUCTS and source_id == str(issue_id))
-            or cites_error_tracking_issue(_parse_json(evidence), issue_id=issue_id)
+            or cites_error_tracking_issue(_parse_json(evidence), issue_id=issue_id, team_id=team.id)
             or references_error_tracking_issue(content, issue_id=issue_id, team_id=team.id)
         ):
             continue

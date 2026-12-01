@@ -443,6 +443,7 @@ from products.signals.backend.temporal.types import (
     SignalReportReingestionWorkflowInputs,
 )
 from products.signals.backend.throttles import (
+    ReportErrorTrackingIssueThrottle,
     ReportMetricRefreshThrottle,
     ReportSearchThrottle,
     ReportTaskActionRunBurstThrottle,
@@ -2387,6 +2388,7 @@ class SignalReportViewSet(
         url_path="for_error_tracking_issue",
         required_scopes=["inbox:read"],
         pagination_class=None,
+        throttle_classes=[ReportErrorTrackingIssueThrottle],
     )
     def for_error_tracking_issue(self, request: ValidatedRequest, **kwargs: Any) -> Response:
         if trial_store_for_request(request, self.team_id) is not None:
