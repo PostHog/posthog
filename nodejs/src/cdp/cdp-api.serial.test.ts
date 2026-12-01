@@ -1552,7 +1552,7 @@ describe('CDP API', () => {
     })
 
     describe('message team member on Slack in the step test panel', () => {
-        it('reports the skip result Django gives for an empty recipient', async () => {
+        const runStepTest = async (recipient: string): Promise<supertest.Response> => {
             await insertHogFunctionTemplate(hub.postgres, {
                 id: slackDmTeamMemberTemplate.id,
                 name: slackDmTeamMemberTemplate.name,
@@ -1565,7 +1565,7 @@ describe('CDP API', () => {
                 sensitive_config: { access_token: 'xoxb-test' },
             })
 
-            const res = await supertest(app)
+            return await supertest(app)
                 .post(`/api/projects/${team.id}/hog_flows/new/invocations`)
                 .send({
                     globals,
@@ -1588,7 +1588,7 @@ describe('CDP API', () => {
                                     template_id: slackDmTeamMemberTemplate.id,
                                     inputs: {
                                         slack_workspace: { value: slack.id },
-                                        recipient: { value: '' },
+                                        recipient: { value: recipient },
                                         text: { value: 'Ticket needs you' },
                                     },
                                 },
@@ -1601,6 +1601,24 @@ describe('CDP API', () => {
                         ],
                     },
                 })
+        }
+
+        it('reports a mocked send and says nobody got a message', async () => {
+            const res = await runStepTest('ada@example.com')
+
+            expect(res.status).toEqual(200)
+            expect(JSON.stringify(res.body.logs)).toContain(
+                'Message team member on Slack was mocked. Nobody was sent a message.'
+            )
+            expect(res.body.execResult).toEqual({
+                outcome: 'sent',
+                detail: 'Mocked: no message was sent.',
+                slack_user_id: 'U0MOCK',
+            })
+        })
+
+        it('reports the skip result Django gives for an empty recipient', async () => {
+            const res = await runStepTest('  ')
 
             expect(res.status).toEqual(200)
             expect(JSON.stringify(res.body.logs)).toContain('The recipient is empty, so no Slack message was sent.')

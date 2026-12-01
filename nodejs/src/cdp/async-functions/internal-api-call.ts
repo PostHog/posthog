@@ -18,6 +18,7 @@ const BACKOFF_MS = 250
 // Same statuses the queued-fetch path retries (cdp-fetch.ts), so a transient Django 500
 // gets the same resilience here that it would have gotten through executeFetch.
 const RETRIABLE_STATUSES = RETRIABLE_STATUS_CODES
+const TIMEOUT_STATUSES = [408, 504]
 
 /**
  * Calls an internal-only Django route (/api/projects/<team_id>/internal/...) on behalf of a
@@ -45,7 +46,7 @@ export async function callInternalApi(
         retriableStatuses?: number[]
         /** Per-attempt budget. Defaults to internalFetch's inter-service timeout. */
         timeoutMs?: number
-        /** Retry an attempt that hit timeoutMs. Turn it off when the server may still be doing costly work for that attempt. */
+        /** Retry an attempt that hit timeoutMs or got a 408 or 504. Turn it off when the server may still be doing costly work for that attempt. */
         retryOnTimeout?: boolean
     }
 ): Promise<void> {
@@ -107,7 +108,9 @@ export async function callInternalApi(
         }
 
         const shouldRetry =
-            status !== null && (RETRIABLE_STATUSES.includes(status) || retriableStatuses.includes(status))
+            status !== null &&
+            (retryOnTimeout || !TIMEOUT_STATUSES.includes(status)) &&
+            (RETRIABLE_STATUSES.includes(status) || retriableStatuses.includes(status))
         const succeeded = fetchError === null && status !== null && !shouldRetry
         if (succeeded) {
             const parsedBody = parseBody(text)

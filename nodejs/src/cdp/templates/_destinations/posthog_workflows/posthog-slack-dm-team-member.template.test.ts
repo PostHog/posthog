@@ -83,6 +83,16 @@ describe('message team member on Slack template', () => {
         expect(response.error).toBeDefined()
     })
 
+    it.each([408, 504])('does not send again after a %s gateway timeout', async (status) => {
+        tester.mockInternalFetch.mockResolvedValue({ status, text: () => Promise.resolve('upstream timed out') })
+
+        let response = await tester.invoke(INPUTS, undefined, WORKFLOW_STEP)
+        response = await tester.resumeInvocation(response.invocation)
+
+        expect(tester.mockInternalFetch).toHaveBeenCalledTimes(1)
+        expect(response.error).toBeDefined()
+    })
+
     it('fails the step with the reason Django gives', async () => {
         tester.mockInternalFetchResponse({
             status: 422,
@@ -95,6 +105,13 @@ describe('message team member on Slack template', () => {
         expect(response.error).toEqual(
             "Could not message the team member on Slack (422): The recipient 'ada@example.com' is not a member of this project."
         )
+    })
+
+    it('fails the step without calling Django for a recipient that is neither an email address nor a user ID', async () => {
+        const response = await tester.invoke({ ...INPUTS, recipient: { id: 1 } }, undefined, WORKFLOW_STEP)
+
+        expect(tester.mockInternalFetch).not.toHaveBeenCalled()
+        expect(String(response.error)).toContain('The team member must be an email address or a PostHog user ID')
     })
 
     it('sends a PostHog user ID from a workflow variable as the recipient', async () => {
