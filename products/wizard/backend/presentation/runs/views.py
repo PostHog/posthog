@@ -23,7 +23,7 @@ from products.wizard.backend.facade import api as wizard_facade
 from products.wizard.backend.facade.contracts import ListWizardRunsInput, WizardRunDTO
 from products.wizard.backend.facade.enums import WizardRunEnvironment, WizardRunStatus
 from products.wizard.backend.facade.errors import IllegalStatusTransitionError, WizardRunNotFoundError
-from products.wizard.backend.presentation.permissions import WizardRunSessionAuthenticationRequired
+from products.wizard.backend.presentation.permissions import WizardRunAuthenticationRequired
 from products.wizard.backend.presentation.runs.errors import (
     WIZARD_RUN_CREATION_ERRORS,
     WizardRunCreationError,
@@ -46,24 +46,18 @@ from products.wizard.backend.presentation.throttles import WizardRunCreateThrott
 
 class WizardRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
     """
-    API endpoints for managing Wizard runs. For browser–based access.
+    API endpoints for local and cloud Wizard runs.
     """
 
-    permission_classes = [WizardRunSessionAuthenticationRequired]
-    scope_object = "wizard_session"
+    permission_classes = [WizardRunAuthenticationRequired]
+    scope_object = "wizard_run"
     scope_object_read_actions = ["list", "retrieve", "stream"]
     scope_object_write_actions = ["create", "partial_update"]
     http_method_names = ["get", "post", "patch", "head", "options"]
     lookup_field = "run_id"
     lookup_value_regex = "[0-9a-fA-F-]{36}"
+    path_parameters = {"run_id": UUID}
     pagination_class = WizardRunPagination
-
-    def dangerously_get_required_scopes(self, request: Request, view: object) -> list[str] | None:
-        if self.action in ("create", "partial_update") and isinstance(
-            request.successful_authenticator, OAuthAccessTokenAuthentication
-        ):
-            return ["wizard_run:write"]
-        return None
 
     def get_throttles(self) -> list:
         if self.action == "create":
@@ -239,12 +233,9 @@ class WizardRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
 
     def _get_run(self) -> WizardRunDTO:
         try:
-            return wizard_facade.get_run(self.team_id, self._run_id())
+            return wizard_facade.get_run(self.team_id, self.kwargs["run_id"])
         except WizardRunNotFoundError:
             raise NotFound("No Wizard run was found for this project.")
-
-    def _run_id(self) -> UUID:
-        return UUID(cast(str, self.kwargs["run_id"]))
 
     def _get_owned_run(self) -> WizardRunDTO:
         run = self._get_run()

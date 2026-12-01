@@ -132,6 +132,20 @@ export const BusinessKnowledgeLibrariesPartialUpdateBody = /* @__PURE__ */ zod.o
 })
 
 /**
+ * Adds the sources and keeps every source already in the library.
+ * @summary Add sources to a business knowledge library
+ */
+export const businessKnowledgeLibrariesAddSourcesBodySourceIdsMax = 1000
+
+export const BusinessKnowledgeLibrariesAddSourcesBody = /* @__PURE__ */ zod.object({
+    source_ids: zod
+        .array(zod.uuid())
+        .min(1)
+        .max(businessKnowledgeLibrariesAddSourcesBodySourceIdsMax)
+        .describe('Sources to add to this library. Sources already in it, and every other source in it, stay.'),
+})
+
+/**
  * Append a turn and start a sandbox run. A second question in the same chat while its answer is still open returns 409. Other chats can run at the same time, up to 3 open answers per person.
  * @summary Ask a question in a playground chat
  */

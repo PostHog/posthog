@@ -39,11 +39,19 @@ type ProxyConfig struct {
 }
 
 type GitReadConfig struct {
-	GrantURL            string `json:"grant_url"`
-	GrantSigningKeyFile string `json:"grant_signing_key_file"`
-	GrantCAFile         string `json:"grant_ca_file"`
-	SmokescreenURL      string `json:"smokescreen_url"`
-	UpstreamCAFile      string `json:"upstream_ca_file"`
+	RequestTimeoutSeconds int    `json:"request_timeout_seconds,omitempty"`
+	GrantURL              string `json:"grant_url"`
+	GrantSigningKeyFile   string `json:"grant_signing_key_file"`
+	GrantCAFile           string `json:"grant_ca_file"`
+	SmokescreenURL        string `json:"smokescreen_url"`
+	UpstreamCAFile        string `json:"upstream_ca_file"`
+}
+
+func (c GitReadConfig) requestTimeout() time.Duration {
+	if c.RequestTimeoutSeconds == 0 {
+		return 5 * time.Minute
+	}
+	return time.Duration(c.RequestTimeoutSeconds) * time.Second
 }
 
 type RelayConfig struct {
@@ -127,12 +135,15 @@ func LoadProxyConfig(path string) (ProxyConfig, error) {
 		c.AuditCapacity < 2 || c.AuditCapacity > 1000000 {
 		return c, errors.New("invalid proxy limits")
 	}
+	if c.GitRead != nil && (c.GitRead.RequestTimeoutSeconds < 0 || c.GitRead.RequestTimeoutSeconds > 3600) {
+		return c, errors.New("invalid Git request timeout")
+	}
 	return c, nil
 }
 
 func LoadRelayConfig(path string) (RelayConfig, error) {
 	c := RelayConfig{ServerConfig: ServerConfig{
-		ListenAddress: "127.0.0.1:8080", AdminAddress: "127.0.0.1:9090", RequestTimeoutSeconds: 300, ShutdownTimeoutSeconds: 10,
+		ListenAddress: "127.0.0.1:8080", AdminAddress: "127.0.0.1:9090", RequestTimeoutSeconds: 330, ShutdownTimeoutSeconds: 10,
 	}}
 	if err := readConfig(path, &c); err != nil {
 		return c, err

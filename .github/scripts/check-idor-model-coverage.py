@@ -141,8 +141,6 @@ def get_scoped_models() -> tuple[dict[str, set[str]], set[str], set[str], set[st
         "AsyncDeletion",
         # Instance-wide log of deletion Dagster runs, read by staff in Django admin only.
         "DeletionRunLog",
-        "AsyncMigration",
-        "AsyncMigrationError",
         # Outbound email delivery queue — looked up by PK / comment FK from internal
         # tasks (send + sweeper), never by user-supplied ID through an API.
         "EmailOutboxMessage",
@@ -336,8 +334,6 @@ def get_scoped_models() -> tuple[dict[str, set[str]], set[str], set[str], set[st
         # --- Instance-level config ---
         "CIMDProvisioningReview",  # one row per self-registered OAuth partner app, read only by staff
         "DeletionRunLog",  # one row per deletion Dagster run, across all teams
-        "AsyncMigration",
-        "AsyncMigrationError",
         "InstanceSetting",
         "DevStackImageTarget",
         "DevStackImageAttempt",

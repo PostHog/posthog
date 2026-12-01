@@ -17,7 +17,10 @@ DataShape = Literal["list", "dict", "object"]
 #   "ats_applications" — the ATS applications envelope (``paginationComplete`` + ``nextPageUrl``)
 #   "page_links"       — ``page`` query param, taken from the ``_links.next.href`` object the
 #                        newer ``/api/v1`` collection endpoints return
-PaginationStyle = Literal["links", "single", "page_number", "ats_applications", "page_links"]
+#   "next_page"        — ``page`` query param, bounded by ``pagination.current_page`` and
+#                        ``total_pages`` of the custom reports endpoint, with the page number of
+#                        ``pagination.next_page`` as the fallback
+PaginationStyle = Literal["links", "single", "page_number", "ats_applications", "page_links", "next_page"]
 
 # The employee-table history endpoints group their rows under a map of employee id, and only that
 # map carries the employee id and the timestamp of their last change — see ``bamboohr.py``.
@@ -30,6 +33,9 @@ GOAL_ID = "goalId"
 # List values are addressed by their custom field, and the value rows do not carry it.
 CUSTOM_FIELD_ID = "customFieldId"
 
+# Benefit enrollments are listed per company benefit plan.
+COMPANY_BENEFITS = "company_benefits"
+
 # Parent row key holding the percent-encoded copy of a fan-out parent id, for the child path.
 ENCODED_PARENT_ID = "_encoded_parent_id"
 
@@ -40,6 +46,7 @@ TIME_TRACKING_PAGE_SIZE = 200
 TIME_TRACKING_SETUP_PAGE_SIZE = 100
 HOLIDAYS_PAGE_SIZE = 100
 CUSTOM_FIELDS_PAGE_SIZE = 1000
+CUSTOM_REPORTS_PAGE_SIZE = 1000
 
 
 @dataclass(frozen=True)
@@ -76,8 +83,9 @@ class BambooHREndpointConfig:
     # Parent field to percent-encode before the fan-out binds it into the child path, for ids
     # that are not known to be numeric. The fan-out must resolve on ENCODED_PARENT_ID.
     encode_parent_field: str | None = None
-    # Set when the endpoint is two fan-out levels deep, which the single-hop helper cannot express.
-    custom_iterator: Literal["goal_comments"] | None = None
+    # Set when the dependent-resource helper cannot express the fan-out: the endpoint is two levels
+    # deep, or the parent id goes in a JSON body instead of the path.
+    custom_iterator: Literal["goal_comments", "employee_benefits"] | None = None
     # Static query params every request for this endpoint carries.
     params: dict[str, Any] = field(default_factory=dict)
     # Set when one request set cannot reach the whole collection: the endpoint is walked once per
@@ -366,6 +374,67 @@ BAMBOOHR_ENDPOINTS: dict[str, BambooHREndpointConfig] = {
         fanout=_CUSTOM_FIELD_FANOUT,
         # Custom field ids are strings, and the path binding applies no escaping.
         encode_parent_field="id",
+    ),
+    "company_benefits": BambooHREndpointConfig(
+        name="company_benefits",
+        path="v1/benefit/company_benefit",
+        data_key="companyBenefits",
+        primary_keys=["id"],
+    ),
+    "benefit_coverages": BambooHREndpointConfig(
+        name="benefit_coverages",
+        path="v1/benefitcoverages",
+        # The envelope key has a space in it, so it is quoted for the JSONPath selector.
+        data_key='"Benefit Coverages"',
+        primary_keys=["id"],
+    ),
+    "benefit_deduction_types": BambooHREndpointConfig(
+        name="benefit_deduction_types",
+        path="v1/benefits/settings/deduction_types/all",
+        primary_keys=["id"],
+    ),
+    "employee_benefits": BambooHREndpointConfig(
+        name="employee_benefits",
+        path="v1/benefit/employee_benefit",
+        data_key="employeeBenefits",
+        # A plan has one record for the current enrollment and one per scheduled future change,
+        # and the records carry no id of their own.
+        primary_keys=[EMPLOYEE_TABLE_EMPLOYEE_ID, "companyBenefitId", "enrollmentStatusEffectiveDate"],
+        custom_iterator="employee_benefits",
+    ),
+    "training_categories": BambooHREndpointConfig(
+        name="training_categories",
+        path="v1/training/category",
+        data_shape="dict",
+        primary_keys=["id"],
+    ),
+    "training_types": BambooHREndpointConfig(
+        name="training_types",
+        path="v1/training/type",
+        data_shape="dict",
+        primary_keys=["id"],
+    ),
+    "employee_trainings": BambooHREndpointConfig(
+        name="employee_trainings",
+        path="v1/training/record/employee/{employeeId}",
+        data_shape="dict",
+        primary_keys=[EMPLOYEE_TABLE_EMPLOYEE_ID, "id"],
+        fanout=_EMPLOYEE_FANOUT,
+    ),
+    "custom_reports": BambooHREndpointConfig(
+        name="custom_reports",
+        path="v1/custom-reports",
+        data_key="reports",
+        primary_keys=["id"],
+        pagination="next_page",
+        params={"page_size": CUSTOM_REPORTS_PAGE_SIZE},
+    ),
+    "datasets": BambooHREndpointConfig(
+        name="datasets",
+        path="v1_2/datasets",
+        data_key="datasets",
+        primary_keys=["name"],
+        pagination="single",
     ),
 }
 
