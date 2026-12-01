@@ -1,12 +1,9 @@
 #
 # Build and push the AI visibility (AEO) Temporal worker container image to AWS ECR.
 #
-# Built from Dockerfile.aeo, which bakes the ONNX sentiment models the worker loads. Two repository variables switch
-# it on in order, because the ECR repositories and the Charts deploy target live in other repositories:
-#   AEO_IMAGE_PUBLISH_ENABLED: the posthog-aeo and posthog-aeo-prs ECR repositories exist, so builds push.
-#     Until then every run only builds, which checks the Dockerfile without touching AWS.
-#   AEO_IMAGE_DEPLOY_ENABLED: temporal-worker-aeo reads state/temporal-worker-aeo.yaml in PostHog/charts, so a
-#     master build dispatches a deploy.
+# Built from Dockerfile.aeo, which bakes the ONNX sentiment models the worker loads. Modeled on
+# cd-llm-analytics-image.yml: PR builds with the build-aeo-image label push to posthog-aeo-prs, and master builds push
+# to posthog-aeo and deploy temporal-worker-aeo where CD_DEPLOY_ENABLED is set.
 #
 name: AEO Container Image CD
 
@@ -25,8 +22,8 @@ on:
             - 'pyproject.toml'
             - 'uv.lock'
             - 'bin/temporal-django-worker'
-    # paths mirror the push trigger; the build-aeo-image label only forces a build on PRs touching these paths, use
-    # workflow_dispatch otherwise.
+    # paths mirror the push trigger; the build-aeo-image label only
+    # forces a build on PRs touching these paths, use workflow_dispatch otherwise.
     pull_request:
         types: [opened, synchronize, reopened, labeled]
         paths:
@@ -49,11 +46,9 @@ concurrency:
 jobs:
     posthog_aeo_build:
         name: Build and push container image
-        # A master push builds only once it can publish, so master spends no runner time on images nobody can
-        # pull. A labeled PR or a manual run still builds without publishing, which checks the Dockerfile.
         if: |
             github.repository_owner == 'PostHog' && (
-                (github.event_name == 'push' && vars.AEO_IMAGE_PUBLISH_ENABLED == 'true') ||
+                github.event_name == 'push' ||
                 github.event_name == 'workflow_dispatch' ||
                 contains(github.event.pull_request.labels.*.name, 'build-aeo-image')
             )
@@ -69,13 +64,12 @@ jobs:
         # role; a labeled PR → posthog-aeo-prs via the any-branch prs role.
         env:
             ECR_IMAGE: ${{ github.ref == 'refs/heads/master' && 'posthog-aeo' || 'posthog-aeo-prs' }}
-            PUBLISH: ${{ vars.AEO_IMAGE_PUBLISH_ENABLED == 'true' }}
             ECR_ROLE: ${{ github.ref == 'refs/heads/master' && secrets.AWS_ECR_SHARED_SERVICES_POSTHOG_MASTER_PUBLISH_IAM_ROLE || secrets.AWS_ECR_SHARED_SERVICES_POSTHOG_PRS_PUBLISH_IAM_ROLE }}
 
         steps:
             - name: Assert default-branch publish role is configured
               # Only the repo with CD_DEPLOY_ENABLED publishes master images; elsewhere master builds without pushing.
-              if: github.ref == 'refs/heads/master' && vars.CD_DEPLOY_ENABLED == 'true' && vars.AEO_IMAGE_PUBLISH_ENABLED == 'true'
+              if: github.ref == 'refs/heads/master' && vars.CD_DEPLOY_ENABLED == 'true'
               env:
                   DEFAULT_BRANCH_ROLE: ${{ secrets.AWS_ECR_SHARED_SERVICES_POSTHOG_MASTER_PUBLISH_IAM_ROLE }}
               run: |
@@ -93,14 +87,12 @@ jobs:
               uses: depot/setup-action@15c09a5f77a0840ad4bce955686522a257853461 # v1.7.1
 
             - name: Configure AWS credentials
-              if: env.PUBLISH == 'true'
               uses: aws-actions/configure-aws-credentials@ec61189d14ec14c8efccab744f656cffd0e33f37 # v6.1.0
               with:
                   role-to-assume: ${{ env.ECR_ROLE }}
                   aws-region: us-east-1
 
             - name: Login to Amazon ECR
-              if: env.PUBLISH == 'true'
               id: aws-ecr
               uses: aws-actions/amazon-ecr-login@f2e9fc6c2b355c1890b65e6f6f0e2ac3e6e22f78 # v2.1.2
 
@@ -111,7 +103,7 @@ jobs:
               env:
                   DOCKER_METADATA_ANNOTATIONS_LEVELS: index
               with:
-                  images: ${{ steps.aws-ecr.outputs.registry || 'local' }}/${{ env.ECR_IMAGE }}
+                  images: ${{ steps.aws-ecr.outputs.registry }}/${{ env.ECR_IMAGE }}
                   annotations: |
                       org.opencontainers.image.title=posthog
                       org.opencontainers.image.url=https://github.com/PostHog/posthog
@@ -152,14 +144,14 @@ jobs:
                   project: c1f2m5s6zd
                   file: ./Dockerfile.aeo
                   buildx-fallback: false
-                  push: ${{ env.PUBLISH == 'true' && (github.event_name == 'pull_request' || vars.CD_DEPLOY_ENABLED == 'true') }}
-                  tags: ${{ env.PUBLISH != 'true' && format('local/{0}:{1}', env.ECR_IMAGE, github.sha) || github.ref == 'refs/heads/master' && format('{0}/{1}:master,{0}/{1}:{2}', steps.aws-ecr.outputs.registry, env.ECR_IMAGE, github.sha) || format('{0}/{1}:{2}', steps.aws-ecr.outputs.registry, env.ECR_IMAGE, github.sha) }}
+                  push: ${{ github.event_name == 'pull_request' || vars.CD_DEPLOY_ENABLED == 'true' }}
+                  tags: ${{ github.ref == 'refs/heads/master' && format('{0}/{1}:master,{0}/{1}:{2}', steps.aws-ecr.outputs.registry, env.ECR_IMAGE, github.sha) || format('{0}/{1}:{2}', steps.aws-ecr.outputs.registry, env.ECR_IMAGE, github.sha) }}
                   annotations: ${{ steps.docker-meta.outcome == 'success' && steps.image-annotations.outcome == 'success' && steps.image-annotations.outputs.value || '' }}
                   platforms: linux/arm64,linux/amd64
                   build-args: COMMIT_HASH=${{ github.sha }}
 
             - name: Get deployer token
-              if: github.repository_owner == 'PostHog' && vars.CD_DEPLOY_ENABLED == 'true' && github.ref == 'refs/heads/master' && env.PUBLISH == 'true' && vars.AEO_IMAGE_DEPLOY_ENABLED == 'true'
+              if: github.repository_owner == 'PostHog' && vars.CD_DEPLOY_ENABLED == 'true' && github.ref == 'refs/heads/master'
               id: deployer
               uses: actions/create-github-app-token@1b10c78c7865c340bc4f6099eb2f838309f1e8c3 # v3.1.1
               with:
@@ -169,14 +161,14 @@ jobs:
                   repositories: charts
 
             - name: Get PR labels
-              if: github.repository_owner == 'PostHog' && vars.CD_DEPLOY_ENABLED == 'true' && github.ref == 'refs/heads/master' && env.PUBLISH == 'true' && vars.AEO_IMAGE_DEPLOY_ENABLED == 'true'
+              if: github.repository_owner == 'PostHog' && vars.CD_DEPLOY_ENABLED == 'true' && github.ref == 'refs/heads/master'
               id: labels
               uses: ./.github/actions/get-pr-labels
               with:
                   token: ${{ secrets.GITHUB_TOKEN }}
 
             - name: Trigger AEO Temporal Worker deployment
-              if: github.repository_owner == 'PostHog' && vars.CD_DEPLOY_ENABLED == 'true' && github.ref == 'refs/heads/master' && env.PUBLISH == 'true' && vars.AEO_IMAGE_DEPLOY_ENABLED == 'true'
+              if: github.repository_owner == 'PostHog' && vars.CD_DEPLOY_ENABLED == 'true' && github.ref == 'refs/heads/master'
               uses: peter-evans/repository-dispatch@28959ce8df70de7be546dd1250a005dd32156697 # v4.0.1
               with:
                   token: ${{ steps.deployer.outputs.token }}
