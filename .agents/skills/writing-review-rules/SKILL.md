@@ -14,19 +14,23 @@ description: >
 
 # Writing review rules
 
-A `REVIEW.md` holds the judgement calls that reviewers of one area make again and again, and that no lint, type or test enforces.
-PostHog Review applies every `REVIEW.md` in the repository as rules, as each one is at the PR's merge base.
-Local agent reviews read the same files, because the root `AGENTS.md` sends them there.
-The root [REVIEW.md](../../../REVIEW.md) sets severity and what not to report for the whole repo. A directory's file adds rules on top of it.
+A `REVIEW.md` holds the judgment calls that reviewers of one area make again and again, and that no lint, type or test enforces.
+PostHog Review reads every `REVIEW.md` as a rule file, as it is at the PR's merge base.
+Local agent reviews read the root file and the file of each changed directory, because the root `AGENTS.md` sends them there.
+The root [REVIEW.md](../../../REVIEW.md) sets severity, scope, and what not to report for the whole repository.
 
-The model is [products/workflows/REVIEW.md](../../../products/workflows/REVIEW.md): eleven rules, each from real review catches, each with links.
+The model is [products/workflows/REVIEW.md](../../../products/workflows/REVIEW.md): each rule comes from real review catches and links to them.
 
 ## What does not go in a REVIEW.md
 
-- A rule that a lint, type, or test can enforce. Write the check instead.
-- A rule that also applies while writing code, such as team scoping or transaction order. It belongs in `AGENTS.md`, a guide under `.agents/`, or the directory's own `AGENTS.md`. Grep them before you add a rule, and never state a rule in both.
-- How the code works. That is docs.
-- A problem that only you think is likely. Every rule needs a review catch behind it.
+- A rule that a lint, type, or test can enforce.
+  Write the check instead, as the ladder in `/editing-agents-md` describes.
+- A rule that also applies while writing code, such as team scoping or transaction order.
+  It belongs in `AGENTS.md`, a guide under `.agents/`, or the directory's own `AGENTS.md`.
+- How the code works.
+  That is docs.
+- A problem that only you think is likely.
+  Every rule needs a review catch behind it.
 
 ## Steps
 
@@ -38,7 +42,8 @@ When one area needs rules that the rest does not, give that subdirectory its own
 
 ### 2. Collect the evidence
 
-Use six months of history. Run each source for the same paths.
+Use six months of history from an up-to-date, full clone.
+Run each source for the same paths.
 
 **Review threads.** [scripts/collect-review-threads.sh](scripts/collect-review-threads.sh) prints one JSON line per review thread on merged PRs that touched the paths: threads a person opened, and PostHog Review findings with their 👍 and 👎 counts.
 
@@ -51,7 +56,7 @@ It makes one GitHub API call per PR, so a busy product with about 1,000 PRs take
 **Reverts.** A revert is the strongest evidence that review missed something.
 
 ```sh
-git log --since=2026-06-01 --format='%h %s' -- products/<name>/ | grep -E '^[0-9a-f]+ Revert'
+git log --since=2026-06-01 --format='%h %s' -- products/<name>/ | grep -iE '^[0-9a-f]+ revert'
 ```
 
 **PostHog Review outcomes.** The `reviewhog_finding_outcome` event in PostHog's internal project (id 2) records the fate of each finding after its PR merges: `outcome` is `addressed`, `reacted` or `ignored`, and `comment_reaction_sentiment` is `positive`, `negative` or `mixed`.
@@ -68,7 +73,8 @@ GROUP BY category, outcome, tone
 ORDER BY findings DESC
 ```
 
-The event carries no finding text. Read the text of `ignored` and 👎 findings from the threads file.
+The event carries no finding text.
+Read the text of `ignored` and 👎 findings from the threads file, or for one review from the `code-review-reviews-get` MCP tool.
 
 ### 3. Group the evidence into problems
 
@@ -76,10 +82,12 @@ Read the threads, not only the counts.
 Group them by the failure they prevent, not by the file they touch.
 
 - Keep a problem that reviewers caught at least twice, or once when a revert or incident followed.
-- Keep a kind of PostHog Review finding that the team keeps ignoring or giving a 👎. It becomes a "Do not report" entry, so the review stops posting findings the team does not act on.
+- Keep a kind of PostHog Review finding that the team keeps ignoring or giving a 👎.
+  It becomes a "Do not report" entry, so the review stops posting findings the team does not act on.
 - Drop a problem that the section "What does not go in a REVIEW.md" rules out.
 
-Aim for 5 to 15 rules. More than that means the file has started to hold docs or one-off opinions.
+Aim for 5 to 15 rules.
+More than that means the file has started to hold docs or one-off opinions.
 
 ### 4. Write the file
 
@@ -88,10 +96,12 @@ Copy the shape of the Workflows file:
 - A short opening that says what the file holds and how it grows: sharpen a rule when a review catches a problem it names, add a rule after the second catch of a new problem, and delete a rule once a check enforces it.
 - Rules under a few `##` headings, grouped by area.
 - Each rule is a bold imperative sentence that states the invariant, then one or two sentences on the failure it prevents, then one or two links to a review comment (`#discussion_r…`) or a revert PR that caught it.
-- Optional `## Do not report` and severity overrides for this directory, such as "a finding about X is must-fix here". Must-fix is P1 in PostHog Review and Important in a Claude review.
+- Optional `## Do not report` and severity overrides for this directory, such as "a finding about X is must-fix here".
+  Use the severity names of the root `REVIEW.md`.
 
-Write in ASD-STE100 Simplified Technical English: active voice, one idea per sentence, semantic line breaks.
-This repository is public. Link to public review comments, and keep anything from Slack, support tickets or incidents out of the text.
+Follow "Markdown and prose" in `.agents/code-style.md`.
+This repository is public.
+Link to public review comments, and keep anything from Slack, support tickets or incidents out of the text.
 
 ### 5. Check before you open the PR
 
@@ -99,4 +109,5 @@ This repository is public. Link to public review comments, and keep anything fro
 - Grep `AGENTS.md`, `.agents/` and the directory's `AGENTS.md` for each rule, to confirm none of them already states it.
 - Run `hogli format:markdown` on the file.
 - Link the file from the directory's `CONTRIBUTING.md` or `README.md`, if one exists.
-- Request review from the team that `.github/CODEOWNERS` names for the directory. The rules are the team's judgement, so the team approves the wording.
+- Request review from the team that `.github/CODEOWNERS` names for the directory.
+  The rules are the team's judgment, so the team approves the wording.
