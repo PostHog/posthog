@@ -331,6 +331,11 @@ describe('scrubUrlForLogs', () => {
             "Event: 'https://example.com/p?event=signup',status=500 done",
         ],
         [
+            'at_sign_in_nested_password',
+            'GET https://example.com/cb?next=https://user:first@second@example.org/a&page=2 failed',
+            'GET https://example.com/cb?next=https://example.org/a&page=2 failed',
+        ],
+        [
             'quoted_urls_then_email_kept',
             "'https://a.example.com/x'ws://b.example.com'someone@example.com' done",
             "'https://a.example.com/x'ws://b.example.com'someone@example.com' done",

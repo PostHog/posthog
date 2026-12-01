@@ -188,7 +188,7 @@ const redactParams = (params: string): string => {
     return output
 }
 
-const NESTED_USER_INFO = /(\b[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2})[^/\\?#@&']*@/g
+const NESTED_USER_INFO = /(\b[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2})[^/\\?#&']*@/g
 
 const scrubUrl = (value: unknown, inText: boolean): string => {
     const outerScrubbed = clearParsedUserInfo(stripUserInfo(asText(value)))
