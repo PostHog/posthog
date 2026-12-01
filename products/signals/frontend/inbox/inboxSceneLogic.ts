@@ -700,7 +700,7 @@ export interface inboxSceneLogicMeta {
             scoutConfigs: SignalScoutConfig[] | null
         ) => SignalScoutConfig | null
         todayHomePane: (featureFlags: FeatureFlagsSet, activePane: TodayRailPane) => boolean
-        settingsInInbox: (todayHomePane: boolean, activeTab: InboxTabKey, selectedReportId: string | null) => boolean
+        settingsInInbox: (activeTab: InboxTabKey, selectedReportId: string | null) => boolean
         titleName: (scoutsInAutomate: boolean, settingsInInbox: boolean) => string
         breadcrumbs: (
             selectedReport: SignalReport | null,
@@ -1024,11 +1024,11 @@ export const inboxSceneLogic = kea<inboxSceneLogicType>([
             (featureFlags: FeatureFlagsSet, activePane: TodayRailPane): boolean =>
                 isTodayHomePaneEnabled(featureFlags) && activePane === 'home',
         ],
-        /** The Home pane has no Settings row or tab, so settings reads as a page inside the inbox. */
+        /** Settings has no tab, so it reads as a page inside the inbox. */
         settingsInInbox: [
-            (s) => [s.todayHomePane, s.activeTab, s.selectedReportId],
-            (todayHomePane: boolean, activeTab: InboxTabKey, selectedReportId: string | null): boolean =>
-                todayHomePane && activeTab === 'settings' && !selectedReportId,
+            (s) => [s.activeTab, s.selectedReportId],
+            (activeTab: InboxTabKey, selectedReportId: string | null): boolean =>
+                activeTab === 'settings' && !selectedReportId,
         ],
         /** The list view's scene title. The trail takes its parent from the breadcrumbs below. */
         titleName: [

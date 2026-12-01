@@ -294,16 +294,16 @@ export function InboxScene(): JSX.Element {
     const headerActions = !tabUnlocked ? undefined : activeTab === 'scouts' ? (
         <ScoutsRosterActions />
     ) : activeTab === 'reports' ? (
-        todayHomePane ? (
-            <>
+        <>
+            {todayHomePane ? (
                 <InboxTriageButton />
-                <InboxSettingsButton />
-            </>
-        ) : (
-            <div className="hidden @2xl/inbox:contents">
-                <InboxTriageButton />
-            </div>
-        )
+            ) : (
+                <div className="hidden @2xl/inbox:contents">
+                    <InboxTriageButton />
+                </div>
+            )}
+            <InboxSettingsButton />
+        </>
     ) : undefined
 
     return (
