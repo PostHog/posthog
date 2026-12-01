@@ -818,12 +818,11 @@ def refresh_installation_token(installation: MCPServerInstallation) -> dict:
 
 
 def _resolve_exchange_token_endpoint(metadata: dict, expected_token_endpoint: str) -> str:
-    token_endpoint = metadata.get("token_endpoint", "")
-    if not token_endpoint:
-        raise OAuthTokenExchangeError("Missing token_endpoint in OAuth metadata")
-    if expected_token_endpoint and token_endpoint != expected_token_endpoint:
+    if not expected_token_endpoint:
+        raise OAuthTokenExchangeError("OAuth authorization has no saved token endpoint")
+    if metadata.get("token_endpoint") != expected_token_endpoint:
         raise OAuthTokenExchangeError("OAuth token endpoint changed during authorization")
-    return token_endpoint
+    return expected_token_endpoint
 
 
 def exchange_oauth_token(
@@ -833,7 +832,7 @@ def exchange_oauth_token(
     pkce_verifier: str,
     redirect_uri: str,
     is_https: Callable[[str], bool],
-    expected_token_endpoint: str = "",
+    expected_token_endpoint: str,
 ) -> dict:
     """Exchange an authorization code for tokens using the installation's resolved client creds.
 

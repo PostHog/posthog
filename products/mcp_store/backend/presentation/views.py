@@ -150,36 +150,6 @@ def _hash_oauth_state_token(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
-def _create_oauth_state(
-    request: Request,
-    installation: MCPServerInstallation,
-    token: str,
-    install_source: str,
-    posthog_code_callback_url: str = "",
-    pkce_verifier: str = "",
-    template: MCPServerTemplate | None = None,
-    web_return_path: str = "",
-    *,
-    metadata: dict,
-) -> MCPOAuthState:
-    # Ties the state to the initiating user. Only that user can consume it; prevents OAuth CSRF/session fixation.
-    return MCPOAuthState.objects.create(
-        token_hash=_hash_oauth_state_token(token),
-        installation=installation,
-        team=installation.team,
-        template=template,
-        install_source=install_source,
-        posthog_code_callback_url=posthog_code_callback_url,
-        web_return_path=web_return_path,
-        pkce_verifier=pkce_verifier,
-        expected_oauth_issuer=metadata.get("issuer") or "",
-        oauth_response_issuer_required=metadata.get("authorization_response_iss_parameter_supported") is True,
-        expected_token_endpoint=metadata.get("token_endpoint") or "",
-        expires_at=timezone.now() + timedelta(seconds=OAUTH_STATE_MAX_AGE_SECONDS),
-        created_by=cast(User, request.user),
-    )
-
-
 def _is_valid_web_return_path(path: str) -> bool:
     """Same-app relative path only — rejects protocol-relative and absolute URLs (open-redirect guard)."""
     return path.startswith("/") and not path.startswith("//") and ":" not in path.split("?")[0]
@@ -1117,6 +1087,51 @@ class MCPServerInstallationViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet
         merged.extend(query_params.items())
         return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(merged), parts.fragment))
 
+    def _start_oauth_authorization(
+        self,
+        request: Request,
+        installation: MCPServerInstallation,
+        *,
+        metadata: dict,
+        client_id: str,
+        redirect_uri: str,
+        install_source: str,
+        posthog_code_callback_url: str,
+        web_return_path: str,
+        template: MCPServerTemplate | None = None,
+    ) -> str:
+        token_endpoint = metadata.get("token_endpoint")
+        if not isinstance(token_endpoint, str) or not token_endpoint.strip():
+            raise OAuthAuthorizeURLError("Token endpoint missing from metadata")
+
+        pkce = generate_pkce()
+        token = secrets.token_urlsafe(32)
+        authorize_url = self._build_authorize_url_from_metadata(
+            metadata=metadata,
+            client_id=client_id,
+            redirect_uri=redirect_uri,
+            state_token=token,
+            code_challenge=pkce.code_challenge,
+            scope_allowlist=template.oauth_scope_allowlist if template else None,
+        )
+        # Ties the state to the initiating user. Only that user can consume it; prevents OAuth CSRF/session fixation.
+        MCPOAuthState.objects.create(
+            token_hash=_hash_oauth_state_token(token),
+            installation=installation,
+            team=installation.team,
+            template=template,
+            install_source=install_source,
+            posthog_code_callback_url=posthog_code_callback_url,
+            web_return_path=web_return_path,
+            pkce_verifier=pkce.code_verifier,
+            expected_oauth_issuer=metadata.get("issuer") or "",
+            oauth_response_issuer_required=metadata.get("authorization_response_iss_parameter_supported") is True,
+            expected_token_endpoint=token_endpoint,
+            expires_at=timezone.now() + timedelta(seconds=OAUTH_STATE_MAX_AGE_SECONDS),
+            created_by=cast(User, request.user),
+        )
+        return authorize_url
+
     @validated_request(
         MCPServerInstallationUpdateSerializer,
         responses={200: OpenApiResponse(response=MCPServerInstallationSerializer)},
@@ -1598,28 +1613,17 @@ class MCPServerInstallationViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet
                     status=status.HTTP_400_BAD_REQUEST,
                 )
 
-        pkce = generate_pkce()
-        token = secrets.token_urlsafe(32)
-        _create_oauth_state(
-            request,
-            installation,
-            token,
-            install_source,
-            posthog_code_callback_url,
-            pkce_verifier=pkce.code_verifier,
-            template=template,
-            web_return_path=data.get("return_path", ""),
-            metadata=metadata,
-        )
-
         try:
-            authorize_url = self._build_authorize_url_from_metadata(
+            authorize_url = self._start_oauth_authorization(
+                request,
+                installation,
                 metadata=metadata,
                 client_id=client_id,
                 redirect_uri=redirect_uri,
-                state_token=token,
-                code_challenge=pkce.code_challenge,
-                scope_allowlist=template.oauth_scope_allowlist,
+                install_source=install_source,
+                posthog_code_callback_url=posthog_code_callback_url,
+                web_return_path=data.get("return_path", ""),
+                template=template,
             )
         except OAuthAuthorizeURLError as exc:
             logger.warning(
@@ -1877,32 +1881,21 @@ class MCPServerInstallationViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet
             ]
         )
 
-        pkce = generate_pkce()
-        token = secrets.token_urlsafe(32)
-        _create_oauth_state(
-            request,
-            installation,
-            token,
-            install_source,
-            posthog_code_callback_url,
-            pkce_verifier=pkce.code_verifier,
-            template=None,
-            web_return_path=(gateway_options or {}).get("return_path", ""),
-            metadata=metadata,
-        )
-
         try:
-            authorize_url = self._build_authorize_url_from_metadata(
+            authorize_url = self._start_oauth_authorization(
+                request,
+                installation,
                 metadata=metadata,
                 client_id=client_id,
                 redirect_uri=redirect_uri,
-                state_token=token,
-                code_challenge=pkce.code_challenge,
+                install_source=install_source,
+                posthog_code_callback_url=posthog_code_callback_url,
+                web_return_path=(gateway_options or {}).get("return_path", ""),
             )
-        except OAuthAuthorizeURLError:
+        except OAuthAuthorizeURLError as exc:
             if created:
                 installation.delete()
-            return Response({"detail": "Authorization endpoint must use HTTPS"}, status=status.HTTP_400_BAD_REQUEST)
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
 
         self._apply_gateway_options(installation, gateway_options or {})
 
@@ -2024,28 +2017,17 @@ class MCPServerInstallationViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet
                     status=status.HTTP_400_BAD_REQUEST,
                 )
 
-        redirect_uri = _get_oauth_redirect_uri()
-        pkce = generate_pkce()
-        token = secrets.token_urlsafe(32)
-        _create_oauth_state(
-            request,
-            installation,
-            token,
-            install_source,
-            posthog_code_callback_url,
-            pkce_verifier=pkce.code_verifier,
-            template=template,
-            web_return_path=web_return_path,
-            metadata=metadata,
-        )
         try:
-            authorize_url = self._build_authorize_url_from_metadata(
+            authorize_url = self._start_oauth_authorization(
+                request,
+                installation,
                 metadata=metadata,
                 client_id=client_id,
-                redirect_uri=redirect_uri,
-                state_token=token,
-                code_challenge=pkce.code_challenge,
-                scope_allowlist=template.oauth_scope_allowlist,
+                redirect_uri=_get_oauth_redirect_uri(),
+                install_source=install_source,
+                posthog_code_callback_url=posthog_code_callback_url,
+                web_return_path=web_return_path,
+                template=template,
             )
         except OAuthAuthorizeURLError as exc:
             logger.warning(
@@ -2116,30 +2098,19 @@ class MCPServerInstallationViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        redirect_uri = _get_oauth_redirect_uri()
-        pkce = generate_pkce()
-        token = secrets.token_urlsafe(32)
-        _create_oauth_state(
-            request,
-            installation,
-            token,
-            install_source,
-            posthog_code_callback_url,
-            pkce_verifier=pkce.code_verifier,
-            template=None,
-            web_return_path=web_return_path,
-            metadata=metadata,
-        )
         try:
-            authorize_url = self._build_authorize_url_from_metadata(
+            authorize_url = self._start_oauth_authorization(
+                request,
+                installation,
                 metadata=metadata,
                 client_id=client_id,
-                redirect_uri=redirect_uri,
-                state_token=token,
-                code_challenge=pkce.code_challenge,
+                redirect_uri=_get_oauth_redirect_uri(),
+                install_source=install_source,
+                posthog_code_callback_url=posthog_code_callback_url,
+                web_return_path=web_return_path,
             )
-        except OAuthAuthorizeURLError:
-            return Response({"detail": "Authorization endpoint must use HTTPS"}, status=status.HTTP_400_BAD_REQUEST)
+        except OAuthAuthorizeURLError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
 
         link_installation_to_gateway(installation, created_by=cast(User, request.user))
 
@@ -2455,7 +2426,7 @@ class MCPOAuthRedirectViewSet(viewsets.ViewSet):
                 installation,
                 code,
                 oauth_state.pkce_verifier,
-                expected_token_endpoint=oauth_state.expected_token_endpoint if enforce_issuer else "",
+                expected_token_endpoint=oauth_state.expected_token_endpoint,
             )
         except OAuthTokenExchangeError:
             logger.exception(
@@ -2577,7 +2548,7 @@ class MCPOAuthRedirectViewSet(viewsets.ViewSet):
         code: str,
         pkce_verifier: str,
         *,
-        expected_token_endpoint: str = "",
+        expected_token_endpoint: str,
     ) -> None:
         redirect_uri = _get_oauth_redirect_uri()
         token_data = exchange_oauth_token(

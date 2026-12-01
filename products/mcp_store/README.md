@@ -151,9 +151,9 @@ To show brand icons on a self-hosted instance, create a logo.dev account, genera
 - **OAuth without DCR** ("shared creds"): an operator registers one OAuth app with the vendor and pastes `client_id`/`client_secret` into Django admin (stored encrypted per template). The sync pre-fills `oauth_metadata` from discovery; installs then share the client while each user gets their own tokens. Redirect URI: `{SITE_URL}/api/mcp_store/oauth_redirect/`.
 - **API key**: users supply their own key at install; nothing on the template.
 
-MCP Store records the expected authorization server when starting OAuth. Set `MCP_STORE_ENFORCE_OAUTH_RESPONSE_ISSUER=true` to reject a callback before token exchange if its issuer (`iss`) differs or is missing from a provider that advertises RFC 9207 support. Providers that do not advertise support can still omit `iss`. Enforcement also rejects changes to the token endpoint during authorization. Existing connections and token refresh do not use this check.
+MCP Store requires a token endpoint when starting OAuth and saves it for the attempt. The callback refuses to exchange the code if the saved endpoint is missing or has changed. This check is always on. Attempts that began before deployment may need to restart, but existing connections and token refresh are unchanged.
 
-The default is log-only. Review `mcp_oauth_response_issuer_invalid` warnings, verify representative install and reconnect flows, and let pre-deploy attempts expire (up to 10 minutes) before enabling enforcement across the deployment.
+Issuer (`iss`) validation is log-only by default. Set `MCP_STORE_ENFORCE_OAUTH_RESPONSE_ISSUER=true` to reject a callback if its issuer differs or is missing from a provider that advertises RFC 9207 support. Providers that do not advertise support can still omit `iss`. Review `mcp_oauth_response_issuer_invalid` warnings and verify representative install and reconnect flows before enabling enforcement across the deployment.
 
 When an OAuth token refresh returns `invalid_grant` or `invalid_client`, or there is no refresh token to send, the installation is marked `needs_reauth`.
 It drops out of agent runs, and the UI asks the user to reconnect.

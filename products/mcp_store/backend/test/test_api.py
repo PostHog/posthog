@@ -17,6 +17,7 @@ from django.test import SimpleTestCase, TestCase, override_settings
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
+import httpx
 from parameterized import param, parameterized
 from rest_framework import serializers, status
 from rest_framework.test import APIClient
@@ -2861,7 +2862,9 @@ class TestMCPServerInstallationAPI(ClickhouseTestMixin, APIBaseTest, QueryMatchi
             "products.mcp_store.backend.presentation.views.exchange_oauth_token",
             return_value={"access_token": "xoxp-own-example"},
         ):
-            MCPOAuthRedirectViewSet._exchange_and_store_tokens(installation, "code", "verifier")
+            MCPOAuthRedirectViewSet._exchange_and_store_tokens(
+                installation, "code", "verifier", expected_token_endpoint="https://auth.example.com/token"
+            )
         response = self.client.post(
             f"/api/environments/{self.team.id}/mcp_server_installations/{installation.id}/share/"
         )
@@ -3386,12 +3389,14 @@ class TestOAuthCallback(ClickhouseTestMixin, APIBaseTest, QueryMatchingTest):
         from django.utils import timezone
 
         token_hash = hashlib.sha256(state_token.encode("utf-8")).hexdigest()
+        metadata = template.oauth_metadata if template else installation.oauth_metadata
         return MCPOAuthState.objects.create(
             token_hash=token_hash,
             installation=installation,
             team=self.team,
             template=template,
             pkce_verifier=pkce_verifier,
+            expected_token_endpoint=metadata["token_endpoint"],
             install_source=install_source,
             posthog_code_callback_url=posthog_code_callback_url,
             web_return_path=web_return_path,
@@ -3835,7 +3840,7 @@ class TestOAuthIssuerSpoofingProtection(ClickhouseTestMixin, APIBaseTest, QueryM
                 "legacy_issuer_mismatch", ["https://other.example.com"], supports_issuer=False, exchange_expected=False
             ),
             param("duplicate_issuer", ["https://auth.example.com"] * 2, exchange_expected=False),
-            param("observe_mismatch", ["https://other.example.com"], enforce=False),
+            param("observe_mismatch", ["https://other.example.com"], enforce=False, issuer_warning=True),
             param("reconnect_matching_issuer", ["https://auth.example.com"], reconnect=True),
             param(
                 "token_endpoint_changed",
@@ -3843,18 +3848,31 @@ class TestOAuthIssuerSpoofingProtection(ClickhouseTestMixin, APIBaseTest, QueryM
                 change_token_endpoint=True,
                 exchange_expected=False,
             ),
+            param(
+                "token_endpoint_changed_in_log_only_mode",
+                ["https://auth.example.com"],
+                change_token_endpoint=True,
+                enforce=False,
+                exchange_expected=False,
+            ),
+            param(
+                "authorization_without_pinned_endpoint",
+                ["https://auth.example.com"],
+                clear_pinned_endpoint=True,
+                exchange_expected=False,
+            ),
         ]
     )
     @ALLOW_URL
     @patch("products.mcp_store.backend.oauth.is_url_allowed", return_value=(True, None))
-    @patch("products.mcp_store.backend.oauth.httpx.Client.post")
+    @patch("products.mcp_store.backend.oauth._oauth_client")
     @patch("products.mcp_store.backend.presentation.views.discover_oauth_metadata")
     def test_oauth_callback_checks_the_issuer_before_token_exchange(
         self,
         _name: str,
         response_issuers: list[str],
         discover: MagicMock,
-        post: MagicMock,
+        oauth_client: MagicMock,
         _allow_oauth: MagicMock,
         _allow_url: MagicMock,
         *,
@@ -3862,7 +3880,9 @@ class TestOAuthIssuerSpoofingProtection(ClickhouseTestMixin, APIBaseTest, QueryM
         enforce: bool = True,
         reconnect: bool = False,
         change_token_endpoint: bool = False,
+        clear_pinned_endpoint: bool = False,
         exchange_expected: bool = True,
+        issuer_warning: bool = False,
     ) -> None:
         url = "https://mcp.example.com/mcp"
         token_endpoint = "https://auth.example.com/token"
@@ -3873,8 +3893,13 @@ class TestOAuthIssuerSpoofingProtection(ClickhouseTestMixin, APIBaseTest, QueryM
             "code_challenge_methods_supported": ["S256"],
             "authorization_response_iss_parameter_supported": supports_issuer,
         }
-        post.return_value.status_code = 200
-        post.return_value.json.return_value = {"access_token": "example-token"}
+        requested_endpoints: list[str] = []
+
+        def respond(request: httpx.Request) -> httpx.Response:
+            requested_endpoints.append(str(request.url))
+            return httpx.Response(200, json={"access_token": "example-token"})
+
+        oauth_client.side_effect = lambda _: httpx.Client(transport=httpx.MockTransport(respond))
         installation_path = f"/api/environments/{self.team.id}/mcp_server_installations"
 
         install = self.client.post(
@@ -3892,26 +3917,26 @@ class TestOAuthIssuerSpoofingProtection(ClickhouseTestMixin, APIBaseTest, QueryM
         if change_token_endpoint:
             installation.oauth_metadata = {**installation.oauth_metadata, "token_endpoint": f"{token_endpoint}/new"}
             installation.save(update_fields=["oauth_metadata"])
+        state = parse_qs(urlparse(authorize_url).query)["state"][0]
+        if clear_pinned_endpoint:
+            MCPOAuthState.objects.filter(
+                installation=installation, token_hash=hashlib.sha256(state.encode()).hexdigest()
+            ).update(expected_token_endpoint="")
 
         with override_settings(MCP_STORE_ENFORCE_OAUTH_RESPONSE_ISSUER=enforce), capture_logs() as logs:
             callback = self.client.get(
                 "/api/mcp_store/oauth_redirect/",
                 {
-                    "state": parse_qs(urlparse(authorize_url).query)["state"][0],
+                    "state": state,
                     "code": "example-code",
                     "iss": response_issuers,
                 },
             )
 
         assert callback.status_code == status.HTTP_302_FOUND
-        if exchange_expected:
-            assert "oauth_complete=true" in callback["Location"]
-            post.assert_called_once()
-            assert post.call_args.args[0] == token_endpoint
-        else:
-            assert "oauth_error=true" in callback["Location"]
-            post.assert_not_called()
-        if not enforce:
+        assert ("oauth_complete=true" if exchange_expected else "oauth_error=true") in callback["Location"]
+        assert requested_endpoints == ([token_endpoint] if exchange_expected else [])
+        if issuer_warning:
             assert any(
                 entry["event"] == "mcp_oauth_response_issuer_invalid"
                 and entry["reason"] == "issuer_mismatch"
@@ -4659,6 +4684,18 @@ class TestInstallTemplateAPI(ClickhouseTestMixin, APIBaseTest, QueryMatchingTest
         assert response.json()["detail"] == "Template OAuth client is not configured"
         assert not MCPServerInstallation.objects.filter(url=template.url, user=self.user).exists()
 
+    @parameterized.expand(["install", "reconnect"])
+    def test_template_oauth_requires_a_token_endpoint_before_starting(self, flow: str) -> None:
+        template = self._template(oauth_metadata={"authorization_endpoint": "https://auth.test.example.com/authorize"})
+        path = f"/api/environments/{self.team.id}/mcp_server_installations"
+        if flow == "install":
+            response = self.client.post(f"{path}/install_template/", {"template_id": str(template.id)}, format="json")
+        else:
+            response = self.client.get(f"{path}/authorize/", {"template_id": str(template.id)})
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        assert not MCPOAuthState.objects.filter(team=self.team, template=template).exists()
+
     def test_install_template_rejects_nonmatching_oauth_scope_allowlist(self):
         template = self._template(
             oauth_scope_allowlist=["read"],
@@ -5095,6 +5132,7 @@ class TestInstallDispatchesToolSync(ClickhouseTestMixin, APIBaseTest, QueryMatch
             installation=installation,
             team=self.team,
             pkce_verifier="verifier",
+            expected_token_endpoint=installation.oauth_metadata["token_endpoint"],
             install_source="posthog",
             posthog_code_callback_url="",
             expires_at=timezone.now() + timedelta(seconds=600),
