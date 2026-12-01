@@ -629,6 +629,62 @@ const STEP_EXPECTATIONS: StepExpectation[] = [
         },
         runs,
     })),
+    // The merge queue stays cold, so nothing a pull request influences can change what lands.
+    ...[
+        { name: 'ready product-only PR', legacy: false, github: pullRequest(), runs: true },
+        { name: 'draft product-only PR', legacy: false, github: pullRequest({ draft: true }), runs: true },
+        { name: 'ready legacy PR', legacy: true, github: pullRequest(), runs: false },
+        { name: 'merge queue product-only PR', legacy: false, github: mergeQueue(), runs: false },
+        { name: 'hourly schedule', legacy: false, github: schedule(), runs: false },
+        { name: 'manual dispatch', legacy: false, github: workflowDispatch(), runs: false },
+    ].map(({ name, legacy, github, runs }) => ({
+        file: DEPOT_BACKEND,
+        job: 'turbo-discover',
+        step: 'hoglint-facts',
+        scenario: { name, github, steps: { changes: { filter: pathsFilter({ backend: true, legacy }) } } },
+        runs,
+    })),
+    ...[
+        { name: 'ready PR', github: pullRequest(), runs: true },
+        { name: 'draft PR', github: pullRequest({ draft: true }), runs: true },
+        { name: 'merge queue', github: mergeQueue(), runs: false },
+        { name: 'master push', github: push(), runs: false },
+        { name: 'manual dispatch on master', github: workflowDispatch(), runs: false },
+    ].map(({ name, github, runs }) => ({
+        file: DEPOT_BACKEND,
+        job: 'repo-checks',
+        step: 'hoglint-facts',
+        scenario: { name, github, steps: allFiltersChanged(workflow(DEPOT_BACKEND)) },
+        runs,
+    })),
+    ...[
+        { name: 'master push', github: push(), stubs: {}, runs: true },
+        {
+            name: 'master push, check failed',
+            github: push(),
+            stubs: { hoglint: { outcome: 'failure' as const } },
+            runs: false,
+        },
+        {
+            name: 'master push, staging failed',
+            github: push(),
+            stubs: { 'hoglint-facts-stage': { outcome: 'failure' as const } },
+            runs: false,
+        },
+        { name: 'ready PR', github: pullRequest(), stubs: {}, runs: false },
+        { name: 'merge queue', github: mergeQueue(), stubs: {}, runs: false },
+        { name: 'manual dispatch on master', github: workflowDispatch(), stubs: {}, runs: false },
+    ].map(({ name, github, stubs, runs }) => ({
+        file: DEPOT_BACKEND,
+        job: 'repo-checks',
+        step: 'hoglint-facts-upload',
+        scenario: {
+            name,
+            github,
+            steps: { ...allFiltersChanged(workflow(DEPOT_BACKEND)), 'repo-checks': stubs },
+        },
+        runs,
+    })),
     ...[
         { name: 'exact schema hit', matched: 'posthog-schema-mig-v2-exact', runs: false },
         { name: 'schema cache miss', matched: '', runs: false },
@@ -727,6 +783,22 @@ const STEP_EXPECTATIONS: StepExpectation[] = [
     ]),
     { file: 'ci-e2e-playwright.yml', job: 'changes', step: 'schema-key', scenario: E2E_DISPATCH, runs: true },
     { file: 'ci-e2e-playwright.yml', job: 'playwright', step: 'schema-cache', scenario: E2E_DISPATCH, runs: true },
+    ...[
+        { name: 'ready PR', github: pullRequest(), runs: true },
+        { name: 'hourly schedule', github: schedule(), runs: true },
+        { name: 'manual dispatch', github: workflowDispatch(), runs: false },
+    ].flatMap(({ name, github, runs }) =>
+        [
+            { job: 'turbo-discover', step: 'schema-key' },
+            { job: 'django', step: 'prime-schema' },
+        ].map(({ job, step }) => ({
+            file: DEPOT_BACKEND,
+            job,
+            step,
+            scenario: { name, github, steps: { ...allFiltersChanged(workflow(DEPOT_BACKEND)), ...backendSelectors } },
+            runs,
+        }))
+    ),
     ...[
         { name: 'ready PR labeled run-ci-backend', github: pullRequest({ labels: ['run-ci-backend'] }), runs: true },
         {
@@ -1566,6 +1638,57 @@ describe('CI workflow run plans', () => {
         expect(
             plan.jobs['code-quality']?.steps.find((step) => step.name === 'Check if "schema.py" is up to date')?.runs
         ).toBe(runs)
+    })
+
+    it.each([
+        ['the exact migration-set dump', ['posthog-schema-mig-v2-base'], false],
+        ['the exact base dump', ['posthog-schema-master-base'], false],
+        ['only an older migration set', ['posthog-schema-mig-v2-older'], false],
+        ['no dump', [], true],
+    ])('prime-schema-cache build step when the cache holds %s', (name, cached, builds) => {
+        const github = pullRequest()
+        const schemaKey = {
+            migrations_key: 'posthog-schema-mig-v2-base',
+            key: 'posthog-schema-master-base',
+            ancestor_keys: 'posthog-schema-mig-v2-older\nposthog-schema-mig-v2-oldest',
+        }
+        const turboDiscover = {
+            outputs: {
+                schema_migrations_key: schemaKey.migrations_key,
+                schema_cache_key: schemaKey.key,
+                schema_ancestor_keys: schemaKey.ancestor_keys,
+            },
+        }
+        const functions = planFunctions({ dependenciesSucceeded: true, dependenciesFailed: false, cancelled: false })
+        const lookup = workflow(DEPOT_BACKEND).jobs['prime-schema-cache']?.steps?.find(
+            (step) => step.id === 'schema-cache'
+        )
+        const context = { github, needs: { 'turbo-discover': turboDiscover } }
+        const primaryKey = evaluateTemplate(lookup?.with?.key, context, functions)
+        const restoreKeys = evaluateTemplate(lookup?.with?.['restore-keys'], context, functions)
+            .split('\n')
+            .map((key) => key.trim())
+            .filter(Boolean)
+        const matched =
+            cached.find((entry) => entry === primaryKey) ??
+            restoreKeys.map((prefix) => cached.find((entry) => entry.startsWith(prefix))).find(Boolean) ??
+            ''
+
+        const plan = planWorkflow(workflow(DEPOT_BACKEND), {
+            name,
+            github,
+            steps: {
+                ...allFiltersChanged(workflow(DEPOT_BACKEND)),
+                ...backendSelectors,
+                'turbo-discover': { ...backendSelectors['turbo-discover'], 'schema-key': { outputs: schemaKey } },
+                'prime-schema-cache': { 'schema-cache': { outputs: { 'cache-matched-key': matched } } },
+            },
+        })
+
+        expect(plan.errors).toEqual([])
+        expect(plan.jobs['prime-schema-cache']?.steps.find((step) => step.name === 'Build schema dump')?.runs).toBe(
+            builds
+        )
     })
 
     it.each([

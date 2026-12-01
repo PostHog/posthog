@@ -164,6 +164,13 @@ describe('pairOf', () => {
             /^the control offered 92 of its 100 units, so it may not have carried the faulted run's load$/,
         ],
         [
+            "a control short by its card's minOffered share",
+            { ...CLEAN, units: { targetUnits: 100, offeredUnits: 90 } },
+            BREACHED,
+            'unjudged',
+            /^the control offered 90 of its 100 units, so it may not have carried the faulted run's load$/,
+        ],
+        [
             'a control that offered as many units as the faulted run, but not all it targeted',
             { ...CLEAN, units: { targetUnits: 100, offeredUnits: 92 } },
             { ...BREACHED, units: { targetUnits: 100, offeredUnits: 92 } },
@@ -236,6 +243,24 @@ describe('pairOf', () => {
                     noLoss: { passed: false, observed: 2, violation: lost.violation, unjudged: null },
                 },
             ],
+        })
+    })
+
+    it('summarises a queue read more often than one call takes arguments', () => {
+        const reads = 200_000
+        const queue = Array.from({ length: reads }, (_, read) => ({
+            at: DRIVE.startedAt + (read * (DRIVE.endedAt - DRIVE.startedAt)) / reads,
+            due: read === reads - 1 ? 900 : 3,
+            running: 0,
+            oldestDueSeconds: read === reads - 1 ? 60 : 1,
+            inserted: read,
+        }))
+
+        expect(pairOf(CARD, CLEAN, { ...BREACHED, queue }).runs?.[1].queue).toEqual({
+            dueAtStart: 3,
+            peakDue: 900,
+            growth: 897,
+            peakOldestDueSeconds: 60,
         })
     })
 

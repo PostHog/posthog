@@ -125,6 +125,7 @@ tools:
                 - effective_agent_reasoning_effort
                 - training_phase
                 - next_research_at
+                - research_backoff_failed_runs
                 - last_scored_at
                 - created_at
                 - updated_at
@@ -603,9 +604,11 @@ tools:
             idempotent: true
         title: Complete a training run
         description: >
-            Finalize a training run. The backend selects the kept iteration with the highest holdout_score.
+            Finalize a training run. The backend selects the kept iteration with the highest holdout_score. When the run
+            has a baseline iteration (baseline_of_model), the best other iteration must beat the baseline's
+            holdout_score by the promotion margin, or the baseline is selected and refreshes the champion.
             best_iteration_id only breaks a tie at that top score and never overrides the ranking, so upload the bundle
-            of the highest-scoring iteration. The backend then decides champion vs challenger via the promotion ladder
+            of the iteration this rule selects. The backend then decides champion vs challenger via the promotion ladder
             (cold-start preliminary, anti-thrash margin for an existing champion), and persists the model. Agents cannot
             set the champion directly — promotion is server-only. Call autoresearch-models-list afterwards to see the
             resulting champion/challenger. Optionally pass model_explanation (top features and directionality) for the
@@ -615,7 +618,11 @@ tools:
             iterations. Pass headline (a run title of at most 60 characters), reader_summary (one or two plain
             sentences) and next_steps (at most 5 short items) for people who read the run; keep column names, SQL and
             AUC numbers out of them. If you built a report notebook for this run, pass its short_id as
-            report_notebook_short_id.
+            report_notebook_short_id. Pass verdict, your advice on what this pipeline's research should do next:
+            continue, refresh_only, wait_for_outcomes or needs_attention, with verdict_reason (one or two plain
+            sentences, cut at 300 characters) and optionally verdict_next_run_in_days (a suggestion the backend clamps).
+            The verdict is evidence the backend checks against its own data, and an unknown value is dropped without
+            failing the completion.
         feature_flag: autoresearch
         response:
             include:
@@ -688,8 +695,11 @@ tools:
             current champion scores), 'discarded' otherwise, 'crashed' on failure. Iterations are picked up at
             completion time to choose the champion. If this iteration was spawned from a pending steering suggestion,
             pass parent_suggestion = the suggestion's ID — that links the iteration to the suggestion for attribution
-            and marks the suggestion 'acted_on'. Pass summary, one plain sentence for people on what the experiment
-            tried and what happened, and headline, a title of at most 60 characters in the same plain words;
+            and marks the suggestion 'acted_on'. When the pipeline has a champion, refit its recipe unchanged on this
+            run's materialization and record it with baseline_of_model = the champion's id. Completion then compares the
+            other iterations with this baseline, not with the champion's stored holdout_score. Only the current champion
+            is accepted, and only one iteration per run. Pass summary, one plain sentence for people on what the
+            experiment tried and what happened, and headline, a title of at most 60 characters in the same plain words;
             agent_description stays your own notes.
         feature_flag: autoresearch
         response:
@@ -702,6 +712,7 @@ tools:
                 - holdout_score
                 - status
                 - parent_suggestion
+                - baseline_of_model
     autoresearch-training-runs-list:
         operation: autoresearch_training_runs_list
         enabled: true
@@ -740,7 +751,7 @@ tools:
     autoresearch-training-runs-stop-create:
         operation: autoresearch_training_runs_stop_create
         enabled: false
-        disabled_reason: Enable after the stop route deploys, because the MCP server deploys before Django
+        disabled_reason: Not enabled yet. The stop route is deployed, so the owning team can enable it.
         scopes:
             - autoresearch:write
         annotations:

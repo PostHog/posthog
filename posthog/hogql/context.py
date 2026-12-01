@@ -123,6 +123,9 @@ class HogQLContext:
     # Keyed by (table_id, schema_name) to dedupe when a table is referenced multiple times.
     data_warehouse_sync_warnings: dict[tuple[str, str], "DataWarehouseSyncWarning"] = field(default_factory=dict)
     referenced_saved_query_ids: set[str] = field(default_factory=set)
+    # Ids of managed views (SavedQuery subclasses such as revenue analytics views). Their ids are not
+    # saved query ids, so they stay out of referenced_saved_query_ids and the read tags.
+    referenced_managed_view_ids: set[str] = field(default_factory=set)
     materialized_saved_query_ids: set[str] = field(default_factory=set)
     referenced_warehouse_table_ids: set[str] = field(default_factory=set)
     directly_read_ids: set[str] = field(default_factory=set)
@@ -168,6 +171,9 @@ class HogQLContext:
     # that the current user is denied access to. Populated before type resolution so that
     # FieldType.get_child() can raise QueryError for restricted properties.
     restricted_properties: Optional[set[RestrictedProperty]] = None
+    # Per-query cache of the ids of the property definitions that `restricted_properties` hides, loaded
+    # when a query reads `system._property_definition_metadata`.
+    restricted_property_definition_ids: Optional[frozenset[str]] = field(default=None, compare=False, repr=False)
 
     # Per-query cache of CTE synthetic tables, keyed by id() of the CTE's SelectQueryType. Value pins a
     # strong ref to the keyed type so its id can't be reused while cached; lookups verify identity.
@@ -321,6 +327,7 @@ class HogQLContext:
 
     def clear_reads(self) -> None:
         self.referenced_saved_query_ids.clear()
+        self.referenced_managed_view_ids.clear()
         self.materialized_saved_query_ids.clear()
         self.referenced_warehouse_table_ids.clear()
         self.directly_read_ids.clear()

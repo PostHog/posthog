@@ -1,4 +1,4 @@
-import { CardFault, FaultHold, ProviderEdge, TruthHead, TruthPage, holdOf, startProviderEdge } from '.'
+import { CardFault, FaultHold, ProviderEdge, TruthHead, TruthPage, headWaitOf, holdOf, startProviderEdge } from '.'
 import { Destination, SESv2Client, SendEmailCommand } from '@aws-sdk/client-sesv2'
 import { createHash } from 'crypto'
 import http from 'http'
@@ -105,6 +105,16 @@ describe('provider edge', () => {
                 actionId: 'email-step',
                 invocationId: 'invocation-1',
             }),
+        ])
+    })
+
+    it('records a send it reads and drops before answering as unanswered, with the fault that dropped it', async () => {
+        await addFault({ name: 'ses.ambiguous', params: { accepted: false }, dose: { count: 1 } })
+
+        expect(await send(ALICE)).toBe('Error')
+
+        expect((await truth()).records).toEqual([
+            expect.objectContaining({ kind: 'ses.send', status: 0, fault: 'ses.ambiguous', unitId: 'run-1-1' }),
         ])
     })
 
@@ -248,6 +258,39 @@ describe('provider edge', () => {
                 outcome === 'sent' ? undefined : 'ses.reject',
             ])
         )
+    })
+
+    it('holds the next send for an armed accept boundary before a seeded share sees it', async () => {
+        const hold = edge.hold(heldAnswerRule())
+        edge.addFault({
+            ...ruleOf({ name: 'ses.reject', params: { type: 'rejected' }, dose: { share: 1 } }),
+            pick: '1:0',
+        })
+
+        let answered = false
+        const answer = send(ALICE).finally(() => (answered = true))
+        const accepted = await hold.accepted!(AbortSignal.timeout(2000))
+        const pending = !answered
+        await hold.release()
+
+        expect({ accepted, pending, answer: await answer }).toEqual({ accepted: true, pending: true, answer: 'sent' })
+    })
+
+    it('gives a unit its own first draw when an earlier run sent the same ordinal first', async () => {
+        const seeded = {
+            ...ruleOf({ name: 'ses.reject', params: { type: 'rejected' }, dose: { share: 0.5 } }),
+            pick: '6:0',
+        }
+        const alone = edge.addFault(seeded)
+        const firstDraw = await send('run-2-7@www.example.com')
+        edge.removeFault(alone)
+        edge.addFault(seeded)
+        await send('run-1-7@www.example.com')
+
+        expect({ firstDraw, afterEarlierRun: await send('run-2-7@www.example.com') }).toEqual({
+            firstDraw: 'MessageRejected',
+            afterEarlierRun: 'MessageRejected',
+        })
     })
 
     it('stops applying a fault once its time window passes', async () => {
@@ -594,6 +637,14 @@ describe('provider edge', () => {
         })
     })
 
+    it.each<[string, string | null, number]>([
+        ['no wait when the head names none', null, 0],
+        ['the wait the head names', '5000', 5000],
+        ['the longest wait a timer holds when the head names more', String(2 ** 31), 2 ** 31 - 1],
+    ])('waits for feedback on a truth head read for %s', (_story, param, waitMs) => {
+        expect(headWaitOf(param)).toBe(waitMs)
+    })
+
     it.each<[string, string, TruthPage | TruthHead]>([
         [
             'after a sequence number up to the limit',
@@ -606,7 +657,7 @@ describe('provider edge', () => {
             '?after=1&limit=0',
             { records: [expect.objectContaining({ seq: 2 }), expect.objectContaining({ seq: 3 })], next: 3 },
         ],
-        ['as only its head', '/head', { head: 3 }],
+        ['as only its head', '/head', { head: 3, feedbackInFlight: 0 }],
     ])('pages the truth %s', async (_name, query, page) => {
         await sendEach([ALICE, BOB, ALICE])
 
