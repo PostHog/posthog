@@ -1,3 +1,5 @@
+import { MOCK_SECOND_ORGANIZATION_MEMBER } from 'lib/api.mock'
+
 import { expectLogic } from 'kea-test-utils'
 
 import { lemonToast } from '@posthog/lemon-ui'
@@ -5,6 +7,7 @@ import { lemonToast } from '@posthog/lemon-ui'
 import api from 'lib/api'
 
 import { resumeKeaLoadersErrors, silenceKeaLoadersErrors } from '~/initKea'
+import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
 import { RoleType } from '~/types'
 
@@ -25,7 +28,14 @@ describe('codeOwnersModalLogic', () => {
     beforeEach(() => {
         initKeaTests()
         jest.spyOn(api.roles, 'list').mockResolvedValue({ results: [role('error-tracking', 'Error tracking')] } as any)
-        jest.spyOn(api.organizationMembers, 'listAll').mockResolvedValue([] as any)
+        useMocks({
+            get: {
+                '/api/organizations/:organization/members/': {
+                    results: [MOCK_SECOND_ORGANIZATION_MEMBER],
+                    next: null,
+                },
+            },
+        })
         jest.spyOn(api, 'query').mockResolvedValue({ results: [[3, 2]] } as any)
         loadRulesSpy = jest.spyOn(api.errorTracking, 'rules').mockResolvedValue({ results: [] } as any)
         createRuleSpy = jest.spyOn(api.errorTracking, 'createRule').mockResolvedValue({ id: 'new-rule' } as any)
@@ -71,7 +81,7 @@ describe('codeOwnersModalLogic', () => {
             })
 
         expect(api.roles.list).toHaveBeenCalled()
-        expect(api.organizationMembers.listAll).toHaveBeenCalled()
+        expect(logic.values.meFirstMembers).toEqual(expect.arrayContaining([MOCK_SECOND_ORGANIZATION_MEMBER]))
     })
 
     it('freezes owners to map when entering the mapping step', async () => {
