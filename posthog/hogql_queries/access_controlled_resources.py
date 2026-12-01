@@ -711,7 +711,9 @@ def materialized_view_read_scopes(
         view_query = catalog.view_queries.get(name)
         if isinstance(view_query, dict) and isinstance(view_query.get("query"), str):
             definitions.append(view_query["query"])
-    walk = _walk_virtual_fields(definitions, catalog, frozenset(gated_tables), team)
+    # The root `logs` tables carry no access scope, so a join to one is gated by name.
+    product_tables = frozenset(name for names in PRODUCT_RESOURCE_TABLES.values() for name in names)
+    walk = _walk_virtual_fields(definitions, catalog, frozenset(gated_tables) | product_tables, team)
     if walk is None:
         return gated
     # A view reached only through a join or foreign key can be edited or recreated after the build too.

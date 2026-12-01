@@ -106,6 +106,13 @@ _GATE_CASES = [
         joins=(("events", "posthog.trace_spans"),),
     ),
     _GateCase(
+        name="root_logs_read_through_a_warehouse_join",
+        view_sql=_EVENTS,
+        denied=True,
+        resource="logs",
+        joins=(("events", "logs"),),
+    ),
+    _GateCase(
         name="join_source_stored_in_another_form",
         view_sql="SELECT event AS name FROM posthog.events",
         denied=True,
