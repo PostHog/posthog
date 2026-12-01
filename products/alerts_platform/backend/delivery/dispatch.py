@@ -7,7 +7,7 @@ reaches no transport.
 
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import UTC, datetime, timedelta
+from datetime import UTC
 
 from django.utils import timezone
 
@@ -297,11 +297,7 @@ def _edit_root(
 
 def _current_state_line(team_id: int, key: ThreadKey) -> str | None:
     snapshot = alert_snapshot(team_id, key.configuration_id, key.grouping_key)
-    episode_started_at = key.episode_started_at
-    if key.inactivity_ttl is not None and snapshot is not None:
-        # An old delivery must show the group's latest state, not resolve its shared root for an earlier episode.
-        episode_started_at = snapshot.firing_started_at or episode_started_at
-    return state_line(snapshot, episode_started_at=episode_started_at, as_of=timezone.now())
+    return state_line(snapshot, episode_started_at=key.episode_started_at, as_of=timezone.now())
 
 
 # Only the claim carries this key, so it never enters the conversation's delivered evaluations.
@@ -318,7 +314,7 @@ def add_late_image(
     target: AlertDestinationData,
     transitions: tuple[AnnouncedTransition, ...],
     image: MessageImage,
-    source: SourceKind | None = None,
+    source: SourceKind,
 ) -> LateImageResult:
     """Puts an image that was not ready when these transitions went out into the messages they opened.
 
@@ -342,14 +338,13 @@ def add_late_image(
         if opening == Opening.REPLY:
             continue
         try:
-            claim = None
-            if opening == Opening.ROOT:
-                image_key = f"{LATE_IMAGE_KEY_PREFIX}{evaluation_key}"
-                claim = (
-                    thread_store.claim(key, image_key, root_evaluation_key=evaluation_key)
-                    if key.inactivity_ttl is not None
-                    else thread_store.claim(key, image_key)
+            claim = (
+                thread_store.claim_root_edit(
+                    key, f"{LATE_IMAGE_KEY_PREFIX}{evaluation_key}", root_evaluation_key=evaluation_key
                 )
+                if opening == Opening.ROOT
+                else None
+            )
         except ThreadBusy:
             claim = None
         if claim is None:
@@ -382,26 +377,26 @@ def _thread_key(
     provider: str,
     channel_target: str,
     transition: AnnouncedTransition,
-    source: SourceKind | None = None,
+    source: SourceKind,
 ) -> ThreadKey:
-    """Without group-thread opt-in, an absent episode uses the transition time so unrelated
-    failures and disabled checks cannot join the same conversation."""
-    spec = source_configs.spec(source) if source is not None else None
+    """Which conversation this message belongs to.
+
+    A source that opts into `thread_per_group` keeps one conversation for the group across firings.
+    An incident provider never does, because its incident key names one firing.
+    Otherwise a message about no known firing uses its own transition time, so unrelated
+    failures and disabled checks cannot join the same conversation.
+    """
+    spec = source_configs.spec(source)
     per_group = (
         spec is not None
         and spec.thread_per_group
         and (transition.episode_started_at is not None or bool(transition.grouping_key))
         and provider not in _IDEMPOTENT_PROVIDERS
     )
-    # The synthetic episode identifies a conversation only; delivery paths and incident keys keep the real episode.
-    episode_started_at = (
-        datetime(1970, 1, 1, tzinfo=UTC) if per_group else transition.episode_started_at or transition.occurred_at
-    )
     return ThreadKey(
         configuration_id=configuration_id,
         grouping_key=transition.grouping_key,
         provider=provider,
         channel_target=channel_target,
-        episode_started_at=episode_started_at,
-        inactivity_ttl=timedelta(days=30) if per_group else None,
+        episode_started_at=None if per_group else transition.episode_started_at or transition.occurred_at,
     )

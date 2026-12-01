@@ -1,6 +1,6 @@
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, cast
 
 import pytest
 import time_machine
@@ -26,7 +26,7 @@ from products.alerts_platform.backend.delivery.thread_store import (
     prune_expired_threads,
 )
 from products.alerts_platform.backend.delivery.transport import MessageHandle
-from products.alerts_platform.backend.facade.contracts import LateImageResult, MessageImage
+from products.alerts_platform.backend.facade.contracts import LateImageResult, MessageImage, SourceKind
 from products.alerts_platform.backend.models import PlatformAlertConfiguration, PlatformAlertThread
 from products.alerts_platform.backend.tests.test_delivery_dispatch import TARGET, FakeTransport, _announcement
 
@@ -48,7 +48,7 @@ class TestDatabaseThreadStore(APIBaseTest):
             )
         self.store = DatabaseThreadStore(self.team.id)
 
-    def _key(self, grouping_key: str = "", episode: datetime = FIRING) -> ThreadKey:
+    def _key(self, grouping_key: str = "", episode: datetime | None = FIRING) -> ThreadKey:
         return ThreadKey(
             configuration_id=str(self.configuration.id),
             grouping_key=grouping_key,
@@ -171,16 +171,16 @@ class TestDatabaseThreadStore(APIBaseTest):
 
     @parameterized.expand([("grouping_key", "search"), ("channel_target", "C-OTHER"), ("provider", "webhook")])
     def test_distinct_group_targets_do_not_share_handles_or_deduplication(self, field: str, value: str) -> None:
-        key = replace(self._key(grouping_key="checkout"), inactivity_ttl=THREAD_TTL)
+        key = self._key(grouping_key="checkout", episode=None)
         self._open_thread(key)
 
-        other = self.store.claim(replace(key, **{field: value}), "root")
+        other = self.store.claim(replace(key, **cast(dict[str, Any], {field: value})), "root")
 
         assert other is not None and other.handle is None
 
     def test_a_different_team_cannot_read_or_complete_a_thread_claim(self) -> None:
         other_team = Team.objects.create(organization=self.organization, name="Other")
-        key = replace(self._key(), inactivity_ttl=THREAD_TTL)
+        key = self._key(episode=None)
         claim = self.store.claim(key, "root")
         assert claim is not None
 
@@ -199,7 +199,7 @@ class TestDatabaseThreadStore(APIBaseTest):
         self.store.delivered(claim, ROOT)
 
     def test_the_expiry_clock_starts_at_success_and_a_retry_does_not_rotate_the_root(self) -> None:
-        key = replace(self._key(), inactivity_ttl=THREAD_TTL)
+        key = self._key(episode=None)
         with time_machine.travel(FIRING, tick=False) as clock:
             self._open_thread(key)
             clock.shift(THREAD_TTL - timedelta(days=1))
@@ -224,11 +224,15 @@ class TestDatabaseThreadStore(APIBaseTest):
 
     @parameterized.expand([("release",), ("image_edit",), ("ambiguous",)])
     def test_only_confirmed_notifications_extend_thread_life(self, outcome: str) -> None:
-        key = replace(self._key(), inactivity_ttl=THREAD_TTL)
+        key = self._key(episode=None)
         with time_machine.travel(FIRING, tick=False) as clock:
             self._open_thread(key)
             clock.shift(THREAD_TTL - timedelta(days=1))
-            attempt = self.store.claim(key, "attempt", root_evaluation_key="root" if outcome == "image_edit" else None)
+            attempt = (
+                self.store.claim_root_edit(key, "attempt", root_evaluation_key="root")
+                if outcome == "image_edit"
+                else self.store.claim(key, "attempt")
+            )
             assert attempt is not None and attempt.handle == ROOT
             if outcome == "ambiguous":
                 self.store.delivered(attempt, None, confirmed=False)
@@ -243,7 +247,7 @@ class TestDatabaseThreadStore(APIBaseTest):
             assert next_claim is not None and next_claim.handle is None
 
     def test_a_live_claim_survives_expiry_and_a_stale_holder_cannot_overwrite_its_successor(self) -> None:
-        key = replace(self._key(), inactivity_ttl=THREAD_TTL)
+        key = self._key(episode=None)
         with time_machine.travel(FIRING, tick=False) as clock:
             self._open_thread(key)
             clock.shift(THREAD_TTL - timedelta(seconds=1))
@@ -263,7 +267,7 @@ class TestDatabaseThreadStore(APIBaseTest):
                 self.store.claim(key, "contender")
 
     def test_the_root_keeps_its_identity_after_retry_history_eviction_but_not_after_rotation(self) -> None:
-        key = replace(self._key(), inactivity_ttl=THREAD_TTL)
+        key = self._key(episode=None)
         with time_machine.travel(FIRING, tick=False) as clock:
             self._open_thread(key)
             for i in range(DELIVERED_KEYS_CAP + 1):
@@ -280,12 +284,12 @@ class TestDatabaseThreadStore(APIBaseTest):
             replacement = self.store.claim(key, "replacement")
             assert replacement is not None and replacement.handle is None
             self.store.delivered(replacement, MessageHandle(external_ref={"channel": "C-ENG", "ts": "2"}))
-            assert self.store.claim(key, "late-image:root", root_evaluation_key="root") is None
+            assert self.store.claim_root_edit(key, "late-image:root", root_evaluation_key="root") is None
             assert self.store.opening(key, "replacement") == Opening.ROOT
 
     def test_pruning_removes_only_bounded_idle_rows_after_the_retry_grace(self) -> None:
         episode = self._key(grouping_key="episode")
-        expired = replace(self._key(grouping_key="expired"), inactivity_ttl=THREAD_TTL)
+        expired = self._key(grouping_key="expired", episode=None)
         live = replace(expired, grouping_key="live")
         abandoned = replace(expired, grouping_key="abandoned")
         with time_machine.travel(FIRING, tick=False) as clock:
@@ -311,7 +315,7 @@ class TestDatabaseThreadStore(APIBaseTest):
             assert new_claim is not None and new_claim.thread_id != lost_claim.thread_id
 
     def test_a_recent_ambiguous_send_protects_its_deduplication_marker_from_pruning(self) -> None:
-        key = replace(self._key(), inactivity_ttl=THREAD_TTL)
+        key = self._key(episode=None)
         with time_machine.travel(FIRING, tick=False) as clock:
             self._open_thread(key)
             clock.shift(THREAD_TTL + EXPIRED_THREAD_RETRY_GRACE)
@@ -350,6 +354,7 @@ class TestDatabaseThreadStore(APIBaseTest):
                 target=TARGET,
                 transitions=firing,
                 image=image,
+                source=SourceKind.LOGS,
             )
 
         def send(evaluation_key: str) -> None:

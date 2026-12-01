@@ -143,13 +143,17 @@ class RecordingThreadStore(NullThreadStore):
         self.released: list[str] = []
         self._claimed: dict[str, ThreadKey] = {}
 
-    def claim(
-        self, key: ThreadKey, evaluation_key: str, *, root_evaluation_key: str | None = None
-    ) -> ThreadClaim | None:
-        if root_evaluation_key is not None and self.delivered_keys.get(key, [None])[0] != root_evaluation_key:
-            return None
+    def claim(self, key: ThreadKey, evaluation_key: str) -> ThreadClaim | None:
         if evaluation_key in self.delivered_keys.get(key, []):
             return None
+        return self._hold(key, evaluation_key)
+
+    def claim_root_edit(self, key: ThreadKey, evaluation_key: str, *, root_evaluation_key: str) -> ThreadClaim | None:
+        if self.delivered_keys.get(key, [None])[0] != root_evaluation_key:
+            return None
+        return self._hold(key, evaluation_key)
+
+    def _hold(self, key: ThreadKey, evaluation_key: str) -> ThreadClaim:
         thread_id = str(len(self._claimed))
         self._claimed[thread_id] = key
         return ThreadClaim(

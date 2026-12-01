@@ -6,10 +6,10 @@ safe: no provider offers an idempotency key, so a send a crash left unrecorded r
 retry unless the row says it already happened.
 
 An episode normally separates one firing from the next. A source that follows a group across
-firings instead uses a stable synthetic episode and opts into rotating its root after inactivity.
+firings instead keeps one conversation for the group and starts a new root after inactivity.
 """
 
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from typing import Any, Protocol
 
@@ -31,6 +31,14 @@ DELIVERED_KEYS_CAP = 20
 # Retain deduplication past root expiry, comfortably beyond the delivery workflow's retry window.
 EXPIRED_THREAD_RETRY_GRACE = timedelta(days=1)
 
+# How long a group conversation reuses its root after the last confirmed notification.
+GROUP_THREAD_INACTIVITY_TTL = timedelta(days=30)
+
+# A group conversation has no episode, but the unique constraint needs a value in that column.
+# Only this module writes it. A stored `expires_at` is what marks a row as a group conversation,
+# because legacy event emissions also store this date.
+_GROUP_EPISODE = datetime(1970, 1, 1, tzinfo=UTC)
+
 LEGACY_EVENTS_PROVIDER = "legacy_events"
 
 
@@ -38,16 +46,16 @@ LEGACY_EVENTS_PROVIDER = "legacy_events"
 class ThreadKey:
     """Which conversation a message belongs to.
 
-    `episode_started_at` separates firings unless the caller reserves a synthetic episode for
-    the group. In that case `inactivity_ttl` limits how long its root can be reused after a send.
+    `episode_started_at` separates one firing from the next. None means the conversation follows
+    its group across firings, and its root is reused until `GROUP_THREAD_INACTIVITY_TTL` passes
+    without a confirmed notification.
     """
 
     configuration_id: str
     grouping_key: str
     provider: str
     channel_target: str
-    episode_started_at: datetime
-    inactivity_ttl: timedelta | None = None
+    episode_started_at: datetime | None
 
 
 @frozen
@@ -63,7 +71,6 @@ class ThreadClaim:
     evaluation_key: str
     handle: MessageHandle | None
     claimed_at: datetime
-    inactivity_ttl: timedelta | None = None
 
 
 class Opening(StrEnum):
@@ -80,13 +87,19 @@ class ThreadBusy(Exception):
 
 
 class ThreadStore(Protocol):
-    def claim(
-        self, key: ThreadKey, evaluation_key: str, *, root_evaluation_key: str | None = None
-    ) -> ThreadClaim | None:
+    def claim(self, key: ThreadKey, evaluation_key: str) -> ThreadClaim | None:
         """Take the conversation for one send, or None when it already carried this evaluation.
 
-        A root edit can require a specific active root without creating a conversation.
         Raises `ThreadBusy` when another send holds the conversation and the hold is still fresh.
+        """
+        ...
+
+    def claim_root_edit(self, key: ThreadKey, evaluation_key: str, *, root_evaluation_key: str) -> ThreadClaim | None:
+        """Take the conversation to edit the root that `root_evaluation_key` opened.
+
+        None when that root is not the conversation's current one: nothing opened it, or a
+        group conversation expired or started a new root. It never creates a conversation.
+        Raises `ThreadBusy` like `claim`.
         """
         ...
 
@@ -110,12 +123,11 @@ class NullThreadStore:
     crash sends again.
     """
 
-    def claim(
-        self, key: ThreadKey, evaluation_key: str, *, root_evaluation_key: str | None = None
-    ) -> ThreadClaim | None:
-        if root_evaluation_key is not None:
-            return None
+    def claim(self, key: ThreadKey, evaluation_key: str) -> ThreadClaim | None:
         return ThreadClaim(thread_id="", evaluation_key=evaluation_key, handle=None, claimed_at=timezone.now())
+
+    def claim_root_edit(self, key: ThreadKey, evaluation_key: str, *, root_evaluation_key: str) -> ThreadClaim | None:
+        return None
 
     def delivered(self, claim: ThreadClaim, handle: MessageHandle | None, *, confirmed: bool = True) -> None:
         return None
@@ -138,52 +150,50 @@ class DatabaseThreadStore:
     def __init__(self, team_id: int) -> None:
         self._team_id = team_id
 
-    def claim(
-        self, key: ThreadKey, evaluation_key: str, *, root_evaluation_key: str | None = None
-    ) -> ThreadClaim | None:
+    def claim(self, key: ThreadKey, evaluation_key: str) -> ThreadClaim | None:
         with transaction.atomic():
             # Deduplicate and choose the root under the same lock as the claim. A concurrent send
             # can finish between a separate read and update, and the sweeper can delete idle rows.
-            identity = _thread_identity(key)
-            threads = PlatformAlertThread.objects.for_team(self._team_id).filter(**identity).select_for_update()
-            if root_evaluation_key is None:
-                thread, _ = threads.get_or_create(
-                    defaults={
-                        **identity,
-                        "team_id": self._team_id,
-                        "expires_at": timezone.now if key.inactivity_ttl is not None else None,
-                    },
-                )
-            else:
-                thread = threads.first()
-                if thread is None:
-                    return None
-
             now = timezone.now()
-            opening = _root_evaluation(thread)
-            expired = _root_expired(thread, now)
-            if root_evaluation_key is not None and (opening != root_evaluation_key or expired):
+            identity = _thread_identity(key)
+            thread, _ = self._locked(key).get_or_create(
+                defaults={
+                    **identity,
+                    "team_id": self._team_id,
+                    # A group conversation starts expired. Its first confirmed send starts the
+                    # lifetime, and a row that never gets one is pruned after the retry grace.
+                    "expires_at": now if key.episode_started_at is None else None,
+                },
+            )
+            if evaluation_key == _root_evaluation(thread) or evaluation_key in (thread.delivered_evaluation_keys or []):
                 return None
-            if evaluation_key == opening or evaluation_key in (thread.delivered_evaluation_keys or []):
-                return None
-            if thread.pending_claimed_at is not None and thread.pending_claimed_at >= now - PENDING_CLAIM_TTL:
-                raise ThreadBusy(f"thread {thread.id} is being posted to by another send")
+            return self._hold(thread, evaluation_key, now)
 
-            threads.filter(id=thread.id).update(
-                pending_evaluation_key=evaluation_key, pending_claimed_at=now, updated_at=now
-            )
-            handle = (
-                MessageHandle(external_ref=thread.external_ref, root_content=thread.root_message)
-                if thread.external_ref and not expired
-                else None
-            )
-            return ThreadClaim(
-                thread_id=str(thread.id),
-                evaluation_key=evaluation_key,
-                handle=handle,
-                claimed_at=now,
-                inactivity_ttl=key.inactivity_ttl,
-            )
+    def claim_root_edit(self, key: ThreadKey, evaluation_key: str, *, root_evaluation_key: str) -> ThreadClaim | None:
+        with transaction.atomic():
+            now = timezone.now()
+            thread = self._locked(key).first()
+            if thread is None or _root_expired(thread, now) or _root_evaluation(thread) != root_evaluation_key:
+                return None
+            return self._hold(thread, evaluation_key, now)
+
+    def _locked(self, key: ThreadKey) -> models.QuerySet[PlatformAlertThread]:
+        return PlatformAlertThread.objects.for_team(self._team_id).filter(**_thread_identity(key)).select_for_update()
+
+    def _hold(self, thread: PlatformAlertThread, evaluation_key: str, now: datetime) -> ThreadClaim:
+        """Records the claim on a row the caller locked."""
+        if thread.pending_claimed_at is not None and thread.pending_claimed_at >= now - PENDING_CLAIM_TTL:
+            raise ThreadBusy(f"thread {thread.id} is being posted to by another send")
+        # `QuerySet.update()` skips `auto_now`, so every write here sets `updated_at` itself.
+        PlatformAlertThread.objects.for_team(self._team_id).filter(id=thread.id).update(
+            pending_evaluation_key=evaluation_key, pending_claimed_at=now, updated_at=now
+        )
+        handle = (
+            MessageHandle(external_ref=thread.external_ref, root_content=thread.root_message)
+            if thread.external_ref and not _root_expired(thread, now)
+            else None
+        )
+        return ThreadClaim(thread_id=str(thread.id), evaluation_key=evaluation_key, handle=handle, claimed_at=now)
 
     def delivered(self, claim: ThreadClaim, handle: MessageHandle | None, *, confirmed: bool = True) -> None:
         fenced = self._fenced(claim)
@@ -199,8 +209,8 @@ class DatabaseThreadStore:
             "updated_at": now,
         }
         if confirmed:
-            if claim.inactivity_ttl is not None:
-                fields["expires_at"] = now + claim.inactivity_ttl
+            if thread.expires_at is not None:
+                fields["expires_at"] = now + GROUP_THREAD_INACTIVITY_TTL
             if claim.handle is None:
                 # A confirmed post without a handle must not revive the old root when its expiry moves.
                 fields["external_ref"] = handle.external_ref if handle else {}
@@ -236,7 +246,7 @@ def _thread_identity(key: ThreadKey) -> dict[str, str | datetime]:
         "grouping_key": key.grouping_key,
         "provider": key.provider,
         "channel_target": key.channel_target,
-        "episode_started_at": key.episode_started_at,
+        "episode_started_at": key.episode_started_at or _GROUP_EPISODE,
     }
 
 

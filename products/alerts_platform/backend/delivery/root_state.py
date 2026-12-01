@@ -11,8 +11,13 @@ from products.alerts_platform.backend.facade.contracts import AlertEventKind, Pl
 from products.alerts_platform.backend.facade.enums import PlatformAlertState
 
 
-def state_line(snapshot: PlatformAlertSnapshot | None, *, episode_started_at: datetime, as_of: datetime) -> str | None:
+def state_line(
+    snapshot: PlatformAlertSnapshot | None, *, episode_started_at: datetime | None, as_of: datetime
+) -> str | None:
     """The line for the firing that opened this thread, or None when no line is certain.
+
+    `episode_started_at` is None for a root that follows its group across firings. That root
+    shows the group's state, whichever firing it is in.
 
     None leaves the root as it is. That covers a group with no recorded state, and an errored,
     broken or snoozed group, which is a different conversation from the firing this root opened.
@@ -20,9 +25,13 @@ def state_line(snapshot: PlatformAlertSnapshot | None, *, episode_started_at: da
     if snapshot is None:
         return None
     when = as_of.strftime("%H:%M UTC")
-    # The lifecycle keeps `firing_started_at` only while its firing is open, so equality means
-    # the firing this root announced has not ended.
-    episode_open = snapshot.firing_started_at == episode_started_at
+    if episode_started_at is None:
+        # Not compared by start, because a firing carried over from its source has no recorded one.
+        episode_open = snapshot.state == PlatformAlertState.FIRING
+    else:
+        # The lifecycle keeps `firing_started_at` only while its firing is open, so equality means
+        # the firing this root announced has not ended.
+        episode_open = snapshot.firing_started_at == episode_started_at
     if episode_open and snapshot.state == PlatformAlertState.FIRING:
         return f"{state_symbol(AlertEventKind.FIRING)} Still firing as of {when}"
     # Shown only for the two states a reader of a firing expects. A later firing has its own root,
