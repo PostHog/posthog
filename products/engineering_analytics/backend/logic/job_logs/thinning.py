@@ -69,8 +69,6 @@ def thin_log_lines(text: str, config: ThinningConfig = FAILURE_THINNING) -> list
     selected = sorted(keep)
     out: list[ThinnedLine] = []
     if len(selected) > config.max_lines:
-        # Each pytest FAILED line is one row of the ci_failures view, so the cap cuts context lines
-        # first, and it never cuts the tail.
         failed: list[int] = []
         context: list[int] = []
         for index in selected:
