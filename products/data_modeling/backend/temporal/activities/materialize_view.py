@@ -280,8 +280,7 @@ QUEUE_POLL_SECONDS = 1.0
 # Limits concurrent ClickHouse queries per worker. Each worker pod runs a single
 # process with a single event loop — all async activities share it, so this
 # module-level semaphore gates every activity on the same worker.
-MAX_CONCURRENT_CLICKHOUSE_QUERIES = 10
-_clickhouse_query_semaphore = asyncio.Semaphore(MAX_CONCURRENT_CLICKHOUSE_QUERIES)
+_clickhouse_query_semaphore = asyncio.Semaphore(settings.DATA_MODELING_MAX_CONCURRENT_CLICKHOUSE_QUERIES)
 
 
 class EmptyHogQLResponseColumnsError(Exception):
@@ -453,12 +452,31 @@ class MaterializeViewResult:
     # Whether this run staged rows for a warehouse-view CDP trigger, so the workflow knows to start
     # the producer job. Defaulted so old workflow histories decode without it.
     should_trigger_cdp_producer: bool = False
+    file_sizes: dict[str, int] = dataclasses.field(default_factory=dict)
+
+
+@dataclasses.dataclass(frozen=True, kw_only=True, slots=True)
+class LiveFiles:
+    uris: list[str]
+    sizes_by_relative_path: dict[str, int]
+
+
+def _logged_file_sizes(delta_table: deltalake.DeltaTable) -> dict[str, int]:
+    try:
+        sizes = delta_table._table.get_add_file_sizes()
+    except Exception:
+        return {}
+    return {path: size for path, size in sizes.items() if isinstance(size, int)}
+
+
+def live_files(delta_table: deltalake.DeltaTable) -> LiveFiles:
+    return LiveFiles(uris=delta_table.file_uris(), sizes_by_relative_path=_logged_file_sizes(delta_table))
 
 
 @frozen
 class _FullMaterializationResult:
     row_count: int
-    file_uris: list[str]
+    files: LiveFiles
     person_property_complete_table_read: bool
 
 
@@ -1192,20 +1210,20 @@ async def _materialize_fully(
             tracker.close()
 
     await logger.ainfo(f"Finished writing to delta table. row_count={row_count}")
-    file_uris: list[str] = []
+    files = LiveFiles(uris=[], sizes_by_relative_path={})
     if delta_table is not None:
         await logger.ainfo("Compacting delta table")
         progress.enter("compacting the Delta table")
         await _compact(delta_table)
         progress.enter("vacuuming the Delta table")
         await _vacuum(delta_table, logger)
-        file_uris = delta_table.file_uris()
-        if not file_uris and row_count == 0 and pa_schema is not None:
+        files = live_files(delta_table)
+        if not files.uris and row_count == 0 and pa_schema is not None:
             # delta-rs writes no parquet for an empty batch. emit one so the
             # queryable folder has a file with a schema attached that's queryable
             progress.enter("writing an empty parquet file")
             empty_parquet_uri = await _write_empty_parquet_for_zero_rows(table_uri, pa_schema, logger)
-            file_uris = [empty_parquet_uri]
+            files = LiveFiles(uris=[empty_parquet_uri], sizes_by_relative_path={})
 
     # Recording the watermark here is what lets the *next* run go incremental. A rebuild that
     # can't produce one (no config, or the key missing from the output) simply leaves the query
@@ -1221,7 +1239,7 @@ async def _materialize_fully(
         )
     return _FullMaterializationResult(
         row_count=row_count,
-        file_uris=file_uris,
+        files=files,
         person_property_complete_table_read=person_property_complete_table_read,
     )
 
@@ -1237,7 +1255,7 @@ async def _materialize_incrementally(
     person_property_sink: PersonPropertyRowSink | None = None,
     *,
     progress: _AttemptProgress,
-) -> tuple[int, list[str]]:
+) -> tuple[int, LiveFiles]:
     """Upsert only the rows at or after the watermark into the existing table.
 
     The watermark is saved after the last upsert but before the queryable publish. That is only
@@ -1348,7 +1366,7 @@ async def _materialize_incrementally(
 
     # Re-listed after maintenance: compaction rewrites files, so the pre-compaction list would
     # name parquet the publish can no longer copy.
-    return row_count, delta_table.file_uris()
+    return row_count, live_files(delta_table)
 
 
 KEY_RANGE_ALIAS = "__ph_key_range"
@@ -1395,7 +1413,6 @@ class _WrittenRows:
     watermark: IncrementalKeyValue | None = None
     # The schema of the batch that created the table, for an empty parquet when no rows came back.
     schema: pa.Schema | None = None
-    rows_replaced: int = 0
 
 
 def _window_deadline_seconds() -> float:
@@ -1681,15 +1698,16 @@ async def _write_window(
     target_schema: pa.Schema | None,
     key_columns: frozenset[str],
     progress: _AttemptProgress,
+    build_tracker: UniqueKeyTracker | None,
 ) -> None:
     """Write one window. Without a ``target_schema`` the window seeds the table: its first batch
     creates the table and the rest append. Otherwise every batch is upserted.
 
-    The unique key is checked within the window. A key that repeats a key of an earlier window
-    replaces that row, the same as a key repeated across two incremental runs, because a check over
-    every window would hold every key of the table."""
+    A first build passes the tracker that holds every key it wrote, so a key repeated in a later
+    window fails the run as it does in one query. An update checks only its own window: a key it
+    repeats from an earlier run or window replaces that row."""
     seeding = target_schema is None
-    tracker = UniqueKeyTracker(config.unique_key)
+    tracker = build_tracker if build_tracker is not None else UniqueKeyTracker(config.unique_key)
     try:
         async for batch, ch_types in batches:
             progress.enter("converting the batch")
@@ -1736,7 +1754,6 @@ async def _write_window(
                         config.unique_key,
                         commit_metadata={"posthog_job_id": str(objects.job.id)},
                     )
-                written.rows_replaced += getattr(stats, "rows_updated", 0) or 0
                 stats_fields = upsert_stats_fields(stats)
 
             if config.incremental_key in batch.schema.names:
@@ -1748,7 +1765,30 @@ async def _write_window(
             await logger.ainfo(progress.finish_batch(batch.num_rows), **stats_fields)
             progress.enter("reading from ClickHouse")
     finally:
-        tracker.close()
+        if build_tracker is None:
+            tracker.close()
+
+
+def _seed_unique_keys(
+    tracker: UniqueKeyTracker,
+    table_uri: str,
+    storage_options: dict[str, str],
+    config: IncrementalConfig,
+    below: IncrementalKeyValue,
+    *,
+    include_null_keys: bool,
+) -> None:
+    """Load the unique keys a build already wrote below ``below`` into ``tracker``.
+
+    Rows at or above ``below`` are read again by the window that starts there, so they are left out
+    or each would count as its own repeat. The rows stream with only their key columns."""
+    dataset = deltalake.DeltaTable(table_uri, storage_options=storage_options).to_pyarrow_dataset()
+    key = pc.field(config.incremental_key)
+    written_below = key < below
+    if include_null_keys:
+        written_below = written_below | key.is_null()
+    for batch in dataset.to_batches(columns=list(config.unique_key), filter=written_below):
+        tracker.check(batch)
 
 
 async def _materialize_in_windows(
@@ -1804,6 +1844,33 @@ async def _materialize_in_windows(
     async def has_rows_between(since: IncrementalKeyValue, until: IncrementalKeyValue) -> bool:
         return await _has_rows(hogql_query, objects.team, logger, key, since=since, until=until, progress=progress)
 
+    async def keys_written_below(below: IncrementalKeyValue) -> UniqueKeyTracker:
+        tracker = UniqueKeyTracker(config.unique_key)
+        try:
+            progress.enter("reading the keys already written")
+            # Rows with no key are only ever written by the first window of a build, so they are
+            # already in the table unless that window is the one starting now.
+            await asyncio.to_thread(
+                _seed_unique_keys,
+                tracker,
+                table_uri,
+                storage_options,
+                config,
+                below,
+                include_null_keys=not seeding,
+            )
+        except BaseException:
+            tracker.close()
+            raise
+        return tracker
+
+    # A first build checks every key it writes, across all windows, as a build in one query does.
+    build_tracker: UniqueKeyTracker | None = None
+    if windows.resumed_first_build:
+        build_tracker = await keys_written_below(start)
+    elif windows.first_build:
+        build_tracker = UniqueKeyTracker(config.unique_key)
+
     try:
         while True:
             until = None if fits_in_one_window(start, windows.end, span) else advance(start, span.size)
@@ -1830,8 +1897,12 @@ async def _materialize_in_windows(
                         target_schema=target_schema,
                         key_columns=key_columns,
                         progress=progress,
+                        build_tracker=build_tracker,
                     )
             except (ClickHouseQueryTimeoutError, UniqueKeyCapError, TimeoutError) as error:
+                if isinstance(error, UniqueKeyCapError) and build_tracker is not None:
+                    # The check spans the whole build, so a smaller window holds no fewer keys.
+                    raise
                 smaller = span.halved()
                 if smaller is None:
                     raise WindowCannotShrinkError(
@@ -1842,8 +1913,11 @@ async def _materialize_in_windows(
                 await logger.awarning(f"Retrying the window {label} with a span of {smaller.size}: {error}")
                 span = smaller
                 # Rows a failed window streamed are read again by its retry, so they must not move the
-                # saved watermark past rows the retry has not written yet.
+                # saved watermark past rows the retry has not written yet, nor sit in the key check.
                 written = before
+                if build_tracker is not None:
+                    build_tracker.close()
+                    build_tracker = UniqueKeyTracker(config.unique_key) if seeding else await keys_written_below(start)
                 continue
 
             if written.watermark is not None:
@@ -1869,33 +1943,30 @@ async def _materialize_in_windows(
                 start = await skip_empty_ranges(has_rows_between, until, span.size, windows.end)
             if window_seconds < FAST_WINDOW.total_seconds():
                 span = span.grown()
-    except DuplicateUniqueKeyError:
-        # See _materialize_incrementally: a rebuild would fail on the same repeat.
+    except (DuplicateUniqueKeyError, UniqueKeyCapError):
+        # See _materialize_incrementally: a rebuild would fail on the same keys.
         raise
     except (IncrementalWriteError, IncrementalFilterError) as err:
         await _drop_watermark_and_say_why(objects.saved_query, objects.job, _failed_update_reason(err))
         if isinstance(err, SchemaDriftError):
             await logger.awarning(f"Rebuilding after schema drift: {err}")
         raise
-
-    if windows.rebuilds and written.rows_replaced:
-        await logger.ainfo(
-            f"{written.rows_replaced:,} rows repeated the unique key of a row an earlier window wrote, and replaced it",
-            rows_deduped=written.rows_replaced,
-        )
+    finally:
+        if build_tracker is not None:
+            build_tracker.close()
 
     progress.enter("reopening the Delta table")
     delta_table = await _open_delta_table(table_uri, storage_options)
-    file_uris = delta_table.file_uris()
-    if windows.rebuilds or len(file_uris) > INCREMENTAL_COMPACT_FILE_THRESHOLD:
+    if windows.rebuilds or len(delta_table.file_uris()) > INCREMENTAL_COMPACT_FILE_THRESHOLD:
         progress.enter("compacting the Delta table")
         await _compact(delta_table)
     progress.enter("vacuuming the Delta table")
     await _vacuum(delta_table, logger)
-    file_uris = delta_table.file_uris()
-    if not file_uris and written.row_count == 0 and written.schema is not None:
+    files = live_files(delta_table)
+    if not files.uris and written.row_count == 0 and written.schema is not None:
         progress.enter("writing an empty parquet file")
-        file_uris = [await _write_empty_parquet_for_zero_rows(table_uri, written.schema, logger)]
+        empty_parquet_uri = await _write_empty_parquet_for_zero_rows(table_uri, written.schema, logger)
+        files = LiveFiles(uris=[empty_parquet_uri], sizes_by_relative_path={})
 
     # Staged before the state is cleared. A failure while staging leaves the state set, so the next
     # attempt or run stages the same rows again.
@@ -1923,7 +1994,7 @@ async def _materialize_in_windows(
             await database_sync_to_async_pool(finish_sink_catch_up)(objects.saved_query)
     return _FullMaterializationResult(
         row_count=written.row_count,
-        file_uris=file_uris,
+        files=files,
         person_property_complete_table_read=person_property_complete_table_read,
     )
 
@@ -2151,10 +2222,10 @@ async def materialize_view_activity(inputs: MaterializeViewInputs) -> Materializ
                             progress=progress,
                         )
                         row_count = windowed.row_count
-                        file_uris = windowed.file_uris
+                        files = windowed.files
                         person_property_complete_table_read = windowed.person_property_complete_table_read
                     elif plan.incremental:
-                        row_count, file_uris = await _materialize_incrementally(
+                        row_count, files = await _materialize_incrementally(
                             objects,
                             plan,
                             hogql_query,
@@ -2179,7 +2250,7 @@ async def materialize_view_activity(inputs: MaterializeViewInputs) -> Materializ
                             progress=progress,
                         )
                         row_count = full_materialization.row_count
-                        file_uris = full_materialization.file_uris
+                        files = full_materialization.files
                         person_property_complete_table_read = full_materialization.person_property_complete_table_read
             except (Exception, asyncio.CancelledError):
                 # A retry stages from scratch and a terminal failure produces nothing, so whatever
@@ -2211,7 +2282,8 @@ async def materialize_view_activity(inputs: MaterializeViewInputs) -> Materializ
             node_name=objects.node.name,
             row_count=row_count,
             table_uri=table_uri,
-            file_uris=file_uris,
+            file_uris=files.uris,
+            file_sizes=files.sizes_by_relative_path,
             saved_query_id=str(objects.saved_query.id),
             quality_audit=quality_audit,
             incremental=plan.incremental and not (windows is not None and windows.rebuilds),

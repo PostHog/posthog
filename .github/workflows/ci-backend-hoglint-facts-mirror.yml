@@ -1,0 +1,111 @@
+name: Backend Hoglint facts mirror
+
+# Backend CI runs on Depot CI, which keeps its artifacts apart from GitHub Actions. After a passing
+# Hoglint check, the repo-checks job of a master push uploads Hoglint's fact database as a Depot
+# artifact. This workflow copies the newest one into a GitHub artifact named hoglint-facts. Backend
+# CI pull request jobs download that artifact with their GitHub token, so Hoglint extracts only the
+# files that changed since.
+#
+# Pull requests rely on this guarantee: only this workflow writes the hoglint-facts artifact they
+# install, it runs only on master, and it takes facts only from the repo-checks job of a Depot push
+# run whose commit is on master. A pull request cannot write into either run. The readers in
+# .github/scripts/hoglint_fact_cache.py accept only an artifact of a successful run of this workflow
+# on master in this repository, and still check every archive member before they install it.
+#
+# A workflow of its own rather than a job in ci-backend-schema-mirror.yml: a fact database is a few
+# hundred MB, so it is copied every three hours rather than every ten minutes. A database from a
+# slightly older tree only costs the files changed since.
+
+on:
+    schedule:
+        - cron: '41 */3 * * *'
+    workflow_dispatch:
+
+concurrency:
+    group: ${{ github.workflow }}
+    cancel-in-progress: false
+
+permissions:
+    contents: read
+    actions: read # the artifact listing that says whether a database is already mirrored
+
+jobs:
+    mirror:
+        name: Mirror the newest master Hoglint fact database
+        # Master only: the readers trust every artifact this workflow uploads on master.
+        if: github.repository_owner == 'PostHog' && github.ref == 'refs/heads/master'
+        runs-on: ubuntu-24.04
+        timeout-minutes: 15
+        steps:
+            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+              with:
+                  persist-credentials: false
+                  sparse-checkout: .github/scripts/depot_backend_runs.py
+                  sparse-checkout-cone-mode: false
+
+            - uses: depot/setup-action@15c09a5f77a0840ad4bce955686522a257853461 # v1.7.1
+
+            - name: Find the newest master push run with a Hoglint fact database
+              id: source
+              env:
+                  DEPOT_TOKEN: ${{ secrets.DEPOT_TOKEN }}
+                  GH_TOKEN: ${{ github.token }}
+              run: |
+                  # Any finished status: repo-checks uploads the database only after its Hoglint check
+                  # passed, so a run whose other job failed still carries a good one.
+                  python3 .github/scripts/depot_backend_runs.py find --trigger push --status finished --status failed \
+                      --prefix hoglint-facts --job ci-backend.yml:repo-checks --max-age-days 1 > "$RUNNER_TEMP/source"
+                  read -r run_id sha < "$RUNNER_TEMP/source" || true
+                  if [ -z "${run_id:-}" ]; then
+                      echo "::warning::No Depot master push run with a Hoglint fact database in the last day"
+                      exit 0
+                  fi
+                  # Depot push run ids carry a `ps_` prefix.
+                  if ! [[ "$run_id" =~ ^(ps_)?[a-z0-9]{1,32}$ && "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+                      echo "::error::Unexpected run id or sha from the Depot listing"
+                      exit 1
+                  fi
+                  # A marker artifact, uploaded last, records a database that reached GitHub.
+                  mirrored=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=hoglint-facts-mirrored-$sha&per_page=20" \
+                      --jq '[.artifacts[] | select(.workflow_run.head_branch == "master" and .workflow_run.head_repository_id == .workflow_run.repository_id)] | length')
+                  if [ "$mirrored" != "0" ]; then
+                      echo "The Hoglint fact database of $sha is already mirrored"
+                      exit 0
+                  fi
+                  echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
+                  echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+            - name: Download the database from Depot
+              if: steps.source.outputs.run_id != ''
+              env:
+                  DEPOT_TOKEN: ${{ secrets.DEPOT_TOKEN }}
+                  RUN_ID: ${{ steps.source.outputs.run_id }}
+              run: |
+                  python3 .github/scripts/depot_backend_runs.py download "$RUN_ID" --pattern hoglint-facts \
+                      --job ci-backend.yml:repo-checks --dir "$RUNNER_TEMP/depot"
+
+            - name: Upload the Hoglint fact database
+              if: steps.source.outputs.run_id != ''
+              uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+              with:
+                  name: hoglint-facts
+                  path: ${{ runner.temp }}/depot/hoglint-facts
+                  # Readers take only the newest. A longer window only covers a mirror outage.
+                  retention-days: 3
+                  if-no-files-found: error
+
+            - name: Record the mirrored database
+              id: record
+              if: steps.source.outputs.run_id != ''
+              env:
+                  SHA: ${{ steps.source.outputs.sha }}
+              run: |
+                  echo "$SHA" > "$RUNNER_TEMP/mirrored"
+                  echo "recorded=true" >> "$GITHUB_OUTPUT"
+
+            - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+              if: steps.record.outputs.recorded == 'true'
+              with:
+                  name: hoglint-facts-mirrored-${{ steps.source.outputs.sha }}
+                  path: ${{ runner.temp }}/mirrored
+                  retention-days: 3

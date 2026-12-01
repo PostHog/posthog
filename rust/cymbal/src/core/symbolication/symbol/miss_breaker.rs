@@ -1,4 +1,5 @@
 use std::{
+    ops::Add,
     str::FromStr,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -58,11 +59,44 @@ pub struct FrameMissBreakerConfig {
     pub probe_lookups: u64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FrameLookup {
+    Fresh,
+    Stale,
+    Miss,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct Tally {
+    lookups: u64,
+    misses: u64,
+    stale: u64,
+}
+
+impl Tally {
+    fn add_lookup(&mut self, lookup: FrameLookup) {
+        self.lookups += 1;
+        self.misses += u64::from(lookup == FrameLookup::Miss);
+        self.stale += u64::from(lookup == FrameLookup::Stale);
+    }
+}
+
+impl Add for Tally {
+    type Output = Self;
+
+    fn add(self, other: Self) -> Self {
+        Self {
+            lookups: self.lookups + other.lookups,
+            misses: self.misses + other.misses,
+            stale: self.stale + other.stale,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 struct Bucket {
     index: u64,
-    lookups: u64,
-    misses: u64,
+    tally: Tally,
 }
 
 // A ring of time buckets. A slot older than the window is reset when it is next used.
@@ -86,7 +120,7 @@ impl MissWindow {
             as u64
     }
 
-    fn record(&mut self, now: Instant, miss: bool) {
+    fn record(&mut self, now: Instant, lookup: FrameLookup) {
         let index = self.bucket_index(now);
         let bucket = &mut self.buckets[(index % WINDOW_BUCKETS as u64) as usize];
         if bucket.index != index {
@@ -95,19 +129,18 @@ impl MissWindow {
                 ..Bucket::default()
             };
         }
-        bucket.lookups += 1;
-        bucket.misses += u64::from(miss);
+        bucket.tally.add_lookup(lookup);
     }
 
     // Callers read the clock before the lock, so `now` can predate a bucket another caller began.
-    fn totals(&self, now: Instant) -> (u64, u64) {
+    fn totals(&self, now: Instant) -> Tally {
         let current = self.bucket_index(now);
         self.buckets
             .iter()
-            .filter(|b| b.lookups > 0 && current.saturating_sub(b.index) < WINDOW_BUCKETS as u64)
-            .fold((0, 0), |(lookups, misses), b| {
-                (lookups + b.lookups, misses + b.misses)
+            .filter(|b| {
+                b.tally.lookups > 0 && current.saturating_sub(b.index) < WINDOW_BUCKETS as u64
             })
+            .fold(Tally::default(), |total, b| total + b.tally)
     }
 
     fn clear(&mut self) {
@@ -123,8 +156,7 @@ enum BreakerState {
     HalfOpen {
         deadline: Instant,
         admitted: u64,
-        lookups: u64,
-        misses: u64,
+        probe: Tally,
     },
 }
 
@@ -133,13 +165,16 @@ struct TeamBreaker {
     state: BreakerState,
 }
 
-// Per-team breaker on the share of Postgres frame lookups that find no fresh frame. Each
+// Per-team breaker on the share of Postgres frame lookups that find no stored frame. Each
 // such lookup costs a resolve and an INSERT, and a failed lookup counts as one. In-memory
 // cache hits do not count, so repeated frames cannot dilute a flood, and frames cached
 // while the breaker was open cannot close it. While open in `enforce`, cache misses skip
 // the frame store. After the cooldown, at most `probe_lookups` misses reach Postgres. Their
 // results close the breaker or open it again, and a probe with no result by the next
 // cooldown counts as failed.
+// A stale row is a lookup but not a miss, unless its refresh fails. The in-memory frame
+// TTL equals the row freshness TTL, so every known frame that leaves a pod's cache finds
+// its own row stale.
 #[derive(Clone)]
 pub struct FrameMissBreaker {
     config: FrameMissBreakerConfig,
@@ -169,18 +204,14 @@ impl FrameMissBreaker {
                 breaker.state = BreakerState::HalfOpen {
                     deadline: now + self.config.cooldown,
                     admitted: 1,
-                    lookups: 0,
-                    misses: 0,
+                    probe: Tally::default(),
                 };
                 false
             }
             BreakerState::HalfOpen {
-                deadline,
-                lookups,
-                misses,
-                ..
+                deadline, probe, ..
             } if now >= deadline => {
-                self.open(team_id, &mut breaker, now, lookups, misses);
+                self.open(team_id, &mut breaker, now, probe);
                 true
             }
             BreakerState::HalfOpen {
@@ -198,9 +229,7 @@ impl FrameMissBreaker {
         !(open && self.config.mode == FrameMissBreakerMode::Enforce)
     }
 
-    // Records one Postgres lookup. `miss` means it found no fresh frame or failed. Lookups
-    // while open do not count.
-    pub fn record(&self, team_id: TeamId, miss: bool, now: Instant) {
+    pub fn record(&self, team_id: TeamId, lookup: FrameLookup, now: Instant) {
         if self.config.mode == FrameMissBreakerMode::Off {
             return;
         }
@@ -208,37 +237,35 @@ impl FrameMissBreaker {
         let mut breaker = breaker.lock().unwrap_or_else(|e| e.into_inner());
         match breaker.state {
             BreakerState::Closed => {
-                breaker.window.record(now, miss);
-                let (lookups, misses) = breaker.window.totals(now);
-                if lookups >= self.config.min_lookups && self.over_threshold(lookups, misses) {
-                    self.open(team_id, &mut breaker, now, lookups, misses);
+                breaker.window.record(now, lookup);
+                let window = breaker.window.totals(now);
+                if window.lookups >= self.config.min_lookups && self.over_threshold(window) {
+                    self.open(team_id, &mut breaker, now, window);
                 }
             }
             BreakerState::Open { .. } => {}
             BreakerState::HalfOpen {
                 deadline,
                 admitted,
-                lookups,
-                misses,
+                mut probe,
             } => {
-                let lookups = lookups + 1;
-                let misses = misses + u64::from(miss);
-                if lookups < self.config.probe_lookups {
+                probe.add_lookup(lookup);
+                if probe.lookups < self.config.probe_lookups {
                     breaker.state = BreakerState::HalfOpen {
                         deadline,
                         admitted,
-                        lookups,
-                        misses,
+                        probe,
                     };
-                } else if self.over_threshold(lookups, misses) {
-                    self.open(team_id, &mut breaker, now, lookups, misses);
+                } else if self.over_threshold(probe) {
+                    self.open(team_id, &mut breaker, now, probe);
                 } else {
                     breaker.window.clear();
                     breaker.state = BreakerState::Closed;
                     info!(
                         team_id,
-                        lookups,
-                        misses,
+                        lookups = probe.lookups,
+                        misses = probe.misses,
+                        stale = probe.stale,
                         mode = self.config.mode.as_str(),
                         "frame miss breaker closed"
                     );
@@ -256,18 +283,11 @@ impl FrameMissBreaker {
         })
     }
 
-    fn over_threshold(&self, lookups: u64, misses: u64) -> bool {
-        lookups > 0 && misses as f64 >= self.config.miss_ratio * lookups as f64
+    fn over_threshold(&self, tally: Tally) -> bool {
+        tally.lookups > 0 && tally.misses as f64 >= self.config.miss_ratio * tally.lookups as f64
     }
 
-    fn open(
-        &self,
-        team_id: TeamId,
-        breaker: &mut TeamBreaker,
-        now: Instant,
-        lookups: u64,
-        misses: u64,
-    ) {
+    fn open(&self, team_id: TeamId, breaker: &mut TeamBreaker, now: Instant, tally: Tally) {
         breaker.state = BreakerState::Open {
             until: now + self.config.cooldown,
         };
@@ -280,8 +300,9 @@ impl FrameMissBreaker {
         .increment(1);
         warn!(
             team_id,
-            lookups,
-            misses,
+            lookups = tally.lookups,
+            misses = tally.misses,
+            stale = tally.stale,
             mode = self.config.mode.as_str(),
             "frame miss breaker opened"
         );
@@ -292,7 +313,7 @@ impl FrameMissBreaker {
 mod test {
     use std::time::{Duration, Instant};
 
-    use super::{FrameMissBreaker, FrameMissBreakerConfig, FrameMissBreakerMode};
+    use super::{FrameLookup, FrameMissBreaker, FrameMissBreakerConfig, FrameMissBreakerMode};
 
     const FLOOD_TEAM: i32 = 1;
     const NORMAL_TEAM: i32 = 2;
@@ -315,23 +336,36 @@ mod test {
 
     fn record(breaker: &FrameMissBreaker, team_id: i32, misses: u64, hits: u64, at: Instant) {
         for _ in 0..misses {
-            breaker.record(team_id, true, at);
+            breaker.record(team_id, FrameLookup::Miss, at);
         }
         for _ in 0..hits {
-            breaker.record(team_id, false, at);
+            breaker.record(team_id, FrameLookup::Fresh, at);
+        }
+    }
+
+    fn record_stale(breaker: &FrameMissBreaker, team_id: i32, stale: u64, at: Instant) {
+        for _ in 0..stale {
+            breaker.record(team_id, FrameLookup::Stale, at);
         }
     }
 
     #[test]
     fn opens_at_the_threshold_once_the_window_holds_min_lookups() {
         let start = Instant::now();
-        for (misses, hits, expect_open) in [(9, 0, false), (9, 1, true), (8, 2, false)] {
+        for (misses, hits, stale, expect_open) in [
+            (9, 0, 0, false),
+            (9, 1, 0, true),
+            (8, 2, 0, false),
+            (9, 0, 1, true),
+            (0, 0, 10, false),
+        ] {
             let breaker = breaker(FrameMissBreakerMode::Enforce);
             record(&breaker, FLOOD_TEAM, misses, hits, start);
+            record_stale(&breaker, FLOOD_TEAM, stale, start);
             assert_eq!(
                 !breaker.admits(FLOOD_TEAM, start),
                 expect_open,
-                "{misses} misses, {hits} hits"
+                "{misses} misses, {hits} hits, {stale} stale"
             );
         }
     }
@@ -350,7 +384,9 @@ mod test {
     #[test]
     fn stays_open_for_the_cooldown_then_probes() {
         let start = Instant::now();
-        for (probe_misses, expect_open_after_probe) in [(5, true), (2, false)] {
+        for (probe_misses, probe_stale, expect_open_after_probe) in
+            [(5, 0, true), (2, 0, false), (0, 5, false)]
+        {
             let breaker = breaker(FrameMissBreakerMode::Enforce);
             record(&breaker, FLOOD_TEAM, 10, 0, start);
             assert!(!breaker.admits(FLOOD_TEAM, start + COOLDOWN - Duration::from_secs(1)));
@@ -361,14 +397,16 @@ mod test {
                 &breaker,
                 FLOOD_TEAM,
                 probe_misses,
-                5 - probe_misses,
+                5 - probe_misses - probe_stale,
                 probe_at,
             );
+            record_stale(&breaker, FLOOD_TEAM, probe_stale, probe_at);
 
+            let admits_past_the_probe = (0..=config(FrameMissBreakerMode::Enforce).probe_lookups)
+                .all(|_| breaker.admits(FLOOD_TEAM, probe_at));
             assert_eq!(
-                !breaker.admits(FLOOD_TEAM, probe_at),
-                expect_open_after_probe,
-                "{probe_misses} probe misses"
+                !admits_past_the_probe, expect_open_after_probe,
+                "{probe_misses} probe misses, {probe_stale} stale"
             );
         }
     }

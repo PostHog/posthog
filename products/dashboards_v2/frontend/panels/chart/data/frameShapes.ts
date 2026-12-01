@@ -28,12 +28,12 @@ function sum(values: unknown[]): number {
 // Past this, a chart lays out and draws more slices, rows or steps than any tile can show.
 export const MAX_CATEGORIES = 50
 
-/** The largest `MAX_CATEGORIES` of `series`, kept in their order, since a funnel's order is its steps. */
-function largest(series: Series[]): Series[] {
-    if (series.length <= MAX_CATEGORIES) {
+/** The largest `max` of `series`, kept in their order, since a funnel's order is its steps. */
+function largest(series: Series[], max: number): Series[] {
+    if (series.length <= max) {
         return series
     }
-    const kept = new Set([...series].sort((a, b) => b.data[0] - a.data[0]).slice(0, MAX_CATEGORIES))
+    const kept = new Set([...series].sort((a, b) => b.data[0] - a.data[0]).slice(0, max))
     return series.filter((one) => kept.has(one))
 }
 
@@ -42,7 +42,7 @@ function largest(series: Series[]): Series[] {
  * per row. Frames without one, such as time series or totals, give one category per frame, valued by the sum of its
  * numbers. Only the largest `MAX_CATEGORIES` are kept.
  */
-export function categoriesFromFrames(frames: DataFrame[]): Series[] {
+export function categoriesFromFrames(frames: DataFrame[], max = MAX_CATEGORIES): Series[] {
     if (fieldsOf(frames[0], 'string').length > 0) {
         return largest(
             frames.flatMap((frame, index) => {
@@ -55,12 +55,14 @@ export function categoriesFromFrames(frames: DataFrame[]): Series[] {
                           data: [Number(values.values[row]) || 0],
                       }))
                     : []
-            })
+            }),
+            max
         )
     }
     // Summed from the frame, not the time series, because a total has no time to line its numbers up against.
     return largest(
-        seriesNames(frames).map((names, index) => ({ ...names, data: [sum(fieldValues(frames[index], 'number'))] }))
+        seriesNames(frames).map((names, index) => ({ ...names, data: [sum(fieldValues(frames[index], 'number'))] })),
+        max
     )
 }
 
