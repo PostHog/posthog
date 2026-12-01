@@ -41,6 +41,7 @@ export type MessageDeliveryOptions = {
     maxConcurrentStatements?: number
     maxConcurrentSettles?: number
     settleTimeoutMs?: number
+    stopping?: () => boolean
 }
 
 type SettledState = 'sent' | 'not_sent' | 'failed' | 'unknown'
@@ -49,6 +50,7 @@ type ResultLabel =
     | SettledState
     | 'settle_failed'
     | 'settle_missed'
+    | 'settle_skipped'
     | 'already_sent'
     | 'already_failed'
     | 'already_unknown'
@@ -139,9 +141,9 @@ export class MessageDelivery {
     private readonly claimRetryDelayMs: number
     private readonly maxNotAttemptedRetries: number
     private readonly settleTimeoutMs: number
+    private readonly stopping: () => boolean
     private readonly statementSlots: PoolSlots
     private readonly settleSlots: PoolSlots
-    private readonly shadowSettles = new Set<Promise<unknown>>()
 
     constructor(options: MessageDeliveryOptions) {
         this.pool = options.pool
@@ -150,6 +152,7 @@ export class MessageDelivery {
         this.claimRetryDelayMs = options.claimRetryDelayMs ?? 5_000
         this.maxNotAttemptedRetries = options.maxNotAttemptedRetries ?? 5
         this.settleTimeoutMs = options.settleTimeoutMs ?? 5_000
+        this.stopping = options.stopping ?? (() => false)
         this.statementSlots = new PoolSlots(options.maxConcurrentStatements ?? 4)
         this.settleSlots = new PoolSlots(options.maxConcurrentSettles ?? 2)
     }
@@ -168,7 +171,10 @@ export class MessageDelivery {
             if (claimed === true) {
                 return await this.attempt(mode, attempt, token, call)
             }
-            const read = claimed === 'claim_failed' ? claimed : await this.readAfterLostClaim(attempt, deadline)
+            const read =
+                claimed === 'claim_failed' || claimed === 'claim_not_sent'
+                    ? 'claim_failed'
+                    : await this.readAfterLostClaim(attempt, deadline)
             if (read === 'claim_failed') {
                 claimMayHaveCommitted = claimed === 'claim_failed'
                 wouldStop = this.claimFailed(attempt, token)
@@ -193,29 +199,14 @@ export class MessageDelivery {
             outcome = await call()
         } catch (error) {
             if (claimMayHaveCommitted) {
-                this.settleInShadow(attempt.messageId, token, { kind: 'unknown', message: String(error) })
+                await this.settleFor(mode, attempt.messageId, token, { kind: 'unknown', message: String(error) })
             }
             throw error
         }
         if (claimMayHaveCommitted) {
-            this.settleInShadow(attempt.messageId, token, outcome)
+            await this.settleFor(mode, attempt.messageId, token, outcome)
         }
         return { kind: 'attempted', outcome }
-    }
-
-    async drain(): Promise<void> {
-        await Promise.allSettled([...this.shadowSettles])
-    }
-
-    private settleInShadow(
-        messageId: string,
-        token: string,
-        outcome: SesSendOutcome,
-        counted?: (settled: 'settled' | 'missed' | 'failed') => void
-    ): void {
-        const settling = this.settle(messageId, token, outcome, settleTries.shadow).then(counted)
-        this.shadowSettles.add(settling)
-        void settling.finally(() => this.shadowSettles.delete(settling))
     }
 
     private async attempt(
@@ -228,22 +219,11 @@ export class MessageDelivery {
         try {
             outcome = await call()
         } catch (error) {
-            const unknown: SesSendOutcome = { kind: 'unknown', message: String(error) }
-            if (mode === 'shadow') {
-                this.settleInShadow(attempt.messageId, token, unknown)
-            } else {
-                await this.settle(attempt.messageId, token, unknown, settleTries.enforce)
-            }
+            await this.settleFor(mode, attempt.messageId, token, { kind: 'unknown', message: String(error) })
             throw error
         }
-        const countSettle = (settled: 'settled' | 'missed' | 'failed'): void =>
-            this.count(mode, settled === 'settled' ? SETTLED_STATE[outcome.kind] : `settle_${settled}`, 'send')
-        if (mode === 'shadow') {
-            this.settleInShadow(attempt.messageId, token, outcome, countSettle)
-            return { kind: 'attempted', outcome }
-        }
-        const settled = await this.settle(attempt.messageId, token, outcome, settleTries.enforce)
-        countSettle(settled)
+        const settled = await this.settleFor(mode, attempt.messageId, token, outcome)
+        this.count(mode, settled === 'settled' ? SETTLED_STATE[outcome.kind] : `settle_${settled}`, 'send')
         if (settled === 'failed' && outcome.kind === 'not_sent') {
             return {
                 kind: 'attempted',
@@ -258,7 +238,7 @@ export class MessageDelivery {
         attempt: MessageDeliveryAttempt,
         token: string,
         deadline: number
-    ): Promise<boolean | 'claim_failed'> {
+    ): Promise<boolean | 'claim_failed' | 'claim_not_sent'> {
         try {
             const result = await this.queryBefore(this.statementSlots, deadline, CLAIM_SQL, [
                 attempt.messageId,
@@ -277,7 +257,7 @@ export class MessageDelivery {
                 teamId: attempt.teamId,
                 error: String(error),
             })
-            return 'claim_failed'
+            return error instanceof NoConnectionBeforeDeadline ? 'claim_not_sent' : 'claim_failed'
         }
     }
 
@@ -360,6 +340,18 @@ export class MessageDelivery {
         return await this.readSettled(attempt, deadline)
     }
 
+    private async settleFor(
+        mode: Exclude<DeliveryMode, 'off'>,
+        messageId: string,
+        token: string,
+        outcome: SesSendOutcome
+    ): Promise<'settled' | 'missed' | 'failed' | 'skipped'> {
+        if (mode === 'shadow' && this.stopping()) {
+            return 'skipped'
+        }
+        return await this.settle(messageId, token, outcome, settleTries[mode])
+    }
+
     private async settle(
         messageId: string,
         token: string,
@@ -402,7 +394,12 @@ export class MessageDelivery {
         if (!releaseSlot) {
             throw new NoConnectionBeforeDeadline('No delivery slot before the deadline')
         }
-        const client = await this.connectBefore(deadline, releaseSlot)
+        let client: PoolClient
+        try {
+            client = await this.connectBefore(deadline, releaseSlot)
+        } catch (error) {
+            throw error instanceof NoConnectionBeforeDeadline ? error : new NoConnectionBeforeDeadline(String(error))
+        }
         if (Date.now() >= deadline) {
             client.release()
             releaseSlot()
