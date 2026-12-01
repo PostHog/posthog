@@ -9,7 +9,6 @@ const BROADCAST_HTML_SANITIZE_CONFIG = {
     ALLOWED_ATTR: ['href', 'title', 'target'],
 }
 
-/** Links inherit the surrounding text color, so the same markup reads right in the sidebar card and the Today banner. */
 export function BroadcastHtml({ html, className }: { html: string; className?: string }): JSX.Element {
     const sanitized = useMemo(() => DOMPurify.sanitize(html, BROADCAST_HTML_SANITIZE_CONFIG), [html])
 

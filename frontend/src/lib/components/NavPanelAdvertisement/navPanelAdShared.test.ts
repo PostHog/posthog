@@ -10,8 +10,8 @@ const CTA = { text: 'Try it', href: '/data-warehouse' }
 
 describe('navPanelAdShared', () => {
     describe('isBroadcastPayload', () => {
-        // Broadcast payloads are hand-authored in the feature flag, so the guard decides whether a
-        // typo hides the card or renders a broken one.
+        // Broadcast payloads are hand-authored in the feature flag, so the guard has to keep
+        // accepting a payload that names no product.
         it.each([
             ['without productKey', VALID_PAYLOAD, true],
             ['with a productKey', { ...VALID_PAYLOAD, productKey: 'session_replay' }, true],

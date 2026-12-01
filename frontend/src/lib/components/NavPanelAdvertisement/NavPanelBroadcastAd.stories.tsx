@@ -11,7 +11,6 @@ const meta = {
 export default meta
 type Story = StoryObj<{}>
 
-// The card's width in the sidebar at its default width (215px).
 const broadcastStory = (broadcast: BroadcastPayload): Story => ({
     render: (): JSX.Element => (
         <div className="w-[199px]">

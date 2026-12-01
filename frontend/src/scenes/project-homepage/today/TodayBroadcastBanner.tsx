@@ -4,7 +4,7 @@ import { useEffect } from 'react'
 import { IconExternal, IconMegaphone } from '@posthog/icons'
 import { Button, Item, ItemActions, ItemContent, ItemDescription, ItemMedia, ItemTitle } from '@posthog/quill'
 
-import { BroadcastHtml } from 'lib/components/NavPanelAdvertisement/BroadcastHtml'
+import { LazyBroadcastHtml } from 'lib/components/NavPanelAdvertisement/LazyBroadcastHtml'
 import { broadcastCtaClickHandlers, captureBroadcastEvent } from 'lib/components/NavPanelAdvertisement/navPanelAdEvents'
 import {
     BroadcastPayload,
@@ -44,7 +44,7 @@ export function TodayBroadcastBanner({ broadcast }: { broadcast: BroadcastPayloa
                 <ItemTitle>{broadcast.title}</ItemTitle>
                 {broadcast.html ? (
                     // ItemDescription renders a <p>, which cannot hold the paragraphs and lists of an HTML body.
-                    <BroadcastHtml html={broadcast.html} className="text-xs text-muted-foreground" />
+                    <LazyBroadcastHtml html={broadcast.html} className="text-xs text-muted-foreground" />
                 ) : (
                     <ItemDescription className="line-clamp-none">{broadcast.text}</ItemDescription>
                 )}

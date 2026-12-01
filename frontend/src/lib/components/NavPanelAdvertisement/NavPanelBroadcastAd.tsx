@@ -1,19 +1,14 @@
 import { BindLogic, useValues } from 'kea'
-import { Suspense, useEffect } from 'react'
+import { useEffect } from 'react'
 
 import { LemonButton } from 'lib/lemon-ui/LemonButton'
-import { lazyWithRetry } from 'lib/utils/retryImport'
 import { isExternalLink } from 'lib/utils/url'
 
+import { LazyBroadcastHtml } from './LazyBroadcastHtml'
 import { broadcastCtaClickHandlers, captureBroadcastEvent } from './navPanelAdEvents'
 import { AdvertisementCard, BroadcastPayload, NavPanelPlacement, broadcastDismissKey } from './navPanelAdShared'
 import { navPanelAdvertisementLogic } from './NavPanelAdvertisementLogic'
 import { findProductPushDisplay } from './navPanelProductPushDisplay'
-
-// The sidebar ships with every logged-in page, so DOMPurify loads only when a broadcast has an html body.
-const BroadcastHtml = lazyWithRetry(() =>
-    import('./BroadcastHtml').then(({ BroadcastHtml }) => ({ default: BroadcastHtml }))
-)
 
 export function NavPanelBroadcastAd({
     broadcast,
@@ -43,13 +38,7 @@ export function NavPanelBroadcastAd({
                 hero={findProductPushDisplay(broadcast.productKey)}
                 text={
                     <div className="flex flex-col gap-2">
-                        {broadcast.html ? (
-                            <Suspense fallback={null}>
-                                <BroadcastHtml html={broadcast.html} />
-                            </Suspense>
-                        ) : (
-                            <div>{broadcast.text}</div>
-                        )}
+                        {broadcast.html ? <LazyBroadcastHtml html={broadcast.html} /> : <div>{broadcast.text}</div>}
                         {broadcast.ctas?.length ? (
                             <div className="flex flex-wrap gap-1 pb-0.5">
                                 {broadcast.ctas.map((cta, index) => (

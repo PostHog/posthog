@@ -254,7 +254,6 @@ export const PRODUCT_PUSH_DISPLAY: Partial<Record<ProductKey, ProductPushDisplay
     },
 }
 
-/** The product's own display, or nothing when it has none. Broadcasts use this to show the product's hog. */
 export function findProductPushDisplay(productKey: string | undefined): ProductPushDisplay | undefined {
     return productKey ? PRODUCT_PUSH_DISPLAY[productKey as ProductKey] : undefined
 }

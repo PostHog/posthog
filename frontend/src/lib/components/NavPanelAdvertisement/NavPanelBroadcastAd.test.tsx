@@ -22,7 +22,6 @@ describe('NavPanelBroadcastAd', () => {
         jest.restoreAllMocks()
     })
 
-    // A Cmd or Ctrl click opens the link in a new tab but never reaches the link's onClick.
     it.each([
         ['a plain click', (link: HTMLElement) => fireEvent.click(link)],
         ['a Cmd click', (link: HTMLElement) => fireEvent.click(link, { metaKey: true })],
