@@ -1,4 +1,5 @@
 import re
+import json
 from collections import OrderedDict
 from urllib.parse import quote, urlsplit
 
@@ -11,7 +12,13 @@ from hypothesis import (
 )
 from parameterized import parameterized
 
-from posthog.helpers.url_scrubbing import scrub_log_event, scrub_log_text, scrub_rendered_log, scrub_url_for_logs
+from posthog.helpers.url_scrubbing import (
+    REDACTED,
+    scrub_log_event,
+    scrub_log_text,
+    scrub_rendered_log,
+    scrub_url_for_logs,
+)
 
 SAFE_WORDS = [
     "Function",
@@ -220,6 +227,12 @@ class TestScrubUrlForLogs(SimpleTestCase):
                 "https://example.com/?a=[REDACTED]&b=1",
             ),
             ("bearer_with_slash", "Bearer fake/token+x= sent", "[REDACTED] sent"),
+            ("equals_in_a_safe_value_kept", "https://example.com/?q=code=python", "https://example.com/?q=code=python"),
+            (
+                "lone_surrogate_in_encoded_url",
+                "https://example.com/?next=https%3A%2F%2Fexample.org%2F\ud800%3Fcode%3Dfake",
+                "https://example.com/?next=https%3A%2F%2Fexample.org%2F%ED%A0%80%3Fcode%3D[REDACTED]",
+            ),
             (
                 "question_mark_in_credential_value",
                 "https://example.com/?token=fa?ke&x=1",
@@ -343,6 +356,11 @@ class TestScrubUrlForLogs(SimpleTestCase):
                 "open https://example.com/cb#access_token=[REDACTED]&state=s now",
             ),
             (
+                "urls_joined_by_comma",
+                "allowed https://example.com/a,https://user:pw@example.org/b now",
+                "allowed https://example.com/a,https://example.org/b now",
+            ),
+            (
                 "apostrophe_in_query_password",
                 "login https://example.com/?password=pa'ss now",
                 "login https://example.com/?password=[REDACTED] now",
@@ -426,21 +444,24 @@ class TestScrubUrlForLogs(SimpleTestCase):
             "count": 3,
         }
 
-        assert scrub_log_event(None, "info", event) == {
+        scrubbed_event = scrub_log_event(None, "info", event)
+
+        assert json.loads(json.dumps(scrubbed_event, default=str)) == {
             "event": scrubbed,
             "request": {scrubbed: [scrubbed]},
             "target": scrubbed,
-            "safe_target": safe_target,
+            "safe_target": list(safe_target),
             "client": f"client for {scrubbed}",
             "count": 3,
         }
+        assert not isinstance(scrubbed_event["client"], str)
+        assert not isinstance(scrubbed_event["target"], str)
 
     def test_log_event_keeps_entries_whose_keys_match_after_scrubbing(self) -> None:
         first = "https://example.com/a?api_key=one"
         second = "https://example.com/a?api_key=two"
-        scrubbed = "https://example.com/a?api_key=[REDACTED]"
-
         third = "https://example.com/a?api_key=three"
+        scrubbed = "https://example.com/a?api_key=[REDACTED]"
 
         assert scrub_log_event(None, "info", {first: 1, "nested": {first: 1, second: 2, third: 3}}) == {
             scrubbed: 1,
@@ -452,7 +473,10 @@ class TestScrubUrlForLogs(SimpleTestCase):
         for _ in range(200):
             url = f"https://example.com/?next={quote(url, safe='')}"
 
-        assert "code=fake" not in scrub_url_for_logs(url)
+        scrubbed = scrub_url_for_logs(url)
+
+        assert scrubbed.endswith(REDACTED)
+        assert "fake" not in scrubbed
 
     def test_rendered_log_closes_a_color_on_a_changed_line(self) -> None:
         rendered = "\x1b[1mfirst\nhttps://user:pw@example.com/a\x1b[0m\nlast"

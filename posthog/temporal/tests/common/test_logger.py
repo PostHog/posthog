@@ -325,10 +325,14 @@ def test_logger_scrubs_before_the_otel_mirror_and_on_the_console() -> None:
     scrubbed = "https://example.com/a?api_key=[REDACTED]"
 
     error = ValueError(f"404 for url: {url}")
-    structlog.get_logger("test_logger_scrubs_before_the_otel_mirror").error("Fetching %s", url, url=url, exc_info=error)
+    structlog.get_logger("test_logger_scrubs_before_the_otel_mirror").error(
+        "Fetching %s", url, url=url, error=error, exc_info=error
+    )
 
     assert mirrored[0]["event"] == f"Fetching {scrubbed}"
     assert mirrored[0]["url"] == scrubbed
+    assert not isinstance(mirrored[0]["error"], str | int | float | bool)
+    assert str(mirrored[0]["error"]) == f"404 for url: {scrubbed}"
     output = console.getvalue()
     assert "\x1b[" in output
     assert f"ValueError: 404 for url: {scrubbed}" in output

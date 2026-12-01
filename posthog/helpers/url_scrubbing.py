@@ -1,5 +1,6 @@
 import re
 from collections.abc import Callable, MutableMapping
+from dataclasses import dataclass
 from typing import Any
 from urllib.parse import ParseResult, SplitResult, quote, unquote, unquote_plus
 
@@ -80,6 +81,20 @@ _JSON_SCALARS = (bool, int, float, type(None))
 _URL_IN_TEXT = re.compile(r"\b[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2}[^\s'\"<>`]+")
 
 
+@dataclass(frozen=True)
+class ScrubbedValue:
+    text: str
+
+    def __str__(self) -> str:
+        return self.text
+
+    def __repr__(self) -> str:
+        return self.text
+
+    def __structlog__(self) -> str:
+        return self.text
+
+
 def scrub_url_for_logs(value: object) -> str:
     return _scrub_url(_as_text(value), in_text=False)
 
@@ -116,12 +131,10 @@ def scrub_rendered_log(_logger: object, _method_name: str, rendered: Any) -> Any
 
 
 def _scrub_colored_line(line: str) -> str:
-    # Highlighters color a URL's parts separately, so scrub the line without its escape codes.
     plain = _ANSI_ESCAPE.sub("", line)
     scrubbed = scrub_log_text(plain)
     if scrubbed == plain or plain == line:
         return line if scrubbed == plain else scrubbed
-    # The dropped codes may have closed a color that opened on an earlier line.
     text = scrubbed.rstrip("\r\n")
     return text + _ANSI_RESET + scrubbed[len(text) :]
 
@@ -134,7 +147,7 @@ def _scrub_log_value(value: object, depth: int) -> object:
     if isinstance(value, ParseResult | SplitResult):
         url = value.geturl()
         scrubbed_url = scrub_log_text(url)
-        return value if scrubbed_url == url else scrubbed_url
+        return value if scrubbed_url == url else ScrubbedValue(scrubbed_url)
     if depth > 0 and isinstance(value, dict):
         scrubbed_dict: dict[object, object] = {}
         suffixes: dict[Any, int] = {}
@@ -151,13 +164,11 @@ def _scrub_log_value(value: object, depth: int) -> object:
         detailed = repr(value)
     except Exception:
         return value
-    # JSON sinks fall back to str() or repr(), so a credential in either replaces the value.
     scrubbed = scrub_log_text(shown)
-    return value if scrubbed == shown and scrub_log_text(detailed) == detailed else scrubbed
+    return value if scrubbed == shown and scrub_log_text(detailed) == detailed else ScrubbedValue(scrubbed)
 
 
 def _unique_key(key: Any, existing: MutableMapping[Any, Any], suffixes: dict[Any, int]) -> Any:
-    # Two keys can scrub to the same text, such as one URL signed twice; keep both entries.
     if key not in existing:
         return key
     suffix = suffixes.get(key, 1)
@@ -170,7 +181,6 @@ def _unique_key(key: Any, existing: MutableMapping[Any, Any], suffixes: dict[Any
 def _scrub_urls_in_text(text: str) -> str:
     parts = []
     position = 0
-    # Both only move forward, so a long line is scanned once.
     next_space = next_at = -1
     while (match := _URL_IN_TEXT.search(text, position)) is not None:
         end = match.end()
@@ -195,8 +205,6 @@ def _scrub_urls_in_text(text: str) -> str:
 
 
 def _authority_cut_short(url: str) -> bool:
-    # A quote or angle bracket is legal in a password but ends the URL match. An authority
-    # that stops after a colon then reads on to an `@` before the next whitespace.
     authority = _authority_start(url)
     if authority is None:
         return False
@@ -215,14 +223,13 @@ def _ends_in_credential(url: str) -> bool:
 def _scrub_url(text: str, in_text: bool, nesting: int = 0) -> str:
     before_fragment, hash_sign, fragment = _strip_user_info(text).partition("#")
     head, separator, query = before_fragment.partition("?")
-    scrubbed = head + separator + _redact_credential_params(query, nesting)
+    scrubbed = _NESTED_USER_INFO.sub(r"\1", head) + separator + _redact_credential_params(query, nesting)
     if in_text and hash_sign:
         scrubbed += hash_sign + _redact_credential_params(fragment, nesting)
     return _redact_secret_shapes(scrubbed, _any_token)
 
 
 def _redact_secret_shapes(text: str, is_token: Callable[[str], bool]) -> str:
-    # Bearer goes first, so a key shape inside a bearer token cannot end the match early.
     if "bearer" in text.lower():
         text = _BEARER_TOKEN.sub(lambda match: REDACTED if is_token(match[1]) else match[0], text)
     return _SECRET_SHAPES.sub(REDACTED, text)
@@ -298,8 +305,6 @@ def _redact_credential_params(params: str, nesting: int) -> str:
 
 
 def _redact_field(field: str, nesting: int) -> str:
-    # A `?` before the next `=` starts a nested query, as in a routed fragment or a URL-valued
-    # param. A credential's value runs to the end of the field, `?` included.
     parts = []
     position = 0
     equals = field.find("=")
@@ -324,8 +329,11 @@ def _redact_field(field: str, nesting: int) -> str:
         if _ENCODED_URL.match(field, value_start):
             parts += [field[position:value_start], _scrub_encoded_url(field[value_start:], nesting)]
             break
-        parts.append(field[position:value_start])
-        position = value_start
+        if question < 0:
+            parts.append(field[position:])
+            break
+        parts.append(field[position : question + 1])
+        position = question + 1
     return "".join(parts)
 
 
@@ -339,4 +347,4 @@ def _scrub_encoded_url(value: str, nesting: int) -> str:
         return REDACTED
     decoded = unquote(value)
     scrubbed = _scrub_url(decoded, in_text=True, nesting=nesting + 1)
-    return value if scrubbed == decoded else quote(scrubbed, safe="[]")
+    return value if scrubbed == decoded else quote(scrubbed, safe="[]", errors="surrogatepass")
