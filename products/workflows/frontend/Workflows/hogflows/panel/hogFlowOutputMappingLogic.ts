@@ -57,6 +57,7 @@ const AGENT_FIELD_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/
 const MAX_AGENT_FIELDS = 20
 
 const OUTPUT_FIELD = /^output\.([^.]+)(\.)?/
+const CANONICAL_FIELD = /^output\.([A-Za-z_][A-Za-z0-9_]*)$/
 
 // Saved paths may use bracket segments, such as `["output"].details`, which read the same as dot segments.
 function dotPath(path: string): string {
@@ -87,8 +88,8 @@ function readsRealResult(mapping: OutputMapping, rows: OutputMapping[]): boolean
     }
     // A nested path works while another row asks the agent for its field, and that row keeps its field for it.
     return read.nested
-        ? rows.some((row) => dotPath(row.result_path) === `output.${read.field}`)
-        : isReadInto(read.field, rows)
+        ? rows.some((row) => row.result_path === `output.${read.field}`)
+        : mapping.result_path === `output.${read.field}` && isReadInto(read.field, rows)
 }
 
 function isConvertible(mapping: OutputMapping, rows: OutputMapping[]): boolean {
@@ -114,10 +115,14 @@ function isAiTaskAction(action: HogFlowAction): boolean {
 // nothing, such as `final_message.dates` from before agent fields existed, asks the agent for its key instead.
 function toKeyRows(mappings: OutputMapping[], takenKeys: Set<string>): OutputMapping[] {
     const seen = new Set<string>()
+    // The fields the step asks for once working rows are renamed to their keys; the engine reads only `output.<field>`.
     const fields = new Set(
-        mappings
-            .filter((mapping) => !asksForNewField(mapping))
-            .map((mapping) => outputField(mapping.result_path)?.field)
+        mappings.flatMap((mapping) => {
+            if (isConvertible(mapping, mappings)) {
+                return asksForNewField(mapping) ? [] : [mapping.key]
+            }
+            return CANONICAL_FIELD.exec(mapping.result_path)?.slice(1, 2) ?? []
+        })
     )
     // A row that already works keeps its variable when a broken row shares the key.
     const workingKeys = new Set(
@@ -125,12 +130,15 @@ function toKeyRows(mappings: OutputMapping[], takenKeys: Set<string>): OutputMap
     )
     const rows = mappings.flatMap((mapping) => {
         const isNewField = asksForNewField(mapping)
-        if (!isConvertible(mapping, mappings) || (isNewField && fields.size >= MAX_AGENT_FIELDS)) {
+        if (!isConvertible(mapping, mappings)) {
             return [mapping]
         }
         // Rows that shared a variable would ask the agent for the same field twice.
         if (seen.has(mapping.key) || (isNewField && workingKeys.has(mapping.key))) {
             return []
+        }
+        if (isNewField && fields.size >= MAX_AGENT_FIELDS) {
+            return [mapping]
         }
         seen.add(mapping.key)
         fields.add(mapping.key)
@@ -142,7 +150,7 @@ function toKeyRows(mappings: OutputMapping[], takenKeys: Set<string>): OutputMap
     // A mapping of the whole result already carries the built-in results, and a second copy would crowd the variable budget.
     const keepsWholeResult = rows.some((row) => row.key && !row.result_path)
     for (const builtIn of AI_TASK_BUILT_IN_RESULTS) {
-        if (!keepsWholeResult && !rows.some((row) => row.result_path === builtIn.result_path)) {
+        if (!keepsWholeResult && !rows.some((row) => dotPath(row.result_path) === builtIn.result_path)) {
             let key = builtIn.key
             for (let n = 2; taken.has(key); n++) {
                 key = `${builtIn.key}_${n}`

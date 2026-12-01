@@ -652,6 +652,30 @@ describe('hogFlowOutputMappingLogic', () => {
                 expect(savedRows()).toEqual([{ key: 'task', result_path: '' }])
             })
 
+            it('reads bracket paths like dot paths, though the engine asks only for `output.<field>`', async () => {
+                await openAiTask(
+                    [
+                        { key: 'links', result_path: '["pr_urls"]' },
+                        { key: 'details', result_path: '["output"].details' },
+                        { key: 'score', result_path: 'output.details.score' },
+                        { key: 'final_message', result_path: 'final_message' },
+                    ],
+                    ['links', 'details', 'score', 'final_message'].map((key) => ({
+                        key,
+                        label: key,
+                        type: 'string',
+                        default: '',
+                    }))
+                )
+
+                expect(savedRows()).toEqual([
+                    { key: 'links', result_path: '["pr_urls"]' },
+                    { key: 'details', result_path: 'output.details' },
+                    { key: 'score', result_path: 'output.score' },
+                    { key: 'final_message', result_path: 'final_message' },
+                ])
+            })
+
             it('turns old rows into key rows and adds the built-in results when an AI task step opens', async () => {
                 const variable = (key: string): Record<string, string> => ({
                     key,
