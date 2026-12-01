@@ -141,6 +141,7 @@ export class MessageDelivery {
     private readonly settleTimeoutMs: number
     private readonly statementSlots: PoolSlots
     private readonly settleSlots: PoolSlots
+    private readonly shadowSettles = new Set<Promise<unknown>>()
 
     constructor(options: MessageDeliveryOptions) {
         this.pool = options.pool
@@ -192,19 +193,29 @@ export class MessageDelivery {
             outcome = await call()
         } catch (error) {
             if (claimMayHaveCommitted) {
-                await this.settle(
-                    attempt.messageId,
-                    token,
-                    { kind: 'unknown', message: String(error) },
-                    settleTries.shadow
-                )
+                this.settleInShadow(attempt.messageId, token, { kind: 'unknown', message: String(error) })
             }
             throw error
         }
         if (claimMayHaveCommitted) {
-            await this.settle(attempt.messageId, token, outcome, settleTries.shadow)
+            this.settleInShadow(attempt.messageId, token, outcome)
         }
         return { kind: 'attempted', outcome }
+    }
+
+    async drain(): Promise<void> {
+        await Promise.allSettled([...this.shadowSettles])
+    }
+
+    private settleInShadow(
+        messageId: string,
+        token: string,
+        outcome: SesSendOutcome,
+        counted?: (settled: 'settled' | 'missed' | 'failed') => void
+    ): void {
+        const settling = this.settle(messageId, token, outcome, settleTries.shadow).then(counted)
+        this.shadowSettles.add(settling)
+        void settling.finally(() => this.shadowSettles.delete(settling))
     }
 
     private async attempt(
@@ -217,11 +228,22 @@ export class MessageDelivery {
         try {
             outcome = await call()
         } catch (error) {
-            await this.settle(attempt.messageId, token, { kind: 'unknown', message: String(error) }, settleTries[mode])
+            const unknown: SesSendOutcome = { kind: 'unknown', message: String(error) }
+            if (mode === 'shadow') {
+                this.settleInShadow(attempt.messageId, token, unknown)
+            } else {
+                await this.settle(attempt.messageId, token, unknown, settleTries.enforce)
+            }
             throw error
         }
-        const settled = await this.settle(attempt.messageId, token, outcome, settleTries[mode])
-        this.count(mode, settled === 'settled' ? SETTLED_STATE[outcome.kind] : `settle_${settled}`, 'send')
+        const countSettle = (settled: 'settled' | 'missed' | 'failed'): void =>
+            this.count(mode, settled === 'settled' ? SETTLED_STATE[outcome.kind] : `settle_${settled}`, 'send')
+        if (mode === 'shadow') {
+            this.settleInShadow(attempt.messageId, token, outcome, countSettle)
+            return { kind: 'attempted', outcome }
+        }
+        const settled = await this.settle(attempt.messageId, token, outcome, settleTries.enforce)
+        countSettle(settled)
         if (settled === 'failed' && outcome.kind === 'not_sent') {
             return {
                 kind: 'attempted',
