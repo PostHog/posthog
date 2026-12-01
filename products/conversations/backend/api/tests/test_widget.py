@@ -934,12 +934,13 @@ class TestWidgetIdentityVerification(BaseTest):
     def _get_headers(self):
         return {"HTTP_X_CONVERSATIONS_TOKEN": self.widget_token}
 
-    def _create_ticket(self, distinct_id=None, widget_session_id=None):
+    def _create_ticket(self, distinct_id=None, widget_session_id=None, identity_verified=True):
         return Ticket.objects.create_with_number(
             team=self.team,
             widget_session_id=widget_session_id or self.widget_session_id,
             distinct_id=distinct_id or self.distinct_id,
             channel_source="widget",
+            identity_verified=identity_verified,
         )
 
     # --- List tickets ---
@@ -1457,11 +1458,22 @@ class TestWidgetIdentityVerification(BaseTest):
         ticket = Ticket.objects.get(id=response.json()["ticket_id"])
         self.assertFalse(ticket.identity_verified)
 
-    def test_verified_message_promotes_anonymous_ticket(self):
-        # An existing anonymous ticket becomes verified once an HMAC-verified
-        # message with the matching distinct_id lands on it.
-        ticket = self._create_ticket()
-        self.assertFalse(ticket.identity_verified)
+    @parameterized.expand(
+        [
+            ("ticket_in_viewer_hmac_session", True, status.HTTP_200_OK, True),
+            ("anonymous_ticket_without_session_claim", False, status.HTTP_403_FORBIDDEN, None),
+        ]
+    )
+    def test_verified_message_on_a_legacy_unknown_identity_ticket(
+        self, _name, in_hmac_session, expected_status, expected_identity_verified
+    ):
+        # Widget tickets from before identity_verified existed are NULL. Only the HMAC-derived
+        # session shows that one was created in identity mode rather than by an anonymous request.
+        hmac_session_id = str(uuid.UUID(self.identity_hash[:32]))
+        ticket = self._create_ticket(
+            widget_session_id=hmac_session_id if in_hmac_session else self.widget_session_id,
+            identity_verified=None,
+        )
 
         response = self.client.post(
             "/api/conversations/v1/widget/message",
@@ -1473,9 +1485,9 @@ class TestWidgetIdentityVerification(BaseTest):
             },
             **self._get_headers(),
         )
-        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.status_code, expected_status)
         ticket.refresh_from_db()
-        self.assertTrue(ticket.identity_verified)
+        self.assertEqual(ticket.identity_verified, expected_identity_verified)
 
     def test_send_message_existing_ticket_ownership_by_distinct_id(self):
         ticket = self._create_ticket()

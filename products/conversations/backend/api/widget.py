@@ -227,29 +227,41 @@ _EMAIL_BRIDGE_TRUSTED = Q(identity_verified=True) | (
 )
 
 
-def _identity_ticket_filter(team: Team, verified_distinct_id: str, verified_email: str | None) -> Q:
+def _identity_ticket_filter(
+    team: Team, verified_distinct_id: str, verified_email: str | None, verified_session_id: str
+) -> Q:
     """Q matching every ticket the verified viewer owns, across channels.
 
     Widget tickets match on the HMAC-verified distinct ID only. Person distinct IDs are not
     used: anyone with the public project token can link a distinct ID to their own person
     through `$identify`, `$create_alias`, or `$merge_dangerously`, so they prove nothing about
-    ownership. An anonymous request chooses its own distinct_id, so a ticket it created
-    (identity_verified=False) needs the session claim instead. Other channels key the
+    ownership. An anonymous request chooses its own distinct_id, so an unverified widget ticket
+    matches only in the viewer's own HMAC-derived session and otherwise needs the session claim.
+    Older widget tickets have identity_verified NULL, and the session tells the ones created in
+    identity mode apart from anonymous ones. Other channels key the
     requester by email in distinct_id (Slack, email, Zendesk), so also match the viewer's
     attested email against server-attested tickets only. The email is a signed claim
     verified upstream, never a mutable analytics property.
     """
-    match = Q(distinct_id=verified_distinct_id) & ~Q(identity_verified=False)
+    match = Q(distinct_id=verified_distinct_id) & (
+        Q(identity_verified=True)
+        | (Q(identity_verified__isnull=True) & ~Q(channel_source=Channel.WIDGET))
+        | Q(widget_session_id=verified_session_id)
+    )
     if verified_email:
         match |= _EMAIL_BRIDGE_TRUSTED & Q(distinct_id__iexact=verified_email)
     return match
 
 
 def _viewer_ticket_match(
-    team: Team, verified_distinct_id: str, ticket: Ticket, verified_email: str | None
+    team: Team, verified_distinct_id: str, ticket: Ticket, verified_email: str | None, verified_session_id: str
 ) -> TicketOwnershipMatch | None:
     """Return how the verified viewer owns this ticket, mirroring _identity_ticket_filter."""
-    if ticket.distinct_id == verified_distinct_id and ticket.identity_verified is not False:
+    if ticket.distinct_id == verified_distinct_id and (
+        ticket.identity_verified is True
+        or (ticket.identity_verified is None and ticket.channel_source != Channel.WIDGET)
+        or ticket.widget_session_id == verified_session_id
+    ):
         return "distinct_id"
     if not verified_email or not ticket.distinct_id:
         return None
@@ -297,6 +309,15 @@ def _claim_anonymous_session_tickets(team: Team, verified_distinct_id: str, data
         )
     )
     if claimed:
+        logger.info(
+            "conversations_widget_session_claimed",
+            extra={
+                "team_id": team.id,
+                "claimed_ticket_count": claimed,
+                "anonymous_session_digest": hashlib.sha256(str(anonymous_session_id).encode()).hexdigest()[:16],
+                "verified_distinct_id": verified_distinct_id,
+            },
+        )
         invalidate_identity_tickets_cache(team.id)
         invalidate_tickets_cache(team.id, str(anonymous_session_id))
     return claimed > 0
@@ -516,7 +537,9 @@ class WidgetMessageView(APIView):
                     verified_email = _verify_identity_claim(
                         serializer.validated_data, team, verified_distinct_id, secrets=identity_secrets
                     )
-                    ownership_match = _viewer_ticket_match(team, verified_distinct_id, ticket, verified_email)
+                    ownership_match = _viewer_ticket_match(
+                        team, verified_distinct_id, ticket, verified_email, widget_session_id
+                    )
                     if ownership_match is None:
                         return Response({"error": "Forbidden"}, status=status.HTTP_403_FORBIDDEN)
                 else:
@@ -678,7 +701,8 @@ class WidgetMessagesView(APIView):
             verified_email = _verify_identity_claim(
                 query_serializer.validated_data, team, verified_distinct_id, secrets=identity_secrets
             )
-            if _viewer_ticket_match(team, verified_distinct_id, ticket, verified_email) is None:
+            verified_session_id = _verified_widget_session_id(query_serializer.validated_data)
+            if _viewer_ticket_match(team, verified_distinct_id, ticket, verified_email, verified_session_id) is None:
                 return Response({"error": "Forbidden"}, status=status.HTTP_403_FORBIDDEN)
         elif "widget_session_id" in query_serializer.validated_data:
             widget_session_id = str(query_serializer.validated_data["widget_session_id"])
@@ -834,7 +858,12 @@ class WidgetTicketsView(APIView):
         # Build query
         if verified_distinct_id is not None:
             tickets_query = Ticket.objects.filter(team=team).filter(
-                _identity_ticket_filter(team, verified_distinct_id, verified_email)
+                _identity_ticket_filter(
+                    team,
+                    verified_distinct_id,
+                    verified_email,
+                    _verified_widget_session_id(query_serializer.validated_data),
+                )
             )
         else:
             tickets_query = Ticket.objects.filter(team=team, widget_session_id=cache_key_id)
@@ -927,7 +956,8 @@ class WidgetMarkReadView(APIView):
             verified_email = _verify_identity_claim(
                 body_serializer.validated_data, team, verified_distinct_id, secrets=identity_secrets
             )
-            if _viewer_ticket_match(team, verified_distinct_id, ticket, verified_email) is None:
+            verified_session_id = _verified_widget_session_id(body_serializer.validated_data)
+            if _viewer_ticket_match(team, verified_distinct_id, ticket, verified_email, verified_session_id) is None:
                 return Response({"error": "Forbidden"}, status=status.HTTP_403_FORBIDDEN)
             cache_namespace = get_identity_tickets_cache_namespace(team.id)
             if cache_namespace:
