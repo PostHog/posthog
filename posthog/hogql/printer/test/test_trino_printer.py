@@ -435,6 +435,12 @@ def test_ignores_clickhouse_cte_materialization_hint() -> None:
         ("[uuid][3]", 'element_at(ARRAY["users"."uuid"], 3)'),
         ("[now() - created_at][3]", 'element_at(ARRAY[(now() - "users"."created_at")], 3)'),
         ("groupArray(empty(user_id))[1]", "cardinality(__hogql_array_read[1])), FALSE, element_at("),
+        ("[toDate(created_at)][3]", "cardinality(__hogql_array_read[1])), DATE '1970-01-01', element_at("),
+        ("[length(user_id) + 1][3]", "cardinality(__hogql_array_read[1])), TINYINT '0', element_at("),
+        ("[today() - toDate(created_at)][1]", "SELECT element_at(ARRAY[(CURRENT_DATE - "),
+        ("[if(id > 0, now() - created_at, now() - created_at)][1]", "SELECT element_at(ARRAY[CASE WHEN"),
+        ("[greatest(now() - created_at, now() - created_at)][1]", "SELECT element_at(ARRAY[greatest("),
+        ("groupArray(greatest(now() - created_at, now() - created_at))[1]", "SELECT element_at(array_agg(greatest("),
         ("arrayMap(s -> empty(s), [user_id])[1]", 'SELECT element_at(transform(ARRAY["users"."user_id"], "s" ->'),
         ("indexOf([1, 2], 2)", "array_position(ARRAY[1, 2], 2)"),
         ("leftPad(user_id, 4, '0')", 'lpad("users"."user_id", 4,'),
@@ -1169,6 +1175,11 @@ def test_regex_character_classes_keep_clickhouse_meaning(pattern: str, expected:
         # nullIf can always return NULL, so sumOrDefault must not invent a 0.
         ("SELECT sumOrDefault(nullIf(true, 1)) FROM users", "NULL)", ", 0)"),
         ("SELECT minOrDefault([empty(user_id)]) FROM users WHERE false", "ARRAY[])", "NULL)"),
+        (
+            "SELECT [q.d][2] FROM (SELECT now() - created_at AS d FROM users) AS q",
+            'SELECT element_at(ARRAY["q"."d"], 2)',
+            "__hogql_array_read",
+        ),
         # A window's OVER (ORDER BY ...) can't see output aliases, so the alias still expands there.
         (
             "SELECT toStartOfMonth(users.created_at) AS month, count() AS users, sum(count()) OVER (ORDER BY month) AS running FROM users GROUP BY month ORDER BY month",

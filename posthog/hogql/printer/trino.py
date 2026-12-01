@@ -409,6 +409,8 @@ _ARRAY_READ = "__hogql_array_read"
 _ARRAY_INDEX = "__hogql_array_index"
 _PRINTED_IDENTIFIER = re.compile(r'"[^"]*"(?:\."[^"]*")*')
 _RESOLVER_UNSAFE_ITEM_TYPES = (ast.IntegerType, ast.FloatType, ast.DecimalType, ast.BooleanType)
+_UNPROVEN_VALUE_TYPES = (ast.IntervalType, ast.DateType, ast.DateTimeType, ast.UnknownType)
+_SELF_TYPED_VALUES = (ast.Constant, ast.TypeCast, ast.CompareOperation, ast.And, ast.Or, ast.Not)
 _ARRAY_READ_DEFAULTS: tuple[tuple[type[ast.ConstantType], str], ...] = (
     (ast.IntegerType, "TINYINT '0'"),
     (ast.FloatType, "REAL '0'"),
@@ -5104,14 +5106,52 @@ class TrinoPrinter(PostgresPrinter):
     def _array_read_item_type(self, container: ast.Expr, container_type: ast.ArrayType) -> ast.ConstantType | None:
         while isinstance(container, ast.Alias):
             container = container.expr
+        if self._reads_stored_column(container):
+            return container_type.item_type
+        item_type: ast.ConstantType | None = container_type.item_type
+        values: Sequence[ast.Expr] | None = None
         if isinstance(container, ast.Call) and container.name.lower() == "grouparray" and len(container.args) == 1:
             argument_type = self._resolve_type(container.args[0])
-            return replace(argument_type, nullable=False) if argument_type is not None else None
-        if isinstance(container, ast.Array) or self._reads_stored_column(container):
-            return container_type.item_type
-        if isinstance(container_type.item_type, _RESOLVER_UNSAFE_ITEM_TYPES):
+            item_type = replace(argument_type, nullable=False) if argument_type is not None else None
+            values = container.args
+        elif isinstance(container, ast.Array):
+            values = container.exprs
+        if not isinstance(item_type, _RESOLVER_UNSAFE_ITEM_TYPES):
+            return item_type
+        if values is None or not all(self._prints_resolved_type(value) for value in values):
             return None
-        return container_type.item_type
+        return item_type
+
+    def _prints_resolved_type(self, node: ast.Expr) -> bool:
+        cache: dict[int, tuple[ast.Expr, bool]] = self.__dict__.setdefault("_printed_type_proofs", {})
+        cached = cache.get(id(node))
+        if cached is not None and cached[0] is node:
+            return cached[1]
+        proven = self._prints_resolved_type_uncached(node)
+        cache[id(node)] = (node, proven)
+        return proven
+
+    def _prints_resolved_type_uncached(self, node: ast.Expr) -> bool:
+        while isinstance(node, ast.Alias):
+            node = node.expr
+        if _is_null_constant(node):
+            return True
+        node_type = self._resolve_type(node)
+        if node_type is None or isinstance(node_type, _UNPROVEN_VALUE_TYPES):
+            return False
+        if isinstance(node, _SELF_TYPED_VALUES):
+            return True
+        if isinstance(node, ast.Field):
+            return not isinstance(node_type, _RESOLVER_UNSAFE_ITEM_TYPES) or self._reads_stored_column(node)
+        operands = _arithmetic_operands(node)
+        if operands is not None:
+            return self._prints_resolved_type(operands.left) and self._prints_resolved_type(operands.right)
+        if isinstance(node, ast.Call):
+            values = _branch_values(node)
+            return all(self._prints_resolved_type(value) for value in (node.args if values is None else values))
+        if isinstance(node, (ast.Array, ast.Tuple)):
+            return all(self._prints_resolved_type(value) for value in node.exprs)
+        return False
 
     def _reads_stored_column(self, node: ast.Expr) -> bool:
         field_type = node.type if isinstance(node, ast.Field) else None
