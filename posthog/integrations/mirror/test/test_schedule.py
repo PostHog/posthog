@@ -16,6 +16,7 @@ from posthog.integrations.mirror.schedule import _enqueue
 from posthog.integrations.mirror.tasks import mirror_integration_row
 from posthog.models import Team
 from posthog.models.integration import Integration
+from posthog.tasks.integrations import delete_ses_identity_if_unused
 
 URL = "http://credentials-service.test"
 SECRET = "fake-secret-value-never-logged"
@@ -187,6 +188,20 @@ class TestScheduleMirror(BaseTest):
         assert sorted(self._sent()) == sorted(
             [(team_id, "slack", legacy_ids[0], True), (team_id, "github", legacy_ids[1], True)]
         )
+
+    def test_team_delete_enqueues_the_mirror_deletes_when_an_earlier_callback_fails(self) -> None:
+        team = Team.objects.create(organization=self.organization, name="Doomed")
+        email = self._create(team=team, kind="email", config={"provider": "ses", "domain": "example.com"})
+        slack = self._create(team=team)
+        team_id = team.id
+
+        with (
+            patch.object(delete_ses_identity_if_unused, "delay", side_effect=ConnectionError("broker down")),
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            team.delete()
+
+        assert sorted(self._sent()) == sorted([(team_id, "email", email.id, True), (team_id, "slack", slack.id, True)])
 
     def test_empty_service_url_enqueues_nothing(self) -> None:
         with override_settings(CREDENTIALS_SERVICE_URL=""), self.captureOnCommitCallbacks(execute=True):
