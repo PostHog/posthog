@@ -127,6 +127,8 @@ deny:
                 # runs the previous engine needs this exact literal.
                 - 'tools/pr-approval-agent/'
                 - 'CODEOWNERS'
+                # Their marks decide which files the size gate skips and which diffs git shows as binary.
+                - '(?:^|/)\.gitattributes$'
 allow:
     path_patterns:
         - 'docs/'

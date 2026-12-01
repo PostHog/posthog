@@ -921,7 +921,7 @@ def test_capture_review_completed_includes_familiarity_and_provenance(
         assert props["stamphog_failed_gates"] == ["deny-list"]
         assert props["stamphog_lifted_categories"] == ["migrations"]
         assert props["stamphog_lifted_file_count"] == 2
-        assert (props["stamphog_substantive_lines"], props["stamphog_substantive_files"]) == (13, 1)
+        assert (props["stamphog_substantive_lines"], props["stamphog_substantive_files"]) == (0, 0)
     else:
         assert props["stamphog_owner_teams"] == []
         assert props["stamphog_familiarity_band"] == ""
