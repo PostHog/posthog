@@ -1,5 +1,6 @@
 import json
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from itertools import count
 from types import SimpleNamespace
 from typing import Any
@@ -507,13 +508,15 @@ class TestWorkflowEndpointsWarehouse(_EndpointsWarehouseMixin, BaseTest):
     def test_repo_overview_merge_queue_landing_stats(
         self, _name: str, failed_attempt_conclusion: str, failed_attempt_job_conclusion: str, failed_gate_share: float
     ) -> None:
-        gate_80 = {"started": _ago(4), "completed": _ago(4), "head_branch": "trunk-merge/pr-80/aaaa"}
+        gate_80_job = partial(
+            _job_row, run_id=9700, started=_ago(4), completed=_ago(4), head_branch="trunk-merge/pr-80/aaaa"
+        )
         self._create_table(
             "github_workflow_jobs",
             WORKFLOW_JOBS_COLUMNS,
             [
-                _job_row(1, 9700, "Frontend Tests Pass", failed_attempt_job_conclusion, **gate_80),
-                _job_row(2, 9700, "Backend Tests Pass", "cancelled", **gate_80),
+                gate_80_job(1, name="Frontend Tests Pass", conclusion=failed_attempt_job_conclusion),
+                gate_80_job(2, name="Backend Tests Pass", conclusion="cancelled"),
                 _job_row(
                     3,
                     9703,
