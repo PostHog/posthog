@@ -404,8 +404,8 @@ _REASONS_BY_CODE = {
         "header goes into the email as one line.",
         fix=f"Send at most {MAX_CUSTOM_HEADERS} headers, each once: `In-Reply-To`, `References`, `List-Unsubscribe`, "
         f"`List-Unsubscribe-Post`, `List-Id` or your own `X-` header, but not `X-PostHog-` or `X-SES-`. Give each a "
-        f"string value of 1 to {MAX_HEADER_VALUE_LENGTH} characters, or {MAX_NON_ASCII_HEADER_VALUE_BYTES} UTF-8 bytes "
-        "when it holds non-ASCII text, with no line breaks. Send them in a JSON body.",
+        f"string value of 1 to {MAX_HEADER_VALUE_LENGTH} characters with no line breaks. Only an `X-` header takes "
+        f"non-ASCII text, up to {MAX_NON_ASCII_HEADER_VALUE_BYTES} UTF-8 bytes. Send them in a JSON body.",
     ),
     "template_key_only": Reason(
         why="A send with `template_id` takes its recipients and content from the template.",
