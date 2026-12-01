@@ -151,12 +151,21 @@ const slackStepWorkflow = (): HogFlow => ({
     ],
 })
 
-const slackTemplate = (id: string, name: string, inputLabel: string, inputKey: string): Record<string, unknown> => ({
+const slackTemplate = (
+    id: string,
+    name: string,
+    inputLabel: string,
+    inputKey: string,
+    description?: string
+): Record<string, unknown> => ({
     id,
     name,
     type: 'destination',
-    inputs_schema: [{ key: inputKey, type: 'string', label: inputLabel, required: true }],
+    inputs_schema: [{ key: inputKey, type: 'string', label: inputLabel, required: true, description }],
 })
+
+const TEAM_MEMBER_DESCRIPTION =
+    'Email address or PostHog user ID of the person to message. They must be a member of this project. You can use variables, for example {variables.ticket_assignee.user.email} after a Get ticket step. If the value is empty, the step finishes without sending.'
 
 const slackStepMocks = (): Parameters<typeof useMocks>[0] => ({
     get: {
@@ -168,8 +177,9 @@ const slackStepMocks = (): Parameters<typeof useMocks>[0] => ({
         '/api/projects/:team_id/hog_function_templates/template-posthog-slack-dm-team-member/': slackTemplate(
             'template-posthog-slack-dm-team-member',
             'Message team member on Slack',
-            'Email or user ID of the team member',
-            'recipient'
+            'Team member',
+            'recipient',
+            TEAM_MEMBER_DESCRIPTION
         ),
         '/api/environments/:team_id/messaging_categories/': { results: [], count: 0, next: null },
     },
@@ -261,7 +271,7 @@ describe('HogFlowEditorPanelBuildDetail', () => {
 
         fireEvent.click(screen.getByText('Team member'))
 
-        await screen.findByText(/Email or user ID of the team member/, {}, { timeout: 5000 })
+        await screen.findByText(/Email address or PostHog user ID of the person to message/, {}, { timeout: 5000 })
         expect(screen.queryByText('Template not found!')).not.toBeInTheDocument()
         fireEvent.click(screen.getByText('Add mapping'))
         expect(screen.queryByText('slack_ts')).not.toBeInTheDocument()

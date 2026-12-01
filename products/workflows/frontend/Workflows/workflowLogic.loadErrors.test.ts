@@ -341,6 +341,8 @@ describe('workflowLogic load errors', () => {
         let answerWorkflow: () => void = () => {}
         const workflowAnswered = new Promise<void>((resolve) => (answerWorkflow = resolve))
         let catalogRequests = 0
+        let answerSecondCatalog: () => void = () => {}
+        const secondCatalogAnswered = new Promise<void>((resolve) => (answerSecondCatalog = resolve))
         let answerSlackDm: () => void = () => {}
         const slackDmAnswered = new Promise<void>((resolve) => (answerSlackDm = resolve))
         useMocks({
@@ -366,11 +368,12 @@ describe('workflowLogic load errors', () => {
                         },
                     ]
                 },
-                '/api/projects/:team_id/hog_function_templates/': () => {
+                '/api/projects/:team_id/hog_function_templates/': async () => {
                     catalogRequests += 1
-                    return catalogRequests === 1
-                        ? [200, { results: [{ id: 'template-slack', name: 'Slack' }], count: 3 }]
-                        : new Promise(() => {})
+                    if (catalogRequests > 1) {
+                        await secondCatalogAnswered
+                    }
+                    return [200, { results: [{ id: 'template-slack', name: 'Slack' }], count: 3 }]
                 },
                 '/api/projects/:team_id/hog_function_templates/template-native-push/': {
                     id: 'template-native-push',
@@ -393,6 +396,13 @@ describe('workflowLogic load errors', () => {
         answerSlackDm()
 
         await waitFor(() => expect(logic.values.hogFunctionTemplateIdsLoading).toEqual([]))
+        expect(logic.values.hogFunctionTemplateLoading('template-native-push')).toBe(true)
+        answerSecondCatalog()
+
+        await waitFor(() =>
+            expect(logic.values.hogFunctionTemplateLoading('template-posthog-slack-dm-team-member')).toBe(false)
+        )
+        expect(logic.values.hogFunctionTemplateLoading('template-native-push')).toBe(false)
         expect(templateIds(logic)).toEqual(['template-native-push', 'template-slack'])
     })
 })
