@@ -30,6 +30,7 @@ from products.replay_vision.backend.models.replay_observation import (
     ReplayObservation,
 )
 from products.replay_vision.backend.models.replay_scanner import ReplayScanner, ScannerModel, ScannerOrigin, ScannerType
+from products.replay_vision.backend.models.replay_scanner_sweep_state import ReplayScannerSweepState
 from products.replay_vision.backend.temporal.activities import (
     complete_observation_requests_activity,
     delete_scanner_schedule_activity,
@@ -65,7 +66,7 @@ from products.replay_vision.backend.temporal.schedule import (
     compute_schedule_fingerprint,
     load_enabled_scanner_schedule_states,
 )
-from products.replay_vision.backend.tests.helpers import create_experiment
+from products.replay_vision.backend.tests.helpers import create_experiment, make_scanner
 
 
 def _live_activity_env() -> ActivityEnvironment:
@@ -82,26 +83,25 @@ def org_team(db) -> tuple[Organization, Team]:
     return org, team
 
 
-def _make_scanner(team: Team, **overrides: Any) -> ReplayScanner:
-    defaults: dict[str, Any] = {
-        "team": team,
-        "name": "reconciler-scanner",
-        "scanner_type": ScannerType.MONITOR,
-        "scanner_config": {"prompt": "p"},
-        "model": ScannerModel.GEMINI_3_8_FLASH,
-    }
-    defaults.update(overrides)
-    return ReplayScanner.objects.create(**defaults)
+@pytest.mark.django_db(transaction=True)
+def test_a_scanner_without_sweep_state_does_not_stop_the_reconciler(org_team) -> None:
+    # The reconciler lists every team's scanners in one pass, so one broken row must not cost the rest their schedules.
+    _, team = org_team
+    healthy = make_scanner(team)
+    broken = make_scanner(team, name="no sweep state")
+    ReplayScannerSweepState.objects.for_team(team.id).filter(pk=broken.pk).delete()
+
+    assert set(load_enabled_scanner_schedule_states().keys()) == {healthy.id, broken.id}
 
 
 @pytest.mark.django_db(transaction=True)
 def test_load_enabled_scanner_schedule_states_includes_only_scanners_that_should_sweep(org_team) -> None:
     _, team = org_team
     now = dt.datetime.now(dt.UTC)
-    enabled = _make_scanner(team)
-    _make_scanner(team, name="disabled", enabled=False)
-    pause_over = _make_scanner(team, name="pause-over")
-    paused = _make_scanner(team, name="paused")
+    enabled = make_scanner(team)
+    make_scanner(team, name="disabled", enabled=False)
+    pause_over = make_scanner(team, name="pause-over")
+    paused = make_scanner(team, name="paused")
     ReplayScanner.objects.filter(pk=pause_over.pk).update(sweep_paused_until=now - dt.timedelta(minutes=1))
     ReplayScanner.objects.filter(pk=paused.pk).update(sweep_paused_until=now + dt.timedelta(hours=1))
 
@@ -119,7 +119,7 @@ def test_load_enabled_scanner_schedule_states_fingerprint_changes_with_config_an
     org_team, change: str
 ) -> None:
     _, team = org_team
-    scanner = _make_scanner(team, scanner_config={"prompt": "a"})
+    scanner = make_scanner(team, scanner_config={"prompt": "a"})
     long_ago = dt.datetime.now(dt.UTC) - dt.timedelta(days=7)
     ReplayScanner.objects.filter(pk=scanner.pk).update(created_at=long_ago, updated_at=long_ago)
     before = load_enabled_scanner_schedule_states()[scanner.id]
@@ -138,8 +138,8 @@ def test_load_enabled_scanner_schedule_states_fingerprint_changes_with_config_an
 @pytest.mark.asyncio
 async def test_list_enabled_scanners_activity_returns_enabled_only(org_team) -> None:
     _, team = org_team
-    enabled = await sync_to_async(_make_scanner)(team)
-    await sync_to_async(_make_scanner)(team, name="disabled", enabled=False)
+    enabled = await sync_to_async(make_scanner)(team)
+    await sync_to_async(make_scanner)(team, name="disabled", enabled=False)
     entries = await list_enabled_scanners_activity()
     assert {e.scanner_id for e in entries} == {enabled.id}
     [entry] = entries
@@ -525,7 +525,7 @@ def _make_observation(scanner: ReplayScanner, *, session_id: str, status: str, w
 @pytest.mark.asyncio
 async def test_reap_orphaned_observations_activity(org_team) -> None:
     _, team = org_team
-    scanner = await sync_to_async(_make_scanner)(team)
+    scanner = await sync_to_async(make_scanner)(team)
     stale = OBSERVATION_ORPHAN_CUTOFF + dt.timedelta(minutes=5)
 
     def _setup() -> dict[str, ReplayObservation]:
@@ -625,7 +625,7 @@ async def test_reap_childless_inline_scanners_activity(org_team) -> None:
             "childless_but_claimed": _make_inline_scanner(team, key="d", age=grace),
             "childless_fresh": _make_inline_scanner(team, key="b", age=dt.timedelta(minutes=1)),
             "has_observation": _make_inline_scanner(team, key="c", age=grace),
-            "configured": _make_scanner(team, name="kept-scanner"),
+            "configured": make_scanner(team, name="kept-scanner"),
         }
         _make_observation(
             rows["has_observation"],
@@ -674,7 +674,7 @@ async def test_start_launched_scanners_activity(org_team) -> None:
         draft = create_experiment(team, "draft-flag", variants=["control", "test"])
 
         def waiting(name: str, experiment_id: int) -> ReplayScanner:
-            return _make_scanner(
+            return make_scanner(
                 team,
                 name=name,
                 scanner_type=ScannerType.EXPERIMENT,

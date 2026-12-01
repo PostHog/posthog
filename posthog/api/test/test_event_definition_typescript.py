@@ -26,6 +26,7 @@ from rest_framework import status
 from posthog.api.event_definition_generators.base import EventDefinitionGenerator
 from posthog.api.event_definition_generators.typescript import TypeScriptGenerator, TypeScriptTypesGenerator
 
+from products.event_definitions.backend.facade.api import copy_definition_metadata
 from products.event_definitions.backend.models import (
     EventDefinition,
     EventSchema,
@@ -96,6 +97,7 @@ class TestEventDefinitionTypeScriptGeneration(APIBaseTest):
         self.untyped_event_def = EnterpriseEventDefinition.objects.create(
             team=self.team, project=self.project, name="untyped_event", verified=True
         )
+        copy_definition_metadata("event", [self.untyped_event_def.pk])
 
         # Create event with special characters to test escaping
         self.special_chars_event = EventDefinition.objects.create(

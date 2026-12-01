@@ -3,7 +3,7 @@ import { LemonSkeleton } from '@posthog/lemon-ui'
 import { HomeRangeTooLong } from '../../home/components/HomeRangeTooLong'
 import { ListEmptyState } from '../../lists/components/ListEmptyState'
 import { ListErrorState } from '../../lists/components/ListErrorState'
-import type { DetailLoad } from '../diagnosticsDrawerReads'
+import type { DetailLoad } from '../../shared/drawerReads'
 import { EntityTrendChart } from './EntityTrendChart'
 
 interface EntityDetailSeries {

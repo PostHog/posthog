@@ -3,6 +3,7 @@ import { z } from 'zod'
 
 import type { DataFrame } from '../../query/queryTypes'
 import { type PanelSize } from '../core/panelSpec'
+import type { ChartClick } from './chartClick'
 
 /** The options of a kind of chart that has none. */
 export const NO_OPTIONS = z.strictObject({})
@@ -17,6 +18,10 @@ export type VizSpec<Options = unknown> = {
     size: PanelSize
     /** The shape of `config.viz.options`. Missing options are `{}`. */
     optionsSchema: z.ZodType<Options>
+    /** Filter types this kind of chart never takes, such as a breakdown on a chart of one number. */
+    ignoredFilterTypes?: string[]
+    /** Whether it calls `onItemClick`, so its tile offers a choice of what a click does. */
+    clickable?: boolean
 }
 
 /**
@@ -31,13 +36,20 @@ export type ChartStates<Options = unknown> = {
     /** Shown while the host has no real data. By default, the chart is drawn from made-up frames with a "Sample data" tag. */
     SampleData?: ComponentType<{ options: Options }>
     /** Whether a result has nothing to draw. By default, a result is empty when no frame has any values. */
-    isEmpty?: (frames: DataFrame[]) => boolean
+    isEmpty?: (frames: DataFrame[], options: Options) => boolean
+}
+
+export type VizProps<Options> = {
+    frames: DataFrame[]
+    options: Options
+    /** Set when a click on an item can do something. A kind of chart that has clickable items calls it with what was clicked. */
+    onItemClick?: (click: ChartClick) => void
 }
 
 export type VizDefinition<Options = unknown> = VizSpec<Options> &
     ChartStates<Options> & {
         /** Draws a query result that has rows. Loading, errors and empty results come from `ChartStates`. */
-        Component: ComponentType<{ frames: DataFrame[]; options: Options }>
+        Component: ComponentType<VizProps<Options>>
     }
 
 /** Puts a kind of chart with its own options type into a list. A chart is only drawn by the kind it names. */

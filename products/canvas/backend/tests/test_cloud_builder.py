@@ -191,13 +191,16 @@ class TestCanvasCloudBuilder(SimpleTestCase):
                 "globalThis.Event = class { preventDefault() {} };",
                 "globalThis.MessageEvent = class { constructor(_type, init) { Object.assign(this, init); } };",
                 "globalThis.addEventListener = (type, fn) => { (listeners[type] ||= []).push(fn); };",
-                "globalThis.dispatchEvent = () => {};",
+                "globalThis.dispatchEvent = (event) => { for (const fn of listeners.message) fn(event); };",
                 "globalThis.setTimeout = (fn) => { timers.set(++timerId, fn); return timerId; };",
                 "globalThis.clearTimeout = (id) => { timers.delete(id); };",
                 runtime,
                 'if ("state" in ph) { console.error("state remained public"); process.exit(1); }',
                 'try { ph.readFrame("private_df"); console.error("private frame was allowed"); process.exit(1); } catch {}',
                 'try { ph.readFrame("public_" + "df"); } catch { console.error("allowed frame was blocked"); process.exit(1); }',
+                "const beforeInput = timerId;",
+                'ph.setInput("weeks", 2);',
+                'if (timerId !== beforeInput) { throw new Error("Shared input started a timer while awaiting the editor"); }',
                 "process.exit(0);",
             ]
         )

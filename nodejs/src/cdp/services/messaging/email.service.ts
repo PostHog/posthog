@@ -53,7 +53,7 @@ import { UtmTagging, htmlForSes, tagEmailLinks, utmTagsFor } from './helpers/ema
 import { plainTextFromHtml } from './helpers/email-text'
 import { escapeHtml } from './helpers/escape-html'
 import { mailDevTransport, mailDevWebUrl } from './helpers/maildev'
-import { SES_EMAIL_STATUS_TAG, SES_SENSITIVE_TAG } from './helpers/ses'
+import { SES_EMAIL_STATUS_TAG, SES_MESSAGE_ID_TAG, SES_SENSITIVE_TAG } from './helpers/ses'
 import {
     parseAddressList as parseMailboxList,
     quoteMailbox,
@@ -78,6 +78,7 @@ import {
 } from './in-flight-registry'
 import { MessageAssetsService } from './message-assets.service'
 import { MESSAGE_MAX_BYTES, estimateMessageBytes } from './message-estimate'
+import { messageIdOf } from './message-id'
 import {
     PreferencesTokenSource,
     RecipientTokensService,
@@ -322,7 +323,7 @@ function notSentError(outcome: SesSendOutcomeOf<'not_sent'>): Error {
             return new SESThrottleError(outcome.errorName, pickThrottleRetryDelayMs(), outcome.message)
         case 'before_deadline':
             return new EmailSendDeadlineError(outcome.cause)
-        case 'before_connect':
+        case 'never_reached_ses':
             return new SesNotReachedError(outcome.message)
     }
 }
@@ -565,6 +566,7 @@ export interface EmailServiceConfig {
     workflowRunLinkTagTeams?: string
     templateTagsTeams?: string
     textPartTeams?: string
+    sesOneAttemptTeams?: string
     attachmentSendDeadlineMs?: number
     ownershipCheckTimeoutMs?: number
 }
@@ -676,6 +678,7 @@ export class EmailService {
     private stillOwnsJob: JobOwnershipCheck = () => Promise.resolve(true)
     private templateTagsTeams: ValueMatcher<number>
     private textPartTeams: ValueMatcher<number>
+    private sesOneAttemptTeams: ValueMatcher<number>
 
     constructor(
         private sesConfig: EmailServiceConfig,
@@ -705,6 +708,7 @@ export class EmailService {
         this.workflowRunLinkTagTeams = buildIntegerMatcher(this.sesConfig.workflowRunLinkTagTeams, true)
         this.templateTagsTeams = buildIntegerMatcher(this.sesConfig.templateTagsTeams, true)
         this.textPartTeams = buildIntegerMatcher(this.sesConfig.textPartTeams, true)
+        this.sesOneAttemptTeams = buildIntegerMatcher(this.sesConfig.sesOneAttemptTeams, true)
     }
 
     private textPart(params: CyclotronInvocationQueueParametersEmailType, teamId: number): string {
@@ -777,6 +781,7 @@ export class EmailService {
             logger.warn('Workflow run link tag lookup failed - sending without the tag', {
                 teamId: invocation.teamId,
                 functionId: invocation.functionId,
+                messageId: messageIdOf(invocation),
                 error: error instanceof Error ? error.message : String(error),
             })
             return untagged
@@ -1014,7 +1019,7 @@ export class EmailService {
                 )
             }
         } catch (error) {
-            if (error instanceof SESThrottleError) {
+            if (error instanceof SESThrottleError && !isTest) {
                 // Treat as a transient delivery delay — reschedule rather than fail
                 // the job. Our local bucket is the primary throttle; this path
                 // catches the cases where SES disagrees with our estimate.
@@ -1124,10 +1129,11 @@ export class EmailService {
             if (this.emailStatusService && isTransactionalEmailSend(invocation)) {
                 this.emailStatusService.queue({
                     teamId: invocation.teamId,
-                    messageId: invocation.id,
+                    messageId: messageIdOf(invocation),
                     status: success ? 'sent' : 'failed',
                     reason: success ? sentStatusReason(invocation, trackingEnabled) : failureReason,
                     sendingDomain,
+                    providerMessageId: messageId,
                     messageCreatedAt: messageCreatedAtOf(invocation.state.globals.event),
                 })
             }
@@ -1195,6 +1201,7 @@ export class EmailService {
             if (suspensionCause) {
                 logger.warn('Skipping email send for a suspended team', {
                     teamId: invocation.teamId,
+                    messageId: messageIdOf(invocation),
                     cause: suspensionCause,
                 })
                 return {
@@ -1375,6 +1382,7 @@ export class EmailService {
                 functionId: invocation.functionId,
                 actionId: invocation.state.actionId,
                 invocationId: invocation.id,
+                messageId: messageIdOf(invocation),
                 error: error instanceof Error ? error.message : String(error),
             })
             addLog('warn', 'Could not read the engagement setting, so no engagement event was recorded for this email.')
@@ -1463,6 +1471,7 @@ export class EmailService {
                     : 'Team email sending cap would have delayed this send',
                 {
                     teamId: invocation.teamId,
+                    messageId: messageIdOf(invocation),
                     tier,
                     bucket: 'day',
                     cap: bucket.label,
@@ -1527,6 +1536,7 @@ export class EmailService {
             logger.warn('Email tracking consent lookup failed - sending untracked', {
                 teamId: invocation.teamId,
                 functionId: invocation.functionId,
+                messageId: messageIdOf(invocation),
                 error: error instanceof Error ? error.message : String(error),
             })
             return false
@@ -1766,6 +1776,7 @@ export class EmailService {
             // environments where the configuration set isn't yet emitting original headers.
             EmailTags: [
                 { Name: 'ph_id', Value: shortTrackingCode },
+                { Name: SES_MESSAGE_ID_TAG, Value: messageIdOf(result.invocation) },
                 ...(isSensitiveMessage(result.invocation) ? [{ Name: SES_SENSITIVE_TAG, Value: 'true' }] : []),
                 ...(!isTest && isTransactionalEmailSend(result.invocation)
                     ? [
@@ -1854,7 +1865,9 @@ export class EmailService {
         }
 
         const outcome = await this.sesTransport.send(
-            deadline ? { email: sendEmailParams, files, deadline } : { email: sendEmailParams }
+            deadline
+                ? { email: sendEmailParams, files, deadline }
+                : { email: sendEmailParams, oneAttempt: this.sesOneAttemptTeams(result.invocation.teamId) }
         )
         return messageIdOrSendError(outcome, from.email)
     }

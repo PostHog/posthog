@@ -26,6 +26,7 @@ from products.workflows.backend.facade.enums import (
     WorkflowImportStatus,
 )
 from products.workflows.backend.facade.workflow_imports import import_for_workflow
+from products.workflows.backend.presentation.views.storable import storable
 from products.workflows.backend.presentation.views.workflow_import_drafts import import_campaigns
 
 MAX_CAMPAIGNS_PER_IMPORT = 50
@@ -82,6 +83,8 @@ class CustomerioSegmentSerializer(serializers.Serializer):
     type = serializers.CharField(help_text="The segment's type: `dynamic`, or `static` for a hand-made list.")
     conditions = serializers.JSONField(
         required=False,
+        # Customer.io gives a static segment `conditions: null`.
+        allow_null=True,
         help_text=(
             "The segment's rules: the `conditions` object from `GET /v1/environments/{environment_id}/segments/"
             "{segment_id}`. Never its members. With rules, a real import turns a dynamic segment the automations "
@@ -90,6 +93,8 @@ class CustomerioSegmentSerializer(serializers.Serializer):
     )
 
     def validate_conditions(self, value: Any) -> Any:
+        if value is None:
+            return None
         if not isinstance(value, dict):
             raise serializers.ValidationError("Pass the segment's `conditions` object.")
         if len(json.dumps(value)) > MAX_SEGMENT_CONDITIONS_BYTES:
@@ -258,7 +263,7 @@ class WorkflowImportViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         ),
     )
     def create(self, request: ValidatedRequest, **kwargs: Any) -> Response:
-        data = request.validated_data
+        data = storable(dict(request.validated_data))
         user = cast(User, request.user)
         options = ImportOptions(
             snippets=dict(data["snippets"]),
