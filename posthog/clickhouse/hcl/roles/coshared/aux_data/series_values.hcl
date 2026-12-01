@@ -1,7 +1,9 @@
 # The read table for stored series values, whose storage is sharded_series_values_preaggregated
-# on the aux cluster. The events role composes it as well as aux and data, because a Trends query
-# for a project on the events cluster runs there and reads stored values in the same query.
-# roles/auxiliary/shared extends the abstract, so an aux node composes this layer first.
+# on the aux cluster. The aux and data stacks compose this file with the rest of aux_data. The
+# events stack composes this file alone, because a Trends query for a project on the events
+# cluster runs there and reads stored values in the same query. It stays inside aux_data so that
+# posthog-cloud-infra, which vendors aux_data for its aux stacks, keeps the abstract that
+# roles/auxiliary/shared extends.
 database "posthog" {
   table "_series_values_preaggregated_columns" {
     abstract = true
