@@ -11455,6 +11455,22 @@ class AssistantTrendsActionsNode(BaseModel):
     )
     math_property: str | None = None
     math_property_type: str | None = None
+    math_trim_lower_percentile: float | None = Field(
+        default=None,
+        description=(
+            "Lowest percentile from 0 to 100 kept by the `trimmed_mean` and"
+            " `trimmed_mean_count_per_actor` math types. Values below it are dropped"
+            " before averaging."
+        ),
+    )
+    math_trim_upper_percentile: float | None = Field(
+        default=None,
+        description=(
+            "Highest percentile from 0 to 100 kept by the `trimmed_mean` and"
+            " `trimmed_mean_count_per_actor` math types. Values above it are dropped"
+            " before averaging."
+        ),
+    )
     name: str = Field(..., description="Action name from the plan.")
     optionalInFunnel: bool | None = None
     properties: (
@@ -11525,6 +11541,22 @@ class AssistantTrendsEventsNode(BaseModel):
     )
     math_property: str | None = None
     math_property_type: str | None = None
+    math_trim_lower_percentile: float | None = Field(
+        default=None,
+        description=(
+            "Lowest percentile from 0 to 100 kept by the `trimmed_mean` and"
+            " `trimmed_mean_count_per_actor` math types. Values below it are dropped"
+            " before averaging."
+        ),
+    )
+    math_trim_upper_percentile: float | None = Field(
+        default=None,
+        description=(
+            "Highest percentile from 0 to 100 kept by the `trimmed_mean` and"
+            " `trimmed_mean_count_per_actor` math types. Values above it are dropped"
+            " before averaging."
+        ),
+    )
     name: str | None = None
     optionalInFunnel: bool | None = None
     properties: (
@@ -32461,6 +32493,22 @@ class ConversionGoalFilter1(BaseModel):
     math_property: str | None = None
     math_property_revenue_currency: RevenueCurrencyPropertyConfig | None = None
     math_property_type: str | None = None
+    math_trim_lower_percentile: float | None = Field(
+        default=None,
+        description=(
+            "Lowest percentile from 0 to 100 kept by the `trimmed_mean` and"
+            " `trimmed_mean_count_per_actor` math types. Values below it are dropped"
+            " before averaging."
+        ),
+    )
+    math_trim_upper_percentile: float | None = Field(
+        default=None,
+        description=(
+            "Highest percentile from 0 to 100 kept by the `trimmed_mean` and"
+            " `trimmed_mean_count_per_actor` math types. Values above it are dropped"
+            " before averaging."
+        ),
+    )
     name: str | None = None
     optionalInFunnel: bool | None = None
     orderBy: list[str] | None = Field(default=None, description="Columns to order by")
@@ -32544,6 +32592,22 @@ class ConversionGoalFilter2(BaseModel):
     math_property: str | None = None
     math_property_revenue_currency: RevenueCurrencyPropertyConfig | None = None
     math_property_type: str | None = None
+    math_trim_lower_percentile: float | None = Field(
+        default=None,
+        description=(
+            "Lowest percentile from 0 to 100 kept by the `trimmed_mean` and"
+            " `trimmed_mean_count_per_actor` math types. Values below it are dropped"
+            " before averaging."
+        ),
+    )
+    math_trim_upper_percentile: float | None = Field(
+        default=None,
+        description=(
+            "Highest percentile from 0 to 100 kept by the `trimmed_mean` and"
+            " `trimmed_mean_count_per_actor` math types. Values above it are dropped"
+            " before averaging."
+        ),
+    )
     name: str | None = None
     optionalInFunnel: bool | None = None
     properties: list[AnyPropertyFilterDiscriminated] | None = Field(
@@ -32629,6 +32693,22 @@ class ConversionGoalFilter3(BaseModel):
     math_property: str | None = None
     math_property_revenue_currency: RevenueCurrencyPropertyConfig | None = None
     math_property_type: str | None = None
+    math_trim_lower_percentile: float | None = Field(
+        default=None,
+        description=(
+            "Lowest percentile from 0 to 100 kept by the `trimmed_mean` and"
+            " `trimmed_mean_count_per_actor` math types. Values below it are dropped"
+            " before averaging."
+        ),
+    )
+    math_trim_upper_percentile: float | None = Field(
+        default=None,
+        description=(
+            "Highest percentile from 0 to 100 kept by the `trimmed_mean` and"
+            " `trimmed_mean_count_per_actor` math types. Values above it are dropped"
+            " before averaging."
+        ),
+    )
     name: str | None = None
     optionalInFunnel: bool | None = None
     properties: list[AnyPropertyFilterDiscriminated] | None = Field(
@@ -32849,6 +32929,22 @@ class DataWarehouseNode(BaseModel):
     math_property: str | None = None
     math_property_revenue_currency: RevenueCurrencyPropertyConfig | None = None
     math_property_type: str | None = None
+    math_trim_lower_percentile: float | None = Field(
+        default=None,
+        description=(
+            "Lowest percentile from 0 to 100 kept by the `trimmed_mean` and"
+            " `trimmed_mean_count_per_actor` math types. Values below it are dropped"
+            " before averaging."
+        ),
+    )
+    math_trim_upper_percentile: float | None = Field(
+        default=None,
+        description=(
+            "Highest percentile from 0 to 100 kept by the `trimmed_mean` and"
+            " `trimmed_mean_count_per_actor` math types. Values above it are dropped"
+            " before averaging."
+        ),
+    )
     name: str | None = None
     optionalInFunnel: bool | None = None
     properties: list[AnyPropertyFilterDiscriminated] | None = Field(
@@ -33016,6 +33112,22 @@ class EntityNode(BaseModel):
     math_property: str | None = None
     math_property_revenue_currency: RevenueCurrencyPropertyConfig | None = None
     math_property_type: str | None = None
+    math_trim_lower_percentile: float | None = Field(
+        default=None,
+        description=(
+            "Lowest percentile from 0 to 100 kept by the `trimmed_mean` and"
+            " `trimmed_mean_count_per_actor` math types. Values below it are dropped"
+            " before averaging."
+        ),
+    )
+    math_trim_upper_percentile: float | None = Field(
+        default=None,
+        description=(
+            "Highest percentile from 0 to 100 kept by the `trimmed_mean` and"
+            " `trimmed_mean_count_per_actor` math types. Values above it are dropped"
+            " before averaging."
+        ),
+    )
     name: str | None = None
     optionalInFunnel: bool | None = None
     properties: list[AnyPropertyFilterDiscriminated] | None = Field(
@@ -33217,6 +33329,22 @@ class EventsNode(BaseModel):
     math_property: str | None = None
     math_property_revenue_currency: RevenueCurrencyPropertyConfig | None = None
     math_property_type: str | None = None
+    math_trim_lower_percentile: float | None = Field(
+        default=None,
+        description=(
+            "Lowest percentile from 0 to 100 kept by the `trimmed_mean` and"
+            " `trimmed_mean_count_per_actor` math types. Values below it are dropped"
+            " before averaging."
+        ),
+    )
+    math_trim_upper_percentile: float | None = Field(
+        default=None,
+        description=(
+            "Highest percentile from 0 to 100 kept by the `trimmed_mean` and"
+            " `trimmed_mean_count_per_actor` math types. Values above it are dropped"
+            " before averaging."
+        ),
+    )
     name: str | None = None
     optionalInFunnel: bool | None = None
     orderBy: list[str] | None = Field(default=None, description="Columns to order by")
@@ -33327,6 +33455,22 @@ class ExperimentDataWarehouseNode(BaseModel):
     math_property: str | None = None
     math_property_revenue_currency: RevenueCurrencyPropertyConfig | None = None
     math_property_type: str | None = None
+    math_trim_lower_percentile: float | None = Field(
+        default=None,
+        description=(
+            "Lowest percentile from 0 to 100 kept by the `trimmed_mean` and"
+            " `trimmed_mean_count_per_actor` math types. Values below it are dropped"
+            " before averaging."
+        ),
+    )
+    math_trim_upper_percentile: float | None = Field(
+        default=None,
+        description=(
+            "Highest percentile from 0 to 100 kept by the `trimmed_mean` and"
+            " `trimmed_mean_count_per_actor` math types. Values above it are dropped"
+            " before averaging."
+        ),
+    )
     name: str | None = None
     optionalInFunnel: bool | None = None
     properties: list[AnyPropertyFilterDiscriminated] | None = Field(
@@ -33532,6 +33676,22 @@ class FunnelExclusionActionsNode(BaseModel):
     math_property: str | None = None
     math_property_revenue_currency: RevenueCurrencyPropertyConfig | None = None
     math_property_type: str | None = None
+    math_trim_lower_percentile: float | None = Field(
+        default=None,
+        description=(
+            "Lowest percentile from 0 to 100 kept by the `trimmed_mean` and"
+            " `trimmed_mean_count_per_actor` math types. Values below it are dropped"
+            " before averaging."
+        ),
+    )
+    math_trim_upper_percentile: float | None = Field(
+        default=None,
+        description=(
+            "Highest percentile from 0 to 100 kept by the `trimmed_mean` and"
+            " `trimmed_mean_count_per_actor` math types. Values above it are dropped"
+            " before averaging."
+        ),
+    )
     name: str | None = None
     optionalInFunnel: bool | None = None
     properties: list[AnyPropertyFilterDiscriminated] | None = Field(
@@ -33579,6 +33739,22 @@ class FunnelExclusionEventsNode(BaseModel):
     math_property: str | None = None
     math_property_revenue_currency: RevenueCurrencyPropertyConfig | None = None
     math_property_type: str | None = None
+    math_trim_lower_percentile: float | None = Field(
+        default=None,
+        description=(
+            "Lowest percentile from 0 to 100 kept by the `trimmed_mean` and"
+            " `trimmed_mean_count_per_actor` math types. Values below it are dropped"
+            " before averaging."
+        ),
+    )
+    math_trim_upper_percentile: float | None = Field(
+        default=None,
+        description=(
+            "Highest percentile from 0 to 100 kept by the `trimmed_mean` and"
+            " `trimmed_mean_count_per_actor` math types. Values above it are dropped"
+            " before averaging."
+        ),
+    )
     name: str | None = None
     optionalInFunnel: bool | None = None
     orderBy: list[str] | None = Field(default=None, description="Columns to order by")
@@ -33627,6 +33803,22 @@ class FunnelsDataWarehouseNode(BaseModel):
     math_property: str | None = None
     math_property_revenue_currency: RevenueCurrencyPropertyConfig | None = None
     math_property_type: str | None = None
+    math_trim_lower_percentile: float | None = Field(
+        default=None,
+        description=(
+            "Lowest percentile from 0 to 100 kept by the `trimmed_mean` and"
+            " `trimmed_mean_count_per_actor` math types. Values below it are dropped"
+            " before averaging."
+        ),
+    )
+    math_trim_upper_percentile: float | None = Field(
+        default=None,
+        description=(
+            "Highest percentile from 0 to 100 kept by the `trimmed_mean` and"
+            " `trimmed_mean_count_per_actor` math types. Values above it are dropped"
+            " before averaging."
+        ),
+    )
     name: str | None = None
     optionalInFunnel: bool | None = None
     properties: list[AnyPropertyFilterDiscriminated] | None = Field(
@@ -33863,6 +34055,22 @@ class LifecycleDataWarehouseNode(BaseModel):
     math_property: str | None = None
     math_property_revenue_currency: RevenueCurrencyPropertyConfig | None = None
     math_property_type: str | None = None
+    math_trim_lower_percentile: float | None = Field(
+        default=None,
+        description=(
+            "Lowest percentile from 0 to 100 kept by the `trimmed_mean` and"
+            " `trimmed_mean_count_per_actor` math types. Values below it are dropped"
+            " before averaging."
+        ),
+    )
+    math_trim_upper_percentile: float | None = Field(
+        default=None,
+        description=(
+            "Highest percentile from 0 to 100 kept by the `trimmed_mean` and"
+            " `trimmed_mean_count_per_actor` math types. Values above it are dropped"
+            " before averaging."
+        ),
+    )
     name: str | None = None
     optionalInFunnel: bool | None = None
     properties: list[AnyPropertyFilterDiscriminated] | None = Field(
@@ -36149,6 +36357,22 @@ class ActionsNode(BaseModel):
     math_property: str | None = None
     math_property_revenue_currency: RevenueCurrencyPropertyConfig | None = None
     math_property_type: str | None = None
+    math_trim_lower_percentile: float | None = Field(
+        default=None,
+        description=(
+            "Lowest percentile from 0 to 100 kept by the `trimmed_mean` and"
+            " `trimmed_mean_count_per_actor` math types. Values below it are dropped"
+            " before averaging."
+        ),
+    )
+    math_trim_upper_percentile: float | None = Field(
+        default=None,
+        description=(
+            "Highest percentile from 0 to 100 kept by the `trimmed_mean` and"
+            " `trimmed_mean_count_per_actor` math types. Values above it are dropped"
+            " before averaging."
+        ),
+    )
     name: str | None = None
     optionalInFunnel: bool | None = None
     properties: list[AnyPropertyFilterDiscriminated] | None = Field(
@@ -37761,6 +37985,22 @@ class GroupNode(BaseModel):
     math_property: str | None = None
     math_property_revenue_currency: RevenueCurrencyPropertyConfig | None = None
     math_property_type: str | None = None
+    math_trim_lower_percentile: float | None = Field(
+        default=None,
+        description=(
+            "Lowest percentile from 0 to 100 kept by the `trimmed_mean` and"
+            " `trimmed_mean_count_per_actor` math types. Values below it are dropped"
+            " before averaging."
+        ),
+    )
+    math_trim_upper_percentile: float | None = Field(
+        default=None,
+        description=(
+            "Highest percentile from 0 to 100 kept by the `trimmed_mean` and"
+            " `trimmed_mean_count_per_actor` math types. Values above it are dropped"
+            " before averaging."
+        ),
+    )
     name: str | None = None
     nodes: list[EventsNode | ActionsNode | DataWarehouseNode] = Field(
         ..., description="Entities to combine in this group"

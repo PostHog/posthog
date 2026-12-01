@@ -35,6 +35,8 @@ export interface SeriesMathUpdate {
     math_property_type?: string
     math_hogql?: string
     math_percentile?: number
+    math_trim_lower_percentile?: number
+    math_trim_upper_percentile?: number
     math_group_type_index?: number
 }
 
@@ -89,6 +91,8 @@ function dropStaleMath(node: Record<string, any>): void {
     if (node.math && PROPERTY_VALUE_MATHS.has(node.math)) {
         node.math = undefined
         node.math_percentile = undefined
+        node.math_trim_lower_percentile = undefined
+        node.math_trim_upper_percentile = undefined
     }
     node.math_property = undefined
     node.math_property_type = undefined

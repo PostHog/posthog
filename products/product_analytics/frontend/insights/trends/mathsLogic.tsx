@@ -360,6 +360,20 @@ export const PROPERTY_MATH_DEFINITIONS: Record<PropertyMathType, MathDefinition>
         ),
         category: MathCategory.PropertyValue,
     },
+    [PropertyMathType.TrimmedMean]: {
+        name: 'Trimmed mean',
+        shortName: 'trimmed mean',
+        description: (
+            <>
+                Event property average, after dropping the values below and above the percentiles you choose.
+                <br />
+                <br />
+                For example 10 events captured with property <code>amount</code> equal to 1, 2, 2, 3, 3, 3, 4, 4, 5 and
+                200, result in 3.25 when keeping the 10th to 90th percentile, instead of an average of 22.7.
+            </>
+        ),
+        category: MathCategory.PropertyValue,
+    },
 }
 
 export const HOGQL_MATH_DEFINITIONS: Record<HogQLMathType, MathDefinition> = {
@@ -426,10 +440,22 @@ export const COUNT_PER_ACTOR_MATH_DEFINITIONS: Record<CountPerActorMathType, Mat
         description: <>Event count per actor at a percentile you choose, from 0 to 100.</>,
         category: MathCategory.EventCountPerActor,
     },
+    [CountPerActorMathType.TrimmedMean]: {
+        name: 'Trimmed mean',
+        shortName: 'trimmed mean',
+        description: (
+            <>Event count per actor average, after dropping the actors below and above the percentiles you choose.</>
+        ),
+        category: MathCategory.EventCountPerActor,
+    },
 }
 
 /** The percentile a custom percentile series starts at, before the user enters their own. */
 export const DEFAULT_CUSTOM_PERCENTILE = 80
+
+/** The percentile range a trimmed mean series starts with, before the user enters their own. */
+export const DEFAULT_TRIM_LOWER_PERCENTILE = 5
+export const DEFAULT_TRIM_UPPER_PERCENTILE = 95
 
 /** Deserialize a math selector value.
  *

@@ -24,7 +24,7 @@ import {
 import { SortableDragIcon } from 'lib/lemon-ui/icons'
 import { LemonDropdown } from 'lib/lemon-ui/LemonDropdown'
 import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
-import { isCustomPercentileMath } from 'lib/utils/mathSettings'
+import { isCustomPercentileMath, isTrimmedMeanMath } from 'lib/utils/mathSettings'
 import { teamLogic } from 'scenes/teamLogic'
 
 import { GroupNode, NodeKind } from '~/queries/schema/schema-general'
@@ -37,6 +37,7 @@ import { taxonomicGroupTypeToSeriesNodeKind } from '../ActionFilterRow/actionFil
 import { CustomPercentileInput } from '../ActionFilterRow/CustomPercentileInput'
 import { getDefaultMathHogQLExpression } from '../ActionFilterRow/mathUtils'
 import { QuillHogQLMathPopover } from '../ActionFilterRow/QuillHogQLMathPopover'
+import { TrimmedMeanRangeInput } from '../ActionFilterRow/TrimmedMeanRangeInput'
 import { MathAvailability } from '../ActionFilterRow/types'
 import { entityFilterLogic } from '../entityFilterLogic'
 import { actionFilterGroupLogic } from './actionFilterGroupLogic'
@@ -113,6 +114,7 @@ export function ActionFilterGroup({
         setMathProperty,
         setMathHogQL,
         setMathPercentile,
+        setTrimmedMeanRange,
         setHogQLDropdownVisible,
     } = useActions(groupLogic)
     const quillSurface = useQuillSurface()
@@ -142,10 +144,12 @@ export function ActionFilterGroup({
 
     const mathCategory = mathDefinitions[node.math || BaseMathType.TotalCount]?.category
     const isCustomPercentile = isCustomPercentileMath(node.math)
+    const isTrimmedMean = isTrimmedMeanMath(node.math)
     const hasSecondaryMathDropdown =
         mathCategory === MathCategory.PropertyValue ||
         mathCategory === MathCategory.HogQLExpression ||
-        isCustomPercentile
+        isCustomPercentile ||
+        isTrimmedMean
     const showMath = mathAvailability !== MathAvailability.None && mathAvailability !== MathAvailability.FunnelsOnly
 
     const mathSelectorProps = {
@@ -284,6 +288,15 @@ export function ActionFilterGroup({
                                     percentile={node.math_percentile}
                                     index={index}
                                     onChange={(_, percentile) => setMathPercentile(percentile)}
+                                    disabled={disabled || readOnly}
+                                />
+                            )}
+                            {isTrimmedMean && (
+                                <TrimmedMeanRangeInput
+                                    lower={node.math_trim_lower_percentile}
+                                    upper={node.math_trim_upper_percentile}
+                                    index={index}
+                                    onChange={(_, range) => setTrimmedMeanRange(range)}
                                     disabled={disabled || readOnly}
                                 />
                             )}

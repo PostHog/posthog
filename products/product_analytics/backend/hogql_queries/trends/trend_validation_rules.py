@@ -122,6 +122,25 @@ class RequirePercentileForCustomPercentileMath:
                 )
 
 
+class RequireBoundsForTrimmedMeanMath:
+    """Trimmed mean math keeps the values between two percentiles, which must satisfy 0 <= lower < upper <= 100."""
+
+    code = "trimmed_mean_math_requires_bounds"
+
+    def validate(self, context: QueryValidationContext[TrendsQuery]) -> None:
+        for series in context.query.series:
+            if series.math not in (PropertyMathType.TRIMMED_MEAN, CountPerActorMathType.TRIMMED_MEAN_COUNT_PER_ACTOR):
+                continue
+            lower = series.math_trim_lower_percentile
+            upper = series.math_trim_upper_percentile
+            if lower is None or upper is None or not 0 <= lower < upper <= 100:
+                raise ValidationError(
+                    "Trimmed mean needs a lower and an upper percentile between 0 and 100, "
+                    "with the lower one below the upper one.",
+                    code=self.code,
+                )
+
+
 class DisallowDaysOfWeekWithSmoothing:
     """Smoothing averages over the full date axis, where days excluded by daysOfWeek are structural zeros."""
 

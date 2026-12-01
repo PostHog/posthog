@@ -143,6 +143,8 @@ class AggregationOperations(DataWarehouseInsightQueryMixin):
                 return self._math_quantile(0.99)
             elif self.series.math == PropertyMathType.CUSTOM_PERCENTILE:
                 return self._math_quantile(self._custom_percentile())
+            elif self.series.math == PropertyMathType.TRIMMED_MEAN:
+                return self._math_trimmed_mean()
 
         return parse_expr("count()")  # All "count per actor" get replaced during query orchestration
 
@@ -220,6 +222,7 @@ class AggregationOperations(DataWarehouseInsightQueryMixin):
             "p95_count_per_actor",
             "p99_count_per_actor",
             CountPerActorMathType.CUSTOM_PERCENTILE_COUNT_PER_ACTOR,
+            CountPerActorMathType.TRIMMED_MEAN_COUNT_PER_ACTOR,
         ]
 
     def is_active_users_math(self):
@@ -411,6 +414,57 @@ class AggregationOperations(DataWarehouseInsightQueryMixin):
             raise ValueError(f"The {self.series.math} math type needs a math_percentile between 0 and 100.")
         return percentile / 100
 
+    def _trimmed_mean_trims(self) -> tuple[float, float]:
+        """The shares of values to drop from the bottom and from the top, from the series' kept percentile range."""
+        lower = self.series.math_trim_lower_percentile
+        upper = self.series.math_trim_upper_percentile
+        if lower is None or upper is None or not 0 <= lower < upper <= 100:
+            raise ValueError(
+                f"The {self.series.math} math type needs math_trim_lower_percentile and math_trim_upper_percentile, "
+                "with 0 <= lower < upper <= 100."
+            )
+        # Subtract before dividing, so that e.g. 90 gives exactly 0.1 rather than 0.09999999999999998
+        return lower / 100, (100 - upper) / 100
+
+    def _math_trimmed_mean(self, override_chain: Optional[list[str | int]] = None) -> ast.Expr:
+        lower_trim, upper_trim = self._trimmed_mean_trims()
+        chain = override_chain or self._get_math_chain()
+
+        # Apply math_multiplier if present
+        field_expr: ast.Expr = ast.Field(chain=chain)
+        if hasattr(self.series, "math_multiplier") and self.series.math_multiplier is not None:
+            field_expr = ast.ArithmeticOperation(
+                left=field_expr,
+                right=ast.Constant(value=self.series.math_multiplier),
+                op=ast.ArithmeticOperationOp.Mult,
+            )
+
+        # Sort the values, drop the given share from each end and average what's left. groupArray skips nulls, so
+        # values that aren't numbers don't count towards the total. With no values we fall back to 0, like the
+        # other property math, because arrayAvg of an empty array is NaN.
+        return parse_expr(
+            """
+            if(
+                empty(groupArray(toFloat({field}))),
+                0,
+                arrayAvg(arraySlice(
+                    arraySort(groupArray(toFloat({field}))),
+                    toInt(floor(length(groupArray(toFloat({field}))) * {lower_trim})) + 1,
+                    toInt(
+                        length(groupArray(toFloat({field})))
+                        - floor(length(groupArray(toFloat({field}))) * {lower_trim})
+                        - floor(length(groupArray(toFloat({field}))) * {upper_trim})
+                    )
+                ))
+            )
+            """,
+            placeholders={
+                "field": field_expr,
+                "lower_trim": ast.Constant(value=lower_trim),
+                "upper_trim": ast.Constant(value=upper_trim),
+            },
+        )
+
     def _math_quantile(self, percentile: float, override_chain: Optional[list[str | int]] = None) -> ast.Call:
         chain = override_chain or self._get_math_chain()
 
@@ -525,6 +579,8 @@ class AggregationOperations(DataWarehouseInsightQueryMixin):
                 math_func = self._math_quantile(0.99, ["total"])
             elif self.series.math == CountPerActorMathType.CUSTOM_PERCENTILE_COUNT_PER_ACTOR:
                 math_func = self._math_quantile(self._custom_percentile(), ["total"])
+            elif self.series.math == CountPerActorMathType.TRIMMED_MEAN_COUNT_PER_ACTOR:
+                math_func = self._math_trimmed_mean(["total"])
             else:
                 raise NotImplementedError()
 

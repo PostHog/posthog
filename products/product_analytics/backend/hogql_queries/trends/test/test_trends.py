@@ -3740,6 +3740,55 @@ class TestTrends(ClickhouseTestMixin, APIBaseTest):
 
         assert custom_response[0]["data"] == fixed_response[0]["data"]
 
+    @parameterized.expand(
+        [
+            # 1, 2, 2, 3, 3, 3, 4, 4, 5 and 200: dropping one value from each end leaves 2, 2, 3, 3, 3, 4, 4, 5
+            ("drops_outliers", [1, 2, 2, 3, 3, 3, 4, 4, 5, 200], 10, 90, 3.25),
+            ("full_range_is_the_average", [1, 2, 2, 3, 3, 3, 4, 4, 5, 200], 0, 100, 22.7),
+            # Too few values for 5% of them to make up a whole value, so nothing is dropped
+            ("small_trim_keeps_everything", [1, 2, 2, 3, 3, 3, 4, 4, 5, 200], 5, 95, 22.7),
+            ("uneven_range", [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], 20, 90, 6),
+        ]
+    )
+    def test_trimmed_mean_filtering(self, _name, values, lower, upper, expected_value):
+        sign_up_action = self._create_maths_events(values)
+
+        series_kwargs = {
+            "math": PropertyMathType.TRIMMED_MEAN,
+            "math_property": "some_number",
+            "math_trim_lower_percentile": lower,
+            "math_trim_upper_percentile": upper,
+        }
+        action_response = self._run_query(
+            TrendsQuery(series=[ActionsNode(id=sign_up_action.id, **series_kwargs)]), self.team
+        )
+        event_response = self._run_query(TrendsQuery(series=[EventsNode(event="sign up", **series_kwargs)]), self.team)
+
+        self.assertAlmostEqual(action_response[0]["data"][-1], expected_value)
+        self.assertEntityResponseEqual(action_response, event_response)
+
+    def test_trends_count_per_user_trimmed_mean(self):
+        self._create_event_count_per_actor_events()
+
+        def run(**series_kwargs):
+            return self._run_query(
+                TrendsQuery(
+                    dateRange=DateRange(date_from="2020-01-01", date_to="2020-01-07"),
+                    series=[EventsNode(event="viewed video", name="viewed video", **series_kwargs)],
+                ),
+                self.team,
+            )
+
+        full_range_response = run(
+            math=CountPerActorMathType.TRIMMED_MEAN_COUNT_PER_ACTOR,
+            math_trim_lower_percentile=0,
+            math_trim_upper_percentile=100,
+        )
+        average_response = run(math=CountPerActorMathType.AVG_COUNT_PER_ACTOR)
+
+        # Keeping every actor is the plain average per actor
+        assert full_range_response[0]["data"] == average_response[0]["data"]
+
     @also_test_with_materialized_columns(["some_number"])
     def test_avg_filtering_non_number_resiliency(self):
         sign_up_action, person = self._create_events()

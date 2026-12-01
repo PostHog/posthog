@@ -103,6 +103,8 @@ def test_all_cases_return(
         [CountPerActorMathType.P99_COUNT_PER_ACTOR, True],
         [PropertyMathType.CUSTOM_PERCENTILE, False],
         [CountPerActorMathType.CUSTOM_PERCENTILE_COUNT_PER_ACTOR, True],
+        [PropertyMathType.TRIMMED_MEAN, False],
+        [CountPerActorMathType.TRIMMED_MEAN_COUNT_PER_ACTOR, True],
         ["hogql", False],
     ],
 )
@@ -169,6 +171,62 @@ def test_custom_percentile_rejects_missing_or_out_of_range_percentile(math_perce
     agg_ops = AggregationOperations(team, series, ChartDisplayType.ACTIONS_LINE_GRAPH, query_date_range, False)
 
     with pytest.raises(ValueError, match="math_percentile between 0 and 100"):
+        agg_ops.select_aggregation()
+
+
+@pytest.mark.parametrize(
+    "lower,upper,expected_lower_trim,expected_upper_trim",
+    [
+        [5, 95, 0.05, 0.05],
+        [10, 90, 0.1, 0.1],
+        [0, 100, 0.0, 0.0],
+        [25, 99, 0.25, 0.01],
+    ],
+)
+def test_trimmed_mean_trims_from_percentile_range(
+    lower: float, upper: float, expected_lower_trim: float, expected_upper_trim: float
+):
+    team = Team()
+    series = EventsNode(
+        event="$pageview",
+        math=PropertyMathType.TRIMMED_MEAN,
+        math_property="$browser",
+        math_trim_lower_percentile=lower,
+        math_trim_upper_percentile=upper,
+    )
+    query_date_range = QueryDateRange(date_range=None, interval=None, now=datetime.now(), team=team)
+
+    agg_ops = AggregationOperations(team, series, ChartDisplayType.ACTIONS_LINE_GRAPH, query_date_range, False)
+
+    assert agg_ops._trimmed_mean_trims() == (expected_lower_trim, expected_upper_trim)
+    assert isinstance(agg_ops.select_aggregation(), ast.Call)
+
+
+@pytest.mark.parametrize(
+    "lower,upper",
+    [
+        [None, 95],
+        [5, None],
+        [95, 5],
+        [50, 50],
+        [-1, 95],
+        [5, 101],
+    ],
+)
+def test_trimmed_mean_rejects_invalid_percentile_range(lower: float | None, upper: float | None):
+    team = Team()
+    series = EventsNode(
+        event="$pageview",
+        math=PropertyMathType.TRIMMED_MEAN,
+        math_property="$browser",
+        math_trim_lower_percentile=lower,
+        math_trim_upper_percentile=upper,
+    )
+    query_date_range = QueryDateRange(date_range=None, interval=None, now=datetime.now(), team=team)
+
+    agg_ops = AggregationOperations(team, series, ChartDisplayType.ACTIONS_LINE_GRAPH, query_date_range, False)
+
+    with pytest.raises(ValueError, match="math_trim_lower_percentile and math_trim_upper_percentile"):
         agg_ops.select_aggregation()
 
 
@@ -339,6 +397,7 @@ def test_actor_id_returns_correct_field(
         [PropertyMathType.P95, True, True],
         [PropertyMathType.P99, True, True],
         [PropertyMathType.CUSTOM_PERCENTILE, True, True],
+        [PropertyMathType.TRIMMED_MEAN, True, True],
         [PropertyMathType.SUM, True, False],
         [PropertyMathType.AVG, True, False],
         [PropertyMathType.MIN, True, False],

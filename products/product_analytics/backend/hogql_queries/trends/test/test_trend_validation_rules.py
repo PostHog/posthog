@@ -455,6 +455,75 @@ class TestRequirePercentileForCustomPercentileMath(BaseTest):
         self.assertEqual(context.exception.get_codes(), ["custom_percentile_math_requires_percentile"])
 
 
+class TestRequireBoundsForTrimmedMeanMath(BaseTest):
+    @parameterized.expand(
+        [
+            ("property_math", PropertyMathType.TRIMMED_MEAN, "price", 5, 95),
+            ("property_math_full_range", PropertyMathType.TRIMMED_MEAN, "price", 0, 100),
+            ("property_math_uneven_range", PropertyMathType.TRIMMED_MEAN, "price", 10, 99.5),
+            ("count_per_actor_math", CountPerActorMathType.TRIMMED_MEAN_COUNT_PER_ACTOR, None, 5, 95),
+            ("other_math_ignores_range", PropertyMathType.AVG, "price", None, None),
+        ]
+    )
+    def test_allows(
+        self,
+        _name: str,
+        math: PropertyMathType | CountPerActorMathType,
+        math_property: str | None,
+        lower: float | None,
+        upper: float | None,
+    ) -> None:
+        query = TrendsQuery(
+            series=[
+                EventsNode(
+                    event="$pageview",
+                    math=math,
+                    math_property=math_property,
+                    math_trim_lower_percentile=lower,
+                    math_trim_upper_percentile=upper,
+                )
+            ]
+        )
+
+        TrendsQueryRunner(query=query, team=self.team).validate()
+
+    @parameterized.expand(
+        [
+            ("missing_lower", PropertyMathType.TRIMMED_MEAN, "price", None, 95),
+            ("missing_upper", PropertyMathType.TRIMMED_MEAN, "price", 5, None),
+            ("lower_above_upper", PropertyMathType.TRIMMED_MEAN, "price", 95, 5),
+            ("lower_equals_upper", PropertyMathType.TRIMMED_MEAN, "price", 50, 50),
+            ("below_range", PropertyMathType.TRIMMED_MEAN, "price", -1, 95),
+            ("above_range", PropertyMathType.TRIMMED_MEAN, "price", 5, 101),
+            ("count_per_actor_missing", CountPerActorMathType.TRIMMED_MEAN_COUNT_PER_ACTOR, None, None, None),
+        ]
+    )
+    def test_rejects(
+        self,
+        _name: str,
+        math: PropertyMathType | CountPerActorMathType,
+        math_property: str | None,
+        lower: float | None,
+        upper: float | None,
+    ) -> None:
+        query = TrendsQuery(
+            series=[
+                EventsNode(
+                    event="$pageview",
+                    math=math,
+                    math_property=math_property,
+                    math_trim_lower_percentile=lower,
+                    math_trim_upper_percentile=upper,
+                )
+            ]
+        )
+
+        with self.assertRaises(ValidationError) as context:
+            TrendsQueryRunner(query=query, team=self.team).validate()
+
+        self.assertEqual(context.exception.get_codes(), ["trimmed_mean_math_requires_bounds"])
+
+
 class TestTrendsQueryRunnerSeriesFanOut(BaseTest):
     def test_runner_rejects_an_expansion_over_the_limit_before_it_expands_the_series(self) -> None:
         query = TrendsQuery(

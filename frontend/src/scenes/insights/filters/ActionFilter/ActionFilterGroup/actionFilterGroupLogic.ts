@@ -3,7 +3,7 @@ import { subscriptions } from 'kea-subscriptions'
 
 import { TaxonomicFilterGroupType } from 'lib/components/TaxonomicFilter/types'
 import { uuid } from 'lib/utils/dom'
-import { isCustomPercentileMath } from 'lib/utils/mathSettings'
+import { isCustomPercentileMath, isTrimmedMeanMath } from 'lib/utils/mathSettings'
 
 import { AnyEntityNode, GroupNode, NodeKind } from '~/queries/schema/schema-general'
 import type { DataWarehouseNode } from '~/queries/schema/schema-general'
@@ -11,12 +11,15 @@ import { AnyPropertyFilter, FilterLogicalOperator } from '~/types'
 
 import {
     DEFAULT_CUSTOM_PERCENTILE,
+    DEFAULT_TRIM_LOWER_PERCENTILE,
+    DEFAULT_TRIM_UPPER_PERCENTILE,
     MathCategory,
     mathTypeToApiValues,
     mathsLogic,
 } from 'products/product_analytics/frontend/insights/trends/mathsLogic'
 import type { MathDefinition } from 'products/product_analytics/frontend/insights/trends/mathsLogic'
 
+import type { TrimmedMeanRange } from '../ActionFilterRow/TrimmedMeanRangeInput'
 import { LocalSeries, SeriesEntityUpdate, entityFilterLogic } from '../entityFilterLogic'
 import { SeriesNode, isGroupSeriesNode, withLatestVersion } from '../seriesNode'
 
@@ -106,6 +109,9 @@ export interface actionFilterGroupLogicActions {
     setMathPercentile: (percentile: number) => {
         percentile: number
     }
+    setTrimmedMeanRange: (range: TrimmedMeanRange) => {
+        range: TrimmedMeanRange
+    }
     setMathProperty: (
         property: string,
         propertyType: TaxonomicFilterGroupType
@@ -173,6 +179,7 @@ export const actionFilterGroupLogic = kea<actionFilterGroupLogicType>([
         setMathProperty: (property: string, propertyType: TaxonomicFilterGroupType) => ({ property, propertyType }),
         setMathHogQL: (hogql: string) => ({ hogql }),
         setMathPercentile: (percentile: number) => ({ percentile }),
+        setTrimmedMeanRange: (range: TrimmedMeanRange) => ({ range }),
         setHogQLDropdownVisible: (visible: boolean) => ({ visible }),
         syncNestedRows: (nodes: AnyEntityNode[]) => ({ nodes }),
     }),
@@ -289,6 +296,12 @@ export const actionFilterGroupLogic = kea<actionFilterGroupLogicType>([
                         math_percentile: isCustomPercentileMath(selectedMath)
                             ? (groupNode.math_percentile ?? DEFAULT_CUSTOM_PERCENTILE)
                             : undefined,
+                        math_trim_lower_percentile: isTrimmedMeanMath(selectedMath)
+                            ? (groupNode.math_trim_lower_percentile ?? DEFAULT_TRIM_LOWER_PERCENTILE)
+                            : undefined,
+                        math_trim_upper_percentile: isTrimmedMeanMath(selectedMath)
+                            ? (groupNode.math_trim_upper_percentile ?? DEFAULT_TRIM_UPPER_PERCENTILE)
+                            : undefined,
                         math_property_type: groupNode.math_property_type,
                     }
                 } else {
@@ -298,6 +311,8 @@ export const actionFilterGroupLogic = kea<actionFilterGroupLogicType>([
                         math_property_type: undefined,
                         math_hogql: undefined,
                         math_percentile: undefined,
+                        math_trim_lower_percentile: undefined,
+                        math_trim_upper_percentile: undefined,
                         math_group_type_index: undefined,
                     }
                 }
@@ -342,6 +357,15 @@ export const actionFilterGroupLogic = kea<actionFilterGroupLogicType>([
                 const mathProps = { math_percentile: percentile }
                 const newNodes = values.nestedNodes.map((f) => ({ ...f, ...mathProps }) as AnyEntityNode)
                 updateGroup(newNodes, { math: groupNode.math, ...mathProps })
+            },
+            setTrimmedMeanRange: ({ range }) => {
+                const groupNode = values.groupNode
+                if (!groupNode) {
+                    return
+                }
+
+                const newNodes = values.nestedNodes.map((f) => ({ ...f, ...range }) as AnyEntityNode)
+                updateGroup(newNodes, { math: groupNode.math, ...range })
             },
         }
     }),

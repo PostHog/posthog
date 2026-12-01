@@ -356,6 +356,65 @@ describe('ActionFilterRow', () => {
                 expect(input).toHaveValue(80)
             })
 
+            it.each([
+                [
+                    'lower',
+                    'math-trim-lower-input-0',
+                    '10',
+                    { math_trim_lower_percentile: 10, math_trim_upper_percentile: 95 },
+                ],
+                [
+                    'upper',
+                    'math-trim-upper-input-0',
+                    '90',
+                    { math_trim_lower_percentile: 5, math_trim_upper_percentile: 90 },
+                ],
+            ])('commits the %s bound of a trimmed mean range', async (_name, testId, typed, expected) => {
+                const node = {
+                    kind: NodeKind.EventsNode,
+                    event: '$pageview',
+                    name: '$pageview',
+                    math: PropertyMathType.TrimmedMean,
+                    math_property: 'price',
+                    math_trim_lower_percentile: 5,
+                    math_trim_upper_percentile: 95,
+                } as SeriesNode
+                const { logic, onChange } = setup([node])
+                renderRow(logic, { node })
+
+                const input = screen.getByTestId(testId)
+                await userEvent.clear(input)
+                await userEvent.type(input, typed)
+                await userEvent.tab()
+
+                await waitFor(() => {
+                    expect(onChange).toHaveBeenCalledWith([
+                        expect.objectContaining({ math: PropertyMathType.TrimmedMean, ...expected }),
+                    ])
+                })
+            })
+
+            it('does not commit a trimmed mean lower bound above the upper bound', async () => {
+                const node = {
+                    kind: NodeKind.EventsNode,
+                    event: '$pageview',
+                    name: '$pageview',
+                    math: CountPerActorMathType.TrimmedMean,
+                    math_trim_lower_percentile: 5,
+                    math_trim_upper_percentile: 95,
+                } as SeriesNode
+                const { logic, onChange } = setup([node])
+                renderRow(logic, { node })
+
+                const input = screen.getByTestId('math-trim-lower-input-0')
+                await userEvent.clear(input)
+                await userEvent.type(input, '96')
+                await userEvent.tab()
+
+                expect(onChange).not.toHaveBeenCalled()
+                expect(input).toHaveValue(5)
+            })
+
             it('does not show the percentile input for fixed percentiles', () => {
                 const node = {
                     kind: NodeKind.EventsNode,
