@@ -65,8 +65,8 @@ tools:
         title: Create clustering job
         description: >
             Create a scheduled AI observability clustering job for the current team. Jobs define the analysis level
-            (trace or generation), event filters that scope included items, and whether the job is enabled.
-            Creating a custom job disables the default job for the same analysis level.
+            (trace or generation), event filters that scope included items, and whether the job is enabled. Creating a
+            custom job disables the default job for the same analysis level.
     llma-clustering-job-delete:
         operation: llm_analytics_clustering_jobs_destroy
         enabled: true
@@ -105,9 +105,9 @@ tools:
         title: List clustering jobs
         description: >
             List all clustering job configurations for the current team (max 10 per team). Each job defines an analysis
-            level (trace or generation) and event filters that scope which items are included in clustering
-            runs. To inspect emitted cluster results, use the exploring LLM clusters skill and query the cluster events
-            with execute-sql.
+            level (trace or generation) and event filters that scope which items are included in clustering runs. To
+            inspect emitted cluster results, use the exploring LLM clusters skill and query the cluster events with
+            execute-sql.
     llma-clustering-job-update:
         operation: llm_analytics_clustering_jobs_partial_update
         enabled: true
