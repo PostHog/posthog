@@ -18041,7 +18041,7 @@ export namespace Schemas {
       /** Earliest workflow-run start on this push. */
       started_at: string;
       /**
-         * Wall-clock CI seconds for this push, from the earliest start to the latest completed end among runs that did CI work. A run that settled in seconds without a failure sets neither end. Null until a run that did CI work completes.
+         * Wall-clock CI seconds for this push, from the earliest start to the latest completed end among runs that did CI work. A skipped run, or one that finishes in seconds without failing, sets neither end. Null until a run that did CI work completes.
          * @nullable
          */
       wall_seconds: number | null;

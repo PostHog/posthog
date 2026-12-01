@@ -291,8 +291,8 @@ class PushCISampleSerializer(DataclassSerializer):
             "started_at": {"help_text": "Earliest workflow-run start on this push."},
             "wall_seconds": {
                 "help_text": "Wall-clock CI seconds for this push, from the earliest start to the latest completed "
-                "end among runs that did CI work. A run that settled in seconds without a failure sets neither "
-                "end. Null until a run that did CI work completes.",
+                "end among runs that did CI work. A skipped run, or one that finishes in seconds without failing, "
+                "sets neither end. Null until a run that did CI work completes.",
                 "allow_null": True,
             },
             "failed": {
