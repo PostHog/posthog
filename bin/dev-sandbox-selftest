@@ -406,6 +406,35 @@ else
     pass "shebang ignores a PATH-planted bash"
 fi
 
+# Global git config that pulls in other files with [include], one of them through a
+# symlink: git must work, the included files stay write-blocked, and an unrelated
+# file next to them stays unreadable. Runs against a throwaway HOME.
+inc_home="$(cd "$(mktemp -d)" && pwd -P)"
+_tmpdirs+=("$inc_home")
+mkdir -p "$inc_home/dotfiles/git" "$inc_home/.config/git"
+printf '[include]\n\tpath = ~/dotfiles/git/gitconfig\n' >"$inc_home/.gitconfig"
+printf '[include]\n\tpath = extra.gitconfig\n\tpath = ~/.config/git/linked.gitconfig\n' >"$inc_home/dotfiles/git/gitconfig"
+printf '[core]\n\tabbrev = 9\n' >"$inc_home/dotfiles/git/extra.gitconfig"
+printf '[user]\n\tname = selftest\n' >"$inc_home/dotfiles/git/linked.gitconfig"
+ln -s "$inc_home/dotfiles/git/linked.gitconfig" "$inc_home/.config/git/linked.gitconfig"
+echo secret >"$inc_home/dotfiles/notes.txt"
+inc_sandbox() { env -u XDG_CONFIG_HOME -u GIT_CONFIG_GLOBAL HOME="$inc_home" $SANDBOX "$1"; }
+inc_out="$(inc_sandbox 'git config --includes --global --get core.abbrev && git config --includes --global --get user.name' 2>&1)"
+if [[ "$inc_out" == $'9\nselftest' ]]; then
+    pass "git reads included global config files"
+else
+    die "git cannot read included global config files: $inc_out"
+fi
+for inc_file in dotfiles/git/gitconfig dotfiles/git/extra.gitconfig dotfiles/git/linked.gitconfig; do
+    inc_sandbox ": >> '$inc_home/$inc_file'" >/dev/null 2>&1
+    report_write_blocked $? "included git config ($inc_file)"
+done
+if inc_sandbox "cat '$inc_home/dotfiles/notes.txt'" >/dev/null 2>&1; then
+    die "file next to an included git config is readable (must stay blocked)"
+else
+    pass "file next to an included git config stays unreadable"
+fi
+
 echo
 if [[ $fail -eq 0 ]]; then
     echo "PASS — all dev-sandbox self-tests passed"

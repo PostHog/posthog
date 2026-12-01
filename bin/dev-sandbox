@@ -94,6 +94,41 @@ for _cfg in "$HOME/.gitconfig" "$HOME/.gitconfig.local" "$HOME/.config/git/confi
     [[ -n "$_resolved" && "$_resolved" != "$_cfg" ]] && gitcfg_targets+=("$_resolved")
 done
 
+# Files pulled in by [include] / [includeIf] get the same treatment: git fails on an
+# unreadable include. Conditions are ignored; depth stops at git's limit of 10. Git
+# only runs on a file that mentions an include, so it never triggers the CLT prompt.
+gitcfg_queue=()
+for _cfg in "$HOME/.gitconfig" "$HOME/.gitconfig.local" "$HOME/.config/git/config"; do
+    [[ -f "$_cfg" ]] && gitcfg_queue+=("$_cfg")
+done
+gitcfg_seen=" "
+gitcfg_depth=0
+while [[ ${#gitcfg_queue[@]} -gt 0 && $gitcfg_depth -lt 10 ]]; do
+    gitcfg_next=()
+    for _cfg in "${gitcfg_queue[@]}"; do
+        /usr/bin/grep -qi 'include' "$_cfg" 2>/dev/null || continue
+        while IFS= read -r -d '' _entry; do
+            _inc="${_entry#*$'\n'}" # --null prints "key\nvalue\0"
+            case "$_inc" in
+                \~/*) _inc="$HOME/${_inc#\~/}" ;;
+                /*) ;;
+                *) _inc="${_cfg%/*}/$_inc" ;; # relative to the including file, as git does
+            esac
+            [[ -f "$_inc" ]] || continue
+            _resolved="$(/usr/bin/readlink -f "$_inc" 2>/dev/null || true)"
+            [[ -n "$_resolved" ]] || continue
+            case "$gitcfg_seen" in *" $_resolved "*) continue ;; esac
+            gitcfg_seen="$gitcfg_seen$_resolved "
+            # git opens the path as written, so a symlinked include needs its link too.
+            [[ "$_inc" != "$_resolved" ]] && gitcfg_targets+=("$_inc")
+            gitcfg_targets+=("$_resolved")
+            gitcfg_next+=("$_inc")
+        done < <(/usr/bin/git config --file "$_cfg" --null --get-regexp '^include(if\..+)?\.path$' 2>/dev/null || true)
+    done
+    gitcfg_queue=(${gitcfg_next[@]+"${gitcfg_next[@]}"})
+    gitcfg_depth=$((gitcfg_depth + 1))
+done
+
 # The profile write-denies the repo's own git config by PROJECT/MAINREPO literal,
 # which reaches neither a worktree's real gitdir (it lives under the MAIN repo, at
 # .git/worktrees/<name>/) nor a checkout whose .git is a symlink, since Seatbelt
