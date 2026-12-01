@@ -26,6 +26,7 @@ from posthog.models.utils import generate_random_token_personal
 from posthog.rate_limit import (
     AEOBrandDetailBurstRateThrottle,
     AEOKeywordReportBurstRateThrottle,
+    AEOLastRunBurstRateThrottle,
     AEOSearchDetailBurstRateThrottle,
     AEOTopicRelabelBurstRateThrottle,
 )
@@ -50,6 +51,7 @@ from products.aeo.backend.models import (
     AEOKeyword,
     AEOPrompt,
     AEOPromptVersion,
+    AEORun,
 )
 from products.aeo.backend.stored_results import bump_data_version_on_commit, stored_result
 from products.aeo.backend.suggestions import SUGGESTION_CACHE_ALIAS
@@ -1071,6 +1073,39 @@ class TestAEOPromptAPI(APIBaseTest):
         assert unknown.status_code == status.HTTP_404_NOT_FOUND
         assert [engine.name for engine in schedule.weekly] == ["claude-no-search"]
         assert "claude-no-search" not in [engine.name for engine in schedule.daily]
+
+    def test_last_run_is_the_latest_run_of_the_team_that_ended(self) -> None:
+        url = f"/api/projects/{self.team.id}/aeo_engines/last_run/"
+        before_any_run = self.client.get(url)
+        ended = dt.datetime(2026, 10, 20, 9, 0, tzinfo=dt.UTC)
+        other_team = Team.objects.create(organization=self.organization)
+        for team_id, ended_at in [
+            (self.team.id, ended - dt.timedelta(days=1)),
+            (self.team.id, ended),
+            (self.team.id, None),
+            (other_team.id, ended + dt.timedelta(hours=1)),
+        ]:
+            AEORun.objects.for_team(team_id, canonical=True).create(
+                run_id=uuid.uuid4(), team_id=team_id, ended_at=ended_at, stats_requested_at=ended
+            )
+
+        response = self.client.get(url)
+
+        assert before_any_run.json() == {"ended_at": None}
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        assert response.json() == {"ended_at": "2026-10-20T09:00:00Z"}
+
+    @patch("posthog.rate_limit.is_rate_limit_enabled", return_value=True)
+    def test_last_run_is_throttled_for_the_session_authenticated_ui(self, _rate_limit_enabled: MagicMock) -> None:
+        cache.clear()
+        self.addCleanup(cache.clear)
+
+        with patch.object(AEOLastRunBurstRateThrottle, "rate", "2/minute"):
+            statuses = [
+                self.client.get(f"/api/projects/{self.team.id}/aeo_engines/last_run/").status_code for _ in range(3)
+            ]
+
+        assert statuses == [status.HTTP_200_OK, status.HTTP_200_OK, status.HTTP_429_TOO_MANY_REQUESTS]
 
     @time_machine.travel("2026-10-20T12:00:00Z", tick=False)
     def test_overview_counts_the_set_per_window_engine_and_topic(self) -> None:
