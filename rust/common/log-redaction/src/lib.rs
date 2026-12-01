@@ -145,8 +145,12 @@ fn scrub_url(input: &str, keep_fragment: bool) -> String {
         None => (text.as_ref(), None),
     };
     let mut scrubbed = match before_fragment.split_once('?') {
-        Some((head, query)) => format!("{head}?{}", redact_credential_params(query)),
-        None => before_fragment.to_owned(),
+        Some((head, query)) => format!(
+            "{}?{}",
+            strip_nested_user_info(head),
+            redact_credential_params(query)
+        ),
+        None => strip_nested_user_info(before_fragment).into_owned(),
     };
     if let (true, Some(fragment)) = (keep_fragment, fragment) {
         scrubbed.push('#');
@@ -264,14 +268,18 @@ fn has_invalid_port(authority: &str) -> bool {
     authority.contains(':') && (host.is_empty() || !port.chars().all(|c| c.is_ascii_digit()))
 }
 
+// A path can hold a second URL, such as in a comma-separated list or behind a proxy prefix.
+fn strip_nested_user_info(text: &str) -> Cow<'_, str> {
+    NESTED_USER_INFO.replace_all(text, "$1")
+}
+
 // A parameter value can hold another URL, such as a redirect target, and a hash router puts a
-// query inside the fragment. So a `?name=` inside a value starts another parameter, and user info
-// after a nested scheme is removed.
+// query inside the fragment. So a `?name=` inside a value starts another parameter. Nested user
+// info is removed per parameter, so an `@` in a later value cannot end it.
 fn redact_credential_params(params: &str) -> String {
-    NESTED_USER_INFO
-        .replace_all(params, "$1")
+    params
         .split('&')
-        .map(redact_param)
+        .map(|param| redact_param(&strip_nested_user_info(param)))
         .collect::<Vec<_>>()
         .join("&")
 }
@@ -407,6 +415,8 @@ mod tests {
             ("rust_extra_at_colon_and_slash_in_password", "postgres://alice:pa@ss:word/rest@db.example.com/app".into(), "postgres://db.example.com/app".into()),
             ("rust_extra_authorization_param", "https://example.com/?Authorization=opaque&page=2".into(), "https://example.com/?Authorization=[REDACTED]&page=2".into()),
             ("rust_extra_more_slack_prefixes", "https://example.com/xoxs-fake-1/x?v=xoxe-fake-2".into(), "https://example.com/[REDACTED]/x?v=[REDACTED]".into()),
+            ("rust_extra_nested_url_then_password_with_at", "https://example.com/cb?next=https://example.org&password=pa@ss".into(), "https://example.com/cb?next=https://example.org&password=[REDACTED]".into()),
+            ("rust_extra_nested_url_in_path", "https://proxy.example.com/https://u:pw@example.org/a".into(), "https://proxy.example.com/https://example.org/a".into()),
             ("rust_extra_empty", "".into(), "".into()),
             (
                 "rust_extra_fallback_at_in_credential_query_value",
@@ -457,6 +467,7 @@ mod tests {
             ("port_before_closing_quote", "see 'https://example.com:8080'someone@example.com", "see 'https://example.com:8080'someone@example.com"),
             ("quoted_url_then_user_info", "see 'https://example.com'user:pw@example.org", "see 'https://example.com'user:pw@example.org"),
             ("apostrophes_in_host", "see https://host'by'someone@example.com", "see https://host'by'someone@example.com"),
+            ("comma_separated_urls", "urls=https://example.com/a,https://u:pw@example.org/b done", "urls=https://example.com/a,https://example.org/b done"),
             ("text_without_urls", "Function completed in 3ms.", "Function completed in 3ms."),
             ("completion_line", "Function completed in 12ms. Event: 'https://us.posthog.com/project/1/events/0190a1b2-c3d4/2026-12-01T12:00:00.000Z'", "Function completed in 12ms. Event: 'https://us.posthog.com/project/1/events/0190a1b2-c3d4/2026-12-01T12:00:00.000Z'"),
             ("flag_call_link", "Event: 'https://us.posthog.com/project/1/events/0190a1b2/2026-12-01T12:00:00Z?event=%24feature_flag_called'", "Event: 'https://us.posthog.com/project/1/events/0190a1b2/2026-12-01T12:00:00Z?event=%24feature_flag_called'"),
