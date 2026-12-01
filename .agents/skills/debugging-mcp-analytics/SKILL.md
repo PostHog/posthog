@@ -2,8 +2,8 @@
 name: debugging-mcp-analytics
 description: >
   Debug, support, and build PostHog MCP Analytics — product analytics for MCP
-  servers (the `@posthog/mcp` and `posthog.mcp` SDKs plus the mcp_analytics
-  product). Use when MCP analytics data looks wrong or missing ("events aren't
+  servers (the TypeScript, Python, Go, Ruby and Rust SDKs plus the
+  mcp_analytics product). Use when MCP analytics data looks wrong or missing ("events aren't
   showing", "intent clusters are empty", "sessions are missing", "per-tool
   numbers look wrong"), when writing queries over `$mcp_*` events by hand, or
   when doing feature work on the SDKs, the dashboard and its query runners, the
@@ -26,7 +26,8 @@ The differentiator is **intent**: not "ran `query_run` 14 times" but "was trying
 churn cohort". Explicit non-goal: this does **not** replace LLM analytics / AI observability
 — generation traces, prompt/response, and token cost belong there.
 
-Status: **beta**, TypeScript and Python SDKs shipped, available to every project.
+Status: **generally available** since 2026-12-01, with supported SDKs for TypeScript, Python, Go,
+Ruby and Rust, available to every project.
 PostHog dogfoods it — its own MCP server instruments itself, and that data drives the
 dashboard. Public tracking: mega-issue **PostHog/posthog#64016**, which is the live source
 for roadmap and customer wishlist.
