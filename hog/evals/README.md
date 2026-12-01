@@ -28,7 +28,7 @@ You need Docker, Bun, and StuntHog running with an OpenRouter key saved under **
 
 ```sh
 hog/evals/mock/start.sh                 # fake PostHog, plus Dockerfiles for the latest hog
-HOG_VERSION=0.2.0 hog/evals/mock/start.sh
+HOG_VERSION=1.0.0 hog/evals/mock/start.sh
 bun hog/evals/stunthog.ts               # create or update the evals
 bun hog/evals/stunthog.ts --run --only replay,eu --count 3
 bun hog/evals/report.ts                 # scores and failed criteria for the latest run of each eval

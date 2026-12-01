@@ -11,11 +11,6 @@
             "description": "The prompt id (a UUID), from `aeo-prompts-list`.",
             "type": "string"
         },
-        "include_answer_text": {
-            "default": true,
-            "description": "Set to false to return answer_text as null on every check. Use it to page through history without the engines' answers.",
-            "type": "boolean"
-        },
         "limit": {
             "description": "Number of results to return per page.",
             "maximum": 100,

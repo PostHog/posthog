@@ -5050,7 +5050,7 @@ export const SignalsScoutScratchpadDiscardBody = /* @__PURE__ */ zod
     .describe('Request body for `forget`.')
 
 /**
- * Delete an entry by key. Returns `deleted=false` if no row matched.
+ * Delete an entry by key. Returns `deleted=false` if no row matched. A memory upkeep scout run is refused, because it retires entries by expiry so their history stays readable.
  * @summary Forget a scratchpad entry by key
  */
 export const signalsScoutScratchpadForgetBodyKeyMax = 300

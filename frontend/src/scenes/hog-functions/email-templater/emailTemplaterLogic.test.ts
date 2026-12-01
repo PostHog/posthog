@@ -447,6 +447,29 @@ describe('emailTemplaterLogic', () => {
             editor.destroy()
         })
 
+        it('keeps plain text the person wrote after an agent edited the design', async () => {
+            const onChange = jest.fn()
+            const text = { id: 't', type: 'text', values: { text: '<p>Old</p>' } }
+            const design = {
+                body: {
+                    values: {},
+                    rows: [{ id: 'r', cells: [1], values: {}, columns: [{ id: 'c', values: {}, contents: [text] }] }],
+                },
+                emailDocument: { doc: { attrs: { ownPlainText: true } } },
+            }
+            const { editor } = await mountDocumentEditor(
+                { html: '<p>Old</p>', text: 'Written by hand', design },
+                onChange
+            )
+
+            const html = '<p>New</p>'
+            editor.view.dispatch(editor.state.tr.setNodeAttribute(0, 'html', html))
+            await logic.asyncActions.flushPendingDesignEdit()
+
+            expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ html, text: 'Written by hand' }))
+            editor.destroy()
+        })
+
         it('keeps text typed in the plain text tab as the email own when the editor modal saves from the canvas', async () => {
             const onChange = jest.fn()
             const { editor } = await mountDocumentEditor({ html: '<p>Old</p>', text: 'Old' }, onChange, 'modal')

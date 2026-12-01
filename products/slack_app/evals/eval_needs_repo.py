@@ -1,7 +1,6 @@
 """Which Slack mentions need the team's code, and which PostHog can answer without a repository?
 
-Behind `slack-app-jev-needs-repo`, every mention from a person with a connected repository
-reaches `classify_needs_repo_with_jev`, which asks Jev, a System One decision model, one
+Every mention from a person with a connected repository reaches `classify_needs_repo_with_jev`, which asks Jev, a System One decision model, one
 yes/no question. At or above `NEEDS_REPO_MIN_PROBABILITY` the run gets a repository.
 
 A false yes clones a repository the run never reads. A false no starts the run without one,
@@ -96,6 +95,52 @@ CODE_CASES += [
     ),
 ]
 
+# Edits content that lives in a repository, or asks who owns code, without naming code.
+CODE_CASES += [
+    BaseEvalCase(
+        name="handbook_edit",
+        prompt="add a link to the new team page in the onboarding section of our handbook",
+        expected=_needs_repo(True),
+    ),
+    BaseEvalCase(
+        name="docs_removal",
+        prompt="we removed the legacy exporter, find and remove the docs pages that still mention it",
+        expected=_needs_repo(True),
+    ),
+    BaseEvalCase(
+        name="code_ownership",
+        prompt="which team owns the billing service code?",
+        expected=_needs_repo(True),
+    ),
+]
+
+# A short instruction whose subject is earlier in the thread.
+CODE_CASES += [
+    BaseEvalCase(
+        name="thread_fix_it",
+        prompt="fix it",
+        metadata={"thread": [("dana", "the date picker on our billing page shows the wrong month after midnight UTC")]},
+        expected=_needs_repo(True),
+    ),
+    BaseEvalCase(
+        name="thread_yes_do_it",
+        prompt="yes, can you do it?",
+        metadata={
+            "thread": [
+                ("sam", "our CSV importer just stops when an upload fails halfway, we could retry the failed part"),
+                ("dana", "agreed, that would help a lot"),
+            ]
+        },
+        expected=_needs_repo(True),
+    ),
+    BaseEvalCase(
+        name="thread_investigate_bug",
+        prompt="investigate",
+        metadata={"thread": [("dana", "customers on Safari say the invite button in our app does nothing")]},
+        expected=_needs_repo(True),
+    ),
+]
+
 DATA_CASES = [
     BaseEvalCase(name="weekly_signups", prompt="how many people signed up last week?", expected=_needs_repo(False)),
     BaseEvalCase(
@@ -173,6 +218,19 @@ DATA_CASES = [
         prompt="which pull requests did the team merge this week?",
         expected=_needs_repo(False),
     ),
+    # A short reply that continues a data question.
+    BaseEvalCase(
+        name="thread_follow_up_data",
+        prompt="and the week before?",
+        metadata={"thread": [("dana", "how many workspaces upgraded to the paid plan last week?")]},
+        expected=_needs_repo(False),
+    ),
+    BaseEvalCase(
+        name="thread_investigate_metric",
+        prompt="investigate",
+        metadata={"thread": [("sam", "signups on the weekly dashboard dropped by half yesterday")]},
+        expected=_needs_repo(False),
+    ),
     BaseEvalCase(name="thanks", prompt="thanks, that's perfect!", expected=_needs_repo(False)),
 ]
 
@@ -187,7 +245,10 @@ async def eval_needs_repo(ctx: EvalContext) -> None:
             verdict = await asyncio.to_thread(
                 classifiers.classify_needs_repo_with_jev,
                 case.prompt,
-                [SlackThreadMessage(user="U1", text=case.prompt)],
+                [
+                    *(SlackThreadMessage(user=user, text=text) for user, text in case.metadata.get("thread", [])),
+                    SlackThreadMessage(user="U1", text=case.prompt),
+                ],
                 routing_rules=[],
                 team_id=task_ctx.demo_data.master_team_id,
                 distinct_id=None,
