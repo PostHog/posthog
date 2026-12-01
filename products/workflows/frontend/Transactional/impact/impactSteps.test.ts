@@ -203,12 +203,11 @@ describe('impactSteps', () => {
     )
 
     it.each([
-        ['starts before sensitive sends got the tag', 30, '2026-12-15T12:00:00Z', 'December 1, 2026'],
-        ['starts just before sensitive sends got the tag', 1, '2026-12-02T19:59:00Z', 'December 1, 2026'],
-        ['starts just after sensitive sends got the tag', 1, '2026-12-02T20:01:00Z', null],
-        ['starts after sensitive sends got the tag', 7, '2026-12-15T12:00:00Z', null],
-    ])('names the tag date only when the period %s', (_, days, now, date) => {
-        expect(untaggedSensitiveSendsBefore(days, dayjs.utc(now))).toBe(date)
+        ['starts just before sensitive sends got the tag', '2026-12-01T19:59:59Z', 'December 1, 2026'],
+        ['starts when sensitive sends got the tag', '2026-12-01T20:00:00Z', null],
+        ['starts after sensitive sends got the tag', '2026-12-08T12:00:00Z', null],
+    ])('names the tag date only when the period %s', (_, periodStart, date) => {
+        expect(untaggedSensitiveSendsBefore(dayjs.utc(periodStart))).toBe(date)
     })
 
     it.each([

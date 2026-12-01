@@ -50,9 +50,9 @@ const SENSITIVE_SESSIONS: Record<Exclude<SensitiveSends, 'none'>, { detail: stri
 // Remove after 2027-01-15, when every period the tab offers starts after sensitive sends got the tag.
 const SENSITIVE_SENDS_TAGGED_SINCE = '2026-12-01T20:00:00Z'
 
-export function untaggedSensitiveSendsBefore(days: number, now: Dayjs): string | null {
+export function untaggedSensitiveSendsBefore(periodStart: Dayjs): string | null {
     const since = dayjs.utc(SENSITIVE_SENDS_TAGGED_SINCE)
-    return now.subtract(days * 24, 'hour').isBefore(since) ? since.local().format('MMMM D, YYYY') : null
+    return periodStart.isBefore(since) ? since.local().format('MMMM D, YYYY') : null
 }
 
 function sessionStep(

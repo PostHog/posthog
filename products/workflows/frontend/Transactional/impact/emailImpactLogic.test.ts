@@ -418,6 +418,33 @@ describe('emailImpactLogic', () => {
         }
     })
 
+    it('keeps the tag date when a request that starts before it answers after it', async () => {
+        jest.useFakeTimers({
+            now: new Date('2026-12-02T19:59:00Z'),
+            doNotFake: ['queueMicrotask', 'nextTick', 'setImmediate'],
+        })
+        try {
+            initKeaTests(true, MOCK_DEFAULT_TEAM)
+            answer = [200, { ...WITHOUT_EVENT, sessions: 3 }]
+            logic = emailImpactLogic({ workflowId, sensitive: 'every-send' })
+            logic.mount()
+            await jest.advanceTimersByTimeAsync(500)
+            const finish = holdAnswer()
+            logic.actions.setDays(1)
+            await jest.advanceTimersByTimeAsync(500)
+
+            jest.setSystemTime(new Date('2026-12-02T20:30:00Z'))
+            finish([200, { ...WITHOUT_EVENT, sessions: 3 }])
+            await jest.advanceTimersByTimeAsync(500)
+
+            expect(logic.values.steps?.find(({ key }) => key === 'session')?.noteDetail).toContain(
+                'carry the tag from December 1, 2026'
+            )
+        } finally {
+            jest.useRealTimers()
+        }
+    })
+
     it('asks for the last 24 hours, not one calendar day, the day after the clocks change', async () => {
         // Jest gives each test file its own copy of process.env, so the time zone has to change on Node's process.
         const nodeProcess = runInThisContext('process') as NodeJS.Process

@@ -65,6 +65,7 @@ export interface emailImpactLogicValues {
     funnelState: ImpactFunnelState
     impact: TransactionalEmailImpactApi | null
     impactError: string | null
+    impactFrom: string | null
     impactLoading: boolean
     lift: ImpactLift | null
     linkTagging: LinkTagging
@@ -116,6 +117,9 @@ export interface emailImpactLogicActions {
     setEvent: (event: string | null) => {
         event: string | null
     }
+    setImpactFrom: (from: string) => {
+        from: string
+    }
     setSensitive: (sensitive: SensitiveSends) => {
         sensitive: SensitiveSends
     }
@@ -157,11 +161,7 @@ export interface emailImpactLogicMeta {
             sensitive: SensitiveSends,
             untaggedBefore: string | null
         ) => ImpactStep[] | null
-        untaggedBefore: (
-            days: number,
-            sensitive: SensitiveSends,
-            impact: TransactionalEmailImpactApi | null
-        ) => string | null
+        untaggedBefore: (impactFrom: string | null, sensitive: SensitiveSends) => string | null
         showsLinkTrackingPrompt: (funnelState: ImpactFunnelState, steps: ImpactStep[] | null) => boolean
         lift: (impact: TransactionalEmailImpactApi | null) => ImpactLift | null
         followedNote: (impact: TransactionalEmailImpactApi | null) => string | null
@@ -221,6 +221,7 @@ export const emailImpactLogic = kea<emailImpactLogicType>([
         pickEvent: (event: string | null, source: ConversionEventSource) => ({ event, source }),
         setDays: (days: number) => ({ days }),
         setSensitive: (sensitive: SensitiveSends) => ({ sensitive }),
+        setImpactFrom: (from: string) => ({ from }),
     }),
     reducers(({ props }) => ({
         // A selector that reads props keeps its result while the store is unchanged, so a template's new
@@ -228,6 +229,7 @@ export const emailImpactLogic = kea<emailImpactLogicType>([
         sensitive: [props.sensitive ?? ('none' as SensitiveSends), { setSensitive: (_, { sensitive }) => sensitive }],
         event: [null as string | null, { persist: true }, { setEvent: (_, { event }) => event }],
         days: [30 as number, { setDays: (_, { days }) => days }],
+        impactFrom: [null as string | null, { setImpactFrom: (_, { from }) => from }],
         impactError: [
             null as string | null,
             {
@@ -237,7 +239,7 @@ export const emailImpactLogic = kea<emailImpactLogicType>([
             },
         ],
     })),
-    loaders(({ props, values }) => ({
+    loaders(({ actions, props, values }) => ({
         // Its own request rather than teamLogic's updateCurrentTeam, whose loader drops the answer of
         // any project save still in flight when another one starts.
         linkTrackingSave: [
@@ -299,16 +301,18 @@ export const emailImpactLogic = kea<emailImpactLogicType>([
                         await settledOrTimedOut(running, waitUntil - Date.now())
                         breakpoint()
                     }
+                    const dateFrom = dayjs()
+                        .subtract(values.days * 24, 'hour')
+                        .toISOString()
                     const query = transactionalEmailLogImpactRetrieve(String(values.currentTeamId), {
                         workflow_id: props.workflowId,
                         event: values.event ?? undefined,
-                        date_from: dayjs()
-                            .subtract(values.days * 24, 'hour')
-                            .toISOString(),
+                        date_from: dateFrom,
                     })
                     runningQueries.set(props.workflowId, query)
+                    let response: TransactionalEmailImpactApi
                     try {
-                        return await query
+                        response = await query
                     } finally {
                         // A query that answers after the wait limit must not drop the entry of the one that replaced it.
                         if (runningQueries.get(props.workflowId) === query) {
@@ -316,6 +320,8 @@ export const emailImpactLogic = kea<emailImpactLogicType>([
                         }
                         breakpoint()
                     }
+                    actions.setImpactFrom(dateFrom)
+                    return response
                 },
             },
         ],
@@ -359,10 +365,9 @@ export const emailImpactLogic = kea<emailImpactLogicType>([
                 impact ? impactSteps(impact, event, linkTagging, sensitive, untaggedBefore) : null,
         ],
         untaggedBefore: [
-            // Reads the clock again on each load, as the loader does when it picks the period's start.
-            (s) => [s.days, s.sensitive, s.impact],
-            (days: number, sensitive: SensitiveSends): string | null =>
-                sensitive === 'none' ? null : untaggedSensitiveSendsBefore(days, dayjs()),
+            (s) => [s.impactFrom, s.sensitive],
+            (impactFrom: string | null, sensitive: SensitiveSends): string | null =>
+                sensitive === 'none' || impactFrom === null ? null : untaggedSensitiveSendsBefore(dayjs(impactFrom)),
         ],
         showsLinkTrackingPrompt: [
             (s) => [s.funnelState, s.steps],
