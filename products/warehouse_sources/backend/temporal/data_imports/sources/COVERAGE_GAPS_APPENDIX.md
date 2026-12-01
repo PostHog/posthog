@@ -1597,7 +1597,7 @@ Note: Compared the official Inspector V2 botocore operation model with the stati
 
 ## AWS Macie — gaps
 
-Today (8): `buckets`, `classification_jobs`, `findings`, `members`, `resource_profile_artifacts`, `resource_profile_detections`, `resource_profiles`, `usage_statistics`
+Today (12): `automated_discovery_accounts`, `buckets`, `classification_jobs`, `classification_scopes`, `custom_data_identifiers`, `findings`, `managed_data_identifiers`, `members`, `resource_profile_artifacts`, `resource_profile_detections`, `resource_profiles`, `usage_statistics`
 
 Diffed against: <https://raw.githubusercontent.com/boto/botocore/develop/botocore/data/macie2/2020-01-01/service-2.json>
 
@@ -1610,12 +1610,12 @@ Note: Compared the official Macie V2 botocore operation model with the static en
 
 Re-audited 2026-11-19 against: <https://raw.githubusercontent.com/boto/botocore/develop/botocore/data/macie2/2020-01-01/service-2.json>
 
-- [ ] `Custom data identifiers (ListCustomDataIdentifiers, POST /custom-data-identifiers/list; BatchGetCustomDataIdentifiers, POST /custom-data-identifiers/get)` — resolves custom data identifier IDs in findings and resource profile detections to their name and regex (medium)
+- [x] `Custom data identifiers (ListCustomDataIdentifiers, POST /custom-data-identifiers/list; GetCustomDataIdentifier, GET /custom-data-identifiers/{id})` — resolves custom data identifier IDs in findings and resource profile detections to their name and regex (medium). Built with GetCustomDataIdentifier, because BatchGetCustomDataIdentifiers does not return the regex
 - [ ] `Allow lists (ListAllowLists, GET /allow-lists)` — shows which text or patterns are excluded from sensitive data findings (low)
 - [ ] `Findings filters and suppression rules (ListFindingsFilters, GET /findingsfilters)` — lists saved filters and the suppression or archive rules for findings (low)
-- [ ] `Automated discovery accounts (ListAutomatedDiscoveryAccounts, GET /automated-discovery/accounts)` — shows which member accounts have automated sensitive data discovery on (medium)
-- [ ] `Classification scopes (ListClassificationScopes, GET /classification-scopes)` — lists the scope with bucket exclusions for automated discovery (low)
-- [ ] `Managed data identifiers (ListManagedDataIdentifiers, POST /managed-data-identifiers/list)` — lookup for built-in detection type IDs and categories seen in detections (low)
+- [x] `Automated discovery accounts (ListAutomatedDiscoveryAccounts, GET /automated-discovery/accounts)` — shows which member accounts have automated sensitive data discovery on (medium)
+- [x] `Classification scopes (ListClassificationScopes, GET /classification-scopes; GetClassificationScope, GET /classification-scopes/{id})` — lists the scope with bucket exclusions for automated discovery (low)
+- [x] `Managed data identifiers (ListManagedDataIdentifiers, POST /managed-data-identifiers/list)` — lookup for built-in detection type IDs and categories seen in detections (low)
 
 Note (2026-11-19): Parsed all List/Get/Describe operations in the botocore model and removed items already built. Custom identifier IDs are also used in classification job configuration. GetBucketStatistics and GetFindingStatistics are aggregates only, and GetUsageTotals overlaps usage_statistics, so they were excluded. Invitations, organization admin settings, reveal configuration and export settings are setup and were excluded.
 
@@ -5129,18 +5129,18 @@ Note: Diffed against the Environment API section of docs.dynatrace.com/docs/site
 
 ## E2B — gaps
 
-Today (8): `sandbox_metrics`, `sandbox_metrics_latest`, `sandboxes`, `snapshots`, `team_metrics`, `template_builds`, `template_tags`, `templates`
+Today (9): `sandbox_metrics`, `sandbox_metrics_latest`, `sandboxes`, `snapshots`, `team_metrics`, `template_builds`, `template_tags`, `templates`, `volumes`
 
 Diffed against: <https://raw.githubusercontent.com/e2b-dev/infra/main/spec/openapi.yml>
 
 - [x] `GET /sandboxes/metrics and GET /sandboxes/{sandboxID}/metrics` — CPU/memory/disk timeseries per sandbox - the usage metric everyone charts, and the only quantitative data E2B exposes (high)
 - [x] `GET /teams/{teamID}/metrics` — team-level concurrent-sandbox and start-rate metrics, the headline capacity/quota numbers (high)
-- [ ] `GET /teams/{teamID}/metrics/max` — one scalar per metric enum value, not a table; see the reasons below (high)
-- [ ] `GET /teams` — team lookup resolving the teamID stamped on sandboxes, templates and snapshots (medium)
+- [ ] `GET /teams/{teamID}/metrics/max` — one scalar per metric enum value, not a table; see the reasons below (high) Skipped: one scalar per call, the max of the `team_metrics` series.
+- [ ] `GET /teams` — team lookup resolving the teamID stamped on sandboxes, templates and snapshots (medium) Skipped: not callable with an API key, and each row returns the team's live API key.
 - [x] `GET /templates/{templateID}` (returns the template's build list) — template build history - durations, statuses and failure rates for the build pipeline (medium)
-- [ ] `GET /templates/{templateID}/builds/{buildID}/status` — per-build status and logs; see the reasons below (medium)
+- [ ] `GET /templates/{templateID}/builds/{buildID}/status` — per-build status and logs; see the reasons below (medium) Skipped: second fan-out hop whose non-log fields are already in `template_builds`.
 - [x] `GET /templates/{templateID}/tags` — template version/tag lookup, needed to attribute sandboxes to a template version (low)
-- [ ] `GET /volumes` — persistent volume inventory and their sandbox attachments (low)
+- [x] `GET /volumes` — persistent volume inventory and their sandbox attachments (low)
 - [ ] `GET /v2/sandboxes/{sandboxID}/logs` — per-sandbox logs for failure analysis; high volume and per-ID fetch, so nice to have (low)
 
 Note: E2B's public API is genuinely small (~20 GET-able paths, most of them template build plumbing or admin/api-key management). The source is static: E2B_ENDPOINTS in settings.py hardcodes each path with no dynamic discovery, and correctly uses the v2 sandbox listing (all states) rather than the running-only v1.
@@ -5151,6 +5151,7 @@ Not covered, with reasons:
 - `/teams/{teamID}/metrics/max` returns a single `{timestamp, value}` object per `metric` enum value, so it is one scalar per call rather than a table, and it is the max of the `team_metrics` series over the same window.
 - `/templates/{templateID}/builds/{buildID}/status` is a second fan-out hop costing one request per build. Its only non-log fields (`templateID`, `buildID`, `status`) already arrive in `template_builds`; the rest is build log entries.
 - `/templates/{templateID}/tags` is covered by `template_tags`, one request per template. A tag name is unique only within its template, so the key is `templateID` plus `tag`. The tag's `createdAt` changes when the tag moves to a new build, so the table has no partition key.
+- `/volumes` is covered by `volumes`, one request with no page-size or cursor param. A `Volume` has only `volumeID` and `name`, so the table has no sandbox attachments and no partition key. The single-volume response adds an auth `token`, which the source drops if the list ever returns it.
 - `/teams/{teamID}/metrics` and the sandbox metrics endpoints do take `start`/`end` filters, but the spec documents no ordering guarantee, and a fan-out child's global ascending watermark would advance past sandboxes a partial run has not reached. Both ship full refresh, like the rest of the source.
 
 ## Easybill — gaps
@@ -11804,10 +11805,10 @@ Diffed against: <https://meta.upsun.com/openapi-spec>
 - [x] `/organizations/{organization_id}/records/usage` — consumption records; the only way to attribute spend to projects and environments (high)
 - [x] `/organizations/{organization_id}/invoices` — billed amounts per period, the headline financial object (high)
 - [x] `/regions` — lookup resolving the region IDs already carried on synced projects and subscriptions (high)
-- [ ] `/projects/{projectId}/environments/{environmentId}/backups` — backup history for recovery-posture and retention reporting (medium)
-- [ ] `/projects/{projectId}/domains` — domains attached to a project, needed to map projects to sites (medium)
-- [ ] `/projects/{projectId}/environments/{environmentId}/routes` — route table per environment, resolves which URL serves which app (medium)
-- [ ] `/teams and /teams/{team_id}/members` — team membership lookup that complements the organization members already synced (medium)
+- [x] `/projects/{projectId}/environments/{environmentId}/backups` — backup history for recovery-posture and retention reporting (medium)
+- [x] `/projects/{projectId}/domains` — domains attached to a project, needed to map projects to sites (medium)
+- [x] `/projects/{projectId}/environments/{environmentId}/routes` — route table per environment, resolves which URL serves which app (medium)
+- [x] `/teams and /teams/{team_id}/members` — team membership lookup that complements the organization members already synced (medium)
 - [ ] `/projects/{project_id}/user-access` — per-project access grants, needed for access audits alongside org members (medium)
 - [ ] `/projects/{projectId}/environment-types` — lookup resolving the environment type carried on each environment (medium)
 - [ ] `/organizations/{organization_id}/orders` — order history behind the subscriptions already synced (medium)
@@ -11919,15 +11920,15 @@ Re-audited 2026-11-19 against <https://developers.postscript.io/llms.txt>: no ne
 
 ## Power BI admin — gaps
 
-Today (9): `activity_events`, `capacities`, `dashboard_tiles`, `dashboards`, `dataflows`, `datasets`, `groups`, `refreshables`, `reports`
+Today (13): `activity_events`, `capacities`, `dashboard_tiles`, `dashboards`, `dataflows`, `dataset_datasources`, `dataset_users`, `datasets`, `groups`, `refreshables`, `report_users`, `reports`, `workspace_users`
 
 Diffed against: <https://raw.githubusercontent.com/microsoft/PowerBI-CSharp/master/sdk/swaggers/swagger.json>
 
-- [ ] `Workspace users (GET /v1.0/myorg/admin/groups/{groupId}/users)` — connect workspace access and roles to the existing workspace inventory (high)
+- [x] `Workspace users (GET /v1.0/myorg/admin/groups/{groupId}/users)` — connect workspace access and roles to the existing workspace inventory (high). Added as `workspace_users` from the workspace scan API (100 workspaces per call) instead of one call per item.
 - [x] `Refreshables (GET /v1.0/myorg/admin/capacities/refreshables)` — measure refresh failures, duration, and load across capacities and datasets (high)
-- [ ] `Dataset data sources (GET /v1.0/myorg/admin/datasets/{datasetId}/datasources)` — identify upstream databases and connections for semantic model lineage (medium)
-- [ ] `Dataset users (GET /v1.0/myorg/admin/datasets/{datasetId}/users)` — audit direct access and permissions for existing semantic models (medium)
-- [ ] `Report users (GET /v1.0/myorg/admin/reports/{reportId}/users)` — compare report access with actual viewing activity (medium)
+- [x] `Dataset data sources (GET /v1.0/myorg/admin/datasets/{datasetId}/datasources)` — identify upstream databases and connections for semantic model lineage (medium). Added as `dataset_datasources` from the workspace scan API (100 workspaces per call) instead of one call per item.
+- [x] `Dataset users (GET /v1.0/myorg/admin/datasets/{datasetId}/users)` — audit direct access and permissions for existing semantic models (medium). Added as `dataset_users` from the workspace scan API (100 workspaces per call) instead of one call per item.
+- [x] `Report users (GET /v1.0/myorg/admin/reports/{reportId}/users)` — compare report access with actual viewing activity (medium). Added as `report_users` from the workspace scan API (100 workspaces per call) instead of one call per item.
 - [ ] `Apps (GET /v1.0/myorg/admin/apps)` — track published analytics apps and their workspace distribution (medium)
 - [ ] `Dataset to dataflow links (GET /v1.0/myorg/admin/groups/{groupId}/datasets/upstreamDataflows)` — connect existing datasets and dataflows to analyze dependencies (medium)
 - [ ] `Dataflow data sources (GET /v1.0/myorg/admin/dataflows/{dataflowId}/datasources)` — trace dataflow dependencies to external systems (medium)

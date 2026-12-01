@@ -431,6 +431,30 @@ export const HogFlowOriginProductEnumApi = {
     TransactionalPush: 'transactional_push',
 } as const
 
+export type WorkflowKindEnumApi = (typeof WorkflowKindEnumApi)[keyof typeof WorkflowKindEnumApi]
+
+export const WorkflowKindEnumApi = {
+    Messaging: 'messaging',
+    Automation: 'automation',
+    Loop: 'loop',
+    Broadcast: 'broadcast',
+    TransactionalEmail: 'transactional_email',
+    TransactionalPush: 'transactional_push',
+} as const
+
+/**
+ * * `email` - Email
+ * * `sms` - SMS
+ * * `push` - Push
+ */
+export type MessageChannelEnumApi = (typeof MessageChannelEnumApi)[keyof typeof MessageChannelEnumApi]
+
+export const MessageChannelEnumApi = {
+    Email: 'email',
+    Sms: 'sms',
+    Push: 'push',
+} as const
+
 /**
  * * `human` - Human
  * * `service_account` - Service account
@@ -544,6 +568,10 @@ export interface HogFlowMinimalApi {
     readonly version: number
     readonly status: HogFlowStateEnumApi
     readonly origin_product: HogFlowOriginProductEnumApi | null
+    /** What the workflow is: the surface that owns it (loop, broadcast, transactional email or push), else messaging when a live step sends email, SMS or push, else automation. */
+    readonly kind: WorkflowKindEnumApi
+    /** Channels the live steps send on: email, sms or push. Empty when no step sends a message. */
+    readonly channels: readonly MessageChannelEnumApi[]
     readonly created_at: string
     readonly created_by: UserBasicApi
     readonly updated_at: string
@@ -820,6 +848,10 @@ export interface HogFlowApi {
      * * `transactional_email_keys` - Transactional email keys
      * * `transactional_push` - Transactional push notifications */
     origin_product?: HogFlowOriginProductEnumApi | null
+    /** What the workflow is: the surface that owns it (loop, broadcast, transactional email or push), else messaging when a live step sends email, SMS or push, else automation. */
+    readonly kind: WorkflowKindEnumApi
+    /** Channels the live steps send on: email, sms or push. Empty when no step sends a message. */
+    readonly channels: readonly MessageChannelEnumApi[]
     /**
      * The record another product's entry point started this workflow from, as '<kind>:<id>'. Set only when creating a workflow. Filter the list with `?source_record=`.
      * @maxLength 255
@@ -944,6 +976,10 @@ export interface HogFlowUpdateApi {
      * * `transactional_email_keys` - Transactional email keys
      * * `transactional_push` - Transactional push notifications */
     readonly origin_product: HogFlowOriginProductEnumApi | null
+    /** What the workflow is: the surface that owns it (loop, broadcast, transactional email or push), else messaging when a live step sends email, SMS or push, else automation. */
+    readonly kind: WorkflowKindEnumApi
+    /** Channels the live steps send on: email, sms or push. Empty when no step sends a message. */
+    readonly channels: readonly MessageChannelEnumApi[]
     readonly created_at: string
     readonly created_by: UserBasicApi
     readonly updated_at: string
@@ -1056,6 +1092,10 @@ export interface PatchedHogFlowUpdateApi {
      * * `transactional_email_keys` - Transactional email keys
      * * `transactional_push` - Transactional push notifications */
     readonly origin_product?: HogFlowOriginProductEnumApi | null
+    /** What the workflow is: the surface that owns it (loop, broadcast, transactional email or push), else messaging when a live step sends email, SMS or push, else automation. */
+    readonly kind?: WorkflowKindEnumApi
+    /** Channels the live steps send on: email, sms or push. Empty when no step sends a message. */
+    readonly channels?: readonly MessageChannelEnumApi[]
     readonly created_at?: string
     readonly created_by?: UserBasicApi
     readonly updated_at?: string

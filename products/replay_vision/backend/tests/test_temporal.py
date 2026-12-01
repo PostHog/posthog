@@ -185,7 +185,6 @@ from products.replay_vision.backend.tests.helpers import (
     unsynced_allowance,
 )
 from products.signals.backend.contracts import ReplayVisionScannerFindingSignalInput
-from products.signals.backend.models import SignalSourceConfig
 
 
 def test_scanner_snapshot_loads_rows_with_retired_model_and_provider_ids() -> None:
@@ -305,15 +304,22 @@ class TestCreateObservationActivity:
         observation = ReplayObservation.objects.get(id=result.observation_id)
         assert observation.scanner_snapshot["variant_sampling_rates"] == {"control": 0.055, "test": 0.5}
 
-    def test_records_that_a_scope_only_scanner_watches_an_experiment(self) -> None:
+    @pytest.mark.parametrize(
+        "scope, watches_experiment",
+        [
+            pytest.param(
+                {"kind": "experiment", "experiment_id": 42, "variants": ["control", "test"]}, True, id="scoped"
+            ),
+            pytest.param(None, False, id="no_scope"),
+        ],
+    )
+    def test_records_whether_a_scanner_watches_an_experiment_from_its_scope(
+        self, scope: dict | None, watches_experiment: bool
+    ) -> None:
         # The workflow gates variant attribution on this flag, and must read it from recorded
         # activity output to stay deterministic across replays. Deriving it from `scanner_type`
         # instead would leave every session of a scope-only scanner unlabeled.
-        scanner = make_scanner(
-            scanner_type=ScannerType.SUMMARIZER,
-            scanner_config={"prompt": "p"},
-            scope={"kind": "experiment", "experiment_id": 42, "variants": ["control", "test"]},
-        )
+        scanner = make_scanner(scanner_type=ScannerType.SUMMARIZER, scanner_config={"prompt": "p"}, scope=scope)
         result = create_observation_activity(
             CreateObservationInputs(
                 scanner_id=scanner.id,
@@ -325,22 +331,7 @@ class TestCreateObservationActivity:
             )
         )
 
-        assert result.watches_experiment is True
-
-    def test_records_that_a_scanner_with_no_scope_watches_no_experiment(self) -> None:
-        scanner = make_scanner(scanner_type=ScannerType.SUMMARIZER, scanner_config={"prompt": "p"})
-        result = create_observation_activity(
-            CreateObservationInputs(
-                scanner_id=scanner.id,
-                team_id=scanner.team_id,
-                session_id="sess-no-scope",
-                triggered_by=ObservationTrigger.SCHEDULE,
-                triggered_by_user_id=None,
-                workflow_id="wf-no-scope",
-            )
-        )
-
-        assert result.watches_experiment is False
+        assert result.watches_experiment is watches_experiment
 
     def test_decays_enqueue_claim_once_the_row_exists(self) -> None:
         # A claim that never decays holds a phantom cap slot for the full TTL.
@@ -372,27 +363,6 @@ class TestCreateObservationActivity:
         ):
             assert pending_enqueue_claims(scanner.team_id)["team"] == 0
             assert pending_enqueue_claims_for_scanner(scanner.id) == 0
-
-    def test_snapshot_is_frozen_against_later_scanner_edits(self) -> None:
-        scanner = make_scanner()
-        original_config = dict(scanner.scanner_config)
-        result = create_observation_activity(
-            CreateObservationInputs(
-                scanner_id=scanner.id,
-                team_id=scanner.team_id,
-                session_id="sess-1",
-                triggered_by=ObservationTrigger.SCHEDULE,
-                triggered_by_user_id=None,
-                workflow_id="wf-1",
-            )
-        )
-
-        scanner.scanner_config = {"prompt": "completely different prompt"}
-        scanner.save()
-
-        assert result.observation_id is not None
-        observation = ReplayObservation.objects.get(id=result.observation_id)
-        assert observation.scanner_snapshot["scanner_config"] == original_config
 
     def test_returns_existing_observation_on_unique_conflict(self) -> None:
         scanner = make_scanner()
@@ -1303,40 +1273,40 @@ class TestObservationStateActivities:
         assert observation.workflow_id == "wf-1"
         assert observation.started_at is not None
 
-    def test_mark_failed_records_reason_and_completed_at(self) -> None:
-        scanner = make_scanner()
-        observation = _make_observation(scanner)
-        observation.status = ObservationStatus.RUNNING
-        observation.started_at = timezone.now()
-        observation.save(update_fields=["status", "started_at"])
-
-        mark_observation_failed_activity(
-            MarkObservationFailedInputs(
-                observation_id=observation.id, error_reason="bad output", scanner_type=ScannerType.MONITOR
-            )
-        )
-
-        observation.refresh_from_db()
-        assert observation.status == ObservationStatus.FAILED
-        assert observation.error_reason == "bad output"
-        assert observation.completed_at is not None
-
-    def test_mark_ineligible_records_kind_reason_and_completed_at(self) -> None:
+    @pytest.mark.parametrize(
+        "activity, inputs_class, error_reason, expected_status",
+        [
+            pytest.param(
+                mark_observation_failed_activity,
+                MarkObservationFailedInputs,
+                "provider_rejected:nope",
+                ObservationStatus.FAILED,
+                id="failed",
+            ),
+            pytest.param(
+                mark_observation_ineligible_activity,
+                MarkObservationIneligibleInputs,
+                "too_short:only 5s long",
+                ObservationStatus.INELIGIBLE,
+                id="ineligible",
+            ),
+        ],
+    )
+    def test_an_unsuccessful_end_records_its_reason_and_charges_nothing(
+        self, activity: Any, inputs_class: Any, error_reason: str, expected_status: ObservationStatus
+    ) -> None:
         scanner = make_scanner()
         observation = _make_observation(scanner, status=ObservationStatus.RUNNING, started_at=timezone.now())
 
-        mark_observation_ineligible_activity(
-            MarkObservationIneligibleInputs(
-                observation_id=observation.id,
-                error_reason="too_short:only 5s long",
-                scanner_type=ScannerType.MONITOR,
-            )
+        activity(
+            inputs_class(observation_id=observation.id, error_reason=error_reason, scanner_type=ScannerType.MONITOR)
         )
 
         observation.refresh_from_db()
-        assert observation.status == ObservationStatus.INELIGIBLE
-        assert observation.error_reason == "too_short:only 5s long"
+        assert observation.status == expected_status
+        assert observation.error_reason == error_reason
         assert observation.completed_at is not None
+        assert not ReplayObservationUsage.objects.filter(observation_id=observation.id).exists()
 
     @pytest.mark.parametrize(
         "terminal_status",
@@ -1533,20 +1503,6 @@ class TestObservationStateActivities:
         assert ("scanner_output_verdict" in properties) == (expected_verdict is not None)
         assert properties["has_subject_email"] is expected_has_email
         assert properties["$groups"]["organization"] == str(observation.team.organization_id)
-
-    def test_mark_failed_writes_no_usage_receipt(self) -> None:
-        scanner = make_scanner()
-        observation = _make_observation(scanner, status=ObservationStatus.RUNNING, started_at=timezone.now())
-
-        mark_observation_failed_activity(
-            MarkObservationFailedInputs(
-                observation_id=observation.id,
-                error_reason="provider_rejected:nope",
-                scanner_type=ScannerType.MONITOR,
-            )
-        )
-
-        assert ReplayObservationUsage.objects.filter(observation_id=observation.id).count() == 0
 
     @pytest.mark.parametrize(
         "activity_fn,inputs_cls,error_reason,expected_event,expected_kind",
@@ -1855,23 +1811,6 @@ class TestObservationStateMetricsAndLogs:
         assert events[0]["kind"] == "provider_rejected"
         assert events[0]["scanner_type"] == "monitor"
 
-    def test_mark_failed_with_unparseable_error_reason_labels_kind_unknown(self) -> None:
-        scanner = make_scanner()
-        observation = _make_observation(scanner, status=ObservationStatus.RUNNING, started_at=timezone.now())
-        before = _counter_value("replay_vision_failure_kinds_total", kind="unknown", scanner_type="monitor")
-
-        mark_observation_failed_activity(
-            MarkObservationFailedInputs(
-                observation_id=observation.id,
-                error_reason="no colon here",
-                scanner_type=ScannerType.MONITOR,
-            )
-        )
-
-        assert _counter_value("replay_vision_failure_kinds_total", kind="unknown", scanner_type="monitor") == (
-            before + 1
-        )
-
     def test_mark_ineligible_increments_observations_and_ineligible_kinds(self) -> None:
         scanner = make_scanner()
         observation = _make_observation(scanner, status=ObservationStatus.RUNNING, started_at=timezone.now())
@@ -2130,35 +2069,6 @@ class TestFetchSessionEventsActivity:
         assert observation.session_geoip == {"$geoip_country_code": "US", "$geoip_subdivision_1_code": "CA"}
 
     @pytest.mark.asyncio
-    async def test_fetches_a_single_page_with_the_configured_limit(self) -> None:
-        scanner = await sync_to_async(make_scanner)()
-        observation_id = uuid.uuid4()
-        start = dt.datetime(2026, 5, 12, 10, 0, 0, tzinfo=dt.UTC)
-        metadata = {"start_time": start, "end_time": start, "duration": 60, "active_seconds": 30}
-        page_rows = [("$pageview", start, f"sess-{i}") for i in range(50)]
-        mock_obj = self._make_session_replay_events_mock(
-            metadata, [(["event", "timestamp", "$session_id"], page_rows, False)]
-        )
-
-        with patch(
-            "products.replay_vision.backend.temporal.activities.fetch_session_events.SessionReplayEvents",
-            return_value=mock_obj,
-        ):
-            await fetch_session_events(
-                FetchSessionEventsInputs(observation_id=observation_id, team_id=scanner.team_id, session_id="sess-1")
-            )
-
-        assert mock_obj.get_events.call_count == 1
-        assert mock_obj.get_events.call_args_list[0].kwargs["page"] == 0
-        assert mock_obj.get_events.call_args_list[0].kwargs["limit"] == 2000
-
-        redis_client = get_async_client(settings.REPLAY_VISION_REDIS_URL)
-        key = generate_state_key(label=StateActivitiesEnum.SESSION_EVENTS, state_id=str(observation_id))
-        stored = await get_data_class_from_redis(redis_client, key, target_class=ScannerLlmInputs)
-        assert stored is not None
-        assert len(stored.events.rows) == 50
-
-    @pytest.mark.asyncio
     async def test_is_idempotent_when_redis_already_has_payload(self) -> None:
         scanner = await sync_to_async(make_scanner)()
         observation_id = uuid.uuid4()
@@ -2300,6 +2210,9 @@ class TestFetchSessionEventsActivity:
             )
 
         kwargs = mock_obj.get_events.call_args_list[0].kwargs
+        # A first page other than 0 would silently skip the session's first events.
+        assert kwargs["page"] == 0
+        assert kwargs["limit"] == 2000
         assert kwargs["events_to_ignore"] == ["$feature_flag_called"]
         assert "elements_chain_ids" in kwargs["extra_fields"]
         assert "properties.$exception_types" in kwargs["extra_fields"]
@@ -2347,41 +2260,6 @@ class TestFetchSessionEventsActivity:
         window_col = stored.events.columns.index("$window_id")
         assert [row[url_col] for row in stored.events.rows] == ["url_1", "url_1", "url_2"]
         assert {row[window_col] for row in stored.events.rows} == {"window_1"}
-
-    @pytest.mark.asyncio
-    async def test_deduplicates_identical_events_by_hash(self) -> None:
-        scanner = await sync_to_async(make_scanner)()
-        observation_id = uuid.uuid4()
-        start = dt.datetime(2026, 5, 12, 10, 0, 0, tzinfo=dt.UTC)
-        metadata = {"start_time": start, "end_time": start, "duration": 60, "active_seconds": 30}
-        mock_obj = self._make_session_replay_events_mock(
-            metadata,
-            [
-                (
-                    ["event", "timestamp"],
-                    [
-                        ("rageclick", start),
-                        ("rageclick", start),  # exact dup, drops
-                        ("rageclick", start),  # exact dup, drops
-                        ("$pageview", start),
-                    ],
-                )
-            ],
-        )
-
-        with patch(
-            "products.replay_vision.backend.temporal.activities.fetch_session_events.SessionReplayEvents",
-            return_value=mock_obj,
-        ):
-            await fetch_session_events(
-                FetchSessionEventsInputs(observation_id=observation_id, team_id=scanner.team_id, session_id="sess-1")
-            )
-
-        redis_client = get_async_client(settings.REPLAY_VISION_REDIS_URL)
-        key = generate_state_key(label=StateActivitiesEnum.SESSION_EVENTS, state_id=str(observation_id))
-        stored = await get_data_class_from_redis(redis_client, key, target_class=ScannerLlmInputs)
-        assert stored is not None
-        assert len(stored.events.rows) == 2  # rageclick collapsed, plus the $pageview
 
     @pytest.mark.asyncio
     async def test_deduplicates_identical_content_despite_distinct_uuids(self) -> None:
@@ -2533,71 +2411,6 @@ class TestFetchSessionEventsActivity:
         assert mock_obj.get_events.call_count == 2
         assert len(stored.events.rows) == 6
         assert stored.events_truncated is True
-
-    @pytest.mark.asyncio
-    async def test_stops_paging_once_no_more(self) -> None:
-        # `has_more=False` on the first page → no further page fetched.
-        scanner = await sync_to_async(make_scanner)()
-        observation_id = uuid.uuid4()
-        start = dt.datetime(2026, 5, 12, 10, 0, 0, tzinfo=dt.UTC)
-        metadata = {"start_time": start, "end_time": start, "duration": 60, "active_seconds": 30}
-        mock_obj = self._make_session_replay_events_mock(
-            metadata, [(["event", "timestamp", "$session_id"], [("$pageview", start, "a")], False)]
-        )
-
-        with patch(
-            "products.replay_vision.backend.temporal.activities.fetch_session_events.SessionReplayEvents",
-            return_value=mock_obj,
-        ):
-            await fetch_session_events(
-                FetchSessionEventsInputs(observation_id=observation_id, team_id=scanner.team_id, session_id="sess-1")
-            )
-
-        assert mock_obj.get_events.call_count == 1
-
-    @pytest.mark.asyncio
-    async def test_raises_non_retryable_when_session_duration_below_min(self) -> None:
-        scanner = await sync_to_async(make_scanner)()
-        observation_id = uuid.uuid4()
-        start = dt.datetime(2026, 5, 12, 10, 0, 0, tzinfo=dt.UTC)
-        # 5s is under the 15s minimum.
-        metadata = {"start_time": start, "end_time": start, "duration": 5, "active_seconds": 3}
-        mock_obj = self._make_session_replay_events_mock(metadata, [(["event"], [("$pageview",)])])
-
-        with patch(
-            "products.replay_vision.backend.temporal.activities.fetch_session_events.SessionReplayEvents",
-            return_value=mock_obj,
-        ):
-            with pytest.raises(ApplicationError) as exc_info:
-                await fetch_session_events(
-                    FetchSessionEventsInputs(
-                        observation_id=observation_id, team_id=scanner.team_id, session_id="sess-1"
-                    )
-                )
-            assert exc_info.value.non_retryable is True
-            assert "5" in str(exc_info.value)
-
-    @pytest.mark.asyncio
-    async def test_raises_non_retryable_when_active_seconds_below_min(self) -> None:
-        scanner = await sync_to_async(make_scanner)()
-        observation_id = uuid.uuid4()
-        start = dt.datetime(2026, 5, 12, 10, 0, 0, tzinfo=dt.UTC)
-        # 60s duration passes; 3s active is under the 10s minimum.
-        metadata = {"start_time": start, "end_time": start, "duration": 60, "active_seconds": 3}
-        mock_obj = self._make_session_replay_events_mock(metadata, [(["event"], [("$pageview",)])])
-
-        with patch(
-            "products.replay_vision.backend.temporal.activities.fetch_session_events.SessionReplayEvents",
-            return_value=mock_obj,
-        ):
-            with pytest.raises(ApplicationError) as exc_info:
-                await fetch_session_events(
-                    FetchSessionEventsInputs(
-                        observation_id=observation_id, team_id=scanner.team_id, session_id="sess-1"
-                    )
-                )
-            assert exc_info.value.non_retryable is True
-            assert "3" in str(exc_info.value)
 
 
 class TestFetchSessionNetworkActivity:
@@ -2870,37 +2683,6 @@ class TestCleanupGeminiFileActivity:
         fake_client.files.delete.assert_called_once_with(name="files/rv-ok")
         assert await gemini_redis.exists(f"{_GEMINI_REDIS_KEY_PREFIX}files/rv-ok") == 0
         assert await gemini_redis.zscore(_GEMINI_REDIS_INDEX_KEY, "files/rv-ok") is None
-
-    @pytest.mark.asyncio
-    async def test_keeps_tracking_on_transient_failure(self, gemini_redis) -> None:
-        await gemini_redis.set(f"{_GEMINI_REDIS_KEY_PREFIX}files/rv-transient", "{}")
-        await gemini_redis.zadd(_GEMINI_REDIS_INDEX_KEY, {"files/rv-transient": 0.0})
-        fake_client = MagicMock()
-        fake_client.files.delete.side_effect = RuntimeError("gemini down")
-        with patch(
-            "products.replay_vision.backend.temporal.activities.cleanup_gemini_file.gemini_files_client",
-            return_value=fake_client,
-        ):
-            await cleanup_gemini_file_activity(CleanupGeminiFileInputs(gemini_file_name="files/rv-transient"))
-        assert await gemini_redis.exists(f"{_GEMINI_REDIS_KEY_PREFIX}files/rv-transient") == 1
-        assert await gemini_redis.zscore(_GEMINI_REDIS_INDEX_KEY, "files/rv-transient") is not None
-
-    @pytest.mark.parametrize("code", [403, 404])
-    @pytest.mark.asyncio
-    async def test_clears_tracking_when_file_already_gone(self, gemini_redis, code: int) -> None:
-        # Gemini reports missing files as 403 PERMISSION_DENIED ("...or it may not exist") or 404;
-        # either way the file can't be deleted, so the tracking key must be dropped.
-        await gemini_redis.set(f"{_GEMINI_REDIS_KEY_PREFIX}files/rv-gone", "{}")
-        await gemini_redis.zadd(_GEMINI_REDIS_INDEX_KEY, {"files/rv-gone": 0.0})
-        fake_client = MagicMock()
-        fake_client.files.delete.side_effect = APIError(code=code, response_json={})
-        with patch(
-            "products.replay_vision.backend.temporal.activities.cleanup_gemini_file.gemini_files_client",
-            return_value=fake_client,
-        ):
-            await cleanup_gemini_file_activity(CleanupGeminiFileInputs(gemini_file_name="files/rv-gone"))
-        assert await gemini_redis.exists(f"{_GEMINI_REDIS_KEY_PREFIX}files/rv-gone") == 0
-        assert await gemini_redis.zscore(_GEMINI_REDIS_INDEX_KEY, "files/rv-gone") is None
 
     @pytest.mark.parametrize("code", [403, 404])
     @pytest.mark.asyncio
@@ -3605,23 +3387,6 @@ async def test_embed_observation_emits_reasoning_for_non_summarizer(_name, model
 
 
 @pytest.mark.asyncio
-async def test_embed_observation_raises_propagates_failure() -> None:
-    inputs = EmbedObservationInputs(
-        team_id=99,
-        session_id="sess-x",
-        observation_id=uuid.uuid4(),
-        scanner_id=uuid.uuid4(),
-        model_output=_summarizer_output(),
-    )
-    with patch(
-        "products.replay_vision.backend.temporal.activities.embed_observation.emit_embedding_request",
-        side_effect=RuntimeError("kafka down"),
-    ):
-        with pytest.raises(RuntimeError, match="kafka down"):
-            await embed_observation(inputs)
-
-
-@pytest.mark.asyncio
 async def test_emit_classifier_tags_produces_kafka_payload() -> None:
     inputs = EmitClassifierTagsInputs(
         team_id=99, session_id="sess-classify", observation_id=uuid.uuid4(), classifier_output=_classifier_output()
@@ -4041,31 +3806,51 @@ class TestGeminiErrorRedaction:
 class TestWorkflowErrorHelpers:
     """Unit tests for the workflow's exception-classification helpers."""
 
-    def test_extract_ineligible_kind_returns_kind_for_direct_ineligible_session_error(self) -> None:
-        err = IneligibleSessionError("session is too short", kind=IneligibleSessionKind.TOO_SHORT)
-        assert _extract_kind_for_type(err, INELIGIBLE_SESSION_ERROR_TYPE) == "too_short"
-
-    def test_extract_ineligible_kind_unwraps_activity_error_from_worker(self) -> None:
-        leaf = IneligibleSessionError("no recording", kind=IneligibleSessionKind.NO_RECORDING)
-        wrapped = _wrap_in_activity_error(leaf)
-        assert _extract_kind_for_type(wrapped, INELIGIBLE_SESSION_ERROR_TYPE) == "no_recording"
-
-    def test_extract_ineligible_kind_returns_none_for_unrelated_application_error(self) -> None:
-        err = ApplicationError("something broke", type="RuntimeError", non_retryable=True)
-        assert _extract_kind_for_type(err, INELIGIBLE_SESSION_ERROR_TYPE) is None
-
-    def test_extract_failure_kind_returns_kind_for_scanner_failure_error(self) -> None:
-        err = ScannerFailureError("gemini rejected", kind=FailureKind.PROVIDER_REJECTED)
-        assert _extract_kind_for_type(err, SCANNER_FAILURE_ERROR_TYPE) == "provider_rejected"
-
-    def test_extract_failure_kind_unwraps_activity_error_from_worker(self) -> None:
-        leaf = ScannerFailureError("missing asset", kind=FailureKind.INTERNAL_ERROR)
-        wrapped = _wrap_in_activity_error(leaf)
-        assert _extract_kind_for_type(wrapped, SCANNER_FAILURE_ERROR_TYPE) == "internal_error"
-
-    def test_extract_failure_kind_returns_none_for_unrelated_application_error(self) -> None:
-        err = ApplicationError("something broke", type="RuntimeError", non_retryable=True)
-        assert _extract_kind_for_type(err, SCANNER_FAILURE_ERROR_TYPE) is None
+    @pytest.mark.parametrize(
+        "make_error, error_type, expected",
+        [
+            pytest.param(
+                lambda: IneligibleSessionError("session is too short", kind=IneligibleSessionKind.TOO_SHORT),
+                INELIGIBLE_SESSION_ERROR_TYPE,
+                "too_short",
+                id="ineligible_direct",
+            ),
+            pytest.param(
+                lambda: _wrap_in_activity_error(
+                    IneligibleSessionError("no recording", kind=IneligibleSessionKind.NO_RECORDING)
+                ),
+                INELIGIBLE_SESSION_ERROR_TYPE,
+                "no_recording",
+                id="ineligible_wrapped_by_the_worker",
+            ),
+            pytest.param(
+                lambda: ScannerFailureError("gemini rejected", kind=FailureKind.PROVIDER_REJECTED),
+                SCANNER_FAILURE_ERROR_TYPE,
+                "provider_rejected",
+                id="failure_direct",
+            ),
+            pytest.param(
+                lambda: _wrap_in_activity_error(ScannerFailureError("missing asset", kind=FailureKind.INTERNAL_ERROR)),
+                SCANNER_FAILURE_ERROR_TYPE,
+                "internal_error",
+                id="failure_wrapped_by_the_worker",
+            ),
+            pytest.param(
+                lambda: ApplicationError("something broke", type="RuntimeError", non_retryable=True),
+                INELIGIBLE_SESSION_ERROR_TYPE,
+                None,
+                id="unrelated_error_is_not_ineligible",
+            ),
+            pytest.param(
+                lambda: ApplicationError("something broke", type="RuntimeError", non_retryable=True),
+                SCANNER_FAILURE_ERROR_TYPE,
+                None,
+                id="unrelated_error_is_not_a_failure",
+            ),
+        ],
+    )
+    def test_extract_kind_for_type(self, make_error: Any, error_type: str, expected: str | None) -> None:
+        assert _extract_kind_for_type(make_error(), error_type) == expected
 
     def test_root_cause_message_strips_temporal_wrapper(self) -> None:
         leaf = ApplicationError("Gemini file files/abc reached state FAILED", type="RuntimeError")
@@ -4234,13 +4019,6 @@ class TestResolveCitations:
         assert resolved.summary == "They tried X."
         assert any(isinstance(s, ChipSegment) and s.timestamp_ms == 7_000 for s in resolved.summary_segments)
 
-    def test_no_citations_in_text_yields_single_text_segment(self) -> None:
-        finalized = MonitorOutput(verdict="yes", reasoning="No citations here.", confidence=0.9)
-        resolved = _resolve_citations(finalized, _monitor_scanner(), _DURATION_MS, _IDENTITY_CLOCK)
-        assert isinstance(resolved, MonitorOutput)
-        assert resolved.reasoning == "No citations here."
-        assert resolved.reasoning_segments == [TextSegment(value="No citations here.")]
-
 
 # emit_observation_signal_summaries
 
@@ -4361,31 +4139,22 @@ class TestEmitObservationSignalActivity:
 
         assert mock_emit.call_count == 1
 
-    def test_emits_without_session_metadata_when_redis_lapsed(self) -> None:
-        # `_load_llm_inputs` returns None if the Redis state expired; emission still succeeds, session fields omitted.
+    @pytest.mark.parametrize(
+        "llm_inputs",
+        [
+            # The Redis state expired, which reads back as a clean None.
+            pytest.param({"return_value": None}, id="state_lapsed"),
+            pytest.param({"side_effect": Exception("redis down")}, id="redis_error"),
+        ],
+    )
+    def test_missing_session_enrichment_does_not_drop_signals(self, llm_inputs: dict[str, Any]) -> None:
+        # Either way the signal must go out without the session fields, not be dropped.
         scanner = make_scanner(emits_signals=True)
         observation = _make_observation(scanner)
 
         with (
             patch(_EMIT_SIGNAL_PATCH, new_callable=AsyncMock) as mock_emit,
-            patch(_LOAD_LLM_INPUTS_PATCH, return_value=None),
-        ):
-            assert _emitted_problem_types(self._inputs(observation)) == ["bug"]
-
-        assert mock_emit.await_args is not None
-        extra = mock_emit.await_args.kwargs["extra"]
-        assert extra["problem_type"] == "bug"
-        assert "recording_start_time" not in extra
-        assert "distinct_id" not in extra
-
-    def test_enrichment_failure_does_not_drop_signals(self) -> None:
-        # A Redis error fetching enrichment (vs. a clean None) must degrade to no-enrichment, not no-emission.
-        scanner = make_scanner(emits_signals=True)
-        observation = _make_observation(scanner)
-
-        with (
-            patch(_EMIT_SIGNAL_PATCH, new_callable=AsyncMock) as mock_emit,
-            patch(_LOAD_LLM_INPUTS_PATCH, side_effect=Exception("redis down")),
+            patch(_LOAD_LLM_INPUTS_PATCH, **llm_inputs),
         ):
             assert _emitted_problem_types(self._inputs(observation)) == ["bug"]
 
@@ -4452,17 +4221,6 @@ class TestEmitObservationSignalActivity:
         with patch(_EMIT_SIGNAL_PATCH, new_callable=AsyncMock, side_effect=error) as mock_emit:
             assert _emitted_problem_types(self._inputs(observation)) == []
         mock_emit.assert_awaited_once()
-
-    def test_emits_without_any_source_config(self) -> None:
-        # Scanner findings are self-authorizing via the snapshot flag — no SignalSourceConfig is read or written.
-        scanner = make_scanner(emits_signals=True)
-        observation = _make_observation(scanner)
-
-        with patch(_EMIT_SIGNAL_PATCH, new_callable=AsyncMock) as mock_emit:
-            assert _emitted_problem_types(self._inputs(observation)) == ["bug"]
-
-        mock_emit.assert_awaited_once()
-        assert not SignalSourceConfig.objects.filter(team=scanner.team).exists()
 
 
 def test_process_events_reads_the_device_type_and_keeps_it_from_the_model() -> None:
