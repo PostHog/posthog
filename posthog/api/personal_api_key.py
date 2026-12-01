@@ -254,7 +254,7 @@ class PersonalAPIKeySerializer(serializers.ModelSerializer):
             return validate_expiry_change(expires_at, self.instance)
         return validate_future_expiry(expires_at)
 
-    def validate_scopes(self, scopes):
+    def validate_scopes(self, scopes: list[str]) -> list[str]:
         return normalize_personal_api_key_scopes(
             scopes,
             self.context["request"].user,
