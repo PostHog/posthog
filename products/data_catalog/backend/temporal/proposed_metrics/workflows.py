@@ -19,6 +19,9 @@ with workflow.unsafe.imports_passed_through():
     from .types import DeleteExpiredInput, ProposedMetricsInput, SuggestTeamInput
 
 PROPOSED_METRICS_WORKFLOW_NAME = "data-catalog-proposed-metrics"
+# Alert rules select these counters by name, so a rename makes the alerts silent.
+RUN_FINISHED_METRIC = "data_catalog_proposed_metrics_run_finished"
+TEAMS_METRIC = "data_catalog_proposed_metrics_teams"
 # The weekly run ends long before the next one. A run for one team finishes far inside this limit.
 PROPOSED_METRICS_EXECUTION_TIMEOUT = timedelta(days=6)
 
@@ -53,6 +56,26 @@ def _error_type(error: ActivityError) -> str:
     if isinstance(cause, ApplicationError) and cause.type:
         return cause.type
     return type(cause or error).__name__
+
+
+def _record_run_metrics(totals: ProposedMetricsRunTotals) -> None:
+    """Count the finished run and its teams on the worker's Prometheus endpoint, where the alerts read them.
+
+    The run event is best effort and goes to PostHog's own project, so no alert depends on it. The workflow meter
+    records nothing during a replay, so each run counts once. The team counter adds zero for an outcome with no team,
+    so every outcome has a series for the failure ratio.
+    """
+    meter = workflow.metric_meter()
+    meter.create_counter(
+        RUN_FINISHED_METRIC, "Proposed metrics runs that finished, by who started them and whether they took a team."
+    ).add(1, {"started_by": totals.started_by, "took_teams": totals.teams_eligible > 0})
+    teams = meter.create_counter(TEAMS_METRIC, "Teams of finished proposed metrics runs, by outcome.")
+    for outcome, count in (
+        ("suggested", totals.teams_suggested),
+        ("skipped", totals.teams_skipped),
+        ("failed", totals.teams_failed),
+    ):
+        teams.add(count, {"started_by": totals.started_by, "outcome": outcome})
 
 
 @workflow.defn(name=PROPOSED_METRICS_WORKFLOW_NAME)
@@ -121,20 +144,22 @@ class DataCatalogProposedMetricsWorkflow(PostHogWorkflow):
                 skipped += 1
             else:
                 suggested += 1
+        totals = ProposedMetricsRunTotals(
+            started_by=_started_by(),
+            teams_requested=len(requested),
+            teams_eligible=len(team_ids),
+            teams_suggested=suggested,
+            teams_skipped=skipped,
+            teams_failed=failed,
+            draft_failures=draft_failures,
+            failed_error_types=dict(failed_error_types),
+            duration_seconds=(workflow.now() - started_at).total_seconds(),
+        )
+        _record_run_metrics(totals)
         try:
             await workflow.execute_activity(
                 report_proposed_metrics_run,
-                ProposedMetricsRunTotals(
-                    started_by=_started_by(),
-                    teams_requested=len(requested),
-                    teams_eligible=len(team_ids),
-                    teams_suggested=suggested,
-                    teams_skipped=skipped,
-                    teams_failed=failed,
-                    draft_failures=draft_failures,
-                    failed_error_types=dict(failed_error_types),
-                    duration_seconds=(workflow.now() - started_at).total_seconds(),
-                ),
+                totals,
                 start_to_close_timeout=_REPORT_TIMEOUT,
                 retry_policy=_REPORT_RETRY_POLICY,
             )

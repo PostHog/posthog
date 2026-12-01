@@ -1,4 +1,5 @@
 import uuid
+from collections import Counter
 from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -15,6 +16,7 @@ from temporalio.api.operatorservice.v1 import AddSearchAttributesRequest
 from temporalio.client import Client, ScheduleDescription, ScheduleState, ScheduleUpdate, ScheduleUpdateInput
 from temporalio.common import SearchAttributeKey, SearchAttributePair, TypedSearchAttributes
 from temporalio.exceptions import ApplicationError
+from temporalio.runtime import MetricBuffer, Runtime, TelemetryConfig
 from temporalio.service import RPCError, RPCStatusCode
 from temporalio.testing import ActivityEnvironment, WorkflowEnvironment
 from temporalio.worker import UnsandboxedWorkflowRunner, Worker
@@ -38,6 +40,8 @@ from products.data_catalog.backend.temporal.proposed_metrics.types import (
 )
 from products.data_catalog.backend.temporal.proposed_metrics.workflows import (
     _TEAM_CONCURRENCY,
+    RUN_FINISHED_METRIC,
+    TEAMS_METRIC,
     DataCatalogProposedMetricsWorkflow,
 )
 from products.data_catalog.backend.temporal.schedule import (
@@ -71,9 +75,29 @@ class _Capture:
         return self.events
 
 
+def _counted(sdk_metrics: MetricBuffer) -> dict[tuple[str, ...], int]:
+    counted: Counter[tuple[str, ...]] = Counter()
+    for update in sdk_metrics.retrieve_updates():
+        if update.metric.name in (RUN_FINISHED_METRIC, TEAMS_METRIC):
+            labels = (update.attributes.get(key) for key in ("started_by", "took_teams", "outcome"))
+            counted[(update.metric.name, *(str(label) for label in labels if label is not None))] += int(update.value)
+    return dict(counted)
+
+
+@pytest.fixture(scope="module")
+def sdk_metrics() -> MetricBuffer:
+    return MetricBuffer(1000)
+
+
+@pytest.fixture(scope="module")
+def runtime(sdk_metrics: MetricBuffer) -> Runtime:
+    return Runtime(telemetry=TelemetryConfig(metrics=sdk_metrics))
+
+
 @pytest_asyncio.fixture
-async def environment() -> AsyncIterator[WorkflowEnvironment]:
-    async with await WorkflowEnvironment.start_time_skipping() as env:
+async def environment(runtime: Runtime, sdk_metrics: MetricBuffer) -> AsyncIterator[WorkflowEnvironment]:
+    async with await WorkflowEnvironment.start_time_skipping(runtime=runtime) as env:
+        sdk_metrics.retrieve_updates()
         yield env
 
 
@@ -90,7 +114,7 @@ async def scheduled_environment(environment: WorkflowEnvironment) -> WorkflowEnv
 
 
 @pytest.mark.parametrize(
-    "team_ids,ran,expected,reported",
+    "team_ids,ran,expected,reported,counted",
     [
         (
             None,
@@ -113,6 +137,12 @@ async def scheduled_environment(environment: WorkflowEnvironment) -> WorkflowEnv
                 "teams_failed": 1,
                 "draft_failures": 3,
                 "failed_error_types": {"ServerException": 1},
+            },
+            {
+                (RUN_FINISHED_METRIC, "schedule", "True"): 1,
+                (TEAMS_METRIC, "schedule", "suggested"): 1,
+                (TEAMS_METRIC, "schedule", "skipped"): 1,
+                (TEAMS_METRIC, "schedule", "failed"): 1,
             },
         ),
         # Team 7 is not on the compute list, so a start that names it does not run it. Team 2 is named twice and runs
@@ -139,6 +169,12 @@ async def scheduled_environment(environment: WorkflowEnvironment) -> WorkflowEnv
                 "draft_failures": 3,
                 "failed_error_types": {},
             },
+            {
+                (RUN_FINISHED_METRIC, "manual", "True"): 1,
+                (TEAMS_METRIC, "manual", "suggested"): 1,
+                (TEAMS_METRIC, "manual", "skipped"): 0,
+                (TEAMS_METRIC, "manual", "failed"): 0,
+            },
         ),
     ],
 )
@@ -149,6 +185,8 @@ async def test_a_failed_team_does_not_stop_the_proposed_metrics_run_and_only_eli
     ran: list[int],
     expected: dict[str, int],
     reported: dict[str, Any],
+    counted: dict[tuple[str, ...], int],
+    sdk_metrics: MetricBuffer,
 ) -> None:
     windows: set[tuple[datetime, datetime]] = set()
     teams_run: list[int] = []
@@ -203,11 +241,12 @@ async def test_a_failed_team_does_not_stop_the_proposed_metrics_run_and_only_eli
     assert capture.reported() == [
         {"event": RUN_FINISHED_EVENT, "region": "EU", "$process_person_profile": False, **reported}
     ]
+    assert _counted(sdk_metrics) == counted
 
 
 @pytest.mark.asyncio
 async def test_a_proposed_metrics_run_with_no_eligible_team_reports_even_when_the_capture_fails(
-    scheduled_environment: WorkflowEnvironment,
+    scheduled_environment: WorkflowEnvironment, sdk_metrics: MetricBuffer
 ) -> None:
     capture = _Capture(error=RuntimeError("The capture queue is full."))
 
@@ -260,6 +299,13 @@ async def test_a_proposed_metrics_run_with_no_eligible_team_reports_even_when_th
             "failed_error_types": {},
         }
     ]
+    # A scheduled run that took no team alerts through this counter, also when the event is lost.
+    assert _counted(sdk_metrics) == {
+        (RUN_FINISHED_METRIC, "schedule", "False"): 1,
+        (TEAMS_METRIC, "schedule", "suggested"): 0,
+        (TEAMS_METRIC, "schedule", "skipped"): 0,
+        (TEAMS_METRIC, "schedule", "failed"): 0,
+    }
 
 
 @pytest.mark.asyncio
