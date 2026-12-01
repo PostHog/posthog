@@ -9,6 +9,7 @@ from posthog.test.base import BaseTest
 from unittest.mock import MagicMock, patch
 
 from django.core.management import call_command
+from django.db import OperationalError
 from django.test import override_settings
 
 from parameterized import parameterized
@@ -55,6 +56,12 @@ def no_flag_answer(*, definitions_loaded: bool):
     stack.enter_context(patch(f"{module}._flag_definitions_loaded", return_value=definitions_loaded))
     stack.enter_context(patch(f"{module}.is_cloud", return_value=True))
     return stack
+
+
+def database_error():
+    """Every read of the organization fails, as during a database failover."""
+    module = "posthog.storage.team_llm_gateway_org_cache"
+    return patch(f"{module}.Organization.objects.only", side_effect=OperationalError("connection lost"))
 
 
 class TestLLMGatewayOrgEntry(BaseTest):
@@ -188,8 +195,14 @@ class TestLLMGatewayOrgEntry(BaseTest):
         raw = team_llm_gateway_org_hypercache.cache_client.get(team_llm_gateway_org_hypercache.get_cache_key(self.team))
         assert json.loads(raw) == self._expected(self.team)
 
+    @parameterized.expand(
+        [
+            ("flag_definitions_not_loaded", lambda: no_flag_answer(definitions_loaded=False), LLMGatewayOrgFlagUnknown),
+            ("database_error", database_error, OperationalError),
+        ]
+    )
     @override_settings(AI_GATEWAY_REDIS_URL=GATEWAY_REDIS)
-    def test_a_read_with_no_answer_changes_nothing_and_fails(self):
+    def test_a_read_with_no_answer_changes_nothing_and_fails(self, _name, failure, organization_error):
         update_team_llm_gateway_org_cache(self.team)
         markers = get_client(team_llm_gateway_org_hypercache.redis_url)
         member = str(team_llm_gateway_org_hypercache.get_cache_identifier(self.team))
@@ -197,9 +210,9 @@ class TestLLMGatewayOrgEntry(BaseTest):
         self.organization.usage = {**(self.organization.usage or {}), "ai_low_balance_threshold_usd": "9.00"}
         self.organization.save()
 
-        with no_flag_answer(definitions_loaded=False):
+        with failure():
             assert update_team_llm_gateway_org_cache(self.team) is False
-            with self.assertRaises(LLMGatewayOrgFlagUnknown):
+            with self.assertRaises(organization_error):
                 update_organization_llm_gateway_org_cache(self.organization.id)
 
         assert markers.zscore(LLM_GATEWAY_ORG_CACHE_EXPIRY_SORTED_SET, member) == marker

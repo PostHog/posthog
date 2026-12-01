@@ -75,7 +75,7 @@ from posthog.storage.cache_expiry_manager import (
     CacheRefreshCounts,
     refresh_expiring_caches as refresh_generic,
 )
-from posthog.storage.hypercache import HyperCache, HyperCacheStoreMissing, KeyType
+from posthog.storage.hypercache import HyperCache, HyperCacheDependencyUnavailable, HyperCacheStoreMissing, KeyType
 from posthog.storage.hypercache_manager import (
     HyperCacheManagementConfig,
     get_cache_stats as _generic_cache_stats,
@@ -189,9 +189,14 @@ def _batch_load_llm_gateway_org(teams: list[Team]) -> dict[int, dict[str, Any]]:
     }
 
 
+class LLMGatewayOrgDatabaseUnavailable(HyperCacheDependencyUnavailable):
+    pass
+
+
 def _load_llm_gateway_org(team_key: KeyType) -> dict[str, Any] | HyperCacheStoreMissing:
-    # Only a missing team or a database error soft-fails, as in the policy cache: any other error is a
-    # bug that a cached miss would hide from every gateway call for the team.
+    # A missing team or organization is a cached miss. A database error keeps the stored entry and fails the write,
+    # so the caller tries again. A cached miss there would replace a good entry and drop the team's expiry marker.
+    # Any other error is a bug that a cached miss would hide from every gateway call for the team.
     try:
         team = HyperCache.team_from_key(team_key)
         organization = Organization.objects.only(*LLM_GATEWAY_ORG_FIELDS).get(id=team.organization_id)
@@ -200,7 +205,7 @@ def _load_llm_gateway_org(team_key: KeyType) -> dict[str, Any] | HyperCacheStore
         return HyperCacheStoreMissing()
     except OperationalError as e:
         logger.exception("Database error loading the llm-gateway organization entry", error_type=type(e).__name__)
-        return HyperCacheStoreMissing()
+        raise LLMGatewayOrgDatabaseUnavailable(str(team_key)) from e
 
 
 team_llm_gateway_org_hypercache = HyperCache(
