@@ -28,8 +28,6 @@ TOP_LIMIT = 100
 TOP_DIMENSIONS = ("country", "city", "browser", "os", "refhost", "social", "utm_source", "utm_medium", "utm_campaign")
 # A link has one path, so path rankings only apply to a whole domain.
 DOMAIN_TOP_DIMENSIONS = ("path", *TOP_DIMENSIONS)
-# The by_interval reference documents "clickStatistics", but the live API returns "clicksStatistics".
-INTERVAL_STATISTICS_KEYS = ("clicksStatistics", "clickStatistics")
 
 
 def _auth_headers(api_key: str) -> dict[str, str]:
@@ -46,6 +44,10 @@ class StatisticsPaginator(SinglePagePaginator):
     def init_request(self, request: Request) -> None:
         # Dependent REST resources do not forward endpoint.json to the child request.
         request.json = {"period": "total", "tz": "UTC", "clicksChartInterval": "day"}
+
+
+# The by_interval reference documents "clickStatistics", but the live API returns "clicksStatistics".
+INTERVAL_STATISTICS_KEYS = ("clicksStatistics", "clickStatistics")
 
 
 def _invalid_interval_statistics(body: object) -> ValueError:

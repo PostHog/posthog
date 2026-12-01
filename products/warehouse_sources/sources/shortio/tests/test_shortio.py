@@ -1,6 +1,3 @@
-from collections.abc import Callable
-from typing import Any
-
 from parameterized import parameterized
 from requests.exceptions import HTTPError
 
@@ -253,23 +250,42 @@ class TestShortioSource:
 
     @parameterized.expand(
         [
-            ("documented_key", lambda points: {"clickStatistics": points}),
-            ("live_key_wins", lambda points: {"clicksStatistics": points, "clickStatistics": [{"x": "old", "y": 1}]}),
-            ("datasets", lambda points: {"clicksStatistics": {"datasets": [{"data": points}]}}),
-            ("empty_datasets", lambda points: {"clicksStatistics": {"datasets": [{"data": points}] if points else []}}),
-            ("null", lambda points: {"clicksStatistics": points or None}),
-            ("parent_id_wins", lambda points: {"clicksStatistics": [{**point, "domain_id": 99} for point in points]}),
+            ("documented_key", {"clickStatistics": [{"x": "2026-01-01T00:00:00Z", "y": 4}]}, {"clickStatistics": []}),
+            (
+                "live_key_wins",
+                {
+                    "clicksStatistics": [{"x": "2026-01-01T00:00:00Z", "y": 4}],
+                    "clickStatistics": [{"x": "old", "y": 1}],
+                },
+                {"clicksStatistics": [], "clickStatistics": [{"x": "old", "y": 1}]},
+            ),
+            (
+                "datasets",
+                {"clicksStatistics": {"datasets": [{"data": [{"x": "2026-01-01T00:00:00Z", "y": 4}]}]}},
+                {"clicksStatistics": {"datasets": [{"data": []}]}},
+            ),
+            (
+                "empty_datasets",
+                {"clicksStatistics": {"datasets": [{"data": [{"x": "2026-01-01T00:00:00Z", "y": 4}]}]}},
+                {"clicksStatistics": {"datasets": []}},
+            ),
+            ("null", {"clicksStatistics": [{"x": "2026-01-01T00:00:00Z", "y": 4}]}, {"clicksStatistics": None}),
+            (
+                "parent_id_wins",
+                {"clicksStatistics": [{"x": "2026-01-01T00:00:00Z", "y": 4, "domain_id": 99}]},
+                {"clicksStatistics": []},
+            ),
         ]
     )
     def test_domain_by_interval_walks_all_domains(
-        self, _name: str, body: Callable[[list[dict[str, Any]]], dict[str, Any]]
+        self, _name: str, first_domain: dict[str, object], second_domain: dict[str, object]
     ) -> None:
         result = _driver().run(
             "domain_by_interval",
             [
                 ScriptedResponse(json=[{"id": 1}, {"id": 2}]),
-                ScriptedResponse(json=body([{"x": "2026-01-01T00:00:00Z", "y": 4}])),
-                ScriptedResponse(json=body([])),
+                ScriptedResponse(json=first_domain),
+                ScriptedResponse(json=second_domain),
             ],
         )
 
