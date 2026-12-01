@@ -1,6 +1,4 @@
 rules:
-    # The ratchet job runs every rule in this folder and compares its findings per file with
-    # baselines/<rule>.txt, so existing hits pass and a new one fails.
     - id: log-url-not-scrubbed-python
       message: |
           Wrap a URL in `scrub_url_for_logs` before you log it:

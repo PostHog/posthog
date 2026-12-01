@@ -37,30 +37,40 @@ CREDENTIAL_QUERY_PARAMS = frozenset(
     }
 )
 
-_AUTHORITY = re.compile(r"^(?P<prefix>[\x00-\x20]*(?:[A-Za-z][A-Za-z0-9+.-]*:)?//)(?P<authority>[^/?#]*)")
+CREDENTIAL_NAME_SUFFIX = re.compile(r"[_.-](?:secret|token|password|passwd|signature|credential|api_?key)\Z")
+
+_SCHEME = re.compile(r"[\x00-\x20]*([A-Za-z][A-Za-z0-9+.-]*):")
+_SCHEME_RELATIVE = re.compile(r"[\x00-\x20]*(?:[A-Za-z][A-Za-z0-9+.-]*:)?//")
+_SPECIAL_SCHEMES = frozenset({"http", "https", "ws", "wss", "ftp"})
+_SPECIAL_DELIMITER = re.compile(r"[/\\?#]")
+_DELIMITER = re.compile(r"[/?#]")
+_DIGITS = re.compile(r"[0-9]*")
 
 _START = r"(?:(?<=%[0-9A-Fa-f]{2})|\b)"
 _UNDERSCORE = r"(?:_|%5[Ff])"
 _HYPHEN = r"(?:-|%2[Dd])"
-_TOKEN_CHAR = r"(?:[A-Za-z0-9._~+=-]|%[0-9A-Fa-f]{2})"
+
+
+def _body(chars: str) -> str:
+    return rf"(?:[{chars}]|%[0-9A-Fa-f]{{2}})"
+
 
 _SECRET_SHAPES = re.compile(
-    rf"{_START}ph[sxarhe]{_UNDERSCORE}[A-Za-z0-9]+"
-    rf"|{_START}(?i:bearer)(?:\s+|%20|\+){_TOKEN_CHAR}+"
-    rf"|{_START}gh[pousr]{_UNDERSCORE}[A-Za-z0-9]+"
-    rf"|{_START}github{_UNDERSCORE}pat{_UNDERSCORE}[A-Za-z0-9_]+"
-    rf"|{_START}sk{_HYPHEN}ant{_HYPHEN}[A-Za-z0-9_-]+"
-    rf"|{_START}sk{_HYPHEN}[A-Za-z0-9_-]{{16,}}"
-    rf"|{_START}xox[bpa]{_HYPHEN}[A-Za-z0-9-]+"
+    rf"{_START}ph[sxarhe]{_UNDERSCORE}{_body('A-Za-z0-9')}+"
+    rf"|{_START}(?i:bearer)(?:\s+|%20|\+){_body('A-Za-z0-9._~+/=-')}+"
+    rf"|{_START}gh[pousr]{_UNDERSCORE}{_body('A-Za-z0-9')}+"
+    rf"|{_START}github{_UNDERSCORE}pat{_UNDERSCORE}{_body('A-Za-z0-9_')}+"
+    rf"|{_START}sk{_HYPHEN}ant{_HYPHEN}{_body('A-Za-z0-9_-')}+"
+    rf"|{_START}sk{_HYPHEN}{_body('A-Za-z0-9_-')}{{16,}}"
+    rf"|{_START}xox[bpa]{_HYPHEN}{_body('A-Za-z0-9-')}+"
 )
 
 
 def scrub_url_for_logs(value: object) -> str:
-    text = _as_text(value)
+    text = _strip_user_info(_as_text(value))
     without_fragment = text.split("#", 1)[0]
     head, separator, query = without_fragment.partition("?")
-    scrubbed = _strip_user_info(head) + separator + _redact_credential_params(query)
-    return _SECRET_SHAPES.sub(REDACTED, scrubbed)
+    return _SECRET_SHAPES.sub(REDACTED, head + separator + _redact_credential_params(query))
 
 
 def _as_text(value: object) -> str:
@@ -74,12 +84,44 @@ def _as_text(value: object) -> str:
         return ""
 
 
-def _strip_user_info(head: str) -> str:
-    match = _AUTHORITY.match(head)
-    if match is None or "@" not in match["authority"]:
-        return head
-    host = match["authority"].rsplit("@", 1)[1]
-    return match["prefix"] + host + head[match.end() :]
+def _authority_start(text: str) -> tuple[int, bool] | None:
+    scheme = _SCHEME.match(text)
+    if scheme is not None and scheme[1].lower() in _SPECIAL_SCHEMES:
+        start = scheme.end()
+        while text[start : start + 1] in ("/", "\\"):
+            start += 1
+        return start, True
+    prefix = _SCHEME_RELATIVE.match(text)
+    return (prefix.end(), False) if prefix is not None else None
+
+
+def _delimiter_after(text: str, start: int, special: bool) -> int:
+    delimiter = (_SPECIAL_DELIMITER if special else _DELIMITER).search(text, start)
+    return delimiter.start() if delimiter is not None else len(text)
+
+
+def _has_invalid_port(authority: str) -> bool:
+    if ":" not in authority:
+        return False
+    if authority.startswith("["):
+        host = authority
+        port = authority[authority.find("]") + 1 :].removeprefix(":")
+    else:
+        host, _, port = authority.partition(":")
+    return host == "" or _DIGITS.fullmatch(port) is None
+
+
+def _strip_user_info(text: str) -> str:
+    authority = _authority_start(text)
+    if authority is None:
+        return text
+    start, special = authority
+    end = _delimiter_after(text, start, special)
+    at = text.rfind("@", start, end)
+    if at < 0 and _has_invalid_port(text[start:end]):
+        following = text.find("@", end)
+        at = -1 if following < 0 else text.rfind("@", start, _delimiter_after(text, following, special))
+    return text if at < 0 else text[:start] + text[at + 1 :]
 
 
 def _redact_credential_params(query: str) -> str:
@@ -88,6 +130,9 @@ def _redact_credential_params(query: str) -> str:
 
 def _redact_param(param: str) -> str:
     name, equals, _ = param.partition("=")
-    if equals and unquote_plus(name).lower() in CREDENTIAL_QUERY_PARAMS:
+    if not equals:
+        return param
+    decoded = unquote_plus(name).lower()
+    if decoded in CREDENTIAL_QUERY_PARAMS or CREDENTIAL_NAME_SUFFIX.search(decoded):
         return f"{name}={REDACTED}"
     return param
