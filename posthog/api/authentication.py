@@ -2031,11 +2031,18 @@ def _notify_social_login(request: HttpRequest, user: User, backend_name: str) ->
 
 
 def social_login_notification(
-    strategy: DjangoStrategy, backend, user: User | None = None, is_new: bool = False, **kwargs
-):
+    strategy: DjangoStrategy, backend: BaseAuth, user: User | None = None, is_new: bool = False, **kwargs: Any
+) -> None:
     """Final pipeline step to notify on OAuth/SAML login"""
     if not user:
         return
+
+    if backend.name == "oidc":
+        setattr(
+            strategy.request,
+            signal_handlers.OIDC_LOGIN_CONFIG_ATTR,
+            cast("MultitenantOIDCAuth", backend).identity_provider_config,
+        )
 
     if strategy.session_get("reauth") == "true":
         return
