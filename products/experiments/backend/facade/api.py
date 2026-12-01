@@ -830,9 +830,14 @@ def live_experiments_by_flag(feature_flag_ids: Collection[int]) -> dict[int, tup
     for experiment in (
         ExperimentModel.objects.for_feature_flags(feature_flag_ids)
         .not_deleted()
-        .only("id", "name", "feature_flag_id", "start_date", "end_date")
+        .only("id", "name", "feature_flag_id", "feature_flag_rule_id", "start_date", "end_date")
     ):
         experiments[experiment.feature_flag_id].append(
-            LinkedExperiment(id=experiment.id, name=experiment.name, is_running=experiment.is_running)
+            LinkedExperiment(
+                id=experiment.id,
+                name=experiment.name,
+                is_running=experiment.is_running,
+                feature_flag_rule_id=str(experiment.feature_flag_rule_id) if experiment.feature_flag_rule_id else None,
+            )
         )
     return {flag_id: tuple(linked) for flag_id, linked in experiments.items()}
