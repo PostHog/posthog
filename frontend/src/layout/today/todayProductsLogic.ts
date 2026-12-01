@@ -28,19 +28,19 @@ export interface todayProductsLogicValues {
     shortcutData: FileSystemEntry[] // projectTreeDataLogic
     shortcutDataHasLoaded: boolean // projectTreeDataLogic
     shortcutDataLoading: boolean // projectTreeDataLogic
-    starredShortcuts: FileSystemEntry[] // sidebarPinsLogic
     location: {
         pathname: string
         search: string
         hash: string
     } // router
+    starredShortcuts: FileSystemEntry[] // sidebarPinsLogic
     activeHref: string | null
     allProductsOpen: boolean | null
     allProductsVisible: boolean
+    allStarredProducts: FileSystemImport[]
     pinnedProducts: FileSystemImport[]
     productCount: number
     productGroups: ProductsItemGroup[]
-    allStarredProducts: FileSystemImport[]
     products: FileSystemImport[]
     search: string
     starredHrefs: Set<string>
