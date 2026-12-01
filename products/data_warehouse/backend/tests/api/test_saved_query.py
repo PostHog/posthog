@@ -2853,14 +2853,18 @@ class TestSavedQuery(APIBaseTest):
         assert DataWarehouseSavedQuery.objects.get(id=dependent.id).query == dependent.query
         assert DataWarehouseJoin.objects.get(id=join.id).source_table_name == "stg_signups"
 
+        renamed_at = timezone.now() + timedelta(hours=1)
         with (
             patch.object(Database, "create_for", wraps=Database.create_for) as create_for,
             patch(
                 "products.data_warehouse.backend.presentation.views.saved_query.editing.report_user_action"
             ) as report_user_action,
+            time_machine.travel(renamed_at, tick=False),
         ):
             response = self.client.post(
-                f"{url}/rename/", {"name": "staging.signups", "plan_token": plan.json()["plan_token"]}
+                f"{url}/rename/",
+                {"name": "staging.signups", "plan_token": plan.json()["plan_token"]},
+                headers={"x-posthog-intent": "Renaming the signups staging view"},
             )
         # Once before the locks, once under them, once for the response.
         assert create_for.call_count == 3
@@ -2886,9 +2890,20 @@ class TestSavedQuery(APIBaseTest):
             (change["field"], change["before"], change["after"])
             for change in cast(dict[str, Any], rewrite_activity.detail)["changes"]
         ] == [("query", dependent.query, {"kind": "HogQLQuery", "query": after})]
+        assert cast(dict[str, Any], rewrite_activity.detail)["context"] == {
+            "renamed_model_id": str(renamed.id),
+            "old_name": "stg_signups",
+            "new_name": "staging.signups",
+        }
+        assert cast(dict[str, Any], rewrite_activity.detail)["trigger"] == {
+            "job_type": "agent",
+            "job_id": "",
+            "payload": {"intent": "Renaming the signups staging view"},
+        }
         stored = DataWarehouseSavedQuery.objects.get(id=dependent.id)
         assert stored.query == {"kind": "HogQLQuery", "query": after}
         assert stored.query_revision != dependent.query_revision
+        assert stored.updated_at == renamed_at
         assert stored.query_updated_at == dependent.query_updated_at
         assert stored.status == DataWarehouseSavedQuery.Status.COMPLETED
         for scope in (None, TRINO_INCREMENTAL_SCOPE):
