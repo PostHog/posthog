@@ -15,6 +15,15 @@ vi.mock('@/hono/skill-catalog-service', () => ({
 
 vi.mock('@/hono/analytics', () => ({ trackInitEvent: vi.fn() }))
 
+vi.mock('@/generated/served-skills.json', () => ({
+    default: {
+        skills: {
+            funnels: { audience: 'customer' },
+            'flagged-skill': { audience: 'customer', feature_flag: 'flagged-skill-flag' },
+        },
+    },
+}))
+
 vi.mock('@/hono/instructions', () => ({
     InstructionsBuilder: vi.fn().mockImplementation(function () {
         return { build: vi.fn(() => ''), execSkillsEnabled: mockExecSkillsEnabled }
@@ -45,6 +54,15 @@ import { SkillCatalog } from '@/skills/skill-catalog'
 
 const SKILL_URI = 'skill://funnels/SKILL.md'
 const SKILL_MD = '---\nname: funnels\ndescription: Analyze conversion funnels.\n---\n\n# Funnels\n'
+const ENABLED_FLAGS = { 'mcp-skills-extension': true, 'mcp-served-skills-list': true }
+
+function resolvedState(toolFeatureFlags: Record<string, boolean>): Record<string, unknown> {
+    return { toolFeatureFlags, requestContext: {}, sessionContext: null, stepSeconds: {} }
+}
+
+function skillMd(name: string): string {
+    return `---\nname: ${name}\ndescription: Describes ${name}.\n---\n`
+}
 
 function makeProps(): RequestProperties {
     return {
@@ -74,10 +92,16 @@ async function call(method: string, params: Record<string, unknown> = {}): Promi
 describe('McpDispatcher skills extension', () => {
     beforeEach(() => {
         mockExecSkillsEnabled.mockReset().mockReturnValue(true)
-        mockResolveState.mockReset().mockResolvedValue({ toolFeatureFlags: { 'mcp-skills-extension': true } })
-        mockGetCatalog
-            .mockReset()
-            .mockReturnValue(SkillCatalog.fromZip(zipSync({ 'funnels/SKILL.md': strToU8(SKILL_MD) })))
+        mockResolveState.mockReset().mockResolvedValue(resolvedState(ENABLED_FLAGS))
+        mockGetCatalog.mockReset().mockReturnValue(
+            SkillCatalog.fromZip(
+                zipSync({
+                    'funnels/SKILL.md': strToU8(SKILL_MD),
+                    'flagged-skill/SKILL.md': strToU8(skillMd('flagged-skill')),
+                    'internal-skill/SKILL.md': strToU8(skillMd('internal-skill')),
+                })
+            )
+        )
     })
 
     it('advertises the extension and serves a listed skill end to end', async () => {
@@ -100,7 +124,14 @@ describe('McpDispatcher skills extension', () => {
     })
 
     it.each([
-        ['the extension flag is off', () => mockResolveState.mockResolvedValue({ toolFeatureFlags: {} })],
+        [
+            'the extension flag is off',
+            () => mockResolveState.mockResolvedValue(resolvedState({ 'mcp-served-skills-list': true })),
+        ],
+        [
+            'the served-list flag is off',
+            () => mockResolveState.mockResolvedValue(resolvedState({ 'mcp-skills-extension': true })),
+        ],
         ['the learn skill commands are off', () => mockExecSkillsEnabled.mockReturnValue(false)],
     ])('neither advertises nor serves skills when %s', async (_case, turnOff) => {
         turnOff()
@@ -109,6 +140,20 @@ describe('McpDispatcher skills extension', () => {
         expect(init.result.capabilities.extensions).not.toHaveProperty('io.modelcontextprotocol/skills')
         expect((await call('skills/list')).result.skills).toEqual([])
         expect((await call('skills/get', { uri: SKILL_URI })).error.code).toBe(ErrorCode.InvalidParams)
+        expect((await call('resources/read', { uri: SKILL_URI })).error.code).toBe(ErrorCode.InvalidParams)
+    })
+
+    it.each([
+        ['an internal skill', 'internal-skill'],
+        ['a skill whose flag is off', 'flagged-skill'],
+    ])('keeps %s out of every skills surface', async (_case, name) => {
+        const uri = `skill://${name}/SKILL.md`
+
+        expect((await call('skills/list')).result.skills.map((skill: { uri: string }) => skill.uri)).toEqual([
+            SKILL_URI,
+        ])
+        expect((await call('skills/get', { uri })).error.code).toBe(ErrorCode.InvalidParams)
+        expect((await call('resources/read', { uri })).error.code).toBe(ErrorCode.InvalidParams)
     })
 
     it.each([

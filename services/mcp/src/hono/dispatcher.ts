@@ -45,7 +45,12 @@ import type { SkillCatalog } from '@/skills/skill-catalog'
 import { trackInitEvent } from './analytics'
 import { OmnibusSkillsCache } from './cache/OmnibusSkillsCache'
 import type { RedisLike } from './cache/RedisCache'
-import { getEnv, MCP_EXEC_SKILLS_FEATURE_FLAG, MCP_SKILLS_EXTENSION_FLAG } from './constants'
+import {
+    getEnv,
+    MCP_EXEC_SKILLS_FEATURE_FLAG,
+    MCP_SERVED_SKILLS_LIST_FLAG,
+    MCP_SKILLS_EXTENSION_FLAG,
+} from './constants'
 import { GuidanceEngine } from './guidance/engine'
 import { InstructionsBuilder } from './instructions'
 import { InterviewRecruitment, InterviewRequestError } from './interview-recruitment'
@@ -53,6 +58,7 @@ import { carriesContextHandle } from './mcp-context'
 import { initDurationSeconds, initStepDurationSeconds, initTotal } from './metrics'
 import { RequestStateResolver, type ResolvedState } from './request-state-resolver'
 import { ResourceCatalog } from './resource-catalog'
+import { servedSkillFilter, type SkillPredicate } from './served-skill-catalog'
 import { SkillCatalogService } from './skill-catalog-service'
 import {
     getSkill,
@@ -93,6 +99,14 @@ const TRACKED_METHODS: Set<string> = new Set([
     Method.SkillsList,
     Method.SkillsGet,
 ])
+
+// A skill:// read is gated by the same per-user flags as skills/list, so it needs them resolved.
+function needsResolvedState(request: { method: string; params?: Record<string, unknown> }): boolean {
+    return (
+        TRACKED_METHODS.has(request.method) ||
+        (request.method === Method.ResourcesRead && isSkillUri(request.params?.uri))
+    )
+}
 
 // Results the 2026-07-28 spec types as CacheableResult (required ttlMs +
 // cacheScope). Everything here varies per token (scopes, flags, staff gating)
@@ -326,7 +340,7 @@ class McpDispatcher {
         const carriedContextHandle = carriesContextHandle(props)
         const sessionlessBatch = wasArray && !props.mcpSessionId
         const lookups = sessionlessBatch ? new StateLookupCache() : undefined
-        const needsState = !sessionlessBatch && requests.some((r) => TRACKED_METHODS.has(r.method))
+        const needsState = !sessionlessBatch && requests.some(needsResolvedState)
         let state: ResolvedState | undefined
         try {
             state = needsState ? await this.stateResolver.resolve(props) : undefined
@@ -417,7 +431,7 @@ class McpDispatcher {
                 }
                 let itemState: ResolvedState | undefined
                 try {
-                    itemState = TRACKED_METHODS.has(request.method)
+                    itemState = needsResolvedState(request)
                         ? await this.stateResolver.resolve(itemProps, lookups)
                         : undefined
                 } catch (error) {
@@ -559,13 +573,18 @@ class McpDispatcher {
                 return this.resourceCatalog.getResourcesList(props.resources)
             case Method.ResourcesRead:
                 if (isSkillUri(params?.uri)) {
-                    return readSkillFile(this.skillCatalogService.getCatalog(), params.uri)
+                    const served = this.servedSkillsFor(state!)
+                    return readSkillFile(served?.catalog, params.uri, served?.isServed)
                 }
                 return await this.resourceCatalog.readResource(params)
-            case Method.SkillsList:
-                return skillsResult(listSkills(this.skillCatalogFor(state!), params?.cursor))
-            case Method.SkillsGet:
-                return skillsResult(getSkill(this.skillCatalogFor(state!), params?.uri))
+            case Method.SkillsList: {
+                const served = this.servedSkillsFor(state!)
+                return skillsResult(listSkills(served?.catalog, params?.cursor, served?.isServed))
+            }
+            case Method.SkillsGet: {
+                const served = this.servedSkillsFor(state!)
+                return skillsResult(getSkill(served?.catalog, params?.uri, served?.isServed))
+            }
             case Method.PromptsList:
                 return this.resourceCatalog.getPromptsList()
             case Method.PromptsGet:
@@ -578,15 +597,19 @@ class McpDispatcher {
     }
 
     // On top of its own flag, the extension keeps the `learn` gate, so both surfaces serve one set of skills to one audience.
+    // It also needs the served-list flag, since without it `learn` serves the raw catalog, internal skills included.
     private skillsExtensionEnabled(state: ResolvedState): boolean {
         return (
             state.toolFeatureFlags?.[MCP_SKILLS_EXTENSION_FLAG] === true &&
+            state.toolFeatureFlags?.[MCP_SERVED_SKILLS_LIST_FLAG] === true &&
             this.instructionsBuilder.execSkillsEnabled(state)
         )
     }
 
-    private skillCatalogFor(state: ResolvedState): SkillCatalog | undefined {
-        return this.skillsExtensionEnabled(state) ? this.skillCatalogService.getCatalog() : undefined
+    private servedSkillsFor(state: ResolvedState): { catalog: SkillCatalog; isServed: SkillPredicate } | undefined {
+        const catalog = this.skillCatalogService.getCatalog()
+        const isServed = servedSkillFilter(state)
+        return catalog && isServed && this.skillsExtensionEnabled(state) ? { catalog, isServed } : undefined
     }
 
     private capabilitiesFor(state: ResolvedState): InitializeResult['capabilities'] {

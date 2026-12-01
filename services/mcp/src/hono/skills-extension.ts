@@ -3,6 +3,7 @@ import type { ReadResourceResult } from '@modelcontextprotocol/sdk/types.js'
 import { parseFrontmatterFields, type SkillCatalog } from '@/skills/skill-catalog'
 
 import { hashBytes } from './cache/SharedBlobCache'
+import type { SkillPredicate } from './served-skill-catalog'
 
 export const SKILLS_EXTENSION_ID = 'io.modelcontextprotocol/skills'
 
@@ -37,43 +38,59 @@ export class UnknownSkillResourceError extends Error {
 interface SkillIndex {
     names: string[]
     entriesByName: Map<string, SkillEntry>
-    entriesByUri: Map<string, SkillEntry>
-    filesByUri: Map<string, { text: string; mimeType: string }>
+    entriesByUri: Map<string, { name: string; entry: SkillEntry }>
+    filesByUri: Map<string, { name: string; text: string; mimeType: string }>
 }
 
 // A catalog is immutable and replaced whole on refresh, so its digests are computed once.
 const indexes = new WeakMap<SkillCatalog, SkillIndex>()
 
+const serveAll: SkillPredicate = () => true
+
 export function isSkillUri(uri: unknown): uri is string {
     return typeof uri === 'string' && uri.startsWith(SKILL_URI_SCHEME)
 }
 
-export function listSkills(catalog: SkillCatalog | undefined, cursor?: unknown): SkillListResult {
+// The predicate filters the full catalog's index rather than a filtered copy, so digests are not recomputed per caller.
+export function listSkills(
+    catalog: SkillCatalog | undefined,
+    cursor?: unknown,
+    isServed: SkillPredicate = serveAll
+): SkillListResult {
     if (!catalog) {
         return { skills: [] }
     }
-    const { names, entriesByName } = indexFor(catalog)
+    const index = indexFor(catalog)
+    const names = index.names.filter(isServed)
     // The cursor is the last name of the previous page, so a refresh between pages skips or repeats nothing.
     const start = typeof cursor === 'string' ? names.findIndex((name) => name > cursor) : 0
     const page = start === -1 ? [] : names.slice(start, start + SKILL_LIST_PAGE_SIZE)
     const hasMore = start !== -1 && start + page.length < names.length
     return {
-        skills: page.map((name) => entriesByName.get(name)!),
+        skills: page.map((name) => index.entriesByName.get(name)!),
         ...(hasMore ? { nextCursor: page.at(-1)! } : {}),
     }
 }
 
-export function getSkill(catalog: SkillCatalog | undefined, uri: unknown): { skill: SkillEntry } {
-    const skill = catalog && typeof uri === 'string' ? indexFor(catalog).entriesByUri.get(uri) : undefined
-    if (!skill) {
+export function getSkill(
+    catalog: SkillCatalog | undefined,
+    uri: unknown,
+    isServed: SkillPredicate = serveAll
+): { skill: SkillEntry } {
+    const found = catalog && typeof uri === 'string' ? indexFor(catalog).entriesByUri.get(uri) : undefined
+    if (!found || !isServed(found.name)) {
         throw new UnknownSkillResourceError(String(uri))
     }
-    return { skill }
+    return { skill: found.entry }
 }
 
-export function readSkillFile(catalog: SkillCatalog | undefined, uri: string): ReadResourceResult {
+export function readSkillFile(
+    catalog: SkillCatalog | undefined,
+    uri: string,
+    isServed: SkillPredicate = serveAll
+): ReadResourceResult {
     const file = catalog ? indexFor(catalog).filesByUri.get(uri) : undefined
-    if (!file) {
+    if (!file || !isServed(file.name)) {
         throw new UnknownSkillResourceError(uri)
     }
     return { contents: [{ uri, mimeType: file.mimeType, text: file.text }] }
@@ -106,6 +123,7 @@ function buildIndex(catalog: SkillCatalog): SkillIndex {
                 const uri = skillFileUri(name, file.path)
                 const bytes = encoder.encode(file.content)
                 index.filesByUri.set(uri, {
+                    name,
                     text: file.content,
                     mimeType: file.kind === 'markdown' ? 'text/markdown' : 'text/plain',
                 })
@@ -113,7 +131,7 @@ function buildIndex(catalog: SkillCatalog): SkillIndex {
             }),
         }
         index.entriesByName.set(name, entry)
-        index.entriesByUri.set(entry.uri, entry)
+        index.entriesByUri.set(entry.uri, { name, entry })
     }
     return index
 }
