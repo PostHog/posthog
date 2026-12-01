@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 use std::sync::LazyLock;
 
-use regex::Regex;
+use regex::{Captures, Regex};
 
 const REDACTED: &str = "[REDACTED]";
 
@@ -21,14 +21,20 @@ const CREDENTIAL_PARAMS: &[&str] = &[
     "x-amz-signature",
     "x-amz-credential",
     "x-amz-security-token",
+    "x-goog-signature",
+    "x-goog-credential",
+    "sig",
 ];
 
-const BEARER_TOKEN: &str = r"(?i:\bbearer(?:\s|%20|\+)+[A-Za-z0-9\-._~+/%]+=*)";
-const POSTHOG_SECRET_KEY_NOT_PHC: &str = r"\bph[sxarhe]_[A-Za-z0-9]+";
-const GITHUB_TOKEN: &str = r"\bgh[pousr]_[A-Za-z0-9]+|\bgithub_pat_[A-Za-z0-9_]+";
-const ANTHROPIC_KEY: &str = r"\bsk-ant-[A-Za-z0-9_-]+";
-const OPENAI_KEY: &str = r"\bsk-[A-Za-z0-9_-]{16,}";
-const SLACK_TOKEN: &str = r"\bxox[bpa]-[A-Za-z0-9-]+";
+const SPECIAL_SCHEMES: &[&str] = &["http", "https", "ws", "wss", "ftp"];
+
+const START_OR_SEPARATOR: &str = r"^|[^A-Za-z0-9_]|%[0-9A-Fa-f]{2}";
+const BEARER_TOKEN: &str = r"(?i:bearer(?:\s|%20|\+)+[A-Za-z0-9\-._~+/%]+=*)";
+const POSTHOG_SECRET_KEY_NOT_PHC: &str = r"ph[sxarhe]_[A-Za-z0-9]+";
+const GITHUB_TOKEN: &str = r"gh[pousr]_[A-Za-z0-9_.\-]+|github_pat_[A-Za-z0-9_]+";
+const ANTHROPIC_KEY: &str = r"sk-ant-[A-Za-z0-9_-]+";
+const OPENAI_KEY: &str = r"sk-[A-Za-z0-9_-]{16,}";
+const SLACK_TOKEN: &str = r"xox[bpa]-[A-Za-z0-9-]+|xapp-[A-Za-z0-9-]+";
 
 static SECRET_VALUE: LazyLock<Regex> = LazyLock::new(|| {
     let alternatives = [
@@ -40,7 +46,10 @@ static SECRET_VALUE: LazyLock<Regex> = LazyLock::new(|| {
         SLACK_TOKEN,
     ]
     .join("|");
-    Regex::new(&alternatives).expect("the secret value patterns are valid")
+    Regex::new(&format!(
+        "(?P<before>{START_OR_SEPARATOR})(?:{alternatives})"
+    ))
+    .expect("the secret value patterns are valid")
 });
 
 pub fn scrub_url_for_logs(input: &str) -> String {
@@ -51,7 +60,9 @@ pub fn scrub_url_for_logs(input: &str) -> String {
     };
     let with_query_redacted = redact_credential_params(without_fragment);
     SECRET_VALUE
-        .replace_all(&with_query_redacted, REDACTED)
+        .replace_all(&with_query_redacted, |found: &Captures| {
+            format!("{}{REDACTED}", &found["before"])
+        })
         .into_owned()
 }
 
@@ -112,9 +123,20 @@ fn authority_start(input: &str) -> usize {
     if input.starts_with("//") {
         return 2;
     }
-    match input.find("://") {
-        Some(colon) if is_scheme(&input[..colon]) => colon + 3,
-        _ => 0,
+    let Some(colon) = input.find(':').filter(|&colon| is_scheme(&input[..colon])) else {
+        return 0;
+    };
+    let after_colon = &input[colon + 1..];
+    let is_special = SPECIAL_SCHEMES
+        .iter()
+        .any(|special| special.eq_ignore_ascii_case(&input[..colon]));
+    if is_special {
+        let slashes = after_colon.len() - after_colon.trim_start_matches(['/', '\\']).len();
+        colon + 1 + slashes
+    } else if after_colon.starts_with("//") {
+        colon + 3
+    } else {
+        0
     }
 }
 
@@ -272,6 +294,21 @@ mod tests {
                 "postgres://[REDACTED]".into(),
             ),
             (
+                "special scheme with one slash",
+                "https:/alice:pw@example.com/x".into(),
+                "https:/example.com/x".into(),
+            ),
+            (
+                "special scheme with three slashes",
+                "HTTPS:///alice:pw@example.com/x".into(),
+                "HTTPS:///example.com/x".into(),
+            ),
+            (
+                "empty password before a question mark",
+                "https://alice:?pw@example.com/".into(),
+                "https://example.com/".into(),
+            ),
+            (
                 "user info without a scheme",
                 "alice:pw@db.example.com:5432/app".into(),
                 "db.example.com:5432/app".into(),
@@ -290,14 +327,16 @@ mod tests {
                 "every credential param, mixed case",
                 "https://example.com/cb?Token=a&API_KEY=a&Personal_Api_Key=a&access_TOKEN=a\
                  &Refresh_Token=a&ID_TOKEN=a&Client_Secret=a&SECRET=a&Password=a&PassWD=a\
-                 &Code=a&Signature=a&X-Amz-Signature=a&X-Amz-Credential=a&X-Amz-Security-Token=a"
+                 &Code=a&Signature=a&X-Amz-Signature=a&X-Amz-Credential=a&X-Amz-Security-Token=a\
+                 &X-Goog-Signature=a&X-Goog-Credential=a&Sig=a&sign=a"
                     .into(),
                 "https://example.com/cb?Token=[REDACTED]&API_KEY=[REDACTED]\
                  &Personal_Api_Key=[REDACTED]&access_TOKEN=[REDACTED]&Refresh_Token=[REDACTED]\
                  &ID_TOKEN=[REDACTED]&Client_Secret=[REDACTED]&SECRET=[REDACTED]\
                  &Password=[REDACTED]&PassWD=[REDACTED]&Code=[REDACTED]&Signature=[REDACTED]\
                  &X-Amz-Signature=[REDACTED]&X-Amz-Credential=[REDACTED]\
-                 &X-Amz-Security-Token=[REDACTED]"
+                 &X-Amz-Security-Token=[REDACTED]&X-Goog-Signature=[REDACTED]\
+                 &X-Goog-Credential=[REDACTED]&Sig=[REDACTED]&sign=a"
                     .into(),
             ),
             (
@@ -363,6 +402,21 @@ mod tests {
                 "https://example.com/?a=[REDACTED]&b=[REDACTED]&c=[REDACTED]&d=[REDACTED]\
                  &e=[REDACTED]&f=[REDACTED]"
                     .into(),
+            ),
+            (
+                "stateless github installation token",
+                "https://example.com/repos/ghs_12345_eyJhbGciOi.eyJzdWIiOi.c2ln-bmF0_dXJl/x".into(),
+                "https://example.com/repos/[REDACTED]/x".into(),
+            ),
+            (
+                "slack app token",
+                "https://example.com/?a=1&b=xapp-1-A0TEST-0000-abcdef".into(),
+                "https://example.com/?a=1&b=[REDACTED]".into(),
+            ),
+            (
+                "secret shapes after percent-encoded separators",
+                "https://example.com/?next=%2Fkeys%2Fphx_TestOnly123&q=%20Bearer%20abc".into(),
+                "https://example.com/?next=%2Fkeys%2F[REDACTED]&q=%20[REDACTED]".into(),
             ),
             (
                 "slack tokens",
