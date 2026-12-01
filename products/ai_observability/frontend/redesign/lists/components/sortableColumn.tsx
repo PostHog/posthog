@@ -9,7 +9,7 @@ export interface SortableColumnOptions<Order extends string> {
     'data-attr': string
 }
 
-/** Builds the key and title of the columns a diagnostics list sorts by, one per API order. */
+/** Builds the key and title of the columns a list sorts by, one per API order. */
 export function sortableColumn<Row extends Record<string, any>, Order extends string>({
     order,
     onOrder,
