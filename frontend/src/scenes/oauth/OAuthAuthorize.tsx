@@ -278,9 +278,15 @@ export const OAuthAuthorize = (): JSX.Element => {
                         </>
                     }
                     sub={
-                        isStepUp
-                            ? `${appName} is requesting additional permissions. Your previously granted access stays the same.`
-                            : `${appName} is requesting access to your data.`
+                        isStepUp ? (
+                            <>
+                                <span>{`${appName} is requesting additional permissions.`}</span>
+                                <br />
+                                <span>Your previously granted access stays the same.</span>
+                            </>
+                        ) : (
+                            `${appName} is requesting access to your data.`
+                        )
                     }
                     className="mb-2"
                 />
@@ -447,7 +453,7 @@ export const OAuthAuthorize = (): JSX.Element => {
                                         panels={[
                                             {
                                                 key: 'granted-scopes',
-                                                header: 'Show granted scopes',
+                                                header: 'Show previously granted scopes',
                                                 dataAttr: 'oauth-show-granted-scopes',
                                                 content: (
                                                     <ul className="list-disc pl-5 mb-0 text-sm">
