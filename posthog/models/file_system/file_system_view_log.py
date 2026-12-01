@@ -233,16 +233,6 @@ def _merge_view_day_rows(records: Iterable[ViewDayRow]) -> Iterator[ViewDayRow]:
         yield row_type, ref, viewed_at, list(merged_days)
 
 
-def _rank_frequent_rows(records: Iterable[ViewDayRow], today: date, limit: int) -> list[tuple[str, str, datetime]]:
-    candidates = (
-        (row_type, ref, viewed_at, view_days_score(days, today))
-        for row_type, ref, viewed_at, known_days in records
-        if len(days := {day for day in known_days or [] if 0 <= (today - day).days < VIEW_DAYS_KEPT}) >= 2
-    )
-    ranked = heapq.nlargest(limit, candidates, key=lambda row: (row[3], row[2], row[0], row[1]))
-    return [(row_type, ref, viewed_at) for row_type, ref, viewed_at, _ in ranked]
-
-
 def get_recent_file_system_items(
     *,
     team_id: int,
@@ -282,42 +272,43 @@ def get_recent_file_system_items(
         exclude_types=exclude_types,
         descending=descending,
     ).filter(Exists(entries))
+    agent_logs = None
+    if include_agent:
+        agent_logs = (
+            FileSystemAgentViewLog.objects.for_team(team_id)
+            .filter(team_id=team_id, user_id=user_id, surface=surface)
+            .filter(Exists(entries))
+            .exclude(type__in=exclude_types or [])
+        )
     if frequent_on is not None:
         since = timezone.now() - timedelta(days=VIEW_DAYS_KEPT)
         frequent_logs = (
             log_queryset.filter(viewed_at__gte=since).order_by().values_list("type", "ref", "viewed_at", "view_days")
         )
-        if include_agent:
+        if agent_logs is not None:
             agent_frequent_logs = (
-                FileSystemAgentViewLog.objects.for_team(team_id)
-                .filter(team_id=team_id, user_id=user_id, surface=surface, viewed_at__gte=since)
-                .filter(Exists(entries))
-                .exclude(type__in=exclude_types or [])
-                .order_by()
-                .values_list("type", "ref", "viewed_at", "view_days")
+                agent_logs.filter(viewed_at__gte=since).order_by().values_list("type", "ref", "viewed_at", "view_days")
             )
             frequent_logs = frequent_logs.union(agent_frequent_logs, all=True)
         records = frequent_logs.iterator()
-        log_rows = _rank_frequent_rows(
-            _merge_view_day_rows(records) if include_agent else records, frequent_on, limit or 20
+        candidates = (
+            (row_type, ref, viewed_at, view_days_score(days, frequent_on))
+            for row_type, ref, viewed_at, known_days in (_merge_view_day_rows(records) if include_agent else records)
+            if len(days := {day for day in known_days or [] if 0 <= (frequent_on - day).days < VIEW_DAYS_KEPT}) >= 2
         )
+        ranked = heapq.nlargest(limit or 20, candidates, key=lambda row: (row[3], row[2], row[0], row[1]))
+        log_rows = [(row_type, ref, viewed_at) for row_type, ref, viewed_at, _ in ranked]
     else:
         if limit is not None:
             log_queryset = log_queryset[:limit]
-        log_rows = list(log_queryset.values_list("type", "ref", "viewed_at"))
-        if include_agent:
-            agent_logs = (
-                FileSystemAgentViewLog.objects.for_team(team_id)
-                .filter(team_id=team_id, user_id=user_id, surface=surface)
-                .filter(Exists(entries))
-            )
-            if exclude_types:
-                agent_logs = agent_logs.exclude(type__in=exclude_types)
+        recent_logs = log_queryset.values_list("type", "ref", "viewed_at")
+        if agent_logs is not None:
             agent_logs = agent_logs.order_by("-viewed_at" if descending else "viewed_at")
             if limit is not None:
                 agent_logs = agent_logs[:limit]
-            latest_by_key = {(row_type, row_ref): viewed_at for row_type, row_ref, viewed_at in log_rows}
-            for row_type, row_ref, viewed_at in agent_logs.values_list("type", "ref", "viewed_at"):
+            recent_logs = recent_logs.union(agent_logs.values_list("type", "ref", "viewed_at"), all=True)
+            latest_by_key: dict[tuple[str, str], datetime] = {}
+            for row_type, row_ref, viewed_at in recent_logs.iterator():
                 key = (row_type, row_ref)
                 latest_by_key[key] = max(latest_by_key.get(key, viewed_at), viewed_at)
             log_rows = sorted(
@@ -327,6 +318,8 @@ def get_recent_file_system_items(
             )
             if limit is not None:
                 log_rows = log_rows[:limit]
+        else:
+            log_rows = list(recent_logs)
     if not log_rows:
         return []
 

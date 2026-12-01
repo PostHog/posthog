@@ -132,12 +132,30 @@ class TestFileSystemViewLog(TestCase):
         )
 
         browser = get_recent_file_system_items(team_id=self.team.id, user_id=self.user.id, limit=3)
-        combined = get_recent_file_system_items(team_id=self.team.id, user_id=self.user.id, limit=3, include_agent=True)
-        limited = get_recent_file_system_items(team_id=self.team.id, user_id=self.user.id, limit=2, include_agent=True)
-
+        scope_token = set_current_team_id(self.team.id, resolved_from_team_id=self.team.id)
+        self.addCleanup(reset_current_team_id, scope_token)
+        with self.assertNumQueries(2):
+            combined = get_recent_file_system_items(
+                team_id=self.team.id, user_id=self.user.id, limit=3, include_agent=True
+            )
         self.assertEqual([row.ref for row in browser], ["shared", "browser"])
         self.assertEqual([row.ref for row in combined], ["agent", "shared", "browser"])
-        self.assertEqual([row.ref for row in limited], ["agent", "shared"])
+        for descending, limit, expected in (
+            (True, 2, ["agent", "shared"]),
+            (True, None, ["agent", "shared", "browser"]),
+            (False, 2, ["browser", "shared"]),
+            (False, None, ["browser", "shared", "agent"]),
+            (False, 0, []),
+        ):
+            with self.subTest(descending=descending, limit=limit):
+                items = get_recent_file_system_items(
+                    team_id=self.team.id,
+                    user_id=self.user.id,
+                    limit=limit,
+                    include_agent=True,
+                    descending=descending,
+                )
+                self.assertEqual([row.ref for row in items], expected)
         self.assertEqual(
             FileSystemViewLog.objects.get(team=self.team, user=self.user, ref="shared").viewed_at,
             moment + timedelta(hours=1),
