@@ -554,6 +554,20 @@
       "api_shapes": ["openai-chat-completions", "openai-responses"]
     },
     {
+      "id": "gpt-6-astra-healthcare",
+      "owned_by": "openai",
+      "context_window": 1050000,
+      "name": "GPT-6 Astra Healthcare",
+      "family": "gpt-astra",
+      "release_date": "2026-11-24",
+      "reasoning": {
+        "efforts": ["low", "medium", "high", "xhigh", "max"],
+        "can_disable": false
+      },
+      "pricing": { "prompt": "0.00001", "completion": "0.00005" },
+      "api_shapes": ["openai-chat-completions", "openai-responses"]
+    },
+    {
       "id": "gpt-6-luna",
       "owned_by": "openai",
       "context_window": 1050000,
@@ -596,6 +610,20 @@
       "api_shapes": ["openai-chat-completions", "openai-responses"]
     },
     {
+      "id": "gpt-6.1-sol-healthcare",
+      "owned_by": "openai",
+      "context_window": 1050000,
+      "name": "GPT-6.1 Sol Healthcare",
+      "family": "gpt-sol",
+      "release_date": "2026-11-24",
+      "reasoning": {
+        "efforts": ["low", "medium", "high", "xhigh", "max"],
+        "can_disable": false
+      },
+      "pricing": { "prompt": "0.000002", "completion": "0.00001" },
+      "api_shapes": ["openai-chat-completions", "openai-responses"]
+    },
+    {
       "id": "gpt-6.1-terra",
       "owned_by": "openai",
       "context_window": 1050000,
@@ -624,12 +652,40 @@
       "api_shapes": ["openai-chat-completions", "openai-responses"]
     },
     {
+      "id": "gpt-6.2-astra-healthcare",
+      "owned_by": "openai",
+      "context_window": 1050000,
+      "name": "GPT-6.2 Astra Healthcare",
+      "family": "gpt-astra",
+      "release_date": "2026-11-24",
+      "reasoning": {
+        "efforts": ["low", "medium", "high", "xhigh", "max"],
+        "can_disable": false
+      },
+      "pricing": { "prompt": "0.000008", "completion": "0.00004" },
+      "api_shapes": ["openai-chat-completions", "openai-responses"]
+    },
+    {
       "id": "gpt-6.2-sol",
       "owned_by": "openai",
       "context_window": 1050000,
       "name": "GPT-6.2 Sol",
       "family": "gpt-sol",
       "release_date": "2026-11-17",
+      "reasoning": {
+        "efforts": ["low", "medium", "high", "xhigh", "max"],
+        "can_disable": false
+      },
+      "pricing": { "prompt": "0.000002", "completion": "0.00001" },
+      "api_shapes": ["openai-chat-completions", "openai-responses"]
+    },
+    {
+      "id": "gpt-6.2-sol-healthcare",
+      "owned_by": "openai",
+      "context_window": 1050000,
+      "name": "GPT-6.2 Sol Healthcare",
+      "family": "gpt-sol",
+      "release_date": "2026-11-24",
       "reasoning": {
         "efforts": ["low", "medium", "high", "xhigh", "max"],
         "can_disable": false

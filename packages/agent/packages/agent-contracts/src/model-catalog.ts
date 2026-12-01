@@ -84,6 +84,13 @@ function familyOf(model: ListedModel): string {
   return model.family || listingKey(model.id);
 }
 
+function isVariantOf(id: string, version: string): boolean {
+  // A digit after the dash is a later version (`claude-sonnet-5-5`), a word is a variant (`gpt-6.2-sol-healthcare`).
+  return (
+    id.startsWith(`${version}-`) && /^[a-z]/.test(id.slice(version.length + 1))
+  );
+}
+
 function offeredIdsOf(models: readonly ListedModel[]): Set<string> {
   // Django's task model list names no families and holds only the models the product offers.
   if (!models.some((model) => model.family)) {
@@ -103,7 +110,10 @@ function offeredIdsOf(models: readonly ListedModel[]): Set<string> {
     if (!OFFERED_MODEL_FAMILIES.includes(family)) continue;
     const released = (id: string): string =>
       versions.get(id)?.release_date ?? "";
-    const ids = [...versions.keys()];
+    const members = [...versions.keys()];
+    const ids = members.filter(
+      (id) => !members.some((version) => isVariantOf(id, version)),
+    );
     const current = ids.every(released)
       ? ids
           .sort((a, b) =>
