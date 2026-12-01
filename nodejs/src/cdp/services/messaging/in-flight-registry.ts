@@ -300,9 +300,9 @@ export class InFlightRegistry {
 }
 
 export function deadlineExtender(deadline: AbortSignal): (delayMs: number) => AbortSignal {
-    let abortedAt = deadline.aborted ? Date.now() : undefined
+    let abortedAt = deadline.aborted ? performance.now() : undefined
     if (abortedAt === undefined) {
-        deadline.addEventListener('abort', () => (abortedAt = Date.now()), { once: true })
+        deadline.addEventListener('abort', () => (abortedAt = performance.now()), { once: true })
     }
     return (delayMs) => {
         const later = new AbortController()
@@ -316,7 +316,7 @@ export function deadlineExtender(deadline: AbortSignal): (delayMs: number) => Ab
         if (abortedAt === undefined) {
             deadline.addEventListener('abort', () => abortAfter(delayMs), { once: true })
         } else {
-            abortAfter(abortedAt + delayMs - Date.now())
+            abortAfter(abortedAt + delayMs - performance.now())
         }
         return later.signal
     }

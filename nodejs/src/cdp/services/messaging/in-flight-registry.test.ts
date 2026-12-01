@@ -299,16 +299,18 @@ describe('deadlineExtender', () => {
     afterEach(() => jest.useRealTimers())
 
     it.each([
-        ['a deadline that aborts after the wait ended', 50, 300, 400],
-        ['a deadline that aborted during the wait', 200, 300, 400],
-        ['a deadline that aborted longer ago than the wait', 500, 300, 500],
-        ['no wait', 50, 0, 100],
-    ])('aborts the waited time after %s', (_name, extendAtMs, waitMs, abortsAtMs) => {
+        ['a deadline that aborts after the wait ended', 50, 300, 400, 0],
+        ['a deadline that aborted during the wait', 200, 300, 400, 0],
+        ['a deadline that aborted longer ago than the wait', 500, 300, 500, 0],
+        ['no wait', 50, 0, 100, 0],
+        ['a deadline that aborted during the wait, while the wall clock jumped forward', 200, 300, 400, 30_000],
+    ])('aborts the waited time after %s', (_name, extendAtMs, waitMs, abortsAtMs, wallClockJumpMs) => {
         const deadline = new AbortController()
         setTimeout(() => deadline.abort('send deadline'), 100)
         const laterBy = deadlineExtender(deadline.signal)
 
         jest.advanceTimersByTime(extendAtMs)
+        jest.setSystemTime(Date.now() + wallClockJumpMs)
         const later = laterBy(waitMs)
         jest.advanceTimersByTime(Math.max(0, abortsAtMs - extendAtMs - 1))
         expect(later.aborted).toBe(abortsAtMs === extendAtMs)

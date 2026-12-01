@@ -736,8 +736,8 @@ export class EmailService {
             claimTimeoutMs: DELIVERY_CLAIM_TIMEOUT_MS,
         }
         return async (call) => {
-            const enteredAt = Date.now()
-            const delivery = await this.deliverOnce(attempt, () => call(Date.now() - enteredAt))
+            const enteredAt = performance.now()
+            const delivery = await this.deliverOnce(attempt, () => call(performance.now() - enteredAt))
             if (delivery.kind !== 'attempted') {
                 throw new Error(
                     `Email delivery stopped this send (${delivery.kind}), which only shadow mode may record`
