@@ -1,5 +1,3 @@
-from datetime import date
-
 import pytest
 
 from posthog.test.repo_invariants.agent_instruction_paths import (
@@ -10,30 +8,22 @@ from posthog.test.repo_invariants.agent_instruction_paths import (
     read_baseline,
     scan,
 )
-from posthog.test.repo_invariants.ratchet import enforce_baseline
-
-BLOCKING_FROM = date(2026, 12, 8)
 
 
 def test_agent_instruction_files_name_paths_that_exist() -> None:
     found = scan()
     baseline = read_baseline()
 
-    added = sorted(found - baseline)
-    removed = sorted(baseline - found)
-    report = "\n".join([*(f"  + {entry}" for entry in added), *(f"  - {entry}" for entry in removed)])
-    enforce_baseline(
-        added=added,
-        removed=removed,
-        blocking_from=BLOCKING_FROM,
-        message=(
-            f"{BASELINE.name} no longer matches the repo.\n"
-            "A '+' line is an agent instruction file that names a path that does not exist. "
-            "Point it at the file's current location, or delete the reference. "
-            "If the path is an example or lives in another repository, add the line to the baseline.\n"
-            f"A '-' line now resolves or was removed, so the baseline must drop it. Run: {REGENERATE}\n"
-            f"{report}"
-        ),
+    report = [
+        *(f"  + {entry}" for entry in sorted(found - baseline)),
+        *(f"  - {entry}" for entry in sorted(baseline - found)),
+    ]
+    assert not report, (
+        f"{BASELINE.name} no longer matches the repo.\n"
+        "A '+' line is an agent instruction file that names a path that does not exist. "
+        "Point it at the file's current location, or delete the reference. "
+        "If the path is an example or lives in another repository, add the line to the baseline.\n"
+        f"A '-' line now resolves or was removed, so the baseline must drop it. Run: {REGENERATE}\n" + "\n".join(report)
     )
 
 
