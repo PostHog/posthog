@@ -52,7 +52,12 @@ from products.security.backend.facade.api import access_refused as security_acce
 from products.security.backend.facade.contracts import SubjectInput as SecuritySubject
 from products.security.backend.facade.enums import Surface as SecuritySurface
 from products.slack_app.backend import inbox_channel
-from products.slack_app.backend.analytics import capture_slack_event, is_internal_install, slack_session_id
+from products.slack_app.backend.analytics import (
+    capture_setting_changed,
+    capture_slack_event,
+    is_internal_install,
+    slack_session_id,
+)
 from products.slack_app.backend.discussion_replies import try_ingest_discussion_reply
 from products.slack_app.backend.error_context import tag_slack_error_context
 from products.slack_app.backend.feature_flags import (
@@ -2598,6 +2603,8 @@ def _handle_app_uninstalled(request: HttpRequest, slack_team_id: str) -> str:
             "slack app uninstalled",
             was_proxied=was_proxied(request),
             linked_project_count=len(linked_integrations),
+            # A reinstall reuses the rows, so the oldest one dates the first connection, not the current install.
+            days_since_first_connected=(timezone.now() - min(row.created_at for row in linked_integrations)).days,
         )
     if not was_proxied(request) and cross_region_routing_enabled():
         _proxy_event_to_region(request, other_region_domain(request.get_host()))
@@ -4355,6 +4362,14 @@ def _handle_untagged_question_turn_off(payload: dict) -> HttpResponse:
     cache.delete(_picker_context_cache_key(context_token))
     set_untagged_question_mode(integration.integration_id, slack_user_id, UntaggedFollowupMode.NEVER)
     capture_slack_event(integration, "slack app unprompted answers turned off", slack_user_id=slack_user_id)
+    capture_setting_changed(
+        integration,
+        slack_user_id=slack_user_id,
+        scope="personal",
+        setting="untagged_questions",
+        source="unprompted_offer",
+        value=UntaggedFollowupMode.NEVER.value,
+    )
     inbox_interactivity.post_response_url(
         response_url,
         {
