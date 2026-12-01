@@ -230,7 +230,6 @@ mod tests {
             ai_max_event_bytes: 8_388_608,
             ai_max_event_bytes_overrides_csv: None,
             ai_gateway_signing_secret: None,
-            capture_v1_gateway_provenance_in_options: false,
             http1_header_read_timeout_ms: Some(5000),
             body_chunk_read_timeout_ms: None,
             body_read_chunk_size_kb: 256,
