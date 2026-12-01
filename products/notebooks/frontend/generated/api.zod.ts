@@ -106,6 +106,9 @@ export const notebooksCreateBodyAppDraftOneBlocksItemTitleMax = 256
 export const notebooksCreateBodyAppDraftOneBlocksItemWidthDefault = 12
 export const notebooksCreateBodyAppDraftOneBlocksItemWidthMax = 12
 
+export const notebooksCreateBodyAppDraftOneBlocksItemHeightMin = 120
+export const notebooksCreateBodyAppDraftOneBlocksItemHeightMax = 1600
+
 export const notebooksCreateBodyAppDraftOneBlocksItemNodeIdDefault = ``
 export const notebooksCreateBodyAppDraftOneBlocksItemNodeIdMax = 160
 
@@ -116,6 +119,10 @@ export const notebooksCreateBodyAppDraftOneBlocksItemVariableDefault = ``
 export const notebooksCreateBodyAppDraftOneBlocksItemVariableMax = 80
 
 export const notebooksCreateBodyAppDraftOneBlocksItemInputKindDefault = `auto`
+export const notebooksCreateBodyAppDraftOneBlocksItemTableColumnsItemMax = 80
+
+export const notebooksCreateBodyAppDraftOneBlocksItemTableColumnsMax = 9
+
 export const notebooksCreateBodyAppDraftOneBlocksItemOptionsItemMax = 1000
 
 export const notebooksCreateBodyAppDraftOneBlocksItemOptionsMax = 100
@@ -147,6 +154,9 @@ export const notebooksCreateBodyAppPublishedOneBlocksItemTitleMax = 256
 export const notebooksCreateBodyAppPublishedOneBlocksItemWidthDefault = 12
 export const notebooksCreateBodyAppPublishedOneBlocksItemWidthMax = 12
 
+export const notebooksCreateBodyAppPublishedOneBlocksItemHeightMin = 120
+export const notebooksCreateBodyAppPublishedOneBlocksItemHeightMax = 1600
+
 export const notebooksCreateBodyAppPublishedOneBlocksItemNodeIdDefault = ``
 export const notebooksCreateBodyAppPublishedOneBlocksItemNodeIdMax = 160
 
@@ -157,6 +167,10 @@ export const notebooksCreateBodyAppPublishedOneBlocksItemVariableDefault = ``
 export const notebooksCreateBodyAppPublishedOneBlocksItemVariableMax = 80
 
 export const notebooksCreateBodyAppPublishedOneBlocksItemInputKindDefault = `auto`
+export const notebooksCreateBodyAppPublishedOneBlocksItemTableColumnsItemMax = 80
+
+export const notebooksCreateBodyAppPublishedOneBlocksItemTableColumnsMax = 9
+
 export const notebooksCreateBodyAppPublishedOneBlocksItemOptionsItemMax = 1000
 
 export const notebooksCreateBodyAppPublishedOneBlocksItemOptionsMax = 100
@@ -200,7 +214,7 @@ export const NotebooksCreateBody = /* @__PURE__ */ zod.object({
                     type: zod
                         .string()
                         .describe(
-                            "How to coerce the value: 'string', 'number', 'boolean', or 'date'. Unknown types read as 'string'."
+                            "Variable type: 'string', 'number', 'boolean', 'date', or 'list' (an array of strings). Unknown types read as 'string'."
                         ),
                     value: zod
                         .unknown()
@@ -277,6 +291,12 @@ export const NotebooksCreateBody = /* @__PURE__ */ zod.object({
                                 .max(notebooksCreateBodyAppDraftOneBlocksItemWidthMax)
                                 .default(notebooksCreateBodyAppDraftOneBlocksItemWidthDefault)
                                 .describe('Width in a twelve-column grid.'),
+                            height: zod
+                                .number()
+                                .min(notebooksCreateBodyAppDraftOneBlocksItemHeightMin)
+                                .max(notebooksCreateBodyAppDraftOneBlocksItemHeightMax)
+                                .optional()
+                                .describe('Card height in pixels. Omit for automatic height.'),
                             node_id: zod
                                 .string()
                                 .max(notebooksCreateBodyAppDraftOneBlocksItemNodeIdMax)
@@ -293,11 +313,20 @@ export const NotebooksCreateBody = /* @__PURE__ */ zod.object({
                                 .default(notebooksCreateBodyAppDraftOneBlocksItemVariableDefault)
                                 .describe('Notebook variable controlled by an input.'),
                             input_kind: zod
-                                .enum(['auto', 'select', 'slider'])
-                                .describe('\* `auto` - Automatic\n\* `select` - Dropdown\n\* `slider` - Slider')
+                                .enum(['auto', 'select', 'slider', 'table'])
+                                .describe(
+                                    '\* `auto` - Automatic\n\* `select` - Dropdown\n\* `slider` - Slider\n\* `table` - Editable table'
+                                )
                                 .default(notebooksCreateBodyAppDraftOneBlocksItemInputKindDefault)
                                 .describe(
-                                    'Control used for an input.\n\n\* `auto` - Automatic\n\* `select` - Dropdown\n\* `slider` - Slider'
+                                    'Control used for an input.\n\n\* `auto` - Automatic\n\* `select` - Dropdown\n\* `slider` - Slider\n\* `table` - Editable table'
+                                ),
+                            table_columns: zod
+                                .array(zod.string().max(notebooksCreateBodyAppDraftOneBlocksItemTableColumnsItemMax))
+                                .max(notebooksCreateBodyAppDraftOneBlocksItemTableColumnsMax)
+                                .optional()
+                                .describe(
+                                    'Additional list variables displayed alongside the first column of a table input.'
                                 ),
                             options: zod
                                 .array(zod.string().max(notebooksCreateBodyAppDraftOneBlocksItemOptionsItemMax))
@@ -393,6 +422,12 @@ export const NotebooksCreateBody = /* @__PURE__ */ zod.object({
                                 .max(notebooksCreateBodyAppPublishedOneBlocksItemWidthMax)
                                 .default(notebooksCreateBodyAppPublishedOneBlocksItemWidthDefault)
                                 .describe('Width in a twelve-column grid.'),
+                            height: zod
+                                .number()
+                                .min(notebooksCreateBodyAppPublishedOneBlocksItemHeightMin)
+                                .max(notebooksCreateBodyAppPublishedOneBlocksItemHeightMax)
+                                .optional()
+                                .describe('Card height in pixels. Omit for automatic height.'),
                             node_id: zod
                                 .string()
                                 .max(notebooksCreateBodyAppPublishedOneBlocksItemNodeIdMax)
@@ -409,11 +444,22 @@ export const NotebooksCreateBody = /* @__PURE__ */ zod.object({
                                 .default(notebooksCreateBodyAppPublishedOneBlocksItemVariableDefault)
                                 .describe('Notebook variable controlled by an input.'),
                             input_kind: zod
-                                .enum(['auto', 'select', 'slider'])
-                                .describe('\* `auto` - Automatic\n\* `select` - Dropdown\n\* `slider` - Slider')
+                                .enum(['auto', 'select', 'slider', 'table'])
+                                .describe(
+                                    '\* `auto` - Automatic\n\* `select` - Dropdown\n\* `slider` - Slider\n\* `table` - Editable table'
+                                )
                                 .default(notebooksCreateBodyAppPublishedOneBlocksItemInputKindDefault)
                                 .describe(
-                                    'Control used for an input.\n\n\* `auto` - Automatic\n\* `select` - Dropdown\n\* `slider` - Slider'
+                                    'Control used for an input.\n\n\* `auto` - Automatic\n\* `select` - Dropdown\n\* `slider` - Slider\n\* `table` - Editable table'
+                                ),
+                            table_columns: zod
+                                .array(
+                                    zod.string().max(notebooksCreateBodyAppPublishedOneBlocksItemTableColumnsItemMax)
+                                )
+                                .max(notebooksCreateBodyAppPublishedOneBlocksItemTableColumnsMax)
+                                .optional()
+                                .describe(
+                                    'Additional list variables displayed alongside the first column of a table input.'
                                 ),
                             options: zod
                                 .array(zod.string().max(notebooksCreateBodyAppPublishedOneBlocksItemOptionsItemMax))
@@ -487,6 +533,9 @@ export const notebooksUpdateBodyAppDraftOneBlocksItemTitleMax = 256
 export const notebooksUpdateBodyAppDraftOneBlocksItemWidthDefault = 12
 export const notebooksUpdateBodyAppDraftOneBlocksItemWidthMax = 12
 
+export const notebooksUpdateBodyAppDraftOneBlocksItemHeightMin = 120
+export const notebooksUpdateBodyAppDraftOneBlocksItemHeightMax = 1600
+
 export const notebooksUpdateBodyAppDraftOneBlocksItemNodeIdDefault = ``
 export const notebooksUpdateBodyAppDraftOneBlocksItemNodeIdMax = 160
 
@@ -497,6 +546,10 @@ export const notebooksUpdateBodyAppDraftOneBlocksItemVariableDefault = ``
 export const notebooksUpdateBodyAppDraftOneBlocksItemVariableMax = 80
 
 export const notebooksUpdateBodyAppDraftOneBlocksItemInputKindDefault = `auto`
+export const notebooksUpdateBodyAppDraftOneBlocksItemTableColumnsItemMax = 80
+
+export const notebooksUpdateBodyAppDraftOneBlocksItemTableColumnsMax = 9
+
 export const notebooksUpdateBodyAppDraftOneBlocksItemOptionsItemMax = 1000
 
 export const notebooksUpdateBodyAppDraftOneBlocksItemOptionsMax = 100
@@ -528,6 +581,9 @@ export const notebooksUpdateBodyAppPublishedOneBlocksItemTitleMax = 256
 export const notebooksUpdateBodyAppPublishedOneBlocksItemWidthDefault = 12
 export const notebooksUpdateBodyAppPublishedOneBlocksItemWidthMax = 12
 
+export const notebooksUpdateBodyAppPublishedOneBlocksItemHeightMin = 120
+export const notebooksUpdateBodyAppPublishedOneBlocksItemHeightMax = 1600
+
 export const notebooksUpdateBodyAppPublishedOneBlocksItemNodeIdDefault = ``
 export const notebooksUpdateBodyAppPublishedOneBlocksItemNodeIdMax = 160
 
@@ -538,6 +594,10 @@ export const notebooksUpdateBodyAppPublishedOneBlocksItemVariableDefault = ``
 export const notebooksUpdateBodyAppPublishedOneBlocksItemVariableMax = 80
 
 export const notebooksUpdateBodyAppPublishedOneBlocksItemInputKindDefault = `auto`
+export const notebooksUpdateBodyAppPublishedOneBlocksItemTableColumnsItemMax = 80
+
+export const notebooksUpdateBodyAppPublishedOneBlocksItemTableColumnsMax = 9
+
 export const notebooksUpdateBodyAppPublishedOneBlocksItemOptionsItemMax = 1000
 
 export const notebooksUpdateBodyAppPublishedOneBlocksItemOptionsMax = 100
@@ -581,7 +641,7 @@ export const NotebooksUpdateBody = /* @__PURE__ */ zod.object({
                     type: zod
                         .string()
                         .describe(
-                            "How to coerce the value: 'string', 'number', 'boolean', or 'date'. Unknown types read as 'string'."
+                            "Variable type: 'string', 'number', 'boolean', 'date', or 'list' (an array of strings). Unknown types read as 'string'."
                         ),
                     value: zod
                         .unknown()
@@ -658,6 +718,12 @@ export const NotebooksUpdateBody = /* @__PURE__ */ zod.object({
                                 .max(notebooksUpdateBodyAppDraftOneBlocksItemWidthMax)
                                 .default(notebooksUpdateBodyAppDraftOneBlocksItemWidthDefault)
                                 .describe('Width in a twelve-column grid.'),
+                            height: zod
+                                .number()
+                                .min(notebooksUpdateBodyAppDraftOneBlocksItemHeightMin)
+                                .max(notebooksUpdateBodyAppDraftOneBlocksItemHeightMax)
+                                .optional()
+                                .describe('Card height in pixels. Omit for automatic height.'),
                             node_id: zod
                                 .string()
                                 .max(notebooksUpdateBodyAppDraftOneBlocksItemNodeIdMax)
@@ -674,11 +740,20 @@ export const NotebooksUpdateBody = /* @__PURE__ */ zod.object({
                                 .default(notebooksUpdateBodyAppDraftOneBlocksItemVariableDefault)
                                 .describe('Notebook variable controlled by an input.'),
                             input_kind: zod
-                                .enum(['auto', 'select', 'slider'])
-                                .describe('\* `auto` - Automatic\n\* `select` - Dropdown\n\* `slider` - Slider')
+                                .enum(['auto', 'select', 'slider', 'table'])
+                                .describe(
+                                    '\* `auto` - Automatic\n\* `select` - Dropdown\n\* `slider` - Slider\n\* `table` - Editable table'
+                                )
                                 .default(notebooksUpdateBodyAppDraftOneBlocksItemInputKindDefault)
                                 .describe(
-                                    'Control used for an input.\n\n\* `auto` - Automatic\n\* `select` - Dropdown\n\* `slider` - Slider'
+                                    'Control used for an input.\n\n\* `auto` - Automatic\n\* `select` - Dropdown\n\* `slider` - Slider\n\* `table` - Editable table'
+                                ),
+                            table_columns: zod
+                                .array(zod.string().max(notebooksUpdateBodyAppDraftOneBlocksItemTableColumnsItemMax))
+                                .max(notebooksUpdateBodyAppDraftOneBlocksItemTableColumnsMax)
+                                .optional()
+                                .describe(
+                                    'Additional list variables displayed alongside the first column of a table input.'
                                 ),
                             options: zod
                                 .array(zod.string().max(notebooksUpdateBodyAppDraftOneBlocksItemOptionsItemMax))
@@ -774,6 +849,12 @@ export const NotebooksUpdateBody = /* @__PURE__ */ zod.object({
                                 .max(notebooksUpdateBodyAppPublishedOneBlocksItemWidthMax)
                                 .default(notebooksUpdateBodyAppPublishedOneBlocksItemWidthDefault)
                                 .describe('Width in a twelve-column grid.'),
+                            height: zod
+                                .number()
+                                .min(notebooksUpdateBodyAppPublishedOneBlocksItemHeightMin)
+                                .max(notebooksUpdateBodyAppPublishedOneBlocksItemHeightMax)
+                                .optional()
+                                .describe('Card height in pixels. Omit for automatic height.'),
                             node_id: zod
                                 .string()
                                 .max(notebooksUpdateBodyAppPublishedOneBlocksItemNodeIdMax)
@@ -790,11 +871,22 @@ export const NotebooksUpdateBody = /* @__PURE__ */ zod.object({
                                 .default(notebooksUpdateBodyAppPublishedOneBlocksItemVariableDefault)
                                 .describe('Notebook variable controlled by an input.'),
                             input_kind: zod
-                                .enum(['auto', 'select', 'slider'])
-                                .describe('\* `auto` - Automatic\n\* `select` - Dropdown\n\* `slider` - Slider')
+                                .enum(['auto', 'select', 'slider', 'table'])
+                                .describe(
+                                    '\* `auto` - Automatic\n\* `select` - Dropdown\n\* `slider` - Slider\n\* `table` - Editable table'
+                                )
                                 .default(notebooksUpdateBodyAppPublishedOneBlocksItemInputKindDefault)
                                 .describe(
-                                    'Control used for an input.\n\n\* `auto` - Automatic\n\* `select` - Dropdown\n\* `slider` - Slider'
+                                    'Control used for an input.\n\n\* `auto` - Automatic\n\* `select` - Dropdown\n\* `slider` - Slider\n\* `table` - Editable table'
+                                ),
+                            table_columns: zod
+                                .array(
+                                    zod.string().max(notebooksUpdateBodyAppPublishedOneBlocksItemTableColumnsItemMax)
+                                )
+                                .max(notebooksUpdateBodyAppPublishedOneBlocksItemTableColumnsMax)
+                                .optional()
+                                .describe(
+                                    'Additional list variables displayed alongside the first column of a table input.'
                                 ),
                             options: zod
                                 .array(zod.string().max(notebooksUpdateBodyAppPublishedOneBlocksItemOptionsItemMax))
@@ -868,6 +960,9 @@ export const notebooksPartialUpdateBodyAppDraftOneBlocksItemTitleMax = 256
 export const notebooksPartialUpdateBodyAppDraftOneBlocksItemWidthDefault = 12
 export const notebooksPartialUpdateBodyAppDraftOneBlocksItemWidthMax = 12
 
+export const notebooksPartialUpdateBodyAppDraftOneBlocksItemHeightMin = 120
+export const notebooksPartialUpdateBodyAppDraftOneBlocksItemHeightMax = 1600
+
 export const notebooksPartialUpdateBodyAppDraftOneBlocksItemNodeIdDefault = ``
 export const notebooksPartialUpdateBodyAppDraftOneBlocksItemNodeIdMax = 160
 
@@ -878,6 +973,10 @@ export const notebooksPartialUpdateBodyAppDraftOneBlocksItemVariableDefault = ``
 export const notebooksPartialUpdateBodyAppDraftOneBlocksItemVariableMax = 80
 
 export const notebooksPartialUpdateBodyAppDraftOneBlocksItemInputKindDefault = `auto`
+export const notebooksPartialUpdateBodyAppDraftOneBlocksItemTableColumnsItemMax = 80
+
+export const notebooksPartialUpdateBodyAppDraftOneBlocksItemTableColumnsMax = 9
+
 export const notebooksPartialUpdateBodyAppDraftOneBlocksItemOptionsItemMax = 1000
 
 export const notebooksPartialUpdateBodyAppDraftOneBlocksItemOptionsMax = 100
@@ -909,6 +1008,9 @@ export const notebooksPartialUpdateBodyAppPublishedOneBlocksItemTitleMax = 256
 export const notebooksPartialUpdateBodyAppPublishedOneBlocksItemWidthDefault = 12
 export const notebooksPartialUpdateBodyAppPublishedOneBlocksItemWidthMax = 12
 
+export const notebooksPartialUpdateBodyAppPublishedOneBlocksItemHeightMin = 120
+export const notebooksPartialUpdateBodyAppPublishedOneBlocksItemHeightMax = 1600
+
 export const notebooksPartialUpdateBodyAppPublishedOneBlocksItemNodeIdDefault = ``
 export const notebooksPartialUpdateBodyAppPublishedOneBlocksItemNodeIdMax = 160
 
@@ -919,6 +1021,10 @@ export const notebooksPartialUpdateBodyAppPublishedOneBlocksItemVariableDefault 
 export const notebooksPartialUpdateBodyAppPublishedOneBlocksItemVariableMax = 80
 
 export const notebooksPartialUpdateBodyAppPublishedOneBlocksItemInputKindDefault = `auto`
+export const notebooksPartialUpdateBodyAppPublishedOneBlocksItemTableColumnsItemMax = 80
+
+export const notebooksPartialUpdateBodyAppPublishedOneBlocksItemTableColumnsMax = 9
+
 export const notebooksPartialUpdateBodyAppPublishedOneBlocksItemOptionsItemMax = 1000
 
 export const notebooksPartialUpdateBodyAppPublishedOneBlocksItemOptionsMax = 100
@@ -962,7 +1068,7 @@ export const NotebooksPartialUpdateBody = /* @__PURE__ */ zod.object({
                     type: zod
                         .string()
                         .describe(
-                            "How to coerce the value: 'string', 'number', 'boolean', or 'date'. Unknown types read as 'string'."
+                            "Variable type: 'string', 'number', 'boolean', 'date', or 'list' (an array of strings). Unknown types read as 'string'."
                         ),
                     value: zod
                         .unknown()
@@ -1039,6 +1145,12 @@ export const NotebooksPartialUpdateBody = /* @__PURE__ */ zod.object({
                                 .max(notebooksPartialUpdateBodyAppDraftOneBlocksItemWidthMax)
                                 .default(notebooksPartialUpdateBodyAppDraftOneBlocksItemWidthDefault)
                                 .describe('Width in a twelve-column grid.'),
+                            height: zod
+                                .number()
+                                .min(notebooksPartialUpdateBodyAppDraftOneBlocksItemHeightMin)
+                                .max(notebooksPartialUpdateBodyAppDraftOneBlocksItemHeightMax)
+                                .optional()
+                                .describe('Card height in pixels. Omit for automatic height.'),
                             node_id: zod
                                 .string()
                                 .max(notebooksPartialUpdateBodyAppDraftOneBlocksItemNodeIdMax)
@@ -1055,11 +1167,22 @@ export const NotebooksPartialUpdateBody = /* @__PURE__ */ zod.object({
                                 .default(notebooksPartialUpdateBodyAppDraftOneBlocksItemVariableDefault)
                                 .describe('Notebook variable controlled by an input.'),
                             input_kind: zod
-                                .enum(['auto', 'select', 'slider'])
-                                .describe('\* `auto` - Automatic\n\* `select` - Dropdown\n\* `slider` - Slider')
+                                .enum(['auto', 'select', 'slider', 'table'])
+                                .describe(
+                                    '\* `auto` - Automatic\n\* `select` - Dropdown\n\* `slider` - Slider\n\* `table` - Editable table'
+                                )
                                 .default(notebooksPartialUpdateBodyAppDraftOneBlocksItemInputKindDefault)
                                 .describe(
-                                    'Control used for an input.\n\n\* `auto` - Automatic\n\* `select` - Dropdown\n\* `slider` - Slider'
+                                    'Control used for an input.\n\n\* `auto` - Automatic\n\* `select` - Dropdown\n\* `slider` - Slider\n\* `table` - Editable table'
+                                ),
+                            table_columns: zod
+                                .array(
+                                    zod.string().max(notebooksPartialUpdateBodyAppDraftOneBlocksItemTableColumnsItemMax)
+                                )
+                                .max(notebooksPartialUpdateBodyAppDraftOneBlocksItemTableColumnsMax)
+                                .optional()
+                                .describe(
+                                    'Additional list variables displayed alongside the first column of a table input.'
                                 ),
                             options: zod
                                 .array(zod.string().max(notebooksPartialUpdateBodyAppDraftOneBlocksItemOptionsItemMax))
@@ -1155,6 +1278,12 @@ export const NotebooksPartialUpdateBody = /* @__PURE__ */ zod.object({
                                 .max(notebooksPartialUpdateBodyAppPublishedOneBlocksItemWidthMax)
                                 .default(notebooksPartialUpdateBodyAppPublishedOneBlocksItemWidthDefault)
                                 .describe('Width in a twelve-column grid.'),
+                            height: zod
+                                .number()
+                                .min(notebooksPartialUpdateBodyAppPublishedOneBlocksItemHeightMin)
+                                .max(notebooksPartialUpdateBodyAppPublishedOneBlocksItemHeightMax)
+                                .optional()
+                                .describe('Card height in pixels. Omit for automatic height.'),
                             node_id: zod
                                 .string()
                                 .max(notebooksPartialUpdateBodyAppPublishedOneBlocksItemNodeIdMax)
@@ -1171,11 +1300,24 @@ export const NotebooksPartialUpdateBody = /* @__PURE__ */ zod.object({
                                 .default(notebooksPartialUpdateBodyAppPublishedOneBlocksItemVariableDefault)
                                 .describe('Notebook variable controlled by an input.'),
                             input_kind: zod
-                                .enum(['auto', 'select', 'slider'])
-                                .describe('\* `auto` - Automatic\n\* `select` - Dropdown\n\* `slider` - Slider')
+                                .enum(['auto', 'select', 'slider', 'table'])
+                                .describe(
+                                    '\* `auto` - Automatic\n\* `select` - Dropdown\n\* `slider` - Slider\n\* `table` - Editable table'
+                                )
                                 .default(notebooksPartialUpdateBodyAppPublishedOneBlocksItemInputKindDefault)
                                 .describe(
-                                    'Control used for an input.\n\n\* `auto` - Automatic\n\* `select` - Dropdown\n\* `slider` - Slider'
+                                    'Control used for an input.\n\n\* `auto` - Automatic\n\* `select` - Dropdown\n\* `slider` - Slider\n\* `table` - Editable table'
+                                ),
+                            table_columns: zod
+                                .array(
+                                    zod
+                                        .string()
+                                        .max(notebooksPartialUpdateBodyAppPublishedOneBlocksItemTableColumnsItemMax)
+                                )
+                                .max(notebooksPartialUpdateBodyAppPublishedOneBlocksItemTableColumnsMax)
+                                .optional()
+                                .describe(
+                                    'Additional list variables displayed alongside the first column of a table input.'
                                 ),
                             options: zod
                                 .array(
@@ -1223,6 +1365,210 @@ export const NotebooksPartialUpdateBody = /* @__PURE__ */ zod.object({
 /**
  * The API for interacting with Notebooks. This feature is in early access and the API can have breaking changes without announcement.
  */
+export const notebooksAppDraftQueriesCreateBodyRevisionMin = 0
+
+export const notebooksAppDraftQueriesCreateBodyVariablesItemNameMax = 200
+
+export const notebooksAppDraftQueriesCreateBodyLayoutTitleDefault = ``
+export const notebooksAppDraftQueriesCreateBodyLayoutTitleMax = 256
+
+export const notebooksAppDraftQueriesCreateBodyLayoutDescriptionDefault = ``
+export const notebooksAppDraftQueriesCreateBodyLayoutDescriptionMax = 2000
+
+export const notebooksAppDraftQueriesCreateBodyLayoutFullWidthDefault = false
+export const notebooksAppDraftQueriesCreateBodyLayoutTabsItemIdMax = 80
+
+export const notebooksAppDraftQueriesCreateBodyLayoutTabsItemTitleMax = 80
+
+export const notebooksAppDraftQueriesCreateBodyLayoutBlocksItemIdMax = 80
+
+export const notebooksAppDraftQueriesCreateBodyLayoutBlocksItemTabIdMax = 80
+
+export const notebooksAppDraftQueriesCreateBodyLayoutBlocksItemTitleDefault = ``
+export const notebooksAppDraftQueriesCreateBodyLayoutBlocksItemTitleMax = 256
+
+export const notebooksAppDraftQueriesCreateBodyLayoutBlocksItemWidthDefault = 12
+export const notebooksAppDraftQueriesCreateBodyLayoutBlocksItemWidthMax = 12
+
+export const notebooksAppDraftQueriesCreateBodyLayoutBlocksItemHeightMin = 120
+export const notebooksAppDraftQueriesCreateBodyLayoutBlocksItemHeightMax = 1600
+
+export const notebooksAppDraftQueriesCreateBodyLayoutBlocksItemNodeIdDefault = ``
+export const notebooksAppDraftQueriesCreateBodyLayoutBlocksItemNodeIdMax = 160
+
+export const notebooksAppDraftQueriesCreateBodyLayoutBlocksItemTextDefault = ``
+export const notebooksAppDraftQueriesCreateBodyLayoutBlocksItemTextMax = 20000
+
+export const notebooksAppDraftQueriesCreateBodyLayoutBlocksItemVariableDefault = ``
+export const notebooksAppDraftQueriesCreateBodyLayoutBlocksItemVariableMax = 80
+
+export const notebooksAppDraftQueriesCreateBodyLayoutBlocksItemInputKindDefault = `auto`
+export const notebooksAppDraftQueriesCreateBodyLayoutBlocksItemTableColumnsItemMax = 80
+
+export const notebooksAppDraftQueriesCreateBodyLayoutBlocksItemTableColumnsMax = 9
+
+export const notebooksAppDraftQueriesCreateBodyLayoutBlocksItemOptionsItemMax = 1000
+
+export const notebooksAppDraftQueriesCreateBodyLayoutBlocksItemOptionsMax = 100
+
+export const notebooksAppDraftQueriesCreateBodyLayoutBlocksItemMinDefault = 0
+export const notebooksAppDraftQueriesCreateBodyLayoutBlocksItemMaxDefault = 100
+export const notebooksAppDraftQueriesCreateBodyLayoutBlocksItemStepDefault = 1
+export const notebooksAppDraftQueriesCreateBodyLayoutBlocksItemStepMin = 0.000001
+
+export const notebooksAppDraftQueriesCreateBodyLayoutBlocksItemDisplayDefault = `output`
+
+export const NotebooksAppDraftQueriesCreateBody = /* @__PURE__ */ zod.object({
+    revision: zod.number().min(notebooksAppDraftQueriesCreateBodyRevisionMin),
+    variables: zod.array(
+        zod
+            .object({
+                name: zod
+                    .string()
+                    .max(notebooksAppDraftQueriesCreateBodyVariablesItemNameMax)
+                    .describe('Identifier the cell reads: `{name}` in a SQL cell, a plain global in a Python cell.'),
+                type: zod
+                    .string()
+                    .describe(
+                        "Variable type: 'string', 'number', 'boolean', 'date', or 'list' (an array of strings). Unknown types read as 'string'."
+                    ),
+                value: zod
+                    .unknown()
+                    .optional()
+                    .describe(
+                        "The variable's current value. A 'date' is an absolute date or datetime in ISO 8601 form ('2025-01-31', '2025-01-31T09:00:00Z'); relative expressions such as '-7d' are rejected."
+                    ),
+            })
+            .describe("One notebook-level variable. Shared by the notebook's own `variables` field and a run body.")
+    ),
+    layout: zod.object({
+        title: zod
+            .string()
+            .max(notebooksAppDraftQueriesCreateBodyLayoutTitleMax)
+            .default(notebooksAppDraftQueriesCreateBodyLayoutTitleDefault)
+            .describe('App title, falling back to the notebook title.'),
+        description: zod
+            .string()
+            .max(notebooksAppDraftQueriesCreateBodyLayoutDescriptionMax)
+            .default(notebooksAppDraftQueriesCreateBodyLayoutDescriptionDefault)
+            .describe('Description displayed below the app title.'),
+        full_width: zod
+            .boolean()
+            .default(notebooksAppDraftQueriesCreateBodyLayoutFullWidthDefault)
+            .describe('Use all available width instead of a centered page.'),
+        tabs: zod
+            .array(
+                zod.object({
+                    id: zod
+                        .string()
+                        .max(notebooksAppDraftQueriesCreateBodyLayoutTabsItemIdMax)
+                        .describe('Stable tab identifier.'),
+                    title: zod
+                        .string()
+                        .max(notebooksAppDraftQueriesCreateBodyLayoutTabsItemTitleMax)
+                        .describe('Tab label.'),
+                })
+            )
+            .describe('Ordered app tabs.'),
+        blocks: zod
+            .array(
+                zod.object({
+                    id: zod
+                        .string()
+                        .max(notebooksAppDraftQueriesCreateBodyLayoutBlocksItemIdMax)
+                        .describe('Stable component identifier within the app.'),
+                    kind: zod
+                        .enum(['cell', 'text', 'input', 'divider'])
+                        .describe(
+                            '\* `cell` - Notebook cell\n\* `text` - Text\n\* `input` - Input\n\* `divider` - Divider'
+                        )
+                        .describe(
+                            'Type of app component.\n\n\* `cell` - Notebook cell\n\* `text` - Text\n\* `input` - Input\n\* `divider` - Divider'
+                        ),
+                    tab_id: zod
+                        .string()
+                        .max(notebooksAppDraftQueriesCreateBodyLayoutBlocksItemTabIdMax)
+                        .describe('Tab containing this component.'),
+                    title: zod
+                        .string()
+                        .max(notebooksAppDraftQueriesCreateBodyLayoutBlocksItemTitleMax)
+                        .default(notebooksAppDraftQueriesCreateBodyLayoutBlocksItemTitleDefault)
+                        .describe('Optional component title.'),
+                    width: zod
+                        .number()
+                        .min(1)
+                        .max(notebooksAppDraftQueriesCreateBodyLayoutBlocksItemWidthMax)
+                        .default(notebooksAppDraftQueriesCreateBodyLayoutBlocksItemWidthDefault)
+                        .describe('Width in a twelve-column grid.'),
+                    height: zod
+                        .number()
+                        .min(notebooksAppDraftQueriesCreateBodyLayoutBlocksItemHeightMin)
+                        .max(notebooksAppDraftQueriesCreateBodyLayoutBlocksItemHeightMax)
+                        .optional()
+                        .describe('Card height in pixels. Omit for automatic height.'),
+                    node_id: zod
+                        .string()
+                        .max(notebooksAppDraftQueriesCreateBodyLayoutBlocksItemNodeIdMax)
+                        .default(notebooksAppDraftQueriesCreateBodyLayoutBlocksItemNodeIdDefault)
+                        .describe('Source notebook cell ID.'),
+                    text: zod
+                        .string()
+                        .max(notebooksAppDraftQueriesCreateBodyLayoutBlocksItemTextMax)
+                        .default(notebooksAppDraftQueriesCreateBodyLayoutBlocksItemTextDefault)
+                        .describe('Markdown for a text component.'),
+                    variable: zod
+                        .string()
+                        .max(notebooksAppDraftQueriesCreateBodyLayoutBlocksItemVariableMax)
+                        .default(notebooksAppDraftQueriesCreateBodyLayoutBlocksItemVariableDefault)
+                        .describe('Notebook variable controlled by an input.'),
+                    input_kind: zod
+                        .enum(['auto', 'select', 'slider', 'table'])
+                        .describe(
+                            '\* `auto` - Automatic\n\* `select` - Dropdown\n\* `slider` - Slider\n\* `table` - Editable table'
+                        )
+                        .default(notebooksAppDraftQueriesCreateBodyLayoutBlocksItemInputKindDefault)
+                        .describe(
+                            'Control used for an input.\n\n\* `auto` - Automatic\n\* `select` - Dropdown\n\* `slider` - Slider\n\* `table` - Editable table'
+                        ),
+                    table_columns: zod
+                        .array(zod.string().max(notebooksAppDraftQueriesCreateBodyLayoutBlocksItemTableColumnsItemMax))
+                        .max(notebooksAppDraftQueriesCreateBodyLayoutBlocksItemTableColumnsMax)
+                        .optional()
+                        .describe('Additional list variables displayed alongside the first column of a table input.'),
+                    options: zod
+                        .array(zod.string().max(notebooksAppDraftQueriesCreateBodyLayoutBlocksItemOptionsItemMax))
+                        .max(notebooksAppDraftQueriesCreateBodyLayoutBlocksItemOptionsMax)
+                        .optional()
+                        .describe('Allowed values for a dropdown.'),
+                    min: zod
+                        .number()
+                        .default(notebooksAppDraftQueriesCreateBodyLayoutBlocksItemMinDefault)
+                        .describe('Slider minimum.'),
+                    max: zod
+                        .number()
+                        .default(notebooksAppDraftQueriesCreateBodyLayoutBlocksItemMaxDefault)
+                        .describe('Slider maximum.'),
+                    step: zod
+                        .number()
+                        .min(notebooksAppDraftQueriesCreateBodyLayoutBlocksItemStepMin)
+                        .default(notebooksAppDraftQueriesCreateBodyLayoutBlocksItemStepDefault)
+                        .describe('Slider increment.'),
+                    display: zod
+                        .enum(['output', 'source', 'both'])
+                        .describe('\* `output` - Output\n\* `source` - Source\n\* `both` - Source and output')
+                        .default(notebooksAppDraftQueriesCreateBodyLayoutBlocksItemDisplayDefault)
+                        .describe(
+                            'Whether to display cell source, output, or both.\n\n\* `output` - Output\n\* `source` - Source\n\* `both` - Source and output'
+                        ),
+                })
+            )
+            .describe('Ordered components, arranged in rows within each tab.'),
+    }),
+})
+
+/**
+ * The API for interacting with Notebooks. This feature is in early access and the API can have breaking changes without announcement.
+ */
 export const notebooksAppPreviewCreateBodyTitleDefault = ``
 export const notebooksAppPreviewCreateBodyTitleMax = 256
 
@@ -1244,6 +1590,9 @@ export const notebooksAppPreviewCreateBodyBlocksItemTitleMax = 256
 export const notebooksAppPreviewCreateBodyBlocksItemWidthDefault = 12
 export const notebooksAppPreviewCreateBodyBlocksItemWidthMax = 12
 
+export const notebooksAppPreviewCreateBodyBlocksItemHeightMin = 120
+export const notebooksAppPreviewCreateBodyBlocksItemHeightMax = 1600
+
 export const notebooksAppPreviewCreateBodyBlocksItemNodeIdDefault = ``
 export const notebooksAppPreviewCreateBodyBlocksItemNodeIdMax = 160
 
@@ -1254,6 +1603,10 @@ export const notebooksAppPreviewCreateBodyBlocksItemVariableDefault = ``
 export const notebooksAppPreviewCreateBodyBlocksItemVariableMax = 80
 
 export const notebooksAppPreviewCreateBodyBlocksItemInputKindDefault = `auto`
+export const notebooksAppPreviewCreateBodyBlocksItemTableColumnsItemMax = 80
+
+export const notebooksAppPreviewCreateBodyBlocksItemTableColumnsMax = 9
+
 export const notebooksAppPreviewCreateBodyBlocksItemOptionsItemMax = 1000
 
 export const notebooksAppPreviewCreateBodyBlocksItemOptionsMax = 100
@@ -1316,6 +1669,12 @@ export const NotebooksAppPreviewCreateBody = /* @__PURE__ */ zod.object({
                     .max(notebooksAppPreviewCreateBodyBlocksItemWidthMax)
                     .default(notebooksAppPreviewCreateBodyBlocksItemWidthDefault)
                     .describe('Width in a twelve-column grid.'),
+                height: zod
+                    .number()
+                    .min(notebooksAppPreviewCreateBodyBlocksItemHeightMin)
+                    .max(notebooksAppPreviewCreateBodyBlocksItemHeightMax)
+                    .optional()
+                    .describe('Card height in pixels. Omit for automatic height.'),
                 node_id: zod
                     .string()
                     .max(notebooksAppPreviewCreateBodyBlocksItemNodeIdMax)
@@ -1332,12 +1691,19 @@ export const NotebooksAppPreviewCreateBody = /* @__PURE__ */ zod.object({
                     .default(notebooksAppPreviewCreateBodyBlocksItemVariableDefault)
                     .describe('Notebook variable controlled by an input.'),
                 input_kind: zod
-                    .enum(['auto', 'select', 'slider'])
-                    .describe('\* `auto` - Automatic\n\* `select` - Dropdown\n\* `slider` - Slider')
+                    .enum(['auto', 'select', 'slider', 'table'])
+                    .describe(
+                        '\* `auto` - Automatic\n\* `select` - Dropdown\n\* `slider` - Slider\n\* `table` - Editable table'
+                    )
                     .default(notebooksAppPreviewCreateBodyBlocksItemInputKindDefault)
                     .describe(
-                        'Control used for an input.\n\n\* `auto` - Automatic\n\* `select` - Dropdown\n\* `slider` - Slider'
+                        'Control used for an input.\n\n\* `auto` - Automatic\n\* `select` - Dropdown\n\* `slider` - Slider\n\* `table` - Editable table'
                     ),
+                table_columns: zod
+                    .array(zod.string().max(notebooksAppPreviewCreateBodyBlocksItemTableColumnsItemMax))
+                    .max(notebooksAppPreviewCreateBodyBlocksItemTableColumnsMax)
+                    .optional()
+                    .describe('Additional list variables displayed alongside the first column of a table input.'),
                 options: zod
                     .array(zod.string().max(notebooksAppPreviewCreateBodyBlocksItemOptionsItemMax))
                     .max(notebooksAppPreviewCreateBodyBlocksItemOptionsMax)
@@ -1387,7 +1753,7 @@ export const NotebooksAppQueriesCreateBody = /* @__PURE__ */ zod.object({
                 type: zod
                     .string()
                     .describe(
-                        "How to coerce the value: 'string', 'number', 'boolean', or 'date'. Unknown types read as 'string'."
+                        "Variable type: 'string', 'number', 'boolean', 'date', or 'list' (an array of strings). Unknown types read as 'string'."
                     ),
                 value: zod
                     .unknown()
@@ -1593,6 +1959,9 @@ export const notebooksKernelExecuteCreateBodyAppDraftOneBlocksItemTitleMax = 256
 export const notebooksKernelExecuteCreateBodyAppDraftOneBlocksItemWidthDefault = 12
 export const notebooksKernelExecuteCreateBodyAppDraftOneBlocksItemWidthMax = 12
 
+export const notebooksKernelExecuteCreateBodyAppDraftOneBlocksItemHeightMin = 120
+export const notebooksKernelExecuteCreateBodyAppDraftOneBlocksItemHeightMax = 1600
+
 export const notebooksKernelExecuteCreateBodyAppDraftOneBlocksItemNodeIdDefault = ``
 export const notebooksKernelExecuteCreateBodyAppDraftOneBlocksItemNodeIdMax = 160
 
@@ -1603,6 +1972,10 @@ export const notebooksKernelExecuteCreateBodyAppDraftOneBlocksItemVariableDefaul
 export const notebooksKernelExecuteCreateBodyAppDraftOneBlocksItemVariableMax = 80
 
 export const notebooksKernelExecuteCreateBodyAppDraftOneBlocksItemInputKindDefault = `auto`
+export const notebooksKernelExecuteCreateBodyAppDraftOneBlocksItemTableColumnsItemMax = 80
+
+export const notebooksKernelExecuteCreateBodyAppDraftOneBlocksItemTableColumnsMax = 9
+
 export const notebooksKernelExecuteCreateBodyAppDraftOneBlocksItemOptionsItemMax = 1000
 
 export const notebooksKernelExecuteCreateBodyAppDraftOneBlocksItemOptionsMax = 100
@@ -1634,6 +2007,9 @@ export const notebooksKernelExecuteCreateBodyAppPublishedOneBlocksItemTitleMax =
 export const notebooksKernelExecuteCreateBodyAppPublishedOneBlocksItemWidthDefault = 12
 export const notebooksKernelExecuteCreateBodyAppPublishedOneBlocksItemWidthMax = 12
 
+export const notebooksKernelExecuteCreateBodyAppPublishedOneBlocksItemHeightMin = 120
+export const notebooksKernelExecuteCreateBodyAppPublishedOneBlocksItemHeightMax = 1600
+
 export const notebooksKernelExecuteCreateBodyAppPublishedOneBlocksItemNodeIdDefault = ``
 export const notebooksKernelExecuteCreateBodyAppPublishedOneBlocksItemNodeIdMax = 160
 
@@ -1644,6 +2020,10 @@ export const notebooksKernelExecuteCreateBodyAppPublishedOneBlocksItemVariableDe
 export const notebooksKernelExecuteCreateBodyAppPublishedOneBlocksItemVariableMax = 80
 
 export const notebooksKernelExecuteCreateBodyAppPublishedOneBlocksItemInputKindDefault = `auto`
+export const notebooksKernelExecuteCreateBodyAppPublishedOneBlocksItemTableColumnsItemMax = 80
+
+export const notebooksKernelExecuteCreateBodyAppPublishedOneBlocksItemTableColumnsMax = 9
+
 export const notebooksKernelExecuteCreateBodyAppPublishedOneBlocksItemOptionsItemMax = 1000
 
 export const notebooksKernelExecuteCreateBodyAppPublishedOneBlocksItemOptionsMax = 100
@@ -1687,7 +2067,7 @@ export const NotebooksKernelExecuteCreateBody = /* @__PURE__ */ zod.object({
                     type: zod
                         .string()
                         .describe(
-                            "How to coerce the value: 'string', 'number', 'boolean', or 'date'. Unknown types read as 'string'."
+                            "Variable type: 'string', 'number', 'boolean', 'date', or 'list' (an array of strings). Unknown types read as 'string'."
                         ),
                     value: zod
                         .unknown()
@@ -1764,6 +2144,12 @@ export const NotebooksKernelExecuteCreateBody = /* @__PURE__ */ zod.object({
                                 .max(notebooksKernelExecuteCreateBodyAppDraftOneBlocksItemWidthMax)
                                 .default(notebooksKernelExecuteCreateBodyAppDraftOneBlocksItemWidthDefault)
                                 .describe('Width in a twelve-column grid.'),
+                            height: zod
+                                .number()
+                                .min(notebooksKernelExecuteCreateBodyAppDraftOneBlocksItemHeightMin)
+                                .max(notebooksKernelExecuteCreateBodyAppDraftOneBlocksItemHeightMax)
+                                .optional()
+                                .describe('Card height in pixels. Omit for automatic height.'),
                             node_id: zod
                                 .string()
                                 .max(notebooksKernelExecuteCreateBodyAppDraftOneBlocksItemNodeIdMax)
@@ -1780,11 +2166,24 @@ export const NotebooksKernelExecuteCreateBody = /* @__PURE__ */ zod.object({
                                 .default(notebooksKernelExecuteCreateBodyAppDraftOneBlocksItemVariableDefault)
                                 .describe('Notebook variable controlled by an input.'),
                             input_kind: zod
-                                .enum(['auto', 'select', 'slider'])
-                                .describe('\* `auto` - Automatic\n\* `select` - Dropdown\n\* `slider` - Slider')
+                                .enum(['auto', 'select', 'slider', 'table'])
+                                .describe(
+                                    '\* `auto` - Automatic\n\* `select` - Dropdown\n\* `slider` - Slider\n\* `table` - Editable table'
+                                )
                                 .default(notebooksKernelExecuteCreateBodyAppDraftOneBlocksItemInputKindDefault)
                                 .describe(
-                                    'Control used for an input.\n\n\* `auto` - Automatic\n\* `select` - Dropdown\n\* `slider` - Slider'
+                                    'Control used for an input.\n\n\* `auto` - Automatic\n\* `select` - Dropdown\n\* `slider` - Slider\n\* `table` - Editable table'
+                                ),
+                            table_columns: zod
+                                .array(
+                                    zod
+                                        .string()
+                                        .max(notebooksKernelExecuteCreateBodyAppDraftOneBlocksItemTableColumnsItemMax)
+                                )
+                                .max(notebooksKernelExecuteCreateBodyAppDraftOneBlocksItemTableColumnsMax)
+                                .optional()
+                                .describe(
+                                    'Additional list variables displayed alongside the first column of a table input.'
                                 ),
                             options: zod
                                 .array(
@@ -1884,6 +2283,12 @@ export const NotebooksKernelExecuteCreateBody = /* @__PURE__ */ zod.object({
                                 .max(notebooksKernelExecuteCreateBodyAppPublishedOneBlocksItemWidthMax)
                                 .default(notebooksKernelExecuteCreateBodyAppPublishedOneBlocksItemWidthDefault)
                                 .describe('Width in a twelve-column grid.'),
+                            height: zod
+                                .number()
+                                .min(notebooksKernelExecuteCreateBodyAppPublishedOneBlocksItemHeightMin)
+                                .max(notebooksKernelExecuteCreateBodyAppPublishedOneBlocksItemHeightMax)
+                                .optional()
+                                .describe('Card height in pixels. Omit for automatic height.'),
                             node_id: zod
                                 .string()
                                 .max(notebooksKernelExecuteCreateBodyAppPublishedOneBlocksItemNodeIdMax)
@@ -1900,11 +2305,26 @@ export const NotebooksKernelExecuteCreateBody = /* @__PURE__ */ zod.object({
                                 .default(notebooksKernelExecuteCreateBodyAppPublishedOneBlocksItemVariableDefault)
                                 .describe('Notebook variable controlled by an input.'),
                             input_kind: zod
-                                .enum(['auto', 'select', 'slider'])
-                                .describe('\* `auto` - Automatic\n\* `select` - Dropdown\n\* `slider` - Slider')
+                                .enum(['auto', 'select', 'slider', 'table'])
+                                .describe(
+                                    '\* `auto` - Automatic\n\* `select` - Dropdown\n\* `slider` - Slider\n\* `table` - Editable table'
+                                )
                                 .default(notebooksKernelExecuteCreateBodyAppPublishedOneBlocksItemInputKindDefault)
                                 .describe(
-                                    'Control used for an input.\n\n\* `auto` - Automatic\n\* `select` - Dropdown\n\* `slider` - Slider'
+                                    'Control used for an input.\n\n\* `auto` - Automatic\n\* `select` - Dropdown\n\* `slider` - Slider\n\* `table` - Editable table'
+                                ),
+                            table_columns: zod
+                                .array(
+                                    zod
+                                        .string()
+                                        .max(
+                                            notebooksKernelExecuteCreateBodyAppPublishedOneBlocksItemTableColumnsItemMax
+                                        )
+                                )
+                                .max(notebooksKernelExecuteCreateBodyAppPublishedOneBlocksItemTableColumnsMax)
+                                .optional()
+                                .describe(
+                                    'Additional list variables displayed alongside the first column of a table input.'
                                 ),
                             options: zod
                                 .array(
@@ -2010,6 +2430,9 @@ export const notebooksKernelRestartCreateBodyAppDraftOneBlocksItemTitleMax = 256
 export const notebooksKernelRestartCreateBodyAppDraftOneBlocksItemWidthDefault = 12
 export const notebooksKernelRestartCreateBodyAppDraftOneBlocksItemWidthMax = 12
 
+export const notebooksKernelRestartCreateBodyAppDraftOneBlocksItemHeightMin = 120
+export const notebooksKernelRestartCreateBodyAppDraftOneBlocksItemHeightMax = 1600
+
 export const notebooksKernelRestartCreateBodyAppDraftOneBlocksItemNodeIdDefault = ``
 export const notebooksKernelRestartCreateBodyAppDraftOneBlocksItemNodeIdMax = 160
 
@@ -2020,6 +2443,10 @@ export const notebooksKernelRestartCreateBodyAppDraftOneBlocksItemVariableDefaul
 export const notebooksKernelRestartCreateBodyAppDraftOneBlocksItemVariableMax = 80
 
 export const notebooksKernelRestartCreateBodyAppDraftOneBlocksItemInputKindDefault = `auto`
+export const notebooksKernelRestartCreateBodyAppDraftOneBlocksItemTableColumnsItemMax = 80
+
+export const notebooksKernelRestartCreateBodyAppDraftOneBlocksItemTableColumnsMax = 9
+
 export const notebooksKernelRestartCreateBodyAppDraftOneBlocksItemOptionsItemMax = 1000
 
 export const notebooksKernelRestartCreateBodyAppDraftOneBlocksItemOptionsMax = 100
@@ -2051,6 +2478,9 @@ export const notebooksKernelRestartCreateBodyAppPublishedOneBlocksItemTitleMax =
 export const notebooksKernelRestartCreateBodyAppPublishedOneBlocksItemWidthDefault = 12
 export const notebooksKernelRestartCreateBodyAppPublishedOneBlocksItemWidthMax = 12
 
+export const notebooksKernelRestartCreateBodyAppPublishedOneBlocksItemHeightMin = 120
+export const notebooksKernelRestartCreateBodyAppPublishedOneBlocksItemHeightMax = 1600
+
 export const notebooksKernelRestartCreateBodyAppPublishedOneBlocksItemNodeIdDefault = ``
 export const notebooksKernelRestartCreateBodyAppPublishedOneBlocksItemNodeIdMax = 160
 
@@ -2061,6 +2491,10 @@ export const notebooksKernelRestartCreateBodyAppPublishedOneBlocksItemVariableDe
 export const notebooksKernelRestartCreateBodyAppPublishedOneBlocksItemVariableMax = 80
 
 export const notebooksKernelRestartCreateBodyAppPublishedOneBlocksItemInputKindDefault = `auto`
+export const notebooksKernelRestartCreateBodyAppPublishedOneBlocksItemTableColumnsItemMax = 80
+
+export const notebooksKernelRestartCreateBodyAppPublishedOneBlocksItemTableColumnsMax = 9
+
 export const notebooksKernelRestartCreateBodyAppPublishedOneBlocksItemOptionsItemMax = 1000
 
 export const notebooksKernelRestartCreateBodyAppPublishedOneBlocksItemOptionsMax = 100
@@ -2104,7 +2538,7 @@ export const NotebooksKernelRestartCreateBody = /* @__PURE__ */ zod.object({
                     type: zod
                         .string()
                         .describe(
-                            "How to coerce the value: 'string', 'number', 'boolean', or 'date'. Unknown types read as 'string'."
+                            "Variable type: 'string', 'number', 'boolean', 'date', or 'list' (an array of strings). Unknown types read as 'string'."
                         ),
                     value: zod
                         .unknown()
@@ -2181,6 +2615,12 @@ export const NotebooksKernelRestartCreateBody = /* @__PURE__ */ zod.object({
                                 .max(notebooksKernelRestartCreateBodyAppDraftOneBlocksItemWidthMax)
                                 .default(notebooksKernelRestartCreateBodyAppDraftOneBlocksItemWidthDefault)
                                 .describe('Width in a twelve-column grid.'),
+                            height: zod
+                                .number()
+                                .min(notebooksKernelRestartCreateBodyAppDraftOneBlocksItemHeightMin)
+                                .max(notebooksKernelRestartCreateBodyAppDraftOneBlocksItemHeightMax)
+                                .optional()
+                                .describe('Card height in pixels. Omit for automatic height.'),
                             node_id: zod
                                 .string()
                                 .max(notebooksKernelRestartCreateBodyAppDraftOneBlocksItemNodeIdMax)
@@ -2197,11 +2637,24 @@ export const NotebooksKernelRestartCreateBody = /* @__PURE__ */ zod.object({
                                 .default(notebooksKernelRestartCreateBodyAppDraftOneBlocksItemVariableDefault)
                                 .describe('Notebook variable controlled by an input.'),
                             input_kind: zod
-                                .enum(['auto', 'select', 'slider'])
-                                .describe('\* `auto` - Automatic\n\* `select` - Dropdown\n\* `slider` - Slider')
+                                .enum(['auto', 'select', 'slider', 'table'])
+                                .describe(
+                                    '\* `auto` - Automatic\n\* `select` - Dropdown\n\* `slider` - Slider\n\* `table` - Editable table'
+                                )
                                 .default(notebooksKernelRestartCreateBodyAppDraftOneBlocksItemInputKindDefault)
                                 .describe(
-                                    'Control used for an input.\n\n\* `auto` - Automatic\n\* `select` - Dropdown\n\* `slider` - Slider'
+                                    'Control used for an input.\n\n\* `auto` - Automatic\n\* `select` - Dropdown\n\* `slider` - Slider\n\* `table` - Editable table'
+                                ),
+                            table_columns: zod
+                                .array(
+                                    zod
+                                        .string()
+                                        .max(notebooksKernelRestartCreateBodyAppDraftOneBlocksItemTableColumnsItemMax)
+                                )
+                                .max(notebooksKernelRestartCreateBodyAppDraftOneBlocksItemTableColumnsMax)
+                                .optional()
+                                .describe(
+                                    'Additional list variables displayed alongside the first column of a table input.'
                                 ),
                             options: zod
                                 .array(
@@ -2301,6 +2754,12 @@ export const NotebooksKernelRestartCreateBody = /* @__PURE__ */ zod.object({
                                 .max(notebooksKernelRestartCreateBodyAppPublishedOneBlocksItemWidthMax)
                                 .default(notebooksKernelRestartCreateBodyAppPublishedOneBlocksItemWidthDefault)
                                 .describe('Width in a twelve-column grid.'),
+                            height: zod
+                                .number()
+                                .min(notebooksKernelRestartCreateBodyAppPublishedOneBlocksItemHeightMin)
+                                .max(notebooksKernelRestartCreateBodyAppPublishedOneBlocksItemHeightMax)
+                                .optional()
+                                .describe('Card height in pixels. Omit for automatic height.'),
                             node_id: zod
                                 .string()
                                 .max(notebooksKernelRestartCreateBodyAppPublishedOneBlocksItemNodeIdMax)
@@ -2317,11 +2776,26 @@ export const NotebooksKernelRestartCreateBody = /* @__PURE__ */ zod.object({
                                 .default(notebooksKernelRestartCreateBodyAppPublishedOneBlocksItemVariableDefault)
                                 .describe('Notebook variable controlled by an input.'),
                             input_kind: zod
-                                .enum(['auto', 'select', 'slider'])
-                                .describe('\* `auto` - Automatic\n\* `select` - Dropdown\n\* `slider` - Slider')
+                                .enum(['auto', 'select', 'slider', 'table'])
+                                .describe(
+                                    '\* `auto` - Automatic\n\* `select` - Dropdown\n\* `slider` - Slider\n\* `table` - Editable table'
+                                )
                                 .default(notebooksKernelRestartCreateBodyAppPublishedOneBlocksItemInputKindDefault)
                                 .describe(
-                                    'Control used for an input.\n\n\* `auto` - Automatic\n\* `select` - Dropdown\n\* `slider` - Slider'
+                                    'Control used for an input.\n\n\* `auto` - Automatic\n\* `select` - Dropdown\n\* `slider` - Slider\n\* `table` - Editable table'
+                                ),
+                            table_columns: zod
+                                .array(
+                                    zod
+                                        .string()
+                                        .max(
+                                            notebooksKernelRestartCreateBodyAppPublishedOneBlocksItemTableColumnsItemMax
+                                        )
+                                )
+                                .max(notebooksKernelRestartCreateBodyAppPublishedOneBlocksItemTableColumnsMax)
+                                .optional()
+                                .describe(
+                                    'Additional list variables displayed alongside the first column of a table input.'
                                 ),
                             options: zod
                                 .array(
@@ -2399,6 +2873,9 @@ export const notebooksKernelStartCreateBodyAppDraftOneBlocksItemTitleMax = 256
 export const notebooksKernelStartCreateBodyAppDraftOneBlocksItemWidthDefault = 12
 export const notebooksKernelStartCreateBodyAppDraftOneBlocksItemWidthMax = 12
 
+export const notebooksKernelStartCreateBodyAppDraftOneBlocksItemHeightMin = 120
+export const notebooksKernelStartCreateBodyAppDraftOneBlocksItemHeightMax = 1600
+
 export const notebooksKernelStartCreateBodyAppDraftOneBlocksItemNodeIdDefault = ``
 export const notebooksKernelStartCreateBodyAppDraftOneBlocksItemNodeIdMax = 160
 
@@ -2409,6 +2886,10 @@ export const notebooksKernelStartCreateBodyAppDraftOneBlocksItemVariableDefault 
 export const notebooksKernelStartCreateBodyAppDraftOneBlocksItemVariableMax = 80
 
 export const notebooksKernelStartCreateBodyAppDraftOneBlocksItemInputKindDefault = `auto`
+export const notebooksKernelStartCreateBodyAppDraftOneBlocksItemTableColumnsItemMax = 80
+
+export const notebooksKernelStartCreateBodyAppDraftOneBlocksItemTableColumnsMax = 9
+
 export const notebooksKernelStartCreateBodyAppDraftOneBlocksItemOptionsItemMax = 1000
 
 export const notebooksKernelStartCreateBodyAppDraftOneBlocksItemOptionsMax = 100
@@ -2440,6 +2921,9 @@ export const notebooksKernelStartCreateBodyAppPublishedOneBlocksItemTitleMax = 2
 export const notebooksKernelStartCreateBodyAppPublishedOneBlocksItemWidthDefault = 12
 export const notebooksKernelStartCreateBodyAppPublishedOneBlocksItemWidthMax = 12
 
+export const notebooksKernelStartCreateBodyAppPublishedOneBlocksItemHeightMin = 120
+export const notebooksKernelStartCreateBodyAppPublishedOneBlocksItemHeightMax = 1600
+
 export const notebooksKernelStartCreateBodyAppPublishedOneBlocksItemNodeIdDefault = ``
 export const notebooksKernelStartCreateBodyAppPublishedOneBlocksItemNodeIdMax = 160
 
@@ -2450,6 +2934,10 @@ export const notebooksKernelStartCreateBodyAppPublishedOneBlocksItemVariableDefa
 export const notebooksKernelStartCreateBodyAppPublishedOneBlocksItemVariableMax = 80
 
 export const notebooksKernelStartCreateBodyAppPublishedOneBlocksItemInputKindDefault = `auto`
+export const notebooksKernelStartCreateBodyAppPublishedOneBlocksItemTableColumnsItemMax = 80
+
+export const notebooksKernelStartCreateBodyAppPublishedOneBlocksItemTableColumnsMax = 9
+
 export const notebooksKernelStartCreateBodyAppPublishedOneBlocksItemOptionsItemMax = 1000
 
 export const notebooksKernelStartCreateBodyAppPublishedOneBlocksItemOptionsMax = 100
@@ -2493,7 +2981,7 @@ export const NotebooksKernelStartCreateBody = /* @__PURE__ */ zod.object({
                     type: zod
                         .string()
                         .describe(
-                            "How to coerce the value: 'string', 'number', 'boolean', or 'date'. Unknown types read as 'string'."
+                            "Variable type: 'string', 'number', 'boolean', 'date', or 'list' (an array of strings). Unknown types read as 'string'."
                         ),
                     value: zod
                         .unknown()
@@ -2570,6 +3058,12 @@ export const NotebooksKernelStartCreateBody = /* @__PURE__ */ zod.object({
                                 .max(notebooksKernelStartCreateBodyAppDraftOneBlocksItemWidthMax)
                                 .default(notebooksKernelStartCreateBodyAppDraftOneBlocksItemWidthDefault)
                                 .describe('Width in a twelve-column grid.'),
+                            height: zod
+                                .number()
+                                .min(notebooksKernelStartCreateBodyAppDraftOneBlocksItemHeightMin)
+                                .max(notebooksKernelStartCreateBodyAppDraftOneBlocksItemHeightMax)
+                                .optional()
+                                .describe('Card height in pixels. Omit for automatic height.'),
                             node_id: zod
                                 .string()
                                 .max(notebooksKernelStartCreateBodyAppDraftOneBlocksItemNodeIdMax)
@@ -2586,11 +3080,24 @@ export const NotebooksKernelStartCreateBody = /* @__PURE__ */ zod.object({
                                 .default(notebooksKernelStartCreateBodyAppDraftOneBlocksItemVariableDefault)
                                 .describe('Notebook variable controlled by an input.'),
                             input_kind: zod
-                                .enum(['auto', 'select', 'slider'])
-                                .describe('\* `auto` - Automatic\n\* `select` - Dropdown\n\* `slider` - Slider')
+                                .enum(['auto', 'select', 'slider', 'table'])
+                                .describe(
+                                    '\* `auto` - Automatic\n\* `select` - Dropdown\n\* `slider` - Slider\n\* `table` - Editable table'
+                                )
                                 .default(notebooksKernelStartCreateBodyAppDraftOneBlocksItemInputKindDefault)
                                 .describe(
-                                    'Control used for an input.\n\n\* `auto` - Automatic\n\* `select` - Dropdown\n\* `slider` - Slider'
+                                    'Control used for an input.\n\n\* `auto` - Automatic\n\* `select` - Dropdown\n\* `slider` - Slider\n\* `table` - Editable table'
+                                ),
+                            table_columns: zod
+                                .array(
+                                    zod
+                                        .string()
+                                        .max(notebooksKernelStartCreateBodyAppDraftOneBlocksItemTableColumnsItemMax)
+                                )
+                                .max(notebooksKernelStartCreateBodyAppDraftOneBlocksItemTableColumnsMax)
+                                .optional()
+                                .describe(
+                                    'Additional list variables displayed alongside the first column of a table input.'
                                 ),
                             options: zod
                                 .array(
@@ -2688,6 +3195,12 @@ export const NotebooksKernelStartCreateBody = /* @__PURE__ */ zod.object({
                                 .max(notebooksKernelStartCreateBodyAppPublishedOneBlocksItemWidthMax)
                                 .default(notebooksKernelStartCreateBodyAppPublishedOneBlocksItemWidthDefault)
                                 .describe('Width in a twelve-column grid.'),
+                            height: zod
+                                .number()
+                                .min(notebooksKernelStartCreateBodyAppPublishedOneBlocksItemHeightMin)
+                                .max(notebooksKernelStartCreateBodyAppPublishedOneBlocksItemHeightMax)
+                                .optional()
+                                .describe('Card height in pixels. Omit for automatic height.'),
                             node_id: zod
                                 .string()
                                 .max(notebooksKernelStartCreateBodyAppPublishedOneBlocksItemNodeIdMax)
@@ -2704,11 +3217,24 @@ export const NotebooksKernelStartCreateBody = /* @__PURE__ */ zod.object({
                                 .default(notebooksKernelStartCreateBodyAppPublishedOneBlocksItemVariableDefault)
                                 .describe('Notebook variable controlled by an input.'),
                             input_kind: zod
-                                .enum(['auto', 'select', 'slider'])
-                                .describe('\* `auto` - Automatic\n\* `select` - Dropdown\n\* `slider` - Slider')
+                                .enum(['auto', 'select', 'slider', 'table'])
+                                .describe(
+                                    '\* `auto` - Automatic\n\* `select` - Dropdown\n\* `slider` - Slider\n\* `table` - Editable table'
+                                )
                                 .default(notebooksKernelStartCreateBodyAppPublishedOneBlocksItemInputKindDefault)
                                 .describe(
-                                    'Control used for an input.\n\n\* `auto` - Automatic\n\* `select` - Dropdown\n\* `slider` - Slider'
+                                    'Control used for an input.\n\n\* `auto` - Automatic\n\* `select` - Dropdown\n\* `slider` - Slider\n\* `table` - Editable table'
+                                ),
+                            table_columns: zod
+                                .array(
+                                    zod
+                                        .string()
+                                        .max(notebooksKernelStartCreateBodyAppPublishedOneBlocksItemTableColumnsItemMax)
+                                )
+                                .max(notebooksKernelStartCreateBodyAppPublishedOneBlocksItemTableColumnsMax)
+                                .optional()
+                                .describe(
+                                    'Additional list variables displayed alongside the first column of a table input.'
                                 ),
                             options: zod
                                 .array(
@@ -2786,6 +3312,9 @@ export const notebooksKernelStopCreateBodyAppDraftOneBlocksItemTitleMax = 256
 export const notebooksKernelStopCreateBodyAppDraftOneBlocksItemWidthDefault = 12
 export const notebooksKernelStopCreateBodyAppDraftOneBlocksItemWidthMax = 12
 
+export const notebooksKernelStopCreateBodyAppDraftOneBlocksItemHeightMin = 120
+export const notebooksKernelStopCreateBodyAppDraftOneBlocksItemHeightMax = 1600
+
 export const notebooksKernelStopCreateBodyAppDraftOneBlocksItemNodeIdDefault = ``
 export const notebooksKernelStopCreateBodyAppDraftOneBlocksItemNodeIdMax = 160
 
@@ -2796,6 +3325,10 @@ export const notebooksKernelStopCreateBodyAppDraftOneBlocksItemVariableDefault =
 export const notebooksKernelStopCreateBodyAppDraftOneBlocksItemVariableMax = 80
 
 export const notebooksKernelStopCreateBodyAppDraftOneBlocksItemInputKindDefault = `auto`
+export const notebooksKernelStopCreateBodyAppDraftOneBlocksItemTableColumnsItemMax = 80
+
+export const notebooksKernelStopCreateBodyAppDraftOneBlocksItemTableColumnsMax = 9
+
 export const notebooksKernelStopCreateBodyAppDraftOneBlocksItemOptionsItemMax = 1000
 
 export const notebooksKernelStopCreateBodyAppDraftOneBlocksItemOptionsMax = 100
@@ -2827,6 +3360,9 @@ export const notebooksKernelStopCreateBodyAppPublishedOneBlocksItemTitleMax = 25
 export const notebooksKernelStopCreateBodyAppPublishedOneBlocksItemWidthDefault = 12
 export const notebooksKernelStopCreateBodyAppPublishedOneBlocksItemWidthMax = 12
 
+export const notebooksKernelStopCreateBodyAppPublishedOneBlocksItemHeightMin = 120
+export const notebooksKernelStopCreateBodyAppPublishedOneBlocksItemHeightMax = 1600
+
 export const notebooksKernelStopCreateBodyAppPublishedOneBlocksItemNodeIdDefault = ``
 export const notebooksKernelStopCreateBodyAppPublishedOneBlocksItemNodeIdMax = 160
 
@@ -2837,6 +3373,10 @@ export const notebooksKernelStopCreateBodyAppPublishedOneBlocksItemVariableDefau
 export const notebooksKernelStopCreateBodyAppPublishedOneBlocksItemVariableMax = 80
 
 export const notebooksKernelStopCreateBodyAppPublishedOneBlocksItemInputKindDefault = `auto`
+export const notebooksKernelStopCreateBodyAppPublishedOneBlocksItemTableColumnsItemMax = 80
+
+export const notebooksKernelStopCreateBodyAppPublishedOneBlocksItemTableColumnsMax = 9
+
 export const notebooksKernelStopCreateBodyAppPublishedOneBlocksItemOptionsItemMax = 1000
 
 export const notebooksKernelStopCreateBodyAppPublishedOneBlocksItemOptionsMax = 100
@@ -2880,7 +3420,7 @@ export const NotebooksKernelStopCreateBody = /* @__PURE__ */ zod.object({
                     type: zod
                         .string()
                         .describe(
-                            "How to coerce the value: 'string', 'number', 'boolean', or 'date'. Unknown types read as 'string'."
+                            "Variable type: 'string', 'number', 'boolean', 'date', or 'list' (an array of strings). Unknown types read as 'string'."
                         ),
                     value: zod
                         .unknown()
@@ -2957,6 +3497,12 @@ export const NotebooksKernelStopCreateBody = /* @__PURE__ */ zod.object({
                                 .max(notebooksKernelStopCreateBodyAppDraftOneBlocksItemWidthMax)
                                 .default(notebooksKernelStopCreateBodyAppDraftOneBlocksItemWidthDefault)
                                 .describe('Width in a twelve-column grid.'),
+                            height: zod
+                                .number()
+                                .min(notebooksKernelStopCreateBodyAppDraftOneBlocksItemHeightMin)
+                                .max(notebooksKernelStopCreateBodyAppDraftOneBlocksItemHeightMax)
+                                .optional()
+                                .describe('Card height in pixels. Omit for automatic height.'),
                             node_id: zod
                                 .string()
                                 .max(notebooksKernelStopCreateBodyAppDraftOneBlocksItemNodeIdMax)
@@ -2973,11 +3519,24 @@ export const NotebooksKernelStopCreateBody = /* @__PURE__ */ zod.object({
                                 .default(notebooksKernelStopCreateBodyAppDraftOneBlocksItemVariableDefault)
                                 .describe('Notebook variable controlled by an input.'),
                             input_kind: zod
-                                .enum(['auto', 'select', 'slider'])
-                                .describe('\* `auto` - Automatic\n\* `select` - Dropdown\n\* `slider` - Slider')
+                                .enum(['auto', 'select', 'slider', 'table'])
+                                .describe(
+                                    '\* `auto` - Automatic\n\* `select` - Dropdown\n\* `slider` - Slider\n\* `table` - Editable table'
+                                )
                                 .default(notebooksKernelStopCreateBodyAppDraftOneBlocksItemInputKindDefault)
                                 .describe(
-                                    'Control used for an input.\n\n\* `auto` - Automatic\n\* `select` - Dropdown\n\* `slider` - Slider'
+                                    'Control used for an input.\n\n\* `auto` - Automatic\n\* `select` - Dropdown\n\* `slider` - Slider\n\* `table` - Editable table'
+                                ),
+                            table_columns: zod
+                                .array(
+                                    zod
+                                        .string()
+                                        .max(notebooksKernelStopCreateBodyAppDraftOneBlocksItemTableColumnsItemMax)
+                                )
+                                .max(notebooksKernelStopCreateBodyAppDraftOneBlocksItemTableColumnsMax)
+                                .optional()
+                                .describe(
+                                    'Additional list variables displayed alongside the first column of a table input.'
                                 ),
                             options: zod
                                 .array(
@@ -3075,6 +3634,12 @@ export const NotebooksKernelStopCreateBody = /* @__PURE__ */ zod.object({
                                 .max(notebooksKernelStopCreateBodyAppPublishedOneBlocksItemWidthMax)
                                 .default(notebooksKernelStopCreateBodyAppPublishedOneBlocksItemWidthDefault)
                                 .describe('Width in a twelve-column grid.'),
+                            height: zod
+                                .number()
+                                .min(notebooksKernelStopCreateBodyAppPublishedOneBlocksItemHeightMin)
+                                .max(notebooksKernelStopCreateBodyAppPublishedOneBlocksItemHeightMax)
+                                .optional()
+                                .describe('Card height in pixels. Omit for automatic height.'),
                             node_id: zod
                                 .string()
                                 .max(notebooksKernelStopCreateBodyAppPublishedOneBlocksItemNodeIdMax)
@@ -3091,11 +3656,24 @@ export const NotebooksKernelStopCreateBody = /* @__PURE__ */ zod.object({
                                 .default(notebooksKernelStopCreateBodyAppPublishedOneBlocksItemVariableDefault)
                                 .describe('Notebook variable controlled by an input.'),
                             input_kind: zod
-                                .enum(['auto', 'select', 'slider'])
-                                .describe('\* `auto` - Automatic\n\* `select` - Dropdown\n\* `slider` - Slider')
+                                .enum(['auto', 'select', 'slider', 'table'])
+                                .describe(
+                                    '\* `auto` - Automatic\n\* `select` - Dropdown\n\* `slider` - Slider\n\* `table` - Editable table'
+                                )
                                 .default(notebooksKernelStopCreateBodyAppPublishedOneBlocksItemInputKindDefault)
                                 .describe(
-                                    'Control used for an input.\n\n\* `auto` - Automatic\n\* `select` - Dropdown\n\* `slider` - Slider'
+                                    'Control used for an input.\n\n\* `auto` - Automatic\n\* `select` - Dropdown\n\* `slider` - Slider\n\* `table` - Editable table'
+                                ),
+                            table_columns: zod
+                                .array(
+                                    zod
+                                        .string()
+                                        .max(notebooksKernelStopCreateBodyAppPublishedOneBlocksItemTableColumnsItemMax)
+                                )
+                                .max(notebooksKernelStopCreateBodyAppPublishedOneBlocksItemTableColumnsMax)
+                                .optional()
+                                .describe(
+                                    'Additional list variables displayed alongside the first column of a table input.'
                                 ),
                             options: zod
                                 .array(
@@ -3166,7 +3744,7 @@ export const NotebooksRunsCreateBody = /* @__PURE__ */ zod.object({
                     type: zod
                         .string()
                         .describe(
-                            "How to coerce the value: 'string', 'number', 'boolean', or 'date'. Unknown types read as 'string'."
+                            "Variable type: 'string', 'number', 'boolean', 'date', or 'list' (an array of strings). Unknown types read as 'string'."
                         ),
                     value: zod
                         .unknown()
@@ -3249,7 +3827,7 @@ export const NotebooksSqlV2RunCreateBody = /* @__PURE__ */ zod.object({
                     type: zod
                         .string()
                         .describe(
-                            "How to coerce the value: 'string', 'number', 'boolean', or 'date'. Unknown types read as 'string'."
+                            "Variable type: 'string', 'number', 'boolean', 'date', or 'list' (an array of strings). Unknown types read as 'string'."
                         ),
                     value: zod
                         .unknown()

@@ -7,9 +7,15 @@ from posthog.hogql.errors import ExposedHogQLError
 from posthog.exceptions import Conflict
 
 from products.notebooks.backend.app_releases import read_release
+from products.notebooks.backend.app_widget_sources import (
+    ApprovedWidgetSource,
+    approved_widget_sources,
+    widget_source_slots,
+)
 from products.notebooks.backend.facade.contracts import AppRelease, AppViewerQuery
 from products.notebooks.backend.markdown_conversion import build_markdown_notebook_content
 from products.notebooks.backend.sql_v2_references import SQLV2ReferenceError, resolve_sql_v2_references
+from products.notebooks.backend.sql_v2_serializers import NotebookVariableSerializer
 from products.notebooks.backend.sql_v2_state import (
     NotebookCellState,
     build_dependency_edges,
@@ -19,32 +25,78 @@ from products.notebooks.backend.sql_v2_state import (
 from products.notebooks.backend.sql_v2_variables import (
     NotebookVariable,
     NotebookVariableError,
+    NotebookVariableValue,
     build_notebook_variables,
     substitute_hogql_variables,
 )
 
 
 def plan_viewer_queries(
-    team_id: int, notebook_id: UUID, revision: int, inputs: dict[str, str | int | float | bool | None]
+    team_id: int, notebook_id: UUID, revision: int, inputs: dict[str, NotebookVariableValue]
 ) -> list[AppViewerQuery]:
     release = read_release(team_id, notebook_id)
     if release is None:
         raise NotFound()
     if release.revision != revision:
         raise Conflict("A new version of this app is available. Reload the app and try again.")
-    return resolve_viewer_queries(release, inputs)
+    return _plan_layout_queries(team_id, notebook_id, release, inputs)
+
+
+def plan_draft_queries(
+    team_id: int, notebook_id: UUID, revision: int, layout: dict[str, object], inputs: dict[str, NotebookVariableValue]
+) -> list[AppViewerQuery]:
+    from products.notebooks.backend.markdown_collab import get_markdown_notebook_markdown
+    from products.notebooks.backend.models import Notebook
+
+    notebook = Notebook.objects.get(team_id=team_id, pk=notebook_id)
+    if revision != notebook.version:
+        raise Conflict("The notebook changed. Reopen the preview to load its latest sources.")
+    draft = AppRelease(
+        revision=revision,
+        published_at=None,
+        results_as_of=None,
+        title=notebook.title or "",
+        layout=layout,
+        markdown=get_markdown_notebook_markdown(notebook.content) or "",
+        variables=notebook.variables or [],
+        has_previous=False,
+    )
+    return _plan_layout_queries(team_id, notebook_id, draft, inputs)
+
+
+def _plan_layout_queries(
+    team_id: int, notebook_id: UUID, release: AppRelease, inputs: dict[str, NotebookVariableValue]
+) -> list[AppViewerQuery]:
+    visible = {
+        block["node_id"]
+        for block in release.layout["blocks"]
+        if block["kind"] == "cell" and block.get("display") != "source"
+    }
+    slots = widget_source_slots(team_id, notebook_id, release.markdown, visible)
+    approved = approved_widget_sources(team_id, notebook_id, release.markdown, slots)
+    return resolve_viewer_queries(release, inputs, approved)
 
 
 def resolve_viewer_queries(
-    release: AppRelease, inputs: dict[str, str | int | float | bool | None]
+    release: AppRelease,
+    inputs: dict[str, NotebookVariableValue],
+    widget_sources: dict[str, ApprovedWidgetSource] | None = None,
 ) -> list[AppViewerQuery]:
-    allowed = {block["variable"] for block in release.layout["blocks"] if block["kind"] == "input"}
+    allowed = {
+        name
+        for block in release.layout["blocks"]
+        if block["kind"] == "input"
+        for name in [block["variable"], *(block.get("table_columns", []) if block.get("input_kind") == "table" else [])]
+    }
     if inputs.keys() - allowed:
         raise ValidationError("Choose a published app input.")
     defaults = build_notebook_variables(release.variables)
-    variables = build_notebook_variables(
-        [{**var, "value": inputs.get(var["name"], var.get("value"))} for var in release.variables]
+    overrides = NotebookVariableSerializer(
+        data=[{**var, "value": inputs[var["name"]]} for var in release.variables if var["name"] in inputs], many=True
     )
+    overrides.is_valid(raise_exception=True)
+    by_name = {var["name"]: var for var in overrides.validated_data}
+    variables = build_notebook_variables([by_name.get(var["name"], var) for var in release.variables])
     displayed = {
         block["node_id"]
         for block in release.layout["blocks"]
@@ -60,6 +112,10 @@ def resolve_viewer_queries(
             if dependent not in excluded:
                 excluded.add(dependent)
                 unsupported.append(by_id[dependent])
+    owners = get_dataframe_owners(cells)
+    approved = widget_sources or {}
+    visible = displayed.copy()
+    displayed.update(approved)
     displayed = (displayed & by_id.keys()) - excluded
     required = set(displayed)
     pending = list(displayed)
@@ -68,15 +124,21 @@ def resolve_viewer_queries(
             if upstream not in required:
                 required.add(upstream)
                 pending.append(upstream)
-    owners = get_dataframe_owners(cells)
     try:
         queries = _bound_queries(by_id, required, displayed, owners, variables)
         published = queries if variables == defaults else _bound_queries(by_id, required, displayed, owners, defaults)
     except (NotebookVariableError, ExposedHogQLError, SQLV2ReferenceError) as error:
         raise ValidationError("Could not prepare the published SQL for these inputs.") from error
+    slots = {node_id: source.slots for node_id, source in approved.items() if source.query == published.get(node_id)}
     return [
-        AppViewerQuery(node_id=node_id, query=query, matches_defaults=published.get(node_id) == query)
+        AppViewerQuery(
+            node_id=node_id,
+            query=query,
+            matches_defaults=published.get(node_id) == query,
+            widget_slots=slots.get(node_id, []),
+        )
         for node_id, query in queries.items()
+        if node_id in visible or node_id in slots
     ]
 
 
