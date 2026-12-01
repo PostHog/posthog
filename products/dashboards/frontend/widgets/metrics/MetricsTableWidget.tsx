@@ -183,6 +183,12 @@ export function MetricsTableWidget({
     const payload = result as MetricsTableWidgetResult | null | undefined
     const [selected, setSelected] = useState<string[]>([])
     const [openKeys, setOpenKeys] = useState<string[]>([])
+    const [chartsResult, setChartsResult] = useState(result)
+    const [resultsVersion, setResultsVersion] = useState(0)
+    if (result !== chartsResult) {
+        setChartsResult(result)
+        setResultsVersion((version) => version + 1)
+    }
 
     const openCharts = (keys: string[]): void => {
         setOpenKeys(keys)
@@ -296,6 +302,7 @@ export function MetricsTableWidget({
                 names={openRows.map(metricsTableRowName)}
                 dashboardFilters={dashboardFilters}
                 labelValues={openRows.map((row) => row.labels ?? [row.key])}
+                resultsKey={`${tileId}-${resultsVersion}`}
                 onClose={() => setOpenKeys([])}
             />
         </>
