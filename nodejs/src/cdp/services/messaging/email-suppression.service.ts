@@ -418,9 +418,6 @@ export class EmailSuppressionService {
                 }
                 logger.warn('[EmailSuppression] Retrying a suppression write after a dropped connection', { delayMs })
                 await new Promise((resolve) => setTimeout(resolve, Math.min(delayMs, remainingMs)))
-                if (performance.now() > deadline) {
-                    throw error
-                }
                 delayMs *= 2
             }
         }
