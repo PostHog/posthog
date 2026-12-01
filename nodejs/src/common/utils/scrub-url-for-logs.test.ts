@@ -289,6 +289,16 @@ describe('scrubUrlForLogs', () => {
             'GET https://example.com/search?q=bearer+bond done',
         ],
         [
+            'bearer_search_term_with_encoded_spaces_kept',
+            'GET https://example.com/search?q=bearer%20bond%20prices done',
+            'GET https://example.com/search?q=bearer%20bond%20prices done',
+        ],
+        [
+            'bearer_search_term_with_encoded_slash_kept',
+            'GET https://example.com/search?q=bearer+bond%2Fyield done',
+            'GET https://example.com/search?q=bearer+bond%2Fyield done',
+        ],
+        [
             'bearer_in_url_without_digit',
             'GET https://example.com/?h=Bearer%20onlyletterstoken done',
             'GET https://example.com/?h=[REDACTED] done',
@@ -314,6 +324,11 @@ describe('scrubUrlForLogs', () => {
             'credential_before_a_comma_joined_url',
             'hosts https://a.example.com/?token=fake,https://u:pw@b.example.com/?event=signup done',
             'hosts https://a.example.com/?token=[REDACTED],https://b.example.com/?event=signup done',
+        ],
+        [
+            'fragment_credential_then_closing_paren',
+            'Redirect (https://example.com/cb#access_token=fake),status=401',
+            'Redirect (https://example.com/cb#access_token=[REDACTED]),status=401',
         ],
         [
             'invalid_port_before_a_comma_joined_url_kept',

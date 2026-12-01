@@ -56,12 +56,14 @@ const SECRET_SHAPES = new RegExp(
 )
 
 const BEARER_TOKEN = new RegExp(
-    String.raw`${START}[Bb][Ee][Aa][Rr][Ee][Rr](?:\s+|%20|\+)(${body('A-Za-z0-9._~+/=_-')}+)`,
+    String.raw`${START}[Bb][Ee][Aa][Rr][Ee][Rr](?:\s+|%20|\+)((?:[A-Za-z0-9._~+/=_-]|%(?!20|09|0[AaDd])[0-9A-Fa-f]{2})+)`,
     'g'
 )
 
-const looksLikeToken = (token: string): boolean => token.length >= 16 && /[0-9]/.test(token)
-const looksLikeTokenInUrl = (token: string): boolean => token.length >= 16 || /[0-9]/.test(token)
+// The digits of a percent escape, such as the `2` in `%2F`, say nothing about whether the token is random.
+const hasDigit = (token: string): boolean => /[0-9]/.test(token.replace(/%[0-9A-Fa-f]{2}/g, ''))
+const looksLikeToken = (token: string): boolean => token.length >= 16 && hasDigit(token)
+const looksLikeTokenInUrl = (token: string): boolean => token.length >= 16 || hasDigit(token)
 
 const redactSecretShapes = (text: string, isToken: (token: string) => boolean): string =>
     text
@@ -169,12 +171,47 @@ const isCredentialName = (name: string): boolean => {
 
 const NAME_END = /[=&?]/g
 const SAFE_VALUE_END = /[&?]/g
-const CREDENTIAL_VALUE_END = /&/g
-const CREDENTIAL_VALUE_END_IN_TEXT = /&|,(?=[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2})/g
+
+const OPENER: Record<string, string> = { ')': '(', ']': '[', '}': '{' }
+const VALUE_IN_TEXT_STOP = /[&,()[\]{}]/g
+const AFTER_CLOSER = /[\s,;]/
+
+// In log text a credential value also ends at a comma before another URL, and at a closing bracket that
+// the value did not open, so `(url#token=x)` keeps its `)` while `password=[REDACTED]` stays whole.
+const credentialValueEnd = (params: string, from: number, inText: boolean): number => {
+    if (!inText) {
+        return params.indexOf('&', from)
+    }
+    const opened = new Set<string>()
+    for (
+        let at = nextMatch(VALUE_IN_TEXT_STOP, params, from);
+        at >= 0;
+        at = nextMatch(VALUE_IN_TEXT_STOP, params, at + 1)
+    ) {
+        const char = params[at]
+        if (char === '&') {
+            return at
+        }
+        if (char === ',') {
+            if (startsUrl(params, at + 1)) {
+                return at
+            }
+            continue
+        }
+        if (!(char in OPENER)) {
+            opened.add(char)
+            continue
+        }
+        const next = params[at + 1]
+        if ((next === undefined || AFTER_CLOSER.test(next)) && !opened.has(OPENER[char])) {
+            return at
+        }
+    }
+    return -1
+}
 
 // A `?` in a name or a safe value starts a nested query, such as an unencoded redirect URL, so the scan
-// goes on after it. A credential value runs to the next `&`, because a `?` in it is part of the secret. In
-// log text, a comma before another URL also ends it, so a comma-joined second URL is kept.
+// goes on after it. A credential value runs to the next `&`, because a `?` in it is part of the secret.
 const redactParams = (params: string, inText: boolean): string => {
     let output = ''
     let start = 0
@@ -184,11 +221,7 @@ const redactParams = (params: string, inText: boolean): string => {
             return output + params.slice(start)
         }
         if (params[nameEnd] === '=' && isCredentialName(params.slice(start, nameEnd))) {
-            const valueEnd = nextMatch(
-                inText ? CREDENTIAL_VALUE_END_IN_TEXT : CREDENTIAL_VALUE_END,
-                params,
-                nameEnd + 1
-            )
+            const valueEnd = credentialValueEnd(params, nameEnd + 1, inText)
             output += `${params.slice(start, nameEnd)}=${REDACTED}`
             if (valueEnd < 0) {
                 return output
