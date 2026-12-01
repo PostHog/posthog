@@ -46,7 +46,6 @@ const body = (chars: string): string => String.raw`(?:[${chars}]|%[0-9A-Fa-f]{2}
 const SECRET_SHAPES = new RegExp(
     [
         String.raw`${START}ph[sxarhe]${UNDERSCORE}${body('A-Za-z0-9')}+`,
-        String.raw`${START}[Bb][Ee][Aa][Rr][Ee][Rr](?:\s+|%20|\+)${body('A-Za-z0-9._~+/=-')}+`,
         String.raw`${START}gh[pousr]${UNDERSCORE}${body('A-Za-z0-9')}+`,
         String.raw`${START}github${UNDERSCORE}pat${UNDERSCORE}${body('A-Za-z0-9_')}+`,
         String.raw`${START}sk${HYPHEN}ant${HYPHEN}${body('A-Za-z0-9_-')}+`,
@@ -55,6 +54,18 @@ const SECRET_SHAPES = new RegExp(
     ].join('|'),
     'g'
 )
+
+const BEARER_TOKEN = new RegExp(
+    String.raw`${START}[Bb][Ee][Aa][Rr][Ee][Rr](?:\s+|%20|\+)(${body('A-Za-z0-9._~+/=-')}+)`,
+    'g'
+)
+
+// A token needs a digit and 16 characters, so prose such as "the Bearer header" stays readable.
+// The match takes the whole run of token characters, which keeps the scan linear.
+const redactSecretShapes = (text: string): string =>
+    text
+        .replace(SECRET_SHAPES, REDACTED)
+        .replace(BEARER_TOKEN, (match, token: string) => (token.length >= 16 && /[0-9]/.test(token) ? REDACTED : match))
 
 const asText = (value: unknown): string => {
     if (value === null || value === undefined) {
@@ -156,10 +167,10 @@ export const scrubUrlForLogs = (value: unknown): string => {
                   .split('&')
                   .map(redactParam)
                   .join('&')}`
-    return `${head}${query}`.replace(SECRET_SHAPES, REDACTED)
+    return redactSecretShapes(`${head}${query}`)
 }
 
 const URL_IN_TEXT = /\b[A-Za-z][A-Za-z0-9+.-]{0,31}:\/\/[^\s'"<>`]+/g
 
 export const scrubLogText = (text: string): string =>
-    text.replace(URL_IN_TEXT, (url) => scrubUrlForLogs(url)).replace(SECRET_SHAPES, REDACTED)
+    redactSecretShapes(text.replace(URL_IN_TEXT, (url) => scrubUrlForLogs(url)))

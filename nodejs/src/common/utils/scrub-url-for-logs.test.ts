@@ -1,5 +1,98 @@
 import { scrubLogText, scrubUrlForLogs } from '~/common/utils/scrub-url-for-logs'
 
+const randomGenerator = (seed: number): (() => number) => {
+    let state = seed >>> 0
+    return () => {
+        state = (state + 0x6d2b79f5) >>> 0
+        let t = state
+        t = Math.imul(t ^ (t >>> 15), t | 1)
+        t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+    }
+}
+
+const pick = <T>(random: () => number, items: readonly T[]): T => items[Math.floor(random() * items.length)]
+
+const SAFE_WORDS = [
+    'Function',
+    'completed',
+    'in',
+    '12ms.',
+    'Sync:',
+    'Mem:',
+    '0.17kb.',
+    'Ops:',
+    '28.',
+    'Event:',
+    'token',
+    'tokens',
+    'key',
+    'secret',
+    'password',
+    'skip',
+    'task-0123abcdef',
+    'Bearer header',
+    'Bearer authentication-required',
+    'risk-assessment-weekly',
+    'ghost_user',
+    'phase_2',
+    'phc_fakePublicKey123',
+    'someone@example.com',
+    '{"status":200,"ok":true}',
+    '[1,2,3]',
+    '0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b',
+    '2026-12-01T12:00:00.000Z',
+    '/app/nodejs/src/cdp/utils.ts:12:5',
+    'at',
+    'TypeError:',
+    '(reading',
+    "'url')",
+    'café',
+    '日本語',
+    '🦔',
+    'a=1&b=2',
+    '%20',
+    'user:name',
+    '\\n',
+    '"quoted"',
+] as const
+
+const SAFE_URL_SCHEMES = ['http', 'https', 'ws', 'wss', 'postgres', 'redis'] as const
+const SAFE_PARAM_NAMES = ['page', 'event', 'utm_source', 'q', 'limit', 'id', 'distinct_id', 'tokenize', 'keys'] as const
+
+const randomAlnum = (random: () => number, length: number): string =>
+    Array.from({ length }, () =>
+        pick(random, [...'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'])
+    ).join('')
+
+const randomSafeUrl = (random: () => number): string => {
+    const port = random() < 0.3 ? `:${Math.floor(random() * 65535)}` : ''
+    const path = Array.from(
+        { length: Math.floor(random() * 4) },
+        () => `/${randomAlnum(random, 1 + Math.floor(random() * 8))}`
+    ).join('')
+    const params = Array.from(
+        { length: Math.floor(random() * 4) },
+        () => `${pick(random, SAFE_PARAM_NAMES)}=${randomAlnum(random, Math.floor(random() * 10))}`
+    )
+    const query = params.length ? `?${params.join('&')}` : ''
+    return `${pick(random, SAFE_URL_SCHEMES)}://${randomAlnum(random, 3)}.example.com${port}${path}${query}`
+}
+
+const randomSafeText = (random: () => number): string =>
+    Array.from({ length: 1 + Math.floor(random() * 12) }, () =>
+        random() < 0.2 ? randomSafeUrl(random) : pick(random, SAFE_WORDS)
+    ).join(pick(random, [' ', ' ', ', ', '\n', "'", ' | ']))
+
+const CHAOS_ALPHABET = [...'abcdefxyzABCDEXYZ0123456789 :/?&=#@%._-+\'"[]{}()<>\n\t'] as const
+
+const CREDENTIAL_URLS = [
+    'https://user:hunter2@example.com/a',
+    'https://example.com/cb?code=fake&state=s',
+    'https://example.com/?personal_api_key=phx_fakeSecret123&event=signup',
+    'redis://:fake@example.com:6379/0',
+] as const
+
 const LONG_UNICODE_URL = `https://example.com/${'日本語-ünïcödé/'.repeat(200)}?q=caf%C3%A9&lang=日本`
 
 describe('scrubUrlForLogs', () => {
@@ -90,12 +183,16 @@ describe('scrubUrlForLogs', () => {
             'https://example.com/?a=phs_fake1&b=pha_fake2&c=phr_fake3&d=phh_fake4&e=phe_fake5',
             'https://example.com/?a=[REDACTED]&b=[REDACTED]&c=[REDACTED]&d=[REDACTED]&e=[REDACTED]',
         ],
-        ['bearer', 'https://example.com/?h=Bearer%20fake.jwt-token', 'https://example.com/?h=[REDACTED]'],
-        ['bearer_with_space', 'Bearer fake.jwt-token sent', '[REDACTED] sent'],
-        ['bearer_lowercase', 'https://example.com/?h=bearer%20fake.jwt-token', 'https://example.com/?h=[REDACTED]'],
+        ['bearer', 'https://example.com/?h=Bearer%20fake.jwt-token-0123456789', 'https://example.com/?h=[REDACTED]'],
+        ['bearer_with_space', 'Bearer fake.jwt-token-0123456789 sent', '[REDACTED] sent'],
+        [
+            'bearer_lowercase',
+            'https://example.com/?h=bearer%20fake.jwt-token-0123456789',
+            'https://example.com/?h=[REDACTED]',
+        ],
         [
             'bearer_encoded_token',
-            'https://example.com/?h=Bearer%20fake%2Ejwt%2Dtoken&x=1',
+            'https://example.com/?h=Bearer%20fake%2Ejwt%2Dtoken%2D0123&x=1',
             'https://example.com/?h=[REDACTED]&x=1',
         ],
         [
@@ -109,7 +206,7 @@ describe('scrubUrlForLogs', () => {
             'https://example.com/keys/[REDACTED]/x',
         ],
         ['encoded_token_body', 'https://example.com/?a=phx_fake%31secret&b=1', 'https://example.com/?a=[REDACTED]&b=1'],
-        ['bearer_with_slash', 'Bearer fake/token+x= sent', '[REDACTED] sent'],
+        ['bearer_with_slash', 'Bearer fake/token+0123456789= sent', '[REDACTED] sent'],
         [
             'anthropic_and_openai_keys',
             'https://example.com/?a=sk-ant-fake_key-1&b=sk-fakeFakeFakeFake1234',
@@ -161,8 +258,71 @@ describe('scrubUrlForLogs', () => {
             'from http://example.com/?token=[REDACTED] to wss://example.com/s',
         ],
         ['secret_shape_outside_url', 'key phx_fakeSecret123 rejected', 'key [REDACTED] rejected'],
-        ['text_without_urls', 'Function completed in 3ms.', 'Function completed in 3ms.'],
+        ['posthog_key_after_bearer', 'Authorization: Bearer phx_fakeSecret123', 'Authorization: Bearer [REDACTED]'],
     ])('scrubLogText %s', (_name, text, expected) => {
         expect(scrubLogText(text)).toBe(expected)
+    })
+
+    test.each([
+        [
+            'completion_line',
+            "Function completed in 12ms. Sync: 0ms. Mem: 0.17kb. Ops: 28. Event: 'https://us.posthog.com/project/1/events/0190a1b2-c3d4/2026-12-01T12:00:00.000Z'",
+        ],
+        [
+            'flag_call_link',
+            "Event: 'https://us.posthog.com/project/1/events/0190a1b2/2026-12-01T12:00:00Z?event=%24feature_flag_called'",
+        ],
+        [
+            'json_body',
+            'Fetch response:, {"status":200,"body":{"next":"https://api.example.com/v1/items?page=2&limit=50"}}',
+        ],
+        [
+            'stack_trace',
+            "TypeError: Cannot read properties of undefined (reading 'url')\n    at fn (/app/nodejs/src/cdp/utils.ts:12:5)",
+        ],
+        ['email_and_public_key', 'Sending to someone@example.com with project token phc_fakePublicKey123'],
+        ['credential_words_in_prose', 'Missing token, key or secret. Check the password and the Bearer header.'],
+        ['bearer_without_token_shape', 'Expected Bearer authentication-required, got Bearer <token>'],
+        ['secret_like_substrings', 'task-0123456789abcdef0123 risk-assessment-weekly ghost_user phase_2 xoxo'],
+        [
+            'urls_without_credentials',
+            'postgres://localhost:5432/posthog and redis://example.com:6379/0 and http://[::1]:8000/x',
+        ],
+        ['url_then_punctuation', 'Read the docs (see https://posthog.com/docs/cdp).'],
+        ['non_url_schemes', 'mailto:someone@example.com and file:///build@cache/report.log'],
+        ['unicode_and_emoji', '🦔 café 日本語 https://example.com/日本?q=café'],
+        ['empty', ''],
+    ])('scrubLogText keeps %s byte for byte', (_name, text) => {
+        expect(scrubLogText(text)).toBe(text)
+    })
+
+    test('scrubLogText keeps random text without credentials byte for byte', () => {
+        const random = randomGenerator(1)
+        for (let i = 0; i < 2000; i++) {
+            const text = randomSafeText(random)
+            expect(scrubLogText(text)).toBe(text)
+        }
+    })
+
+    test('scrubLogText keeps the text around a credential url byte for byte', () => {
+        const random = randomGenerator(2)
+        for (let i = 0; i < 500; i++) {
+            const before = randomSafeText(random)
+            const after = randomSafeText(random)
+            const url = pick(random, CREDENTIAL_URLS)
+            expect(scrubLogText(`${before} ${url} ${after}`)).toBe(`${before} ${scrubUrlForLogs(url)} ${after}`)
+        }
+    })
+
+    test('scrubLogText is stable on random noise', () => {
+        const random = randomGenerator(3)
+        for (let i = 0; i < 2000; i++) {
+            const text = Array.from({ length: Math.floor(random() * 80) }, () => pick(random, CHAOS_ALPHABET)).join('')
+            const once = scrubLogText(text)
+            expect(scrubLogText(once)).toBe(once)
+            if (!/:\/\/|ph[sxarhe]_|gh[pousr]_|github_pat_|sk-|xox[bpa]-|bearer[\s+%]/i.test(text)) {
+                expect(once).toBe(text)
+            }
+        }
     })
 })
