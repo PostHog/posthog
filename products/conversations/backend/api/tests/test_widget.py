@@ -1,5 +1,6 @@
 import time
 import uuid
+import hashlib
 from datetime import timedelta
 
 import time_machine
@@ -22,7 +23,7 @@ from posthog.test.authentication_checks import covers_authentication
 from posthog.test.persons import create_person
 
 from products.conversations.backend.api.serializers import WidgetMessageSerializer, WidgetTicketsQuerySerializer
-from products.conversations.backend.api.widget import WidgetTicketsTeamThrottle
+from products.conversations.backend.api.widget import WidgetTicketsTeamThrottle, _identity_tickets_cache_key
 from products.conversations.backend.cache import get_session_has_tickets_cache_key
 from products.conversations.backend.models import SigningSecret, Ticket
 from products.conversations.backend.models.constants import Channel, ChannelDetail, Status
@@ -1679,26 +1680,25 @@ class TestWidgetIdentityVerification(BaseTest):
 
     @parameterized.expand(
         [
-            ("anonymous_ticket_is_claimed", False, True),
-            ("verified_ticket_is_not_claimed", True, False),
+            ("anonymous_ticket_is_claimed", "anonymous-browser-id", False, True, True),
+            ("verified_ticket_is_not_claimed", "anonymous-browser-id", True, True, False),
+            ("unverified_ticket_with_viewer_distinct_id_needs_the_session", "user_123", False, False, False),
         ]
     )
     def test_verified_viewer_claims_tickets_from_their_anonymous_session(
-        self, _name, ticket_identity_verified, expect_access
+        self, _name, ticket_distinct_id, ticket_identity_verified, send_session, expect_access
     ):
         anonymous_session_id = str(uuid.uuid4())
         ticket = Ticket.objects.create_with_number(
             team=self.team,
             widget_session_id=anonymous_session_id,
-            distinct_id="anonymous-browser-id",
+            distinct_id=ticket_distinct_id,
             channel_source=Channel.WIDGET,
             identity_verified=ticket_identity_verified,
         )
-        identity = {
-            "identity_distinct_id": self.distinct_id,
-            "identity_hash": self.identity_hash,
-            "widget_session_id": anonymous_session_id,
-        }
+        identity = {"identity_distinct_id": self.distinct_id, "identity_hash": self.identity_hash}
+        if send_session:
+            identity["widget_session_id"] = anonymous_session_id
 
         list_response = self.client.get("/api/conversations/v1/widget/tickets", identity, **self._get_headers())
         messages_response = self.client.get(
@@ -1717,11 +1717,12 @@ class TestWidgetIdentityVerification(BaseTest):
             self.assertEqual(reply_response.status_code, status.HTTP_200_OK)
             self.assertEqual(ticket.distinct_id, self.distinct_id)
             self.assertTrue(ticket.identity_verified)
+            self.assertNotEqual(ticket.widget_session_id, anonymous_session_id)
         else:
             self.assertEqual(list_response.json()["count"], 0)
             self.assertEqual(messages_response.status_code, status.HTTP_403_FORBIDDEN)
             self.assertEqual(reply_response.status_code, status.HTTP_403_FORBIDDEN)
-            self.assertEqual(ticket.distinct_id, "anonymous-browser-id")
+            self.assertEqual(ticket.distinct_id, ticket_distinct_id)
 
 
 class TestWidgetAuthSerializer(SimpleTestCase):
@@ -1773,6 +1774,16 @@ class TestWidgetAuthSerializer(SimpleTestCase):
         )
 
         self.assertTrue(serializer.is_valid(), serializer.errors)
+
+
+class TestIdentityTicketsCacheKey(SimpleTestCase):
+    def test_distinct_id_containing_a_separator_does_not_share_another_identitys_key(self):
+        email = "person@example.com"
+        email_digest = hashlib.sha256(email.encode()).hexdigest()
+        self.assertNotEqual(
+            _identity_tickets_cache_key("ns", f"user:email:{email_digest}", None),
+            _identity_tickets_cache_key("ns", "user", email),
+        )
 
 
 class TestWidgetContextSanitization(SimpleTestCase):
