@@ -122593,24 +122593,37 @@ export namespace Schemas {
 
     /**
      * * `ask_ai` - Do it with PostHog AI
+     * * `open_page` - Open a page in PostHog
      */
     export type SeasonalActionKindEnum = typeof SeasonalActionKindEnum[keyof typeof SeasonalActionKindEnum];
 
 
     export const SeasonalActionKindEnum = {
       AskAi: 'ask_ai',
+      OpenPage: 'open_page',
     } as const;
 
     export interface SeasonalAction {
-      /** What the item's button does. ask_ai starts PostHog AI with the prompt.
+      /** What the item's button does. ask_ai starts PostHog AI with the prompt. open_page opens a page in PostHog.
        *
-       * * `ask_ai` - Do it with PostHog AI */
+       * * `ask_ai` - Do it with PostHog AI
+       * * `open_page` - Open a page in PostHog */
       kind: SeasonalActionKindEnum;
       /**
          * For ask_ai, the prompt PostHog AI starts with. Null for other actions.
          * @nullable
          */
       prompt?: string | null;
+      /**
+         * For open_page, the path inside the project to open, such as /error_tracking. Null for other actions.
+         * @nullable
+         */
+      path?: string | null;
+      /**
+         * For open_page, the button text. Null for other actions.
+         * @nullable
+         */
+      button_text?: string | null;
     }
 
     /**

@@ -1,6 +1,6 @@
 import { DateTime } from 'luxon'
 import { Message } from 'node-rdkafka'
-import { Pool } from 'pg'
+import { Pool, QueryResult } from 'pg'
 import { Counter, Gauge, Histogram } from 'prom-client'
 
 import { HogFlow, HogFlowAction } from '~/cdp/schema/hogflow'
@@ -65,7 +65,7 @@ import {
     getPersonDisplayName,
 } from '../utils'
 import { BatchCoalescer } from '../utils/batch-coalescer'
-import { convertToHogFunctionFilterGlobal, rejectsEventName } from '../utils/hog-function-filtering'
+import { convertToHogFunctionFilterGlobal } from '../utils/hog-function-filtering'
 import { CdpConsumerBase, CdpConsumerBaseDeps } from './cdp-base.consumer'
 import { convertCohortMembershipChangeToGlobals } from './cdp-cohort-membership-trigger.consumer'
 import { CohortMembershipChangeSchema, isCohortMembershipControlRecord } from './cdp-cohort-membership.consumer'
@@ -74,9 +74,7 @@ import { counterTeamIdHeaderMismatch, counterTeamIdSource } from './metrics'
 
 const startAtLatest = START_AT_LATEST
 
-const WATCHER_TEAMS_REFRESH_INTERVAL_MS = 5 * 60 * 1000
-const WATCHER_TEAMS_REFRESH_RETRY_MS = 30_000
-const PINNED_GOAL_CACHE_LAG_MS = 60 * 60 * 1000
+const PINNED_GOALS_REFRESH_INTERVAL_MS = 30_000
 const PINNED_GOALS_MAX_READ_AGE_MS = 5 * 60 * 1000
 const PINNED_GOALS_WINDOW_MARGIN_MS = 24 * 60 * 60 * 1000
 const PINNED_GOALS_CHANGE_WINDOW_MS = 2 * 60 * 1000
@@ -134,31 +132,15 @@ const counterHogflowMatcherWatchersEvaluated = new Counter({
     help: 'Conversion watcher rows loaded and evaluated against a batch.',
 })
 
-const gaugeHogflowMatcherTeamsWithWatchers = new Gauge({
-    name: 'cdp_hogflow_matcher_teams_with_live_watchers',
-    help: 'Teams admitted through the parse gate purely because they still have unexpired conversion watchers.',
-})
-
 const gaugeHogflowMatcherPinnedGoalsInUse = new Gauge({
     name: 'cdp_hogflow_matcher_pinned_goals_in_use',
     help: '1 while the goal lookups are gated on fresh conversion goals, 0 otherwise.',
-})
-
-const counterHogflowMatcherWatcherEventsSkipped = new Counter({
-    name: 'cdp_hogflow_matcher_watcher_events_skipped',
-    help: 'Events left out of the conversion_watchers lookup because no conversion goal of their team can match their name.',
 })
 
 const counterHogflowMatcherFilterFirstEvents = new Counter({
     name: 'cdp_hogflow_matcher_filter_first_events',
     help: 'Events checked against the workflow filters before a lookup, by whether they pass and are looked up.',
     labelNames: ['lookup', 'result'],
-})
-
-const counterHogflowMatcherFilterFirstMissed = new Counter({
-    name: 'cdp_hogflow_matcher_filter_first_missed',
-    help: 'Wakes or conversions caused by an event that failed the filter check. Must stay at zero before the check skips lookups.',
-    labelNames: ['lookup'],
 })
 
 const histogramHogflowMatcherFindWatchers = new Histogram({
@@ -175,8 +157,6 @@ const histogramHogflowMatcherFindParkedJobs = new Histogram({
 })
 
 type WakeSource = 'events' | 'person' | 'internal_events' | 'cohort_membership'
-
-type FilterFirstMode = 'off' | 'shadow' | 'on'
 
 type PinnedGoalEntry = { functionId: string; goal: PinnedConversionGoal; key: string; eventNames: Set<string> | null }
 
@@ -210,16 +190,6 @@ const FILTER_FIRST_BUDGET_MS = 50
 
 function callsRandom(bytecode: unknown): boolean {
     return Array.isArray(bytecode) && (bytecode.includes('randomFloat') || bytecode.includes('generateUUIDv4'))
-}
-
-function parseFilterFirstMode(
-    value: string,
-    setting = 'CDP_HOGFLOW_SUBSCRIPTION_MATCHER_FILTER_FIRST'
-): FilterFirstMode {
-    if (value === 'off' || value === 'shadow' || value === 'on') {
-        return value
-    }
-    throw new Error(`${setting} must be off, shadow or on, got "${value}"`)
 }
 
 export const counterHogflowMatcherEventSkipped = new Counter({
@@ -308,23 +278,16 @@ export class CdpHogflowSubscriptionMatcherConsumer<
     private realtimeOnlyEventsKafkaConsumer?: KafkaConsumerInterface
     private cohortMembershipKafkaConsumer: KafkaConsumerInterface
     private cyclotronPool: Pool
-    private watcherTeamsRefreshTimer: NodeJS.Timeout | null = null
-    private liveWatcherFlowsByTeam: Map<number, Map<string, number>> = new Map()
-    private teamsWithChangedFlows: Map<number, { refreshNumber: number; at: number }> = new Map()
-    private watcherRefreshNumber = 0
-    private watcherRefreshedAt = 0
-    private pinnedGoalsMode: FilterFirstMode
+    private pinnedGoalsRefreshTimer: NodeJS.Timeout | null = null
     private postgres: PostgresRouter
     private pinnedGoalsByTeam: Map<number, Map<string, PinnedGoalEntry>> = new Map()
     private pinnedGoalsRead: Promise<void> | null = null
-    private watcherScan: Promise<void> | null = null
     private teamsOverGoalCap: Set<number> = new Set()
+    private teamsWithWatchersAtStart: Set<number> = new Set()
     private pinnedGoalsReadAt = 0
     private pinnedGoalChanges: Map<number, number> = new Map()
-    private usingPinnedGoals = false
     private eventWakes: BatchCoalescer<HogFunctionInvocationGlobals>
     private eventArrivals = new WeakMap<HogFunctionInvocationGlobals, Date>()
-    private filterFirst: FilterFirstMode
     private combinedLookup: boolean
     private preparedLookups: boolean
 
@@ -332,24 +295,14 @@ export class CdpHogflowSubscriptionMatcherConsumer<
         super(config, deps)
         this.combinedLookup = config.CDP_HOGFLOW_SUBSCRIPTION_MATCHER_COMBINED_LOOKUP
         this.preparedLookups = config.CDP_HOGFLOW_SUBSCRIPTION_MATCHER_PREPARED_LOOKUPS
-        this.filterFirst = parseFilterFirstMode(config.CDP_HOGFLOW_SUBSCRIPTION_MATCHER_FILTER_FIRST)
         this.postgres = deps.postgres
-        this.pinnedGoalsMode = parseFilterFirstMode(
-            config.CDP_HOGFLOW_SUBSCRIPTION_MATCHER_PINNED_GOALS,
-            'CDP_HOGFLOW_SUBSCRIPTION_MATCHER_PINNED_GOALS'
-        )
         this.eventWakes = new BatchCoalescer(
             (globals, batches) => this.processBatch(globals, 'events', (g) => this.eventArrivals.get(g), batches),
             config.CDP_HOGFLOW_SUBSCRIPTION_MATCHER_EVENTS_COALESCE_MS,
             config.CONSUMER_MAX_BACKGROUND_TASKS
         )
         deps.pubSub.on<{ teamId: number }>('reload-hog-flows', ({ teamId }) => {
-            if (!this.usingPinnedGoals) {
-                this.teamsWithChangedFlows.set(teamId, { refreshNumber: this.watcherRefreshNumber, at: Date.now() })
-            }
-            if (this.pinnedGoalsMode !== 'off') {
-                this.pinnedGoalChanges.set(teamId, Date.now())
-            }
+            this.pinnedGoalChanges.set(teamId, Date.now())
         })
         this.kafkaConsumer = createKafkaConsumer(
             {
@@ -465,84 +418,32 @@ export class CdpHogflowSubscriptionMatcherConsumer<
         const eventsOnly = source === 'cohort_membership'
         const hogFlowsByTeam = await this.hogFlowManager.getHogFlowsForTeams(teamIds)
 
-        const usePinnedGoals = this.usingPinnedGoals
-        const shadowPinnedGoals = !usePinnedGoals && this.pinnedGoalsMode !== 'off' && this.pinnedGoalsFresh()
-        const goalFlowsByTeam = new Map<number, HogFlow[] | 'any'>()
         const pinnedGoalsByTeam = new Map<number, PinnedGoalEntry[] | 'any'>()
         for (const teamId of teamIds) {
             const flows = hogFlowsByTeam[teamId] ?? []
-            if (!(this.mayHaveLiveWatchers(teamId) || flows.some(hasConversionGoal))) {
-                continue
-            }
-            if (!usePinnedGoals) {
-                goalFlowsByTeam.set(teamId, this.goalFlowsForWatchers(teamId, flows))
-            }
-            if (usePinnedGoals || shadowPinnedGoals) {
+            if (this.hasPinnedGoals(teamId) || flows.some(hasConversionGoal)) {
                 pinnedGoalsByTeam.set(teamId, this.pinnedGoalsForTeam(teamId, flows))
             }
         }
-        const watcherGlobals = usePinnedGoals
-            ? invocationGlobals.filter((globals) => pinnedGoalsByTeam.has(globals.project.id))
-            : invocationGlobals.filter((globals) => {
-                  const goalFlows = goalFlowsByTeam.get(globals.project.id)
-                  return (
-                      goalFlows === 'any' || goalFlows?.some((flow) => goalAdmitsEventName(flow, globals.event.event))
-                  )
-              })
-        counterHogflowMatcherWatcherEventsSkipped.inc(
-            invocationGlobals.filter((globals) =>
-                (usePinnedGoals ? pinnedGoalsByTeam : goalFlowsByTeam).has(globals.project.id)
-            ).length - watcherGlobals.length
-        )
-        const couldMeetPinnedGoal = (
-            globals: HogFunctionInvocationGlobals,
-            spent: () => boolean
-        ): boolean | Promise<boolean> => {
-            const entries = pinnedGoalsByTeam.get(globals.project.id)
-            return (
-                entries === 'any' ||
-                couldMatchPinnedGoals(entries ?? [], globals.event.event, filterGlobalsFor(globals), eventsOnly, spent)
-            )
-        }
-        const filterFirst = source === 'events' ? this.filterFirst : 'off'
-        let watcherCheck
-        if (usePinnedGoals) {
-            watcherCheck = await this.checkFilters(
-                'on',
-                'watcher_goals',
-                watcherGlobals,
-                filterBudgetMs,
-                couldMeetPinnedGoal
-            )
-        } else {
-            const flowCheck = await this.checkFilters(
-                filterFirst,
-                'watchers',
-                watcherGlobals,
-                filterBudgetMs,
-                (globals, spent) => {
-                    const goalFlows = goalFlowsByTeam.get(globals.project.id)
-                    return goalFlows === 'any' || couldConvert(goalFlows ?? [], filterGlobalsFor(globals), spent)
-                }
-            )
-            watcherCheck = flowCheck
-            if (shadowPinnedGoals) {
-                const shadowCheck = await this.checkFilters(
-                    'shadow',
-                    'watcher_goals',
-                    flowCheck.lookup,
-                    filterBudgetMs,
-                    couldMeetPinnedGoal
+        const watcherGlobals = invocationGlobals.filter((globals) => pinnedGoalsByTeam.has(globals.project.id))
+        const watcherLookup = await this.checkFilters(
+            'watcher_goals',
+            watcherGlobals,
+            filterBudgetMs,
+            (globals, spent) => {
+                const entries = pinnedGoalsByTeam.get(globals.project.id)
+                return (
+                    entries === 'any' ||
+                    couldMatchPinnedGoals(
+                        entries ?? [],
+                        globals.event.event,
+                        filterGlobalsFor(globals),
+                        eventsOnly,
+                        spent
+                    )
                 )
-                watcherCheck = {
-                    lookup: flowCheck.lookup,
-                    noteMatch: (globals: HogFunctionInvocationGlobals) => {
-                        flowCheck.noteMatch(globals)
-                        shadowCheck.noteMatch(globals)
-                    },
-                }
             }
-        }
+        )
         const hogflows: Record<string, HogFlow> = {}
         for (const flows of Object.values(hogFlowsByTeam)) {
             for (const flow of flows) {
@@ -561,20 +462,18 @@ export class CdpHogflowSubscriptionMatcherConsumer<
             }
             return flows
         }
-        const parkedCheck =
-            Object.keys(hogflows).length > 0
-                ? await this.checkFilters(filterFirst, 'parked', invocationGlobals, filterBudgetMs, (globals, spent) =>
-                      this.couldMoveRun(actionableFlowsOf(globals.project.id), filterGlobalsFor(globals), spent)
-                  )
-                : null
+        const parkedLookup =
+            Object.keys(hogflows).length === 0
+                ? []
+                : source === 'events'
+                  ? await this.checkFilters('parked', invocationGlobals, filterBudgetMs, (globals, spent) =>
+                        this.couldMoveRun(actionableFlowsOf(globals.project.id), filterGlobalsFor(globals), spent)
+                    )
+                  : invocationGlobals
 
-        const watcherIndexed = watcherCheck.lookup.length > 0 ? indexBatch(watcherCheck.lookup) : null
+        const watcherIndexed = watcherLookup.length > 0 ? indexBatch(watcherLookup) : null
         const parkedIndexed =
-            parkedCheck && parkedCheck.lookup.length > 0
-                ? parkedCheck.lookup === invocationGlobals
-                    ? indexed
-                    : indexBatch(parkedCheck.lookup)
-                : null
+            parkedLookup.length > 0 ? (parkedLookup === invocationGlobals ? indexed : indexBatch(parkedLookup)) : null
         if (!watcherIndexed && !parkedIndexed) {
             return
         }
@@ -591,13 +490,12 @@ export class CdpHogflowSubscriptionMatcherConsumer<
                 watcherRows,
                 filterGlobalsFor,
                 eventsOnly,
-                arrivedAt,
-                watcherCheck.noteMatch
+                arrivedAt
             )
             counterHogflowMatcherConversionsCounted.inc(conversionsCounted)
         }
 
-        if (!parkedCheck || !parkedIndexed || candidates.length === 0) {
+        if (!parkedIndexed || candidates.length === 0) {
             return
         }
         const { byDistinctId, byPersonId } = parkedIndexed
@@ -670,7 +568,6 @@ export class CdpHogflowSubscriptionMatcherConsumer<
                             actionId: action.id,
                         })
                     ) {
-                        parkedCheck.noteMatch(globals)
                         if (stepMatches[0]?.eventUuid !== globals.event.uuid) {
                             stepMatches.push(waitMatchEvent(globals))
                         }
@@ -678,7 +575,6 @@ export class CdpHogflowSubscriptionMatcherConsumer<
                 }
                 if (!conversionMatched && (await this.evaluateConversionEvents(hogflow, filterGlobals, eventsOnly))) {
                     conversionMatched = true
-                    parkedCheck.noteMatch(globals)
                     conversionDistinctId = globals.event.distinct_id
                     conversionEventName = globals.event.event
                     conversionEventUuid = globals.event.uuid
@@ -816,18 +712,11 @@ export class CdpHogflowSubscriptionMatcherConsumer<
     }
 
     private async checkFilters(
-        mode: FilterFirstMode,
-        lookup: 'parked' | 'watchers' | 'watcher_goals',
+        lookup: 'parked' | 'watcher_goals',
         invocationGlobals: HogFunctionInvocationGlobals[],
         budgetMs: number,
         passes: (globals: HogFunctionInvocationGlobals, spent: () => boolean) => boolean | Promise<boolean>
-    ): Promise<{
-        lookup: HogFunctionInvocationGlobals[]
-        noteMatch: (globals: HogFunctionInvocationGlobals) => void
-    }> {
-        if (mode === 'off') {
-            return { lookup: invocationGlobals, noteMatch: () => {} }
-        }
+    ): Promise<HogFunctionInvocationGlobals[]> {
         const failed = new Set<HogFunctionInvocationGlobals>()
         const startedAt = performance.now()
         const spent = (): boolean => performance.now() - startedAt > budgetMs
@@ -844,14 +733,7 @@ export class CdpHogflowSubscriptionMatcherConsumer<
             .inc(invocationGlobals.length - failed.size - unchecked)
         counterHogflowMatcherFilterFirstEvents.labels({ lookup, result: 'fail' }).inc(failed.size)
         counterHogflowMatcherFilterFirstEvents.labels({ lookup, result: 'over_budget' }).inc(unchecked)
-        return {
-            lookup: mode === 'on' ? invocationGlobals.filter((globals) => !failed.has(globals)) : invocationGlobals,
-            noteMatch: (globals) => {
-                if (failed.has(globals)) {
-                    counterHogflowMatcherFilterFirstMissed.labels({ lookup }).inc()
-                }
-            },
-        }
+        return invocationGlobals.filter((globals) => !failed.has(globals))
     }
 
     private async couldMoveRun(flows: HogFlow[], filterGlobals: FilterGlobals, spent: () => boolean): Promise<boolean> {
@@ -1070,8 +952,7 @@ export class CdpHogflowSubscriptionMatcherConsumer<
         rows: any[],
         filterGlobalsFor: (globals: HogFunctionInvocationGlobals) => FilterGlobals,
         eventsOnly: boolean,
-        arrivedAt: (globals: HogFunctionInvocationGlobals) => Date,
-        noteMatch: (globals: HogFunctionInvocationGlobals) => void = () => {}
+        arrivedAt: (globals: HogFunctionInvocationGlobals) => Date
     ): Promise<number> {
         const { byDistinctId, byPersonId } = indexed
 
@@ -1103,7 +984,6 @@ export class CdpHogflowSubscriptionMatcherConsumer<
             for (const globals of candidateGlobals) {
                 const conversionType = await matchesPinnedGoal(goal, filterGlobalsFor(globals), row.function_id)
                 if (conversionType) {
-                    noteMatch(globals)
                     converted.push({
                         row,
                         distinctId: globals.event.distinct_id || row.distinct_id || undefined,
@@ -1176,18 +1056,16 @@ export class CdpHogflowSubscriptionMatcherConsumer<
         if (teamHogFlows.some(hasWaitUntilOrConversion)) {
             return true
         }
-        return this.mayHaveLiveWatchers(teamId)
+        return this.hasPinnedGoals(teamId)
     }
 
-    private mayHaveLiveWatchers(teamId: number): boolean {
-        if (this.usingPinnedGoals) {
-            return (
-                this.pinnedGoalsByTeam.has(teamId) ||
-                this.teamsOverGoalCap.has(teamId) ||
-                this.pinnedGoalChanges.has(teamId)
-            )
-        }
-        return this.liveWatcherFlowsByTeam.has(teamId) || this.teamsWithChangedFlows.has(teamId)
+    private hasPinnedGoals(teamId: number): boolean {
+        return (
+            this.pinnedGoalsByTeam.has(teamId) ||
+            this.teamsOverGoalCap.has(teamId) ||
+            this.pinnedGoalChanges.has(teamId) ||
+            (this.pinnedGoalsReadAt === 0 && this.teamsWithWatchersAtStart.has(teamId))
+        )
     }
 
     private pinnedGoalsForTeam(teamId: number, flows: HogFlow[]): PinnedGoalEntry[] | 'any' {
@@ -1212,7 +1090,7 @@ export class CdpHogflowSubscriptionMatcherConsumer<
         return Date.now() - this.pinnedGoalsReadAt < PINNED_GOALS_MAX_READ_AGE_MS
     }
 
-    private async refreshPinnedGoals(): Promise<void> {
+    private async readPinnedGoals(): Promise<void> {
         const startedAt = Date.now()
         const windowStart = startedAt - MAX_CONVERSION_WINDOW_MINUTES * 60_000 - PINNED_GOALS_WINDOW_MARGIN_MS
         const goalsRead = {
@@ -1276,82 +1154,44 @@ export class CdpHogflowSubscriptionMatcherConsumer<
         }
     }
 
-    private async refreshWatcherState(): Promise<void> {
-        if (this.pinnedGoalsMode !== 'off') {
-            if (!this.pinnedGoalsRead) {
-                this.pinnedGoalsRead = this.refreshPinnedGoals()
-                    .catch((err) => {
-                        logger.error('⚠️', 'Failed to read conversion goals', { err })
-                        captureException(err)
-                    })
-                    .finally(() => {
-                        this.pinnedGoalsRead = null
-                    })
-            }
-            let timer: NodeJS.Timeout | undefined
-            await Promise.race([
-                this.pinnedGoalsRead,
-                new Promise<void>((resolve) => {
-                    timer = setTimeout(resolve, PINNED_GOALS_READ_TIMEOUT_MS)
-                    timer.unref?.()
-                }),
-            ])
-            clearTimeout(timer)
-        }
-        this.usingPinnedGoals = this.pinnedGoalsMode === 'on' && this.pinnedGoalsReadAt > 0
-        gaugeHogflowMatcherPinnedGoalsInUse.set(this.usingPinnedGoals && this.pinnedGoalsFresh() ? 1 : 0)
-        if (this.usingPinnedGoals) {
-            this.teamsWithChangedFlows.clear()
-            gaugeHogflowMatcherTeamsWithWatchers.set(0)
-        } else if (Date.now() - this.watcherRefreshedAt >= WATCHER_TEAMS_REFRESH_INTERVAL_MS) {
-            if (!this.watcherScan) {
-                this.watcherScan = this.refreshTeamsWithLiveWatchers().finally(() => {
-                    this.watcherScan = null
+    private async readTeamsWithWatchers(): Promise<void> {
+        let timer: NodeJS.Timeout | undefined
+        const result = await Promise.race<QueryResult<{ team_id: number }>>([
+            this.cyclotronPool.query<{ team_id: number }>(
+                'SELECT DISTINCT team_id FROM conversion_watchers WHERE expires_at > NOW()'
+            ),
+            new Promise<never>((_, reject) => {
+                timer = setTimeout(
+                    () => reject(new Error('watcher teams read timed out')),
+                    PINNED_GOALS_READ_TIMEOUT_MS
+                )
+                timer.unref?.()
+            }),
+        ]).finally(() => clearTimeout(timer))
+        this.teamsWithWatchersAtStart = new Set(result.rows.map((row) => row.team_id))
+    }
+
+    private async refreshPinnedGoals(): Promise<void> {
+        if (!this.pinnedGoalsRead) {
+            this.pinnedGoalsRead = this.readPinnedGoals()
+                .catch((err) => {
+                    logger.error('⚠️', 'Failed to read conversion goals', { err })
+                    captureException(err)
                 })
-            }
-            await this.watcherScan
+                .finally(() => {
+                    this.pinnedGoalsRead = null
+                })
         }
-    }
-
-    private goalFlowsForWatchers(teamId: number, flows: HogFlow[]): HogFlow[] | 'any' {
-        if (this.teamsWithChangedFlows.has(teamId)) {
-            return 'any'
-        }
-        for (const [functionId, oldestCreatedAt] of this.liveWatcherFlowsByTeam.get(teamId) ?? []) {
-            const flow = flows.find((f) => f.id === functionId)
-            const updatedAt = flow ? toMillis(flow.updated_at) : null
-            if (updatedAt === null || oldestCreatedAt <= updatedAt + PINNED_GOAL_CACHE_LAG_MS) {
-                return 'any'
-            }
-        }
-        return flows.filter(hasConversionGoal)
-    }
-
-    private async refreshTeamsWithLiveWatchers(): Promise<void> {
-        const refreshNumber = ++this.watcherRefreshNumber
-        const result = await this.cyclotronPool.query(
-            `SELECT team_id, function_id, MIN(created_at) AS oldest_created_at
-             FROM conversion_watchers
-             WHERE expires_at > NOW()
-             GROUP BY team_id, function_id`
-        )
-        const liveWatcherFlowsByTeam = new Map<number, Map<string, number>>()
-        for (const row of result.rows) {
-            let flows = liveWatcherFlowsByTeam.get(row.team_id)
-            if (!flows) {
-                flows = new Map()
-                liveWatcherFlowsByTeam.set(row.team_id, flows)
-            }
-            flows.set(row.function_id, new Date(row.oldest_created_at).getTime())
-        }
-        this.liveWatcherFlowsByTeam = liveWatcherFlowsByTeam
-        for (const [teamId, change] of this.teamsWithChangedFlows) {
-            if (change.refreshNumber < refreshNumber && Date.now() - change.at > PINNED_GOAL_CACHE_LAG_MS) {
-                this.teamsWithChangedFlows.delete(teamId)
-            }
-        }
-        this.watcherRefreshedAt = Date.now()
-        gaugeHogflowMatcherTeamsWithWatchers.set(this.liveWatcherFlowsByTeam.size)
+        let timer: NodeJS.Timeout | undefined
+        await Promise.race([
+            this.pinnedGoalsRead,
+            new Promise<void>((resolve) => {
+                timer = setTimeout(resolve, PINNED_GOALS_READ_TIMEOUT_MS)
+                timer.unref?.()
+            }),
+        ])
+        clearTimeout(timer)
+        gaugeHogflowMatcherPinnedGoalsInUse.set(this.pinnedGoalsFresh() ? 1 : 0)
     }
 
     @instrumented('cdpHogflowSubscriptionMatcher.parseKafkaMessages')
@@ -1723,17 +1563,20 @@ export class CdpHogflowSubscriptionMatcherConsumer<
 
     public override async start(): Promise<void> {
         await super.start()
-        await this.refreshWatcherState().catch((err) => {
-            logger.error('⚠️', 'Initial conversion-watcher team refresh failed; gating on flows alone', { err })
-            captureException(err)
-        })
-        this.watcherTeamsRefreshTimer = setInterval(() => {
-            void this.refreshWatcherState().catch((err) => {
-                logger.error('⚠️', 'Failed to refresh teams with live conversion watchers', { err })
+        await this.refreshPinnedGoals()
+        if (this.pinnedGoalsReadAt === 0) {
+            await this.readTeamsWithWatchers().catch((err) => {
+                logger.error('⚠️', 'Starting without conversion goals or watcher teams; gating on flows alone', { err })
                 captureException(err)
             })
-        }, WATCHER_TEAMS_REFRESH_RETRY_MS)
-        this.watcherTeamsRefreshTimer.unref()
+        }
+        this.pinnedGoalsRefreshTimer = setInterval(() => {
+            void this.refreshPinnedGoals().catch((err) => {
+                logger.error('⚠️', 'Failed to refresh conversion goals', { err })
+                captureException(err)
+            })
+        }, PINNED_GOALS_REFRESH_INTERVAL_MS)
+        this.pinnedGoalsRefreshTimer.unref()
         await Promise.all([
             this.kafkaConsumer.connect(this.eventsBatchHandler('cdpHogflowSubscriptionMatcher.handleEachBatch')),
             this.personKafkaConsumer.connect(async (messages) => {
@@ -1793,8 +1636,8 @@ export class CdpHogflowSubscriptionMatcherConsumer<
 
     public override async stop(): Promise<void> {
         logger.info('💤', `Stopping ${this.name}...`)
-        if (this.watcherTeamsRefreshTimer) {
-            clearInterval(this.watcherTeamsRefreshTimer)
+        if (this.pinnedGoalsRefreshTimer) {
+            clearInterval(this.pinnedGoalsRefreshTimer)
         }
         this.eventWakes.flush()
         await Promise.all([
@@ -1904,23 +1747,6 @@ function hasConversionGoal(hogflow: HogFlow): boolean {
     return Array.isArray(conversionEvents) && conversionEvents.length > 0
 }
 
-function goalAdmitsEventName(hogflow: HogFlow, eventName: string): boolean {
-    if (hogflow.conversion?.filters?.length) {
-        return true
-    }
-    return (hogflow.conversion?.events ?? [])
-        .filter(hasEventOrActionTarget)
-        .some((eventConfig) => !rejectsEventName(eventConfig.filters, eventName))
-}
-
-function toMillis(value: HogFlow['updated_at']): number | null {
-    if (value === undefined || value === null) {
-        return null
-    }
-    const millis = value instanceof Date ? value.getTime() : typeof value === 'number' ? value : Date.parse(value)
-    return Number.isFinite(millis) ? millis : null
-}
-
 function readsPerson(bytecode: unknown): boolean {
     return Array.isArray(bytecode) && bytecode.includes('person')
 }
@@ -1936,19 +1762,6 @@ function flowCallsRandom(flow: HogFlow): boolean {
     )
     const goals = (flow.conversion?.events ?? []).map((entry) => entry.filters?.bytecode)
     return [...waits, ...goals, flow.conversion?.bytecode].some(callsRandom)
-}
-
-async function couldConvert(flows: HogFlow[], filterGlobals: FilterGlobals, spent: () => boolean): Promise<boolean> {
-    for (const flow of flows) {
-        const goal = pinConversionGoal(flow)
-        if (spent() || (goal && [goal.properties, ...(goal.events ?? [])].some(callsRandom))) {
-            return true
-        }
-        if (goal && (await matchesPinnedGoal(goal, filterGlobals, flow.id))) {
-            return true
-        }
-    }
-    return false
 }
 
 async function couldMatchPinnedGoals(
