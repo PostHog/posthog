@@ -1,5 +1,3 @@
-import { TaskQueue } from 'scenes/dashboard/dashboardUtils'
-
 import { NodeKind } from '~/queries/schema/schema-general'
 import { initKeaTests } from '~/test/init'
 
@@ -28,7 +26,12 @@ test('invalidates an unmounted node without letting its old request restore stal
     const promise = new Promise<{ results: number[][] }>((resolve) => {
         finish = resolve
     })
-    const query = trackInflightResponse(key, promise, { queryId: 'pending', abort: () => {}, abandon: () => {} })
+    const query = trackInflightResponse(key, promise, {
+        queryId: 'pending',
+        slotPool: {},
+        abort: () => {},
+        abandon: () => {},
+    })
     query.release()
 
     forgetRetainedResponsesForNode('refreshed')
@@ -67,10 +70,12 @@ test.each([
 })
 
 test('reclaims the oldest released query first, and never one a node still uses', () => {
+    const pool = {}
     const abandoned: string[] = []
     const track = (key: string): ReturnType<typeof trackInflightResponse> =>
         trackInflightResponse(key, new Promise(() => {}), {
             queryId: key,
+            slotPool: pool,
             abort: () => {},
             abandon: () => abandoned.push(key),
         })
@@ -82,28 +87,28 @@ test('reclaims the oldest released query first, and never one a node still uses'
     inUse.release()
     inUse.adopt()
 
-    expect(reclaimReleasedQuery()).toBe(true)
-    expect(reclaimReleasedQuery()).toBe(true)
-    expect(reclaimReleasedQuery()).toBe(false)
+    expect(reclaimReleasedQuery(pool)).toBe(true)
+    expect(reclaimReleasedQuery(pool)).toBe(true)
+    expect(reclaimReleasedQuery(pool)).toBe(false)
     expect(abandoned).toEqual(['older', 'newer'])
     expect(getInflightResponse('in use')).toBe(inUse)
     expect(getInflightResponse('older')).toBeNull()
 })
 
-test('reclaims for a queue only the released queries that hold its slots', () => {
-    const queue = new TaskQueue(1)
+test('reclaims only released queries that hold a slot in the given pool', () => {
+    const pool = {}
     const abandoned: string[] = []
-    const track = (key: string, loadQueue?: TaskQueue): void =>
+    const track = (key: string, slotPool: object): void =>
         trackInflightResponse(key, new Promise(() => {}), {
             queryId: key,
-            loadQueue,
+            slotPool,
             abort: () => {},
             abandon: () => abandoned.push(key),
         }).release()
-    track('elsewhere')
-    track('in queue', queue)
+    track('other pool', {})
+    track('this pool', pool)
 
-    expect(reclaimReleasedQuery(queue)).toBe(true)
-    expect(reclaimReleasedQuery(queue)).toBe(false)
-    expect(abandoned).toEqual(['in queue'])
+    expect(reclaimReleasedQuery(pool)).toBe(true)
+    expect(reclaimReleasedQuery(pool)).toBe(false)
+    expect(abandoned).toEqual(['this pool'])
 })
