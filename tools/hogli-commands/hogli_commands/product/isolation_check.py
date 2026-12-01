@@ -1,25 +1,9 @@
-"""Isolation check: every new product passes Hoglint's Isolated level, and no product loses it.
+"""Fail when a backend product falls below Hoglint's Isolated level compared with the base commit.
 
-Hoglint judges its Isolated level for every product, and `hoglint check --write-ledger` records each
-product that passes as a `level:isolated <product>` line in `hoglint.ledger`. A product that passes
-gets the test skip.
-
-At a commit, a product fails when it has a tracked `products/<name>/backend/**/*.py` and the ledger
-at that commit has no `level:isolated` line for it. The check compares the head with a base commit:
-
-  - a product that fails at the head must fail at the base too. A new product, a product that
-    stopped passing, and a product that a split or a rename creates must pass the level.
-  - a product that had a backend at the base and has none at the head must be gone entirely, with no
-    tracked file left under `products/<name>/`. Removing the backend files of a product that stays
-    would take it out of the count without retiring it, so that fails.
-
-No file in the repo exempts a product. The rule changes only through a change to this module.
-
-The head is the index (`git ls-files`) and the working tree's ledger. The base is read from git
-(`git ls-tree`, `git show`), never from the working tree. `--base` names the base, and CI passes the
-pull request's base. A base that git cannot resolve or read fails the check, so CI fails closed.
-Without `--base`, the base is the merge base with origin/master. When origin/master is missing, the
-check is skipped with a hint, because a local run only previews the CI check.
+That covers a new product, a regressed one, and one that a split or a rename creates.
+A product that loses its backend must lose its whole directory, so deleting backend files cannot hide it.
+No file exempts a product. The rule changes only through this module.
+A base that git cannot resolve or read fails the check, so CI fails closed.
 """
 
 from __future__ import annotations
@@ -53,9 +37,6 @@ class UnreadableCommit(Exception):
 
 @dataclass(frozen=True)
 class ProductsAt:
-    """The products at one commit: those with any tracked file, those with a tracked backend `.py`,
-    and those the ledger records as passing the Isolated level."""
-
     products: frozenset[str]
     backends: frozenset[str]
     passing: frozenset[str]
@@ -82,9 +63,10 @@ class ProductsAt:
 
 
 def parse_git_entries(output: str) -> tuple[list[str], frozenset[str]]:
-    """Paths and the one-entry links (symlinks, submodules) from `git ls-files -s -z` or `git ls-tree -r -z`. Both print `<mode> ...<TAB><path>`
-    per NUL-terminated entry. `-z` keeps paths raw: Git's default output quotes and escapes non-ASCII names,
-    which would no longer match the product patterns."""
+    """Parse `git ls-files -s -z` or `git ls-tree -r -z` output into paths and the symlink or submodule paths.
+
+    `-z` keeps paths raw, because Git's default output quotes non-ASCII names and they would no longer match.
+    """
     paths: list[str] = []
     symlinks: set[str] = set()
     for entry in output.split("\0"):
