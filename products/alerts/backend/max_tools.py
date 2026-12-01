@@ -579,7 +579,7 @@ class UpsertAlertTool(MaxTool):
                     before,
                     alert,
                     user=self._user,
-                    was_impersonated=bool(self._config.get("configurable", {}).get("is_impersonated")),
+                    was_impersonated=self._is_impersonated(),
                 )
             else:
                 alert.save(update_fields=update_fields)
@@ -642,6 +642,9 @@ class UpsertAlertTool(MaxTool):
                 error_code="plan_limit_reached" if refusal.reason == "cap" else "validation_failed",
             )
         return None
+
+    def _is_impersonated(self) -> bool:
+        return bool(self._config.get("configurable", {}).get("is_impersonated"))
 
     def _save_native_alert(self, alert: AlertConfiguration, action: UpdateAlertAction) -> _SaveRefusal | None:
         """`_save_alert` for an alert with no insight row: the same checks under the insight API's lock
@@ -717,6 +720,8 @@ class UpsertAlertTool(MaxTool):
                     changes=changes,
                     snooze_changed=False,
                     rescheduled=rescheduled,
+                    user=self._user,
+                    was_impersonated=self._is_impersonated(),
                 )
             except (PlatformCannotOwn, InvalidPlatformAlertEdit) as error:
                 transaction.set_rollback(True)

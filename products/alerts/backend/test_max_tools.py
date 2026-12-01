@@ -930,6 +930,7 @@ class TestUpsertAlertTool(BaseTest):
             ("row_drifted", False, False),
             ("row_drifted_impersonated", False, True),
             ("row_deleted", True, False),
+            ("row_deleted_impersonated", True, True),
         ]
     )
     @pytest.mark.django_db
