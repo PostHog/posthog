@@ -88,10 +88,12 @@ static SECRET_SHAPE: LazyLock<Regex> = LazyLock::new(|| {
     .expect("the secret shape patterns are valid")
 });
 
+// A percent escape other than an encoded space, tab or line break, which end a bearer token.
+const NOT_ENCODED_SPACE: &str = "%(?:0[0-8BCEFbcef]|2[1-9A-Fa-f]|[13-9A-Fa-f][0-9A-Fa-f])";
+
 static BEARER: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(
-        r"(?:(?-u:\b)|(?P<encoded>{ESCAPE}))(?i:bearer)(?:\s|%20|\+|\\[nrt])+(?P<token>{}+)",
-        body("A-Za-z0-9._~+/=-")
+        r"(?:(?-u:\b)|(?P<encoded>{ESCAPE}))(?i:bearer)(?:\s|%20|\+|\\[nrt])+(?P<token>(?:[A-Za-z0-9._~+/=-]|{NOT_ENCODED_SPACE})+)"
     ))
     .expect("the bearer pattern is valid")
 });
@@ -146,7 +148,8 @@ pub fn scrub_log_text(text: &str) -> Cow<'_, str> {
     let with_urls = scrub_urls_in_text(text);
     let with_bearer = replace_if_changed(with_urls, |text| {
         BEARER.replace_all(text, |found: &Captures| {
-            if looks_like_token(&found["token"]) {
+            let start = found.get(0).expect("a match has a whole group").start();
+            if looks_like_token(&found["token"]) && !starts_on_escape_letter(text, start) {
                 redaction(found)
             } else {
                 found[0].to_owned()
@@ -154,6 +157,17 @@ pub fn scrub_log_text(text: &str) -> Cow<'_, str> {
         })
     });
     replace_if_changed(with_bearer, redact_secret_shapes)
+}
+
+// In a JSON line `\bearer` is a backspace escape and then `earer`, so the escape letter is not the
+// start of a word, and a redaction there would leave an invalid escape.
+fn starts_on_escape_letter(text: &str, start: usize) -> bool {
+    let backslashes = text[..start]
+        .bytes()
+        .rev()
+        .take_while(|&byte| byte == b'\\')
+        .count();
+    backslashes % 2 == 1
 }
 
 // An apostrophe often closes a quoted URL, but a path or a credential value can also hold one.
@@ -252,13 +266,34 @@ fn end_of_quoted_url(text: &str, start: usize) -> usize {
 
 // In free text a bearer value must look like a token, so prose such as "the Bearer header" stays.
 fn looks_like_token(token: &str) -> bool {
-    token.len() >= 16 && token.bytes().any(|byte| byte.is_ascii_digit())
+    token.len() >= 16 && has_digit(token)
+}
+
+// The digits of a percent escape, such as the `2` in `%2F`, say nothing about whether a token is
+// random.
+fn has_digit(token: &str) -> bool {
+    let bytes = token.as_bytes();
+    let mut at = 0;
+    while at < bytes.len() {
+        if bytes[at] == b'%'
+            && token
+                .get(at + 1..at + 3)
+                .is_some_and(|hex| hex.bytes().all(|b| b.is_ascii_hexdigit()))
+        {
+            at += 3;
+        } else if bytes[at].is_ascii_digit() {
+            return true;
+        } else {
+            at += 1;
+        }
+    }
+    false
 }
 
 // Inside a URL a bearer value is more likely a token, so a long word or one with a digit is enough,
 // while a search term such as `q=bearer+bond` stays.
 fn looks_like_token_in_url(token: &str) -> bool {
-    token.len() >= 16 || token.bytes().any(|byte| byte.is_ascii_digit())
+    token.len() >= 16 || has_digit(token)
 }
 
 fn scrub_url(input: &str, keep_fragment: bool) -> String {
@@ -419,8 +454,7 @@ fn redact_credential_params(params: &str, in_text: bool) -> String {
         .join("&")
 }
 
-// A credential value runs to the end of the parameter, so a `?` inside it keeps no tail. In log
-// text, a comma before another URL also ends it, so a comma-joined second URL is kept.
+// A credential value runs to the end of the parameter, so a `?` inside it keeps no tail.
 fn redact_param(param: &str, in_text: bool) -> String {
     let mut kept = String::with_capacity(param.len());
     let mut rest = param;
@@ -435,8 +469,8 @@ fn redact_param(param: &str, in_text: bool) -> String {
         kept.push('=');
         if name.is_some_and(is_credential_name) {
             kept.push_str(REDACTED);
-            match COMMA_BEFORE_URL.find(value).filter(|_| in_text) {
-                Some(comma) => rest = &value[comma.start()..],
+            match credential_value_end(value).filter(|_| in_text) {
+                Some(end) => rest = &value[end..],
                 None => return kept,
             }
             nested = true;
@@ -447,6 +481,38 @@ fn redact_param(param: &str, in_text: bool) -> String {
     }
     kept.push_str(rest);
     kept
+}
+
+// In log text a credential value also ends at a comma before another URL, and at a closing bracket
+// that the value did not open, so `(url#token=x)` keeps its `)` while `password=[REDACTED]` stays
+// whole. A closing bracket ends the value only before whitespace, `,`, `;` or the end of the text.
+fn credential_value_end(value: &str) -> Option<usize> {
+    let mut opened = [false; 3];
+    let mut chars = value.char_indices().peekable();
+    while let Some((at, c)) = chars.next() {
+        let next = chars.peek().map(|&(_, next)| next);
+        match c {
+            ',' if SCHEME_AHEAD.is_match(&value[at + 1..]) => return Some(at),
+            '(' | '[' | '{' => opened[bracket_kind(c)] = true,
+            ')' | ']' | '}'
+                if !opened[bracket_kind(c)]
+                    && next
+                        .is_none_or(|next| next.is_whitespace() || matches!(next, ',' | ';')) =>
+            {
+                return Some(at);
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn bracket_kind(bracket: char) -> usize {
+    match bracket {
+        '(' | ')' => 0,
+        '[' | ']' => 1,
+        _ => 2,
+    }
 }
 
 fn is_credential_name(raw_name: &str) -> bool {
@@ -638,10 +704,16 @@ mod tests {
             ("invalid_port_before_a_comma_joined_url_kept", "hosts https://cdn.example.com:8443,https://assets.example.com/notice/@me done", "hosts https://cdn.example.com:8443,https://assets.example.com/notice/@me done"),
             ("invalid_port_then_at_in_fragment_kept", "GET https://example.com:bad/manual#contact=alice@example.com failed", "GET https://example.com:bad/manual#contact=alice@example.com failed"),
             ("invalid_port_then_at_in_a_query_value", "GET https://example.com:bad?token=prefix@secretSuffix failed", "GET https://example.com:bad?token=[REDACTED] failed"),
+            ("fragment_credential_then_closing_paren", "Redirect (https://example.com/cb#access_token=fake),status=401", "Redirect (https://example.com/cb#access_token=[REDACTED]),status=401"),
+            ("closing_paren_inside_a_credential_kept_redacted", "GET https://example.com/?password=hunter2)tail done", "GET https://example.com/?password=[REDACTED] done"),
+            ("bearer_search_term_with_encoded_spaces_kept", "GET https://example.com/search?q=bearer%20bond%20prices done", "GET https://example.com/search?q=bearer%20bond%20prices done"),
+            ("bearer_long_search_term_with_encoded_spaces_kept", "GET https://example.com/search?q=bearer%20bond%20prices%20this%20year done", "GET https://example.com/search?q=bearer%20bond%20prices%20this%20year done"),
+            ("bearer_search_term_with_encoded_slash_kept", "GET https://example.com/search?q=bearer+bond%2Fyield done", "GET https://example.com/search?q=bearer+bond%2Fyield done"),
             ("quoted_safe_query_then_fields_kept", "url='https://example.com/?event=signup',result=ok&code=200 done", "url='https://example.com/?event=signup',result=ok&code=200 done"),
             ("json_newline_after_scheme_kept", r#"{"message":"see https:\ncontact@example.com"}"#, r#"{"message":"see https:\ncontact@example.com"}"#),
             ("bearer_search_term_in_text_kept", "GET https://example.com/search?q=bearer+bond done", "GET https://example.com/search?q=bearer+bond done"),
             ("json_escaped_quote_in_credential", r#"{"url":"https://example.com/?token=ab\"cd","status":500}"#, r#"{"url":"https://example.com/?token=[REDACTED]\"cd","status":500}"#),
+            ("json_backspace_escape_before_earer_kept", r#"{"msg":"key \bearer fakefaketoken1234 sent"}"#, r#"{"msg":"key \bearer fakefaketoken1234 sent"}"#),
             ("json_escaped_backslash_before_closing_quote", r#"{"url":"https://example.com/?token=ab\\","status":500}"#, r#"{"url":"https://example.com/?token=[REDACTED]","status":500}"#),
             ("credential_before_a_comma_joined_url", "hosts https://a.example.com/?token=fake,https://u:pw@b.example.com/?event=signup done", "hosts https://a.example.com/?token=[REDACTED],https://b.example.com/?event=signup done"),
             ("comma_inside_a_credential_kept_redacted", "GET https://example.com/?token=fake,part&page=2 failed", "GET https://example.com/?token=[REDACTED]&page=2 failed"),
