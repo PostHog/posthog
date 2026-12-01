@@ -859,7 +859,7 @@ export class EmailService {
             // recovers — same fail-closed stance as the global SES gate.
             const workflowRateLimit = parseWorkflowEmailRateLimit(invocation.hogFunction.metadata)
             const sendStep = sendStepOf(invocation)
-            let workflowRateClaimed = invocation.queueMetadata?.workflowRateClaimed === sendStep
+            const workflowRateClaimed = invocation.queueMetadata?.workflowRateClaimed === sendStep
             if (workflowRateLimit && this.workflowEmailRateLimiter && !isTest && !workflowRateClaimed) {
                 const periodSeconds = workflowRateLimit.period === 'minute' ? 60 : 3600
                 const refillPerSecond = workflowRateLimit.count / periodSeconds
@@ -898,7 +898,6 @@ export class EmailService {
                     )
                     return result
                 }
-                workflowRateClaimed = true
             }
 
             // Project-wide pacing from the team's trust tier. Sits next to the per-workflow limit
