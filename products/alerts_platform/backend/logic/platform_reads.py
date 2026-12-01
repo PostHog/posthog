@@ -153,8 +153,8 @@ def _viewable_objects(
         if access is None:
             continue
         key = access.source_config_key
-        configs = rows.filter(source_kind=source_kind).values_list("source_config", flat=True)
-        watched = {config.get(key) for config in configs}
+        object_ids = rows.filter(source_kind=source_kind).values_list(KeyTransform(key, "source_config"), flat=True)
+        watched = {object_id for object_id in object_ids.distinct() if object_id is not None}
         allowed = access.viewable(team_id=team_id, object_ids=watched, reader=reader) if watched else ()
         watched_in = Q(KeyTransformIn(KeyTransform(key, "source_config"), list(allowed))) if allowed else Q(pk__in=[])
         viewable &= ~Q(source_kind=source_kind) | watched_in
