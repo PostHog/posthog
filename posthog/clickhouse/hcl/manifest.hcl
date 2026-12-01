@@ -169,9 +169,10 @@ role "ingestion_events" {
 
 # EVENTS cluster: the storage shards behind the events_json read path. Only the local node
 # is modeled. The events_json storage stays on the local data node, so the local events node
-# holds only the read tables that a query running on the events cluster needs.
+# holds the query_log_archive table that migrations put on every node, and the read tables
+# that a query running on the events cluster needs.
 role "events" {
-  env "local-multi" { layers = ["roles/events/local", "roles/coshared/aux_data/series_values.hcl"] }
+  env "local-multi" { layers = ["roles/shared/qla.hcl", "roles/events/local", "roles/coshared/aux_data/series_values.hcl"] }
 }
 
 role "ingestion_small" {
