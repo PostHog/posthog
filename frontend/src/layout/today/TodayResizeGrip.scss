@@ -1,0 +1,16 @@
+// The Today shell loads lazily, so these rules stay out of the stylesheet that every page loads.
+.TodayResizeGrip {
+    --quill-resizable-hit-size: 0.5rem;
+
+    user-select: none;
+    background-color: transparent;
+
+    // A drag turns off pointer events on the page, which drops the hover look, so the drag state repeats it.
+    &[data-resizing]::after {
+        background-color: color-mix(in oklab, var(--primary) 10%, transparent);
+    }
+
+    &[data-resizing] > div {
+        background-color: color-mix(in oklab, var(--primary) 80%, transparent);
+    }
+}

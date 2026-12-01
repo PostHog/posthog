@@ -1455,6 +1455,54 @@ async fn test_get_group_type_mappings_by_project_ids() {
 }
 
 #[tokio::test]
+async fn resolve_person_ids_returns_live_mappings_of_the_team_only() {
+    let ctx = TestContext::new().await;
+    let live = ctx
+        .insert_person("resolve_live", None)
+        .await
+        .expect("Failed to insert person");
+    let deleted = ctx
+        .insert_person("resolve_deleted", None)
+        .await
+        .expect("Failed to insert person");
+    ctx.tombstone_person(deleted.id, None)
+        .await
+        .expect("Failed to tombstone person");
+
+    let resolved = ctx
+        .storage
+        .resolve_person_ids(
+            ctx.team_id,
+            &[
+                "resolve_live".to_string(),
+                "resolve_deleted".to_string(),
+                "resolve_unknown".to_string(),
+            ],
+            ConsistencyLevel::Eventual,
+        )
+        .await
+        .expect("Failed to resolve person ids");
+    let other_team = ctx
+        .storage
+        .resolve_person_ids(
+            ctx.team_id + 1,
+            &["resolve_live".to_string()],
+            ConsistencyLevel::Eventual,
+        )
+        .await
+        .expect("Failed to resolve person ids");
+
+    let resolved: Vec<(&str, i64)> = resolved
+        .iter()
+        .map(|m| (m.distinct_id.as_str(), m.person_id))
+        .collect();
+    assert_eq!(resolved, vec![("resolve_live", live.id)]);
+    assert!(other_team.is_empty());
+
+    ctx.cleanup().await.ok();
+}
+
+#[tokio::test]
 async fn test_get_hash_key_override_context_with_overrides() {
     let ctx = TestContext::new().await;
 
