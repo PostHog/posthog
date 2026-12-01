@@ -321,7 +321,6 @@ class TestBrokenTestsQueryOverClickHouse(_WarehouseMixin):
                 _run_row(
                     7001, "CI", "sha-push", "completed", "failure", _ago(1), _ago(1), head_branch="master", event="push"
                 ),
-                # A fork pull request whose head branch is named master.
                 _run_row(
                     7002,
                     "CI",

@@ -1611,8 +1611,6 @@ class TestWorkflowEndpointsWarehouse(_EndpointsWarehouseMixin, BaseTest):
                 _run_row(5003, "CI", "sha-f1", "completed", "success", _ago(1), _ago(1), head_branch="feature/x"),
                 _run_row(5004, "CI", "sha-m3", "completed", "success", _ago(3), _ago(3), event="push"),
                 _run_row(5005, "CI", "sha-m4", "completed", "success", _ago(4), _ago(4), event="schedule"),
-                # Fork pull requests whose head branch is named like the default branch, newer than every
-                # default-branch run.
                 _run_row(5006, "CI", "sha-k1", "completed", "action_required", fork_at, fork_at, event="pull_request"),
                 _run_row(5007, "CI", "sha-k2", "completed", "success", fork_at, fork_at, event="pull_request_target"),
             ],
