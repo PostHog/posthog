@@ -2,6 +2,7 @@ from django.test import SimpleTestCase
 
 from parameterized import parameterized
 
+from posthog.hogql import ast
 from posthog.hogql.base_scan_fusion import BaseScanFusionRule, FusedScanRouter
 from posthog.hogql.batch import BatchQueryResult
 from posthog.hogql.multi_query import MultiQueryPlanner, SharingQuery
@@ -34,6 +35,9 @@ class TestBaseScanFusionRule(SimpleTestCase):
             ("parametric_aggregate", DAILY, DAILY.replace("count()", "quantile(0.5)(toHour(timestamp))"), False),
             ("random_filter", DAILY, DAILY.replace(" GROUP BY", " AND rand() % 2 = 0 GROUP BY"), False),
             ("subquery_filter", DAILY, DAILY.replace(" GROUP BY", IN_SUBQUERY), False),
+            ("array_join", DAILY, DAILY.replace("count()", "sum(arrayJoin([1, 2]))"), False),
+            ("outer_where", DAILY, DAILY + " WHERE day >= '2026-01-02'", False),
+            ("nested_aggregate", DAILY, DAILY.replace("count()", "sum(count())"), False),
         ]
     )
     def test_only_queries_over_the_same_rows_and_grouping_share(
@@ -55,6 +59,28 @@ class TestBaseScanFusionRule(SimpleTestCase):
         self.assertEqual(
             [group.query_ids for group in plan.groups], [("first", "second")] if shares else [("first",), ("second",)]
         )
+
+    def test_aggregate_filter_runs_separately(self) -> None:
+        query = parse_select(DAILY)
+        assert query.select_from is not None
+        base = query.select_from.table
+        assert isinstance(base, ast.SelectQuery)
+        assert isinstance(base.select[0], ast.Alias)
+        aggregate = base.select[0].expr
+        assert isinstance(aggregate, ast.Call)
+        aggregate.filter_expr = ast.Constant(value=True)
+        queries = [
+            SharingQuery(
+                query_id=str(i),
+                query=query,
+                context_key="request",
+                output_columns=("days", "totals"),
+                sharing_enabled=True,
+            )
+            for i in range(2)
+        ]
+        plan = MultiQueryPlanner([BaseScanFusionRule()]).plan(queries)
+        self.assertEqual([group.query_ids for group in plan.groups], [("0",), ("1",)])
 
     @parameterized.expand(
         [

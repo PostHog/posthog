@@ -24,6 +24,7 @@ class _Shape(TraversingVisitor):
         self.aggregates = 0
         self.unfilterable = False
         self.unsupported = False
+        self.aggregate_depth = 0
 
     def visit_select_query(self, node: ast.SelectQuery) -> None:
         self.selects += 1
@@ -36,13 +37,17 @@ class _Shape(TraversingVisitor):
         self.unsupported = True
 
     def visit_call(self, node: ast.Call) -> None:
-        if find_hogql_aggregation(node.name) is not None:
+        is_aggregate = find_hogql_aggregation(node.name) is not None
+        if is_aggregate:
             self.aggregates += 1
-            if not _takes_a_filter(node):
+            if self.aggregate_depth or not _takes_a_filter(node):
                 self.unfilterable = True
-        if node.name.lower() in _RANDOM_FUNCTIONS:
+            self.aggregate_depth += 1
+        if node.name.lower() in _RANDOM_FUNCTIONS or node.name.lower() == "arrayjoin":
             self.unsupported = True
         super().visit_call(node)
+        if is_aggregate:
+            self.aggregate_depth -= 1
 
 
 def _takes_a_filter(aggregate: ast.Call) -> bool:
@@ -50,8 +55,8 @@ def _takes_a_filter(aggregate: ast.Call) -> bool:
         aggregate.name in _FUSABLE_AGGREGATES
         and not aggregate.params
         and not aggregate.within_group
+        and aggregate.filter_expr is None
         and (not aggregate.distinct or aggregate.name == "count")
-        and not any(_shape(argument).aggregates for argument in aggregate.args)
     )
 
 
@@ -217,6 +222,9 @@ class BaseScanFusionRule:
         if not all(_has_only_plain_clauses(level) for level in levels):
             return "CTEs, settings and other SELECT clauses run separately"
         base = levels[-1]
+        # Materializing the base prevents outer predicates from being pushed into its scan.
+        if any(level.where is not None for level in levels[:-1]):
+            return "outer WHERE clauses run separately to preserve predicate pushdown"
         if not base.group_by or base.order_by or base.limit is not None or base.offset is not None:
             return "the innermost SELECT must group its rows, without ordering or limits"
         aggregates: dict[int, ast.Expr] = {}
