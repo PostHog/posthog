@@ -216,7 +216,7 @@ from products.alerts_platform.backend.facade.delivery import (
     has_legacy_webhook_body,
     keeps_legacy_webhook_body,
 )
-from products.alerts_platform.backend.facade.enums import PlatformAlertOwner
+from products.alerts_platform.backend.facade.enums import ManagedClient, PlatformAlertOwner
 from products.alerts_platform.backend.facade.scheduling import validate_and_normalize_schedule_start_time
 from products.alerts_platform.backend.presentation.views.schedule_restriction import ScheduleRestrictionField
 from products.authorization.backend.facade import api as authorization
@@ -263,6 +263,9 @@ class ThresholdConfigurationField(serializers.JSONField):
 @extend_schema_field(AlertCondition)  # type: ignore[arg-type]
 class AlertConditionField(serializers.JSONField):
     pass
+
+
+_MANAGED_CLIENT_SOURCES: Final = frozenset(client.value for client in ManagedClient)
 
 
 class LLMDetectorUnavailable(APIException):
@@ -2273,19 +2276,23 @@ class AlertViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
         # A failed request may have no team to resolve, such as an anonymous `@current` request.
         if not status.is_success(response.status_code):
             return response
+        alert_id = str(response.data["id"]) if isinstance(response.data, dict) and "id" in response.data else None
+        event_source = get_event_source(request).value
         record_managed_request(
             team_id=self.team_id,
             action=self.action,
             status_code=response.status_code,
-            alert_id=str(response.data["id"]) if isinstance(response.data, dict) and "id" in response.data else None,
-            event_source=get_event_source(request).value,
+            alert_id=alert_id,
+            event_source=event_source,
             method=request.method,
             managed_read_header=request.headers.get(MANAGED_READ_HEADER),
-            token_can_write=self._token_can_write(request),
+            token_can_write=alert_id is not None
+            and event_source in _MANAGED_CLIENT_SOURCES
+            and self._token_can_write(request, alert_id),
         )
         return response
 
-    def _token_can_write(self, request: Request) -> bool:
+    def _token_can_write(self, request: Request, alert_id: str) -> bool:
         # Session auth carries no scopes. A declarative client such as Terraform always sends a token.
         scopes = get_authenticator_scopes(request.successful_authenticator)
         if scopes is None:
@@ -2295,10 +2302,10 @@ class AlertViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
         ):
             return False
         # A token's scopes do not limit what its user may do, and a user restricted to viewer can still
-        # create a key with write scopes. Access control refuses that user's writes, so require the
-        # level that a write needs.
+        # create a key with write scopes. Access control refuses that user's writes, so require edit
+        # access to this alert, which an editor grant on the alert itself also gives.
         return authorization.check(
-            resource=AuthorizationResource(type=ResourceType(self.scope_object), project_id=self.team_id),
+            resource=AuthorizationResource(type=ResourceType(self.scope_object), id=alert_id, project_id=self.team_id),
             action=AuthorizationAction.EDIT,
         )
 

@@ -370,19 +370,37 @@ class TestLogsAlertWithNoLogsRow(APIBaseTest):
         )
         assert relabelled.json()["annotations"] == {"summary": "Checkout errors"}
 
-    def test_a_terraform_read_from_a_member_restricted_to_viewer_does_not_stamp(self, *_: object) -> None:
+    @parameterized.expand(
+        [("viewer_only", False, {}), ("editor_on_this_alert", True, {"terraform": "2026-11-06T12:00:00Z"})]
+    )
+    def test_a_terraform_read_stamps_only_for_a_member_who_can_edit_the_alert(
+        # The class's `patch` mocks come before the parameters.
+        self,
+        _cdp_reload: object,
+        _destinations_reload: object,
+        _name: str,
+        editor_on_alert: bool,
+        expected: dict[str, str],
+    ) -> None:
         self.organization.available_product_features = [
             {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
         ]
         self.organization.save()
-        url = f"{self.base_url}{self._create_without_logs_row()}/"
+        alert_id = self._create_without_logs_row()
+        url = f"{self.base_url}{alert_id}/"
         member = self._create_user("viewer@example.com", level=OrganizationMembership.Level.MEMBER)
+        membership = member.organization_memberships.get(organization=self.organization)
         AccessControl.objects.create(
-            team=self.team,
-            resource="logs",
-            access_level="viewer",
-            organization_member=member.organization_memberships.get(organization=self.organization),
+            team=self.team, resource="logs", access_level="viewer", organization_member=membership
         )
+        if editor_on_alert:
+            AccessControl.objects.create(
+                team=self.team,
+                resource="logs",
+                resource_id=alert_id,
+                access_level="editor",
+                organization_member=membership,
+            )
         key_value = generate_random_token_personal()
         PersonalAPIKey.objects.create(
             label="Terraform", user=member, secure_value=hash_key_value(key_value), scopes=["logs:write"]
@@ -397,7 +415,7 @@ class TestLogsAlertWithNoLogsRow(APIBaseTest):
         )
 
         assert read.status_code == status.HTTP_200_OK, read.json()
-        assert self.client.get(url).json()["managed_via"] == {}
+        assert self.client.get(url).json()["managed_via"] == expected
 
     def test_an_anonymous_request_for_the_current_project_is_refused_not_failed(self, *_: object) -> None:
         self.client.logout()
