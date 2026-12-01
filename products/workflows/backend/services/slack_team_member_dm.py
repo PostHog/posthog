@@ -8,11 +8,14 @@ controls therefore cannot point the PostHog bot at an arbitrary person in the Sl
 import uuid
 import hashlib
 
+from django.db.models import QuerySet
+
 import redis
 import structlog
 from slack_sdk.errors import SlackApiError
 
 from posthog.egress.slack.client import SlackWebClient
+from posthog.helpers.email_utils import EmailLookupHandler
 from posthog.models.integration import Integration, SlackIntegration
 from posthog.models.organization import OrganizationMembership
 from posthog.models.team import Team
@@ -48,98 +51,131 @@ _UNCONFIRMED_DETAIL = (
 )
 
 
-class _SendOutcomeUnknown(Exception):
-    def __init__(self, slack_user_id: str) -> None:
-        super().__init__(slack_user_id)
-        self.slack_user_id = slack_user_id
+class _SendRefused(Exception):
+    pass
+
+
+_REFUSED_SEND_ERRORS = frozenset(
+    {
+        "account_inactive",
+        "cannot_dm_bot",
+        "channel_not_found",
+        "ekm_access_denied",
+        "invalid_arguments",
+        "invalid_auth",
+        "invalid_blocks",
+        "invalid_blocks_format",
+        "is_archived",
+        "messages_tab_disabled",
+        "missing_scope",
+        "msg_too_long",
+        "no_permission",
+        "no_text",
+        "not_allowed_token_type",
+        "not_authed",
+        "not_in_channel",
+        "ratelimited",
+        "restricted_action",
+        "team_access_not_granted",
+        "token_expired",
+        "token_revoked",
+        "user_disabled",
+    }
+)
 
 
 def send_team_member_slack_dm(
     *, team_id: int, integration_id: int, message: TeamMemberSlackDm, idempotency_key: str
 ) -> TeamMemberSlackDmResult:
     team = Team.objects.filter(id=team_id).first()
-    integration = Integration.objects.filter(
-        id=integration_id, team_id=team_id, kind=Integration.IntegrationKind.SLACK
-    ).first()
-    if team is None or integration is None:
+    if team is None:
         raise TeamMemberSlackDmIntegrationNotFound()
-
-    # The worker retries a request whose response it never received. A Slack message cannot be
-    # taken back, so the retry must not send a second one.
-    client = get_client()
-    key = f"workflows:slack_dm_team_member:v1:{hashlib.sha256(f'{team.id}:{idempotency_key}'.encode()).hexdigest()}"
-    token = f"{_IN_FLIGHT_PREFIX}{uuid.uuid4()}"
-    if not client.set(key, token, nx=True, ex=_IN_FLIGHT_TTL_SECONDS):
-        held = _decode(client.get(key))
-        if held.startswith(_SENT_PREFIX):
-            return TeamMemberSlackDmResult(
-                outcome=TeamMemberSlackDmOutcome.SENT,
-                detail="The message was already sent.",
-                slack_user_id=held.removeprefix(_SENT_PREFIX),
-            )
-        if held.startswith(_UNCONFIRMED_PREFIX):
-            raise TeamMemberSlackDmUndeliverable(_UNCONFIRMED_DETAIL)
-        raise TeamMemberSlackDmInFlight()
-
-    try:
-        slack_user_id = _deliver(team=team, integration=integration, message=message)
-    except _SendOutcomeUnknown as exc:
-        client.set(key, f"{_UNCONFIRMED_PREFIX}{exc.slack_user_id}", ex=_SENT_TTL_SECONDS)
-        raise TeamMemberSlackDmUndeliverable(_UNCONFIRMED_DETAIL) from exc
-    except Exception:
-        _release(client, key, token)
-        raise
-
-    if slack_user_id is None:
-        _release(client, key, token)
+    recipient = message.recipient.strip()
+    if not recipient:
         return TeamMemberSlackDmResult(
             outcome=TeamMemberSlackDmOutcome.SKIPPED, detail="The recipient is empty, so no Slack message was sent."
         )
-    client.set(key, f"{_SENT_PREFIX}{slack_user_id}", ex=_SENT_TTL_SECONDS)
+
+    client = get_client()
+    key = f"workflows:slack_dm_team_member:v1:{hashlib.sha256(f'{team.id}:{idempotency_key}'.encode()).hexdigest()}"
+    lease = f"{_IN_FLIGHT_PREFIX}{uuid.uuid4()}"
+    if not client.set(key, lease, nx=True, ex=_IN_FLIGHT_TTL_SECONDS):
+        return _replay(_decode(client.get(key)))
+
+    try:
+        slack = _slack_integration(team_id, integration_id)
+        slack_user_id = _resolve_recipient(team, slack, recipient)
+    except Exception:
+        _swap(client, key, lease, None)
+        raise
+
+    unconfirmed = f"{_UNCONFIRMED_PREFIX}{slack_user_id}"
+    if not _swap(client, key, lease, unconfirmed, ex=_SENT_TTL_SECONDS):
+        raise TeamMemberSlackDmInFlight()
+    try:
+        _post(slack, team, slack_user_id, message.text)
+    except _SendRefused as exc:
+        _swap(client, key, unconfirmed, None)
+        raise TeamMemberSlackDmUndeliverable(str(exc)) from exc
+    _swap(client, key, unconfirmed, f"{_SENT_PREFIX}{slack_user_id}", ex=_SENT_TTL_SECONDS)
     return TeamMemberSlackDmResult(
         outcome=TeamMemberSlackDmOutcome.SENT, detail="The message was sent.", slack_user_id=slack_user_id
     )
 
 
-def _deliver(*, team: Team, integration: Integration, message: TeamMemberSlackDm) -> str | None:
-    """Send the message and return the Slack member id it went to, or None when the recipient is empty."""
-    recipient = message.recipient.strip()
-    if not recipient:
-        return None
-    user = _resolve_team_member(team, recipient)
+def _replay(held: str) -> TeamMemberSlackDmResult:
+    if held.startswith(_SENT_PREFIX):
+        return TeamMemberSlackDmResult(
+            outcome=TeamMemberSlackDmOutcome.SENT,
+            detail="The message was already sent.",
+            slack_user_id=held.removeprefix(_SENT_PREFIX),
+        )
+    if held.startswith(_UNCONFIRMED_PREFIX):
+        raise TeamMemberSlackDmUndeliverable(_UNCONFIRMED_DETAIL)
+    raise TeamMemberSlackDmInFlight()
 
-    slack = SlackIntegration(
+
+def _slack_integration(team_id: int, integration_id: int) -> SlackIntegration:
+    integration = Integration.objects.filter(
+        id=integration_id, team_id=team_id, kind=Integration.IntegrationKind.SLACK
+    ).first()
+    if integration is None:
+        raise TeamMemberSlackDmIntegrationNotFound()
+    return SlackIntegration(
         integration, source="workflows_slack_dm_team_member", timeout_seconds=_SLACK_CALL_TIMEOUT_SECONDS
     )
-    client = slack.client
-    slack_user_id = _resolve_slack_member(slack, client, integration, user)
+
+
+def _resolve_recipient(team: Team, slack: SlackIntegration, recipient: str) -> str:
+    user = _resolve_team_member(team, recipient)
+    slack_user_id = _resolve_slack_member(slack, slack.client, slack.integration, user)
     if slack_user_id is None:
         raise TeamMemberSlackDmUndeliverable(
             f"PostHog could not find {_display_name(user)} in this Slack workspace. Ask them to connect "
             "their Slack account to PostHog, or to use the same email address in Slack and PostHog."
         )
+    return slack_user_id
 
-    # The text is rendered from workflow variables, which can carry customer-controlled values.
-    # Escaping stops those from becoming disguised links or mentions in a message from the PostHog bot.
+
+def _post(slack: SlackIntegration, team: Team, slack_user_id: str, text: str) -> None:
     try:
-        client.chat_postMessage(
+        slack.client.chat_postMessage(
             channel=slack_user_id,
-            text=escape_slack_mrkdwn(message.text),
-            blocks=[
-                {"type": "section", "text": {"type": "mrkdwn", "text": section}} for section in _sections(message.text)
-            ],
+            text=escape_slack_mrkdwn(text),
+            blocks=[{"type": "section", "text": {"type": "mrkdwn", "text": section}} for section in _sections(text)],
             unfurl_links=False,
+            unfurl_media=False,
         )
     except SlackApiError as exc:
-        _raise_if_rate_limited(exc)
-        logger.warning("slack_dm_team_member_failed", team_id=team.id, error=_slack_error_code(exc))
-        raise TeamMemberSlackDmUndeliverable(
-            f"Slack refused the message ({_slack_error_code(exc) or 'unknown error'})."
-        ) from exc
+        code = _slack_error_code(exc)
+        if code not in _REFUSED_SEND_ERRORS:
+            logger.warning("slack_dm_team_member_outcome_unknown", team_id=team.id, error=code)
+            raise TeamMemberSlackDmUndeliverable(_UNCONFIRMED_DETAIL) from exc
+        logger.warning("slack_dm_team_member_failed", team_id=team.id, error=code)
+        raise _SendRefused(_rate_limit_detail(exc) or f"Slack refused the message ({code}).") from exc
     except Exception as exc:
         logger.warning("slack_dm_team_member_outcome_unknown", team_id=team.id, exc_info=True)
-        raise _SendOutcomeUnknown(slack_user_id) from exc
-    return slack_user_id
+        raise TeamMemberSlackDmUndeliverable(_UNCONFIRMED_DETAIL) from exc
 
 
 def _resolve_team_member(team: Team, recipient: str) -> User:
@@ -148,9 +184,8 @@ def _resolve_team_member(team: Team, recipient: str) -> User:
         organization_id=team.organization_id, user__is_active=True
     ).select_related("user")
     if "@" in recipient:
-        # Profile emails often differ in case from the stored PostHog email.
-        membership = memberships.filter(user__email__iexact=recipient).first()
-    elif recipient.isdigit():
+        membership = _membership_by_email(memberships, recipient)
+    elif recipient.isascii() and recipient.isdigit():
         membership = memberships.filter(user_id=int(recipient)).first()
     else:
         try:
@@ -166,6 +201,16 @@ def _resolve_team_member(team: Team, recipient: str) -> User:
     return membership.user
 
 
+def _membership_by_email(memberships: QuerySet[OrganizationMembership], email: str) -> OrganizationMembership | None:
+    users = EmailLookupHandler.users_matching_email(email, User.objects.filter(id__in=memberships.values("user_id")))
+    matches = list(memberships.filter(user__in=users)[:2])
+    if len(matches) > 1:
+        raise TeamMemberSlackDmUndeliverable(
+            f"More than one member of this project uses the email address '{email}'. Use their PostHog user ID."
+        )
+    return matches[0] if matches else None
+
+
 def _resolve_slack_member(
     slack: SlackIntegration, client: SlackWebClient, integration: Integration, user: User
 ) -> str | None:
@@ -178,10 +223,11 @@ def _resolve_slack_member(
     profile email is set by another workspace's admin.
     """
     try:
-        member_id = _linked_slack_member_id(user, integration) or _slack_member_id_by_email(client, user.email)
-        if not member_id:
-            return None
-        return member_id if slack.get_user_by_id(member_id) else None
+        linked = _linked_slack_member_id(user, integration)
+        if linked and slack.get_user_by_id(linked):
+            return linked
+        by_email = _slack_member_id_by_email(client, user.email)
+        return by_email if by_email and by_email != linked and slack.get_user_by_id(by_email) else None
     except SlackApiError as exc:
         _raise_if_rate_limited(exc)
         if _slack_error_code(exc) == "missing_scope":
@@ -220,10 +266,22 @@ def _slack_member_id_by_email(client: SlackWebClient, email: str) -> str | None:
     return str(user["id"]) if user.get("id") else None
 
 
-def _release(client: redis.Redis, key: str, token: str) -> None:
-    """Free the reservation so an immediate retry can send, unless another attempt took it over."""
-    if _decode(client.get(key)) == token:
-        client.delete(key)
+def _swap(client: redis.Redis, key: str, expected: str, new_value: str | None, ex: int | None = None) -> bool:
+    with client.pipeline() as pipe:
+        try:
+            pipe.watch(key)
+            if _decode(pipe.get(key)) != expected:
+                pipe.unwatch()
+                return False
+            pipe.multi()
+            if new_value is None:
+                pipe.delete(key)
+            else:
+                pipe.set(key, new_value, ex=ex)
+            pipe.execute()
+            return True
+        except redis.WatchError:
+            return False
 
 
 def _decode(value: object) -> str:
@@ -237,11 +295,16 @@ def _slack_error_code(exc: SlackApiError) -> str | None:
 
 
 def _raise_if_rate_limited(exc: SlackApiError) -> None:
-    if _slack_error_code(exc) == "ratelimited":
-        retry_after = exc.response.headers.get("Retry-After", "a few")
-        raise TeamMemberSlackDmUndeliverable(
-            f"Slack is rate limiting PostHog in this workspace. Run the step again in {retry_after} seconds."
-        ) from exc
+    detail = _rate_limit_detail(exc)
+    if detail:
+        raise TeamMemberSlackDmUndeliverable(detail) from exc
+
+
+def _rate_limit_detail(exc: SlackApiError) -> str | None:
+    if _slack_error_code(exc) != "ratelimited":
+        return None
+    retry_after = exc.response.headers.get("Retry-After", "a few")
+    return f"Slack is rate limiting PostHog in this workspace. Run the step again in {retry_after} seconds."
 
 
 def _display_name(user: User) -> str:

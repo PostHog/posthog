@@ -7,7 +7,9 @@ from rest_framework.request import Request
 from rest_framework.response import Response
 
 from posthog.auth import InternalAPIUser
+from posthog.models import Team
 
+from products.cdp.backend.facade import api as cdp_facade
 from products.workflows.backend.facade.contracts import (
     TeamMemberSlackDm,
     TeamMemberSlackDmInFlight,
@@ -18,6 +20,8 @@ from products.workflows.backend.facade.enums import TeamMemberSlackDmOutcome
 from products.workflows.backend.facade.service_jwt import WORKFLOW_SLACK_DM_TEAM_MEMBER_PURPOSE
 from products.workflows.backend.facade.slack_team_member_dm import send_team_member_slack_dm
 from products.workflows.backend.presentation.views.workflow_step_auth import WorkflowStepJWTAuthentication
+
+SLACK_DM_TEAM_MEMBER_TEMPLATE_ID = "template-posthog-slack-dm-team-member"
 
 
 class WorkflowSlackTeamMemberMessageJWTAuthentication(WorkflowStepJWTAuthentication):
@@ -71,6 +75,10 @@ class WorkflowSlackTeamMemberMessageViewSet(viewsets.GenericViewSet):
         request=WorkflowSlackTeamMemberMessageRequestSerializer,
         responses={
             200: WorkflowSlackTeamMemberMessageResponseSerializer,
+            403: OpenApiResponse(
+                response=WorkflowSlackTeamMemberMessageResponseSerializer,
+                description="Messaging a team member on Slack is switched off for this project",
+            ),
             404: OpenApiResponse(
                 response=WorkflowSlackTeamMemberMessageResponseSerializer,
                 description="The Slack integration doesn't exist in this project",
@@ -89,6 +97,11 @@ class WorkflowSlackTeamMemberMessageViewSet(viewsets.GenericViewSet):
     def create(self, request: Request, **kwargs: Any) -> Response:
         # The team comes from the verified token, not the URL or body.
         team_id = cast(int, cast(InternalAPIUser, request.user).current_team_id)
+        team = Team.objects.filter(id=team_id).first()
+        if team is None or not cdp_facade.is_hog_function_template_available(SLACK_DM_TEAM_MEMBER_TEMPLATE_ID, team):
+            return _respond(
+                "Messaging a team member on Slack is switched off for this project.", status.HTTP_403_FORBIDDEN
+            )
 
         serializer = WorkflowSlackTeamMemberMessageRequestSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)

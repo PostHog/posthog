@@ -19,7 +19,9 @@ from posthog.models.user_integration import UserIntegration
 from posthog.redis import get_client
 from posthog.test.authentication_checks import covers_authentication
 
+from products.cdp.backend.models.hog_function_template import HogFunctionTemplate
 from products.workflows.backend.presentation.views.workflow_slack_team_member_messages import (
+    SLACK_DM_TEAM_MEMBER_TEMPLATE_ID,
     WorkflowSlackTeamMemberMessageJWTAuthentication,
 )
 
@@ -28,7 +30,7 @@ SLACK_WORKSPACE_ID = "T123"
 
 
 def _slack_member(member_id: str, **overrides: object) -> dict:
-    return {"user": {"id": member_id, "team_id": SLACK_WORKSPACE_ID, **overrides}}
+    return {"ok": True, "user": {"id": member_id, "team_id": SLACK_WORKSPACE_ID, **overrides}}
 
 
 def _slack_error(code: str, headers: dict[str, str] | None = None) -> SlackApiError:
@@ -52,10 +54,35 @@ class TestWorkflowSlackTeamMemberMessagesAPI(APIBaseTest):
         self.slack_client = create_autospec(WebClient, instance=True)
         self.slack_client.retry_handlers = []
         self.slack_client.users_info.side_effect = lambda user: _slack_member(user)
-        self.slack_client.users_lookupByEmail.return_value = {"ok": True, "user": {"id": "U-by-email"}}
+        self.slack_directory = {"ada@example.com": "U-by-email"}
+        self.slack_client.users_lookupByEmail.side_effect = self._lookup_by_email
+        self.slack_client.chat_postMessage.return_value = {"ok": True}
         client_patch = patch("posthog.models.integration.slack.WebClient", return_value=self.slack_client)
         client_patch.start()
         self.addCleanup(client_patch.stop)
+        HogFunctionTemplate.objects.create(
+            template_id=SLACK_DM_TEAM_MEMBER_TEMPLATE_ID,
+            sha="test",
+            name="Message team member on Slack",
+            code="return event",
+            code_language="hog",
+            inputs_schema=[],
+            type="destination",
+            status="hidden",
+            category=["Custom"],
+            free=True,
+        )
+        flag_patch = patch("posthoganalytics.feature_enabled", return_value=True)
+        self.feature_enabled = flag_patch.start()
+        self.addCleanup(flag_patch.stop)
+
+    def _lookup_by_email(self, email: str) -> dict:
+        if email not in self.slack_directory:
+            raise _slack_error("users_not_found")
+        return {"ok": True, "user": {"id": self.slack_directory[email]}}
+
+    def _sent_to(self) -> list[str]:
+        return [call.kwargs["channel"] for call in self.slack_client.chat_postMessage.call_args_list]
 
     def _post(self, idempotency_key: str = "run-1:dm:0", **overrides: Any) -> Any:
         token = encode_jwt(
@@ -117,10 +144,58 @@ class TestWorkflowSlackTeamMemberMessagesAPI(APIBaseTest):
         ]
     )
     def test_recipient_can_be_an_email_or_a_user_id(self, _name: str, recipient_for: Any) -> None:
+        User.objects.create_and_join(self.organization, "grace@example.com", None, first_name="Grace")
+        self.slack_directory["grace@example.com"] = "U-grace"
+
         response = self._post(recipient=recipient_for(self.member))
 
         self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.slack_client.users_lookupByEmail.assert_called_once_with(email="ada@example.com")
+        self.assertEqual(response.json()["slack_user_id"], "U-by-email")
+        self.assertEqual(self._sent_to(), ["U-by-email"])
+
+    def test_a_linked_slack_account_that_left_falls_back_to_the_email_match(self) -> None:
+        self._link_slack("U-left")
+        self.slack_client.users_info.side_effect = lambda user: _slack_member(user, deleted=user == "U-left")
+
+        response = self._post()
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(self._sent_to(), ["U-by-email"])
+
+    def test_switched_off_flag_stops_new_sends(self) -> None:
+        self.feature_enabled.return_value = False
+
+        response = self._post()
+
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(self._sent_to(), [])
+
+    def test_retry_of_a_sent_step_replays_after_the_workspace_is_disconnected(self) -> None:
+        integration_id = self.integration.id
+        self._post()
+        self.integration.delete()
+
+        retry = self._post(integration_id=integration_id)
+
+        self.assertEqual(retry.status_code, status.HTTP_200_OK)
+        self.assertEqual(retry.json()["outcome"], "sent")
+        self.assertEqual(self._sent_to(), ["U-by-email"])
+
+    def test_retry_while_slack_is_still_posting_does_not_send_again(self) -> None:
+        retries: list[Any] = []
+
+        def post_while_retried(**kwargs: Any) -> dict:
+            retries.append(self._post())
+            return {"ok": True}
+
+        self.slack_client.chat_postMessage.side_effect = post_while_retried
+
+        first = self._post()
+
+        self.assertEqual(first.status_code, status.HTTP_200_OK)
+        self.assertEqual(retries[0].status_code, status.HTTP_422_UNPROCESSABLE_ENTITY)
+        self.assertIn("did not confirm", retries[0].json()["detail"])
+        self.assertEqual(self.slack_client.chat_postMessage.call_count, 1)
 
     def test_blank_recipient_skips_the_step(self) -> None:
         response = self._post(recipient="  ")
@@ -149,6 +224,7 @@ class TestWorkflowSlackTeamMemberMessagesAPI(APIBaseTest):
                 2,
             ),
             ("outcome_unknown_so_retry_stays_unknown", TimeoutError("read timed out"), "did not confirm", 422, 1),
+            ("slack_internal_error_so_retry_stays_unknown", _slack_error("internal_error"), "did not confirm", 422, 1),
         ]
     )
     def test_failed_send_then_retry(
@@ -189,7 +265,12 @@ class TestWorkflowSlackTeamMemberMessagesAPI(APIBaseTest):
         return "ada@example.com"
 
     def _member_not_in_slack(self) -> str:
-        self.slack_client.users_lookupByEmail.side_effect = _slack_error("users_not_found")
+        self.slack_directory.clear()
+        return "ada@example.com"
+
+    def _two_members_with_email(self) -> str:
+        legacy = User.objects.create_and_join(self.organization, "ada-legacy@example.com", None, first_name="Ada")
+        User.objects.filter(id=legacy.id).update(email="Ada@example.com")
         return "ada@example.com"
 
     def _member_matching(self, **overrides: object) -> str:
@@ -202,6 +283,8 @@ class TestWorkflowSlackTeamMemberMessagesAPI(APIBaseTest):
             ("member_who_left", _member_who_left, "not a member of this project"),
             ("deactivated_member", _deactivated_member, "not a member of this project"),
             ("not_an_email_or_id", lambda t: "Ada Lovelace", "not an email address or a PostHog user ID"),
+            ("unicode_digits", lambda t: "²", "not an email address or a PostHog user ID"),
+            ("email_shared_by_two_members", lambda t: t._two_members_with_email(), "More than one member"),
             ("no_slack_member_for_email", _member_not_in_slack, "could not find Ada"),
             ("email_matches_slack_connect_member", lambda t: t._member_matching(team_id="T-x"), "could not find Ada"),
             ("email_matches_guest", lambda t: t._member_matching(is_restricted=True), "could not find Ada"),
