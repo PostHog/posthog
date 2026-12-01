@@ -26,10 +26,7 @@ const STATUS_NOTES: ReadonlyMap<string, string> = new Map([
 ])
 
 export function isSelfDrivingStatusNoteEnabled(flags: EvaluatedFlags | undefined): boolean {
-    return (
-        (process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test') &&
-        flags?.[MCP_GUIDANCE_SELF_DRIVING_ACTIVATION_FLAG] === true
-    )
+    return flags?.[MCP_GUIDANCE_SELF_DRIVING_ACTIVATION_FLAG] === true
 }
 
 // The key holds the credential so that a caller who pins a project ID it cannot read gets no status from another caller's lookup.

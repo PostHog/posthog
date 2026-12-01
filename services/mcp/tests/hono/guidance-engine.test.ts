@@ -640,17 +640,24 @@ describe('Self-driving activation guidance', () => {
         )
     })
 
-    it.each(['production', 'staging', undefined])('does not offer simulated guidance in %s', async (environment) => {
-        vi.stubEnv('NODE_ENV', environment)
-        try {
-            const state = activationState()
-            const notice = await new GuidanceEngine(makeGuidanceRedis()).evaluate(state, issueCall)
-            expect(notice).toBeUndefined()
-            expect(state.context.api.request).not.toHaveBeenCalled()
-        } finally {
-            vi.unstubAllEnvs()
+    it.each(['production', 'staging', undefined])(
+        'offers the notice to a customer but not to an eval consumer in %s',
+        async (environment) => {
+            vi.stubEnv('NODE_ENV', environment)
+            try {
+                const customer = activationState()
+                expect(await new GuidanceEngine(makeGuidanceRedis()).evaluate(customer, issueCall)).toMatchObject({
+                    ruleId: 'error-tracking-sd-activation',
+                    outcome: 'shown',
+                })
+                const evalRun = activationState(evalHarnessRun)
+                expect(await new GuidanceEngine(makeGuidanceRedis()).evaluate(evalRun, issueCall)).toBeUndefined()
+                expect(evalRun.context.api.request).not.toHaveBeenCalled()
+            } finally {
+                vi.unstubAllEnvs()
+            }
         }
-    })
+    )
 
     it.each([
         [true, 'error-tracking-sd-activation:shown'],
