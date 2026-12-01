@@ -107,8 +107,12 @@ def saved_repository_connected(team_id: int, repository: str) -> bool:
     return not connected or repository.lower() in connected
 
 
-def repository_discovery_scope(team_id: int, report_id: str, signals: list[SignalData]) -> RepositoryDiscoveryScope:
+def repository_discovery_scope(
+    team_id: int, report_id: str, signals: list[SignalData], checkout: str | None = None
+) -> RepositoryDiscoveryScope:
     sources = {repo for signal in signals if (repo := source_repository_from_signals([signal]))}
+    if checkout:
+        sources.add(checkout.lower())
     sources.update(
         issue.repository
         for issue in source_issues_by_report(team_id=team_id, report_ids=[report_id]).get(report_id, [])
@@ -307,7 +311,7 @@ async def choose_implementation_repository(report: SignalReport, user_id: int, s
     if current is None:
         return False
     expected = RepoSelectionResult.model_validate_json(current.content)
-    if expected.repository or expected.discovery_scope != scope:
+    if current.created_by_id is not None or expected.discovery_scope != scope:
         return False
     candidates = await database_sync_to_async(discovery_candidates, thread_sensitive=False)(report.team_id, scope)
     if not candidates:
@@ -315,7 +319,10 @@ async def choose_implementation_repository(report: SignalReport, user_id: int, s
     chosen = await select_repository_for_team(
         report.team_id,
         user_id,
-        f"Choose the implementation repository for this researched finding.\n\n{report.title}\n\n{report.summary}",
+        f"Choose the implementation repository for this researched finding.\n"
+        f"Provisional target: {expected.repository or 'none'}. Keep it if the evidence supports it. "
+        f"Choose another eligible repository if it owns the change, and explain the evidence.\n\n"
+        f"{report.title}\n\n{report.summary}",
         signal_report_id=str(report.id),
         spend_signal_id=str(report.triggering_signal_id) if report.triggering_signal_id else None,
         candidates=candidates,
@@ -338,6 +345,7 @@ async def choose_implementation_repository(report: SignalReport, user_id: int, s
     ):
         return False
     chosen.discovery_scope = scope
+    chosen.autostart_eligible = expected.autostart_eligible
     return await database_sync_to_async(_store_implementation_selection, thread_sensitive=False)(
         report, current.id, chosen
     )

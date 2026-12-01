@@ -1415,6 +1415,7 @@ async def maybe_autostart_implementation_task(
     billing_exempt_reason: str | None = None,
     repository_autostart_eligible: bool = True,
     discovery_scope: RepositoryDiscoveryScope | None = None,
+    can_run_repository_selector: bool = False,
     implementation_decision: ImplementationDecision | None = None,
     remaining_retries: int = 2,
     dispatch: ImplementationDispatch | None = None,
@@ -1577,7 +1578,8 @@ async def maybe_autostart_implementation_task(
         )
         return AutostartOutcome(status="blocked", reason="Autostart is disabled")
     team_default_priority = Priority(effective_autostart_priority(team_config))
-    if repository:
+    reconsider_target = can_run_repository_selector and discovery_scope is not None
+    if repository and not reconsider_target:
         repository_reachable = await database_sync_to_async(
             ResearchAccessPolicy.repository_available, thread_sensitive=False
         )(team_id, repository, priority=EgressPriority.BATCH)
@@ -1727,7 +1729,7 @@ async def maybe_autostart_implementation_task(
         )
         return AutostartOutcome(status="blocked", reason="Organization is on a free trial")
 
-    if repository is None:
+    if repository is None or reconsider_target:
         if (
             discovery_scope is None
             or not remaining_retries
@@ -1986,6 +1988,7 @@ async def maybe_autostart_from_report_artefacts(
         priority=priority,
         repository_autostart_eligible=repo_selection.autostart_eligible,
         discovery_scope=repo_selection.discovery_scope,
+        can_run_repository_selector=can_run_repository_selector,
         implementation_decision=implementation_decision,
         remaining_retries=remaining_retries,
         dispatch=dispatch,

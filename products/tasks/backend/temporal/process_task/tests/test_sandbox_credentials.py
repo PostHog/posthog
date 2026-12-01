@@ -390,7 +390,12 @@ class TestGitHubSandboxCredential:
 
     @pytest.mark.parametrize(
         "repository,discovery_scope",
-        [(None, []), (None, ["acme/allowed"]), ("explore-science/paper-wizard-frontend", [])],
+        [
+            (None, []),
+            (None, ["acme/allowed"]),
+            ("explore-science/paper-wizard-frontend", []),
+            ("acme/first", ["acme/first", "acme/alternative"]),
+        ],
     )
     def test_read_only_run_re_mints_read_only_token(self, repository, discovery_scope):
         # The team integration is attached to every task, so this periodic refresh would otherwise
@@ -421,7 +426,7 @@ class TestGitHubSandboxCredential:
         ):
             outcome = GitHubSandboxCredential().refresh(sandbox, ctx, MagicMock(repository_integration_id=None))
 
-        resolve_readonly.assert_called_once_with(ctx.team_id, repositories=ctx.repositories or discovery_scope)
+        resolve_readonly.assert_called_once_with(ctx.team_id, repositories=discovery_scope or ctx.repositories)
         resolve_full.assert_not_called()
         assert outcome.refreshed is True
         assert b"ghs_readonly" in sandbox.write_file.call_args.args[1]
