@@ -98,8 +98,8 @@ STRIPE_OAUTH_REFRESH_FAILED_ERROR = (
 )
 
 # Stripe's 403 for an OAuth (Stripe App) token names this scope when the app's granted permissions
-# don't cover the endpoint. The user can't grant it on the token: only an accepted app permission
-# update or a restricted API key gives access.
+# don't cover the endpoint. The user can't add a permission to the app, so a restricted API key is
+# the way to read the table.
 STRIPE_OAUTH_MISSING_SCOPE_PATTERN = "Having the 'read_only' scope"
 STRIPE_OAUTH_MISSING_SCOPE_NEXT_STEP = "Connect Stripe with a restricted API key that has read access instead."
 STRIPE_OAUTH_MISSING_SCOPE_ERROR = (
