@@ -284,26 +284,22 @@ class TestPostHogConnectionForward:
         mock_request.assert_not_called()
 
     @pytest.mark.parametrize(
-        "granted_scopes,caller_scopes,limit_enabled,forwarded_scopes",
+        "granted_scopes,caller_scopes,forwarded_scopes",
         [
-            (["insight:read", "task:write"], ["integration:write"], False, None),
+            (["insight:read", "task:write"], ["integration:write"], None),
+            (["insight:read", "task:write"], ["integration:write", "insight:write"], "insight:read"),
+            (["file_system:read"], ["integration:write", "file_system:write"], "file_system:read"),
             (
                 ["task:read", "task:write", "inbox:read", "inbox:write"],
                 ["integration:write", "task:read", "task:write"],
-                False,
                 "inbox:write task:write",
             ),
             (
                 ["task:read", "task:write", "inbox:read", "inbox:write"],
                 ["integration:write", "inbox:write"],
-                False,
-                None,
+                "inbox:write",
             ),
-            (["file_system:read"], ["integration:write", "file_system:write"], False, "file_system:read"),
-            ([], ["integration:write"], False, None),
-            (["insight:read", "task:write"], ["integration:write", "insight:write"], True, "insight:read"),
-            (["insight:read"], ["integration:write"], True, None),
-            ([], ["integration:write", "insight:read"], True, "insight:read integration:write"),
+            ([], ["integration:write", "insight:read"], "insight:read integration:write"),
         ],
     )
     def test_forward_limits_the_connection_to_the_caller_scopes(
@@ -311,7 +307,6 @@ class TestPostHogConnectionForward:
         client: HttpClient,
         granted_scopes: list[str],
         caller_scopes: list[str],
-        limit_enabled: bool,
         forwarded_scopes: str | None,
     ):
         self.integration.config["granted_scopes"] = granted_scopes
@@ -319,7 +314,6 @@ class TestPostHogConnectionForward:
         client.force_login(self.user)
         with (
             patch("posthog.api.posthog_connection.get_authenticator_scopes", return_value=caller_scopes),
-            patch("posthog.api.posthog_connection.posthoganalytics.feature_enabled", return_value=limit_enabled),
             patch(FORWARD_PATH) as mock_request,
         ):
             mock_request.return_value = _mock_response(200, {"results": []})

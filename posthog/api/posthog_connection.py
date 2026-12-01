@@ -23,7 +23,6 @@ from django.core.cache import cache
 
 import requests
 import structlog
-import posthoganalytics
 from drf_spectacular.utils import OpenApiResponse, extend_schema
 from rest_framework import serializers, status, viewsets
 from rest_framework.decorators import action
@@ -42,7 +41,6 @@ from posthog.auth import (
     is_mcp_request,
 )
 from posthog.clickhouse.query_tagging import tag_queries
-from posthog.exceptions import InsufficientScope
 from posthog.integrations import IntegrationManager, IntegrationNotFound, IntegrationRecord
 from posthog.models.integration import posthog_connect_base_url
 from posthog.oauth_provenance import (
@@ -53,7 +51,7 @@ from posthog.oauth_provenance import (
 )
 from posthog.permissions import DenyWorkloadAccessToken, get_authenticator_scopes
 from posthog.rate_limit import PostHogConnectionForwardThrottle
-from posthog.scopes.checks import scopes_covered_by_legacy_fallback, scopes_held_by_both, scopes_not_covered
+from posthog.scopes.checks import scopes_held_by_both
 
 logger = structlog.get_logger(__name__)
 
@@ -101,33 +99,12 @@ def _connection_access_token(integration: IntegrationRecord) -> str:
     return token
 
 
-# While this flag is on, a scoped caller may use a connection whose grant is broader than its own scopes,
-# because every forwarded request carries CONNECTION_SCOPES_HEADER and the target limits the token to the
-# scopes both sides hold. Turn it on only when every target cell honours the header.
-CONNECTION_SCOPE_LIMIT_FLAG = "posthog-connection-scope-limit"
-
-
 @dataclass(frozen=True, kw_only=True)
 class CallerScopeLimit:
     """What a forwarded request may hold on the target. `scopes` is None when the caller carries the user's
     full authority (a session or a `*` key), and the request is then sent without a limit."""
 
     scopes: list[str] | None
-
-
-def _caller_scope_limit_enabled(request: Request) -> bool:
-    user = request.user
-    organization_id = str(getattr(user, "current_organization_id", "") or "")
-    return bool(
-        posthoganalytics.feature_enabled(
-            CONNECTION_SCOPE_LIMIT_FLAG,
-            str(getattr(user, "distinct_id", "")),
-            groups={"organization": organization_id},
-            group_properties={"organization": {"id": organization_id}},
-            only_evaluate_locally=False,
-            send_feature_flag_events=False,
-        )
-    )
 
 
 def _compact_scopes(scopes: list[str]) -> list[str]:
@@ -152,35 +129,6 @@ def _caller_scope_limit(request: Request, integration: IntegrationRecord) -> Cal
             "Your API key has none of the scopes this PostHog connection was granted, so it cannot use it."
         )
     return CallerScopeLimit(scopes=_compact_scopes(shared))
-
-
-def _enforce_caller_covers_connection_scopes(request: Request, integration: IntegrationRecord) -> None:
-    """A connection acts with the creator's stored grant, which may be broader than the API key making
-    this call. Require that key to itself carry the scopes the connection was granted, so a narrowly
-    scoped (or leaked) key can't wield the connection to exceed its own authority. Session auth and
-    full-access (`*`) keys already carry the user's full authority, so they pass."""
-    caller_scopes = get_authenticator_scopes(getattr(request, "successful_authenticator", None))
-    if caller_scopes is None or "*" in caller_scopes:
-        return
-    granted = set(integration.config.get("granted_scopes") or [])
-    if not granted:
-        # We don't know what this connection can do — `granted_scopes` is only ever populated from the
-        # target's token-response `scope`, which is OPTIONAL per RFC 6749 §5.1. If the target omitted
-        # it, fail closed: a scoped (or leaked) key must not wield a grant whose reach we can't bound.
-        raise PermissionDenied(
-            "This PostHog connection's granted scopes are unknown, so it can only be used with a "
-            "full-access API key or a session. Reconnect it to record its scopes."
-        )
-    missing = set(scopes_not_covered(caller_scopes, granted))
-    # A legacy `task:*` key may use a connection granted the `inbox:*` scopes split off it, as the target accepts it.
-    missing -= set(scopes_covered_by_legacy_fallback(caller_scopes, missing))
-    if missing:
-        missing_scopes = sorted(missing)
-        raise InsufficientScope(
-            missing_scopes,
-            detail="Your API key must carry the scopes this connection was granted to use it. "
-            f"Missing: {', '.join(missing_scopes)}.",
-        )
 
 
 def _validate_target_path(path: str) -> str:
@@ -471,9 +419,6 @@ class PostHogConnectionViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         if request.headers.get(CONNECTION_MARKER_HEADER):
             raise ValidationError("A request forwarded through a PostHog connection cannot be forwarded again.")
         integration = self._get_connection(pk)
-        caller_scopes = get_authenticator_scopes(getattr(request, "successful_authenticator", None))
-        if caller_scopes is not None and "*" not in caller_scopes and not _caller_scope_limit_enabled(request):
-            _enforce_caller_covers_connection_scopes(request, integration)
         return integration, _caller_scope_limit(request, integration)
 
     def _get_connection(self, pk: str | None) -> IntegrationRecord:
