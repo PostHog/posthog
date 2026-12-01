@@ -33,14 +33,15 @@ def slack_message_to_text(msg: dict[str, Any]) -> str:
     # A person's message carries a `rich_text` mirror of `text`. Its rendering differs from
     # `text` only in markup, so the exact dedup below misses it. An app's `rich_text` body
     # holds more than its short fallback `text`, so it is kept.
+    text_words = _words(text) if text else None
     blocks = [
         block
         for block in _as_list(msg.get("blocks"))
         if not (
-            text
+            text_words is not None
             and isinstance(block, dict)
             and block.get("type") == "rich_text"
-            and _words(_render_rich_text(block)) in _words(text)
+            and _words(_render_rich_text(block)) in text_words
         )
     ]
     pieces.extend(_render_blocks(blocks))
@@ -177,11 +178,11 @@ def _render_inline_element(element: dict[str, Any]) -> str:
         case "link":
             return _link(_clean(element.get("url")), escape_slack_mrkdwn(_clean(element.get("text"))))
         case "date":
-            return _clean(element.get("fallback")) or str(element.get("timestamp", ""))
+            return _plain(element.get("fallback")) or _plain(str(element.get("timestamp", "")))
         case "color":
-            return _clean(element.get("value"))
+            return _plain(element.get("value"))
         case _:
-            return _clean(element.get("text"))
+            return _plain(element.get("text"))
 
 
 def _render_table_row(row: Any) -> str:
@@ -190,28 +191,32 @@ def _render_table_row(row: Any) -> str:
         if isinstance(cell, dict) and cell.get("type") == "rich_text":
             cells.append(_render_rich_text(cell).replace("\n", " "))
         elif isinstance(cell, dict):
-            cells.append(escape_slack_mrkdwn(_clean(cell.get("text"))))
+            cells.append(_plain(cell.get("text")))
     return " | ".join(cells)
 
 
 def _render_attachment(attachment: Any) -> list[str]:
-    """A legacy attachment, the pre-Block Kit card format that alerting tools still send."""
+    """A legacy attachment, the pre-Block Kit card format that alerting tools still send.
+
+    Slack parses links and mentions in `pretext`, `text`, a field's `value` and `fallback`, so
+    those stay wire mrkdwn. The author, title, field titles and footer show as typed.
+    """
     if not isinstance(attachment, dict):
         return []
     out = [
         *_non_empty(_clean(attachment.get("pretext"))),
-        *_non_empty(_link(_clean(attachment.get("author_link")), _clean(attachment.get("author_name")))),
-        *_non_empty(_link(_clean(attachment.get("title_link")), _clean(attachment.get("title")))),
+        *_non_empty(_link(_clean(attachment.get("author_link")), _plain(attachment.get("author_name")))),
+        *_non_empty(_link(_clean(attachment.get("title_link")), _plain(attachment.get("title")))),
         *_non_empty(_clean(attachment.get("text"))),
     ]
     for field in _as_list(attachment.get("fields")):
         if not isinstance(field, dict):
             continue
-        title, value = _clean(field.get("title")), _clean(field.get("value"))
+        title, value = _plain(field.get("title")), _clean(field.get("value"))
         out.extend(_non_empty(f"{title}: {value}" if title and value else title or value))
     out.extend(_render_blocks(attachment.get("blocks")))
     out.extend(line for action in _as_list(attachment.get("actions")) for line in _render_element(action))
-    out.extend(_non_empty(_clean(attachment.get("footer"))))
+    out.extend(_non_empty(_plain(attachment.get("footer"))))
     # `fallback` restates the attachment for clients that cannot render it, so it is the
     # content only when the attachment carries nothing else.
     return out or _non_empty(_clean(attachment.get("fallback")))
@@ -220,9 +225,11 @@ def _render_attachment(attachment: Any) -> list[str]:
 def _fallback_text(node: Any) -> list[str]:
     """The text-like values of a block type this renderer does not know, so new types are not lost."""
     if isinstance(node, str):
-        return _non_empty(node.strip())
+        return _non_empty(_plain(node))
     if isinstance(node, list):
         return [line for item in node for line in _fallback_text(item)]
+    if isinstance(node, dict) and node.get("type") in ("mrkdwn", "plain_text"):
+        return _non_empty(_clean_text(node))
     if isinstance(node, dict):
         return [line for key in ("text", "fields", "elements", "title") for line in _fallback_text(node.get(key))]
     return []
@@ -231,18 +238,26 @@ def _fallback_text(node: Any) -> list[str]:
 def _clean_text(value: Any) -> str:
     """The string inside a Block Kit text object, or the value itself when it is already a string.
 
-    A `plain_text` object holds raw characters that Slack shows as typed, so it is escaped like
-    rich text. A `mrkdwn` object is already wire mrkdwn, and its links and mentions are live.
+    Only a `mrkdwn` object is wire mrkdwn, with live links and mentions. A `plain_text` object
+    and a bare string (a legacy action label) hold raw characters that Slack shows as typed.
+    Callers decode the output as wire mrkdwn, so raw text is escaped, or a literal `<!channel>`
+    in it would become a live broadcast.
     """
     if isinstance(value, dict):
-        if value.get("type") == "plain_text":
-            return escape_slack_mrkdwn(_clean(value.get("text")))
+        if value.get("type") == "mrkdwn":
+            return _clean(value.get("text"))
         value = value.get("text")
-    return _clean(value)
+    return _plain(value)
 
 
-_SLACK_LINK = re.compile(r"<[^|>\s]+\|([^>]*)>")
-_MARKDOWN_LINK = re.compile(r"\[([^\]]*)\]\(<?[^)>\s]*>?\)")
+def _plain(value: Any) -> str:
+    return escape_slack_mrkdwn(_clean(value))
+
+
+# Each pattern stops at the next opening delimiter, so a run of unmatched `<` or `[` costs
+# linear time rather than a rescan of the rest of the text from each one.
+_SLACK_LINK = re.compile(r"<[^|<>\s]+\|([^<>]*)>")
+_MARKDOWN_LINK = re.compile(r"\[([^\[\]]*)\]\(<?[^()<>\[\]\s]*>?\)")
 _NON_WORD = re.compile(r"[\W_]+")
 
 
@@ -256,10 +271,16 @@ def _words(text: str) -> str:
     return _NON_WORD.sub("", text).lower()
 
 
+_URL_BREAKERS = re.compile(r"[|\s]")
+
+
 def _link(url: str, label: str) -> str:
-    if url:
-        return f"<{url}|{label}>" if label else f"<{url}>"
-    return label
+    """A `<url|label>` token. The URL is raw, so `<`, `>` and `&` are escaped and `|` and spaces are
+    percent-encoded, or a crafted URL could close the token and open a live mention after it."""
+    if not url:
+        return label
+    url = _URL_BREAKERS.sub(lambda match: f"%{ord(match.group()):02X}", escape_slack_mrkdwn(url))
+    return f"<{url}|{label}>" if label else f"<{url}>"
 
 
 def _clean(value: Any) -> str:

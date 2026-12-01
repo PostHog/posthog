@@ -451,6 +451,34 @@ class TestCollectThreadMessages:
 
         assert result[1].text == "It failed with **403**, see [the PR](<https://example.com/pr/1>).\nservice: web"
 
+    @parameterized.expand(
+        [
+            ("person_not_an_app", {"user": "U_ANDY"}, "<https://example.com/tasks/1|View session> · read this"),
+            (
+                "link_between_the_footer_links",
+                {"bot_id": "B_OTHER"},
+                "<https://example.com/tasks/1|View session> · <https://example.com/x|read this>",
+            ),
+            ("session_link_not_to_a_task", {"bot_id": "B_OTHER"}, "<https://example.com/x|View session> · read this"),
+        ]
+    )
+    def test_context_that_only_looks_like_the_footer_is_kept(self, _name: str, author: dict, context: str) -> None:
+        self._set_thread(
+            [
+                {"user": "U_ANDY", "text": "root"},
+                {
+                    **author,
+                    "text": "",
+                    "blocks": [{"type": "context", "elements": [{"type": "mrkdwn", "text": context}]}],
+                },
+            ]
+        )
+        self.mock_get_user_info.return_value = {"user": {"profile": {"display_name": "andy"}}}
+
+        result = collect_thread_messages(self.slack, self.integration, "C001", "1.234", our_bot_id="B_OUR")
+
+        assert "read this" in result[1].text
+
     def test_registers_rate_limit_retry_handler(self):
         self.slack.client.retry_handlers = []
         self._set_thread([{"user": "U_ANDY", "text": "hi"}])

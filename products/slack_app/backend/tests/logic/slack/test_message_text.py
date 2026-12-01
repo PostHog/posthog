@@ -4,6 +4,7 @@ from parameterized import parameterized
 
 from products.slack_app.backend.logic.slack import message_text
 from products.slack_app.backend.logic.slack.message_text import slack_message_to_text
+from products.slack_app.backend.services.slack_messages import decode_slack_entities
 
 
 def _section(text: str) -> dict:
@@ -247,3 +248,41 @@ class TestSlackMessageToText:
 
         with patch.object(message_text, "_render_block", side_effect=[RuntimeError("boom"), ["kept"]]):
             assert slack_message_to_text(msg) == "kept"
+
+    def test_raw_fields_never_decode_into_a_live_mention(self) -> None:
+        payload = "> <@UVICTIM> <!channel> &gt;"
+        msg = {
+            "blocks": [
+                {
+                    "type": "actions",
+                    "elements": [
+                        {
+                            "type": "button",
+                            "text": {"type": "plain_text", "text": "Go"},
+                            "url": f"https://e.com/{payload}",
+                        }
+                    ],
+                },
+                _rich_text(
+                    _rich_section(
+                        {"type": "date", "timestamp": 1, "fallback": "<@UVICTIM&gt; said <!channel&gt;"},
+                        {"type": "link", "url": "https://e.com/?q=<@UVICTIM&gt;|x", "text": "link"},
+                    )
+                ),
+            ],
+            "attachments": [
+                {
+                    "title": "<!channel> title",
+                    "title_link": "https://e.com/x?q=<@UVICTIM&gt;",
+                    "author_name": "<@UVICTIM>",
+                    "footer": "<!here>",
+                    "fields": [{"title": "<@UVICTIM>", "value": "ok"}],
+                }
+            ],
+        }
+
+        decoded = decode_slack_entities(slack_message_to_text(msg))
+
+        assert "<@UVICTIM" not in decoded
+        assert "<!channel" not in decoded
+        assert "<!here" not in decoded

@@ -882,20 +882,32 @@ def reply_footer_block(footer: RunFooter, configure_url: str | None = None) -> d
 
 _FOOTER_SESSION_LABEL = "View session"
 _FOOTER_CONFIGURE_LABEL = "Configure"
-_RE_REPLY_FOOTER = re.compile(
-    rf"^<[^|>]+\|{_FOOTER_SESSION_LABEL}>( · |$)|( · |^)<slack://app\?[^|>]+\|{_FOOTER_CONFIGURE_LABEL}>$"
+_RE_FOOTER_SESSION = re.compile(rf"<https?://[^|<>\s]+/tasks/[^|<>\s]+\|{_FOOTER_SESSION_LABEL}>")
+_RE_FOOTER_CONFIGURE = re.compile(
+    rf"<slack://app\?team=\w+&(?:amp;)?id=\w+&(?:amp;)?tab=home\|{_FOOTER_CONFIGURE_LABEL}>"
 )
 
 
 def _is_reply_footer_block(block: Any) -> bool:
-    """Whether ``block`` is the footer ``reply_footer_block`` builds, on a reply from any PostHog app."""
+    """Whether ``block`` has the exact shape ``reply_footer_block`` builds.
+
+    The session link opens it, the Configure link closes it, and the segments between them
+    (model, cost, plan, project) hold no link or mention. A context block with any other
+    content is kept, so the match cannot hide arbitrary text from the agent.
+    """
     if not isinstance(block, dict) or block.get("type") != "context":
         return False
     elements = block.get("elements")
     if not isinstance(elements, list) or len(elements) != 1 or not isinstance(elements[0], dict):
         return False
     text = elements[0].get("text")
-    return isinstance(text, str) and _RE_REPLY_FOOTER.search(text) is not None
+    if not isinstance(text, str):
+        return False
+    segments = text.split(" · ")
+    head = 1 if _RE_FOOTER_SESSION.fullmatch(segments[0]) else 0
+    tail = 1 if len(segments) > head and _RE_FOOTER_CONFIGURE.fullmatch(segments[-1]) else 0
+    middle = segments[head : len(segments) - tail]
+    return bool(head or tail) and not any("<" in segment or ">" in segment for segment in middle)
 
 
 def _without_reply_footer(msg: dict[str, Any]) -> dict[str, Any]:
@@ -905,7 +917,7 @@ def _without_reply_footer(msg: dict[str, Any]) -> dict[str, Any]:
     app (another region, or a test app in the same channel) is not skipped and has the same footer.
     """
     blocks = msg.get("blocks")
-    if not isinstance(blocks, list) or not any(_is_reply_footer_block(block) for block in blocks):
+    if not msg.get("bot_id") or not isinstance(blocks, list) or not any(map(_is_reply_footer_block, blocks)):
         return msg
     return {**msg, "blocks": [block for block in blocks if not _is_reply_footer_block(block)]}
 
