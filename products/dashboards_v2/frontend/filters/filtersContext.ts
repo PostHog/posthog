@@ -1,6 +1,7 @@
 import { createContext, useContext } from 'react'
 
 import type { SavedFilter } from '../dashboard/document/dashboardTypes'
+import { type FilterSpec, findFilterType } from './filterSpec'
 import { type TimeRange, timeRangeSchema } from './time/timeRangeSchema'
 import type { FiltersController } from './useFiltersController'
 
@@ -61,7 +62,8 @@ export function filterValue(values: Record<string, unknown>, id: string): unknow
 /** The filters that have a value, in the dashboard's order. A value left over from a removed filter is dropped. */
 export function appliedFilters(filters: SavedFilter[], values: Record<string, unknown>): AppliedFilter[] {
     return filters.flatMap(({ id, type, config }) => {
-        const value = filterValue(values, id)
+        // Documents saved before the id was reserved can hold a filter whose value would be the time range.
+        const value = id === TIME_FILTER_ID ? undefined : filterValue(values, id)
         return value === undefined ? [] : [{ id, type, config, value }]
     })
 }
@@ -86,4 +88,21 @@ export function useTimeFilter():
         onChange: (time) => setTime(filters.onValueChange, time),
         timezone: filters.time.timezone,
     }
+}
+
+/** The values without any saved filter's value that its filter type would reject, such as one from an edited URL. */
+export function validFilterValues(
+    values: Record<string, unknown>,
+    saved: SavedFilter[],
+    types: FilterSpec[]
+): Record<string, unknown> {
+    const valid = { ...values }
+    for (const { id, type } of saved) {
+        const value = filterValue(values, id)
+        const spec = findFilterType(types, type)
+        if (id !== TIME_FILTER_ID && value !== undefined && spec && !spec.valueSchema.safeParse(value).success) {
+            delete valid[id]
+        }
+    }
+    return valid
 }

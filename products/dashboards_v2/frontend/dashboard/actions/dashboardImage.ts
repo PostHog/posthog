@@ -81,21 +81,33 @@ async function capture(root: HTMLElement, type?: `image/${ImageFormat}`, signal?
 }
 
 const TAB_TITLE_HEIGHT = 64
+// Safari's canvas limits, the strictest of the major browsers; past them the image cannot be drawn or encoded.
+const MAX_CANVAS_SIDE = 16384
+const MAX_CANVAS_AREA = 16777216
 const TAB_TITLE_FONT = '600 32px system-ui, sans-serif'
 
 /** Stacks one image per tab into one, each under its tab's title. */
 async function stackTabImages(tabs: { title: string; image: Blob }[], type: `image/${ImageFormat}`): Promise<Blob> {
     const bitmaps = await Promise.all(tabs.map(({ image }) => createImageBitmap(image)))
     const canvas = document.createElement('canvas')
-    canvas.width = Math.max(...bitmaps.map((bitmap) => bitmap.width))
-    canvas.height = bitmaps.reduce((sum, bitmap) => sum + TAB_TITLE_HEIGHT + bitmap.height, 0)
+    const width = Math.max(...bitmaps.map((bitmap) => bitmap.width))
+    const height = bitmaps.reduce((sum, bitmap) => sum + TAB_TITLE_HEIGHT + bitmap.height, 0)
+    const scale = Math.min(
+        1,
+        MAX_CANVAS_SIDE / width,
+        MAX_CANVAS_SIDE / height,
+        Math.sqrt(MAX_CANVAS_AREA / (width * height))
+    )
+    canvas.width = Math.floor(width * scale)
+    canvas.height = Math.floor(height * scale)
     const context = canvas.getContext('2d')
     if (!context) {
         throw new Error('The browser could not draw the image.')
     }
+    context.scale(scale, scale)
     const style = getComputedStyle(document.body)
     context.fillStyle = style.backgroundColor || '#fff'
-    context.fillRect(0, 0, canvas.width, canvas.height)
+    context.fillRect(0, 0, width, height)
     context.font = TAB_TITLE_FONT
     context.textBaseline = 'middle'
     let top = 0

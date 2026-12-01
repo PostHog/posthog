@@ -34,9 +34,12 @@ import {
     type ActiveFilters,
     FilterControlsContext,
     FiltersContext,
+    TIME_FILTER_ID,
     appliedFilters,
+    filterValue,
     pickedTime,
     setTime,
+    validFilterValues,
 } from '../../filters/filtersContext'
 import { TimeRangePicker } from '../../filters/time/TimeRangePicker'
 import type { DropTarget } from '../../grid/drag/dropTargets'
@@ -234,24 +237,39 @@ function DashboardViewContent({ header, surface, ...props }: DashboardViewProps)
         })
     )
     useEffect(() => () => timing.dispose(), [timing])
-    const timezone = controller.filters?.time?.timezone
+    const savedFilters = controller.dashboard.filters
+    const rawFilters = filters
+    // A shared URL can carry any value, so one that doesn't fit its filter's type never reaches a control or panel.
+    const filters = useMemo(
+        () =>
+            rawFilters && {
+                ...rawFilters,
+                values: validFilterValues(rawFilters.values, savedFilters ?? [], rawFilters.types),
+            },
+        [rawFilters, savedFilters]
+    )
+    const timezone = filters?.time?.timezone
     const panelHost = useMemo(() => ({ refresh: refresh.count, timing, timezone }), [refresh.count, timing, timezone])
 
     const { activeTab, can, history } = state
-    const savedFilters = controller.dashboard.filters
-    const filterValues = controller.filters?.values
-    const filtersOn = !!controller.filters && controller.filters.types.length > 0 && !!controller.dashboard.allowFilters
-    const timeOptions = controller.filters?.time
+    const filterValues = filters?.values
+    const filtersOn = !!filters && filters.types.length > 0 && !!controller.dashboard.allowFilters
+    const timeOptions = filters?.time
     const applied = useMemo(
         () => (filtersOn && filterValues ? appliedFilters(savedFilters ?? [], filterValues) : []),
         [filtersOn, savedFilters, filterValues]
     )
-    const picked = timeOptions && filterValues ? pickedTime(filterValues) : undefined
+    const rawTime = timeOptions && filterValues ? filterValue(filterValues, TIME_FILTER_ID) : undefined
+    // Parsing makes a new object, so the range is kept while its value is, or every chart would rerender.
+    const picked = useMemo(() => pickedTime({ [TIME_FILTER_ID]: rawTime }), [rawTime])
     const time = picked ?? controller.dashboard.time
-    const onValueChange = controller.filters?.onValueChange
+    const onValueChange = filters?.onValueChange
     const filterControls = useMemo(
-        () => ({ filters: filtersOn || timeOptions ? controller.filters : undefined, saved: savedFilters }),
-        [filtersOn, timeOptions, controller.filters, savedFilters]
+        () => ({
+            filters: filtersOn || timeOptions ? filters : undefined,
+            saved: filtersOn ? savedFilters : undefined,
+        }),
+        [filtersOn, timeOptions, filters, savedFilters]
     )
     const activeFilters = useMemo<ActiveFilters>(() => ({ time, filters: applied }), [time, applied])
     const tiles = useMemo(
@@ -299,7 +317,7 @@ function DashboardViewContent({ header, surface, ...props }: DashboardViewProps)
                                         )}
                                     >
                                         {header}
-                                        {(filtersOn || timeOptions) && controller.filters && (
+                                        {(filtersOn || timeOptions) && filters && (
                                             <div className="flex items-start gap-2">
                                                 {timeOptions && (
                                                     <TimeRangePicker
@@ -317,12 +335,12 @@ function DashboardViewContent({ header, surface, ...props }: DashboardViewProps)
                                                     />
                                                 )}
                                                 <div className="min-w-0 flex-1">
-                                                    {filtersOn && controller.filters && (
+                                                    {filtersOn && filters && (
                                                         <FilterBar
                                                             filters={savedFilters ?? []}
-                                                            types={controller.filters.types}
-                                                            values={controller.filters.values}
-                                                            onValueChange={controller.filters.onValueChange}
+                                                            types={filters.types}
+                                                            values={filters.values}
+                                                            onValueChange={filters.onValueChange}
                                                             onAdd={
                                                                 can('addFilter')
                                                                     ? (filter) =>

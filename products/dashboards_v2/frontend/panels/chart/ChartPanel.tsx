@@ -188,13 +188,13 @@ function ChartData({
     const ErrorState = viz.Error ?? states?.Error ?? DefaultError
     const isEmpty = viz.isEmpty ?? states?.isEmpty ?? hasNoValues
     const controls = useContext(FilterControlsContext)
-    // A chart with its own range ignores the surrounding one, so a drag across it must not change that range.
+    // A chart with its own range, or one that ignores time, ignores the surrounding one, so a drag across it must not change that range.
     const vizControls = useMemo(
         () =>
-            chartTimeOverride(panel.config) && controls.filters
+            (chartTimeOverride(panel.config) || ignoresTime) && controls.filters
                 ? { ...controls, filters: { ...controls.filters, time: undefined } }
                 : controls,
-        [controls, panel.config]
+        [controls, panel.config, ignoresTime]
     )
     // Charts draw on a canvas and only report what was clicked, so the menu opens where the pointer last went down.
     const pointer = useRef({ x: 0, y: 0, modified: false })
