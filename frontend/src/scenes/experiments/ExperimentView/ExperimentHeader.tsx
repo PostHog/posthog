@@ -1,9 +1,8 @@
 import { useValues } from 'kea'
 
+import { ExperimentImplementationDetails } from 'products/experiments/frontend/components/ExperimentImplementationDetails'
+import { WebExperimentImplementationDetails } from 'products/experiments/frontend/components/WebExperimentImplementationDetails'
 import { experimentLogic } from 'products/experiments/frontend/experimentLogic'
-
-import { ExperimentImplementationDetails } from '../ExperimentImplementationDetails'
-import { WebExperimentImplementationDetails } from '../WebExperimentImplementationDetails'
 
 export function ExperimentHeader(): JSX.Element {
     const { experiment, isExperimentLaunched } = useValues(experimentLogic)
