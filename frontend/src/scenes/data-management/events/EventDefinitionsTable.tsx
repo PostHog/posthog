@@ -154,33 +154,35 @@ export function EventDefinitionsTable(): JSX.Element {
                     forceIcon: <IconApps />,
                 }}
             />
-            <LemonBanner type="info">
-                Looking for{' '}
-                {filters.event_type === 'event_custom'
-                    ? 'custom '
-                    : filters.event_type === 'event_posthog'
-                      ? 'PostHog '
-                      : ''}
-                event usage statistics?{' '}
-                <Link
-                    to={urls.insightNewHogQL({
-                        query:
-                            'SELECT event, count()\n' +
-                            'FROM events\n' +
-                            'WHERE {filters}\n' +
-                            (filters.event_type === 'event_custom'
-                                ? "AND event NOT LIKE '$%'\n"
-                                : filters.event_type === 'event_posthog'
-                                  ? "AND event LIKE '$%'\n"
-                                  : '') +
-                            'GROUP BY event\n' +
-                            'ORDER BY count() DESC',
-                        filters: { dateRange: { date_from: '-24h' } },
-                    })}
-                >
-                    Query with SQL
-                </Link>
-            </LemonBanner>
+            {!showQueryUsage && (
+                <LemonBanner type="info">
+                    Looking for{' '}
+                    {filters.event_type === 'event_custom'
+                        ? 'custom '
+                        : filters.event_type === 'event_posthog'
+                          ? 'PostHog '
+                          : ''}
+                    event usage statistics?{' '}
+                    <Link
+                        to={urls.insightNewHogQL({
+                            query:
+                                'SELECT event, count()\n' +
+                                'FROM events\n' +
+                                'WHERE {filters}\n' +
+                                (filters.event_type === 'event_custom'
+                                    ? "AND event NOT LIKE '$%'\n"
+                                    : filters.event_type === 'event_posthog'
+                                      ? "AND event LIKE '$%'\n"
+                                      : '') +
+                                'GROUP BY event\n' +
+                                'ORDER BY count() DESC',
+                            filters: { dateRange: { date_from: '-24h' } },
+                        })}
+                    >
+                        Query with SQL
+                    </Link>
+                </LemonBanner>
+            )}
 
             <div className={cn('flex flex-wrap justify-between items-center gap-2')}>
                 <LemonInput
