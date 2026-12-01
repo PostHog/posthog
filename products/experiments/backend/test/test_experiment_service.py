@@ -24,6 +24,7 @@ from rest_framework.test import APIRequestFactory
 
 from posthog.schema import EventsNode, ExperimentMetric
 
+from posthog.api.file_system.deletion import undo_delete
 from posthog.constants import AvailableFeature
 from posthog.event_usage import EventSource
 from posthog.exceptions import (
@@ -43,14 +44,14 @@ from products.cohorts.backend.models.cohort import Cohort
 from products.event_definitions.backend.models.event_definition import EventDefinition
 from products.experiments.backend.experiment_service import (
     ExperimentService,
-    ExperimentVersionConflict,
     _deprecated_fields_in_request,
     _deprecated_parameters_keys_in_request,
     _merge_metric_arrays,
     _merge_saved_metric_links,
     _resolve_scalar_updates,
 )
-from products.experiments.backend.hogql_queries.exposure_query_logic import EXPERIMENT_EXPOSURE_EVENT_CUTOFF
+from products.experiments.backend.facade.contracts import ExperimentVersionConflict
+from products.experiments.backend.facade.launch_signals import connect_experiment_launched, experiment_launched
 from products.experiments.backend.metric_calculation.config import get_metric_calculation_config
 from products.experiments.backend.metric_calculation.results import _recalc_fingerprint
 from products.experiments.backend.metric_resolution import METRIC_BUILDERS
@@ -71,7 +72,11 @@ from products.experiments.backend.models.experiment import (
     ExperimentToSavedMetric,
 )
 from products.experiments.backend.models.team_experiments_config import TeamExperimentsConfig
-from products.experiments.backend.test.utils import patch_calculation_key_version, patch_exposure_event_flag
+from products.experiments.backend.test.utils import (
+    EXPERIMENT_EXPOSURE_EVENT_CUTOFF,
+    override_exposure_event_cutoff,
+    patch_calculation_key_version,
+)
 from products.experiments.backend.timeseries_backfill import backfill_experiment_timeseries
 from products.feature_flags.backend.facade.api import set_flag_active, update_flag
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
@@ -355,8 +360,24 @@ class TestExperimentService(APIBaseTest):
 
         assert experiment.running_time_calculation == {"minimum_detectable_effect": 10}
 
-    def test_minimum_detectable_effect_keeps_provided_value(self):
-        self._set_default_minimum_detectable_effect(10)
+    @parameterized.expand(
+        [
+            ("running_time_calculation", 10, {"minimum_detectable_effect": 5}, None, 5),
+            ("running_time_calculation_before_parameters", 10, {"minimum_detectable_effect": 5}, 7, 5),
+            ("parameters_before_team_default", 10, None, 7, 7),
+            ("parameters_without_team_default", None, None, 7, 7),
+            ("team_default_when_parameters_not_positive", 10, None, 0, 10),
+        ]
+    )
+    def test_minimum_detectable_effect_keeps_provided_value(
+        self,
+        _name: str,
+        team_effect: int | None,
+        running_time_calculation: dict[str, Any] | None,
+        parameters_effect: int | None,
+        expected: float,
+    ):
+        self._set_default_minimum_detectable_effect(team_effect)
 
         self._create_flag(key="mde-provided")
         service = self._service()
@@ -364,10 +385,11 @@ class TestExperimentService(APIBaseTest):
         experiment = service.create_experiment(
             name="MDE Provided",
             feature_flag_key="mde-provided",
-            running_time_calculation={"minimum_detectable_effect": 5},
+            parameters=None if parameters_effect is None else {"minimum_detectable_effect": parameters_effect},
+            running_time_calculation=running_time_calculation,
         )
 
-        assert experiment.running_time_calculation == {"minimum_detectable_effect": 5}
+        assert experiment.running_time_calculation == {"minimum_detectable_effect": expected}
 
     def test_minimum_detectable_effect_not_stored_without_team_default(self):
         self._set_default_minimum_detectable_effect(None)
@@ -1825,7 +1847,7 @@ class TestExperimentService(APIBaseTest):
             experiment,
             {
                 "name": "Same Key OK",
-                "get_feature_flag_key": experiment.feature_flag.key,
+                "feature_flag_key": experiment.feature_flag.key,
             },
         )
 
@@ -1853,7 +1875,7 @@ class TestExperimentService(APIBaseTest):
             service.update_experiment(
                 experiment,
                 {
-                    "get_feature_flag_key": "different-key",
+                    "feature_flag_key": "different-key",
                 },
             )
 
@@ -1922,7 +1944,7 @@ class TestExperimentService(APIBaseTest):
         service.update_experiment(experiment, {"start_date": timezone.now()})
 
         with self.assertRaises(ValidationError) as ctx:
-            service.update_experiment(experiment, {"holdout": holdout})
+            service.update_experiment(experiment, {"holdout_id": holdout.id})
 
         assert "Can't update holdout" in str(ctx.exception)
 
@@ -2793,7 +2815,7 @@ class TestExperimentService(APIBaseTest):
         experiment = self._create_draft_experiment()
         service = self._service()
 
-        service.update_experiment(experiment, {"holdout": holdout})
+        service.update_experiment(experiment, {"holdout_id": holdout.id})
 
         experiment.feature_flag.refresh_from_db()
         assert experiment.feature_flag.filters["holdout"] == {"id": holdout.id, "exclusion_percentage": 10}
@@ -3615,6 +3637,103 @@ class TestExperimentService(APIBaseTest):
 
         assert "not archived" in str(ctx.exception)
 
+    @parameterized.expand(
+        [
+            ("unarchive", "unarchive", "metric", False, True),
+            ("unarchive_by_patch_with_id_as_text", "unarchive_by_patch", "exposure_criteria", True, True),
+            ("restore_by_patch", "restore_by_patch", "shared_metric", False, True),
+            ("restore_from_file_system", "restore_from_file_system", "metric", False, True),
+            ("restore_archived_from_file_system", "restore_archived_from_file_system", "metric", False, True),
+            ("unarchive_by_patch_adding_the_cohort_to_a_metric", "unarchive_by_patch", "patched_metric", False, True),
+            ("unarchive_by_patch_linking_a_shared_metric", "unarchive_by_patch", "patched_shared_metric", False, True),
+            ("launch", "launch", "metric", False, True),
+            ("launch_by_patch", "launch_by_patch", "secondary_metric", False, True),
+            ("live_cohort", "unarchive", "metric", False, False),
+        ]
+    )
+    def test_refuses_to_bring_back_or_launch_an_experiment_on_a_deleted_cohort(
+        self, _name: str, path: str, place: str, id_as_text: bool, cohort_deleted: bool
+    ) -> None:
+        cohort = Cohort.objects.create(team=self.team, name="Retired cohort")
+        cohort_filter = {"key": "id", "type": "cohort", "value": str(cohort.id) if id_as_text else cohort.id}
+        metric = {
+            **self._DEFAULT_METRIC,
+            "source": {"kind": "EventsNode", "event": "$pageview", "properties": [cohort_filter]},
+        }
+        kwargs_by_place: dict[str, dict[str, Any]] = {
+            "metric": {"metrics": [metric]},
+            "secondary_metric": {"metrics_secondary": [{**metric, "uuid": "m2"}]},
+            "exposure_criteria": {
+                "exposure_criteria": {
+                    "exposure_config": {
+                        "kind": "ExperimentEventExposureConfig",
+                        "event": "$pageview",
+                        "properties": [cohort_filter],
+                    }
+                }
+            },
+            "shared_metric": {},
+            "patched_metric": {},
+            "patched_shared_metric": {},
+        }
+        kwargs = kwargs_by_place[place]
+        create = self._create_launchable_experiment if path.startswith("launch") else self._create_ended_experiment
+        experiment = create(name="Retired cohort test", feature_flag_key="retired-cohort-flag", **kwargs)
+        patch_by_place: dict[str, dict[str, Any]] = {"patched_metric": {"metrics": [metric]}}
+        if place.endswith("shared_metric"):
+            saved_metric = ExperimentSavedMetric.objects.create(team=self.team, name="Shared", query=metric)
+            link = {"id": saved_metric.id, "metadata": {"type": "primary"}}
+            if place == "shared_metric":
+                ExperimentToSavedMetric.objects.create(
+                    experiment=experiment, saved_metric=saved_metric, metadata=link["metadata"]
+                )
+            patch_by_place["patched_shared_metric"] = {"saved_metrics_ids": [link]}
+        service = self._service()
+        if path.startswith("unarchive") or path == "restore_archived_from_file_system":
+            service.archive_experiment(experiment)
+        if path.startswith("restore"):
+            Experiment.objects.filter(pk=experiment.pk).update(deleted=True)
+            experiment.refresh_from_db()
+        Cohort.objects.filter(pk=cohort.pk).update(deleted=cohort_deleted)
+        before = (experiment.archived, experiment.deleted, experiment.start_date)
+
+        def restore_from_file_system() -> None:
+            undo_delete(
+                type_string="experiment",
+                ref=str(experiment.id),
+                user=self.user,
+                team=self.team,
+                organization=self.organization,
+            )
+
+        call = {
+            "unarchive": lambda: service.unarchive_experiment(experiment),
+            "unarchive_by_patch": lambda: service.update_experiment(
+                experiment, {"archived": False, **patch_by_place.get(place, {})}
+            ),
+            "restore_by_patch": lambda: service.update_experiment(experiment, {"deleted": False}),
+            "restore_from_file_system": restore_from_file_system,
+            "restore_archived_from_file_system": restore_from_file_system,
+            "launch": lambda: service.launch_experiment(experiment),
+            "launch_by_patch": lambda: service.update_experiment(experiment, {"start_date": timezone.now()}),
+        }[path]
+
+        if not cohort_deleted or path == "restore_archived_from_file_system":
+            call()
+            experiment.refresh_from_db()
+            assert (experiment.archived, experiment.deleted) == (path == "restore_archived_from_file_system", False)
+            return
+        with self.assertRaises(ValidationError) as ctx:
+            call()
+
+        action = {"unarchive": "unarchiving", "restore": "restoring", "launch": "launching"}[path.split("_")[0]]
+        assert ctx.exception.detail == [
+            f"This experiment filters on deleted or missing cohorts: ID {cohort.id}. Restore them, or remove them from "
+            f"the exposure criteria and metrics, before {action} the experiment."
+        ]
+        experiment.refresh_from_db()
+        assert (experiment.archived, experiment.deleted, experiment.start_date) == before
+
     # ------------------------------------------------------------------
     # End
     # ------------------------------------------------------------------
@@ -4221,6 +4340,36 @@ class TestExperimentService(APIBaseTest):
             )
             for event in launched
         ] == expected
+
+    @parameterized.expand(
+        [
+            ("launch_endpoint", lambda service, experiment: service.launch_experiment(experiment)),
+            (
+                "update_sets_start_date_on_draft",
+                lambda service, experiment: service.update_experiment(
+                    experiment, {"start_date": timezone.now()}, event_source=EventSource.API
+                ),
+            ),
+        ]
+    )
+    def test_launch_notifies_experiment_launched_receivers(self, _name, act):
+        # Other products start work when an experiment launches, through this signal. CI skips their tests on a
+        # change inside this product alone, so this test fails when a launch path stops sending the signal.
+        received: list[tuple[int, int]] = []
+
+        def receiver(*, team_id: int, experiment_id: int, **kwargs: object) -> None:
+            received.append((team_id, experiment_id))
+
+        connect_experiment_launched(receiver, dispatch_uid="test_launch_notifies_experiment_launched_receivers")
+        self.addCleanup(
+            experiment_launched.disconnect, dispatch_uid="test_launch_notifies_experiment_launched_receivers"
+        )
+        experiment = self._create_launchable_experiment(name="Signal", feature_flag_key="signal-flag")
+
+        with self.captureOnCommitCallbacks(execute=True):
+            act(self._service(), experiment)
+
+        assert received == [(self.team.id, experiment.id)]
 
     @parameterized.expand(
         [
@@ -5521,10 +5670,10 @@ class TestExperimentService(APIBaseTest):
 
     @parameterized.expand(
         [
-            # (name, flag enabled for team, start_date offset from cutoff in days, custom exposure event, expected events)
+            # (name, cutoff set, start_date offset from cutoff in days, custom exposure event, expected events)
             ("before_cutoff", True, -7, None, ["$feature_flag_called", "$experiment_exposure"]),
             ("after_cutoff", True, 7, None, ["$experiment_exposure"]),
-            ("after_cutoff_flag_disabled", False, 7, None, ["$feature_flag_called", "$experiment_exposure"]),
+            ("after_cutoff_without_cutoff_set", False, 7, None, ["$feature_flag_called", "$experiment_exposure"]),
             (
                 "custom_flag_called_after_cutoff",
                 True,
@@ -5537,7 +5686,7 @@ class TestExperimentService(APIBaseTest):
     def test_create_exposure_cohort_uses_resolved_exposure_event(
         self,
         name: str,
-        flag_enabled: bool,
+        cutoff_set: bool,
         start_offset_days: int,
         custom_exposure_event: str | None,
         expected_events: list[str],
@@ -5561,7 +5710,7 @@ class TestExperimentService(APIBaseTest):
             ),
         )
 
-        with patch_exposure_event_flag(enabled=flag_enabled):
+        with override_exposure_event_cutoff(enabled=cutoff_set):
             cohort = service.create_exposure_cohort(experiment)
 
         assert cohort.filters is not None
@@ -5988,23 +6137,6 @@ class TestExperimentService(APIBaseTest):
 
         assert set(queryset.values_list("name", flat=True)) == {"Visible"}
 
-    def test_filter_experiments_queryset_includes_deleted_on_restore_update(self) -> None:
-        service = self._service()
-        experiment = service.create_experiment(name="Restore Me", feature_flag_key="restore-me", deleted=True)
-
-        default_queryset = service.filter_experiments_queryset(
-            Experiment.objects.filter(team=self.team),
-            action="update",
-        )
-        restore_queryset = service.filter_experiments_queryset(
-            Experiment.objects.filter(team=self.team),
-            action="update",
-            request_data={"deleted": "false"},
-        )
-
-        assert experiment.id not in default_queryset.values_list("id", flat=True)
-        assert experiment.id in restore_queryset.values_list("id", flat=True)
-
     @parameterized.expand(
         [
             ("draft", {"status": "draft"}, {"Draft"}),
@@ -6238,11 +6370,11 @@ class TestExperimentService(APIBaseTest):
         service = self._service()
         result = service.get_velocity_stats()
 
-        assert result["launched_last_30d"] == 0
-        assert result["launched_previous_30d"] == 0
-        assert result["percent_change"] == 0.0
-        assert result["active_experiments"] == 0
-        assert result["completed_last_30d"] == 0
+        assert result.launched_last_30d == 0
+        assert result.launched_previous_30d == 0
+        assert result.percent_change == 0.0
+        assert result.active_experiments == 0
+        assert result.completed_last_30d == 0
 
     def test_get_velocity_stats_with_experiments(self):
         service = self._service()
@@ -6263,11 +6395,16 @@ class TestExperimentService(APIBaseTest):
             end_date=now - timedelta(days=3),
         )
 
-        result = service.get_velocity_stats()
+        # Read through the API, so the test also covers how the stats endpoint renders the service result.
+        response = self.client.get(f"/api/projects/{self.team.id}/experiments/stats/")
 
-        assert result["launched_last_30d"] == 2
-        assert result["active_experiments"] == 1
-        assert result["completed_last_30d"] == 1
+        assert response.json() == {
+            "launched_last_30d": 2,
+            "launched_previous_30d": 0,
+            "percent_change": 100.0,
+            "active_experiments": 1,
+            "completed_last_30d": 1,
+        }
 
     def test_get_velocity_stats_percent_change(self):
         service = self._service()
@@ -6291,10 +6428,10 @@ class TestExperimentService(APIBaseTest):
 
         result = service.get_velocity_stats()
 
-        assert result["launched_last_30d"] == 1
-        assert result["launched_previous_30d"] == 3
+        assert result.launched_last_30d == 1
+        assert result.launched_previous_30d == 3
         expected_change = round(((1 - 3) / 3) * 100, 1)
-        assert result["percent_change"] == expected_change
+        assert result.percent_change == expected_change
 
     # ------------------------------------------------------------------
     # Legacy metrics update restrictions

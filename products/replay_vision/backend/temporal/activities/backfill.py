@@ -23,6 +23,8 @@ from posthog.sync import database_sync_to_async
 from posthog.temporal.common.client import async_connect
 from posthog.temporal.session_replay.rasterize_recording.activities.stuck_counter import read_stuck_session_ids
 
+from products.replay_vision.backend.capacity import backfill_dispatch_budget, count_in_flight, count_in_flight_rows
+from products.replay_vision.backend.core.constants import build_apply_scanner_workflow_id
 from products.replay_vision.backend.enqueue_claims import claim_enqueue_slot_prefix
 from products.replay_vision.backend.models.replay_observation import ObservationStatus, ReplayObservation
 from products.replay_vision.backend.models.replay_scanner import apply_experiment_targeting
@@ -41,10 +43,6 @@ from products.replay_vision.backend.queries.scanner_candidate_query import (
 from products.replay_vision.backend.queries.variant_sampling import variant_sampling_plan_for_scope
 from products.replay_vision.backend.quota import compute_scanner_budget, quota_state
 from products.replay_vision.backend.scope.load import scope_for
-from products.replay_vision.backend.temporal.activities.count_in_flight_applies import (
-    count_in_flight,
-    count_in_flight_rows,
-)
 from products.replay_vision.backend.temporal.backfill_types import (
     AdvanceBackfillCursorInputs,
     AdvanceBackfillCursorOutput,
@@ -60,8 +58,6 @@ from products.replay_vision.backend.temporal.constants import (
     BACKFILL_SCHEDULE_TYPE,
     FIND_BACKFILL_CANDIDATES_TIMEOUT,
     REAP_BACKFILL_SCHEDULES_HEARTBEAT_TIMEOUT,
-    backfill_dispatch_budget,
-    build_apply_scanner_workflow_id,
 )
 from products.replay_vision.backend.temporal.decorators import track_activity
 from products.replay_vision.backend.temporal.metrics import record_backfill_tick_outcome
@@ -130,7 +126,7 @@ def prepare_backfill_tick_activity(inputs: BackfillTickInputs) -> PrepareBackfil
         return PrepareBackfillTickOutput(action=BackfillTickAction.SKIP)
 
     in_flight = count_in_flight(inputs.team_id, backfill.scanner_id, backfill_id=backfill.id)
-    budget = backfill_dispatch_budget(in_flight["scanner"], in_flight["team"], in_flight["backfill"])
+    budget = backfill_dispatch_budget(in_flight)
     # Never dispatch more children than the quota can pay for: a child declined at create still advances
     # the cursor past its session. Concurrent spenders can still shrink headroom between this check and
     # creation; that residual loss is bounded by one batch and accepted.
@@ -154,7 +150,7 @@ def prepare_backfill_tick_activity(inputs: BackfillTickInputs) -> PrepareBackfil
 def find_backfill_candidates_activity(inputs: FindBackfillCandidatesInputs) -> FindBackfillCandidatesOutput:
     backfill = (
         ReplayScannerBackfill.objects.for_team(inputs.team_id)
-        .select_related("team", "created_by")
+        .select_related("scanner__team", "created_by")
         .filter(pk=inputs.backfill_id)
         .first()
     )
@@ -163,7 +159,7 @@ def find_backfill_candidates_activity(inputs: FindBackfillCandidatesInputs) -> F
 
     rows = count_in_flight_rows(inputs.team_id, backfill.scanner_id, backfill.id)
     capacity = count_in_flight(inputs.team_id, backfill.scanner_id, backfill.id, rows=rows)
-    if backfill_dispatch_budget(capacity["scanner"], capacity["team"], capacity["backfill"]) <= 0:
+    if backfill_dispatch_budget(capacity) <= 0:
         # Headroom vanished since the prepare gate; skip the enumeration rather than run the tick's
         # most expensive query only to have every candidate refused by the claim below. Checked
         # against the same caps the claim enforces, sub-cap included, so it can actually fire.
@@ -202,8 +198,10 @@ def find_backfill_candidates_activity(inputs: FindBackfillCandidatesInputs) -> F
     # Live exposure counts against the frozen scope, matching the sweep: the same salted hash plus
     # the same rates keep sampling decisions stable between a live sweep and a backfill of the
     # same range.
+    # The row's own team is the project's main environment, but the recordings belong to the scanner's.
+    team = backfill.scanner.team
     variant_plan = variant_sampling_plan_for_scope(
-        backfill.team,
+        team,
         scope=snapshot_scope,
         scanner_config=snapshot.scanner_config,
         sampling_rate=snapshot.sampling_rate,
@@ -211,7 +209,7 @@ def find_backfill_candidates_activity(inputs: FindBackfillCandidatesInputs) -> F
         scanner_id=str(backfill.scanner_id),
     )
     candidate_query = WindowedCandidateQuery(
-        team=backfill.team,
+        team=team,
         query=query,
         # The exposure filter's access check runs as whoever launched the backfill.
         user=backfill.created_by,
@@ -260,7 +258,7 @@ def find_backfill_candidates_activity(inputs: FindBackfillCandidatesInputs) -> F
     unobserved = [c for c in candidates if c.session_id not in succeeded_at]
     # After the Postgres filter, so the scan covers only ids that could still be dispatched.
     excluded = excluded_sessions.excluded_session_ids(
-        team=backfill.team,
+        team=team,
         candidate_query=candidate_query,
         candidates=unobserved,
         query_type=BACKFILL_EXCLUDED_SESSIONS_QUERY_TYPE,
@@ -288,10 +286,10 @@ def find_backfill_candidates_activity(inputs: FindBackfillCandidatesInputs) -> F
         team_id=inputs.team_id,
         scanner_id=backfill.scanner_id,
         workflow_ids=[build_apply_scanner_workflow_id(backfill.scanner_id, c.session_id) for c in dispatchable],
-        team_in_flight_rows=rows["team"],
-        scanner_in_flight_rows=rows["scanner"],
+        team_in_flight_rows=rows.team,
+        scanner_in_flight_rows=rows.scanner,
         backfill_id=backfill.id,
-        backfill_in_flight_rows=rows["backfill"],
+        backfill_in_flight_rows=rows.backfill,
         scheduled=True,
     )
 
@@ -313,6 +311,7 @@ def find_backfill_candidates_activity(inputs: FindBackfillCandidatesInputs) -> F
     skipped = sum(1 for c in candidates[:walked_through] if c.session_id in overtaken)
 
     return FindBackfillCandidatesOutput(
+        scanner_team_id=team.id,
         variant_sampling_rates=variant_plan.rates if variant_plan is not None else None,
         started_from_cursor_end_time=backfill.cursor_end_time,
         started_from_cursor_session_id=backfill.cursor_session_id,
@@ -385,7 +384,8 @@ def _active_backfills_by_id() -> dict[UUID, tuple[int, UUID, str]]:
         rows = list(
             ReplayScannerBackfill.objects.unscoped()
             .filter(status__in=ACTIVE_BACKFILL_STATUSES)
-            .values_list("id", "team_id", "scanner_id", "status")
+            # The row's own team is the project's main environment, but the schedule reads the scanner's.
+            .values_list("id", "scanner__team_id", "scanner_id", "status")
         )
     return {row_id: (team_id, scanner_id, row_status) for row_id, team_id, scanner_id, row_status in rows}
 

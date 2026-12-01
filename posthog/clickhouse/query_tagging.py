@@ -474,6 +474,8 @@ class QueryTags(BaseModel):
 
     http_referer: Optional[str] = None
     http_request_id: Optional[uuid.UUID] = None
+    # The caller's W3C trace context, so a query_log row joins to the trace of the request that sent it.
+    traceparent: Optional[str] = None
     http_user_agent: Optional[str] = None
 
     # frontend UI context (from QueryLogTags)
@@ -506,6 +508,17 @@ class QueryTags(BaseModel):
     # gate refused it with. A live read is otherwise indistinguishable from a precompute miss.
     # Web-only, so it carries the product prefix the shared fields above do not need.
     web_analytics_precompute_ineligible_reason: Optional[str] = None
+    # Why a web analytics read that tried the dimensional tables fell back: a `DimensionalIneligibleReason` value.
+    web_analytics_dimensional_ineligible_reason: Optional[str] = None
+    web_analytics_dimensional_top_k: Optional[str] = None
+    # True when a live web analytics read restricted its sessions side to the sessions the events side matched, and
+    # False when the restriction flag is on but the preflight declined, so query_log can compare the two.
+    web_analytics_sessions_restricted: Optional[bool] = None
+    # The session counts and wall time of the preflight that decided `web_analytics_sessions_restricted`, set on
+    # restricted and declined reads alike, so query_log can relate the speed-up to the share of sessions matched.
+    web_analytics_session_restriction_matching_sessions: Optional[int] = None
+    web_analytics_session_restriction_sessions_in_range: Optional[int] = None
+    web_analytics_session_restriction_preflight_ms: Optional[int] = None
     entity_math: Optional[list[str]] = None
 
     # replays
@@ -605,6 +618,9 @@ class QueryTags(BaseModel):
     # Structural hash of the HogQL AST with literals stripped (posthog/hogql/cost/fingerprint.py), so
     # query_log can group actual cost by plan shape and join it to the estimate recorded below.
     plan_fingerprint: Optional[str] = None
+    # Hash of the tables, day-rounded events time range and event names a HogQL query reads
+    # (posthog/hogql/cost/read_signature.py), so query_log can show which queries repeat a read.
+    read_signature: Optional[str] = None
     # Set by the HogQL cost planner before execution and compared against read_rows / read_bytes in
     # query_log to calibrate it. None until the estimator runs.
     estimated_rows: Optional[int] = None
@@ -986,6 +1002,8 @@ _SOURCE_SKIP_PREFIXES: tuple[str, ...] = (
     os.path.join(_PROJECT_ROOT, "posthog", "clickhouse", "client") + os.sep,
     _THIS_FILE,
     os.path.join(_PROJECT_ROOT, "posthog", "hogql", "query.py"),
+    os.path.join(_PROJECT_ROOT, "posthog", "hogql_client") + os.sep,
+    os.path.join(_PROJECT_ROOT, "posthog", "hogql_service") + os.sep,
     os.path.join(_PROJECT_ROOT, "posthog", "hogql_queries", "insights", "paginators.py"),
     os.path.join(_PROJECT_ROOT, "posthog", "queries", "insight.py"),
     os.path.join(_PROJECT_ROOT, "posthog", "utils.py"),

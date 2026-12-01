@@ -1036,19 +1036,17 @@ export function SourceFormComponent({
                         </LemonBanner>
                     )
                 ) : (
-                    availableSources[sourceConfig.name].fields
-                        .filter((field) => !(isDirectQuerySource && field.type === 'ssh-tunnel'))
-                        .map((field) =>
-                            sourceFieldToElement(
-                                field,
-                                sourceConfig,
-                                jobInputs?.[field.name],
-                                isUpdateMode,
-                                setSourceConnectionDetailsValue,
-                                oauthRedirectUrl,
-                                lockedValues
-                            )
+                    availableSources[sourceConfig.name].fields.map((field) =>
+                        sourceFieldToElement(
+                            field,
+                            sourceConfig,
+                            jobInputs?.[field.name],
+                            isUpdateMode,
+                            setSourceConnectionDetailsValue,
+                            oauthRedirectUrl,
+                            lockedValues
                         )
+                    )
                 )}
             </Group>
             {!isUpdateMode && showCdcConfig && !!sourceConfig.cdcEngine && selectedAccessMethod === 'warehouse' && (
