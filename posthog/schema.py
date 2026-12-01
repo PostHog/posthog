@@ -353,6 +353,7 @@ from posthog.schema_enums import (
     TraceSpanBreakdownOrderBy as TraceSpanBreakdownOrderBy,
     TraceSpanBreakdownType as TraceSpanBreakdownType,
     TwitterAdsDefaultSources as TwitterAdsDefaultSources,
+    Type as Type,
     UrlMatching as UrlMatching,
     UsageMetricDisplay as UsageMetricDisplay,
     UsageMetricFormat as UsageMetricFormat,
@@ -3816,6 +3817,7 @@ class UserBasicType(BaseModel):
     is_email_verified: Any | None = None
     last_name: str | None = None
     role_at_organization: str | None = None
+    type: Type | None = None
     uuid: str
 
 
@@ -33287,6 +33289,16 @@ class ExperimentEventExposureConfig(BaseModel):
 class ExperimentExposureHealthCheck(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
+    )
+    as_of: AwareDatetime | None = Field(
+        default=None,
+        description=(
+            "The end of the data that the check read, in UTC: the end of the exposures"
+            " that the answer counts, or the time of the check for a check that reads"
+            " only settings. Precomputed exposures of the current day end at the time"
+            " of their last build. A cached answer keeps the time of its calculation."
+            " Null on an answer cached before the field existed."
+        ),
     )
     description: str | None = Field(
         default=None,

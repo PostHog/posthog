@@ -84,7 +84,9 @@ def set_hidden_pulse_numbers(
     return contracts.HiddenPulseNumbers(hidden=pulse_pins.named_hidden(team=team, user=user, keys=kept, scopes=scopes))
 
 
-def get_seasonal_checklist(*, team: Team, user: User) -> contracts.SeasonalChecklist | None:
+def get_seasonal_checklist(
+    *, team: Team, user: User, scopes: frozenset[str] | None, project_owner_access: bool
+) -> contracts.SeasonalChecklist | None:
     if not is_seasonal_checklist_enabled_for(user, team):
         return None
-    return seasonal_checklist(team, user, timezone.now())
+    return seasonal_checklist(team, user, timezone.now(), scopes=scopes, project_owner_access=project_owner_access)

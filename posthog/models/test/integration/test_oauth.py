@@ -26,7 +26,6 @@ from parameterized import parameterized
 from rest_framework.exceptions import ValidationError
 
 from posthog.jwt import PosthogJwtAudience
-from posthog.models.instance_setting import set_instance_setting
 from posthog.models.integration import (
     CONFIG_LEGACY_OAUTH_CLIENT,
     OAUTH_CLIENT_CREDENTIAL_KEYS,
@@ -78,6 +77,8 @@ class TestOauthIntegrationModel(BaseTest):
         "GOOGLE_ADS_APP_CLIENT_SECRET": "google-client-secret",
         "GOOGLE_CALENDAR_APP_CLIENT_ID": "google-calendar-client-id",
         "GOOGLE_CALENDAR_APP_CLIENT_SECRET": "google-calendar-client-secret",
+        "GOOGLE_ANALYTICS_APP_CLIENT_ID": "google-analytics-client-id",
+        "GOOGLE_ANALYTICS_APP_CLIENT_SECRET": "google-analytics-client-secret",
         "GOOGLE_SEARCH_CONSOLE_APP_CLIENT_ID": "google-search-console-client-id",
         "GOOGLE_SEARCH_CONSOLE_APP_CLIENT_SECRET": "google-search-console-client-secret",
         "LINKEDIN_APP_CLIENT_ID": "linkedin-client-id",
@@ -129,6 +130,7 @@ class TestOauthIntegrationModel(BaseTest):
     @parameterized.expand(
         [
             ("google-ads", {"consent", "select_account"}, "offline"),
+            ("google-analytics", {"consent", "select_account"}, "offline"),
             ("google-search-console", {"consent", "select_account"}, "offline"),
             ("bing-ads", {"select_account"}, None),
         ]
@@ -2257,30 +2259,38 @@ class TestOauthClientCredentialsFromTheService(BaseTest):
 
     @parameterized.expand(
         [
-            # Self-hosted edits the Slack app in instance settings, and that edit beats the env var it
-            # defaults from. Reading the env var directly with the service off would ignore the edit.
-            ("service_off", False, {}, ["SLACK_APP_CLIENT_ID", "SLACK_APP_CLIENT_SECRET"], "instance-id"),
-            ("service_missing_the_key", True, {}, ["SLACK_APP_CLIENT_ID", "SLACK_APP_CLIENT_SECRET"], "instance-id"),
+            (
+                "service_off",
+                False,
+                {},
+                ["SLACK_APP_CLIENT_ID", "SLACK_APP_CLIENT_SECRET"],
+                ("settings-id", "settings-secret"),
+            ),
+            (
+                "service_missing_the_key",
+                True,
+                {},
+                ["SLACK_APP_CLIENT_ID", "SLACK_APP_CLIENT_SECRET"],
+                ("settings-id", "settings-secret"),
+            ),
             (
                 "service_holds_the_key",
                 True,
                 {"SLACK_APP_CLIENT_ID": "service-id", "SLACK_APP_CLIENT_SECRET": "service-secret"},
                 [],
-                "service-id",
+                ("service-id", "service-secret"),
             ),
         ]
     )
-    def test_slack_falls_back_to_instance_settings(
-        self, _name, service_on, service_values, service_missing, expected_client_id
-    ):
-        set_instance_setting("SLACK_APP_CLIENT_ID", "instance-id")
-        set_instance_setting("SLACK_APP_CLIENT_SECRET", "instance-secret")
+    def test_slack_falls_back_to_settings(self, _name, service_on, service_values, service_missing, expected):
         with (
+            self.settings(SLACK_APP_CLIENT_ID="settings-id", SLACK_APP_CLIENT_SECRET="settings-secret"),
             patch(CREDENTIALS_SERVICE_FLAG, return_value=service_on),
-            patch.dict("os.environ", {"SLACK_APP_CLIENT_ID": "env-id", "SLACK_APP_CLIENT_SECRET": "env-secret"}),
+            patch.dict("os.environ", {"SLACK_APP_CLIENT_ID": "", "SLACK_APP_CLIENT_SECRET": ""}),
             patch(
                 CREDENTIALS_SERVICE_POST,
                 return_value=_credentials_service_response(service_values, service_missing),
             ),
         ):
-            assert OauthIntegration.client_credentials_for_kind("slack").client_id == expected_client_id
+            credentials = OauthIntegration.client_credentials_for_kind("slack")
+            assert (credentials.client_id, credentials.client_secret) == expected

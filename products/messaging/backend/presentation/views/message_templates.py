@@ -75,6 +75,7 @@ from products.messaging.backend.facade.templates import (
     MessageTemplateMissing,
     MessageTemplateRow,
     create_template,
+    drop_stale_email_document,
     edit_template_content,
     get_template,
     list_basic_templates,
@@ -86,6 +87,7 @@ from products.messaging.backend.facade.templates import (
 from products.messaging.backend.facade.transactional_email import (
     SENDER_ADDRESS_MAX_LENGTH,
     SENDER_ADDRESS_PATTERN,
+    TRANSACTIONAL_EMAIL_API_FLAG,
     AttachmentNotUploaded,
     AttachmentsRefused,
     CodeEmail,
@@ -506,6 +508,10 @@ class MessageTemplateSerializer(serializers.Serializer):
         # Checked on publish only, so a draft still saves while someone types the address.
         if email and email.get("from") and (error := sender_address_error(self.context["team_id"], email["from"])):
             raise serializers.ValidationError({"content": {"email": {"from": {"email": error}}}})
+        if email and email.get("design"):
+            stored_email = (getattr(self.instance, "content", None) or {}).get("email")
+            previous_email = stored_email if isinstance(stored_email, dict) else None
+            drop_stale_email_document(email, previous_email)
         # Programmatically authored templates often supply html without a design, which the
         # visual editor can't open. Wrap the html in a single custom HTML block; the stored
         # html stays untouched, so nothing about the sent email changes.
@@ -604,7 +610,6 @@ IDEMPOTENCY_KEY_PARAMETER = OpenApiParameter(
 )
 
 
-TRANSACTIONAL_EMAIL_API_FLAG = "workflows-transactional-email-api"
 TRANSACTIONAL_PUSH_API_FLAG = "workflows-transactional-push-api"
 EMAIL_SCHEDULED_SENDS_FLAG = "workflows-email-scheduled-sends"
 SCHEDULED_SEND_MAX_LEAD = timedelta(days=7)
@@ -1504,6 +1509,7 @@ class TransactionalEmailSendMixin(RequestBodyCapMixin):
             logger.warning("Failed to capture transactional email usage event", error=str(e))
 
 
+@extend_schema(extensions={"x-swagger-tag": "email_templates"})
 @extend_schema_view(
     retrieve=extend_schema(parameters=[TEMPLATE_ID_PARAMETER]),
     update=extend_schema(parameters=[TEMPLATE_ID_PARAMETER]),
@@ -1721,8 +1727,6 @@ class MessageTemplatesViewSet(
                 )
 
             new_design = apply_design_operations(design, operations)
-            # The new email editor's document describes the design from before these edits.
-            new_design.pop("emailDocument", None)
             for warning in validate_design(new_design):
                 logger.info("email_template_design_warning", warning=warning, template_id=str(template.id))
 
@@ -1847,6 +1851,7 @@ class MessageTemplatesViewSet(
         return Response(data)
 
 
+@extend_schema(extensions={"x-swagger-tag": "transactional_email"})
 class MessagingSendViewSet(TransactionalEmailSendMixin, TeamAndOrgViewSetMixin, viewsets.ViewSet):
     schema_docs_order = MessagingDocsOrder.SEND
     scope_object = "hog_flow"

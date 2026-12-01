@@ -3,11 +3,11 @@ from functools import partial
 from urllib.parse import quote, urlencode
 
 from products.dashboards.backend.facade.api import home_dashboard_insights
+from products.highlights.backend.facade.api import exact, short
+from products.highlights.backend.facade.enums import HighlightLabel
 from products.product_analytics.backend.facade.api import get_insight_series
 from products.product_analytics.backend.facade.contracts import InsightDashboardContext
 
-from ...facade.enums import HighlightLabel
-from ..highlight_rules import exact, short
 from ..highlight_series import pretty, usable_series
 from ..highlight_trends import BAD_METRIC, MONEY, UNKNOWN_DIRECTION, detect
 from ..highlight_types import Candidate, Context, Found, Source

@@ -29,6 +29,8 @@ import {
     ItemTitle,
 } from '@posthog/quill'
 
+import { LinkPrimitive } from 'lib/lemon-ui/Link'
+
 import type { SeasonalChecklistItemApi, SeasonalItemIconEnumApi } from '../generated/api.schemas'
 import { todaySeasonalChecklistLogic } from './todaySeasonalChecklistLogic'
 
@@ -48,6 +50,38 @@ const ICONS: Record<SeasonalItemIconEnumApi, typeof IconBell> = {
     sparkles: IconSparkles,
     toggle: IconToggle,
     warning: IconWarning,
+}
+
+function TodaySeasonalActionButton({
+    item,
+    primary,
+    onClick,
+}: {
+    item: SeasonalChecklistItemApi
+    primary: boolean
+    onClick: () => void
+}): JSX.Element | null {
+    const variant = primary ? 'primary' : 'outline'
+    if (item.action.kind === 'open_page') {
+        if (!item.action.path || !item.action.button_text) {
+            return null
+        }
+        return (
+            <Button
+                variant={variant}
+                render={<LinkPrimitive to={item.action.path} onClickCapture={onClick} />}
+                data-attr="today-seasonal-checklist-action"
+            >
+                {item.action.button_text}
+            </Button>
+        )
+    }
+    return (
+        <Button variant={variant} onClick={onClick} data-attr="today-seasonal-checklist-action">
+            <IconSparkles />
+            Do it with PostHog AI
+        </Button>
+    )
 }
 
 export function TodaySeasonalChecklistRow({ item }: { item: SeasonalChecklistItemApi }): JSX.Element {
@@ -79,16 +113,13 @@ export function TodaySeasonalChecklistRow({ item }: { item: SeasonalChecklistIte
             <ItemActions>
                 {done ? (
                     <Badge variant="completed">Done</Badge>
-                ) : item.action.kind === 'ask_ai' ? (
-                    <Button
-                        variant={nextItemKey === item.key ? 'primary' : 'outline'}
+                ) : (
+                    <TodaySeasonalActionButton
+                        item={item}
+                        primary={nextItemKey === item.key}
                         onClick={() => itemActionClicked(item.key)}
-                        data-attr="today-seasonal-checklist-action"
-                    >
-                        <IconSparkles />
-                        Do it with PostHog AI
-                    </Button>
-                ) : null}
+                    />
+                )}
             </ItemActions>
         </Item>
     )

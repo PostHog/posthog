@@ -55,7 +55,7 @@ from posthog.api.services.flags_service import (
     batch_evaluate_flag_for_team,
 )
 from posthog.api.shared import SearchMatchTypeSerializerMixin, SerializedPersonActorSerializer, UserBasicSerializer
-from posthog.api.utils import action, paging_params, parse_actor_property_filters
+from posthog.api.utils import action, paging_params, parse_actor_property_filters, require_query_read_for_hogql_filters
 from posthog.clickhouse.query_tagging import Feature, tag_queries
 from posthog.dataclasses import frozen
 from posthog.event_usage import report_user_action
@@ -111,6 +111,7 @@ from posthog.personhog_client.caller_tag import personhog_caller_tag
 from posthog.ph_client import feature_enabled_or_false
 from posthog.renderers import SafeJSONRenderer
 from posthog.scopes.checks import scopes_not_covered
+from posthog.storage.team_metadata_cache import load_cached_flag_settings
 from posthog.taxonomy.hidden_events import EVENTS_HIDDEN_IN_QUERY_BUILDERS, HIDDEN_EVENT_REASON
 from posthog.utils import format_query_params_absolute_url, safe_int, str_to_bool
 
@@ -172,10 +173,6 @@ from products.feature_flags.backend.facade.enums import FlagEvaluationsMode
 from products.feature_flags.backend.facade.flags import get_flag_evaluations_read_config
 from products.feature_flags.backend.facade.references import references
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
-from products.feature_flags.backend.models.team_feature_flags_config import (
-    PropertyMatchingVersion,
-    TeamFeatureFlagsConfig,
-)
 from products.feature_flags.backend.realtime_targeting import is_realtime_cohort_flag_targeting_enabled
 from products.product_analytics.backend.facade.models import Insight
 from products.surveys.backend.models import Survey
@@ -3169,7 +3166,9 @@ class CohortViewSet(TeamAndOrgViewSetMixin, ForbidDestroyModel, viewsets.ModelVi
 
         tag_queries(product=ProductKey.COHORTS, feature=Feature.COHORT)
         cohort_properties: list[dict] = [{"type": "cohort", "key": "id", "value": cohort.pk}]
-        cohort_properties.extend(parse_actor_property_filters(request.GET.get("properties")))
+        caller_properties = parse_actor_property_filters(request.GET.get("properties"))
+        require_query_read_for_hogql_filters(request, caller_properties)
+        cohort_properties.extend(caller_properties)
 
         actors_query = ActorsQuery(
             select=["id"],
@@ -3703,6 +3702,7 @@ def _batch_evaluate_flag_page_with_retries(
     flag_key: str,
     expected_version: int,
     expected_property_matching_version: int,
+    expected_null_counts_as_not_set: bool,
     cursor: int,
     limit: int,
 ) -> dict[str, Any]:
@@ -3718,6 +3718,7 @@ def _batch_evaluate_flag_page_with_retries(
                 flag_key=flag_key,
                 expected_version=expected_version,
                 expected_property_matching_version=expected_property_matching_version,
+                expected_null_counts_as_not_set=expected_null_counts_as_not_set,
                 cursor=cursor,
                 limit=limit,
             )
@@ -3787,12 +3788,9 @@ def get_cohort_actors_for_feature_flag(cohort_id: int, flag: str, team_id: int, 
     # service refuses to evaluate under any other, so a run can never mix two
     # definitions of the flag. Nullable versions coerce to 0 on both sides.
     expected_version = feature_flag.version or 0
-    expected_property_matching_version = (
-        TeamFeatureFlagsConfig.objects.filter(team_id=team_id)
-        .values_list("property_matching_version", flat=True)
-        .first()
-        or PropertyMatchingVersion.LEGACY
-    )
+    pinned_settings = load_cached_flag_settings([team_id])[team_id]
+    expected_property_matching_version = pinned_settings["property_matching_version"]
+    expected_null_counts_as_not_set = pinned_settings["null_counts_as_not_set"]
 
     started_at = timezone.now()
     start_monotonic = time.monotonic()
@@ -3824,6 +3822,7 @@ def get_cohort_actors_for_feature_flag(cohort_id: int, flag: str, team_id: int, 
                 flag_key=feature_flag.key,
                 expected_version=expected_version,
                 expected_property_matching_version=expected_property_matching_version,
+                expected_null_counts_as_not_set=expected_null_counts_as_not_set,
                 cursor=cursor,
                 limit=batchsize,
             )
