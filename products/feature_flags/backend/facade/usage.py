@@ -1,7 +1,7 @@
 from collections.abc import Mapping
 from datetime import datetime
 
-from django.db.models import Q
+from django.db.models import Q, QuerySet
 from django.utils import timezone
 
 from posthog.hogql.constants import HogQLGlobalSettings
@@ -11,7 +11,13 @@ from posthog.dataclasses import frozen
 from posthog.models.team import Team
 from posthog.models.user import User
 
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource, Subject
+from products.authorization.backend.facade.enums import Action, ResourceType
 from products.feature_flags.backend.cleanup_blockers import excluded_flag_ids
+from products.feature_flags.backend.facade.config import detect_config_format
+from products.feature_flags.backend.facade.config_validation import RANDOMIZED_RULE_TYPES
+from products.feature_flags.backend.facade.filters import condition_rollout_percentage
 from products.feature_flags.backend.facade.flags import reads_flag_calls_from_flag_evaluations
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.feature_flags.backend.models.scheduled_change import ScheduledChange
@@ -147,22 +153,61 @@ PARTIAL_ROLLOUT_SCAN_LIMIT = 500
 
 
 def _is_partly_rolled_out(filters: dict | None) -> bool:
-    groups = (filters or {}).get("groups") or []
-    return any(
-        0 < (group.get("rollout_percentage") if group.get("rollout_percentage") is not None else 100) < 100
-        for group in groups
-    )
+    document = filters or {}
+    if detect_config_format(document).kind == "v2":
+        conditions = [rule for rule in document.get("rules") or [] if rule.get("rule_type") in RANDOMIZED_RULE_TYPES]
+    else:
+        conditions = document.get("groups") or []
+    return any(0 < float(condition_rollout_percentage(condition)) < 100 for condition in conditions)
 
 
-def partial_rollouts(team: Team) -> PartialRollouts:
-    scanned = list(
-        FeatureFlag.objects.filter(team_id=team.id, active=True).only("id", "filters")[: PARTIAL_ROLLOUT_SCAN_LIMIT + 1]
+def _flag_ids_with_next_step(team_id: int, flags: list[FeatureFlag]) -> set[int]:
+    has_recurrence = (Q(recurrence_interval__isnull=False) & ~Q(recurrence_interval="")) | (
+        Q(cron_expression__isnull=False) & ~Q(cron_expression="")
     )
+    paused = Q(is_recurring=False) & has_recurrence
+    recurring = Q(is_recurring=True) & (Q(end_date__isnull=True) | Q(end_date__gt=timezone.now()))
+    pending = (Q(executed_at__isnull=True) & ~paused) | recurring
+    return {
+        int(record_id)
+        for record_id in ScheduledChange.objects.filter(
+            team_id=team_id,
+            model_name=ScheduledChange.AllowedModels.FEATURE_FLAG,
+            record_id__in=[str(flag.id) for flag in flags],
+        )
+        .filter(pending)
+        .values_list("record_id", flat=True)
+    }
+
+
+def _visible_flags(flags: QuerySet[FeatureFlag], team: Team, user: User) -> QuerySet[FeatureFlag]:
+    allowed = authorization.list_objects(
+        resource=Resource(type=ResourceType.FEATURE_FLAG, project_id=team.pk),
+        action=Action.VIEW,
+        subject=Subject(user_id=user.pk),
+        creator_exempt=True,
+    )
+    if not allowed.complete:
+        return flags.none()
+    own = (
+        Q(created_by_id=allowed.creator_user_id)
+        if allowed.creator_exempt and allowed.creator_user_id is not None
+        else Q(pk__in=[])
+    )
+    ids = [int(object_id) for object_id in allowed.ids]
+    if allowed.excluded:
+        return flags.exclude(Q(id__in=ids) & ~own) if ids else flags
+    return flags.filter(Q(id__in=ids) | own)
+
+
+def partial_rollouts(team: Team, user: User) -> PartialRollouts:
+    visible = _visible_flags(FeatureFlag.objects.filter(team_id=team.id, active=True), team, user)
+    scanned = list(visible.only("id", "filters")[: PARTIAL_ROLLOUT_SCAN_LIMIT + 1])
     complete = len(scanned) <= PARTIAL_ROLLOUT_SCAN_LIMIT
     flags = [flag for flag in scanned[:PARTIAL_ROLLOUT_SCAN_LIMIT] if _is_partly_rolled_out(flag.filters)]
     if not flags:
         return PartialRollouts(flags=0, unscheduled=0, complete=complete)
-    scheduled = _scheduled_flag_ids(team.id, flags)
+    scheduled = _flag_ids_with_next_step(team.id, flags)
     return PartialRollouts(
         flags=len(flags), unscheduled=sum(1 for flag in flags if flag.id not in scheduled), complete=complete
     )

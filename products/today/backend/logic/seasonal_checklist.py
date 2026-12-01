@@ -9,13 +9,15 @@ import structlog
 from pydantic import BaseModel, ConfigDict, StringConstraints, ValidationError, field_validator
 
 from posthog.models import Team, User
+from posthog.scopes.checks import scopes_not_covered
 
-from products.access_control.backend.facade.user_access_control import UserAccessControl
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource, Subject
+from products.authorization.backend.facade.enums import Action, ResourceType
 
 from ..facade.contracts import SeasonalAction, SeasonalChecklist, SeasonalChecklistItem
 from ..facade.enums import HogAccessory, SeasonalActionKind, SeasonalItemIcon
 from ..models import SeasonalCampaign, SeasonalCampaignItem
-from .highlight_types import allows
 from .seasonal_rules import Facts, RuleResult, evaluate, select
 
 logger = structlog.get_logger(__name__)
@@ -114,6 +116,19 @@ def _item(item: SeasonalCampaignItem, result: RuleResult) -> SeasonalChecklistIt
     )
 
 
+def _allowed(team: Team, user: User, scopes: frozenset[str] | None, required: tuple[str, ...]) -> bool:
+    if scopes is not None and "*" not in scopes and scopes_not_covered(scopes, required):
+        return False
+    return all(
+        authorization.check(
+            resource=Resource(type=ResourceType(scope.split(":")[0]), project_id=team.pk),
+            action=Action.VIEW,
+            subject=Subject(user_id=user.pk),
+        )
+        for scope in required
+    )
+
+
 def _rule_results(team: Team, user: User, rules: set[str], scopes: frozenset[str] | None) -> dict[str, RuleResult]:
     granted = "session" if scopes is None else ",".join(sorted(scopes))
     key = f"today:seasonal_rules:{team.id}:{user.id}:{granted}:{','.join(sorted(rules))}"
@@ -121,8 +136,7 @@ def _rule_results(team: Team, user: User, rules: set[str], scopes: frozenset[str
     if isinstance(cached, dict):
         return {rule: RuleResult(*value) for rule, value in cached.items()}
     facts = Facts(team, user)
-    access = UserAccessControl(user=user, team=team)
-    results = {rule: evaluate(rule, facts, lambda required: allows(access, scopes, *required)) for rule in rules}
+    results = {rule: evaluate(rule, facts, lambda required: _allowed(team, user, scopes, required)) for rule in rules}
     cache.set(key, {rule: (result.shown, result.done) for rule, result in results.items()}, RULE_RESULTS_CACHE_SECONDS)
     return results
 

@@ -4,11 +4,11 @@ from .usage import partial_rollouts
 
 
 def has_partial_rollout(team: Team, user: User) -> bool:
-    return partial_rollouts(team).flags > 0
+    return partial_rollouts(team, user).flags > 0
 
 
 def partial_rollouts_scheduled(team: Team, user: User) -> bool:
-    rollouts = partial_rollouts(team)
+    rollouts = partial_rollouts(team, user)
     return rollouts.complete and rollouts.unscheduled == 0
 
 
