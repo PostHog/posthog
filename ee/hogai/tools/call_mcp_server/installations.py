@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from typing import Any
 from uuid import UUID
 
 from django.db.models import Q
@@ -41,7 +42,7 @@ def _get_installations(team: Team, user: User) -> list[dict]:
     reauth. A teammate's connection that holds a PostHog credential is hidden
     too, because that credential reaches beyond this project, and so is one whose
     owner no longer has access to the project."""
-    rows = [
+    rows: list[dict[str, Any]] = [
         dict(row)
         for row in MCPServerInstallation.objects.filter(team=team, is_enabled=True)
         .filter(Q(scope="shared") | Q(user=user))
