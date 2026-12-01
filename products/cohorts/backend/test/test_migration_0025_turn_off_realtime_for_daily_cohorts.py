@@ -27,13 +27,13 @@ class TestTurnOffRealtimeForDailyCohorts(TestMigrations):
             switch = dict.fromkeys(SWITCH_FIELDS, STAMP) if on else {}
             return Cohort.objects.create(team_id=team.id, cohort_type=cohort_type, **switch, **fields).id
 
-        self.turned_off = {cohort(None), cohort(None, team=other_team)}
-        self.left_alone = {
-            cohort("realtime"),
-            cohort("behavioral"),
+        self.turned_off = {
+            cohort(None),
+            cohort(None, team=other_team),
             cohort(None, is_static=True),
             cohort(None, deleted=True),
         }
+        self.left_alone = {cohort("realtime"), cohort("behavioral")}
         self.already_off = cohort(None, on=False, last_backfill_events_at=STAMP)
 
     def test_clears_the_switch_only_on_cohorts_without_a_type(self) -> None:

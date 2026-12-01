@@ -18,13 +18,15 @@ def turn_off_realtime_for_daily_cohorts(apps, schema_editor):
 
     Such a cohort has no button that turns realtime off, and an edit that makes its criteria fit realtime again
     brings it back as ready on stamps that nothing kept current. A save that takes a cohort out of realtime writes
-    a null `cohort_type`, so only that type is matched. The flags service reads the stamps only of a `realtime` or
-    `behavioral` cohort, so `behavioral` cohorts keep theirs and the flags caches need no refresh.
+    a null `cohort_type`, so only that type is matched. Deleted and static cohorts are matched too, because an undelete
+    or a switch back to dynamic keeps the switch and so brings the same state back. The flags service reads the stamps
+    only of a `realtime` or `behavioral` cohort, so `behavioral` cohorts keep theirs and the flags caches need no
+    refresh.
     """
     Cohort = apps.get_model("cohorts", "Cohort")
     turned_off = (
         Cohort.objects.using(schema_editor.connection.alias)
-        .filter(realtime_enabled_at__isnull=False, cohort_type__isnull=True, is_static=False, deleted=False)
+        .filter(realtime_enabled_at__isnull=False, cohort_type__isnull=True)
         .update(**dict.fromkeys(SWITCH_FIELDS))
     )
     logger.info("cohort_daily_realtime_turned_off", turned_off=turned_off)
