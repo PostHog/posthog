@@ -86,6 +86,35 @@ class TestThinLog:
         content = [line for line in out.splitlines() if "lines omitted" not in line]
         assert len(content) <= _CAP
 
+    @parameterized.expand([("under_cap", 200, 0), ("over_cap", _CAP + 150, 150)])
+    def test_keeps_pytest_failed_lines_when_context_exceeds_cap(
+        self, _name: str, failed_count: int, dropped_count: int
+    ) -> None:
+        lines: list[str] = []
+        failed: list[tuple[str, int]] = []
+        for n in range(failed_count):
+            lines.extend(f"test {n} output {i}" for i in range(30))
+            lines.append(f"FAILED tests/x.py::test_{n} - AssertionError")
+            failed.append((lines[-1], len(lines)))
+        lines.extend(f"teardown {i}" for i in range(30))
+
+        thinned = thin_log_lines("\n".join(lines))
+
+        kept_failed = [(line.text, line.original_line_number) for line in thinned if line.text.startswith("FAILED ")]
+        assert kept_failed == failed[dropped_count:]
+        assert len([line for line in thinned if line.original_line_number is not None]) <= _CAP
+        position = 0
+        for line in thinned:
+            if line.original_line_number is None and line.text.startswith("... ") and "FAILED" not in line.text:
+                position += int(line.text.split()[1])
+            elif line.original_line_number is not None:
+                position += 1
+                assert (line.text, line.original_line_number) == (lines[position - 1], position)
+        assert position == len(lines)
+        assert any(f"{dropped_count} of the omitted lines are pytest FAILED" in line.text for line in thinned) == bool(
+            dropped_count
+        )
+
     def test_thin_log_lines_anchors_kept_lines_to_original_positions(self):
         noise = [f"downloading package {i}" for i in range(2000)]
         lines = thin_log_lines("\n".join([*noise, "##[error]Process completed with exit code 1."]))
