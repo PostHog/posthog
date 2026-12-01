@@ -361,6 +361,56 @@ class TestLogsAlertWithNoLogsRow(APIBaseTest):
         )
         assert relabelled.json()["annotations"] == {"summary": "Checkout errors"}
 
+    def test_an_anonymous_request_for_the_current_project_is_refused_not_failed(self, *_: object) -> None:
+        self.client.logout()
+
+        response = self.client.get("/api/projects/@current/logs/alerts/")
+
+        assert response.status_code == status.HTTP_401_UNAUTHORIZED, response.content
+
+    @parameterized.expand(
+        [("with_logs_row", "_create_with_logs_row"), ("without_logs_row", "_create_without_logs_row")]
+    )
+    def test_terraform_requests_stamp_when_terraform_last_reached_the_alert(
+        # The class's `patch` mocks come before the parameters.
+        self,
+        _cdp_reload: object,
+        _destinations_reload: object,
+        _name: str,
+        create: str,
+    ) -> None:
+        url = f"{self.base_url}{getattr(self, create)()}/"
+        terraform = {"HTTP_USER_AGENT": "posthog/terraform-provider; version: 1.0.40"}
+
+        def stamp() -> Any:
+            return self.client.get(url).json()["managed_via"]
+
+        seen = [stamp()]
+        self.client.get(url, HTTP_X_POSTHOG_MANAGED_READ="skip", **terraform)
+        seen.append(stamp())
+        read = self.client.get(url, **terraform)
+        seen.append(read.json()["managed_via"])
+        seen.append(stamp())
+        with time_machine.travel(_NOW + timedelta(hours=1), tick=False):
+            self.client.get(url, **terraform)
+            seen.append(stamp())
+            self.client.patch(url, {"threshold_count": 20}, format="json", **terraform)
+            seen.append(stamp())
+        with time_machine.travel(_NOW + timedelta(days=1, hours=2), tick=False):
+            self.client.get(url, **terraform)
+            seen.append(stamp())
+
+        assert seen == [
+            {},
+            {},
+            # The response was built before the stamp, so it shows the alert as it was read.
+            {},
+            {"terraform": "2026-11-06T12:00:00Z"},
+            {"terraform": "2026-11-06T12:00:00Z"},
+            {"terraform": "2026-11-06T13:00:00Z"},
+            {"terraform": "2026-11-07T14:00:00Z"},
+        ]
+
     @parameterized.expand([("native", True), ("copy_whose_logs_row_is_gone", False)])
     def test_an_alert_with_no_logs_row_takes_a_slot_under_the_cap(
         # The class's `patch` mocks come before the parameters.

@@ -12,7 +12,7 @@ from django.utils import timezone
 
 from drf_spectacular.utils import extend_schema, extend_schema_field, extend_schema_view
 from pydantic import ValidationError as PydanticValidationError
-from rest_framework import serializers, viewsets
+from rest_framework import serializers, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import APIException, NotFound, ValidationError
 from rest_framework.pagination import LimitOffsetPagination
@@ -27,7 +27,7 @@ from posthog.api.fields import RepeatedOrCommaSeparatedListField
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.api.shared import UserBasicSerializer
 from posthog.dataclasses import frozen
-from posthog.event_usage import report_user_action
+from posthog.event_usage import get_event_source, report_user_action
 from posthog.exceptions import as_drf_validation_error
 from posthog.exceptions_capture import capture_exception
 from posthog.helpers.impersonation import is_impersonated
@@ -56,12 +56,15 @@ from products.alerts_platform.backend.facade.api import (
     history_by_public_id,
     list_source_destinations,
     recent_destination_sends,
+    record_managed_request,
     record_source_destination,
     redact_destination_data as redact_platform_destination_data,
     reset_broken,
     runtime_by_public_id,
 )
 from products.alerts_platform.backend.facade.contracts import (
+    MANAGED_READ_HEADER,
+    MANAGED_VIA_HELP,
     AlertDestinationData,
     AlertDestinationValidationError,
     DestinationType,
@@ -636,6 +639,7 @@ class LogsAlertConfigurationSerializer(serializers.ModelSerializer):
             "update to keep the current annotations. A value replaces all of them."
         ),
     )
+    managed_via = serializers.SerializerMethodField(help_text=MANAGED_VIA_HELP)
     platform_owned = serializers.BooleanField(
         read_only=True,
         help_text=(
@@ -881,6 +885,9 @@ class LogsAlertConfigurationSerializer(serializers.ModelSerializer):
         data["grouping"] = self.fields["grouping"].to_representation(runtime.grouping)
         data["labels"] = self.fields["labels"].to_representation(runtime.labels)
         data["annotations"] = self.fields["annotations"].to_representation(runtime.annotations)
+        data["managed_via"] = {
+            client: self.fields["created_at"].to_representation(at) for client, at in runtime.managed_via.items()
+        }
         data["next_check_at"] = self.fields["next_check_at"].to_representation(runtime.next_check_at)
         data["last_notified_at"] = self.fields["last_notified_at"].to_representation(runtime.last_notified_at)
 
@@ -935,6 +942,7 @@ class LogsAlertConfigurationSerializer(serializers.ModelSerializer):
             "grouping",
             "labels",
             "annotations",
+            "managed_via",
             "platform_owned",
             "first_enabled_at",
             "created_at",
@@ -958,6 +966,11 @@ class LogsAlertConfigurationSerializer(serializers.ModelSerializer):
             "created_by",
             "updated_at",
         ]
+
+    @extend_schema_field(serializers.DictField(child=serializers.DateTimeField()))
+    def get_managed_via(self, obj: LogsAlertConfiguration) -> dict[str, str]:
+        # `to_representation` fills it from the platform for an alert the platform owns.
+        return {}
 
     def validate(self, attrs: dict) -> dict:
         filters = attrs.get("filters", getattr(self.instance, "filters", None) or {})
@@ -1751,6 +1764,22 @@ class LogsAlertViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
     queryset = LogsAlertConfiguration.objects.all().order_by("-created_at")
     serializer_class = LogsAlertConfigurationSerializer
     lookup_field = "id"
+
+    def finalize_response(self, request: Request, response: Response, *args: Any, **kwargs: Any) -> Response:
+        response = super().finalize_response(request, response, *args, **kwargs)
+        # A failed request may have no team to resolve, such as an anonymous `@current` request.
+        if not status.is_success(response.status_code):
+            return response
+        record_managed_request(
+            team_id=self.team_id,
+            action=self.action,
+            status_code=response.status_code,
+            alert_id=str(response.data["id"]) if isinstance(response.data, dict) and "id" in response.data else None,
+            event_source=get_event_source(request).value,
+            method=request.method,
+            managed_read_header=request.headers.get(MANAGED_READ_HEADER),
+        )
+        return response
 
     def get_serializer_class(self) -> type[LogsAlertConfigurationSerializer]:
         # Only a single-alert read carries the destinations. Every other action would pay

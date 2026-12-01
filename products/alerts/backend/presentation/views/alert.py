@@ -49,7 +49,7 @@ from posthog.api.scoped_related_fields import TeamScopedPrimaryKeyRelatedField
 from posthog.api.shared import SearchMatchTypeSerializerMixin, UserBasicSerializer
 from posthog.dataclasses import frozen
 from posthog.email import is_email_available
-from posthog.event_usage import get_request_analytics_properties
+from posthog.event_usage import get_event_source, get_request_analytics_properties
 from posthog.exceptions import InsufficientScope, as_drf_validation_error
 from posthog.exceptions_capture import capture_exception
 from posthog.helpers.impersonation import is_impersonated
@@ -185,6 +185,7 @@ from products.alerts_platform.backend.facade.api import (
     delete_source_destination_rows,
     list_source_destinations,
     lock_source_configuration,
+    record_managed_request,
     record_source_destination,
     redact_destination_data as redact_platform_destination_data,
     standalone_destination_counts,
@@ -193,6 +194,8 @@ from products.alerts_platform.backend.facade.api import (
 from products.alerts_platform.backend.facade.contracts import (
     DEFAULT_PAGERDUTY_REGION,
     DEFAULT_PAGERDUTY_SEVERITY,
+    MANAGED_READ_HEADER,
+    MANAGED_VIA_HELP,
     SOURCE_CONDITION_KEY,
     AlertDestinationConfig,
     AlertDestinationData,
@@ -759,6 +762,7 @@ class RelativeDateTimeField(serializers.DateTimeField):
 
 
 class AlertSerializer(SearchMatchTypeSerializerMixin, serializers.ModelSerializer):
+    managed_via = serializers.SerializerMethodField(help_text=MANAGED_VIA_HELP)
     evaluation_delay_intervals = serializers.IntegerField(
         min_value=0,
         max_value=100,
@@ -970,6 +974,7 @@ class AlertSerializer(SearchMatchTypeSerializerMixin, serializers.ModelSerialize
             "investigation_gates_notifications",
             "investigation_inconclusive_action",
             "search_match_type",
+            "managed_via",
         ]
         read_only_fields = [
             "id",
@@ -980,6 +985,12 @@ class AlertSerializer(SearchMatchTypeSerializerMixin, serializers.ModelSerialize
             "next_check_at",
             "pagerduty_available",
         ]
+
+    @extend_schema_field(serializers.DictField(child=serializers.DateTimeField()))
+    def get_managed_via(self, instance: AlertConfiguration) -> dict[str, str]:
+        # `_show_platform_status` sets it on an alert the platform owns.
+        stamps: dict[str, datetime] = getattr(instance, "managed_via", {})
+        return {client: self.fields["created_at"].to_representation(at) for client, at in stamps.items()}
 
     def to_representation(self, instance):
         # Deferred: the insight API serializer drags the product-analytics query-runner chain;
@@ -2111,6 +2122,7 @@ def _show_platform_status(alerts: list[AlertConfiguration], *, now: datetime) ->
             apply_platform_state(alert, moved_status.runtime.state)
             alert.next_check_at = moved_status.runtime.next_check_at
             alert.last_notified_at = moved_status.runtime.last_notified_at
+            alert.managed_via = moved_status.runtime.managed_via  # type: ignore[attr-defined]
         if moved_status.last_check is not None:
             alert.last_checked_at = moved_status.last_check.checked_at
             # Annotated from the alert's own checks, which stop once the shadow ends.
@@ -2238,6 +2250,22 @@ class AlertViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
         .order_by("-created_at")
     )
     serializer_class = AlertSerializer
+
+    def finalize_response(self, request: Request, response: Response, *args: Any, **kwargs: Any) -> Response:
+        response = super().finalize_response(request, response, *args, **kwargs)
+        # A failed request may have no team to resolve, such as an anonymous `@current` request.
+        if not status.is_success(response.status_code):
+            return response
+        record_managed_request(
+            team_id=self.team_id,
+            action=self.action,
+            status_code=response.status_code,
+            alert_id=str(response.data["id"]) if isinstance(response.data, dict) and "id" in response.data else None,
+            event_source=get_event_source(request).value,
+            method=request.method,
+            managed_read_header=request.headers.get(MANAGED_READ_HEADER),
+        )
+        return response
 
     def check_throttles(self, request) -> None:
         # DRF checks permissions first. Reject an unscoped charged request before it

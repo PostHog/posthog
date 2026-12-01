@@ -213,6 +213,7 @@ describe('AIObservabilitySelfDriving', () => {
                     last_value: null,
                     investigation_agent_enabled: true,
                     search_match_type: null,
+                    managed_via: {},
                 },
                 {
                     id: 'alert-uninvestigated',
@@ -246,6 +247,7 @@ describe('AIObservabilitySelfDriving', () => {
                     last_value: null,
                     investigation_agent_enabled: false,
                     search_match_type: null,
+                    managed_via: {},
                 },
             ],
         })

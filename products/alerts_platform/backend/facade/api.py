@@ -73,6 +73,7 @@ from products.alerts_platform.backend.logic import (
     destination_sends,
     legacy_history_copy,
     legacy_row_switch_off,
+    managed_clients,
     platform_lifecycle,
     platform_reads,
     platform_writes,
@@ -459,6 +460,34 @@ def get_configuration(
 def runtime_by_public_id(*, team_id: int, public_ids: Collection[UUID]) -> dict[UUID, PlatformAlertRuntime]:
     """The runtime state of each named alert the platform owns, keyed by its public id."""
     return platform_reads.runtime_by_public_id(team_id=team_id, public_ids=public_ids)
+
+
+def record_managed_request(
+    *,
+    team_id: int,
+    action: str | None,
+    status_code: int,
+    alert_id: str | None,
+    event_source: str,
+    method: str | None,
+    managed_read_header: str | None,
+) -> None:
+    """Stamps the alert that a successful single-alert request from a declarative client, such as
+    Terraform, read or changed. A source alert viewset calls it for every response it finalizes.
+
+    `alert_id` is the `id` of the response body, which is the alert's public id. `event_source` is
+    `posthog.event_usage.get_event_source` of the request, and `managed_read_header` is the value of
+    its `MANAGED_READ_HEADER`. A failed stamp is captured and never fails the request.
+    """
+    managed_clients.record_managed_request(
+        team_id=team_id,
+        action=action,
+        status_code=status_code,
+        alert_id=alert_id,
+        event_source=event_source,
+        method=method,
+        managed_read_header=managed_read_header,
+    )
 
 
 def legacy_events_emitted_since(*, team_id: int, public_id: UUID, since: datetime) -> bool:

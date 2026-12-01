@@ -6,6 +6,7 @@ from typing import Any, cast
 from uuid import UUID
 
 import pytest
+import time_machine
 from posthog.test.base import APIBaseTest, ClickhouseTestMixin
 from unittest.mock import patch
 
@@ -1301,6 +1302,28 @@ class TestPlatformOwnedInsightAlertWrites(APIBaseTest):
         assert response.status_code == status.HTTP_200_OK, response.json()
         next_check_at = self._copy().next_check_at
         assert next_check_at is not None and next_check_at > timezone.now() + timedelta(hours=2)
+
+    def test_an_anonymous_request_for_the_current_project_is_refused_not_failed(self) -> None:
+        self.client.logout()
+
+        response = self.client.get("/api/projects/@current/alerts/")
+
+        assert response.status_code == status.HTTP_401_UNAUTHORIZED, response.content
+
+    @parameterized.expand([("moved", False), ("insight_keeps_no_row", True)])
+    def test_a_terraform_read_shows_when_terraform_last_read_the_alert(self, _name: str, no_row: bool) -> None:
+        alert_id = self.copy_id if no_row else self.alert.id
+        if no_row:
+            self._forget_the_insight_row()
+        url = f"{self.url}/{alert_id}/"
+        read_at = self.now + timedelta(minutes=1)
+
+        with time_machine.travel(read_at, tick=False):
+            self.client.get(url, HTTP_USER_AGENT="posthog/terraform-provider; version: 1.0.40")
+        response = self.client.get(url)
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        assert response.json()["managed_via"] == {"terraform": _iso(read_at)}
 
     def test_renaming_a_firing_alert_insight_keeps_no_row_for_answers_with_its_state(self) -> None:
         with team_scope(self.team.id):
