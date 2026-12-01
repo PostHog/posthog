@@ -281,6 +281,7 @@ class ReleaseViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
     def partial_update(self, request: TypedRequest[dict[str, Any]], pk: UUID, **kwargs) -> Response:
         """Change the name, description, owner or linked flags, broadcasts, surveys and insights of a release."""
         try:
+            before = api.get_summary(self.team_id, pk) if "name" in request.validated_data else None
             dto = api.update(self.team_id, pk, request.validated_data, self._lookups)
         except api.ReleaseNotFoundError:
             raise NotFound("Release not found.")
@@ -293,6 +294,19 @@ class ReleaseViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
                         f"A release can have up to {contracts.MAX_METRICS} metrics, including ones you cannot see."
                     )
                 }
+            )
+        if before is not None and before.name != dto.name:
+            report_user_action(
+                request.user,
+                "release renamed",
+                {
+                    "release_id": str(pk),
+                    "was_auto_named": before.auto_named,
+                    "feature_flag_count": len(dto.feature_flag_ids),
+                },
+                team=self.team,
+                organization=self.organization,
+                request=request,
             )
         return Response(ReleaseSerializer(dto).data)
 
@@ -325,24 +339,28 @@ class ReleaseViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         except ValueError:
             raise NotFound("Release not found.")
         source_ids = request.validated_data["release_ids"]
+        name = request.validated_data.get("name", "").strip() or None
         try:
-            dto = api.merge(
-                self.team_id,
-                target_id,
-                source_ids,
-                self._lookups,
-                request.validated_data.get("name", "").strip() or None,
-            )
+            before = api.get_summary(self.team_id, target_id) if name else None
+            dto = api.merge(self.team_id, target_id, source_ids, self._lookups, name)
         except api.ReleaseNotFoundError as error:
             if error.args and error.args[0] == target_id:
                 raise NotFound("Release not found.")
             raise ValidationError({"release_ids": f"These releases do not exist in this project: {list(error.args)}"})
         except api.InvalidMergeError as error:
             raise ValidationError({"release_ids": str(error)})
+        renamed = before is not None and before.name != dto.name
+        merged: dict[str, str | int | bool] = {
+            "release_id": str(target_id),
+            "merged_count": len(set(source_ids) - {target_id}),
+            "renamed": renamed,
+        }
+        if renamed and before is not None:
+            merged["was_auto_named"] = before.auto_named
         report_user_action(
             request.user,
             "releases merged",
-            {"release_id": str(target_id), "merged_count": len(set(source_ids) - {target_id})},
+            merged,
             team=self.team,
             organization=self.organization,
             request=request,
