@@ -147,8 +147,9 @@ class TestGetRows:
         ("endpoint", "expected_pages"),
         [
             ("ranked_keywords", MAX_PAGES_PER_TARGET),
-            # Each keyword is its own billed request series, so suggestions stop after one page.
+            # Each keyword is its own billed request series, so these stop after one page.
             ("keyword_suggestions", 1),
+            ("related_keywords", 1),
         ],
     )
     def test_pagination_stops_at_page_cap(self, endpoint: str, expected_pages: int) -> None:
@@ -371,7 +372,10 @@ class TestGetRows:
             {"keyword": None, "search_volume": 5},
             {"keyword": "session replay", "search_volume": 300, "competition": "LOW"},
         ]
-        result = _driver(targets="a.com, b.com", keywords="posthog, session replay").run(
+        too_long = "a" * 81
+        too_many_words = " ".join(f"w{i}" for i in range(11))
+        # Google Ads rejects the whole task over one keyword past its limits, so those stay out.
+        result = _driver(targets="a.com, b.com", keywords=f"posthog, {too_long}, session replay, {too_many_words}").run(
             "search_volume", [_answer(rows)]
         )
 
@@ -392,8 +396,16 @@ class TestGetRows:
         result = _driver(keywords="posthog, session replay").run(
             "keyword_ideas",
             [
-                _answer([_items_result(full_page, total_count=PAGE_SIZE + 2)]),
-                _answer([_items_result([{"keyword": "last idea"}, {"keyword": None}], total_count=PAGE_SIZE + 2)]),
+                _answer([_items_result(full_page, total_count=PAGE_SIZE + 3)]),
+                # "idea 0" moved across the page boundary, so it comes back on the second page too.
+                _answer(
+                    [
+                        _items_result(
+                            [{"keyword": "idea 0"}, {"keyword": "last idea"}, {"keyword": None}],
+                            total_count=PAGE_SIZE + 3,
+                        )
+                    ]
+                ),
             ],
         )
 

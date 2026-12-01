@@ -437,6 +437,23 @@ def _next_page_offset(
     return next_offset
 
 
+def _keywords_within_limits(
+    config: DataForSEOEndpointConfig, keywords: list[str], endpoint: str, logger: FilteringBoundLogger
+) -> list[str]:
+    kept = [
+        keyword
+        for keyword in keywords
+        if (config.max_keyword_length is None or len(keyword) <= config.max_keyword_length)
+        and (config.max_keyword_words is None or len(keyword.split()) <= config.max_keyword_words)
+    ]
+    if len(kept) < len(keywords):
+        skipped = [keyword for keyword in keywords if keyword not in kept]
+        logger.warning(
+            f"DataForSEO: skipping keywords over the endpoint's limits. endpoint={endpoint} keywords={skipped}"
+        )
+    return kept
+
+
 def _resume_state(config: DataForSEOEndpointConfig, value: str, offset: int) -> DataForSEOResumeConfig:
     if config.scope == "keyword":
         return DataForSEOResumeConfig(keyword=value, offset=offset)
@@ -461,7 +478,13 @@ def get_rows(
     # A lookup has no fan-out and a batched keyword endpoint sends every keyword in each request,
     # so only a paginated batch has a cursor: the page offset, saved with no target or keyword.
     if config.scope in ("global", "keyword_batch"):
+        keywords = _keywords_within_limits(config, keywords, endpoint, logger)
+        if config.scope == "keyword_batch" and not keywords:
+            return
         keyword_set = ",".join(keywords)
+        # Offset pages follow the vendor's relevance order, which is not unique, so a row can move
+        # across a page boundary between requests; drop repeats of a key within the run.
+        seen_keys: set[tuple[Any, ...]] = set()
         offset = 0
         if config.paginated and resumable_source_manager.can_resume():
             resume = resumable_source_manager.load_state()
@@ -471,7 +494,12 @@ def get_rows(
         while True:
             payload = _payload(config, keywords, location_name, language_name, offset)
             results = _request_task(session, config.method, config.path, payload, logger)
-            rows = list(parser(results, None))
+            rows = []
+            for row in parser(results, None):
+                key = tuple(row.get(field) for field in config.primary_keys)
+                if key not in seen_keys:
+                    seen_keys.add(key)
+                    rows.append(row)
             next_offset = _next_page_offset(config, results, offset, endpoint, "keyword batch", logger)
             if next_offset is not None:
                 resumable_source_manager.save_state(DataForSEOResumeConfig(offset=next_offset, keyword_set=keyword_set))
