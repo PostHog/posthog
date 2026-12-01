@@ -4400,6 +4400,21 @@
             "readOnlyHint": true
         }
     },
+    "conversations-tickets-tags-list": {
+        "description": "List the names of the tags on the project's support tickets, in alphabetical order. Pass search to keep only names that contain that text. Before adding a tag with conversations-tickets-update, check here for an existing name and reuse it, so one topic doesn't end up under several spellings.",
+        "category": "Conversations",
+        "feature": "conversations",
+        "summary": "List support ticket tags",
+        "title": "List support ticket tags",
+        "required_scopes": ["ticket:read"],
+        "api_operations": ["GET /api/projects/{project_id}/conversations/tickets/tags/"],
+        "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true
+        }
+    },
     "conversations-tickets-update": {
         "description": "Update a support ticket. Can change status (new, open, pending, on_hold, resolved), priority (low, medium, high, critical), assignee, SLA deadline, escalation reason, and tags. Assignee should be an object with type ('user' or 'role') and id, or null to unassign.",
         "category": "Conversations",
@@ -15410,6 +15425,22 @@
         },
         "feature_flag": "scout-send-message",
         "feature_flag_behavior": "enable"
+    },
+    "scout-slack-channel-create": {
+        "description": "Create a scout that reads chosen Slack channels from the data warehouse. Use this, not `scout-create`, for any scout that reads Slack channel tables. It checks that you may view the Slack source and its tables, records the source as the scout's owner, lists the channel tables in the scout text, and adds a pre-check that skips a scheduled run when no channel has a new message. Pass drafted `instructions` to set what the scout looks for and when it files a report; omit them for the default focus on problems and requests. The scout text always keeps the rule against copying Slack user ids, names, or emails into a report.",
+        "category": "Signals",
+        "feature": "signals",
+        "summary": "Create a Slack channel scout",
+        "title": "Create a Slack channel scout",
+        "required_scopes": ["llm_skill:write", "signal_scout:write", "external_data_source:read"],
+        "api_operations": ["POST /api/projects/{project_id}/signals/slack_channel_scouts/"],
+        "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": false,
+            "openWorldHint": true,
+            "readOnlyHint": false
+        },
+        "feature_flag": "inbox-slack-channel-scouts"
     },
     "scout-trial-archive": {
         "description": "Set archived=true to hide a finished trial from history, or false to restore it. Results are retained and no scouts or judges are started. Use the source scout config id and the trial's comparison_id.",

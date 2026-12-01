@@ -15,6 +15,7 @@ from celery.exceptions import Retry
 from parameterized import parameterized
 from prometheus_client import REGISTRY
 
+from posthog.integrations import rollout
 from posthog.integrations.backend.fake_backend import FakeBackend
 from posthog.integrations.mirror.snapshot import read_snapshot
 from posthog.integrations.mirror.tasks import MAX_RETRIES, mirror_integration_row
@@ -54,6 +55,12 @@ class TestMirrorIntegrationRowTask(BaseTest):
         conf = mirror_integration_row._get_app().conf
         self.addCleanup(conf.__setitem__, "task_eager_propagates", conf.get("task_eager_propagates"))
         conf["task_eager_propagates"] = False
+        rollout.reset_caches()
+        self.addCleanup(rollout.reset_caches)
+        self.kinds: frozenset[str] = frozenset({rollout.ALL_KINDS})
+        flag_patch = patch.object(rollout, "_evaluate_and_cache", side_effect=lambda team: self.kinds)
+        flag_patch.start()
+        self.addCleanup(flag_patch.stop)
 
     def _row(self, **fields: Any) -> Integration:
         return Integration.objects.create(
@@ -350,6 +357,53 @@ class TestMirrorIntegrationRowTask(BaseTest):
         assert SECRET not in json.dumps(logs, default=str)
         assert signatures
         assert SECRET not in json.dumps([(signature.args, signature.kwargs) for signature in signatures], default=str)
+
+    @parameterized.expand(
+        [
+            ("all_kinds", frozenset({"*"}), True),
+            ("this_kind", frozenset({"slack"}), True),
+            ("other_kind", frozenset({"github"}), False),
+            ("flag_off", frozenset(), False),
+        ]
+    )
+    def test_sends_only_when_the_flag_covers_the_kind(self, _name: str, kinds: frozenset[str], sent: bool) -> None:
+        row = self._row()
+        self.kinds = kinds
+        off_before = _metric("integrations_mirror_rows_total", kind="slack", outcome="dual_write_off")
+        lag_before = _metric("integrations_mirror_lag_seconds_count")
+
+        self._run(row.id)
+
+        assert (row.id in self.stub.mirrored) == sent
+        assert len(self.stub.mirror_bodies) == (1 if sent else 0)
+        assert _metric("integrations_mirror_rows_total", kind="slack", outcome="dual_write_off") == off_before + (
+            0 if sent else 1
+        )
+        assert _metric("integrations_mirror_lag_seconds_count") == lag_before + (1 if sent else 0)
+
+    def test_a_row_delete_is_sent_with_the_flag_off(self) -> None:
+        legacy_id = self._gone_id()
+        self.kinds = frozenset()
+
+        self._run(legacy_id, deleted=True)
+
+        assert self._sent_rows() == [{"legacy_id": legacy_id, "deleted": True, "kind": "slack", "tombstone": True}]
+
+    def test_the_flag_gates_the_current_kind_of_the_row_not_the_queued_one(self) -> None:
+        row = self._row(kind="github")
+        self.kinds = frozenset({"slack"})
+
+        self._run(row.id)
+
+        assert self.stub.mirror_bodies == []
+
+    def test_a_delete_for_a_gone_team_is_sent_with_the_flag_off(self) -> None:
+        legacy_id = self._gone_id()
+        self.kinds = frozenset()
+
+        self._run(legacy_id, team_id=self.team.id + 10**6, deleted=True)
+
+        assert self._sent_rows() == [{"legacy_id": legacy_id, "deleted": True, "kind": "slack", "tombstone": False}]
 
 
 def _refuse(*args: Any, **kwargs: Any) -> Any:
