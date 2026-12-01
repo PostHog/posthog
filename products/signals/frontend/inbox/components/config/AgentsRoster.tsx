@@ -305,7 +305,7 @@ function EntityRow({
                             icon={<IconExternal />}
                             size="xsmall"
                             type="tertiary"
-                            className="-my-[3px]"
+                            className="-my-1"
                             tooltip="Open in new tab"
                             aria-label={`Open ${entity.name} in a new tab`}
                             data-attr="signal-source-entity-link"
