@@ -281,24 +281,8 @@ async def _fetch_inkeep_payload(query: str) -> dict | None:
     return await chain.ainvoke({"query": query})
 
 
-async def perform_inkeep_docs_search(
-    query: str,
-    *,
-    include_system_reminder: bool = True,
-    team: Team | None = None,
-) -> str:
-    async def fetch_inkeep() -> dict | None:
-        return await _fetch_inkeep_payload(query)
-
-    # Circular: docs_search_shadow imports is_community_question_url from this module.
-    from ee.hogai.tools.docs_search_shadow import fetch_inkeep_with_shadow  # noqa: PLC0415
-
-    if team is None:
-        payload = await fetch_inkeep()
-    else:
-        payload = await fetch_inkeep_with_shadow(
-            team=team, query=query, fetch_inkeep=fetch_inkeep, surface="posthog_ai"
-        )
+async def perform_inkeep_docs_search(query: str, *, include_system_reminder: bool = True) -> str:
+    payload = await _fetch_inkeep_payload(query)
     return format_inkeep_docs_response(payload, include_system_reminder=include_system_reminder)
 
 
@@ -388,7 +372,7 @@ def format_docs_pages(pages: list[DocsPage], *, include_system_reminder: bool = 
 
 class InkeepDocsSearchTool(MaxSubtool):
     async def execute(self, query: str, tool_call_id: str) -> tuple[str, ToolMessagesArtifact | None]:
-        return await perform_inkeep_docs_search(query, team=self._team), None
+        return await perform_inkeep_docs_search(query), None
 
 
 # ---------------------------------------------------------------------------
