@@ -16,7 +16,7 @@ import { TOOLS_LIST_FILTERS, toolsListLogic } from './toolsListLogic'
 import { toolTraceSharesLogic } from './toolTraceSharesLogic'
 
 const LIST_PATH = urls.aiObservabilityTools()
-const SELECTION_PARAMS = { date_from: '-7d', filter_test_accounts: 'false' }
+const SELECTION_PARAMS = { date_from: '-24h', filter_test_accounts: 'false' }
 type SharesAnswer = [number, ToolTraceShareListApi | { detail: string }]
 
 function deferred(): { promise: Promise<void>; resolve: () => void } {
@@ -157,13 +157,13 @@ describe('toolTraceSharesLogic', () => {
         toolsListLogic.actions.setPageIndex(1)
         await waitFor(() => expect(reads).toHaveLength(2))
 
-        shellScopeLogic.actions.setDateRange('-24h', null)
+        shellScopeLogic.actions.setDateRange('-7d', null)
         expect(statuses(['tool-0', 'tool-50'])).toEqual(['none', 'none'])
         await waitFor(() => expect(statuses(['tool-0'])).toEqual(['ready']))
         held.resolve()
         await settle()
 
-        expect(reads.at(-1)).toEqual({ params: { ...SELECTION_PARAMS, date_from: '-24h' }, keys: ['tool-0', 'tool-1'] })
+        expect(reads.at(-1)).toEqual({ params: { ...SELECTION_PARAMS, date_from: '-7d' }, keys: ['tool-0', 'tool-1'] })
         expect(statuses(['tool-0', 'tool-50'])).toEqual(['ready', 'none'])
     })
 })

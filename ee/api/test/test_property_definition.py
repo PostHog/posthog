@@ -1,4 +1,5 @@
 import datetime
+from functools import partial
 from typing import Any, Optional, cast
 
 import pytest
@@ -16,18 +17,48 @@ from posthog.api.test.test_property_definition import exclude_virtual_properties
 from posthog.api.test.test_user import create_user
 from posthog.models import ActivityLog, Tag
 
+from products.event_definitions.backend.facade.api import get_definition_metadata, update_definition_metadata
+from products.event_definitions.backend.facade.contracts import DefinitionMetadataChange
 from products.event_definitions.backend.models import EventProperty, PropertyDefinitionMetadata
 from products.event_definitions.backend.models.property_definition import PropertyDefinition
 
+from ee.api.ee_event_definition import METADATA_FIELDS
 from ee.models.license import License, LicenseManager
 from ee.models.property_definition import EnterprisePropertyDefinition
 
 
+def _define(**fields: Any) -> EnterprisePropertyDefinition:
+    """A property definition with its metadata written as the app writes it, read back as the API reads it."""
+    metadata: dict[str, object] = {}
+    for name in [name for name in fields if name in METADATA_FIELDS]:
+        value = fields.pop(name)
+        metadata[METADATA_FIELDS[name]] = value.pk if hasattr(value, "pk") else value
+    updated_by = fields.pop("updated_by", None)
+    definition = PropertyDefinition.objects.create(**fields)
+    update_definition_metadata(
+        "property",
+        [definition.pk],
+        lambda _current: DefinitionMetadataChange(metadata=metadata),
+        updated_by_id=updated_by.pk if updated_by else None,
+    )
+    return _reload(definition)
+
+
+def _set_verified(verified: bool, _current: Any) -> DefinitionMetadataChange:
+    return DefinitionMetadataChange(metadata={"verified": verified})
+
+
+def _reload(definition: PropertyDefinition) -> EnterprisePropertyDefinition:
+    """The definition and its metadata as they are stored now."""
+    stored = PropertyDefinition.objects.get(pk=definition.pk)
+    return EnterprisePropertyDefinition.from_metadata(
+        stored, get_definition_metadata("property", [stored.pk]).get(str(stored.pk))
+    )
+
+
 class TestPropertyDefinitionEnterpriseAPI(APIBaseTest):
     def test_can_set_and_query_property_type_and_format(self):
-        property = EnterprisePropertyDefinition.objects.create(
-            team=self.team, name="a timestamp", property_type="DateTime"
-        )
+        property = _define(team=self.team, name="a timestamp", property_type="DateTime")
         response = self.client.get(f"/api/projects/@current/property_definitions/{property.id}")
         self.assertEqual(response.status_code, status.HTTP_200_OK)
 
@@ -40,7 +71,7 @@ class TestPropertyDefinitionEnterpriseAPI(APIBaseTest):
 
     def test_errors_on_invalid_property_type(self):
         with pytest.raises(IntegrityError):
-            EnterprisePropertyDefinition.objects.create(
+            _define(
                 team=self.team,
                 name="a timestamp",
                 property_type="not an allowed option",
@@ -63,7 +94,7 @@ class TestPropertyDefinitionEnterpriseAPI(APIBaseTest):
         super(LicenseManager, cast(LicenseManager, License.objects)).create(
             plan="enterprise", valid_until=datetime.datetime(2500, 1, 19, 3, 14, 7)
         )
-        property = EnterprisePropertyDefinition.objects.create(
+        property = _define(
             team=self.team, name="enterprise property", type=definition_type, group_type_index=group_type_index
         )
         tag = Tag.objects.create(name="deprecated", team_id=self.team.id)
@@ -77,18 +108,20 @@ class TestPropertyDefinitionEnterpriseAPI(APIBaseTest):
         self.assertEqual(response_data["type"], expected_type)
         self.assertEqual(response_data["group_type_index"], expected_group_type_index)
 
-    def test_retrieve_create_property_definition(self):
+    def test_retrieve_an_ingested_property_definition_writes_nothing(self):
         super(LicenseManager, cast(LicenseManager, License.objects)).create(
             plan="enterprise", valid_until=datetime.datetime(2500, 1, 19, 3, 14, 7)
         )
         property = PropertyDefinition.objects.create(team=self.team, name="property")
         response = self.client.get(f"/api/projects/@current/property_definitions/{property.id}")
         self.assertEqual(response.status_code, status.HTTP_200_OK)
-        enterprise_property = EnterprisePropertyDefinition.objects.all().first()
-        property.refresh_from_db()
-        self.assertEqual(enterprise_property.propertydefinition_ptr_id, property.id)  # type: ignore
-        self.assertEqual(enterprise_property.name, property.name)  # type: ignore
-        self.assertEqual(enterprise_property.team.id, property.team.id)  # type: ignore
+        assert (response.json()["name"], response.json()["description"], response.json()["verified"]) == (
+            "property",
+            "",
+            False,
+        )
+        assert not EnterprisePropertyDefinition.objects.filter(pk=property.pk).exists()
+        assert not PropertyDefinitionMetadata.all_teams.filter(pk=property.pk).exists()
 
     def test_search_property_definition(self):
         super(LicenseManager, cast(LicenseManager, License.objects)).create(
@@ -97,13 +130,9 @@ class TestPropertyDefinitionEnterpriseAPI(APIBaseTest):
         tag = Tag.objects.create(name="deprecated", team_id=self.team.id)
         EventProperty.objects.create(team=self.team, event="$pageview", property="enterprise property")
         with self.captureOnCommitCallbacks(execute=True):
-            enterprise_property = EnterprisePropertyDefinition.objects.create(
-                team=self.team, name="enterprise property", description=""
-            )
-            other_property = EnterprisePropertyDefinition.objects.create(
-                team=self.team, name="other property", description=""
-            )
-            set_property = EnterprisePropertyDefinition.objects.create(team=self.team, name="$set", description="")
+            enterprise_property = _define(team=self.team, name="enterprise property", description="")
+            other_property = _define(team=self.team, name="other property", description="")
+            set_property = _define(team=self.team, name="$set", description="")
         enterprise_property.tagged_items.create(tag_id=tag.id)
         other_property.tagged_items.create(tag_id=tag.id)
         set_property.tagged_items.create(tag_id=tag.id)
@@ -180,7 +209,7 @@ class TestPropertyDefinitionEnterpriseAPI(APIBaseTest):
 
         with self.captureOnCommitCallbacks(execute=True):
             for name in ("verified_prop", "unverified_prop"):
-                EnterprisePropertyDefinition.objects.create(team=self.team, name=name, verified=False)
+                _define(team=self.team, name=name, verified=False)
         PropertyDefinitionMetadata.all_teams.filter(team=self.team, property_definition__name="verified_prop").update(
             verified=True
         )
@@ -200,7 +229,7 @@ class TestPropertyDefinitionEnterpriseAPI(APIBaseTest):
         )
         metadata_user = create_user("metadata_user", "pass", self.organization)
         with self.captureOnCommitCallbacks(execute=True):
-            enterprise_verified = EnterprisePropertyDefinition.objects.create(
+            enterprise_verified = _define(
                 team=self.team,
                 name="a_plan",
                 description="enterprise description",
@@ -209,7 +238,7 @@ class TestPropertyDefinitionEnterpriseAPI(APIBaseTest):
                 verified_at=timezone.now(),
                 verified_by=self.user,
             )
-            metadata_verified = EnterprisePropertyDefinition.objects.create(team=self.team, name="b_plan")
+            metadata_verified = _define(team=self.team, name="b_plan")
         PropertyDefinitionMetadata.all_teams.filter(pk=enterprise_verified.pk).update(
             description="metadata description",
             updated_at=datetime.datetime(2019, 12, 1, tzinfo=datetime.UTC),
@@ -249,7 +278,7 @@ class TestPropertyDefinitionEnterpriseAPI(APIBaseTest):
         super(LicenseManager, cast(LicenseManager, License.objects)).create(
             plan="enterprise", valid_until=datetime.datetime(2038, 1, 19, 3, 14, 7)
         )
-        property = EnterprisePropertyDefinition.objects.create(team=self.team, name="enterprise property")
+        property = _define(team=self.team, name="enterprise property")
         response = self.client.patch(
             f"/api/projects/@current/property_definitions/{str(property.id)}/",
             {"description": "This is a description.", "tags": ["official", "internal"]},
@@ -259,7 +288,7 @@ class TestPropertyDefinitionEnterpriseAPI(APIBaseTest):
         self.assertEqual(response_data["updated_by"]["first_name"], self.user.first_name)
         self.assertEqual(set(response_data["tags"]), {"official", "internal"})
 
-        property.refresh_from_db()
+        property = _reload(property)
         self.assertEqual(
             set(property.tagged_items.values_list("tag__name", flat=True)),
             {"official", "internal"},
@@ -328,7 +357,7 @@ class TestPropertyDefinitionEnterpriseAPI(APIBaseTest):
         self.assertEqual(response_data["updated_by"]["first_name"], self.user.first_name)
 
     def test_can_update_property_type_without_license(self):
-        property = EnterprisePropertyDefinition.objects.create(team=self.team, name="enterprise property")
+        property = _define(team=self.team, name="enterprise property")
         response = self.client.patch(
             f"/api/projects/@current/property_definitions/{str(property.id)}/",
             data={"property_type": "DateTime"},
@@ -338,7 +367,7 @@ class TestPropertyDefinitionEnterpriseAPI(APIBaseTest):
         self.assertEqual(response_data["property_type"], "DateTime")
 
     def test_can_update_property_type_and_unchanged_keys_without_license(self):
-        property = EnterprisePropertyDefinition.objects.create(team=self.team, name="enterprise property")
+        property = _define(team=self.team, name="enterprise property")
         response = self.client.patch(
             f"/api/projects/@current/property_definitions/{str(property.id)}/",
             data={
@@ -358,9 +387,9 @@ class TestPropertyDefinitionEnterpriseAPI(APIBaseTest):
         super(LicenseManager, cast(LicenseManager, License.objects)).create(
             plan="enterprise", valid_until=datetime.datetime(2500, 1, 19, 3, 14, 7)
         )
-        EnterprisePropertyDefinition.objects.create(team=self.team, name="plan")
-        EnterprisePropertyDefinition.objects.create(team=self.team, name="purchase")
-        EnterprisePropertyDefinition.objects.create(team=self.team, name="app_rating")
+        _define(team=self.team, name="plan")
+        _define(team=self.team, name="purchase")
+        _define(team=self.team, name="app_rating")
 
         response = self.client.get("/api/projects/@current/property_definitions/?properties=plan,app_rating")
         self.assertEqual(response.status_code, status.HTTP_200_OK)
@@ -377,7 +406,7 @@ class TestPropertyDefinitionEnterpriseAPI(APIBaseTest):
             plan="enterprise",
             valid_until=datetime.datetime(2038, 1, 19, 3, 14, 7),
         )
-        property = EnterprisePropertyDefinition.objects.create(team=self.team, name="description test")
+        property = _define(team=self.team, name="description test")
         response = self.client.patch(
             f"/api/projects/@current/property_definitions/{str(property.id)}/",
             data={"tags": ["a", "b", "a"]},
@@ -391,7 +420,7 @@ class TestPropertyDefinitionEnterpriseAPI(APIBaseTest):
             plan="enterprise", valid_until=datetime.datetime(2500, 1, 19, 3, 14, 7)
         )
         self.client.force_login(self.user)
-        event = EnterprisePropertyDefinition.objects.create(team=self.team, name="enterprise property")
+        event = _define(team=self.team, name="enterprise property")
         response = self.client.get(f"/api/projects/@current/property_definitions/{event.id}")
         self.assertEqual(response.status_code, status.HTTP_200_OK)
 
@@ -410,7 +439,7 @@ class TestPropertyDefinitionEnterpriseAPI(APIBaseTest):
             plan="enterprise", valid_until=datetime.datetime(2500, 1, 19, 3, 14, 7)
         )
         self.client.force_login(self.user)
-        event = EnterprisePropertyDefinition.objects.create(team=self.team, name="enterprise property")
+        event = _define(team=self.team, name="enterprise property")
         response = self.client.get(f"/api/projects/@current/property_definitions/{event.id}")
         self.assertEqual(response.status_code, status.HTTP_200_OK)
 
@@ -448,7 +477,7 @@ class TestPropertyDefinitionEnterpriseAPI(APIBaseTest):
             plan="enterprise", valid_until=datetime.datetime(2500, 1, 19, 3, 14, 7)
         )
         self.client.force_login(self.user)
-        property = EnterprisePropertyDefinition.objects.create(team=self.team, name="hidden test property")
+        property = _define(team=self.team, name="hidden test property")
         response = self.client.get(f"/api/projects/@current/property_definitions/{property.id}")
         self.assertEqual(response.status_code, status.HTTP_200_OK)
 
@@ -491,9 +520,7 @@ class TestPropertyDefinitionEnterpriseAPI(APIBaseTest):
             plan="enterprise", valid_until=datetime.datetime(2500, 1, 19, 3, 14, 7)
         )
         self.client.force_login(self.user)
-        property = EnterprisePropertyDefinition.objects.create(
-            team=self.team, name="verified test property", verified=True
-        )
+        property = _define(team=self.team, name="verified test property", verified=True)
         response = self.client.get(f"/api/projects/@current/property_definitions/{property.id}")
         self.assertEqual(response.status_code, status.HTTP_200_OK)
 
@@ -505,7 +532,7 @@ class TestPropertyDefinitionEnterpriseAPI(APIBaseTest):
             {"hidden": True},
         )
         self.assertEqual(response.status_code, status.HTTP_200_OK)
-        property.refresh_from_db()
+        property = _reload(property)
         assert property.hidden is True
         assert property.verified is False
 
@@ -514,7 +541,7 @@ class TestPropertyDefinitionEnterpriseAPI(APIBaseTest):
         super(LicenseManager, cast(LicenseManager, License.objects)).create(
             plan="enterprise", valid_until=datetime.datetime(2500, 1, 19, 3, 14, 7)
         )
-        event = EnterprisePropertyDefinition.objects.create(team=self.team, name="enterprise property")
+        event = _define(team=self.team, name="enterprise property")
         response = self.client.get(f"/api/projects/@current/property_definitions/{event.id}")
         self.assertEqual(response.status_code, status.HTTP_200_OK)
 
@@ -555,7 +582,7 @@ class TestPropertyDefinitionEnterpriseAPI(APIBaseTest):
             plan="enterprise", valid_until=datetime.datetime(2500, 1, 19, 3, 14, 7)
         )
         self.client.force_login(self.user)
-        event = EnterprisePropertyDefinition.objects.create(team=self.team, name="enterprise property")
+        event = _define(team=self.team, name="enterprise property")
         response = self.client.get(f"/api/projects/@current/property_definitions/{event.id}")
         self.assertEqual(response.status_code, status.HTTP_200_OK)
 
@@ -583,7 +610,7 @@ class TestPropertyDefinitionEnterpriseAPI(APIBaseTest):
             plan="enterprise", valid_until=datetime.datetime(2500, 1, 19, 3, 14, 7)
         )
         with self.captureOnCommitCallbacks(execute=True):
-            EnterprisePropertyDefinition.objects.create(team=self.team, name="billing_plan_tier", verified=True)
+            _define(team=self.team, name="billing_plan_tier", verified=True)
         with connection.cursor() as cursor:
             # Run the deferred FK checks of the inserts above, or Postgres refuses the ALTER TABLE.
             cursor.execute("SET CONSTRAINTS ALL IMMEDIATE")
@@ -615,7 +642,7 @@ class TestPropertyDefinitionEnterpriseAPI(APIBaseTest):
 
         with self.captureOnCommitCallbacks(execute=True):
             for property in properties:
-                EnterprisePropertyDefinition.objects.create(team=self.team, name=property["name"])
+                _define(team=self.team, name=property["name"])
 
         response = self.client.get("/api/projects/@current/property_definitions/")
         self.assertEqual(response.status_code, status.HTTP_200_OK)
@@ -632,11 +659,16 @@ class TestPropertyDefinitionEnterpriseAPI(APIBaseTest):
 
         with self.captureOnCommitCallbacks(execute=True):
             for property in properties:
-                definition = EnterprisePropertyDefinition.objects.filter(name=property["name"], team=self.team).first()
+                definition = PropertyDefinition.objects.filter(name=property["name"], team=self.team).first()
                 if definition is None:
                     raise AssertionError(f"Property definition {property['name']} not found")
-                definition.verified = property["verified"] or False
-                definition.save()
+                verified = property["verified"] or False
+                update_definition_metadata(
+                    "property",
+                    [definition.pk],
+                    partial(_set_verified, verified),
+                    updated_by_id=None,
+                )
 
         response = self.client.get("/api/projects/@current/property_definitions/")
 
@@ -672,7 +704,7 @@ class TestPropertyDefinitionEnterpriseAPI(APIBaseTest):
         )
         with self.captureOnCommitCallbacks(execute=True):
             for name in ("visible_property", "hidden_property1", "hidden_property2"):
-                EnterprisePropertyDefinition.objects.create(team=self.team, name=name, property_type="String")
+                _define(team=self.team, name=name, property_type="String")
         PropertyDefinitionMetadata.all_teams.filter(
             team=self.team, property_definition__name__in=["hidden_property1", "hidden_property2"]
         ).update(hidden=True)

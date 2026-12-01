@@ -1,0 +1,10 @@
+--- .github/actions/setup-python-cached/action.yml
++++ .depot/actions/setup-python-cached/action.yml
+@@
++# Depot mirror of .github/actions/setup-python-cached. Only the tool cache restore differs. It sets
++# timeout-minutes, which GitHub Actions rejects in a composite step.
+ name: Set up Python
+@@
+           if: steps.python-version.outputs.version != ''
++          timeout-minutes: 2
+           continue-on-error: true

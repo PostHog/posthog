@@ -15,7 +15,7 @@ import { TOOLS_LIST_FILTERS, toolsListLogic } from './toolsListLogic'
 
 const LIST_PATH = urls.aiObservabilityTools()
 const COUNTS = { total: 80, failing: 3, maxCalls: 1240 }
-const PAGE_PARAMS = { date_from: '-7d', filter_test_accounts: 'false', limit: '50', offset: '0' }
+const PAGE_PARAMS = { date_from: '-24h', filter_test_accounts: 'false', limit: '50', offset: '0' }
 
 type Answer = [number, ToolListApi | Record<string, string>]
 
@@ -59,7 +59,7 @@ describe('toolsListLogic', () => {
         jest.restoreAllMocks()
     })
 
-    it('loads the first page of the last seven days with no order, sorted as the api says, with its counts', async () => {
+    it('loads the first page of the last day with no order, sorted as the api says, with its counts', async () => {
         await mountAt(LIST_PATH)
 
         expect(requests).toEqual([PAGE_PARAMS])

@@ -282,6 +282,7 @@ export type CyclotronV2WorkerConfig = Pick<CyclotronV2QueueRoles, 'fairDequeueQu
     heartbeatTimeoutMs?: number
     releaseWriteHeartbeatLimitMs?: number
     releaseWriteRetry?: boolean
+    releaseWriteRetryUntilLimitTeams?: string
     includeEmptyBatches?: boolean
     boundedPolls?: boolean
     ownershipReadTimeoutMs?: number
