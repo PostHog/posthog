@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from django.http import HttpRequest, HttpResponse, JsonResponse
-from django.urls import Resolver404, resolve
+from django.urls import ResolverMatch
 
 import orjson
 import structlog
@@ -15,6 +15,7 @@ logger = structlog.get_logger(__name__)
 
 METADATA_ONLY_SCOPE = "data_access:metadata_only"
 METADATA_ONLY_REQUEST_ATTR = "posthog_data_access_metadata_only"
+_DECISION_REQUEST_ATTR = "posthog_data_access_decision"
 # Every agent token is an OAuth access token. A personal API key cannot carry the marker, because it is
 # not a scope a person can choose, so other credentials skip the lookup.
 _OAUTH_BEARER = re.compile(r"^Bearer\s+(pha_\S+)$")
@@ -167,10 +168,8 @@ class ResolvedView:
     view_name: str | None = None
 
 
-def _resolve_view(request: HttpRequest) -> ResolvedView:
-    try:
-        match = resolve(request.path_info)
-    except Resolver404:
+def _resolve_view(request: HttpRequest, match: ResolverMatch | None) -> ResolvedView:
+    if match is None:
         return ResolvedView()
     view_class = getattr(match.func, "cls", None) or getattr(match.func, "view_class", None)
     actions = getattr(match.func, "actions", None) or {}
@@ -202,10 +201,10 @@ def _decide_view(scope_object: str | None, action: str | None, url_name: str | N
     return Decision(allowed=True, redact_keys=policy.redact_keys)
 
 
-def decide(request: HttpRequest) -> Decision:
+def decide(request: HttpRequest, match: ResolverMatch | None) -> Decision:
     if not request.path_info.startswith("/api/"):
         return Decision(allowed=False, reason="Only the API is available to metadata-only tokens.")
-    view = _resolve_view(request)
+    view = _resolve_view(request, match)
     return _decide_view(view.scope_object, view.action, view.url_name or request.path_info, view.view_name)
 
 
@@ -370,7 +369,7 @@ def _blocked(reason: str) -> JsonResponse:
 
 
 class DataAccessPolicyMiddleware:
-    def __init__(self, get_response: Callable[[HttpRequest], HttpResponse]):
+    def __init__(self, get_response: Callable[[HttpRequest], HttpResponse]) -> None:
         self.get_response = get_response
 
     def __call__(self, request: HttpRequest) -> HttpResponse:
@@ -383,12 +382,14 @@ class DataAccessPolicyMiddleware:
             return self.get_response(request)
 
         setattr(request, METADATA_ONLY_REQUEST_ATTR, True)
-        decision = decide(request)
-        if not decision.allowed:
-            logger.info("data_access_policy_blocked", path=request.path_info, reason=decision.reason)
-            return _blocked(decision.reason)
-
         response = self.get_response(request)
+        decision: Decision | None = getattr(request, _DECISION_REQUEST_ATTR, None)
+        if decision is None:
+            if response.status_code < 400:
+                return _blocked("The route did not resolve to a view.")
+            decision = Decision(allowed=True)
+        if not decision.allowed:
+            return _blocked(decision.reason)
         if getattr(response, "streaming", False):
             return _blocked("Streaming responses can contain project data.")
         if response.status_code >= 500:
@@ -407,3 +408,15 @@ class DataAccessPolicyMiddleware:
         response.content = orjson.dumps(redact(payload, decision.redact_keys))
         response["Content-Length"] = str(len(response.content))
         return response
+
+    def process_view(
+        self, request: HttpRequest, view_func: Callable[..., Any], view_args: Any, view_kwargs: Any
+    ) -> HttpResponse | None:
+        if not getattr(request, METADATA_ONLY_REQUEST_ATTR, False):
+            return None
+        decision = decide(request, request.resolver_match)
+        setattr(request, _DECISION_REQUEST_ATTR, decision)
+        if decision.allowed:
+            return None
+        logger.info("data_access_policy_blocked", path=request.path_info, reason=decision.reason)
+        return _blocked(decision.reason)

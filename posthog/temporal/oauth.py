@@ -9,7 +9,7 @@ import structlog
 
 from posthog.data_access_policy import METADATA_ONLY_SCOPE, team_requires_metadata_only
 from posthog.llm.wizard_blocklist import WIZARD_BLOCKED_DETAIL
-from posthog.models import OAuthApplication
+from posthog.models import OAuthApplication, User
 from posthog.models.oauth import mint_oauth_access_token
 from posthog.models.team.team import Team
 from posthog.scopes.catalog import MCP_BUILT_IN_AGENT_SCOPE, SCOUT_MONITORING_RESULT_SCOPE, SLACK_RUN_SCOPE
@@ -644,7 +644,7 @@ def _mint_run_access_token(
 
 
 def create_oauth_access_token_for_user(
-    user,
+    user: User,
     team_id: int,
     *,
     scopes: PosthogMcpScopes = "read_only",
@@ -700,7 +700,7 @@ class WizardIdentityBlockedError(Exception):
     a transient token failure must not retry this one."""
 
 
-def create_wizard_oauth_access_token_for_user(user, team_id: int) -> str:
+def create_wizard_oauth_access_token_for_user(user: User, team_id: int) -> str:
     """Mint an OAuth access token under the wizard's own app for a cloud wizard run.
 
     Deliberately separate from the sandbox/agent token (`create_oauth_access_token_for_user`) so the
