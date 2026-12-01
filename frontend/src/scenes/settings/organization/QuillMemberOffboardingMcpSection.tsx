@@ -60,8 +60,10 @@ const columns: ColumnDef<MemberOffboardingResourceApi>[] = [
 
 export function QuillMemberOffboardingMcpSection({
     resources,
+    isSelf,
 }: {
     resources: MemberOffboardingResourceApi[]
+    isSelf: boolean
 }): JSX.Element {
     return (
         <section className="flex flex-col gap-2">
@@ -69,7 +71,9 @@ export function QuillMemberOffboardingMcpSection({
                 MCP connections
             </Heading>
             <Text size="xs" render={<p className="m-0 text-warning-foreground" />}>
-                Removing this member disconnects these for the project. Reconnect them first if your team needs them.
+                {isSelf
+                    ? 'Leaving disconnects these for the project. To keep using them, a teammate needs to connect them again after you leave.'
+                    : 'Removing this member disconnects these for the project. To keep using them, connect them again after you remove this member.'}
             </Text>
             <DataTable
                 columns={columns}

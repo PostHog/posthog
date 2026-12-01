@@ -27,7 +27,7 @@ from products.mcp_store.backend.agents import (
     built_in_agent_key_for_task_origin,
     create_gateway_agent_token,
     credential_owner_eligible,
-    eligible_credential_owners,
+    eligible_credential_owners as eligible_credential_owners,
     get_built_in_agent,
     is_builtin_agent_enforcement_enabled,
 )

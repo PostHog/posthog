@@ -7,6 +7,7 @@ from django.db.models import Q
 from posthog.models import Team, User
 
 from products.mcp_store.backend.facade.api import (
+    eligible_credential_owners,
     is_posthog_connection,
     resolve_member_tool_states,
     resolve_member_unlisted_tool_state,
@@ -38,7 +39,8 @@ def _get_installations(team: Team, user: User) -> list[dict]:
     entirely — a teammate can't fix someone else's credential, while an
     unready personal row still surfaces so Max can walk the user through
     reauth. A teammate's connection that holds a PostHog credential is hidden
-    too, because that credential reaches beyond this project."""
+    too, because that credential reaches beyond this project, and so is one whose
+    owner no longer has access to the project."""
     rows = [
         dict(row)
         for row in MCPServerInstallation.objects.filter(team=team, is_enabled=True)
@@ -58,10 +60,16 @@ def _get_installations(team: Team, user: User) -> list[dict]:
             "user_id",
         )
     ]
+    eligible_sharer_ids = eligible_credential_owners(
+        {row["user_id"] for row in rows if row["user_id"] != user.id}, team.id
+    )
     rows = [
         row
         for row in rows
-        if row["user_id"] == user.id or not is_posthog_connection(str(row["url"]), _row_bearer_token(row))
+        if row["user_id"] == user.id
+        or (
+            row["user_id"] in eligible_sharer_ids and not is_posthog_connection(str(row["url"]), _row_bearer_token(row))
+        )
     ]
     ready_shared_by_url = {row["url"]: row for row in rows if row["scope"] == "shared" and _is_row_ready(row)}
     results: list[dict] = []

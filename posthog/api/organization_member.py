@@ -388,9 +388,10 @@ class OrganizationMemberViewSet(
             organization=instance.organization,
         )
         requesting_membership.validate_update(instance)
-        if instance.user_id == request.user.id:
-            return Response([])
-        resources = OrganizationOffboarding(instance).resources()
+        offboarding = OrganizationOffboarding(instance)
+        # Leaving keeps your links and subscriptions as they are, so there is nothing to review, but it still
+        # removes your MCP connections.
+        resources = offboarding.mcp_connections() if instance.user_id == request.user.id else offboarding.resources()
         return Response(MemberOffboardingResourceSerializer(resources, many=True).data)
 
     @extend_schema(responses=OrganizationMemberGithubLoginSerializer)

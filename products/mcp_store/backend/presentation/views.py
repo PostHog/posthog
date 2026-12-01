@@ -1277,7 +1277,7 @@ class MCPServerInstallationViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet
             and not credential_owner_eligible(installation.user_id, installation.team_id)
         ):
             return HttpResponse(
-                '{"error": "The person who shared this server no longer has access to this project. Ask a project admin to replace it."}',
+                '{"error": "The person who shared this server no longer has access to this project. Ask a project admin to remove it and share a new connection."}',
                 content_type="application/json",
                 status=403,
             )

@@ -300,13 +300,11 @@ export const membersLogic = kea<membersLogicType>([
         },
         scopedApiKeys: {
             __default: null as OrganizationMemberScopedApiKeysResponse | null,
-            loadMemberScopedApiKeys: async ({ member }: { member: OrganizationMemberType }) => {
-                try {
-                    const res = await api.organizationMembers.scopedApiKeys.list(member.user.uuid)
-                    return res
-                } catch {
-                    return null
-                }
+            loadMemberScopedApiKeys: async ({ member }: { member: OrganizationMemberType }, breakpoint) => {
+                const keys = await api.organizationMembers.scopedApiKeys.list(member.user.uuid).catch(() => null)
+                // A slower response for a member opened earlier must not replace the current member's keys.
+                breakpoint()
+                return keys
             },
         },
         // Server-side search results — separate from the canonical `members` store so

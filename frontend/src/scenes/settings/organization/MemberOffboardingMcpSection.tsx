@@ -5,12 +5,20 @@ import { Link } from 'lib/lemon-ui/Link'
 import { ServerIcon } from 'products/mcp_store/frontend/scene/icons'
 import type { MemberOffboardingResourceApi } from 'products/platform_features/frontend/generated/api.schemas'
 
-export function MemberOffboardingMcpSection({ resources }: { resources: MemberOffboardingResourceApi[] }): JSX.Element {
+export function MemberOffboardingMcpSection({
+    resources,
+    isSelf,
+}: {
+    resources: MemberOffboardingResourceApi[]
+    isSelf: boolean
+}): JSX.Element {
     return (
         <section className="space-y-3">
             <h3>MCP connections</h3>
             <p className="text-warning">
-                Removing this member disconnects these for the project. Reconnect them first if your team needs them.
+                {isSelf
+                    ? 'Leaving disconnects these for the project. To keep using them, a teammate needs to connect them again after you leave.'
+                    : 'Removing this member disconnects these for the project. To keep using them, connect them again after you remove this member.'}
             </p>
             <LemonTable
                 dataSource={resources}
