@@ -310,8 +310,7 @@ class ZendeskSource(ResumableSource[ZendeskSourceConfig, ZendeskResumeConfig]):
             primary_keys=endpoint_config.primary_key if endpoint_config else ["id"],
             column_hints=resource.column_hints,
             sort_mode=endpoint_config.sort_mode if endpoint_config else legacy_sort_mode,
-            # A fan-out over the warehouse tickets saves no checkpoint (see `ZendeskFanoutPlan`), so a
-            # shutdown must not hand it to another worker expecting one.
+            # Only a walk over the ticket listing saves a checkpoint (see `ZendeskFanoutPlan`).
             supports_resume=fanout_plan is None or fanout_plan.checkpoints,
         )
 

@@ -458,8 +458,6 @@ class TestZendeskTicketCommentsWarehouseParent:
     def test_checkpoints_exactly_when_the_walk_reads_the_ticket_listing(
         self, use_warehouse_parent: bool, has_snapshot: bool, table_readable: bool, checkpoints: bool
     ) -> None:
-        # Each fallback walks every ticket through the API. A plan that still said "warehouse" would
-        # run that long walk with no checkpoint, so it would start again at the first ticket.
         with (
             patch(
                 "products.warehouse_sources.sources.zendesk.zendesk.parent_snapshot_covers_through",
@@ -646,7 +644,6 @@ class TestZendeskResume:
         def comments(comment_id: int) -> dict[str, Any]:
             return {"comments": [{"id": comment_id, "created_at": "2026-01-01T00:00:00Z"}], "links": {"next": None}}
 
-        # The script runs out before ticket 4, as a worker shutdown would stop the walk.
         first = self._drive(
             "ticket_comments",
             [ticket_pages[0], comments(10), ticket_pages[1], comments(20), ticket_pages[2], comments(30)],
@@ -664,7 +661,6 @@ class TestZendeskResume:
         )
 
         assert resumed.raised is None
-        # The resume starts one ticket page back, so a ticket that a deletion moved is not skipped.
         assert resumed.urls[0] == page_2_url
         assert resumed.paths[1:] == ["/api/v2/tickets", "/api/v2/tickets/4/comments"]
         assert [(row["ticket_id"], row["id"]) for row in resumed.rows] == [(4, 40)]

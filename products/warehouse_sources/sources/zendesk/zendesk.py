@@ -50,9 +50,7 @@ class ZendeskResumeConfig:
     next_url: str | None = None
     # `after_cursor` token, for the cursor-based incremental exports (tickets, users).
     cursor: str | None = None
-    # The `ticket_comments` fan-out over the ticket listing. The state `build_dependent_resource`
-    # checkpoints: the ticket page it had reached, the tickets finished near it, and the comment
-    # page of the ticket in progress.
+    # The `ticket_comments` fan-out state that `build_dependent_resource` checkpoints.
     fanout_state: dict[str, Any] | None = None
 
 
@@ -618,11 +616,8 @@ class ZendeskFanoutPlan:
 
     @property
     def checkpoints(self) -> bool:
-        # The walk reads the parent this returns, so the two cannot disagree. Only the ticket
-        # listing can checkpoint. Its pages give a resume a place to start, so the
-        # checkpoint stays the size of two pages. That walk is the long one: a first sync, or one
-        # too far behind for the warehouse scan, visits every ticket and outlasts a worker. The
-        # warehouse scan is bounded to the tickets changed since the last run.
+        # Only the ticket listing gives a resume a page to start from. The warehouse scan is
+        # bounded to the tickets changed since the last run, so it needs no checkpoint.
         return self.fanout.parent_source == "api"
 
 
@@ -648,8 +643,7 @@ def plan_zendesk_fanout(
     snapshot_at = (
         parent_snapshot_covers_through(team_id, source_id or "", fanout.parent_name) if use_warehouse_parent else None
     )
-    # `build_dependent_resource` also drops to the API listing when it cannot read the tickets
-    # table. Checking that here keeps the plan on the parent the walk really reads.
+    # `build_dependent_resource` also falls back to the API listing when it cannot read the table.
     if snapshot_at is None or not _warehouse_parent_readable(config, fanout, team_id, source_id):
         return ZendeskFanoutPlan(fanout=dataclasses.replace(fanout, parent_source="api"))
     return ZendeskFanoutPlan(fanout=fanout, snapshot_at=snapshot_at)
@@ -800,12 +794,11 @@ def zendesk_source(
     use_warehouse_parent: bool = False,
     resumable_source_manager: ResumableSourceManager[ZendeskResumeConfig] | None = None,
     fanout_plan: ZendeskFanoutPlan | None = None,
-):
+) -> Resource:
     client_config = zendesk_client_config(subdomain, api_key, email_address)
 
     endpoint_config = ZENDESK_ENDPOINTS.get(endpoint)
     if endpoint_config is not None and endpoint_config.fanout is not None:
-        # `ZendeskSource` passes the plan it also reports `supports_resume` from, so the two agree.
         plan = fanout_plan or plan_zendesk_fanout(
             endpoint_config, team_id, db_incremental_field_last_value, source_id, use_warehouse_parent
         )
