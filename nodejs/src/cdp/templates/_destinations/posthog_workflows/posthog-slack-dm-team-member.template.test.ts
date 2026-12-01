@@ -49,7 +49,7 @@ describe('message team member on Slack template', () => {
         try {
             let settled = false
             const pending = tester.invoke(INPUTS, undefined, WORKFLOW_STEP).finally(() => (settled = true))
-            while (!settled && tester.mockInternalFetch.mock.calls.length === 0) {
+            for (let tick = 0; tick < 1000 && !settled && tester.mockInternalFetch.mock.calls.length === 0; tick++) {
                 await new Promise((resolve) => setImmediate(resolve))
             }
             for (let step = 0; step < 200 && !settled; step++) {
