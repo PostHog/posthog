@@ -1,17 +1,21 @@
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any, Optional, cast
+from uuid import uuid4
 
 import time_machine
 from posthog.test.base import APIBaseTest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
+from django.core.cache.backends.locmem import LocMemCache
 from django.db import connection
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 import dateutil.parser
 from parameterized import parameterized
 from rest_framework import status
 
+from posthog.api.event_definition import BULK_HIDE_FLAG, BulkHideBurstRateThrottle, BulkHideSustainedRateThrottle
 from posthog.api.test.test_event_definition import EventFixture, capture_event
 from posthog.api.test.test_organization import create_organization
 from posthog.api.test.test_team import create_team
@@ -20,8 +24,11 @@ from posthog.models import ActivityLog, ObjectMediaPreview, Tag, Team, UploadedM
 from posthog.models.event_filter_config import EventFilterConfig, EventFilterMode
 from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.utils import generate_random_token_personal, hash_key_value
+from posthog.rate_limit import PersonalApiKeyOrUserRateThrottle
 
 from products.access_control.backend.models.access_control import AccessControl
+from products.event_definitions.backend.logic.definition_metadata import copy_definition_metadata
+from products.event_definitions.backend.models import EventDefinitionMetadata
 from products.event_definitions.backend.models.event_definition import EventDefinition
 from products.exports.backend.models.exported_asset import ExportedAsset
 
@@ -51,17 +58,19 @@ class TestEventDefinitionEnterpriseAPI(APIBaseTest):
         cls.demo_team = create_team(organization=cls.organization)
         cls.user = create_user("user", "pass", cls.organization)
 
-        for event_definition in cls.EXPECTED_EVENT_DEFINITIONS:
-            EnterpriseEventDefinition.objects.create(name=event_definition["name"], team_id=cls.demo_team.pk)
-            capture_event(
-                event=EventFixture(
-                    event=event_definition["name"],
-                    team_id=cls.demo_team.pk,
-                    distinct_id="abc",
-                    timestamp=datetime(2020, 1, 1),
-                    properties={},
+        # The list reads the metadata copy, which a save of an ee row writes only once the save commits
+        with cls.captureOnCommitCallbacks(execute=True):
+            for event_definition in cls.EXPECTED_EVENT_DEFINITIONS:
+                EnterpriseEventDefinition.objects.create(name=event_definition["name"], team_id=cls.demo_team.pk)
+                capture_event(
+                    event=EventFixture(
+                        event=event_definition["name"],
+                        team_id=cls.demo_team.pk,
+                        distinct_id="abc",
+                        timestamp=datetime(2020, 1, 1),
+                        properties={},
+                    )
                 )
-            )
 
     def test_list_event_definitions(self):
         super(LicenseManager, cast(LicenseManager, License.objects)).create(
@@ -82,14 +91,15 @@ class TestEventDefinitionEnterpriseAPI(APIBaseTest):
             ],
         )
 
-        for event_definition in self.EXPECTED_EVENT_DEFINITIONS:
-            definition = EnterpriseEventDefinition.objects.filter(
-                name=event_definition["name"], team=self.demo_team
-            ).first()
-            if definition is None:
-                raise AssertionError(f"Event definition {event_definition['name']} not found")
-            definition.verified = event_definition["verified"] or False
-            definition.save()
+        with self.captureOnCommitCallbacks(execute=True):
+            for event_definition in self.EXPECTED_EVENT_DEFINITIONS:
+                definition = EnterpriseEventDefinition.objects.filter(
+                    name=event_definition["name"], team=self.demo_team
+                ).first()
+                if definition is None:
+                    raise AssertionError(f"Event definition {event_definition['name']} not found")
+                definition.verified = event_definition["verified"] or False
+                definition.save()
 
         response = self.client.get("/api/projects/@current/event_definitions/")
 
@@ -99,6 +109,61 @@ class TestEventDefinitionEnterpriseAPI(APIBaseTest):
             ("purchase", False),
             ("watched_movie", True),
         ]
+
+    def test_list_reads_each_enterprise_field_from_the_metadata_table(self):
+        super(LicenseManager, cast(LicenseManager, License.objects)).create(
+            plan="enterprise", valid_until=datetime(2500, 1, 19, 3, 14, 7)
+        )
+        metadata_user = create_user("metadata_user", "pass", self.organization)
+        with self.captureOnCommitCallbacks(execute=True):
+            event = EnterpriseEventDefinition.objects.create(
+                team=self.demo_team,
+                name="signup_completed",
+                description="enterprise description",
+                owner=self.user,
+                updated_by=self.user,
+                verified=True,
+                verified_at=timezone.now(),
+                verified_by=self.user,
+                default_columns=["enterprise_column"],
+            )
+        EventDefinitionMetadata.all_teams.filter(pk=event.pk).update(
+            description="metadata description",
+            owner=metadata_user,
+            updated_at=datetime(2019, 12, 1, tzinfo=UTC),
+            updated_by=metadata_user,
+            verified=False,
+            verified_at=None,
+            verified_by=None,
+            hidden=True,
+            default_columns=["metadata_column"],
+        )
+
+        response = self.client.get("/api/projects/@current/event_definitions/?names=signup_completed")
+
+        assert response.status_code == status.HTTP_200_OK
+        [row] = response.json()["results"]
+        assert {
+            "description": row["description"],
+            "owner": row["owner"]["id"],
+            "updated_at": row["updated_at"],
+            "updated_by": row["updated_by"]["id"],
+            "verified": row["verified"],
+            "verified_at": row["verified_at"],
+            "verified_by": row["verified_by"],
+            "hidden": row["hidden"],
+            "default_columns": row["default_columns"],
+        } == {
+            "description": "metadata description",
+            "owner": metadata_user.id,
+            "updated_at": "2019-12-01T00:00:00Z",
+            "updated_by": metadata_user.id,
+            "verified": False,
+            "verified_at": None,
+            "verified_by": None,
+            "hidden": True,
+            "default_columns": ["metadata_column"],
+        }
 
     def test_retrieve_existing_event_definition(self):
         super(LicenseManager, cast(LicenseManager, License.objects)).create(
@@ -139,14 +204,15 @@ class TestEventDefinitionEnterpriseAPI(APIBaseTest):
         super(LicenseManager, cast(LicenseManager, License.objects)).create(
             plan="enterprise", valid_until=datetime(2500, 1, 19, 3, 14, 7)
         )
-        enterprise_property = EnterpriseEventDefinition.objects.create(
-            team=self.demo_team, name="enterprise event", owner=self.user
-        )
+        with self.captureOnCommitCallbacks(execute=True):
+            enterprise_property = EnterpriseEventDefinition.objects.create(
+                team=self.demo_team, name="enterprise event", owner=self.user
+            )
+            regular_event = EnterpriseEventDefinition.objects.create(
+                team=self.demo_team, name="regular event", owner=self.user
+            )
         tag = Tag.objects.create(name="deprecated", team_id=self.demo_team.id)
         enterprise_property.tagged_items.create(tag_id=tag.id)
-        regular_event = EnterpriseEventDefinition.objects.create(
-            team=self.demo_team, name="regular event", owner=self.user
-        )
         regular_event.tagged_items.create(tag_id=tag.id)
 
         response = self.client.get(f"/api/projects/@current/event_definitions/?search=enter")
@@ -197,9 +263,9 @@ class TestEventDefinitionEnterpriseAPI(APIBaseTest):
         )
 
         for event_definition in self.EXPECTED_EVENT_DEFINITIONS:
-            EnterpriseEventDefinition.objects.filter(name=event_definition["name"], team=self.demo_team).update(
-                verified=event_definition["verified"] or False
-            )
+            EventDefinitionMetadata.all_teams.filter(
+                event_definition__name=event_definition["name"], team=self.demo_team
+            ).update(verified=event_definition["verified"] or False)
 
         url = "/api/projects/@current/event_definitions/"
         if verified_param is not None:
@@ -330,6 +396,7 @@ class TestEventDefinitionEnterpriseAPI(APIBaseTest):
         to_change.refresh_from_db()
         assert already.verified is target
         assert to_change.verified is target
+        assert to_change.updated_by_id == self.user.id
         # Verifying stamps metadata; unverifying clears it.
         if target:
             assert to_change.verified_by_id == self.user.id
@@ -385,6 +452,31 @@ class TestEventDefinitionEnterpriseAPI(APIBaseTest):
             assert verified_changes == [
                 {"type": "EventDefinition", "action": "changed", "field": "verified", "before": False, "after": True}
             ]
+
+    def test_bulk_update_verified_copies_the_metadata_in_one_statement(self):
+        super(LicenseManager, cast(LicenseManager, License.objects)).create(
+            plan="enterprise", valid_until=datetime(2500, 1, 19, 3, 14, 7)
+        )
+        events = [
+            EnterpriseEventDefinition.objects.create(team=self.demo_team, name=f"bulk_copy_{i}") for i in range(3)
+        ]
+
+        with (
+            patch(
+                "products.event_definitions.backend.logic.definition_metadata.copy_definition_metadata",
+                wraps=copy_definition_metadata,
+            ) as copy,
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            response = self.client.post(
+                f"/api/projects/{self.demo_team.pk}/event_definitions/bulk_update_verified/",
+                {"ids": [str(e.id) for e in events], "verified": True},
+            )
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        copy.assert_called_once()
+        metadata = EventDefinitionMetadata.objects.for_team(self.demo_team.pk, canonical=True)
+        assert set(metadata.filter(verified=True).values_list("pk", flat=True)) == {e.id for e in events}
 
     def test_bulk_update_verified_ignores_event_definitions_in_other_project(self):
         super(LicenseManager, cast(LicenseManager, License.objects)).create(
@@ -474,6 +566,172 @@ class TestEventDefinitionEnterpriseAPI(APIBaseTest):
         # The batch is atomic: a failure on the second event rolls back the first too.
         assert first.verified is False
         assert second.verified is False
+
+    @parameterized.expand(
+        [
+            # Ingestion creates base rows without the enterprise extension, so hiding has to promote one.
+            ("hide_base_row", True, {}, [("hidden", False, True)]),
+            (
+                "hide_verified",
+                True,
+                {"hidden": False, "verified": True},
+                [("hidden", False, True), ("verified", True, False)],
+            ),
+            (
+                "unhide_scheduled_for_deletion",
+                False,
+                {"hidden": True, "scheduled_deletion_at": datetime(2500, 1, 1, tzinfo=UTC)},
+                [("hidden", True, False), ("scheduled_deletion_at", "2500-01-01T00:00:00+00:00", None)],
+            ),
+        ]
+    )
+    @patch("posthog.api.event_definition.posthoganalytics.feature_enabled", new=Mock(return_value=True))
+    def test_bulk_update_hidden_flips_state_and_skips_noops(self, _name, target, enterprise_fields, expected_changes):
+        super(LicenseManager, cast(LicenseManager, License.objects)).create(
+            plan="enterprise", valid_until=datetime(2500, 1, 19, 3, 14, 7)
+        )
+        already = EnterpriseEventDefinition.objects.create(team=self.demo_team, name="bulk_hide_already", hidden=target)
+        if enterprise_fields:
+            to_change: EventDefinition = EnterpriseEventDefinition.objects.create(
+                team=self.demo_team, name="bulk_hide_change", **enterprise_fields
+            )
+        else:
+            to_change = EventDefinition.objects.create(team=self.demo_team, name="bulk_hide_change")
+        ActivityLog.objects.filter(team_id=self.demo_team.pk, scope="EventDefinition").delete()
+
+        response = self.client.post(
+            f"/api/projects/{self.demo_team.pk}/event_definitions/bulk_update_hidden/",
+            {"ids": [str(already.id), str(to_change.id)], "hidden": target},
+        )
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        data = response.json()
+        assert data["updated"] == [{"id": str(to_change.id), "hidden": target}]
+        assert data["skipped"] == []
+
+        changed = EnterpriseEventDefinition.objects.get(pk=to_change.pk)
+        assert changed.hidden is target
+        # An event cannot be both hidden and verified, and a scheduled delete only applies to hidden events.
+        assert changed.verified is False
+        assert changed.scheduled_deletion_at is None
+        assert changed.updated_by_id == self.user.id
+
+        log = ActivityLog.objects.get(team_id=self.demo_team.pk, scope="EventDefinition")
+        assert (log.item_id, log.activity) == (str(to_change.id), "changed")
+        assert log.detail is not None
+        assert sorted((c["field"], c["before"], c["after"]) for c in log.detail["changes"]) == expected_changes
+
+    @patch("posthog.api.event_definition.posthoganalytics.feature_enabled", new=Mock(return_value=True))
+    def test_bulk_update_hidden_query_count_does_not_grow_with_the_batch(self):
+        super(LicenseManager, cast(LicenseManager, License.objects)).create(
+            plan="enterprise", valid_until=datetime(2500, 1, 19, 3, 14, 7)
+        )
+
+        def hide(count: int) -> tuple[int, list[EnterpriseEventDefinition]]:
+            events = [
+                EnterpriseEventDefinition.objects.create(
+                    team=self.demo_team, name=f"bulk_hide_batch_{count}_{i}", verified=True
+                )
+                for i in range(count)
+            ]
+            with CaptureQueriesContext(connection) as queries, self.captureOnCommitCallbacks(execute=True):
+                response = self.client.post(
+                    f"/api/projects/{self.demo_team.pk}/event_definitions/bulk_update_hidden/",
+                    {"ids": [str(e.id) for e in events], "hidden": True},
+                )
+            assert response.status_code == status.HTTP_200_OK, response.json()
+            assert len(response.json()["updated"]) == count
+            return len(queries), events
+
+        hide(1)  # the first request warms per-process caches
+        small_count, _ = hide(2)
+        large_count, events = hide(6)
+
+        assert large_count == small_count
+        # bulk_update skips save(), so the metadata copy and the activity log must still cover every row
+        metadata = EventDefinitionMetadata.objects.for_team(self.demo_team.pk, canonical=True)
+        assert set(metadata.filter(hidden=True, verified=False).values_list("pk", flat=True)) >= {e.id for e in events}
+        assert ActivityLog.objects.filter(
+            team_id=self.demo_team.pk, scope="EventDefinition", item_id__in=[str(e.id) for e in events]
+        ).count() == len(events)
+
+    @parameterized.expand([(BulkHideBurstRateThrottle,), (BulkHideSustainedRateThrottle,)])
+    @patch("posthog.api.event_definition.posthoganalytics.feature_enabled", new=Mock(return_value=True))
+    def test_bulk_update_hidden_throttles_session_callers(self, throttle_class: type[BulkHideBurstRateThrottle]):
+        super(LicenseManager, cast(LicenseManager, License.objects)).create(
+            plan="enterprise", valid_until=datetime(2500, 1, 19, 3, 14, 7)
+        )
+        event = EnterpriseEventDefinition.objects.create(team=self.demo_team, name="bulk_hide_throttled")
+        url = f"/api/projects/{self.demo_team.pk}/event_definitions/"
+
+        with (
+            patch("posthog.rate_limit.is_rate_limit_enabled", return_value=True),
+            patch.object(PersonalApiKeyOrUserRateThrottle, "cache", LocMemCache(f"bulk-hide-{uuid4()}", {})),
+            patch.object(throttle_class, "rate", "1/minute"),
+        ):
+            first = self.client.post(f"{url}bulk_update_hidden/", {"ids": [str(event.id)], "hidden": True})
+            second = self.client.post(f"{url}bulk_update_hidden/", {"ids": [str(event.id)], "hidden": False})
+            listed = self.client.get(url)
+
+        assert first.status_code == status.HTTP_200_OK, first.json()
+        assert second.status_code == status.HTTP_429_TOO_MANY_REQUESTS
+        assert listed.status_code == status.HTTP_200_OK
+
+    @patch("posthog.api.event_definition.posthoganalytics.feature_enabled", new=Mock(return_value=True))
+    def test_bulk_update_hidden_ignores_event_definitions_in_other_project(self):
+        super(LicenseManager, cast(LicenseManager, License.objects)).create(
+            plan="enterprise", valid_until=datetime(2500, 1, 19, 3, 14, 7)
+        )
+        other_team = Team.objects.create(organization=self.organization, name="other")
+        other = EnterpriseEventDefinition.objects.create(team=other_team, name="bulk_hide_other", hidden=False)
+
+        response = self.client.post(
+            f"/api/projects/{self.demo_team.pk}/event_definitions/bulk_update_hidden/",
+            {"ids": [str(other.id)], "hidden": True},
+        )
+
+        assert response.status_code == status.HTTP_200_OK
+        assert response.json()["updated"] == []
+        assert response.json()["skipped"] == [{"id": str(other.id), "reason": "Not found"}]
+        other.refresh_from_db()
+        assert other.hidden is False
+
+    @parameterized.expand(
+        [("flag_off", False, status.HTTP_403_FORBIDDEN, False), ("flag_on", True, status.HTTP_200_OK, True)]
+    )
+    def test_bulk_update_hidden_requires_the_feature_flag(self, _name, flag_on, expected_status, expected_hidden):
+        super(LicenseManager, cast(LicenseManager, License.objects)).create(
+            plan="enterprise", valid_until=datetime(2500, 1, 19, 3, 14, 7)
+        )
+        event = EnterpriseEventDefinition.objects.create(team=self.demo_team, name="bulk_hide_flagged", hidden=False)
+
+        with patch(
+            "posthog.api.event_definition.posthoganalytics.feature_enabled",
+            side_effect=lambda key, *args, **kwargs: flag_on and key == BULK_HIDE_FLAG,
+        ):
+            response = self.client.post(
+                f"/api/projects/{self.demo_team.pk}/event_definitions/bulk_update_hidden/",
+                {"ids": [str(event.id)], "hidden": True},
+            )
+
+        assert response.status_code == expected_status, response.json()
+        if not flag_on:
+            assert "Bulk hide isn't turned on" in response.json()["detail"]
+        event.refresh_from_db()
+        assert event.hidden is expected_hidden
+
+    def test_bulk_update_hidden_requires_enterprise_build(self):
+        event = EnterpriseEventDefinition.objects.create(team=self.demo_team, name="bulk_hide_foss", hidden=False)
+
+        with patch("posthog.api.event_definition.EE_AVAILABLE", False):
+            response = self.client.post(
+                f"/api/projects/{self.demo_team.pk}/event_definitions/bulk_update_hidden/",
+                {"ids": [str(event.id)], "hidden": True},
+            )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        event.refresh_from_db()
+        assert event.hidden is False
 
     def test_bulk_update_verified_requires_enterprise_build(self):
         event = EnterpriseEventDefinition.objects.create(team=self.demo_team, name="bulk_verify_foss", verified=False)
@@ -609,16 +867,12 @@ class TestEventDefinitionEnterpriseAPI(APIBaseTest):
         super(LicenseManager, cast(LicenseManager, License.objects)).create(
             plan="enterprise", valid_until=datetime(2500, 1, 19, 3, 14, 7)
         )
-        # Create some events with hidden flag
-        EnterpriseEventDefinition.objects.create(
-            team=self.demo_team, project=self.demo_team.project, name="visible_event"
-        )
-        EnterpriseEventDefinition.objects.create(
-            team=self.demo_team, project=self.demo_team.project, name="hidden_event1", hidden=True
-        )
-        EnterpriseEventDefinition.objects.create(
-            team=self.demo_team, project=self.demo_team.project, name="hidden_event2", hidden=True
-        )
+        with self.captureOnCommitCallbacks(execute=True):
+            for name in ("visible_event", "hidden_event1", "hidden_event2"):
+                EnterpriseEventDefinition.objects.create(team=self.demo_team, project=self.demo_team.project, name=name)
+        EventDefinitionMetadata.all_teams.filter(
+            team=self.demo_team, event_definition__name__in=["hidden_event1", "hidden_event2"]
+        ).update(hidden=True)
 
         response = self.client.get(f"/api/projects/{self.demo_team.pk}/event_definitions/?exclude_hidden=true")
         assert response.status_code == status.HTTP_200_OK
@@ -718,7 +972,8 @@ class TestEventDefinitionEnterpriseAPI(APIBaseTest):
 
     def test_list_filters_stay_unambiguous_when_both_tables_have_the_columns(self):
         License.objects.create(key="test_key", plan="enterprise", valid_until=datetime(2500, 1, 19, 3, 14, 7))
-        EnterpriseEventDefinition.objects.create(team=self.demo_team, name="checkout_completed", verified=True)
+        with self.captureOnCommitCallbacks(execute=True):
+            EnterpriseEventDefinition.objects.create(team=self.demo_team, name="checkout_completed", verified=True)
         with connection.cursor() as cursor:
             # Run the deferred FK checks of the inserts above, or Postgres refuses the ALTER TABLE.
             cursor.execute("SET CONSTRAINTS ALL IMMEDIATE")

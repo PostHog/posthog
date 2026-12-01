@@ -52,6 +52,7 @@ export const urls = {
     currentProject: (path = ''): string => urls.project(getCurrentTeamId(), path),
     newTab: () => '/search',
     eventDefinitions: (): string => '/data-management/events',
+    tagDefinitions: (): string => '/data-management/tags',
     eventDefinition: (id: string | number): string => `/data-management/events/${id}`,
     eventDefinitionEdit: (id: string | number): string => `/data-management/events/${id}/edit`,
     propertyDefinitions: (type?: string): string => combineUrl('/data-management/properties', type ? { type } : {}).url,
@@ -217,6 +218,7 @@ export const urls = {
         feature: 'saml' | 'oidc' | 'scim' | 'xaa' | ':feature',
         configId: string | ':configId'
     ): string => `/settings/organization-authentication/${feature}/${configId}`,
+    oauthApplication: (id: string): string => `/settings/organization-oauth-apps/${id}`,
     dataDeletionRequestNew: (): string => '/settings/environment-danger-zone/data-deletion/new',
     featurePreview: (flagKey: string): string => combineUrl('/settings/user-feature-previews', {}, flagKey).url,
     organizationCreationConfirm: (): string => '/organization/confirm-creation',
@@ -312,12 +314,6 @@ export const urls = {
     instanceSettings: (): string => '/instance/settings',
     instanceMetrics: (): string => `/instance/metrics`,
     // nosemgrep: frontend-url-hyphen -- shipped app URL, existing links point here
-    asyncMigrations: (): string => '/instance/async_migrations',
-    // nosemgrep: frontend-url-hyphen -- shipped app URL, existing links point here
-    asyncMigrationsFuture: (): string => '/instance/async_migrations/future',
-    // nosemgrep: frontend-url-hyphen -- shipped app URL, existing links point here
-    asyncMigrationsSettings: (): string => '/instance/async_migrations/settings',
-    // nosemgrep: frontend-url-hyphen -- shipped app URL, existing links point here
     deadLetterQueue: (): string => '/instance/dead_letter_queue',
     materializedColumns: (): string => '/data-management/materialized-columns',
     unsubscribe: (): string => '/unsubscribe',
@@ -368,11 +364,6 @@ export const urls = {
     legacyPlugin: (id: string): string => `/pipeline/plugins/${id}`,
     hogFunction: (id: string, tab?: HogFunctionSceneTab): string => `/functions/${id}${tab ? `?tab=${tab}` : ''}`,
     hogFunctionNew: (templateId: string): string => `/functions/new/${templateId}`,
-    // nosemgrep: frontend-url-hyphen -- shipped app URL, existing links point here
-    productTours: (): string => '/product_tours',
-    productTour: (id: string, params?: string): string =>
-        // nosemgrep: frontend-url-hyphen -- shipped app URL, existing links point here
-        `/product_tours/${id}${params ? `?${params.startsWith('?') ? params.slice(1) : params}` : ''}`,
     organizationDeactivated: (): string => '/organization-deactivated',
     organizationPendingDeletion: (): string => '/organization-pending-deletion',
     projectPendingDeletion: (): string => '/project-pending-deletion',

@@ -35,8 +35,8 @@ SKIPPED_DIRS = {"node_modules", ".git", "dist", ".venv", "target", ".flox", "bui
 # posthog-python is published under two names: `posthoganalytics` for this repo (its
 # Django package is also called posthog) and `posthog` everywhere else.
 EXPECTED_MAJORS = {
-    "posthoganalytics": 7,
-    "posthog": 7,
+    "posthoganalytics": 8,
+    "posthog": 8,
     "posthog-node": 6,
     "posthog-js": 1,
     "@posthog/react": 1,
@@ -64,7 +64,6 @@ NODE_WRAPPER_PEERS = (
 # (manifest, package, lockfile or None)
 PYTHON_PINS = (
     ("pyproject.toml", "posthoganalytics", "uv.lock"),
-    ("services/llm-gateway/pyproject.toml", "posthoganalytics", "services/llm-gateway/uv.lock"),
     ("common/ingestion/acceptance_tests/requirements.txt", "posthoganalytics", None),
     ("tools/infra-scripts/clitools/requirements.txt", "posthog", None),
 )

@@ -22,7 +22,6 @@ import { loaders } from 'kea-loaders'
 import { beforeUnload, combineUrl, router, urlToAction } from 'kea-router'
 import { CombinedLocation } from 'kea-router/lib/utils'
 import posthog from 'posthog-js'
-import { toast } from 'react-toastify'
 
 import api, { PaginatedResponse, isAbortError } from 'lib/api'
 import { isAccessDeniedError, isApprovalRequiredError, isRollbackReasonRequiredError } from 'lib/api-error'
@@ -31,7 +30,7 @@ import { ACTIVITY_SEARCH_PARAM } from 'lib/components/ActivityLog/activityLogLog
 import { tryShowMCPHint } from 'lib/components/MCPHint/mcpHintLogic'
 import { SetupTaskId, globalSetupLogic } from 'lib/components/ProductSetup'
 import { FEATURE_FLAGS } from 'lib/constants'
-import { describeCron } from 'lib/cron'
+import { describeCron, nextCronOccurrence } from 'lib/cron'
 import { Dayjs, dayjs } from 'lib/dayjs'
 import { scrollToFormError } from 'lib/forms/scrollToFormError'
 import { ToastButton, lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
@@ -339,6 +338,12 @@ function liveFlagToastOptions(
     return { button, toastId: `feature-flag-live-${flagId}` }
 }
 
+const COHORT_REFUSAL_ERROR_CODES = new Set([
+    'behavioral_cohort_found',
+    'realtime_cohort_not_ready',
+    'cohort_does_not_exist',
+])
+
 function reportFailedToCreateFeatureFlagWithCohort(code: string, detail: string): void {
     posthog.capture('failed to create feature flag with cohort', { detail, code })
 }
@@ -538,6 +543,17 @@ export function scheduleDateFromStoredISO(isoString: string, timezone: string): 
     return dayjs(dayjs.utc(isoString).tz(timezone).format('YYYY-MM-DDTHH:mm:ss.SSS'))
 }
 
+// Returns the first cron match after now, or on or after `fromDay` when that day is later, or null for an invalid cron.
+// `fromDay` is a browser-local Dayjs whose wall clock shows project time, so `.tz(timezone, true)` reinterprets it.
+// Searching from a previously computed run would skip the first match after a second cron edit.
+export function nextCronRunDate(cron: string, timezone: string, fromDay: Dayjs | null): Dayjs | null {
+    const now = new Date()
+    // Step back 1 ms so that a match at exactly midnight of the picked day counts.
+    const dayStart = fromDay?.startOf('day').tz(timezone, true).subtract(1, 'millisecond').toDate()
+    const nextDate = nextCronOccurrence(cron, timezone, dayStart && dayStart > now ? dayStart : now)
+    return nextDate ? scheduleDateFromStoredISO(nextDate.toISOString(), timezone) : null
+}
+
 // Order scheduled changes by their `scheduled_at` time, soonest first. `scheduled_at` holds the
 // next occurrence for recurring changes too, so it is a uniform sort key across all change types.
 // Unparseable/missing dates sort last; ties break by `id` (creation order) for a stable order.
@@ -732,7 +748,7 @@ export function validateFeatureFlagKey(key: string): string | undefined {
 }
 
 // Mirrors RESERVED_NEW_VARIANT_KEYS in products/feature_flags/backend/reserved_variant_keys.py.
-const RESERVED_NEW_VARIANT_KEYS: readonly string[] = ['null']
+const RESERVED_NEW_VARIANT_KEYS: readonly string[] = ['null', 'true', 'false']
 
 /** Check whether a string is a valid variant key. If not, a reason string is returned - otherwise undefined.
  * Wider than flag keys: dots and slashes are allowed because variant keys often carry values SDKs consume
@@ -756,7 +772,7 @@ function getVariantRolloutSum(variants: MultivariateFlagVariant[] = []): number 
 
 // Absorbs float drift (0.01/64.04/35.95 adds up to 100.00000000000001) while staying below the
 // 0.01 this form can express. Mirrored by products/feature_flags/backend/variant_rollout.py.
-const ROLLOUT_SUM_TOLERANCE = 1e-9
+export const ROLLOUT_SUM_TOLERANCE = 1e-9
 
 /** Reason string when variant rollouts do not add up, otherwise undefined.
  * Boolean flags carry no variants and are exempt. */
@@ -855,7 +871,8 @@ function showFlagCohortOutcome(
     cohort: CohortApi,
     flagId: FeatureFlagLogicProps['id'],
     flagKey: string,
-    source: string
+    source: string,
+    attemptId: string
 ): void {
     if (cohort.errors_calculating > 0) {
         lemonToast.error("Couldn't find the people who have this flag. Try again in a few minutes.")
@@ -879,7 +896,8 @@ function showFlagCohortOutcome(
             properties: cohortAudienceProperties(cohort),
             broadcastName: `${flagKey} announcement`,
         },
-        'broadcast'
+        'broadcast',
+        attemptId
     )
     if (isOnFeatureFlagPage(flagId)) {
         router.actions.push(broadcastUrl)
@@ -1228,12 +1246,10 @@ function agentRefreshFailedToastId(id: FeatureFlagLogicProps['id'], attempt: num
     return `feature-flag-agent-refresh-failed-${id}-${attempt}`
 }
 
-// Plain toast.dismiss, not lemonToast.dismiss, because the latter marks the id cancelled and would
-// swallow the notice for the next agent change on this flag.
 function dismissAgentNotices(id: FeatureFlagLogicProps['id'], cache: Record<string, any>): void {
-    toast.dismiss(agentChangeToastId(id))
+    lemonToast.dismiss(agentChangeToastId(id))
     if (cache.agentRefreshFailedToastId) {
-        toast.dismiss(cache.agentRefreshFailedToastId)
+        lemonToast.dismiss(cache.agentRefreshFailedToastId)
     }
 }
 
@@ -1330,6 +1346,7 @@ export interface featureFlagLogicValues {
             experiment_set: number[] | null
             experiment_set_metadata:
                 | {
+                      feature_flag_rule_id?: string | null
                       id: number
                       is_running: boolean
                       name: string
@@ -1384,6 +1401,7 @@ export interface featureFlagLogicValues {
             experiment_set: number[] | null
             experiment_set_metadata:
                 | {
+                      feature_flag_rule_id?: string | null
                       id: number
                       is_running: boolean
                       name: string
@@ -1470,6 +1488,7 @@ export interface featureFlagLogicValues {
     scheduleFormState: ScheduleFormState
     schedulePayload: ScheduleFlagPayload
     schedulePayloadErrors: any
+    schedulePickedDay: Dayjs | null
     schedulePreset: PairedPresetKey | null
     scheduleTimelineOccurrences: ScheduleOccurrence[]
     scheduledChange: ScheduledChangeType
@@ -1883,6 +1902,7 @@ export interface featureFlagLogicActions {
         experiment_set: number[] | null
         experiment_set_metadata:
             | {
+                  feature_flag_rule_id?: string | null
                   id: number
                   is_running: boolean
                   name: string
@@ -1922,6 +1942,7 @@ export interface featureFlagLogicActions {
             experiment_set: number[] | null
             experiment_set_metadata:
                 | {
+                      feature_flag_rule_id?: string | null
                       id: number
                       is_running: boolean
                       name: string
@@ -2090,6 +2111,7 @@ export interface featureFlagLogicActions {
             experiment_set: number[] | null
             experiment_set_metadata:
                 | {
+                      feature_flag_rule_id?: string | null
                       id: number
                       is_running: boolean
                       name: string
@@ -2130,6 +2152,7 @@ export interface featureFlagLogicActions {
             experiment_set: number[] | null
             experiment_set_metadata:
                 | {
+                      feature_flag_rule_id?: string | null
                       id: number
                       is_running: boolean
                       name: string
@@ -2207,6 +2230,9 @@ export interface featureFlagLogicActions {
         payloads: Record<string, any> | null | undefined
         variants: MultivariateFlagVariant[] | null | undefined
     }
+    setSchedulePickedDay: (day: Dayjs | null) => {
+        day: Dayjs | null
+    }
     setSchedulePreset: (preset: PairedPresetKey | null) => {
         preset: PairedPresetKey | null
     }
@@ -2270,6 +2296,7 @@ export interface featureFlagLogicActions {
         experiment_set: number[] | null
         experiment_set_metadata:
             | {
+                  feature_flag_rule_id?: string | null
                   id: number
                   is_running: boolean
                   name: string
@@ -2309,6 +2336,7 @@ export interface featureFlagLogicActions {
             experiment_set: number[] | null
             experiment_set_metadata:
                 | {
+                      feature_flag_rule_id?: string | null
                       id: number
                       is_running: boolean
                       name: string
@@ -2349,6 +2377,7 @@ export interface featureFlagLogicActions {
         experiment_set: number[] | null
         experiment_set_metadata:
             | {
+                  feature_flag_rule_id?: string | null
                   id: number
                   is_running: boolean
                   name: string
@@ -2388,6 +2417,7 @@ export interface featureFlagLogicActions {
             experiment_set: number[] | null
             experiment_set_metadata:
                 | {
+                      feature_flag_rule_id?: string | null
                       id: number
                       is_running: boolean
                       name: string
@@ -2455,6 +2485,7 @@ export interface featureFlagLogicActions {
         via?: FeatureFlagArchivedSource
     }) => {
         archived: boolean
+        /** Telemetry source; only meaningful (and only captured) when archiving, not unarchiving. */
         via?: FeatureFlagArchivedSource
     }
     updateFeatureFlagArchivedFailure: (
@@ -2468,12 +2499,14 @@ export interface featureFlagLogicActions {
         featureFlagActiveUpdate: FeatureFlagType,
         payload?: {
             archived: boolean
+            /** Telemetry source; only meaningful (and only captured) when archiving, not unarchiving. */
             via?: FeatureFlagArchivedSource
         }
     ) => {
         featureFlagActiveUpdate: FeatureFlagType
         payload?: {
             archived: boolean
+            /** Telemetry source; only meaningful (and only captured) when archiving, not unarchiving. */
             via?: FeatureFlagArchivedSource
         }
     }
@@ -2731,6 +2764,7 @@ export const featureFlagLogic = kea<featureFlagLogicType>([
         ) => ({ copyDependencyRequirements }),
         loadCopyDependencyRequirementsFailure: (error: string, errorObject?: unknown) => ({ error, errorObject }),
         setScheduleDateMarker: (dateMarker: any) => ({ dateMarker }),
+        setSchedulePickedDay: (day: Dayjs | null) => ({ day }),
         setScheduleFormExpanded: (expanded: boolean) => ({ expanded }),
         resetScheduleFormExpanded: true,
         setSchedulePayload: (
@@ -3205,6 +3239,16 @@ export const featureFlagLogic = kea<featureFlagLogicType>([
             null as any,
             {
                 setScheduleDateMarker: (_, { dateMarker }) => dateMarker,
+            },
+        ],
+        // The day last picked in the date picker. Kept apart from scheduleDateMarker, which each
+        // cron edit overwrites, so a cron typed after picking a day still searches from that day.
+        schedulePickedDay: [
+            null as Dayjs | null,
+            {
+                setSchedulePickedDay: (_, { day }) => day,
+                // A null marker means the form was reset or the picker was cleared, so drop the picked day
+                setScheduleDateMarker: (state, { dateMarker }) => (dateMarker ? state : null),
             },
         ],
         // Null until the user opens or closes the form; the default is derived from
@@ -3747,7 +3791,7 @@ export const featureFlagLogic = kea<featureFlagLogicType>([
                     savedFlag.id && refreshTreeItem('feature_flag', String(savedFlag.id))
                     return variantKeyToIndexFeatureFlagPayloads(savedFlag)
                 } catch (error: any) {
-                    if (error.code === 'behavioral_cohort_found' || error.code === 'cohort_does_not_exist') {
+                    if (COHORT_REFUSAL_ERROR_CODES.has(error.code)) {
                         reportFailedToCreateFeatureFlagWithCohort(error.code, error.detail)
                     } else if (isAccessDeniedError(error)) {
                         // Mirror the load path's access-denied handling instead of the generic
@@ -3791,7 +3835,7 @@ export const featureFlagLogic = kea<featureFlagLogicType>([
 
                     return variantKeyToIndexFeatureFlagPayloads(savedFlag)
                 } catch (error: any) {
-                    if (error.code === 'behavioral_cohort_found' || error.code === 'cohort_does_not_exist') {
+                    if (COHORT_REFUSAL_ERROR_CODES.has(error.code)) {
                         reportFailedToCreateFeatureFlagWithCohort(error.code, error.detail)
                     }
                     throw error
@@ -4008,6 +4052,7 @@ export const featureFlagLogic = kea<featureFlagLogicType>([
             null as CohortApi | null,
             {
                 findOrCreateBroadcastCohort: async (source: string = FLAG_BROADCAST_SOURCE, breakpoint) => {
+                    const attemptId = captureMessageAudienceClicked(source, 'broadcast')
                     if (!props.id || props.id === 'new' || props.id === 'link' || !values.currentProjectId) {
                         return null
                     }
@@ -4055,7 +4100,7 @@ export const featureFlagLogic = kea<featureFlagLogicType>([
                     // The cohort fills in the background. Opening the broadcast earlier would let it send to no one.
                     const status = await waitForFlagCohort(projectId, cohortId)
                     dismissBroadcastProgress(cache)
-                    showFlagCohortOutcome(status, props.id, flag.key, source)
+                    showFlagCohortOutcome(status, props.id, flag.key, source, attemptId)
                     return status
                 },
             },
@@ -4336,26 +4381,11 @@ export const featureFlagLogic = kea<featureFlagLogicType>([
             if (!cronExpression) {
                 return
             }
-            // Only compute next run for valid 5-field cron expressions
-            const fields = cronExpression.trim().split(/\s+/)
-            if (fields.length !== 5) {
-                return
-            }
-            try {
-                const timezone = values.currentTeam?.timezone || 'UTC'
-                // scheduleDateMarker is a browser-local Dayjs whose wall clock matches the
-                // project timezone. Reinterpret it in the project timezone before passing to
-                // cron-parser so the cron fields (e.g. "0 9") are evaluated in the project's
-                // timezone rather than the browser's.
-                const baseDate = values.scheduleDateMarker?.tz(timezone, true).toDate() ?? new Date()
-                const interval = CronExpressionParser.parse(cronExpression, {
-                    currentDate: baseDate,
-                    tz: timezone,
-                })
-                const nextDate = interval.next().toDate()
-                actions.setScheduleDateMarker(scheduleDateFromStoredISO(nextDate.toISOString(), timezone))
-            } catch {
-                // Invalid expression — don't update the date picker
+            const timezone = values.currentTeam?.timezone || 'UTC'
+            const nextRun = nextCronRunDate(cronExpression, timezone, values.schedulePickedDay)
+            // Invalid expression: leave the date picker as it is
+            if (nextRun) {
+                actions.setScheduleDateMarker(nextRun)
             }
         },
         setRepeatsValue: ({ value }) => {
@@ -4780,7 +4810,7 @@ export const featureFlagLogic = kea<featureFlagLogicType>([
             const afterAgentChange = !!payload?.afterAgentChange
             if (afterAgentChange && cache.agentRefreshFailedToastId) {
                 // This response carries what the failed one missed, so its notice is now wrong.
-                toast.dismiss(cache.agentRefreshFailedToastId)
+                lemonToast.dismiss(cache.agentRefreshFailedToastId)
             }
             const baseline = values.originalFeatureFlag
             // Replacing the whole flag would discard an edit made during the request and re-baseline
@@ -4840,7 +4870,7 @@ export const featureFlagLogic = kea<featureFlagLogicType>([
         refreshFeatureFlagFailure: () => {
             // This notice supersedes the one a successful refresh left open, and both reload the
             // same flag, so stacking them would offer the reader two buttons for one action.
-            toast.dismiss(agentChangeToastId(props.id))
+            lemonToast.dismiss(agentChangeToastId(props.id))
             cache.agentRefreshFailedAttempt = (cache.agentRefreshFailedAttempt ?? 0) + 1
             cache.agentRefreshFailedToastId = agentRefreshFailedToastId(props.id, cache.agentRefreshFailedAttempt)
             // The button retries this refresh rather than running the full loader, because the full
@@ -5117,8 +5147,7 @@ export const featureFlagLogic = kea<featureFlagLogicType>([
                 actions.loadCopyDependencyRequirements()
             }
         },
-        findOrCreateBroadcastCohort: (source = FLAG_BROADCAST_SOURCE) => {
-            captureMessageAudienceClicked(source, 'broadcast')
+        findOrCreateBroadcastCohort: () => {
             dismissBroadcastProgress(cache)
             cache.broadcastToastId = lemonToast.loading(FINDING_FLAG_PEOPLE_MESSAGE, {
                 // A fresh id per click: a dismissed id stays cancelled, which would hide the next click's toast.
