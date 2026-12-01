@@ -71,6 +71,7 @@ from products.cohorts.backend.models.team_access import (
     RealtimeCohortTeamAccess,
 )
 from products.cohorts.backend.models.util import CohortErrorCode, count_cohort_members, list_cohort_member_ids
+from products.experiments.backend.facade.testing import create_experiment, create_saved_metric, link_saved_metric
 from products.exports.backend.api.test.test_exports import TestExportMixin
 from products.feature_flags.backend.facade.enums import FlagEvaluationsMode
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
@@ -3231,6 +3232,23 @@ email@example.org,
         response = self.client.get(f"/api/cohort/{cohort.pk}/persons?properties=%s" % (json.dumps([prop])))
         self.assertEqual(response.status_code, 200, response.json())
         self.assertEqual(len(response.json()["results"]), 1, response)
+
+    @parameterized.expand(
+        [
+            ("without_query_read", ["cohort:read", "person:read"], 403),
+            ("with_query_read", ["cohort:read", "person:read", "query:read"], 200),
+        ]
+    )
+    def test_hogql_property_filter_needs_query_read_scope(self, _name: str, scopes: list[str], expected_status: int):
+        cohort = Cohort.objects.create(team=self.team, is_static=True)
+        key = self.create_personal_api_key_with_scopes(scopes)
+        properties = json.dumps([{"type": "hogql", "key": "1 = 1"}])
+
+        response = self.client.get(
+            f"/api/cohort/{cohort.pk}/persons", {"properties": properties}, headers={"authorization": f"Bearer {key}"}
+        )
+
+        self.assertEqual(response.status_code, expected_status, response.content)
 
     def test_filter_by_cohort_prop_from_clickhouse(self):
         for i in range(5):
@@ -6721,6 +6739,195 @@ email@example.org,
             "Remove the cohort from these flags, or archive the flags, before deleting it.",
         )
 
+    def _create_experiment_on_cohort(
+        self, cohort_value: int | str, place: str, name: str, team_id: int | None = None, **state: Any
+    ) -> int:
+        cohort_filter = {"key": "id", "type": "cohort", "value": cohort_value, "operator": "in"}
+        metric = {
+            "kind": "ExperimentMetric",
+            "metric_type": "mean",
+            "source": {"kind": "EventsNode", "event": "purchase", "properties": [cohort_filter]},
+        }
+        flag = FeatureFlag.objects.create(team=self.team, key=f"flag-{name.lower().replace(' ', '-')}")
+        experiment_id = create_experiment(
+            team_id=team_id or self.team.id,
+            feature_flag_id=flag.id,
+            name=name,
+            exposure_criteria=(
+                {
+                    "exposure_config": {
+                        "kind": "ExperimentEventExposureConfig",
+                        "event": "$pageview",
+                        "properties": [cohort_filter],
+                    }
+                }
+                if place == "exposure_criteria"
+                else None
+            ),
+            metrics=[metric] if place == "metric" else None,
+            metrics_secondary=[metric] if place == "secondary_metric" else None,
+            **state,
+        )
+        if place == "shared_metric":
+            saved_metric_id = create_saved_metric(team_id=self.team.id, name="Shared metric", query=metric)
+            link_saved_metric(experiment_id=experiment_id, saved_metric_id=saved_metric_id)
+        return experiment_id
+
+    @parameterized.expand(
+        [
+            (
+                "running_exposure_criteria",
+                "exposure_criteria",
+                {"start_date": datetime(2026, 1, 1, tzinfo=UTC)},
+                False,
+                True,
+            ),
+            ("draft_metric", "metric", {}, False, True),
+            ("id_stored_as_text", "secondary_metric", {}, True, True),
+            (
+                "ended_shared_metric",
+                "shared_metric",
+                {"start_date": datetime(2026, 1, 1, tzinfo=UTC), "end_date": datetime(2026, 2, 1, tzinfo=UTC)},
+                False,
+                True,
+            ),
+            (
+                "archived",
+                "exposure_criteria",
+                {
+                    "start_date": datetime(2026, 1, 1, tzinfo=UTC),
+                    "end_date": datetime(2026, 2, 1, tzinfo=UTC),
+                    "archived": True,
+                },
+                False,
+                False,
+            ),
+            ("soft_deleted", "metric", {"deleted": True}, False, False),
+        ]
+    )
+    @patch("posthog.api.cohort.report_user_action")
+    @patch("posthog.tasks.calculate_cohort.calculate_cohort_ch.delay")
+    def test_deleting_cohort_used_in_experiment(
+        self,
+        _name: str,
+        place: str,
+        state: dict[str, Any],
+        id_as_text: bool,
+        blocks: bool,
+        patch_calculate_cohort: MagicMock,
+        patch_capture: MagicMock,
+    ) -> None:
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/cohorts",
+            data={"name": "Test Cohort", "groups": [{"properties": {"team_id": 5}}]},
+        )
+        cohort_id = response.json()["id"]
+        self._create_experiment_on_cohort(str(cohort_id) if id_as_text else cohort_id, place, "Checkout test", **state)
+
+        response = self.client.patch(f"/api/projects/{self.team.id}/cohorts/{cohort_id}", data={"deleted": True})
+
+        if blocks:
+            self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST, response.json())
+            self.assertEqual(
+                response.json()["detail"],
+                "This cohort is used in 1 experiment(s): Checkout test. Remove the cohort from their exposure "
+                "criteria and metrics, or archive the experiments that have ended, before deleting it.",
+            )
+        else:
+            self.assertEqual(response.status_code, status.HTTP_200_OK, response.json())
+        self.assertEqual(Cohort.objects.get(id=cohort_id).deleted, not blocks)
+
+    @patch("posthog.api.cohort.report_user_action")
+    @patch("posthog.tasks.calculate_cohort.calculate_cohort_ch.delay")
+    def test_hides_names_of_experiments_the_member_cannot_view(
+        self, patch_calculate_cohort: MagicMock, patch_capture: MagicMock
+    ) -> None:
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL},
+        ]
+        self.organization.save()
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/cohorts",
+            data={"name": "Test Cohort", "groups": [{"properties": {"team_id": 5}}]},
+        )
+        cohort_id = response.json()["id"]
+        # An experiment's creator keeps access, so another member creates the hidden experiment.
+        hidden_id = self._create_experiment_on_cohort(
+            cohort_id,
+            "exposure_criteria",
+            "Hidden experiment",
+            created_by_id=self._create_user("experiment-owner@example.com").id,
+        )
+        visible_id = self._create_experiment_on_cohort(
+            cohort_id, "metric", "Visible experiment", created_by_id=self.user.id
+        )
+        AccessControl.objects.create(
+            team=self.team,
+            resource="experiment",
+            resource_id=str(hidden_id),
+            access_level="none",
+            organization_member=self.organization_membership,
+        )
+
+        response = self.client.patch(f"/api/projects/{self.team.id}/cohorts/{cohort_id}", data={"deleted": True})
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST, response.json())
+        self.assertEqual(
+            response.json()["detail"],
+            "This cohort is used in 2 experiment(s): Visible experiment and 1 more. Remove the cohort from their "
+            "exposure criteria and metrics, or archive the experiments that have ended, before deleting it.",
+        )
+        response = self.client.get(f"/api/projects/{self.team.id}/cohorts/{cohort_id}/used_in")
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.json())
+        self.assertEqual(
+            response.json()["experiments"],
+            {"results": [{"id": visible_id, "name": "Visible experiment"}], "total": 1, "hidden": 1, "has_more": False},
+        )
+
+    @parameterized.expand(
+        [
+            ("without_experiment_read", ["cohort:write"], False, False),
+            ("with_experiment_read", ["cohort:write", "experiment:read"], False, True),
+            ("experiment_in_another_environment", ["cohort:write", "experiment:read"], True, False),
+        ]
+    )
+    @patch("posthog.api.cohort.report_user_action")
+    @patch("posthog.tasks.calculate_cohort.calculate_cohort_ch.delay")
+    def test_blocked_delete_names_experiments_only_for_experiment_readers(
+        self,
+        _name: str,
+        scopes: list[str],
+        in_sibling_environment: bool,
+        names_shown: bool,
+        patch_calculate_cohort: MagicMock,
+        patch_capture: MagicMock,
+    ) -> None:
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/cohorts",
+            data={"name": "Test Cohort", "groups": [{"properties": {"team_id": 5}}]},
+        )
+        cohort_id = response.json()["id"]
+        sibling = Team.objects.create(organization=self.organization, project=self.team.project, name="Staging")
+        self._create_experiment_on_cohort(
+            cohort_id,
+            "metric",
+            "Checkout test",
+            team_id=sibling.id if in_sibling_environment else None,
+            created_by_id=self.user.id,
+        )
+        key = self.create_personal_api_key_with_scopes(scopes)
+        self.client.logout()
+
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/cohorts/{cohort_id}",
+            data={"deleted": True},
+            HTTP_AUTHORIZATION=f"Bearer {key}",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST, response.json())
+        self.assertIn("used in 1 experiment(s)", response.json()["detail"])
+        self.assertEqual("Checkout test" in response.json()["detail"], names_shown)
+
     @patch("posthog.api.cohort.report_user_action")
     @patch("posthog.tasks.calculate_cohort.calculate_cohort_ch.delay")
     def test_cannot_delete_cohort_used_in_multiple_active_feature_flags(self, patch_calculate_cohort, patch_capture):
@@ -7419,6 +7626,25 @@ email@example.org,
 
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
 
+    def test_calculation_history_returns_recorded_queries(self) -> None:
+        cohort = Cohort.objects.create(team=self.team, name="Test Cohort")
+        recorded_queries = [{"query": "SELECT 1", "query_id": "q-1", "query_ms": 12}]
+        CohortCalculationHistory.objects.create(
+            cohort=cohort,
+            team=self.team,
+            filters={},
+            started_at=timezone.now() - timedelta(hours=1),
+            queries=recorded_queries,
+        )
+        CohortCalculationHistory.objects.create(
+            cohort=cohort, team=self.team, filters={}, started_at=timezone.now() - timedelta(hours=2), queries=None
+        )
+
+        response = self.client.get(f"/api/projects/{self.team.id}/cohorts/{cohort.id}/calculation_history/")
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual([row["queries"] for row in response.json()["results"]], [recorded_queries, None])
+
     def test_cohort_last_error_message_clears_after_subsequent_success(self):
         """Test that a subsequent completed successful calculation clears last_error_message in detail, list, and fallback paths"""
         from posthog.api.cohort import CohortSerializer
@@ -7624,6 +7850,7 @@ class TestCohortUsedIn(ClickhouseTestMixin, APIBaseTest):
         self.assertEqual(data["insights"], {"results": [], "total": 0, "has_more": False, "hidden": 0})
         self.assertEqual(data["cohorts"], {"results": [], "total": 0, "has_more": False, "hidden": 0})
         self.assertEqual(data["test_account_filters"], {"results": [], "total": 0, "has_more": False})
+        self.assertEqual(data["experiments"], {"results": [], "total": 0, "has_more": False, "hidden": 0})
 
     @patch("posthog.api.cohort.report_user_action")
     @patch("posthog.tasks.calculate_cohort.calculate_cohort_ch.delay")
@@ -8060,12 +8287,30 @@ class TestCohortUsedIn(ClickhouseTestMixin, APIBaseTest):
                 }
             },
         )
+        other_flag = FeatureFlag.objects.create(team=other_team, key="other-project-experiment-flag")
+        create_experiment(
+            team_id=other_team.id,
+            feature_flag_id=other_flag.id,
+            name="Other project experiment",
+            metrics=[
+                {
+                    "kind": "ExperimentMetric",
+                    "metric_type": "mean",
+                    "source": {
+                        "kind": "EventsNode",
+                        "event": "purchase",
+                        "properties": [{"key": "id", "type": "cohort", "value": cohort_id}],
+                    },
+                }
+            ],
+        )
 
         response = self.client.get(f"/api/projects/{self.team.id}/cohorts/{cohort_id}/used_in")
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         data = response.json()
         self.assertEqual(data["feature_flags"], {"results": [], "total": 0, "has_more": False, "hidden": 0})
         self.assertEqual(data["cohorts"], {"results": [], "total": 0, "has_more": False, "hidden": 0})
+        self.assertEqual(data["experiments"], {"results": [], "total": 0, "has_more": False, "hidden": 0})
 
     @patch("posthog.api.cohort.report_user_action")
     @patch("posthog.tasks.calculate_cohort.calculate_cohort_ch.delay")
@@ -9278,11 +9523,25 @@ class TestCohortRealtimeSwitch(APIBaseTest):
             f"/api/projects/{self.team.id}/cohorts/{cohort.id}/realtime/", {"enabled": enabled}, format="json"
         )
 
-    def test_turning_realtime_on_and_off_logs_both_changes(self) -> None:
+    # The `cohorts-set-realtime` MCP tool sends a token, so the switch must not need a session.
+    @parameterized.expand([("session", None), ("personal_api_key", ["cohort:write"])])
+    @patch("posthog.api.cohort.report_user_action")
+    def test_turning_realtime_on_and_off_logs_both_changes(
+        self, _name: str, key_scopes: list[str] | None, mock_report_user_action: MagicMock
+    ) -> None:
         cohort = self._cohort(_REALTIME_PAGEVIEW_LEAF)
+        if key_scopes is not None:
+            key = self.create_personal_api_key_with_scopes(key_scopes)
+            self.client.logout()
+            self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {key}")
 
         turned_on = self._switch(cohort, True)
         turned_off = self._switch(cohort, False)
+
+        assert [(call.args[1], call.args[2]["cohort_id"]) for call in mock_report_user_action.call_args_list] == [
+            ("cohort realtime enabled", cohort.pk),
+            ("cohort realtime disabled", cohort.pk),
+        ]
 
         assert (turned_on.status_code, turned_on.json()["realtime_enabled"]) == (200, True)
         assert (turned_off.status_code, turned_off.json()["realtime_enabled"]) == (200, False)
@@ -9294,6 +9553,33 @@ class TestCohortRealtimeSwitch(APIBaseTest):
             if change["field"] == "realtime_enabled"
         ]
         assert changes == [(False, True), (True, False)]
+
+    @parameterized.expand(
+        [
+            ("nothing_is_preparing_it", False, "needs_attention", ["cohort realtime retried"]),
+            ("a_build_is_queued", True, "building", []),
+        ]
+    )
+    def test_turning_on_a_cohort_that_is_on_prepares_it_again_when_nothing_is_preparing_it(
+        self, _name: str, queued: bool, state_before: str, events: list[str]
+    ) -> None:
+        cohort = self._cohort(_REALTIME_PAGEVIEW_LEAF, enabled=True)
+        pending_key = cohort_backfill_pending_key(cohort.id, CohortBackfillKind.BEHAVIORAL)
+        self.addCleanup(get_redis_client().delete, pending_key)
+        if queued:
+            get_redis_client().set(pending_key, CohortBackfillTrigger.COHORT_CREATED, ex=300)
+        before = self.client.get(f"/api/projects/{self.team.id}/cohorts/{cohort.id}/").json()["realtime"]
+
+        with (
+            patch("posthog.api.cohort.report_user_action") as report,
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            response = self._switch(cohort, True)
+
+        after = self.client.get(f"/api/projects/{self.team.id}/cohorts/{cohort.id}/").json()["realtime"]
+        assert response.status_code == 200
+        assert (before["state"], after["state"]) == (state_before, "building")
+        assert [call.args[1] for call in report.call_args_list] == events
 
     @parameterized.expand(
         [
@@ -9515,6 +9801,7 @@ class TestCohortRealtimeSwitch(APIBaseTest):
         [
             ("sequence", "sequence", False, "unsupported_criteria"),
             ("action", "action", False, "action_criteria"),
+            ("action_with_a_string_id", "action_with_a_string_id", False, "action_criteria"),
             ("daily_cohort_reference", "daily_cohort_reference", False, "includes_non_realtime_cohort"),
             ("test_account_filter", "pageview", True, "test_account_filter"),
         ]
@@ -9543,6 +9830,9 @@ class TestCohortRealtimeSwitch(APIBaseTest):
         elif criteria == "action":
             action = create_action(team=self.team, name="Signed up", steps_json=[{"event": "signed_up"}])
             leaves = [{**pageview, "key": action.id, "event_type": "actions"}]
+        elif criteria == "action_with_a_string_id":
+            action = create_action(team=self.team, name="Signed up", steps_json=[{"event": "signed_up"}])
+            leaves = [{**pageview, "key": str(action.id), "event_type": "actions"}]
         elif criteria == "daily_cohort_reference":
             daily = Cohort.objects.create(
                 team=self.team,
@@ -9570,6 +9860,49 @@ class TestCohortRealtimeSwitch(APIBaseTest):
 
         assert response.status_code == 201, response.json()
         assert (response.json()["realtime"]["state"], response.json()["realtime"]["reason"]) == ("daily", reason)
+
+    @parameterized.expand(
+        [
+            ("window_in_days", {}, None, 200),
+            (
+                "counted_since_a_date",
+                {"value": "performed_event_multiple", "explicit_datetime": "2026-11-01"},
+                "unsupported_time_range",
+                400,
+            ),
+            (
+                "counted_in_hours",
+                {"value": "performed_event_multiple", "explicit_datetime": "-24h"},
+                "unsupported_time_range",
+                400,
+            ),
+        ]
+    )
+    def test_an_off_cohort_names_the_time_range_a_turn_on_refuses(
+        self, _name: str, overrides: dict, reason: str | None, turn_on_status: int
+    ) -> None:
+        cohort = self._cohort({**_REALTIME_PAGEVIEW_LEAF, **overrides})
+
+        realtime = self.client.get(f"/api/projects/{self.team.id}/cohorts/{cohort.id}/").json()["realtime"]
+        turned_on = self._switch(cohort, True)
+
+        refusal_code = "realtime_refused" if reason else None
+        assert (realtime["state"], realtime["reason"], turned_on.status_code, turned_on.json().get("code")) == (
+            "off",
+            reason,
+            turn_on_status,
+            refusal_code,
+        )
+
+    def test_a_cohort_that_is_on_names_the_time_range_nothing_can_prepare(self) -> None:
+        cohort = self._cohort(
+            {**_REALTIME_PAGEVIEW_LEAF, "value": "performed_event_multiple", "explicit_datetime": "2026-11-01"},
+            enabled=True,
+        )
+
+        realtime = self.client.get(f"/api/projects/{self.team.id}/cohorts/{cohort.id}/").json()["realtime"]
+
+        assert (realtime["state"], realtime["reason"]) == ("needs_attention", "unsupported_time_range")
 
     @parameterized.expand(
         [

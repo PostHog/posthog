@@ -388,6 +388,9 @@ const errorTrackingIssuesPartialUpdate = (): ToolBase<
             if (params.description !== undefined) {
                 body['description'] = params.description
             }
+            if (params.resolved_until !== undefined) {
+                body['resolved_until'] = params.resolved_until
+            }
             const result = await context.api.request<Schemas.ErrorTrackingIssueRead>({
                 method: 'PATCH',
                 path: `/api/projects/${encodeURIComponent(String(projectId))}/error_tracking/issues/${encodeURIComponent(String(params.id))}/`,
@@ -865,6 +868,9 @@ const errorTrackingTagRulesCreate = (): ToolBase<
         if (params.description !== undefined) {
             body['description'] = params.description
         }
+        if (params.color !== undefined) {
+            body['color'] = params.color
+        }
         if (params.filters !== undefined) {
             body['filters'] = params.filters
         }
@@ -935,6 +941,9 @@ const errorTrackingTagRulesUpdate = (): ToolBase<ReturnType<typeof ErrorTracking
         }
         if (params.description !== undefined) {
             body['description'] = params.description
+        }
+        if (params.color !== undefined) {
+            body['color'] = params.color
         }
         if (params.filters !== undefined) {
             body['filters'] = params.filters

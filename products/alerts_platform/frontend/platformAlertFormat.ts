@@ -6,9 +6,11 @@ import { FileSystemIconType } from '~/queries/schema/schema-general'
 import {
     BillingAlertConfigurationStateEnumApi as PlatformAlertStateApi,
     CalendarUnitEnumApi,
+    GroupingModeEnumApi,
     PlatformAlertApi,
     PlatformAlertConfigurationApi,
     PlatformAlertConfigurationSourceKindEnumApi,
+    PlatformAlertOwnerEnumApi,
 } from './generated/api.schemas'
 
 export type PlatformAlertConfigurationStatus = PlatformAlertStateApi | 'disabled' | 'not_checked'
@@ -28,6 +30,9 @@ interface SourceKind {
     iconType: FileSystemIconType
     // The source product's own page for the alert, or null when the configuration cannot reach it.
     alertUrl: (configuration: PlatformAlertConfigurationApi) => string | null
+    // Mirrors `platform_destinations` in the kind's backend source config. When false, the platform's
+    // destinations route answers 409 even for an alert the platform owns.
+    platformDestinations: boolean
 }
 
 function legacyAlertUrl(url: (legacyConfigurationId: string) => string): SourceKind['alertUrl'] {
@@ -39,37 +44,44 @@ export const SOURCE_KINDS: Record<PlatformAlertConfigurationSourceKindEnumApi, S
         label: 'Logs',
         iconType: 'logs',
         alertUrl: legacyAlertUrl(urls.logsAlertDetail),
+        platformDestinations: false,
     },
     [PlatformAlertConfigurationSourceKindEnumApi.Insight]: {
         label: 'Insight',
         iconType: 'product_analytics',
         alertUrl: legacyAlertUrl(urls.alert),
+        platformDestinations: false,
     },
     // A warehouse alert has no page of its own, so it links to the page that lists what it watches.
     [PlatformAlertConfigurationSourceKindEnumApi.WarehouseSource]: {
         label: 'Warehouse source',
         iconType: 'data_warehouse',
         alertUrl: () => urls.sources(),
+        platformDestinations: true,
     },
     [PlatformAlertConfigurationSourceKindEnumApi.WarehouseDestination]: {
         label: 'Warehouse destination',
         iconType: 'data_warehouse',
         alertUrl: () => urls.warehouseDestinations(),
+        platformDestinations: true,
     },
     [PlatformAlertConfigurationSourceKindEnumApi.Metrics]: {
         label: 'Metrics',
         iconType: 'metrics',
         alertUrl: () => urls.metrics('alerts'),
+        platformDestinations: true,
     },
     [PlatformAlertConfigurationSourceKindEnumApi.Traces]: {
         label: 'Traces',
         iconType: 'tracing',
         alertUrl: () => urls.tracing(),
+        platformDestinations: true,
     },
     [PlatformAlertConfigurationSourceKindEnumApi.ErrorTracking]: {
         label: 'Error tracking',
         iconType: 'error_tracking',
         alertUrl: () => urls.errorTracking(),
+        platformDestinations: true,
     },
 }
 
@@ -229,6 +241,29 @@ export function listRowMute(row: PlatformAlertListRow, now: Date): PlatformAlert
     }
     const count = row.configuration.alerts.filter((alert) => activeSnooze(alert.snooze_until, now)).length
     return count ? { kind: 'groupsSnoozed', count } : null
+}
+
+export function listRowFiringSince(row: PlatformAlertListRow): string | null {
+    const { configuration } = row
+    const only = configuration.enabled && configuration.alerts.length === 1 ? configuration.alerts[0] : null
+    const alert = row.kind === 'group' ? row.group : only
+    return alert?.state === 'firing' ? alert.firing_started_at : null
+}
+
+export function canChangeFromList(configuration: PlatformAlertConfigurationApi): boolean {
+    return configuration.owner === PlatformAlertOwnerEnumApi.Platform
+}
+
+// The API refuses a group snooze on a source-owned alert (409) and on an ungrouped one (400).
+export function canSnoozeGroups(configuration: PlatformAlertConfigurationApi): boolean {
+    return (
+        configuration.owner === PlatformAlertOwnerEnumApi.Platform &&
+        configuration.grouping.mode === GroupingModeEnumApi.ByResultLabels
+    )
+}
+
+export function groupSnoozeLockedByAlert(configuration: PlatformAlertConfigurationApi, now: Date): boolean {
+    return activeSnooze(configuration.snooze_until, now) !== null
 }
 
 export function describeOverflow(configuration: PlatformAlertConfigurationApi): string | null {

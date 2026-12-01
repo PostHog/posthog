@@ -2,43 +2,73 @@
 
 Who may change what:
 - Personal settings: the person, for the Slack user they linked in this workspace.
-- Workspace settings: the person who installed Slack, or a project admin.
+- Workspace settings: the person who last connected Slack, a Slack admin or owner they linked, or a project admin.
 - Channel settings: anyone who can open the project.
 """
 
 import re
+from collections.abc import Iterable
 from typing import Any
 from uuid import UUID
 
-from posthog.models import User
+from django.db.models import Q
 
-from products.slack_app.backend.analytics import capture_slack_event
-from products.slack_app.backend.facade.enums import SlackChannelQuestionMode
+from posthog.models import User
+from posthog.models.user_integration import UserIntegration
+
+from products.slack_app.backend.analytics import SettingScope, capture_setting_changed
+from products.slack_app.backend.facade.enums import SlackChannelQuestionMode, SlackReplyDefault
 from products.slack_app.backend.facade.types import (
+    UNSET,
+    ProjectOption,
     SlackAppSettings,
     SlackChannelSettings,
     SlackPersonalSettings,
+    SlackPersonalSettingsChange,
     SlackReactionChoice,
+    SlackRepositoryOptions,
     SlackSettingsInvalid,
+    SlackWorkspaceDefaultsChange,
     SlackWorkspaceSettings,
     WorkspaceSettingsError,
 )
-from products.slack_app.backend.logic.workspace_setup import can_change_workspace_settings
-from products.slack_app.backend.models import SlackChannelSettings as SlackChannelSettingsRow
+from products.slack_app.backend.feature_flags import (
+    is_slack_app_byos_enabled,
+    is_slack_app_chatgpt_apps_setting_enabled,
+)
+from products.slack_app.backend.logic.feature_tips.state import parse_state, set_tips_enabled
+from products.slack_app.backend.logic.workspace_setup import is_installer_or_project_admin, is_linked_slack_admin
+from products.slack_app.backend.models import (
+    ChannelWelcomeMode,
+    ChatGPTAppsMode,
+    SlackChannelSettings as SlackChannelSettingsRow,
+    SlackSettings as SlackSettingsRow,
+    ThreadJoinMode,
+    UntaggedFollowupMode,
+)
 from products.slack_app.backend.services.integration_references import read_integration_id, store_integration_id
 from products.slack_app.backend.services.integration_resolver import accessible_candidates
 from products.slack_app.backend.services.reaction_settings import (
     ReactionSettings,
     is_emoji_name,
-    load_reactions,
     normalize_emoji_name,
+    parse_reactions,
     resolve_reactions,
     save_reactions,
     with_every_kind,
 )
 from products.slack_app.backend.services.slack_settings import (
+    mode_from_stored,
     resolve_external_channels_enabled,
+    set_auto_model_choice,
+    set_channel_welcome_mode,
+    set_chatgpt_apps_mode,
     set_external_channels_enabled,
+    set_personal_default_integration,
+    set_thread_join_mode,
+    set_untagged_followup_mode,
+    set_untagged_question_mode,
+    set_workspace_default_integration,
 )
 from products.slack_app.backend.services.slack_user_oauth import linked_slack_user_id
 from products.slack_app.backend.services.workspace_integrations import WorkspaceIntegration, workspace_integrations
@@ -46,8 +76,8 @@ from products.slack_app.backend.services.workspace_integrations import Workspace
 # Slack channel IDs: C for public, G for private and older shared channels.
 SLACK_CHANNEL_ID = re.compile(r"^[CG][A-Z0-9]{2,30}$")
 REPOSITORY = re.compile(r"^[A-Za-z0-9_.\-]+/[A-Za-z0-9_.\-]+$")
-# pinned: analytics event name and property values, renaming breaks dashboards
-SETTING_CHANGED_EVENT = "slack app setting changed"
+# Every Slack message reads the channel rows, and the settings page lists them all on one page.
+MAX_CHANNEL_SETTINGS = 200
 
 
 def _workspace_id(integration: WorkspaceIntegration) -> str:
@@ -65,24 +95,173 @@ def clean_reactions(reactions: ReactionSettings) -> ReactionSettings:
     return cleaned
 
 
+def _can_change_workspace_row(integration: WorkspaceIntegration, user: User) -> bool:
+    """The workspace settings live on one row for the Slack workspace, which several organizations can connect to.
+
+    So the person needs the install's own permission in each of those organizations. Otherwise an admin of one
+    organization could undo a restriction another organization chose. A Slack admin or owner counts only in the
+    organizations where they can open a project, because Slack gives them no rights in PostHog.
+    """
+    candidates = workspace_integrations(_workspace_id(integration))
+    if is_installer_or_project_admin(integration, user) and _allowed_in_every_organization(candidates, user):
+        return True
+    if not is_linked_slack_admin(integration, user):
+        return False
+    return _allowed_in_every_organization(candidates, user, open_projects=accessible_candidates(candidates, user=user))
+
+
+def _allowed_in_every_organization(
+    candidates: list[WorkspaceIntegration], user: User, *, open_projects: Iterable[WorkspaceIntegration] = ()
+) -> bool:
+    open_ids = {candidate.id for candidate in open_projects}
+    allowed_by_organization: dict[UUID, bool] = {}
+    for candidate in candidates:
+        organization_id = candidate.team.organization_id
+        if not allowed_by_organization.get(organization_id):
+            allowed_by_organization[organization_id] = candidate.id in open_ids or is_installer_or_project_admin(
+                candidate, user
+            )
+    return all(allowed_by_organization.values())
+
+
+def _project_options(integration: WorkspaceIntegration, user: User) -> list[WorkspaceIntegration]:
+    """Projects connected to this Slack workspace that the person can open."""
+    return accessible_candidates(workspace_integrations(_workspace_id(integration)), user=user)
+
+
+# The columns the settings page shows, read from the workspace row and the person's row in one query.
+_SETTINGS_COLUMNS = (
+    "slack_user_id",
+    "reactions",
+    "default_integration_id",
+    "untagged_followup_mode",
+    "untagged_question_mode",
+    "thread_join_mode",
+    "auto_model_choice",
+    "feature_tips",
+    "channel_welcome_mode",
+    "chatgpt_apps_mode",
+)
+
+
+def _settings_rows(slack_workspace_id: str, slack_user_id: str | None) -> dict[str | None, dict[str, Any]]:
+    """The stored workspace row and personal row, keyed by Slack user ID. The workspace row has the key None."""
+    rows = Q(slack_user_id__isnull=True)
+    if slack_user_id:
+        rows |= Q(slack_user_id=slack_user_id)
+    return {
+        row["slack_user_id"]: row
+        for row in SlackSettingsRow.objects.filter(rows, slack_workspace_id=slack_workspace_id).values(
+            *_SETTINGS_COLUMNS
+        )
+    }
+
+
+def _personal_settings(
+    integration: WorkspaceIntegration,
+    user: User,
+    slack_user_id: str | None,
+    workspace_reactions: ReactionSettings,
+    personal_row: dict[str, Any],
+    workspace_row: dict[str, Any],
+) -> SlackPersonalSettings:
+    """Resolves each value the way the Slack resolvers in `slack_settings` do, from rows read once."""
+    personal_reactions = parse_reactions(personal_row.get("reactions"))
+
+    def stored_reply_mode(setting: SlackReplyDefault) -> str | None:
+        # A person who never picked gets the workspace default, as `_resolve_personal_mode` does.
+        own = personal_row.get(setting.value)
+        return own if own is not None else workspace_row.get(setting.value)
+
+    def untagged_mode(setting: SlackReplyDefault) -> UntaggedFollowupMode:
+        if not slack_user_id:
+            return UntaggedFollowupMode.NEVER
+        return mode_from_stored(
+            stored_reply_mode(setting),
+            UntaggedFollowupMode,
+            unset=UntaggedFollowupMode.ASK,
+            unknown=UntaggedFollowupMode.NEVER,
+        )
+
+    thread_join_mode = (
+        mode_from_stored(
+            stored_reply_mode(SlackReplyDefault.THREAD_JOIN_MODE),
+            ThreadJoinMode,
+            unset=ThreadJoinMode.ALLOW,
+            unknown=ThreadJoinMode.NEVER,
+        )
+        if slack_user_id
+        else ThreadJoinMode.ALLOW
+    )
+    return SlackPersonalSettings(
+        slack_user_id=slack_user_id,
+        reactions=with_every_kind(personal_reactions),
+        effective_reactions=resolve_reactions(workspace_reactions, personal_reactions),
+        default_integration_id=personal_row.get("default_integration_id"),
+        project_options=tuple(
+            ProjectOption(
+                integration_id=option.id,
+                project_name=option.team.name,
+                organization_name=option.team.organization.name,
+            )
+            for option in _project_options(integration, user)
+        ),
+        untagged_followup_mode=untagged_mode(SlackReplyDefault.UNTAGGED_FOLLOWUP_MODE).value,
+        untagged_question_mode=untagged_mode(SlackReplyDefault.UNTAGGED_QUESTION_MODE).value,
+        thread_join_mode=thread_join_mode.value,
+        inherited_settings=tuple(setting for setting in SlackReplyDefault if personal_row.get(setting.value) is None),
+        auto_model_choice=bool(personal_row.get("auto_model_choice")),
+        feature_tips_enabled=parse_state(personal_row.get("feature_tips")).opted_out_at is None,
+        chatgpt_apps_mode=(
+            mode_from_stored(
+                personal_row.get("chatgpt_apps_mode"),
+                ChatGPTAppsMode,
+                unset=ChatGPTAppsMode.OFF,
+                unknown=ChatGPTAppsMode.OFF,
+            ).value
+            if slack_user_id and _chatgpt_plan_runs_slack_tasks(integration, user)
+            else None
+        ),
+    )
+
+
+def _chatgpt_plan_runs_slack_tasks(integration: WorkspaceIntegration, user: User) -> bool:
+    from products.tasks.backend.facade import api as tasks_facade  # noqa: PLC0415 — keeps tasks off this import path
+
+    # The plan check reads one row, so it runs before the two flag calls.
+    return (
+        tasks_facade.can_bill_plan_unattended(user, "codex")
+        and is_slack_app_chatgpt_apps_setting_enabled(integration, user.distinct_id)
+        and is_slack_app_byos_enabled(integration, user.distinct_id)
+    )
+
+
 def get_settings(integration: WorkspaceIntegration, user: User) -> SlackAppSettings:
     slack_workspace_id = _workspace_id(integration)
     slack_user_id = linked_slack_user_id(user=user, slack_team_id=slack_workspace_id)
-    workspace_reactions = load_reactions(slack_workspace_id, None)
-    personal_reactions = load_reactions(slack_workspace_id, slack_user_id) if slack_user_id else {}
+    rows = _settings_rows(slack_workspace_id, slack_user_id)
+    workspace_row = rows.get(None, {})
+    workspace_reactions = parse_reactions(workspace_row.get("reactions"))
+    personal_row = rows.get(slack_user_id, {}) if slack_user_id else {}
     return SlackAppSettings(
         integration_id=integration.id,
         slack_workspace_name=((integration.config or {}).get("team") or {}).get("name"),
-        can_edit_workspace=can_change_workspace_settings(integration, user),
+        can_edit_workspace=_can_change_workspace_row(integration, user),
         workspace=SlackWorkspaceSettings(
             reactions=with_every_kind(workspace_reactions),
             external_channels_enabled=resolve_external_channels_enabled(slack_workspace_id),
+            default_integration_id=workspace_row.get("default_integration_id"),
+            channel_welcome_mode=mode_from_stored(
+                workspace_row.get("channel_welcome_mode"),
+                ChannelWelcomeMode,
+                unset=ChannelWelcomeMode.CHANNEL,
+                unknown=ChannelWelcomeMode.OFF,
+            ).value,
+            untagged_followup_mode=workspace_row.get("untagged_followup_mode"),
+            untagged_question_mode=workspace_row.get("untagged_question_mode"),
+            thread_join_mode=workspace_row.get("thread_join_mode"),
         ),
-        personal=SlackPersonalSettings(
-            slack_user_id=slack_user_id,
-            reactions=with_every_kind(personal_reactions),
-            effective_reactions=resolve_reactions(workspace_reactions, personal_reactions),
-        ),
+        personal=_personal_settings(integration, user, slack_user_id, workspace_reactions, personal_row, workspace_row),
     )
 
 
@@ -92,10 +271,13 @@ def update_workspace_settings(
     *,
     reactions: ReactionSettings | None,
     external_channels_enabled: bool | None,
+    defaults: SlackWorkspaceDefaultsChange | None = None,
 ) -> None:
-    if not can_change_workspace_settings(integration, user):
+    if not _can_change_workspace_row(integration, user):
         raise WorkspaceSettingsError(
-            "Only the person who installed Slack or a project admin can change these settings."
+            "Only the person who last connected Slack, a Slack admin or owner, or a project admin can change these "
+            "settings. When several PostHog organizations use this Slack workspace, you need that access in each "
+            "of them."
         )
     slack_workspace_id = _workspace_id(integration)
     if reactions is not None:
@@ -106,15 +288,117 @@ def update_workspace_settings(
         _capture_change(
             integration, user, scope="workspace", setting="external_channels", enabled=external_channels_enabled
         )
+    if defaults is not None:
+        _update_workspace_defaults(integration, user, defaults)
 
 
-def update_personal_settings(integration: WorkspaceIntegration, user: User, *, reactions: ReactionSettings) -> None:
+def _update_workspace_defaults(
+    integration: WorkspaceIntegration, user: User, defaults: SlackWorkspaceDefaultsChange
+) -> None:
+    slack_workspace_id = _workspace_id(integration)
+    if defaults.default_integration_id is not UNSET and defaults.default_integration_id is not None:
+        if all(option.id != defaults.default_integration_id for option in _project_options(integration, user)):
+            raise SlackSettingsInvalid("This project is not connected to this Slack workspace, or you can't open it.")
+
+    if defaults.default_integration_id is not UNSET:
+        set_workspace_default_integration(slack_workspace_id, defaults.default_integration_id)
+        _capture_change(
+            integration,
+            user,
+            scope="workspace",
+            setting="default_project",
+            has_default=defaults.default_integration_id is not None,
+        )
+    if defaults.channel_welcome_mode is not UNSET:
+        set_channel_welcome_mode(
+            slack_workspace_id,
+            ChannelWelcomeMode(defaults.channel_welcome_mode)
+            if defaults.channel_welcome_mode is not None
+            else ChannelWelcomeMode.CHANNEL,
+        )
+        _capture_change(
+            integration, user, scope="workspace", setting="channel_welcome", value=defaults.channel_welcome_mode
+        )
+    if defaults.untagged_followup_mode is not UNSET:
+        set_untagged_followup_mode(slack_workspace_id, None, _untagged_mode_or_none(defaults.untagged_followup_mode))
+        _capture_change(
+            integration, user, scope="workspace", setting="untagged_replies", value=defaults.untagged_followup_mode
+        )
+    if defaults.untagged_question_mode is not UNSET:
+        set_untagged_question_mode(slack_workspace_id, None, _untagged_mode_or_none(defaults.untagged_question_mode))
+        _capture_change(
+            integration, user, scope="workspace", setting="untagged_questions", value=defaults.untagged_question_mode
+        )
+    if defaults.thread_join_mode is not UNSET:
+        set_thread_join_mode(
+            slack_workspace_id,
+            None,
+            ThreadJoinMode(defaults.thread_join_mode) if defaults.thread_join_mode is not None else None,
+        )
+        _capture_change(integration, user, scope="workspace", setting="thread_join", value=defaults.thread_join_mode)
+
+
+def _untagged_mode_or_none(value: str | None) -> UntaggedFollowupMode | None:
+    return UntaggedFollowupMode(value) if value is not None else None
+
+
+def update_personal_settings(
+    integration: WorkspaceIntegration, user: User, change: SlackPersonalSettingsChange
+) -> None:
     slack_workspace_id = _workspace_id(integration)
     slack_user_id = linked_slack_user_id(user=user, slack_team_id=slack_workspace_id)
     if slack_user_id is None:
         raise WorkspaceSettingsError("Link your Slack account in this workspace to change your own settings.")
-    save_reactions(slack_workspace_id, slack_user_id, clean_reactions(reactions))
-    _capture_change(integration, user, scope="personal", setting="reactions", reactions=reactions)
+    if change.default_integration_id is not UNSET and change.default_integration_id is not None:
+        if all(option.id != change.default_integration_id for option in _project_options(integration, user)):
+            raise SlackSettingsInvalid("This project is not connected to this Slack workspace, or you can't open it.")
+
+    if change.reactions is not UNSET:
+        save_reactions(slack_workspace_id, slack_user_id, clean_reactions(change.reactions))
+        _capture_change(integration, user, scope="personal", setting="reactions", reactions=change.reactions)
+    if change.default_integration_id is not UNSET:
+        set_personal_default_integration(slack_workspace_id, slack_user_id, change.default_integration_id)
+        _capture_change(
+            integration,
+            user,
+            scope="personal",
+            setting="default_project",
+            uses_workspace_default=change.default_integration_id is None,
+        )
+    if change.untagged_followup_mode is not UNSET:
+        set_untagged_followup_mode(
+            slack_workspace_id, slack_user_id, _untagged_mode_or_none(change.untagged_followup_mode)
+        )
+        _capture_change(
+            integration, user, scope="personal", setting="untagged_replies", value=change.untagged_followup_mode
+        )
+    if change.untagged_question_mode is not UNSET:
+        set_untagged_question_mode(
+            slack_workspace_id, slack_user_id, _untagged_mode_or_none(change.untagged_question_mode)
+        )
+        _capture_change(
+            integration, user, scope="personal", setting="untagged_questions", value=change.untagged_question_mode
+        )
+    if change.thread_join_mode is not UNSET:
+        set_thread_join_mode(
+            slack_workspace_id,
+            slack_user_id,
+            ThreadJoinMode(change.thread_join_mode) if change.thread_join_mode is not None else None,
+        )
+        _capture_change(integration, user, scope="personal", setting="thread_join", value=change.thread_join_mode)
+    if change.auto_model_choice is not UNSET:
+        set_auto_model_choice(slack_workspace_id, slack_user_id, change.auto_model_choice)
+        _capture_change(
+            integration, user, scope="personal", setting="auto_model_choice", enabled=change.auto_model_choice
+        )
+    if change.feature_tips_enabled is not UNSET:
+        set_tips_enabled(slack_workspace_id, slack_user_id, change.feature_tips_enabled)
+        _capture_change(
+            integration, user, scope="personal", setting="feature_tips", enabled=change.feature_tips_enabled
+        )
+    if change.chatgpt_apps_mode is not UNSET:
+        set_chatgpt_apps_mode(slack_workspace_id, slack_user_id, ChatGPTAppsMode(change.chatgpt_apps_mode))
+        _capture_change(integration, user, scope="personal", setting="chatgpt_apps", value=change.chatgpt_apps_mode)
 
 
 def _organization_id(integration: WorkspaceIntegration) -> UUID:
@@ -129,6 +413,19 @@ def _channel_settings(row: SlackChannelSettingsRow) -> SlackChannelSettings:
         untagged_question_mode=row.untagged_question_mode,
         updated_by_name=row.updated_by.first_name or None if row.updated_by else None,
         updated_at=row.updated_at,
+    )
+
+
+def list_repository_options(integration: WorkspaceIntegration, user: User) -> SlackRepositoryOptions:
+    from products.slack_app.backend.api import (  # noqa: PLC0415 — api.py imports the services this module uses
+        _get_full_repo_names,
+    )
+
+    return SlackRepositoryOptions(
+        repositories=tuple(sorted(_get_full_repo_names(integration, user_id=user.id), key=str.lower)),
+        github_connected=UserIntegration.objects.filter(
+            user=user, kind=UserIntegration.IntegrationKind.GITHUB
+        ).exists(),
     )
 
 
@@ -159,9 +456,9 @@ def update_channel_settings(
     slack_workspace_id = _workspace_id(integration)
     organization_id = _organization_id(integration)
     if default_integration_id is not None:
-        options = accessible_candidates(workspace_integrations(slack_workspace_id), user=user)
         if all(
-            option.id != default_integration_id or option.team.organization_id != organization_id for option in options
+            option.id != default_integration_id or option.team.organization_id != organization_id
+            for option in _project_options(integration, user)
         ):
             raise SlackSettingsInvalid(
                 "Pick a project of this organization that is connected to this Slack workspace and that you can open."
@@ -186,6 +483,16 @@ def update_channel_settings(
             updated_at=None,
         )
     else:
+        if (
+            not SlackChannelSettingsRow.objects.filter(**lookup).exists()
+            and SlackChannelSettingsRow.objects.filter(
+                slack_workspace_id=slack_workspace_id, organization_id=organization_id
+            ).count()
+            >= MAX_CHANNEL_SETTINGS
+        ):
+            raise SlackSettingsInvalid(
+                f"Up to {MAX_CHANNEL_SETTINGS} channels can have their own settings. Remove one to add another."
+            )
         row, _ = SlackChannelSettingsRow.objects.update_or_create(
             **lookup,
             defaults={
@@ -212,11 +519,11 @@ def _capture_change(
     integration: WorkspaceIntegration,
     user: User,
     *,
-    scope: str,
+    scope: SettingScope,
     setting: str,
     reactions: ReactionSettings | None = None,
     **props: Any,
 ) -> None:
     if reactions is not None:
         props["changed_reactions"] = sorted(kind.value for kind in reactions)
-    capture_slack_event(integration, SETTING_CHANGED_EVENT, posthog_user=user, scope=scope, setting=setting, **props)
+    capture_setting_changed(integration, posthog_user=user, scope=scope, setting=setting, source="web", **props)

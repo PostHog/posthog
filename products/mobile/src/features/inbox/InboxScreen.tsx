@@ -142,7 +142,7 @@ export function InboxScreen(): ReactElement {
     const renderItem = useCallback(
         ({ item }: { item: InboxItem }) => (
             <InboxRow
-                titleLines={paired ? 3 : 1}
+                paired={paired}
                 item={item}
                 now={now}
                 onOpen={openReport}

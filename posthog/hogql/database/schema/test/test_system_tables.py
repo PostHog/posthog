@@ -1,3 +1,4 @@
+import re
 import json
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -6,6 +7,7 @@ from types import SimpleNamespace
 import time_machine
 from posthog.test.base import BaseTest, NonAtomicBaseTest
 
+from django.test import SimpleTestCase
 from django.utils import timezone
 
 from parameterized import parameterized
@@ -15,12 +17,13 @@ from posthog.schema import HogQLQuery
 from posthog.hogql import ast
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.database.database import Database, _compute_system_table_access_decision, system_table_denials
-from posthog.hogql.database.models import Table
+from posthog.hogql.database.models import FieldTraverser, IntegerDatabaseField, Table
 from posthog.hogql.database.schema.system import SystemTables
 from posthog.hogql.errors import QueryError
 from posthog.hogql.parser import parse_select
 from posthog.hogql.printer import prepare_and_print_ast
 from posthog.hogql.query import execute_hogql_query
+from posthog.hogql.resolver import resolve_types
 
 from posthog.auth import ProjectSecretAPIKeyUser
 from posthog.constants import AvailableFeature
@@ -106,8 +109,19 @@ from products.error_tracking.backend.facade.testing import (
     create_suppression_rule,
     create_symbol_set,
 )
-from products.event_definitions.backend.models import EventDefinition, PropertyDefinition
-from products.experiments.backend.facade.testing import create_experiment
+from products.event_definitions.backend.models import (
+    EventDefinition,
+    EventDefinitionMetadata,
+    PropertyDefinition,
+    PropertyDefinitionMetadata,
+)
+from products.experiments.backend.facade.testing import (
+    clear_experiment_status,
+    create_experiment,
+    create_saved_metric,
+    link_saved_metric,
+    update_experiment,
+)
 from products.exports.backend.models.exported_asset import ExportedAsset
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.logs.backend.models import LogsAlertConfiguration, LogsView
@@ -118,6 +132,7 @@ from products.messaging.backend.facade.testing import (
 from products.notebooks.backend.models import Notebook, ResourceNotebook
 from products.product_analytics.backend.facade.models import Insight, InsightVariable
 from products.replay_vision.backend.models.replay_scanner import ReplayScanner, ScannerModel, ScannerOrigin, ScannerType
+from products.replay_vision.backend.models.replay_scanner_sweep_state import ReplayScannerSweepState
 from products.signals.backend.models import (
     SignalReport,
     SignalReportAction,
@@ -172,6 +187,16 @@ TEAM_ID_FILTER_PATTERNS: dict[str, str | tuple[str, ...]] = {
         "system___platform_logs_alert_instances.team_id",
         "system___platform_logs_alerts.team_id",
     ),
+    # Checks read from ClickHouse, kept to the alerts in the guarded platform table and joined to it for the public id
+    "alert_checks": (
+        "platform_alert_events.team_id",
+        "system___platform_insight_alerts.team_id",
+        "c.team_id",
+    ),
+    "_platform_insight_alert_events": (
+        "platform_alert_events.team_id",
+        "system___platform_insight_alerts.team_id",
+    ),
     "ingestion_warnings": "ingestion_warnings.team_id",  # ClickHouse-native table, no system__ prefix
     "teams": "system__teams.id",  # team_id is aliased to id column
     # Junction tables without team_id; isolation is enforced via an account_id IN system.accounts predicate
@@ -182,8 +207,12 @@ TEAM_ID_FILTER_PATTERNS: dict[str, str | tuple[str, ...]] = {
     # Runs have no team_id column; isolation is enforced via a predicate scoping through the
     # run's parent (scheduled or on-demand batch export)
     "batch_export_runs": "system__batch_exports.team_id",
+    # Saved metric links have no team_id column; isolation flows through system.experiments
+    "experiment_to_saved_metrics": "system__experiments.team_id",
     # Same shape, scoped through system.support_tickets instead
     "_ticket_tagged_items": "system__support_tickets.team_id",
+    # The row's own team_id is the project's main environment; isolation flows through system.replay_scanners
+    "_replay_scanner_sweep_states": "system__replay_scanners.team_id",
     "_event_definition_tagged_items": "system___event_definition_tagged_items.team_id",
     "_property_definition_tagged_items": "system___property_definition_tagged_items.team_id",
     "_ticket_assignments": "system__support_tickets.team_id",
@@ -234,13 +263,18 @@ class TestSystemTablesTeamScoping(BaseTest):
             "_account_custom_property_values_history",
             # Hidden junction backing system.support_tickets.tags; covered by TestSystemTicketTagsLazyJoin.
             "_ticket_tagged_items",
-            # Hidden junctions backing the definition tables' tags; covered by TestSystemDefinitionTables.
+            # Hidden tables backing the definition tables' tags and metadata; covered by TestSystemDefinitionTables.
             "_event_definition_tagged_items",
             "_property_definition_tagged_items",
+            "_event_definition_metadata",
+            "_property_definition_metadata",
             # Hidden table backing system.support_tickets.assignee; covered by TestSystemTicketAssignmentLazyJoin.
             "_ticket_assignments",
             # Hidden table backing the assignee role_name resolution; covered by TestSystemTicketAssignmentLazyJoin.
             "_ticket_assignee_roles",
+            # Hidden table backing the sweep columns of system.replay_scanners; covered by
+            # TestSystemTablesReplayScannersSweepState.
+            "_replay_scanner_sweep_states",
             # information_schema is a namespace of virtual catalog tables (tables/columns/
             # relationships/data_types) computed per-query from the caller's own Database object,
             # so it has no team_id column to isolate; behaviour is covered by TestInformationSchema.
@@ -252,6 +286,9 @@ class TestSystemTablesTeamScoping(BaseTest):
             "_logs_alert_rows",
             "_platform_logs_alerts",
             "_platform_logs_alert_instances",
+            # ClickHouse-backed check history of the platform's insight alerts; covered by TestSystemAlertTablesReadPlatform.
+            "alert_checks",
+            "_platform_insight_alert_events",
         }
 
         untested = all_tables - tested_tables - excluded_tables
@@ -699,6 +736,16 @@ def _create_hog_function(team: Team, label: str) -> HogFunction:
 def _create_experiment(team: Team, label: str) -> int:
     flag = FeatureFlag.objects.create(team=team, key=f"flag_for_exp_{label}")
     return create_experiment(team_id=team.id, name=f"experiment_{label}", feature_flag_id=flag.id)
+
+
+def _create_experiment_saved_metric(team: Team, label: str) -> int:
+    return create_saved_metric(team_id=team.id, name=f"saved_metric_{label}", query={"kind": "ExperimentMetric"})
+
+
+def _create_experiment_to_saved_metric(team: Team, label: str) -> int:
+    return link_saved_metric(
+        experiment_id=_create_experiment(team, label), saved_metric_id=_create_experiment_saved_metric(team, label)
+    )
 
 
 def _create_export(team: Team, label: str) -> ExportedAsset:
@@ -1260,6 +1307,8 @@ SYSTEM_TABLE_FACTORIES = [
     ("event_definitions", _create_event_definition),
     ("evaluations", _create_evaluation),
     ("experiments", _create_experiment),
+    ("experiment_saved_metrics", _create_experiment_saved_metric),
+    ("experiment_to_saved_metrics", _create_experiment_to_saved_metric),
     ("exports", _create_export),
     ("feature_flags", _create_feature_flag),
     ("feature_request_account_links", _create_feature_request_account_link),
@@ -1430,30 +1479,35 @@ class TestSystemTablesTeamIsolation(NonAtomicBaseTest):
 class TestSystemAlertTablesAccess(BaseTest):
     @parameterized.expand(
         [
-            ("alerts", "alert:read", "alert"),
-            ("logs_alerts", "logs:read", "logs"),
+            ("alerts", "alert:read", {"alert", "insight"}),
+            ("alert_checks", "alert:read", {"alert", "insight"}),
+            ("_platform_insight_alert_events", "alert:read", {"alert", "insight"}),
+            ("logs_alerts", "logs:read", {"logs"}),
         ]
     )
-    def test_alert_tables_keep_their_scope_gate(self, table_name: str, scope: str, resource: str) -> None:
+    def test_alert_tables_keep_their_scope_gate(self, table_name: str, scope: str, resources_read: set[str]) -> None:
         psak = ProjectSecretAPIKey.objects.create(
             team=self.team, label=table_name, secure_value="sha256$" + "f" * 64, scopes=["insight:read"]
         )
-        _, denied = _compute_system_table_access_decision(self.team, ProjectSecretAPIKeyUser(psak))
-        assert table_name in denied
+        sql = f"SELECT count() FROM system.{table_name}"
+        denied_context = HogQLContext(
+            team_id=self.team.pk,
+            enable_select_queries=True,
+            database=Database.create_for(team=self.team, user=ProjectSecretAPIKeyUser(psak)),
+        )
+        with self.assertRaises(QueryError):
+            prepare_and_print_ast(parse_select(sql), denied_context, dialect="clickhouse")
 
         psak.scopes = [scope]
         psak.save()
         _, denied = _compute_system_table_access_decision(self.team, ProjectSecretAPIKeyUser(psak))
-        assert table_name not in denied
         assert "insights" in denied
         database = Database.create_for(team=self.team, user=ProjectSecretAPIKeyUser(psak))
         context = HogQLContext(team_id=self.team.pk, enable_select_queries=True, database=database)
-        prepare_and_print_ast(parse_select(f"SELECT id FROM system.{table_name}"), context, dialect="clickhouse")
+        prepare_and_print_ast(parse_select(sql), context, dialect="clickhouse")
 
-        resources = queried_access_controlled_resources(
-            HogQLQuery(query=f"SELECT id FROM system.{table_name}"), self.team
-        )
-        assert resources is not None and resource in resources
+        # The cache key partitions on these, so a reader with narrower grants is never served a wider reader's rows.
+        assert resources_read <= (queried_access_controlled_resources(HogQLQuery(query=sql), self.team) or set())
 
 
 class TestSystemAlertTablesReadPlatform(NonAtomicBaseTest):
@@ -1581,6 +1635,128 @@ class TestSystemAlertTablesReadPlatform(NonAtomicBaseTest):
             str(moved.id): ("copy name", 7, "errored", 1),
             str(native): ("native alert", 7, "not_firing", 1),
         }
+
+    def test_alert_checks_shows_the_checks_of_readable_platform_insight_alerts_under_their_public_id(self):
+        insight = Insight.objects.create(team=self.team, name="watched")
+        source = {"source_kind": "insight", "source_config": {"insight_id": insight.id}}
+        moved = AlertConfiguration.objects.create(team=self.team, insight=insight, name="moved", owner="platform")
+        copy = self._copy(moved.id, check_interval_minutes=60, owner="platform", **source)
+        native = self._platform_alert(check_interval_minutes=60, owner="platform", **source)
+        own = AlertConfiguration.objects.create(team=self.team, insight=insight, name="own")
+        shadow = self._copy(own.id, check_interval_minutes=60, owner="source", **source)
+        logs = self._platform_alert(
+            check_interval_minutes=5, owner="platform", source_kind="logs", source_config={"filters": {}}
+        )
+        hidden = Insight.objects.create(team=self.team, name="denied")
+        denied = self._platform_alert(
+            check_interval_minutes=60, owner="platform", source_kind="insight", source_config={"insight_id": hidden.id}
+        )
+
+        now = timezone.now()
+        for fired, hours_ago in ((copy, 2), (shadow, 1), (logs, 1), (denied, 1)):
+            alerts_platform_testing.record_check(
+                fired,
+                team_id=self.team.pk,
+                at=now - timedelta(hours=hours_ago),
+                previous_state="not_firing",
+                state="firing",
+                value=120.0,
+            )
+        alerts_platform_testing.record_check(
+            native,
+            team_id=self.team.pk,
+            at=now - timedelta(hours=1),
+            previous_state="firing",
+            state="errored",
+            error_message="query failed",
+        )
+
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+        ]
+        self.organization.save()
+        self.organization_membership.level = OrganizationMembership.Level.MEMBER
+        self.organization_membership.save()
+        AccessControl.objects.create(
+            team=self.team,
+            resource="insight",
+            resource_id=str(hidden.id),
+            access_level="none",
+            organization_member=self.organization_membership,
+        )
+
+        checks = execute_hogql_query(
+            """
+            SELECT a.id, c.previous_state, c.state, c.value, c.error_message
+            FROM system.alert_checks AS c
+            INNER JOIN system.alerts AS a ON a.id = c.alert_id
+            ORDER BY c.checked_at
+            """,
+            team=self.team,
+            user=self.user,
+        ).results
+        recent = execute_hogql_query(
+            "SELECT alert_id FROM system.alert_checks WHERE now() - INTERVAL 90 MINUTE < checked_at",
+            team=self.team,
+            user=self.user,
+        ).results
+        raw = execute_hogql_query(
+            "SELECT DISTINCT toString(configuration_id) FROM system._platform_insight_alert_events",
+            team=self.team,
+            user=self.user,
+        ).results
+
+        assert checks == [
+            (str(moved.id), "not_firing", "firing", 120.0, ""),
+            (str(native), "firing", "errored", None, "query failed"),
+        ]
+        assert recent == [(str(native),)]
+        assert {row[0] for row in raw} == {str(copy), str(native)}
+
+    @parameterized.expand(
+        [
+            (
+                "a range bound",
+                "SELECT count() FROM system.alert_checks WHERE checked_at > now() - INTERVAL 1 DAY",
+                True,
+            ),
+            (
+                "a reversed bound beside another filter",
+                "SELECT count() FROM system.alert_checks WHERE state = 'firing' AND now() - INTERVAL 1 DAY < checked_at",
+                True,
+            ),
+            (
+                "an aliased bound beside a join to the alerts",
+                "SELECT count() FROM system.alert_checks AS c INNER JOIN system.alerts AS a ON a.id = c.alert_id"
+                " WHERE c.checked_at >= now() - INTERVAL 1 DAY AND c.state = 'firing'",
+                True,
+            ),
+            (
+                "a bound inside an OR",
+                "SELECT count() FROM system.alert_checks WHERE checked_at > now() - INTERVAL 1 DAY OR state = 'firing'",
+                False,
+            ),
+            (
+                "a bound on one side of a self-join",
+                "SELECT count() FROM system.alert_checks AS a INNER JOIN system.alert_checks AS b ON a.alert_id = b.alert_id"
+                " WHERE a.checked_at > now() - INTERVAL 1 DAY",
+                False,
+            ),
+        ]
+    )
+    def test_alert_checks_bounds_the_history_read_only_by_a_bound_every_row_must_meet(
+        self, _name: str, sql: str, bounded: bool
+    ):
+        context = HogQLContext(
+            team_id=self.team.pk,
+            enable_select_queries=True,
+            database=Database.create_for(team=self.team, user=self.user),
+        )
+        printed, _ = prepare_and_print_ast(parse_select(sql), context, dialect="clickhouse")
+
+        history_reads = [read.split("LIMIT 1", 1)[0] for read in printed.split("FROM platform_alert_events WHERE")[1:]]
+        assert history_reads
+        assert all(("platform_alert_events.occurred_at" in read) is bounded for read in history_reads)
 
 
 class TestDataWarehouseSourcesLiveQueryability(BaseTest):
@@ -1722,6 +1898,109 @@ class TestSystemTablesReplayScannersInlineExclusion(NonAtomicBaseTest):
 
         assert str(configured.pk) in ids
         assert str(inline.pk) not in ids
+
+
+class TestSystemTablesReplayScannersSweepState(NonAtomicBaseTest):
+    CLASS_DATA_LEVEL_SETUP = False
+
+    def setUp(self):
+        super().setUp()
+        self.child_team = Team.objects.create(
+            organization=self.organization, project=self.team.project, parent_team=self.team
+        )
+        other_org = Organization.objects.create(name="other_org")
+        other_project = Project.objects.create(id=Team.objects.increment_id_sequence(), organization=other_org)
+        self.other_team = Team.objects.create(id=other_project.id, project=other_project, organization=other_org)
+
+    def _scanner_with_sweep_state(self, team: Team, label: str, estimate: int, swept_at: datetime) -> ReplayScanner:
+        scanner = _create_replay_scanner(team, label)
+        # Written past the scanner row, so a column read from the scanner table would not return these values.
+        ReplayScannerSweepState.objects.unscoped().filter(pk=scanner.pk).update(
+            estimated_monthly_observations=estimate, last_swept_at=swept_at
+        )
+        return scanner
+
+    @parameterized.expand(
+        [
+            (
+                "named",
+                "SELECT id, estimated_monthly_observations, last_swept_at FROM system.replay_scanners",
+                (0, 1, 2),
+            ),
+            ("star", "SELECT * FROM system.replay_scanners", (0, 12, 13)),
+        ]
+    )
+    def test_sweep_columns_read_the_sweep_state_row_of_the_queried_team(self, _name, query, positions):
+        main = self._scanner_with_sweep_state(self.team, "main", 11, datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC))
+        child = self._scanner_with_sweep_state(self.child_team, "child", 22, datetime(2026, 2, 3, 4, 5, 6, tzinfo=UTC))
+        self._scanner_with_sweep_state(self.other_team, "other", 33, datetime(2026, 3, 4, 5, 6, 7, tzinfo=UTC))
+        assert ReplayScannerSweepState.objects.unscoped().get(pk=child.pk).team_id == self.team.pk
+
+        def rows(team: Team) -> list[tuple]:
+            response = execute_hogql_query(query, team=team, user=self.user)
+            return [tuple(row[position] for position in positions) for row in response.results]
+
+        assert rows(self.team) == [(main.pk, 11, datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC))]
+        assert rows(self.child_team) == [(child.pk, 22, datetime(2026, 2, 3, 4, 5, 6, tzinfo=UTC))]
+
+    @parameterized.expand([("denied", False), ("denied_but_created_by_the_user", True)])
+    def test_a_denied_scanner_shows_its_sweep_columns_only_to_its_creator(self, _name, created_by_user):
+        # The sweep-state table checks access through its scanner, so its answer must match the scanner table's.
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+        ]
+        self.organization.save()
+        self.organization_membership.level = OrganizationMembership.Level.MEMBER
+        self.organization_membership.save()
+        swept_at = datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC)
+        scanner = self._scanner_with_sweep_state(self.team, "denied", 11, swept_at)
+        if created_by_user:
+            ReplayScanner.objects.filter(pk=scanner.pk).update(created_by=self.user)
+        AccessControl.objects.create(
+            team=self.team, resource="replay_scanner", resource_id=str(scanner.pk), access_level="none"
+        )
+
+        joined = execute_hogql_query(
+            "SELECT id, estimated_monthly_observations, last_swept_at FROM system.replay_scanners",
+            team=self.team,
+            user=self.user,
+        )
+        direct = execute_hogql_query(
+            "SELECT scanner_id, estimated_monthly_observations FROM system._replay_scanner_sweep_states",
+            team=self.team,
+            user=self.user,
+        )
+
+        assert joined.results == ([(scanner.pk, 11, swept_at)] if created_by_user else [])
+        assert direct.results == ([(scanner.pk, 11)] if created_by_user else [])
+
+    @parameterized.expand([("main_environment", False), ("child_environment", True)])
+    def test_the_sweep_state_read_is_bounded_to_the_project_in_postgres(self, _name, from_child):
+        # The scanner predicate runs in ClickHouse, so an unbounded read would fetch every project's rows first.
+        team = self.child_team if from_child else self.team
+
+        response = execute_hogql_query("SELECT last_swept_at FROM system.replay_scanners", team=team, user=self.user)
+
+        assert response.clickhouse is not None
+        read = re.search(
+            r"WHERE team_id = (\d+)\) AS system___replay_scanner_sweep_states",
+            response.clickhouse,
+        )
+        assert read is not None, response.clickhouse
+        assert int(read.group(1)) == self.team.pk
+
+    def test_sweep_state_table_returns_only_the_queried_team_rows(self):
+        main = self._scanner_with_sweep_state(self.team, "main", 11, datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC))
+        self._scanner_with_sweep_state(self.child_team, "child", 22, datetime(2026, 2, 3, 4, 5, 6, tzinfo=UTC))
+        self._scanner_with_sweep_state(self.other_team, "other", 33, datetime(2026, 3, 4, 5, 6, 7, tzinfo=UTC))
+
+        response = execute_hogql_query(
+            "SELECT scanner_id, estimated_monthly_observations FROM system._replay_scanner_sweep_states",
+            team=self.team,
+            user=self.user,
+        )
+
+        assert response.results == [(main.pk, 11)]
 
 
 class TestSystemTablesActivityLogsCanvasIdCoercion(NonAtomicBaseTest):
@@ -1956,11 +2235,11 @@ class TestSystemTablesFileSystemWorkflowExclusion(NonAtomicBaseTest):
     CLASS_DATA_LEVEL_SETUP = False
 
     def test_workflow_files_are_not_listed(self):
-        from posthog.models.file_system.constants import WORKFLOW_FILE_SYSTEM_TYPES
+        from posthog.models.file_system.constants import UNFILED_FILE_SYSTEM_TYPES
         from posthog.models.file_system.file_system import FileSystem
 
         FileSystem.objects.create(team=self.team, path="Reports/Weekly", type="insight", ref="weekly")
-        for file_type in WORKFLOW_FILE_SYSTEM_TYPES:
+        for file_type in UNFILED_FILE_SYSTEM_TYPES:
             FileSystem.objects.create(team=self.team, path=f"Campaigns/{file_type}", type=file_type, ref=file_type)
 
         response = execute_hogql_query("SELECT type FROM system.file_system", team=self.team, user=self.user)
@@ -2492,6 +2771,166 @@ class TestSystemTicketAssignmentLazyJoin(NonAtomicBaseTest):
         assert response.results == []
 
 
+class TestSystemExperimentAndFlagColumns(NonAtomicBaseTest):
+    CLASS_DATA_LEVEL_SETUP = False
+
+    @parameterized.expand([("enabled", True, 1), ("disabled", False, 0)])
+    def test_feature_flag_active(self, _name, active, expected):
+        FeatureFlag.objects.create(team=self.team, key="flag", active=active)
+
+        response = execute_hogql_query("SELECT key, active FROM system.feature_flags", team=self.team, user=self.user)
+
+        assert response.results == [("flag", expected)]
+
+    def test_experiment_metric_config_and_status_columns(self):
+        metric = {"kind": "ExperimentMetric", "metric_type": "funnel", "conversion_window": 14}
+        secondary_metric = {"kind": "ExperimentMetric", "metric_type": "mean"}
+        exposure_criteria = {"filterTestAccounts": True, "multiple_variant_handling": "exclude"}
+        stats_config = {"method": "frequentist", "frequentist": {"alpha": 0.05}}
+        flag = FeatureFlag.objects.create(team=self.team, key="exp_flag")
+        experiment_id = create_experiment(
+            team_id=self.team.id,
+            feature_flag_id=flag.id,
+            name="checkout",
+            start_date=datetime(2026, 1, 1, tzinfo=UTC),
+            end_date=datetime(2026, 2, 1, tzinfo=UTC),
+            metrics=[metric],
+            metrics_secondary=[secondary_metric],
+            exposure_criteria=exposure_criteria,
+        )
+        update_experiment(
+            team_id=self.team.id,
+            experiment_id=experiment_id,
+            stats_config=stats_config,
+            conclusion="won",
+            conclusion_comment="clear winner",
+        )
+
+        response = execute_hogql_query(
+            "SELECT status, conclusion, conclusion_comment, metrics, metrics_secondary, exposure_criteria, "
+            "stats_config, deleted FROM system.experiments",
+            team=self.team,
+            user=self.user,
+        )
+
+        assert len(response.results) == 1
+        row = response.results[0]
+        assert row[:3] == ("stopped", "won", "clear winner")
+        assert [json.loads(value) for value in row[3:7]] == [
+            [metric],
+            [secondary_metric],
+            exposure_criteria,
+            stats_config,
+        ]
+        assert row[7] == 0
+
+    @parameterized.expand([("not_deleted", False, 0), ("deleted", True, 1)])
+    def test_experiment_deleted(self, _name, deleted, expected):
+        flag = FeatureFlag.objects.create(team=self.team, key="exp_flag")
+        create_experiment(team_id=self.team.id, feature_flag_id=flag.id, deleted=deleted)
+
+        response = execute_hogql_query("SELECT deleted FROM system.experiments", team=self.team, user=self.user)
+
+        assert response.results == [(expected,)]
+
+    @parameterized.expand(
+        [
+            ("draft", None, None, "draft"),
+            ("running", datetime(2026, 1, 1, tzinfo=UTC), None, "running"),
+            ("stopped", datetime(2026, 1, 1, tzinfo=UTC), datetime(2026, 2, 1, tzinfo=UTC), "stopped"),
+        ]
+    )
+    def test_experiment_status_derived_from_dates_when_null(self, _name, start_date, end_date, expected):
+        flag = FeatureFlag.objects.create(team=self.team, key="exp_flag")
+        experiment_id = create_experiment(
+            team_id=self.team.id, feature_flag_id=flag.id, start_date=start_date, end_date=end_date
+        )
+        clear_experiment_status(team_id=self.team.id, experiment_id=experiment_id)
+
+        response = execute_hogql_query("SELECT status FROM system.experiments", team=self.team, user=self.user)
+
+        assert response.results == [(expected,)]
+
+    @parameterized.expand([("other_creator", False, []), ("reader_is_creator", True, ["restricted"])])
+    def test_saved_metric_object_access_rule_hides_row(self, _name, reader_is_creator, expected_restricted):
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+        ]
+        self.organization.save()
+        self.organization_membership.level = OrganizationMembership.Level.MEMBER
+        self.organization_membership.save()
+        creator = self.user if reader_is_creator else User.objects.create(email="creator@example.com")
+        create_saved_metric(team_id=self.team.id, name="open", query={"kind": "ExperimentMetric"})
+        restricted_id = create_saved_metric(
+            team_id=self.team.id, name="restricted", query={"kind": "ExperimentMetric"}, created_by_id=creator.id
+        )
+        AccessControl.objects.create(
+            team=self.team,
+            resource="experiment_saved_metric",
+            resource_id=str(restricted_id),
+            access_level="none",
+            organization_member=self.organization_membership,
+        )
+
+        response = execute_hogql_query(
+            "SELECT name FROM system.experiment_saved_metrics ORDER BY name", team=self.team, user=self.user
+        )
+
+        assert [row[0] for row in response.results] == ["open", *expected_restricted]
+
+    @parameterized.expand([("other_creator", False, 0), ("reader_is_creator", True, 1)])
+    def test_saved_metric_links_follow_experiment_access(self, _name, reader_is_creator, expected_links):
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+        ]
+        self.organization.save()
+        self.organization_membership.level = OrganizationMembership.Level.MEMBER
+        self.organization_membership.save()
+        creator = self.user if reader_is_creator else User.objects.create(email="creator@example.com")
+        flag = FeatureFlag.objects.create(team=self.team, key="exp_flag")
+        experiment_id = create_experiment(team_id=self.team.id, feature_flag_id=flag.id, created_by_id=creator.id)
+        saved_metric_id = create_saved_metric(team_id=self.team.id, name="revenue", query={"kind": "ExperimentMetric"})
+        link_saved_metric(experiment_id=experiment_id, saved_metric_id=saved_metric_id)
+        AccessControl.objects.create(
+            team=self.team,
+            resource="experiment",
+            resource_id=str(experiment_id),
+            access_level="none",
+            organization_member=self.organization_membership,
+        )
+
+        response = execute_hogql_query(
+            "SELECT count() FROM system.experiment_to_saved_metrics", team=self.team, user=self.user
+        )
+
+        assert response.results == [(expected_links,)]
+
+    def test_saved_metrics_join_to_their_experiments(self):
+        flag = FeatureFlag.objects.create(team=self.team, key="exp_flag")
+        experiment_id = create_experiment(team_id=self.team.id, feature_flag_id=flag.id, name="checkout")
+        unused_flag = FeatureFlag.objects.create(team=self.team, key="other_flag")
+        create_experiment(team_id=self.team.id, feature_flag_id=unused_flag.id, name="unused")
+        saved_metric_id = create_saved_metric(
+            team_id=self.team.id, name="revenue", query={"kind": "ExperimentMetric", "metric_type": "mean"}
+        )
+        link_saved_metric(experiment_id=experiment_id, saved_metric_id=saved_metric_id, metadata={"type": "secondary"})
+
+        response = execute_hogql_query(
+            "SELECT e.name, m.name, m.query, l.metadata "
+            "FROM system.experiment_to_saved_metrics AS l "
+            "JOIN system.experiments AS e ON e.id = l.experiment_id "
+            "JOIN system.experiment_saved_metrics AS m ON m.id = l.saved_metric_id",
+            team=self.team,
+            user=self.user,
+        )
+
+        assert len(response.results) == 1
+        experiment_name, metric_name, query, metadata = response.results[0]
+        assert (experiment_name, metric_name) == ("checkout", "revenue")
+        assert json.loads(query) == {"kind": "ExperimentMetric", "metric_type": "mean"}
+        assert json.loads(metadata) == {"type": "secondary"}
+
+
 class TestSystemDefinitionTables(NonAtomicBaseTest):
     CLASS_DATA_LEVEL_SETUP = False
 
@@ -2568,6 +3007,65 @@ class TestSystemDefinitionTables(NonAtomicBaseTest):
             str(untagged.pk): [],
         }
 
+    def _add_metadata(self, definition: EventDefinition | PropertyDefinition, team: Team, **fields) -> None:
+        if isinstance(definition, EventDefinition):
+            EventDefinitionMetadata.objects.for_team(team.pk, canonical=True).create(
+                event_definition=definition, team=team, **fields
+            )
+        else:
+            PropertyDefinitionMetadata.objects.for_team(team.pk, canonical=True).create(
+                property_definition=definition, team=team, **fields
+            )
+
+    @parameterized.expand(
+        [("event_definitions", _create_event_definition), ("property_definitions", _create_property_definition)]
+    )
+    def test_metadata_columns_read_own_team_metadata(self, table_name, factory):
+        verified_at = datetime(2026, 3, 4, 5, 6, 7, tzinfo=UTC)
+        edited = factory(self.team, "edited")
+        self._add_metadata(
+            edited,
+            self.team,
+            description="Billing plan",
+            verified=True,
+            verified_at=verified_at,
+            verified_by=self.user,
+            hidden=True,
+            updated_by=self.user,
+        )
+        unedited = factory(self.team, "unedited")
+        theirs = factory(self.other_team, "theirs")
+        self._add_metadata(theirs, self.other_team, description="Their plan", verified=True)
+
+        joined = execute_hogql_query(
+            f"SELECT id, description, verified, verified_at, verified_by_id, hidden, updated_by_id FROM system.{table_name}",
+            team=self.team,
+            user=self.user,
+        )
+        star = execute_hogql_query(f"SELECT * FROM system.{table_name}", team=self.team, user=self.user)
+        direct = execute_hogql_query(
+            f"SELECT definition_id FROM system._{table_name[:-1]}_metadata", team=self.team, user=self.user
+        )
+
+        expected = {
+            str(edited.pk): ("Billing plan", 1, verified_at, self.user.pk, 1, self.user.pk),
+            str(unedited.pk): (None, 0, None, None, 0, None),
+        }
+        assert {str(row[0]): row[1:] for row in joined.results} == expected
+        star_rows = [dict(zip(star.columns or [], row)) for row in star.results]
+        assert {
+            str(row["id"]): tuple(row[column] for column in (joined.columns or [])[1:]) for row in star_rows
+        } == expected
+        assert [str(row[0]) for row in direct.results] == [str(edited.pk)]
+
+    def test_event_metadata_includes_the_owner(self):
+        definition = _create_event_definition(self.team, "owned")
+        self._add_metadata(definition, self.team, owner=self.user)
+
+        response = execute_hogql_query("SELECT owner_id FROM system.event_definitions", team=self.team, user=self.user)
+
+        assert response.results == [(self.user.pk,)]
+
     def test_property_definitions_hide_restricted_properties(self):
         self.organization.available_product_features = [
             {"name": AvailableFeature.PROPERTY_ACCESS_CONTROL, "key": AvailableFeature.PROPERTY_ACCESS_CONTROL}
@@ -2586,6 +3084,7 @@ class TestSystemDefinitionTables(NonAtomicBaseTest):
                 type=prop_type,
                 group_type_index=group_type_index,
             )
+            self._add_metadata(definition, self.team, description="Restricted" if restricted else "Readable")
             if restricted:
                 PropertyAccessControl.objects.create(
                     team=self.team, property_definition=definition, access_level=PropertyAccessLevel.NONE.value
@@ -2594,8 +3093,51 @@ class TestSystemDefinitionTables(NonAtomicBaseTest):
         response = execute_hogql_query(
             "SELECT name, type, group_type_index FROM system.property_definitions", team=self.team, user=self.user
         )
+        star = execute_hogql_query("SELECT * FROM system.property_definitions", team=self.team, user=self.user)
+        metadata = execute_hogql_query(
+            "SELECT description FROM system._property_definition_metadata", team=self.team, user=self.user
+        )
 
         assert sorted(response.results, key=str) == [("plan", "person", None), ("tier", "group", 0)]
+        star_rows = [dict(zip(star.columns or [], row)) for row in star.results]
+        assert sorted(
+            ((row["name"], row["type"], row["group_type_index"], row["description"]) for row in star_rows), key=str
+        ) == [("plan", "person", None, "Readable"), ("tier", "group", 0, "Readable")]
+        assert metadata.results == [("Readable",), ("Readable",)]
+        # The metadata query filters by the ids of the hidden definitions, not by a read of every definition
+        assert "posthog_propertydefinition" not in (metadata.clickhouse or "")
+
+
+class TestAsteriskTraversers(SimpleTestCase):
+    @parameterized.expand([("without_opt_in", [], ["id"]), ("with_opt_in", ["label"], ["id", "label"])])
+    def test_get_asterisk_returns_only_the_opted_in_traversers(self, _name, asterisk_traversers, expected):
+        table = Table(
+            fields={
+                "id": IntegerDatabaseField(name="id"),
+                "label": FieldTraverser(chain=["joined", "label"]),
+                "other": FieldTraverser(chain=["joined", "other"]),
+            },
+            asterisk_traversers=asterisk_traversers,
+        )
+
+        assert list(table.get_asterisk()) == expected
+
+    @parameterized.expand(
+        [
+            ("renamed_traverser", {"label": FieldTraverser(chain=["joined", "label_id"])}),
+            ("missing_key", {}),
+        ]
+    )
+    def test_asterisk_traversers_reject_a_key_star_cannot_name(self, _name, label_fields):
+        with self.assertRaisesRegex(ValueError, "asterisk_traversers: 'label'"):
+            Table(fields={"id": IntegerDatabaseField(name="id"), **label_fields}, asterisk_traversers=["label"])
+
+    def test_column_aliased_star_leaves_out_the_traversers(self):
+        context = HogQLContext(database=Database(), enable_select_queries=True)
+        query = resolve_types(parse_select("SELECT * FROM system.event_definitions AS d (a, b)"), context, "clickhouse")
+
+        assert isinstance(query.type, ast.SelectQueryType)
+        assert list(query.type.columns) == ["a", "b", "created_at", "last_seen_at"]
 
 
 class TestSystemAccountsLazyJoins(NonAtomicBaseTest):

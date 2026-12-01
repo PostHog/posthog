@@ -1,5 +1,6 @@
 import json
 import uuid
+import ipaddress
 from collections.abc import Callable
 from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
@@ -46,6 +47,7 @@ from posthog.api.authentication import (
 )
 from posthog.api.email_verification import is_email_verification_disabled
 from posthog.api.oauth.cimd import CIMDFetchError
+from posthog.api.test.test_code_based_verification import workflows_refuses_the_recipient
 from posthog.auth import (
     ExportRendererAuthentication,
     InternalAPIUser,
@@ -71,7 +73,7 @@ from posthog.jwt import PosthogJwtAudience, encode_jwt
 from posthog.middleware import KnownLoginDeviceCookieMiddleware
 from posthog.models import User
 from posthog.models.activity_logging.signal_handlers import post_login
-from posthog.models.instance_setting import override_instance_config, set_instance_setting
+from posthog.models.instance_setting import override_instance_config
 from posthog.models.integration import Integration
 from posthog.models.oauth import OAuthAccessToken, OAuthApplication
 from posthog.models.organization import Organization, OrganizationMembership
@@ -80,7 +82,9 @@ from posthog.models.organization_ip_restrictions import OrganizationIPRestrictio
 from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.project_secret_api_key import ProjectSecretAPIKey
 from posthog.models.team.team import Team
+from posthog.models.user import UserType
 from posthog.models.utils import generate_random_token_personal, hash_key_value
+from posthog.session.activity import session_public_id
 from posthog.test.api_keys import create_project_secret_api_key
 from posthog.test.authentication_checks import covers_authentication
 from posthog.workos_radar import RadarAttempt, RadarVerdict
@@ -437,10 +441,16 @@ class TestLoginAPI(APIBaseTest):
         self.assertEqual(response.json()["email"], self.user.email)
 
         # Assert the event was captured.
+        session_key = self.client.session.session_key
+        assert session_key
         mock_capture.assert_any_call(
             distinct_id=self.user.distinct_id,
             event="user logged in",
-            properties={"social_provider": ""},
+            properties={
+                "social_provider": "",
+                "$ip": "127.0.0.1",
+                "session_public_id": str(session_public_id(session_key)),
+            },
             groups={
                 "instance": ANY,
                 "organization": str(self.team.organization_id),
@@ -571,6 +581,19 @@ class TestLoginAPI(APIBaseTest):
         response = self.client.get(f"/api/projects/{permitted_team.id}/", HTTP_AUTHORIZATION=f"Bearer {key_value}")
         self.assertEqual(response.status_code, status.HTTP_200_OK)
 
+    def test_service_account_key_reaches_enforced_org(self):
+        self._enforce_current_test_org()
+        service_account = User.objects.create_and_join(
+            self.organization, "deploys@hedgebox.net", None, type=UserType.SERVICE_ACCOUNT
+        )
+        key_value = generate_random_token_personal()
+        PersonalAPIKey.objects.create(
+            label="Test key", user=service_account, secure_value=hash_key_value(key_value), scopes=["*"]
+        )
+
+        response = self.client.get(f"/api/projects/{self.team.id}/", HTTP_AUTHORIZATION=f"Bearer {key_value}")
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.content)
+
     def _blocked_admin_parked_in_permitted_org(self) -> None:
         self.organization_membership.level = OrganizationMembership.Level.ADMIN
         self.organization_membership.save()
@@ -672,6 +695,41 @@ class TestLoginAPI(APIBaseTest):
         mock_is_email_available.assert_called_once()
         # Assert the email was sent.
         mock_send_email_verification.assert_called_once_with(self.user)
+
+    def test_service_account_cant_login_with_a_correct_password(self):
+        User.objects.filter(pk=self.user.pk).update(type=UserType.SERVICE_ACCOUNT)
+
+        response = self.client.post("/api/login", {"email": self.CONFIG_EMAIL, "password": self.CONFIG_PASSWORD})
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(response.json(), self.ERROR_INVALID_CREDENTIALS)
+        self.assertEqual(self.client.get("/api/users/@me/").status_code, status.HTTP_401_UNAUTHORIZED)
+
+    def test_session_of_a_service_account_resolves_to_no_user(self):
+        self.client.force_login(self.user)
+        self.assertEqual(self.client.get("/api/users/@me/").status_code, status.HTTP_200_OK)
+
+        User.objects.filter(pk=self.user.pk).update(type=UserType.SERVICE_ACCOUNT)
+
+        self.assertEqual(self.client.get("/api/users/@me/").status_code, status.HTTP_401_UNAUTHORIZED)
+
+    def test_email_unverified_null_user_still_logs_in_when_the_code_email_is_refused(self):
+        with workflows_refuses_the_recipient():
+            response = self.client.post("/api/login", {"email": self.CONFIG_EMAIL, "password": self.CONFIG_PASSWORD})
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.content)
+        self.assertEqual(self.client.get("/api/users/@me/").status_code, status.HTTP_200_OK)
+
+    def test_email_unverified_login_reports_a_refused_code_email(self):
+        self.user.is_email_verified = False
+        self.user.save()
+
+        with workflows_refuses_the_recipient():
+            response = self.client.post("/api/login", {"email": self.CONFIG_EMAIL, "password": self.CONFIG_PASSWORD})
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST, response.content)
+        self.assertEqual(response.json()["code"], "email_verification_code_undeliverable")
+        self.assertEqual(self.client.get("/api/users/@me/").status_code, status.HTTP_401_UNAUTHORIZED)
 
     @patch("posthoganalytics.capture")
     def test_user_cant_login_with_incorrect_password(self, mock_capture):
@@ -829,6 +887,98 @@ class TestLoginRadar(APIBaseTest):
         assert codes == ["suspicious_attempt_blocked", "too_many_failed_attempts", "too_many_failed_attempts"]
         assert mock_call_api.call_count == 2
 
+    @override_settings(CLOUDFLARE_TURNSTILE_SITE_KEY="site_key_123")
+    @patch("posthog.turnstile.OPEN_CHALLENGE_LIMIT", 2)
+    @patch("posthog.workos_radar._call_radar_api", return_value=RadarAttempt(verdict=RadarVerdict.CHALLENGE))
+    def test_unsolved_challenges_block_the_address_without_counting_toward_the_lockout(self, _mock_call_api):
+        credentials = {"email": self.CONFIG_EMAIL, "password": self.CONFIG_PASSWORD}
+        # A fresh IP, because the open challenge count lives in the shared Redis for the whole window
+        ip = str(ipaddress.IPv6Address(uuid.uuid4().int))
+
+        with (
+            self.settings(AXES_ENABLED=True, AXES_FAILURE_LIMIT=2),
+            override_instance_config("WORKOS_RADAR_LOGIN_MODE", "enforce"),
+        ):
+            codes = [self.client.post("/api/login", credentials, REMOTE_ADDR=ip).json()["code"] for _ in range(3)]
+            other_address_code = self.client.post(
+                "/api/login", {**credentials, "email": "colleague@example.com"}, REMOTE_ADDR=ip
+            ).json()["code"]
+
+        assert codes == ["challenge_required", "challenge_required", "suspicious_attempt_blocked"]
+        assert other_address_code == "challenge_required"
+
+    @override_settings(CLOUDFLARE_TURNSTILE_SITE_KEY="site_key_123")
+    @patch("posthog.workos_radar.workos_radar_check")
+    def test_a_turnstile_token_in_shadow_mode_does_not_skip_radar(self, mock_check):
+        mock_check.return_value.status_code = 200
+        mock_check.return_value.json.return_value = {"verdict": "allow", "attempt_id": "radar_att_01ABC"}
+
+        with override_instance_config("WORKOS_RADAR_LOGIN_MODE", "shadow"):
+            response = self.client.post(
+                "/api/login",
+                {
+                    "email": self.CONFIG_EMAIL,
+                    "password": self.CONFIG_PASSWORD,
+                    "turnstile_token": "turnstile_abc",
+                    "challenge_nonce": "challenge:abc:uuid",
+                },
+            )
+
+        assert response.status_code == status.HTTP_200_OK
+        assert [c[0][0] for c in mock_check.call_args_list] == ["https://api.workos.com/radar/attempts"]
+
+    @override_settings(CLOUDFLARE_TURNSTILE_SITE_KEY="site_key_123")
+    @patch("posthog.workos_radar.verify_turnstile_token", return_value=True)
+    @patch("posthog.workos_radar.workos_radar_report")
+    @patch(
+        "posthog.workos_radar._call_radar_api",
+        return_value=RadarAttempt(verdict=RadarVerdict.CHALLENGE, attempt_id="radar_att_01ABC"),
+    )
+    def test_an_enforced_challenge_signs_in_once_turnstile_is_solved(
+        self, mock_call_api, mock_put, mock_verify_turnstile
+    ):
+        mock_put.return_value.status_code = 200
+        credentials = {"email": self.CONFIG_EMAIL, "password": self.CONFIG_PASSWORD}
+
+        with (
+            override_instance_config("WORKOS_RADAR_LOGIN_MODE", "enforce"),
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            challenged = self.client.post("/api/login", credentials)
+            assert self.client.get("/api/users/@me/").status_code == status.HTTP_401_UNAUTHORIZED
+            solved = self.client.post(
+                "/api/login",
+                {
+                    **credentials,
+                    "turnstile_token": "turnstile_abc",
+                    "challenge_nonce": challenged.json()["extra"]["challenge_nonce"],
+                },
+            )
+
+        assert challenged.status_code == status.HTTP_428_PRECONDITION_REQUIRED
+        assert challenged.json()["extra"]["turnstile_site_key"] == "site_key_123"
+        assert solved.status_code == status.HTTP_200_OK
+        assert self.client.get("/api/users/@me/").status_code == status.HTTP_200_OK
+        assert mock_call_api.call_count == 1
+        assert mock_verify_turnstile.call_args[0][0] == "turnstile_abc"
+        assert [(c[0][0], c[1]["json"]) for c in mock_put.call_args_list] == [
+            (self.RADAR_ATTEMPT_URL, {"attempt_status": "success", "challenge_status": "success"})
+        ]
+
+    @parameterized.expand([("shadow", "shadow", "site_key_123"), ("enforce_without_a_site_key", "enforce", "")])
+    @patch(
+        "posthog.workos_radar._call_radar_api",
+        return_value=RadarAttempt(verdict=RadarVerdict.CHALLENGE, attempt_id="radar_att_01ABC"),
+    )
+    def test_a_challenge_verdict_signs_in_when_the_login_cannot_show_it(self, _name, mode, site_key, _mock_call_api):
+        with (
+            override_settings(CLOUDFLARE_TURNSTILE_SITE_KEY=site_key),
+            override_instance_config("WORKOS_RADAR_LOGIN_MODE", mode),
+        ):
+            response = self.client.post("/api/login", {"email": self.CONFIG_EMAIL, "password": self.CONFIG_PASSWORD})
+
+        assert response.status_code == status.HTTP_200_OK
+
     @patch("posthog.workos_radar._call_radar_api", return_value=RadarAttempt(verdict=RadarVerdict.ALLOW))
     def test_radar_gets_the_stored_address_when_the_typed_one_is_a_variant(self, mock_call_api):
         with override_instance_config("WORKOS_RADAR_LOGIN_MODE", "shadow"):
@@ -850,7 +1000,7 @@ class TestLoginRadar(APIBaseTest):
             return self.client.post("/api/login/token", {"token": totp_str(device.bin_key)})
 
     @parameterized.expand([("correct_password", True, 1), ("wrong_password", False, 0)])
-    @patch("posthog.workos_radar.requests.put")
+    @patch("posthog.workos_radar.workos_radar_report")
     @patch(
         "posthog.workos_radar._call_radar_api",
         return_value=RadarAttempt(verdict=RadarVerdict.ALLOW, attempt_id="radar_att_01ABC"),
@@ -875,7 +1025,7 @@ class TestLoginRadar(APIBaseTest):
             ("with_2fa_while_the_cache_is_down_signs_in_without_a_report", True, True, 0),
         ]
     )
-    @patch("posthog.workos_radar.requests.put")
+    @patch("posthog.workos_radar.workos_radar_report")
     @patch(
         "posthog.workos_radar._call_radar_api",
         return_value=RadarAttempt(verdict=RadarVerdict.ALLOW, attempt_id="radar_att_01ABC"),
@@ -907,7 +1057,7 @@ class TestLoginRadar(APIBaseTest):
 
     @parameterized.expand([("without_a_resend", None, 20), ("after_a_resend", 25, 50)])
     @pytest.mark.disable_mock_code_based_verifier
-    @patch("posthog.workos_radar.requests.put")
+    @patch("posthog.workos_radar.workos_radar_report")
     @patch(
         "posthog.workos_radar._call_radar_api",
         return_value=RadarAttempt(verdict=RadarVerdict.ALLOW, attempt_id="radar_att_01ABC"),
@@ -936,7 +1086,7 @@ class TestLoginRadar(APIBaseTest):
         assert response.status_code == 200
         assert [c[0][0] for c in mock_put.call_args_list] == [self.RADAR_ATTEMPT_URL]
 
-    @patch("posthog.workos_radar.requests.put")
+    @patch("posthog.workos_radar.workos_radar_report")
     @patch(
         "posthog.workos_radar._call_radar_api",
         return_value=RadarAttempt(verdict=RadarVerdict.ALLOW, attempt_id="radar_att_01ABC"),
@@ -995,6 +1145,20 @@ class TestLoginRadar(APIBaseTest):
 
 class TestDevLoginAPI(APIBaseTest):
     CONFIG_AUTO_LOGIN = False
+
+    @override_settings(DEBUG=True, ALLOW_DEV_LOGIN=True)
+    def test_dev_login_refuses_service_account(self) -> None:
+        User.objects.filter(pk=self.user.pk).update(type=UserType.SERVICE_ACCOUNT)
+
+        listed = self.client.get("/api/login/dev")
+        self.assertNotIn(self.user.email, {user["email"] for user in listed.json()["users"]})
+        response = self.client.post("/api/login/dev", {"email": self.user.email})
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(response.json()["code"], "user_not_found")
+        self.assertNotIn(SESSION_KEY, self.client.session)
+        self.user.refresh_from_db()
+        self.assertIsNone(self.user.last_login)
 
     @override_settings(DEBUG=True, ALLOW_DEV_LOGIN=True)
     def test_dev_login_list_and_create_when_allowed(self):
@@ -1222,6 +1386,31 @@ class TestTwoFactorAPI(APIBaseTest):
     """
 
     CONFIG_AUTO_LOGIN = False
+
+    @parameterized.expand([("totp", False), ("backup", True)])
+    @patch("posthog.api.authentication.send_two_factor_auth_backup_code_used_email.delay")
+    def test_pending_2fa_refuses_service_account(self, _name: str, backup: bool, _send_email: MagicMock) -> None:
+        device = self.user.totpdevice_set.create(name="default", key=random_hex(), digits=6)  # type: ignore
+        backup_device = StaticDevice.objects.create(user=self.user, name="backup")
+        backup_token = backup_device.token_set.create(token="abcd2345")
+        response = self.client.post("/api/login", {"email": self.CONFIG_EMAIL, "password": self.CONFIG_PASSWORD})
+        self.assertEqual(response.json()["code"], "2fa_required")
+        User.objects.filter(pk=self.user.pk).update(type=UserType.SERVICE_ACCOUNT)
+
+        self.assertEqual(self.client.get("/api/login/2fa/passkey/methods/").status_code, status.HTTP_404_NOT_FOUND)
+        self.assertEqual(self.client.post("/api/login/2fa/passkey/begin/").status_code, status.HTTP_404_NOT_FOUND)
+
+        response = self.client.post(
+            "/api/login/token", {"token": backup_token.token if backup else totp_str(device.bin_key)}
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(response.json()["code"], "invalid_2fa_session")
+        self.assertNotIn(SESSION_KEY, self.client.session)
+        self.assertFalse(any(name.startswith(REMEMBER_COOKIE_PREFIX) for name in response.cookies))
+        self.assertTrue(backup_device.token_set.filter(pk=backup_token.pk).exists())
+        self.user.refresh_from_db()
+        self.assertIsNone(self.user.last_login)
 
     def test_login_2fa_enabled(self):
         device = self.user.totpdevice_set.create(name="default", key=random_hex(), digits=6)  # type: ignore
@@ -1613,9 +1802,9 @@ class TestTwoFactorAPI(APIBaseTest):
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertIn("No pending 2FA session", response.json()["error"])
 
+    @parameterized.expand([("human", False), ("service_account", True)])
     @patch("posthog.api.authentication.verify_passkey_authentication_response")
-    def test_passkey_2fa_complete_success(self, mock_verify):
-        """Test successful passkey 2FA completion"""
+    def test_passkey_2fa_complete_success(self, _name: str, service_account: bool, mock_verify):
         from webauthn.helpers import bytes_to_base64url
 
         from posthog.models.webauthn_credential import WebauthnCredential
@@ -1647,6 +1836,9 @@ class TestTwoFactorAPI(APIBaseTest):
         # Mock verification
         mock_verify.return_value = MagicMock(new_sign_count=1)
 
+        if service_account:
+            User.objects.filter(pk=self.user.pk).update(type=UserType.SERVICE_ACCOUNT)
+
         # Complete passkey 2FA
         response = self.client.post(
             "/api/login/token",
@@ -1660,6 +1852,14 @@ class TestTwoFactorAPI(APIBaseTest):
             },
             format="json",
         )
+        if service_account:
+            self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+            self.assertEqual(response.json()["code"], "invalid_2fa_session")
+            self.assertNotIn(SESSION_KEY, self.client.session)
+            self.assertFalse(any(name.startswith(REMEMBER_COOKIE_PREFIX) for name in response.cookies))
+            credential.refresh_from_db()
+            self.assertEqual(credential.counter, 0)
+            return
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertTrue(response.json()["success"])
 
@@ -1985,7 +2185,7 @@ class TestPasswordResetAPI(APIBaseTest):
     @time_machine.travel("2021-10-05T12:00:00", tick=False)
     @patch("posthoganalytics.capture")
     def test_anonymous_user_can_request_password_reset(self, mock_capture):
-        set_instance_setting("EMAIL_HOST", "localhost")
+        self.enterContext(override_settings(EMAIL_HOST="localhost"))
 
         with self.settings(CELERY_TASK_ALWAYS_EAGER=True, SITE_URL="https://my.posthog.net"):
             response = self.client.post("/api/reset/", {"email": self.CONFIG_EMAIL})
@@ -2022,7 +2222,7 @@ class TestPasswordResetAPI(APIBaseTest):
         )
 
     def test_password_reset_is_case_insensitive(self):
-        set_instance_setting("EMAIL_HOST", "localhost")
+        self.enterContext(override_settings(EMAIL_HOST="localhost"))
         assert self.CONFIG_EMAIL is not None
 
         # User registered as "user1@posthog.com", request reset with different casing
@@ -2035,7 +2235,7 @@ class TestPasswordResetAPI(APIBaseTest):
         self.assertSetEqual({",".join(outmail.to) for outmail in mail.outbox}, {self.CONFIG_EMAIL})
 
     def test_password_reset_reaches_the_account_login_would_authenticate(self):
-        set_instance_setting("EMAIL_HOST", "localhost")
+        self.enterContext(override_settings(EMAIL_HOST="localhost"))
         abandoned = User.objects.create_and_join(self.organization, "casey@posthog.com", None)
         in_use = User.objects.create_and_join(self.organization, "casey-alt@posthog.com", self.CONFIG_PASSWORD)
         # `create_user` normalizes the address to lowercase, so write the variation in directly — the
@@ -2054,7 +2254,7 @@ class TestPasswordResetAPI(APIBaseTest):
         """
         If the user has logged in / signed up with SSO, we let them know so they don't have to reset their password.
         """
-        set_instance_setting("EMAIL_HOST", "localhost")
+        self.enterContext(override_settings(EMAIL_HOST="localhost"))
 
         UserSocialAuth.objects.create(
             user=self.user,
@@ -2098,7 +2298,7 @@ class TestPasswordResetAPI(APIBaseTest):
         self.assertIn("https://my.posthog.net/login", html_message)  # CTA link
 
     def test_success_response_even_on_invalid_email(self):
-        set_instance_setting("EMAIL_HOST", "localhost")
+        self.enterContext(override_settings(EMAIL_HOST="localhost"))
 
         with self.settings(CELERY_TASK_ALWAYS_EAGER=True, SITE_URL="https://my.posthog.net"):
             response = self.client.post("/api/reset/", {"email": "i_dont_exist@posthog.com"})
@@ -2122,7 +2322,7 @@ class TestPasswordResetAPI(APIBaseTest):
         )
 
     def test_cant_reset_more_than_six_times(self):
-        set_instance_setting("EMAIL_HOST", "localhost")
+        self.enterContext(override_settings(EMAIL_HOST="localhost"))
 
         for i in range(7):
             with self.settings(CELERY_TASK_ALWAYS_EAGER=True, SITE_URL="https://my.posthog.net"):
@@ -2141,7 +2341,7 @@ class TestPasswordResetAPI(APIBaseTest):
         self.assertEqual(len(mail.outbox), 6)
 
     def test_is_rate_limited_on_email_not_ip(self):
-        set_instance_setting("EMAIL_HOST", "localhost")
+        self.enterContext(override_settings(EMAIL_HOST="localhost"))
 
         for email in ["email@posthog.com", "other-email@posthog.com"]:
             for i in range(7):
@@ -2237,10 +2437,16 @@ class TestPasswordResetAPI(APIBaseTest):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
 
         # assert events were captured
+        session_key = self.client.session.session_key
+        assert session_key
         mock_capture.assert_any_call(
             distinct_id=self.user.distinct_id,
             event="user logged in",
-            properties={"social_provider": ""},
+            properties={
+                "social_provider": "",
+                "$ip": "127.0.0.1",
+                "session_public_id": str(session_public_id(session_key)),
+            },
             groups={
                 "instance": ANY,
                 "organization": str(self.team.organization_id),
@@ -2250,6 +2456,7 @@ class TestPasswordResetAPI(APIBaseTest):
         mock_capture.assert_any_call(
             event="user password reset",
             distinct_id=self.user.distinct_id,
+            properties={"$ip": "127.0.0.1"},
             groups={
                 "instance": ANY,
                 "organization": str(self.team.organization_id),
@@ -2280,6 +2487,26 @@ class TestPasswordResetAPI(APIBaseTest):
         self.user.refresh_from_db()
         self.assertTrue(self.user.check_password(self.CONFIG_PASSWORD))
         self.assertFalse(self.user.check_password("123"))
+
+    def test_service_account_cant_request_or_complete_a_password_reset(self):
+        self.enterContext(override_settings(EMAIL_HOST="localhost"))
+        User.objects.filter(pk=self.user.pk).update(type=UserType.SERVICE_ACCOUNT)
+
+        with self.settings(CELERY_TASK_ALWAYS_EAGER=True):
+            response = self.client.post("/api/reset/", {"email": self.CONFIG_EMAIL})
+        self.assertEqual(response.status_code, status.HTTP_204_NO_CONTENT)
+        self.assertEqual(mail.outbox, [])
+
+        self.user.refresh_from_db()
+        token = password_reset_token_generator.make_token(self.user)
+        self.assertEqual(
+            self.client.get(f"/api/reset/{self.user.uuid}/?token={token}").status_code, status.HTTP_400_BAD_REQUEST
+        )
+        response = self.client.post(f"/api/reset/{self.user.uuid}/", {"token": token, "password": VALID_TEST_PASSWORD})
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(response.json()["code"], "invalid_token")
+        self.user.refresh_from_db()
+        self.assertTrue(self.user.check_password(self.CONFIG_PASSWORD))
 
     def test_cant_reset_password_with_no_token(self):
         response = self.client.post(f"/api/reset/{self.user.uuid}/", {"password": "a12345678"})
@@ -2735,6 +2962,7 @@ class TestTimeSensitivePermissions(APIBaseTest):
 
     @parameterized.expand(
         [
+            ("service_account_create", "post", "/api/organizations/@current/service_accounts/"),
             ("passkey_register_begin", "post", "/api/webauthn/register/begin/"),
             ("passkey_register_complete", "post", "/api/webauthn/register/complete/"),
             ("passkey_rename", "patch", "/api/webauthn/credentials/1/"),
@@ -2762,6 +2990,8 @@ class TestTimeSensitivePermissions(APIBaseTest):
         ]
     )
     def test_credential_writes_require_recent_authentication(self, _name, method, url):
+        self.organization_membership.level = OrganizationMembership.Level.ADMIN
+        self.organization_membership.save()
         now = datetime.now()
         with time_machine.travel(now + timedelta(seconds=settings.SESSION_SENSITIVE_ACTIONS_AGE + 10), tick=False):
             res = getattr(self.client, method)(url, {}, format="json")
@@ -2770,6 +3000,12 @@ class TestTimeSensitivePermissions(APIBaseTest):
 
     @parameterized.expand(
         [
+            ("service_account_list", "get", "/api/organizations/@current/service_accounts/"),
+            (
+                "service_account_rename",
+                "patch",
+                "/api/organizations/@current/service_accounts/00000000-0000-0000-0000-000000000001/",
+            ),
             ("passkey_list", "get", "/api/webauthn/credentials/"),
             ("connected_app_list", "get", "/api/oauth/connected-apps"),
             ("personal_integration_list", "get", "/api/users/@me/integrations/"),
@@ -2784,6 +3020,8 @@ class TestTimeSensitivePermissions(APIBaseTest):
         ]
     )
     def test_credential_reads_do_not_require_recent_authentication(self, _name, method, url):
+        self.organization_membership.level = OrganizationMembership.Level.ADMIN
+        self.organization_membership.save()
         now = datetime.now()
         with time_machine.travel(now + timedelta(seconds=settings.SESSION_SENSITIVE_ACTIONS_AGE + 10), tick=False):
             res = getattr(self.client, method)(url, {}, format="json")
@@ -2980,16 +3218,6 @@ class TestProjectSecretAPIKeyAuthentication(APIBaseTest):
         unknown_token = "phs_" + "z" * 35
         authenticator = ProjectSecretAPIKeyAuthentication()
         result = authenticator.authenticate(self._request_with_header(unknown_token))
-        self.assertIsNone(result)
-
-    def test_does_not_fall_back_to_team_secret_api_token(self):
-        # Set Team.secret_api_token to a legacy token; PSAK auth should ignore it.
-        legacy_token = "phs_" + "b" * 35
-        self.team.secret_api_token = legacy_token
-        self.team.save()
-
-        authenticator = ProjectSecretAPIKeyAuthentication()
-        result = authenticator.authenticate(self._request_with_header(legacy_token))
         self.assertIsNone(result)
 
     def test_authenticate_without_token_returns_none(self):
@@ -3422,7 +3650,7 @@ class TestOAuthLoginNotification(APIBaseTest):
         ua1, ip1 = "BrowserA/99.0 (X11; Linux x86_64)", "1.1.1.1"
 
         # test SMTP email notification
-        set_instance_setting("EMAIL_HOST", "localhost")
+        self.enterContext(override_settings(EMAIL_HOST="localhost"))
         with self.settings(CELERY_TASK_ALWAYS_EAGER=True, POSTHOG_TRANSACTIONAL_EMAIL_API_KEY=""):
             social_login_notification(self._build_strategy(rf, ua1, ip1), Backend(), user)
             assert len(mail.outbox) == 1
@@ -3434,7 +3662,7 @@ class TestOAuthLoginNotification(APIBaseTest):
         ua1, ip1 = "BrowserA/99.0 (X11; Linux x86_64)", "1.1.1.1"
 
         # test SMTP email notification
-        set_instance_setting("EMAIL_HOST", "localhost")
+        self.enterContext(override_settings(EMAIL_HOST="localhost"))
         with self.settings(CELERY_TASK_ALWAYS_EAGER=True, POSTHOG_TRANSACTIONAL_EMAIL_API_KEY=""):
             social_login_notification(self._build_strategy(rf, ua1, ip1), Backend(), user)
             assert len(mail.outbox) == 1
@@ -3449,7 +3677,7 @@ class TestOAuthLoginNotification(APIBaseTest):
         ua2, ip2 = "BrowserB/100.0 (Macintosh; Intel Mac OS X)", "2.2.2.2"
 
         # test SMTP email notification
-        set_instance_setting("EMAIL_HOST", "localhost")
+        self.enterContext(override_settings(EMAIL_HOST="localhost"))
         with self.settings(CELERY_TASK_ALWAYS_EAGER=True, POSTHOG_TRANSACTIONAL_EMAIL_API_KEY=""):
             social_login_notification(self._build_strategy(rf, ua1, ip1), Backend(), user)
             assert len(mail.outbox) == 1
@@ -3463,7 +3691,7 @@ class TestOAuthLoginNotification(APIBaseTest):
         ua1, ip1 = "BrowserA/99.0 (X11; Linux x86_64)", "1.1.1.1"
         ua2, ip2 = "BrowserB/100.0 (Macintosh; Intel Mac OS X)", "2.2.2.2"
 
-        set_instance_setting("EMAIL_HOST", "localhost")
+        self.enterContext(override_settings(EMAIL_HOST="localhost"))
         with self.settings(CELERY_TASK_ALWAYS_EAGER=True, POSTHOG_TRANSACTIONAL_EMAIL_API_KEY=""):
             # First login from device 1 — notification sent
             social_login_notification(self._build_strategy(rf, ua1, ip1), Backend(), user)
@@ -3484,7 +3712,7 @@ class TestOAuthLoginNotification(APIBaseTest):
         Backend = type("Backend", (), {"name": "google-oauth2"})
         ua1, ip1 = "BrowserA/99.0 (X11; Linux x86_64)", "1.1.1.1"
 
-        set_instance_setting("EMAIL_HOST", "localhost")
+        self.enterContext(override_settings(EMAIL_HOST="localhost"))
         with self.settings(CELERY_TASK_ALWAYS_EAGER=True, POSTHOG_TRANSACTIONAL_EMAIL_API_KEY=""):
             # Attacker-forged cookie without a valid signature should not suppress the notification
             social_login_notification(
@@ -3501,7 +3729,7 @@ class TestOAuthLoginNotification(APIBaseTest):
         ua1, ip1 = "BrowserA/99.0 (X11; Linux x86_64)", "1.1.1.1"
 
         # test SMTP email notification
-        set_instance_setting("EMAIL_HOST", "localhost")
+        self.enterContext(override_settings(EMAIL_HOST="localhost"))
         with self.settings(CELERY_TASK_ALWAYS_EAGER=True, POSTHOG_TRANSACTIONAL_EMAIL_API_KEY=""):
             # simulating signup with post_login signal
             req_signup = rf.get("/", HTTP_USER_AGENT=ua1, REMOTE_ADDR=ip1)
@@ -3555,7 +3783,7 @@ class TestKnownLoginDeviceCookieMiddleware(APIBaseTest):
         assert has_valid_known_device_cookie(req, self.user)
 
     def test_known_cookie_suppresses_notification(self):
-        set_instance_setting("EMAIL_HOST", "localhost")
+        self.enterContext(override_settings(EMAIL_HOST="localhost"))
         new_device_subject = "A new device logged into your account"
         with self.settings(CELERY_TASK_ALWAYS_EAGER=True, POSTHOG_TRANSACTIONAL_EMAIL_API_KEY=""):
             # First login - sets cookie and sends new-device notification

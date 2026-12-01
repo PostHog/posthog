@@ -211,6 +211,18 @@ class TestProjectAPI(team_api_test_factory()):  # type: ignore
         self.assertEqual(response.status_code, status.HTTP_201_CREATED)
         self.assertEqual(response.json()["name"], "Hedgebox")
 
+    def test_create_project_drops_empty_mobile_masking_config(self):
+        self._set_unlimited_projects()
+
+        response = self.client.post(
+            "/api/projects/",
+            {"name": "Hedgebox", "session_recording_masking_config": {"maskAllInputs": True, "mobile": {}}},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(response.json()["session_recording_masking_config"], {"maskAllInputs": True})
+
     def test_cannot_create_project_with_pending_duplicate_name(self):
         self._set_unlimited_projects()
         self.project.is_pending_deletion = True
@@ -313,20 +325,32 @@ class TestProjectAPI(team_api_test_factory()):  # type: ignore
             "You have reached the maximum limit of allowed projects for your current plan. Upgrade your plan to be able to create and manage more projects.",
         )
 
-    def test_project_creation_without_feature(self):
+    @parameterized.expand(
+        [
+            (
+                "cloud",
+                True,
+                "You have reached the maximum limit of allowed projects for your current plan. Upgrade your plan to be able to create and manage more projects.",
+            ),
+            (
+                "self_hosted",
+                False,
+                "Self-hosted PostHog includes one project per organization. Move to PostHog Cloud to use more projects.",
+            ),
+        ]
+    )
+    def test_project_creation_without_feature(self, _name, cloud, expected_detail):
         # Organization without the ORGANIZATIONS_PROJECTS feature (has 1 project already)
         self.organization.available_product_features = []
         self.organization.save()
         self.organization_membership.level = OrganizationMembership.Level.ADMIN
         self.organization_membership.save()
 
-        response = self.client.post("/api/projects/", {"name": "New Project"})
+        with self.is_cloud(cloud):
+            response = self.client.post("/api/projects/", {"name": "New Project"})
 
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
-        self.assertEqual(
-            response.json()["detail"],
-            "You have reached the maximum limit of allowed projects for your current plan. Upgrade your plan to be able to create and manage more projects.",
-        )
+        self.assertEqual(response.json()["detail"], expected_detail)
 
     def test_project_creation_with_limited_feature(self):
         # Set project limit to 2

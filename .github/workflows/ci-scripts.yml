@@ -12,6 +12,7 @@ on:
             - bin/find-affected-stories
             - bin/find-affected-stories.test.mjs
             - .github/workflows/cd-credentials-service-image.yml
+            - .github/workflows/cd-llm-analytics-image.yml
             - .github/workflows/ci-nodejs-container.yml
             - .github/workflows/ci-scripts.yml
             - .github/workflows/cd-sandbox-base-image.yml
@@ -42,9 +43,10 @@ on:
             - tools/change-prover/**
             - rust/bin/write-deploy-requirements
             - manage.py
-            # test_hoglint_map.py holds hoglint_map.py's pin to the dev group's
-            # hoglint pin, and a hoglint bump is what moves it.
+            # test_hoglint_run.py holds hoglint_run.py's pins to the dev group's
+            # Hoglint pin and the locked Django, and a bump of either moves them.
             - pyproject.toml
+            - uv.lock
 
 concurrency:
     group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
@@ -85,6 +87,15 @@ jobs:
                       /rust/
                       /nodejs/
                       /packages/personhog-proto/
+                      /posthog/management/commands/migrate_clickhouse.py
+                      /posthog/clickhouse/client/migration_tools.py
+                      /posthog/clickhouse/cluster.py
+                      /posthog/clickhouse/materialized_columns.py
+                      /posthog/models/performance/sql.py
+                      /posthog/models/channel_type/sql.py
+                      /posthog/settings/dynamic_settings.py
+                      /ee/clickhouse/materialized_columns/columns.py
+                      /docker/clickhouse/
                       /.semgrep/
                       /frontend/bin/ci-report/
                       /products/README.md
