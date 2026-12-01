@@ -100,6 +100,7 @@ The token inherits your user role, so the connecting user needs read access to t
                 supports_incremental=bool(SQUADCAST_ENDPOINTS[endpoint].incremental_fields),
                 supports_append=False,
                 incremental_fields=SQUADCAST_ENDPOINTS[endpoint].incremental_fields,
+                should_sync_default=SQUADCAST_ENDPOINTS[endpoint].sync_by_default,
             )
             for endpoint in ENDPOINTS
         ]

@@ -13,8 +13,18 @@ from products.warehouse_sources.sources.sdk import IncrementalField, Incremental
 # - "schedule_rotations": walks each team's v4 schedules and lists the rotations of every schedule.
 # - "audit_logs": required `startDate`/`endDate` date window, chunked client-side, with
 #   `pageNumber`/`pageSize` pages and a `metadata.totalCount` counter inside each window.
+# - "incident_children": walks the incident export windows and reads one child list per incident.
+# - "schedule_overrides": walks each team's v4 schedules and pages the overrides of every schedule.
 PaginationStyle = Literal[
-    "none", "offset", "cursor", "incident_export", "postmortems", "schedule_rotations", "audit_logs"
+    "none",
+    "offset",
+    "cursor",
+    "incident_export",
+    "postmortems",
+    "schedule_rotations",
+    "audit_logs",
+    "incident_children",
+    "schedule_overrides",
 ]
 
 
@@ -33,6 +43,10 @@ class SquadcastEndpointConfig:
     # Credential-bearing row fields dropped before rows are yielded, so live keys never
     # land in warehouse tables readable by any PostHog user.
     sensitive_fields: tuple[str, ...] = ()
+    # Extra incident export filters for "incident_children" endpoints, as (param, value) pairs.
+    export_filters: tuple[tuple[str, str], ...] = ()
+    # False for tables a new source does not sync until the user turns them on.
+    sync_by_default: bool = True
 
 
 _CREATED_AT_INCREMENTAL: list[IncrementalField] = [
@@ -127,6 +141,38 @@ SQUADCAST_ENDPOINTS: dict[str, SquadcastEndpointConfig] = {
         pagination="audit_logs",
         partition_key="timestamp",
         incremental_fields=_TIMESTAMP_INCREMENTAL,
+    ),
+    # The two incident child tables are full refresh and off by default. Notes and responders are
+    # added while an incident is open, after its creation, and no filter selects incidents by
+    # their child changes. Each sync reads one child list per exported incident.
+    "incident_notes": SquadcastEndpointConfig(
+        # The export's `notes=present` filter skips the incidents with no notes.
+        path="/v3/incidents/{incident_id}/warroom",
+        pagination="incident_children",
+        team_param="owner_id",
+        export_filters=(("notes", "present"),),
+        primary_keys=("incident_id", "id"),
+        partition_key="created_at",
+        sync_by_default=False,
+    ),
+    "incident_additional_responders": SquadcastEndpointConfig(
+        # A responder id is a user or squad id, so it repeats across incidents.
+        path="/v3/incidents/{incident_id}/additional-responders",
+        pagination="incident_children",
+        team_param="owner_id",
+        envelope=("data", "additional_responders"),
+        primary_keys=("incident_id", "type", "id"),
+        partition_key="incident_created_at",
+        sync_by_default=False,
+    ),
+    "schedule_overrides": SquadcastEndpointConfig(
+        # Full refresh: the required `startTime`/`endTime` filter keys on when the override
+        # applies, not on when it was changed.
+        path="/v4/schedules/{schedule_id}/overrides",
+        pagination="schedule_overrides",
+        team_param="teamID",
+        # Override ids are only documented within their schedule.
+        primary_keys=("scheduleID", "id"),
     ),
 }
 
