@@ -20519,6 +20519,7 @@ class TestTaskRunSlackTaskApiAccess(BaseTaskAPITest):
 
 class TestModelCatalogueAPI(BaseTaskAPITest):
     @parameterized.expand([("paid", True), ("free", False)])
+    @override_settings(DEBUG=False)
     def test_returns_catalog_models_marked_by_plan(self, plan: str, opus_allowed: bool):
         self.organization.available_product_features = (
             [{"key": AvailableFeature.POSTHOG_CODE_USAGE, "name": "PostHog Code usage"}] if plan == "paid" else []
