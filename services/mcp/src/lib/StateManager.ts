@@ -43,6 +43,10 @@ const CACHE_TTL_MS = 10 * 60 * 1000 // 10 minutes
 // its scopes are read again after this delay. Reconnecting the client does not help: same token.
 export const API_KEY_CACHE_TTL_MS = 2 * 60 * 1000 // 2 minutes
 const GATEWAY_TOOLS_CACHE_TTL_MS = 2 * 60 * 1000 // 2 minutes
+// A project without events is read again sooner, so what the server says about a project that has no data
+// changes within a minute of its first event. `ingested_event` never goes back to false, so a project with
+// events keeps the default TTL.
+export const NO_EVENTS_PROJECT_CACHE_TTL_MS = 60 * 1000 // 1 minute
 const AVAILABILITY_CACHE_TTL_MS = 60 * 60 * 1000 // 60 minutes
 const AVAILABILITY_RETRY_AFTER_FAILURE_MS = 60 * 1000 // 1 minute
 // The integration list only adds a line to the environment prompt, so a slow response must not
@@ -727,6 +731,7 @@ export class StateManager {
                 }
                 return result.data
             },
+            ttlMs: (cached) => (cached?.ingested_event === false ? NO_EVENTS_PROJECT_CACHE_TTL_MS : CACHE_TTL_MS),
         })
     }
 

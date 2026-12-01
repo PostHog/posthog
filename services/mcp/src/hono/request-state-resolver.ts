@@ -46,6 +46,7 @@ import {
     MCP_SERVED_SKILLS_LIST_FLAG,
     MCP_TIME_SERIES_CHARTS_FLAG,
 } from './constants'
+import { type GetStartedExperiment, MCP_GET_STARTED_FLAG, resolveGetStartedExperiment } from './get-started'
 import { GUIDANCE_RULE_FLAGS } from './guidance/rules'
 import type { SelfDrivingGuidanceCaller } from './guidance/self-driving-activation'
 import { withSelfDrivingStatusNotes } from './guidance/self-driving-status-note'
@@ -103,6 +104,8 @@ export interface ResolvedState {
     /** Read only when a business knowledge search tool is advertised; undefined when unread. */
     businessKnowledgeContent?: BusinessKnowledgeContent | undefined
     metricCatalog?: MetricCatalogContent | undefined
+    /** Set only for a caller in the get-started experiment. */
+    getStarted?: GetStartedExperiment | undefined
     oauthClientId: string | undefined
     clientProfile: MCPClientProfile
     requestContext: MCPRequestContext
@@ -289,6 +292,7 @@ export class RequestStateResolver {
                 MCP_INTENT_PROMPT_FLAG,
                 MCP_INBOX_FIRST_FLAG,
                 MCP_TIME_SERIES_CHARTS_FLAG,
+                MCP_GET_STARTED_FLAG,
                 ...GUIDANCE_RULE_FLAGS,
             ]),
         ]
@@ -444,7 +448,7 @@ export class RequestStateResolver {
             isTaskBound: Boolean(props.taskId || props.taskOriginProduct),
         } satisfies SelfDrivingGuidanceCaller
         // Every surface that shows a tool description reads it from `allTools`, so the note reaches tools mode and exec `info` and `search` alike.
-        const [allTools, businessKnowledgeContent, metricCatalog] = await Promise.all([
+        const [allTools, businessKnowledgeContent, metricCatalog, getStarted] = await Promise.all([
             withSelfDrivingStatusNotes(this.redis, context, toolFeatureFlags, filteredTools, caller),
             filteredTools.some(({ name }) => BUSINESS_KNOWLEDGE_SEARCH_TOOLS.has(name))
                 ? timed('business_knowledge', () => this.resolveBusinessKnowledgeContent(context))
@@ -452,6 +456,7 @@ export class RequestStateResolver {
             filteredTools.some(({ name }) => name === METRIC_LIST_TOOL)
                 ? timed('metric_catalog', () => this.resolveMetricCatalog(context))
                 : undefined,
+            resolveGetStartedExperiment(context, mergedFlags[MCP_GET_STARTED_FLAG], caller),
         ])
         // Scope-gated hints are only consumed by the exec `search` command, which
         // only exists in single-exec mode — skip the extra scan otherwise.
@@ -485,6 +490,7 @@ export class RequestStateResolver {
             analyticsContext: flagAnalyticsContext,
             businessKnowledgeContent,
             metricCatalog,
+            getStarted,
             suppliedHandleHadNoSavedSelection: pinned?.hasSavedSelection === false,
             sessionContext,
             allTools,

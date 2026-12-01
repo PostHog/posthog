@@ -12,6 +12,7 @@ const {
     mockAnalyticsContext,
     mockDistinctId,
     mockAiConsent,
+    mockProject,
     flagsBoundary,
     mockContextApi,
 } = vi.hoisted(() => ({
@@ -28,6 +29,7 @@ const {
     mockAnalyticsContext: { current: undefined as MCPAnalyticsContext | undefined },
     mockDistinctId: { current: 'distinct-id' },
     mockAiConsent: { current: undefined as boolean | undefined },
+    mockProject: { current: undefined as { ingested_event: boolean } | undefined },
     mockSessionStore: new Map<string, unknown>(),
     mockTokenStore: new Map<string, unknown>(),
     mockApiKey: {
@@ -178,6 +180,7 @@ vi.mock('@/hono/request-context', async () => {
                             getApiKey: mockGetApiKey,
                             getAiConsentGiven: vi.fn(async () => mockAiConsent.current),
                             getAvailableFeatures: vi.fn(async () => undefined),
+                            getCachedOrFetchProject: vi.fn(async () => mockProject.current),
                         },
                     }
                 }),
@@ -194,13 +197,16 @@ vi.mock('@/hono/request-context', async () => {
 
 import type { RedisLike } from '@/hono/cache/RedisCache'
 import { MCP_CURSOR_EXEC_MODE_FLAG, MCP_EXEC_SKILLS_FEATURE_FLAG, MCP_SERVED_SKILLS_LIST_FLAG } from '@/hono/constants'
+import { MCP_GET_STARTED_FLAG } from '@/hono/get-started'
 import { GUIDANCE_RULE_FLAGS } from '@/hono/guidance/rules'
 import { MCP_GUIDANCE_SELF_DRIVING_ACTIVATION_FLAG } from '@/hono/guidance/rules'
 import { reserveSelfDrivingCapDelivery, selfDrivingCapKeys } from '@/hono/guidance/self-driving-cap'
+import { InstructionsBuilder } from '@/hono/instructions'
 import { MCP_INTENT_PROMPT_FLAG } from '@/hono/intent-prompt'
 import { MCP_INTERVIEW_RECRUITMENT_FLAG } from '@/hono/interview-recruitment'
 import { RequestStateResolver } from '@/hono/request-state-resolver'
 import { ToolCatalog } from '@/hono/tool-catalog'
+import { ToolExecutor } from '@/hono/tool-executor'
 import { StateLookupCache } from '@/lib/cache/StateLookupCache'
 import type { MCPAnalyticsContext } from '@/lib/posthog/analytics'
 import { getPostHogClient } from '@/lib/posthog/client'
@@ -262,6 +268,7 @@ describe('RequestStateResolver MCP client contexts', () => {
         mockAnalyticsContext.current = undefined
         mockDistinctId.current = 'distinct-id'
         mockAiConsent.current = undefined
+        mockProject.current = undefined
         mockGetApiKey.mockReset().mockImplementation(async () => mockApiKey)
         mockApiKey.scopes = ['*']
         mockApiKey.scoped_organizations = []
@@ -383,6 +390,65 @@ describe('RequestStateResolver MCP client contexts', () => {
                 payloads: { [guidanceFlag]: { label: 'Guidance copy' } },
                 exposures: input.reported ? [[guidanceFlag, 'treated']] : [],
             })
+        }
+    )
+
+    it.each([
+        { caller: 'a Claude connector in the test arm', variant: 'test', listed: true, exposures: ['test'] },
+        { caller: 'a Claude connector in the control arm', variant: 'control', listed: false, exposures: ['control'] },
+        {
+            caller: 'a Claude connector whose project has events',
+            variant: 'test',
+            ingestedEvent: true,
+            listed: false,
+            exposures: [],
+        },
+        {
+            caller: 'Cursor in the test arm',
+            variant: 'test',
+            props: { clientUserAgent: 'Cursor/1.0', mcpClientName: 'cursor' },
+            listed: false,
+            exposures: [],
+        },
+        {
+            caller: 'a task run in the test arm',
+            variant: 'test',
+            props: { taskId: 'task-1' },
+            listed: false,
+            exposures: [],
+        },
+    ])(
+        'lists get-started and reports exposure only to the experiment audience: $caller',
+        async ({ caller, variant, ingestedEvent, props, listed, exposures }) => {
+            mockDistinctId.current = `distinct-id for ${caller}`
+            mockProject.current = { ingested_event: ingestedEvent ?? false }
+            const actual = await vi.importActual<typeof import('@/lib/posthog/flags')>('@/lib/posthog/flags')
+            vi.mocked(evaluateFeatureFlags).mockImplementationOnce(actual.evaluateFeatureFlags)
+            flagsBoundary.events.length = 0
+            flagsBoundary.response = {
+                flags: {
+                    [MCP_GET_STARTED_FLAG]: {
+                        key: MCP_GET_STARTED_FLAG,
+                        value: variant,
+                        reason: { code: 'condition_match' },
+                        metadata: { id: 1, version: 1 },
+                    },
+                },
+                errorsWhileComputingFlags: false,
+                requestId: 'request-1',
+            }
+
+            const state = await makeResolver().resolve(makeProps({ clientUserAgent: 'Claude-User', ...props }))
+            const executor = new ToolExecutor({ getPreBuiltEntries: () => [] } as any, new InstructionsBuilder(''))
+            const { tools } = await executor.handleToolsList(state)
+            await getPostHogClient().flush()
+
+            expect({
+                listed: tools.some(({ name }) => name === 'get-started'),
+                exposures: flagsBoundary.events
+                    .filter((event) => event.event === '$feature_flag_called')
+                    .map((event) => event.properties.$feature_flag_response),
+            }).toEqual({ listed, exposures })
         }
     )
 

@@ -1385,6 +1385,27 @@ describe('StateManager', () => {
         })
     })
 
+    it.each([
+        { project: 'without events', ingestedEvent: false, expected: 'fresh' },
+        { project: 'with events', ingestedEvent: true, expected: 'cached' },
+    ])(
+        'serves the $expected copy of a project $project two minutes after the last read',
+        async ({ ingestedEvent, expected }) => {
+            await cache.set('projectId', '42')
+            await cache.set('cachedProject:42', { id: 42, name: 'cached', ingested_event: ingestedEvent } as any)
+            await cache.set('cachedProjectFetchedAt:42', Date.now() - 2 * 60 * 1000)
+            ;(stateManager as any)._api = {
+                projects: () => ({
+                    get: async () => ({ success: true, data: { id: 42, name: 'fresh', ingested_event: true } }),
+                }),
+            }
+
+            const project = await stateManager.getCachedOrFetchProject()
+
+            expect(project?.name).toBe(expected)
+        }
+    )
+
     describe('getOrFetchCached (via getOrFetchGroupTypes)', () => {
         const projectId = '42'
 

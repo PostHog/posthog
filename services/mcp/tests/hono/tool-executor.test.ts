@@ -1077,6 +1077,83 @@ describe('ToolExecutor', () => {
         })
     })
 
+    describe('get-started', () => {
+        const githubConnectUrl = 'https://us.posthog.com/integrations/connect/github/?project_id=7&connect_from=mcp'
+
+        it.each([
+            {
+                caller: 'Claude Code',
+                vendorClient: 'ClaudeCode',
+                includes: ['has no events yet', '`hog setup --region us`', 'selects project 7'],
+                excludes: [githubConnectUrl],
+            },
+            {
+                caller: 'Cowork',
+                vendorClient: 'Cowork',
+                includes: ['`hog setup --region us`'],
+                excludes: [githubConnectUrl],
+            },
+            {
+                caller: 'Claude web',
+                vendorClient: 'ClaudeAI',
+                includes: [githubConnectUrl, '`call wizard-install-start <json_input>` in `exec`', '`phc_example`'],
+                excludes: ['hog setup'],
+            },
+            {
+                caller: 'an unknown Claude product on a connection without wizard-install-start',
+                vendorClient: 'PersonalAgent',
+                tools: [],
+                includes: ['`phc_example`'],
+                excludes: ['hog setup', 'wizard-install-start', githubConnectUrl],
+            },
+            {
+                caller: 'Claude Code after the first event',
+                vendorClient: 'ClaudeCode',
+                ingestedEvent: true,
+                includes: ['received its first event'],
+                excludes: ['hog setup'],
+            },
+            {
+                caller: 'the control arm',
+                vendorClient: 'ClaudeAI',
+                variant: 'control' as const,
+                includes: ['Tool get-started not found'],
+                excludes: ['phc_example'],
+            },
+        ])('answers $caller', async ({ vendorClient, tools, ingestedEvent, variant, includes, excludes }) => {
+            const base = makeToolExecutorState([])
+            const state = makeToolExecutorState(tools ?? [{ name: 'wizard-install-start' }], {
+                useSingleExec: true,
+                getStarted: { variant: variant ?? 'test', awaitingFirstEvent: !ingestedEvent },
+                requestContext: { ...base.requestContext, mcpVendorClient: vendorClient },
+                context: {
+                    ...base.context,
+                    api: mockApi({
+                        publicBaseUrl: 'https://us.posthog.com',
+                        getProjectBaseUrl: (projectId: string) => `https://us.posthog.com/project/${projectId}`,
+                    }),
+                    stateManager: {
+                        getCachedOrFetchProject: async () => ({
+                            id: 7,
+                            name: 'Example',
+                            api_token: 'phc_example',
+                            ingested_event: ingestedEvent ?? false,
+                        }),
+                        getOrFetchIntegrationKinds: async () => [],
+                    },
+                } as any,
+            })
+
+            const result = (await executor.handleToolCall({ name: 'get-started', arguments: {} }, state)) as any
+            const text: string = result.content[0].text
+
+            expect({
+                includes: includes.filter((fact) => !text.includes(fact)),
+                excludes: excludes.filter((fact) => text.includes(fact)),
+            }).toEqual({ includes: [], excludes: [] })
+        })
+    })
+
     // A render-ui app loads its own data with a direct `tools/call`, reading
     // `structuredContent` and ignoring the text channel. The formatted-table
     // suppression that serves text-reading CLI clients must not reach that fetch,
