@@ -31,7 +31,7 @@ from posthog.event_usage import groups, report_user_action
 from posthog.exceptions import Conflict
 from posthog.helpers.slack_thread_mirror import post_comment_to_slack_thread, slack_author_from_user
 from posthog.integrations import IntegrationManager, IntegrationNotFound, IntegrationRecord
-from posthog.models import OrganizationMembership, Team, User
+from posthog.models import Team, User
 from posthog.models.activity_logging.activity_log import Change, Detail, log_activity
 from posthog.models.activity_logging.model_activity import get_was_impersonated
 from posthog.models.comment import Comment, CommentSlackThread
@@ -53,7 +53,7 @@ from posthog.models.comment.utils import (
 )
 from posthog.models.integration import SlackIntegration
 from posthog.oauth_provenance import get_oauth_access_token, is_sandbox_oauth_request
-from posthog.permissions import is_scout_sandbox_request
+from posthog.permissions import is_scout_sandbox_request, request_subject
 from posthog.slack.channels import is_internal_channel, is_shared_channel
 from posthog.slack.identity import resolve_slack_user
 from posthog.slack.permalinks import MESSAGE_LINK_PATTERN, SlackMessageLink, parse_message_link
@@ -69,6 +69,9 @@ from posthog.tasks.comment_slack_sync import (
 )
 from posthog.tasks.email import send_discussions_mentioned
 
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource
+from products.authorization.backend.facade.enums import Action
 from products.conversations.backend import reply_dedupe
 from products.conversations.backend.facade.api import slack_thread_is_ticket_thread
 from products.replay_vision.backend.facade.api import (
@@ -1689,9 +1692,12 @@ class CommentViewSet(TeamAndOrgViewSetMixin, ForbidDestroyModel, viewsets.ModelV
         """
         if mirror.created_by_id is not None and mirror.created_by_id == self.request.user.id:
             return True
-        # The organization level itself: an access control grant can make a member an admin of one project.
-        membership = self.user_access_control.organization_membership
-        return membership is not None and membership.level >= OrganizationMembership.Level.ADMIN
+        # Editing the organization is an organization admin's, which a grant on one project doesn't give.
+        return authorization.check(
+            resource=Resource.organization(self.team.organization_id),
+            action=Action.EDIT,
+            subject=request_subject(self.request),
+        )
 
     @staticmethod
     def _require_full_slack_member(slack: SlackIntegration, user: User) -> None:
