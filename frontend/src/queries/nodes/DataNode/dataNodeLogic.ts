@@ -176,6 +176,7 @@ export interface DataNodeLogicProps {
 
 export const AUTOLOAD_INTERVAL = 30000
 const LOAD_MORE_ROWS_LIMIT = 10000
+const PERSONS_EXACT_COUNT_LIMIT = 10000
 
 // Backoff before each ask for a slow run's scan, holding at 30 s: the job starts with the run, so
 // the early asks are close together.
@@ -392,6 +393,7 @@ export interface dataNodeLogicValues {
     shouldCalculateCount: boolean
     timings: QueryTiming[] | null
     totalCount: number | null
+    totalCountIsApproximate: boolean
     totalCountLoading: boolean
     totalCountQuery: DataNode | null
     variableOverridesAreSet: boolean
@@ -973,6 +975,7 @@ export interface dataNodeLogicMeta {
         ) => number | null
         hasActiveFilters: (query: DataNode<Record<string, any>>) => boolean
         totalCountQuery: (query: DataNode<Record<string, any>>) => DataNode | null
+        totalCountIsApproximate: (query: DataNode<Record<string, any>>, totalCount: number | null) => boolean
         filteredCountQuery: (query: DataNode<Record<string, any>>, hasActiveFilters: boolean) => DataNode | null
         queryScan: (
             response:
@@ -2205,7 +2208,7 @@ export const dataNodeLogic = kea<dataNodeLogicType>([
                 if (isActorsQuery(query)) {
                     return {
                         kind: NodeKind.HogQLQuery,
-                        query: 'SELECT count(*) from persons',
+                        query: 'SELECT uniq(id) - uniqIf(id, is_deleted = 1) FROM raw_persons',
                     } as HogQLQuery
                 }
 
@@ -2250,6 +2253,11 @@ export const dataNodeLogic = kea<dataNodeLogicType>([
                 // Skip PersonsNode - it's deprecated
                 return null
             },
+        ],
+        totalCountIsApproximate: [
+            (s) => [s.query, s.totalCount],
+            (query: DataNode, totalCount: number | null): boolean =>
+                isActorsQuery(query) && totalCount !== null && totalCount > PERSONS_EXACT_COUNT_LIMIT,
         ],
         filteredCountQuery: [
             (s) => [s.query, s.hasActiveFilters],

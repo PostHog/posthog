@@ -7,8 +7,15 @@ import { isActorsQuery } from '~/queries/schema/node-guards'
 import { isEventsQuery, isGroupsQuery, isSessionsQuery } from '~/queries/utils'
 
 export function DataTableCount({ nouns }: { nouns?: [string, string] }): JSX.Element | null {
-    const { totalCount, totalCountLoading, filteredCount, filteredCountLoading, hasActiveFilters, query } =
-        useValues(dataNodeLogic)
+    const {
+        totalCount,
+        totalCountIsApproximate,
+        totalCountLoading,
+        filteredCount,
+        filteredCountLoading,
+        hasActiveFilters,
+        query,
+    } = useValues(dataNodeLogic)
 
     const loading = totalCountLoading || filteredCountLoading
 
@@ -22,10 +29,11 @@ export function DataTableCount({ nouns }: { nouns?: [string, string] }): JSX.Ele
 
     const entityType = nouns ? { singular: nouns[0], plural: nouns[1] } : getEntityType(query)
     const displayFilteredCount = filteredCount !== null ? filteredCount : 0
+    const approximately = totalCountIsApproximate ? 'about ' : ''
 
     const text = hasActiveFilters
-        ? `${pluralize(displayFilteredCount, entityType.singular, entityType.plural)} matched out of ${totalCount.toLocaleString()}`
-        : `Total count: ${pluralize(totalCount, entityType.singular, entityType.plural)}`
+        ? `${pluralize(displayFilteredCount, entityType.singular, entityType.plural)} matched out of ${approximately}${totalCount.toLocaleString()}`
+        : `Total count: ${approximately}${pluralize(totalCount, entityType.singular, entityType.plural)}`
 
     return <span className="text-small">{text}</span>
 }

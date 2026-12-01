@@ -598,6 +598,32 @@ describe('dataNodeLogic', () => {
         }
     )
 
+    const personsCountQuery = { kind: NodeKind.HogQLQuery, query: expect.stringContaining('FROM raw_persons') }
+    const eventsCountQuery = { kind: NodeKind.EventsQuery, select: ['count(*)'] }
+
+    it.each([
+        { kind: NodeKind.ActorsQuery, totalCount: 10000, approximate: false, countQuery: personsCountQuery },
+        { kind: NodeKind.ActorsQuery, totalCount: 10001, approximate: true, countQuery: personsCountQuery },
+        { kind: NodeKind.EventsQuery, totalCount: 10001, approximate: false, countQuery: eventsCountQuery },
+    ])(
+        'marks a $kind total of $totalCount as approximate: $approximate',
+        async ({ kind, totalCount, approximate, countQuery }) => {
+            mockedQuery.mockClear()
+            mockedQuery.mockResolvedValue({ results: [[totalCount]] })
+            logic = dataNodeLogic({
+                autoLoad: false,
+                key: 'approximate-count',
+                query: setLatestVersionsOnQuery({ kind, select: ['*'] }),
+            })
+            logic.mount()
+
+            await expectLogic(logic, () => logic.actions.loadTotalCount())
+                .toFinishAllListeners()
+                .toMatchValues({ totalCount, totalCountIsApproximate: approximate })
+            expect(mockedQuery).toHaveBeenCalledWith(expect.objectContaining(countQuery), expect.anything())
+        }
+    )
+
     it('clamps EventsQuery pagination to the maximum accumulated rows', async () => {
         const results = [
             [
