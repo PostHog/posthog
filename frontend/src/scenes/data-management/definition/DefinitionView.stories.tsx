@@ -37,6 +37,30 @@ const MOCK_EVENT_DEFINITION = {
 
 const MOCK_METRICS = { query_usage_30_day: 12345 }
 
+// 30 days ending on the story's mock date, so the last point is today.
+const MOCK_QUERY_USAGE_DAILY = Array.from({ length: 30 }, (_, index) => ({
+    date: new Date(Date.UTC(2026, 3, 1 + index)).toISOString().slice(0, 10),
+    count: index === 29 ? 180 : 360 + ((index * 41) % 90) + (index % 7 < 5 ? 40 : -120),
+}))
+
+const MOCK_QUERY_USAGE = {
+    total: MOCK_QUERY_USAGE_DAILY.reduce((sum, day) => sum + day.count, 0),
+    previous_total: 9870,
+    daily: MOCK_QUERY_USAGE_DAILY,
+}
+
+type MockHandler = ({ request }: { request: Request }) => [number, Record<string, unknown>]
+
+/** Answers the event retrieve, adding query usage when the request asks for it. */
+function eventDefinitionResponse(definition: Record<string, unknown>): MockHandler {
+    return ({ request }) => [
+        200,
+        new URL(request.url).searchParams.get('include') === 'query_usage'
+            ? { ...definition, query_usage: MOCK_QUERY_USAGE }
+            : definition,
+    ]
+}
+
 const MOCK_PROPERTY_DEFINITION = {
     id: '0190c3a1-1f2e-7000-8000-000000000001',
     name: 'plan_tier',
@@ -136,7 +160,7 @@ const meta: Meta = {
     decorators: [
         mswDecorator({
             get: {
-                [EVENT_DEFINITION_PATH]: MOCK_EVENT_DEFINITION,
+                [EVENT_DEFINITION_PATH]: eventDefinitionResponse(MOCK_EVENT_DEFINITION),
                 '/api/projects/:project_id/event_definitions/:id/metrics/': MOCK_METRICS,
                 '/api/projects/:project_id/event_definitions/primary_properties/': {
                     primary_properties: {},
@@ -162,7 +186,9 @@ export const EventDefinitionMetadata: Story = {
 }
 
 const withOwner = mswDecorator({
-    get: { [EVENT_DEFINITION_PATH]: { ...MOCK_EVENT_DEFINITION, owner: MOCK_SECOND_BASIC_USER } },
+    get: {
+        [EVENT_DEFINITION_PATH]: eventDefinitionResponse({ ...MOCK_EVENT_DEFINITION, owner: MOCK_SECOND_BASIC_USER }),
+    },
 })
 
 export const EventDefinitionWithOwner: Story = {
