@@ -96,7 +96,9 @@ RETURNING message_id`
 
 const SETTLE_SQL = `
 UPDATE cyclotron_email_deliveries
-   SET state = $3, settled_at = NOW(), unknown_by = CASE WHEN state = $3 THEN unknown_by END, failed_reason = $5,
+   SET state = $3, settled_at = CASE WHEN state = $3 THEN settled_at ELSE NOW() END,
+       unknown_by = CASE WHEN state = $3 THEN unknown_by END,
+       failed_reason = CASE WHEN state = $3 THEN failed_reason ELSE $5 END,
        provider_message_id = COALESCE($4, provider_message_id)
  WHERE message_id = $1 AND attempt_token = $2
    AND (state = 'attempt_started' OR state = $3
@@ -167,7 +169,7 @@ export class MessageDelivery {
             }
             const read = claimed === 'claim_failed' ? claimed : await this.readAfterLostClaim(attempt, deadline)
             if (read === 'claim_failed') {
-                claimMayHaveCommitted = true
+                claimMayHaveCommitted = claimed === 'claim_failed'
                 wouldStop = this.claimFailed(attempt, token)
                 break
             }
