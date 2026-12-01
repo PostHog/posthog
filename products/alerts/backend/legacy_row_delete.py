@@ -4,7 +4,7 @@ from collections import Counter
 from collections.abc import Collection, Sequence
 from uuid import UUID
 
-from django.db import transaction
+from django.db import router, transaction
 from django.db.models import Count
 
 from products.alerts.backend.models.alert import AlertConfiguration, AlertSubscription, Threshold
@@ -23,7 +23,7 @@ def delete_rows(team_id: int, legacy_ids: Sequence[UUID], apply: bool) -> int:
             return 0
         # Raw, so the `pre_delete` receiver writes no activity-log entry per subscription.
         subscriptions = AlertSubscription.objects.filter(alert_configuration_id__in=ids)
-        subscriptions._raw_delete(subscriptions.db)
+        subscriptions._raw_delete(router.db_for_write(AlertSubscription))
         # Investigations key on `configuration_id` and must survive the cascade.
         InsightAlertInvestigation.objects.unscoped().filter(alert_configuration_id__in=ids).update(
             alert_configuration=None
@@ -64,4 +64,4 @@ def delete_orphaned_thresholds(*, team_ids: Collection[int] | None, batch_size: 
 def _delete_unreferenced_thresholds(team_id: int, threshold_ids: Collection[UUID]) -> None:
     # Raw, so a row that took the threshold up since the read fails its insert instead of being cascaded.
     thresholds = Threshold.objects.filter(team_id=team_id, id__in=threshold_ids, alertconfiguration__isnull=True)
-    thresholds._raw_delete(thresholds.db)
+    thresholds._raw_delete(router.db_for_write(Threshold))

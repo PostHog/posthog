@@ -15,12 +15,17 @@ from products.alerts_platform.backend.facade.enums import PlatformAlertOwner
 from products.cdp.backend.facade.models import HogFunction
 from products.logs.backend.models import LogsAlertConfiguration, LogsAlertEvent
 from products.logs.backend.platform_alert_backfill import platform_upsert_of
+from products.logs.backend.platform_hooks import logs_alert_creator, logs_alert_viewer
 
 
 class TestDeleteLegacyLogsAlertRows(APIBaseTest):
     def _alert(self, *, row_owner: PlatformAlertOwner, copy_owner: PlatformAlertOwner | None) -> LogsAlertConfiguration:
         alert = LogsAlertConfiguration.objects.create(
-            team=self.team, name="API errors", filters={"serviceNames": ["api"]}, owner=row_owner
+            team=self.team,
+            name="API errors",
+            filters={"serviceNames": ["api"]},
+            owner=row_owner,
+            created_by=self.user,
         )
         for kind in (LogsAlertEvent.Kind.CHECK, LogsAlertEvent.Kind.SNOOZE):
             LogsAlertEvent.objects.create(
@@ -80,5 +85,8 @@ class TestDeleteLegacyLogsAlertRows(APIBaseTest):
         destination.refresh_from_db()
         assert not destination.deleted
         assert ActivityLog.objects.filter(team_id=self.team.id).count() == activity_before
+        # A refused delivery still reaches the creator through the copy.
+        assert logs_alert_creator(team_id=self.team.id, alert_id=moved[0].id) == self.user.id
+        assert logs_alert_viewer(team_id=self.team.id, alert_id=moved[0].id, user_id=self.user.id)
 
         assert self._run("--apply")[-1] == "logs: 1 teams, 4 platform-owned alerts, 0 rows deleted"

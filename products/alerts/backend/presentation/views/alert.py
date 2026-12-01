@@ -3447,9 +3447,12 @@ class ThresholdViewSet(TeamAndOrgViewSetMixin, viewsets.ReadOnlyModelViewSet):
             alert.threshold.id = alert.id
             alert.threshold.created_at = alert.created_at
             alerts.append(alert)
-        native_ids = native_insight_alert_ids_by_insight(self.team_id, [insight_id]).get(insight_id, [])
+        # Also the copies whose rows are gone; the rows still here were read above.
+        native_ids = native_insight_alert_ids_by_insight(
+            self.team_id, [insight_id], row_ids=[alert.id for alert in moved]
+        ).get(insight_id, [])
         if native_ids and self._readable_insight(insight_id):
-            views = native_insight_alert_views(self.team_id, native_ids)
+            views = native_insight_alert_views(self.team_id, native_ids, owned_copies=True)
             # An alert with no insight row is shown with a placeholder threshold; only a held one is listed.
             # A view that moved to another insight since the lookup was not checked against this one.
             held = [
