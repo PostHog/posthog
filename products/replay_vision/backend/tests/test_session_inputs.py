@@ -540,7 +540,7 @@ class TestFetchSessionNetworkActivity:
 
         class _StalledClient:
             async def fetch_block(self, *args: Any, **kwargs: Any) -> bytes:
-                await asyncio.sleep(30)
+                await asyncio.Event().wait()
                 return b""
 
         @contextlib.asynccontextmanager
@@ -589,7 +589,7 @@ class TestFetchSessionNetworkActivity:
                 if key == "fast":
                     self.served += 1
                     return fast
-                await asyncio.sleep(30)
+                await asyncio.Event().wait()
                 return b""
 
         @contextlib.asynccontextmanager
