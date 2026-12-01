@@ -287,6 +287,7 @@ jobs:
                         - 'products/messaging/**'
                         - 'nodejs/src/cdp/**'
                         - .github/workflows/ci-python.yml
+                        - .github/actions/setup-python-cached/**
                       # The warehouse source vendors, their SDK and the product code the
                       # SDK re-exports.
                       warehouse_sources:
@@ -809,15 +810,25 @@ jobs:
         steps:
             - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
               with:
+                  fetch-depth: 2
                   persist-credentials: false
+
+            - name: Set up Python
+              uses: ./.github/actions/setup-python-cached
+              with:
+                  python-version: 3.14.7
 
             - name: Check Workflows and CDP comment ratchet
               run: |
                   if [ ! -f products/workflows/scripts/check_comment_ratchet.py ]; then
-                      echo "check_comment_ratchet.py not present on this branch yet, skipping (rebase to pick it up)"
+                      if git cat-file -e HEAD^1:products/workflows/scripts/check_comment_ratchet.py 2>/dev/null; then
+                          echo "check_comment_ratchet.py existed on HEAD^1 but was removed or moved in this branch" >&2
+                          exit 1
+                      fi
+                      echo "check_comment_ratchet.py not present on base or branch yet, skipping"
                       exit 0
                   fi
-                  python3 products/workflows/scripts/check_comment_ratchet.py
+                  python3 products/workflows/scripts/check_comment_ratchet.py --against-ref HEAD^1
 
     # The warehouse source vendors under products/warehouse_sources/sources/ need no service:
     # no Postgres, ClickHouse, Redis or Kafka. So a pull request that changes only vendors
