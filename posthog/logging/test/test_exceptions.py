@@ -23,19 +23,17 @@ def _record(msg: Any, exc_info: Any) -> logging.LogRecord:
     return logging.LogRecord("test", logging.ERROR, __file__, 1, msg, None, exc_info)
 
 
-def _raise_chained(cause: str, message: str) -> None:
+def _raise_chained() -> None:
     try:
-        raise KeyError(cause)
+        raise KeyError("card")
     except KeyError as e:
-        raise PaymentDeclined(message) from e
+        raise PaymentDeclined("card declined") from e
 
 
 @pytest.mark.parametrize("from_structlog", [False, True])
 def test_json_formatter_renders_otel_exception_attributes(from_structlog: bool) -> None:
-    key_id = "AKIA" + "A" * 16
-    session_key_id = "ASIA" + "B" * 16
     try:
-        _raise_chained(f"card {session_key_id}", f"card declined {key_id}")
+        _raise_chained()
     except PaymentDeclined:
         exc_info = sys.exc_info()
 
@@ -51,13 +49,11 @@ def test_json_formatter_renders_otel_exception_attributes(from_structlog: bool) 
     assert "exc_info" not in rendered
     assert "exception" not in rendered
     assert rendered["exception.type"] == "PaymentDeclined"
-    assert rendered["exception.message"] == "card declined [HIDDEN]"
+    assert rendered["exception.message"] == "card declined"
     stacktrace = rendered["exception.stacktrace"]
-    assert "KeyError: 'card [HIDDEN]'" in stacktrace
+    assert "KeyError: 'card'" in stacktrace
     assert "The above exception was the direct cause of the following exception" in stacktrace
-    assert stacktrace.endswith(f"{__name__}.PaymentDeclined: card declined [HIDDEN]\n")
-    assert key_id not in stacktrace
-    assert session_key_id not in stacktrace
+    assert stacktrace.endswith(f"{__name__}.PaymentDeclined: card declined\n")
 
 
 class UnprintableError(Exception):

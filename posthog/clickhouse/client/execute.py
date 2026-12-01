@@ -1,3 +1,4 @@
+import re
 import sys
 import time
 import types
@@ -16,6 +17,10 @@ from django.conf import settings as app_settings
 import sqlparse
 import structlog
 from clickhouse_driver import Client as SyncClient
+from clickhouse_driver.errors import (
+    Error as ClickHouseDriverError,
+    ServerException,
+)
 from opentelemetry import trace
 from prometheus_client import Counter
 
@@ -71,6 +76,8 @@ QUERY_ERROR_COUNTER = Counter(
 InsertParams = Union[list, tuple, types.GeneratorType]
 NonInsertParams = dict[str, Any]
 QueryArgs = Optional[Union[InsertParams, NonInsertParams]]
+
+_AWS_ACCESS_KEY_ID = re.compile(r"(?:AKIA|ASIA)[A-Z0-9]{16}")
 
 thread_local_storage = threading.local()
 
@@ -356,6 +363,31 @@ def _llm_analytics_concurrency_slot(ch_user: ClickHouseUser, team_id: Optional[i
         yield
 
 
+def _redact_driver_access_key(error: Exception, key_id: str) -> None:
+    pending: list[BaseException | None] = [error]
+    seen: set[int] = set()
+    while pending:
+        exc = pending.pop()
+        if exc is None or id(exc) in seen:
+            continue
+        seen.add(id(exc))
+        exc.args = tuple(arg.replace(key_id, "[HIDDEN]") if isinstance(arg, str) else arg for arg in exc.args)
+        if isinstance(exc, ClickHouseDriverError) and isinstance(exc.message, str):
+            exc.message = exc.message.replace(key_id, "[HIDDEN]")
+        if isinstance(exc, ServerException):
+            pending.append(exc.nested)
+        pending.append(exc.__cause__)
+        if not exc.__suppress_context__:
+            pending.append(exc.__context__)
+
+
+def _redact_query_access_keys(error: Exception, args: QueryArgs) -> None:
+    if isinstance(args, dict):
+        for name, value in args.items():
+            if name.endswith("_sensitive") and isinstance(value, str) and _AWS_ACCESS_KEY_ID.fullmatch(value):
+                _redact_driver_access_key(error, value)
+
+
 @patchable
 @trace_clickhouse_query_decorator
 def sync_execute(
@@ -609,6 +641,8 @@ def sync_execute(
             ):
                 result = client.last_query.progress.written_rows
     except Exception as e:
+        # The wrapper chains the driver error, so its original message also appears in tracebacks.
+        _redact_query_access_keys(e, args)
         exception_type = clickhouse_error_type(e)
         QUERY_ERROR_COUNTER.labels(
             exception_type=exception_type,
