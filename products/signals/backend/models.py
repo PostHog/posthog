@@ -260,6 +260,7 @@ class SignalTeamConfig(ModelActivityMixin, UUIDModel):
     # while the team reviews and opens PRs manually.
     autostart_enabled = models.BooleanField(null=True, blank=True)
     onboarding = models.JSONField(null=True, blank=True)
+    github_disconnect_id = models.UUIDField(null=True, blank=True)
     default_autostart_priority = models.CharField(max_length=2, choices=AutonomyPriority, default=AutonomyPriority.P4)
     default_slack_notification_channel = models.CharField(max_length=255, null=True, blank=True)
     default_slack_notification_min_priority = models.CharField(

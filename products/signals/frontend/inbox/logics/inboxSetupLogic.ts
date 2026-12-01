@@ -15,6 +15,8 @@ import { loaders } from 'kea-loaders'
 import { combineUrl, router } from 'kea-router'
 import posthog from 'posthog-js'
 
+import { lemonToast } from '@posthog/lemon-ui'
+
 import { ApiError } from 'lib/api-error'
 import { FEATURE_FLAGS } from 'lib/constants'
 import { describeGithubSetupError, getGithubSetupErrorCode } from 'lib/integrations/githubSetupErrors'
@@ -34,6 +36,7 @@ import {
     signalsOnboardingCreate,
     signalsOnboardingList,
     signalsOnboardingCompleteCreate,
+    signalsOnboardingContinueWithoutGithubCreate,
     signalsOnboardingExposeCreate,
     signalsScoutConfigCreate,
     signalsScoutConfigList,
@@ -206,6 +209,21 @@ export interface inboxSetupLogicActions {
     }
     continueFromWelcome: () => {
         value: true
+    }
+    continueWithoutGithub: (disconnectId: string) => string
+    continueWithoutGithubFailure: (
+        error: string,
+        errorObject?: any
+    ) => {
+        error: string
+        errorObject?: any
+    }
+    continueWithoutGithubSuccess: (
+        savedState: InboxOnboardingStateApi,
+        payload?: string
+    ) => {
+        savedState: InboxOnboardingStateApi
+        payload?: string
     }
     expose: () => {
         value: true
@@ -516,6 +534,10 @@ export const inboxSetupLogic = kea<inboxSetupLogicType>([
             null as InboxOnboardingStateApi | null,
             {
                 loadSetup: async () => signalsOnboardingList(String(values.currentTeamId)),
+                continueWithoutGithub: async (disconnectId: string) =>
+                    signalsOnboardingContinueWithoutGithubCreate(String(values.currentTeamId), {
+                        disconnect_id: disconnectId,
+                    }),
             },
         ],
     })),
@@ -1048,6 +1070,11 @@ export const inboxSetupLogic = kea<inboxSetupLogicType>([
                     }
                 },
             ],
+            continueWithoutGithubSuccess: () => capture('self-driving continued without github'),
+            continueWithoutGithubFailure: () => {
+                lemonToast.error('Could not resume Self-driving. Try again.')
+                actions.loadSetup()
+            },
             loadSetupFailure: () => capture('self-driving onboarding failed', { failed_operation: 'load_setup' }),
             [signalSourcesLogic.actionTypes.loadSourceConfigsSuccess]: sharedListeners.continueQuickActivation,
             [signalSourcesLogic.actionTypes.loadVisionScannersSuccess]: sharedListeners.continueQuickActivation,
@@ -1429,10 +1456,11 @@ export const inboxSetupLogic = kea<inboxSetupLogicType>([
         cache.disposables.add(() => {
             const timer = window.setInterval(() => {
                 if (
-                    values.completed &&
                     !values.savedStateLoading &&
-                    (values.savedState?.first_report?.status === 'pending' ||
-                        values.savedState?.first_report?.status === 'running')
+                    ((values.savedState?.github_disconnect_id && document.visibilityState === 'visible') ||
+                        (values.completed &&
+                            (values.savedState?.first_report?.status === 'pending' ||
+                                values.savedState?.first_report?.status === 'running')))
                 ) {
                     actions.loadSetup()
                 }

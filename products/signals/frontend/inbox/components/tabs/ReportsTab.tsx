@@ -34,6 +34,7 @@ import { FirstReportProgress } from '../emptyState/FirstReportProgress'
 import { InboxWaitingForWork } from '../emptyState/InboxWaitingForWork'
 import { InboxMcpBanner } from '../InboxMcpBanner'
 import { InboxActivationPanel } from '../onboarding/InboxActivationPanel'
+import { GithubDisconnectNotice } from '../shell/GithubDisconnectNotice'
 import { InboxBulkSelectionBar } from '../shell/InboxBulkSelectionBar'
 import { InboxFiltersPanel } from '../shell/InboxFiltersPanel'
 import { InboxReportFilters } from '../shell/InboxReportFilters'
@@ -438,6 +439,7 @@ export function ReportsTab(): JSX.Element {
                 </div>
             </div>
             <InboxBulkSelectionBar reports={rows.map(({ report }) => report)} />
+            <GithubDisconnectNotice />
             <InboxMcpBanner />
             {showActivation && <InboxActivationPanel hasReports={!inboxIsEmpty && rows.length > 0} />}
             {showActivation && firstReportProgress && !firstLoadPending && rows.length === 0 && (

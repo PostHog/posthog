@@ -3620,6 +3620,15 @@ async def test_first_report_experiment_restarts_and_records_assignment(
 
 @pytest.mark.asyncio
 @pytest.mark.django_db(transaction=True)
+async def test_scout_waits_for_disconnect_confirmation(ateam: Team) -> None:
+    await SignalTeamConfig.objects.aupdate_or_create(team=ateam, defaults={"github_disconnect_id": uuid4()})
+    result = await arun_signals_scout(team_id=ateam.id, skill_name="signals-scout-general")
+    assert result.skip_reason == "Awaiting a project decision about continuing without GitHub"
+    assert result.run_id is None and result.task_run_id is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize("same_execution", [False, True])
 async def test_first_report_concurrent_dispatch_creates_one_task(ateam: Team, same_execution: bool) -> None:
     Task = apps.get_model("tasks", "Task")
