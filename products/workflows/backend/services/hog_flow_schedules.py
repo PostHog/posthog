@@ -22,6 +22,7 @@ from products.workflows.backend.facade.contracts import ProcessedSchedules, Work
 from products.workflows.backend.facade.enums import HogFlowScheduleStatus
 from products.workflows.backend.models.hog_flow.hog_flow import HogFlow
 from products.workflows.backend.models.hog_flow_batch_job import HogFlowBatchJob
+from products.workflows.backend.models.hog_flow_batch_job.hog_flow_batch_job import dispatch_queued_no_resolver
 from products.workflows.backend.models.hog_flow_schedule import SCHEDULED_TRIGGER_TYPES, HogFlowSchedule
 from products.workflows.backend.utils.rrule_utils import compute_next_occurrences
 
@@ -229,8 +230,6 @@ def _return_to_due(chunk: list[ScheduledRun]) -> None:
 
 
 def _scheduled_run(schedule: HogFlowSchedule, hog_flow: HogFlow, claimed_run_at: datetime | None) -> ScheduledRun:
-    if not WORKFLOWS_SCHEDULED_RUNS_JWT_PURPOSE.enabled():
-        raise ImproperlyConfigured("Set WORKFLOWS_CANCEL_JWT_SECRET on the web tier to send scheduled runs")
     return ScheduledRun(
         schedule_id=str(schedule.id),
         team_id=schedule.team_id,
@@ -293,16 +292,19 @@ def process_due_schedules() -> ProcessedSchedules:
 
                 claimed_run_at = schedule.next_run_at
                 _advance_next_run(schedule, after=claimed_run_at)
+                claim = _scheduled_run(schedule, hog_flow, claimed_run_at)
 
                 if trigger_type == "batch":
                     batch_job_params = {
                         "team_id": schedule.team_id,
                         "hog_flow": hog_flow,
-                        "variables": _resolve_variables(hog_flow, schedule),
+                        "variables": claim.variables,
                         "filters": (hog_flow.trigger or {}).get("filters", {}),
                     }
+                elif WORKFLOWS_SCHEDULED_RUNS_JWT_PURPOSE.enabled():
+                    scheduled_run = claim
                 else:
-                    scheduled_run = _scheduled_run(schedule, hog_flow, claimed_run_at)
+                    raise ImproperlyConfigured("Set WORKFLOWS_CANCEL_JWT_SECRET on the web tier to send scheduled runs")
 
             if scheduled_run:
                 dispatch.add(scheduled_run)
@@ -326,6 +328,8 @@ def process_due_schedules() -> ProcessedSchedules:
                             # Keep the job and its recorded cap: a failed dispatch may still have queued the resolver.
                             dispatch_error = e
                 if dispatch_error is not None:
+                    if dispatch_queued_no_resolver(dispatch_error):
+                        _return_to_due([claim])
                     raise dispatch_error
                 if still_active:
                     processed.append(str(schedule_id))

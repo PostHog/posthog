@@ -408,6 +408,24 @@ class TestProcessDueSchedules(APIBaseTest):
         # The resolver may have been queued before the timeout, so the run and the cap that locks the rate limit stay.
         batch_job = HogFlowBatchJob.objects.get(hog_flow=hog_flow)
         assert batch_job.max_audience_size == mock_dispatch.call_args.kwargs["max_audience_size"]
+        schedule.refresh_from_db()
+        assert schedule.next_run_at > datetime(2020, 1, 1, tzinfo=UTC)
+
+    @parameterized.expand(
+        [
+            ("rejected", requests.HTTPError(response=unittest.mock.Mock(status_code=400))),
+            ("never_connected", requests.ConnectTimeout()),
+        ]
+    )
+    def test_batch_dispatch_that_queued_nothing_keeps_the_schedule_due(self, mock_dispatch, _name, error):
+        mock_dispatch.side_effect = error
+        _, schedule = self._create_workflow_with_schedule(next_run_at=datetime(2020, 1, 1, tzinfo=UTC))
+
+        assert self._post().json()["failed"] == [str(schedule.id)]
+
+        schedule.refresh_from_db()
+        assert schedule.status == "active"
+        assert schedule.next_run_at == datetime(2020, 1, 1, tzinfo=UTC)
 
     def test_workflow_stopped_after_the_status_check_creates_no_batch_job(self, mock_dispatch):
         hog_flow, _ = self._create_workflow_with_schedule(next_run_at=datetime(2020, 1, 1, tzinfo=UTC))
