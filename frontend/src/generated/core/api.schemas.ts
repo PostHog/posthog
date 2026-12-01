@@ -5540,6 +5540,11 @@ export interface FileSystemMoveRequestApi {
 }
 
 export interface FileSystemAgentRecentsPreviewApi {
+    /**
+     * Time the existing MCP trace data was last refreshed. Null means no snapshot is ready.
+     * @nullable
+     */
+    agent_history_checked_at: string | null
     /** Recent items from recorded browser views. */
     browser_recents: FileSystemApi[]
     /** Recent items from recorded browser and agent views. */

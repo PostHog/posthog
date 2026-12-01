@@ -1,12 +1,9 @@
 from __future__ import annotations
 
-from collections.abc import Mapping
 from datetime import datetime
 from typing import Any, Optional, cast
-from uuid import UUID
 
 from django.conf import settings
-from django.db.models import Q
 from django.http import HttpRequest
 
 import posthoganalytics
@@ -14,87 +11,11 @@ from rest_framework.request import Request
 
 from posthog.exceptions_capture import capture_exception
 from posthog.models.activity_logging.model_activity import is_impersonated_session
-from posthog.models.activity_logging.utils import ACTIVITY_LOG_CLIENT_HEADER
-from posthog.models.file_system.file_system import FileSystem
-from posthog.models.file_system.file_system_view_log import (
-    log_agent_file_system_view,
-    log_file_system_view,
-    resolve_representation,
-)
+from posthog.models.file_system.file_system_view_log import log_file_system_view, resolve_representation
 from posthog.models.user import User
 
 CacheKey = tuple[int, str, str]
 RequestLike = Request | HttpRequest
-AGENT_RECENTS_FLAG = "today-agent-recents"
-AGENT_RECENTS_RECORDING_FLAG = "today-agent-recents-recording"
-
-
-def _agent_recents_flag(user: User, team_id: int, key: str) -> str | bool | None:
-    if not user.distinct_id:
-        return None
-    try:
-        return posthoganalytics.get_feature_flag(
-            key,
-            user.distinct_id,
-            groups={"project": str(team_id)},
-            send_feature_flag_events=False,
-            only_evaluate_locally=True,
-        )
-    except Exception as error:
-        capture_exception(error)
-        return None
-
-
-def agent_recents_variant(user: User, team_id: int) -> str | bool | None:
-    return _agent_recents_flag(user, team_id, AGENT_RECENTS_FLAG)
-
-
-def log_api_agent_file_system_response(
-    request: RequestLike,
-    data: object,
-    *,
-    team_id: int,
-    scope_object: str | None,
-    object_ref: object = None,
-) -> None:
-    user = getattr(request, "user", None)
-    if (
-        not scope_object
-        or not isinstance(user, User)
-        or not user.is_authenticated
-        or request.headers.get(ACTIVITY_LOG_CLIENT_HEADER, "").strip().lower() != "mcp"
-        or is_impersonated_session(request)
-    ):
-        return
-    if _agent_recents_flag(user, team_id, AGENT_RECENTS_RECORDING_FLAG) is not True:
-        return
-    if scope_object == "feature_flag" and isinstance(data, Mapping) and isinstance(data.get("results"), list):
-        key = request.GET.get("key", "")
-        matches = [
-            row
-            for row in data["results"]
-            if isinstance(row, Mapping) and isinstance(row.get("key"), str) and row["key"].casefold() == key.casefold()
-        ]
-        exact = [row for row in matches if row["key"] == key]
-        matches = exact or matches
-        if not key or len(matches) != 1:
-            return
-        data = matches[0]
-    ref = object_ref
-    if ref is None and isinstance(data, Mapping):
-        ref = data.get("short_id") or data.get("id")
-    if not isinstance(ref, (str, int, UUID)):
-        return
-    entry = (
-        FileSystem.objects.filter(team_id=team_id, ref=str(ref), shortcut=False)
-        .filter(Q(type=scope_object) | Q(type__startswith=f"{scope_object}/"))
-        .only("type", "ref", "surface")
-        .first()
-    )
-    if entry is not None:
-        log_agent_file_system_view(
-            user_id=user.id, team_id=team_id, file_type=entry.type, ref=str(entry.ref), surface=entry.surface or "web"
-        )
 
 
 def _has_session_cookie(request: RequestLike) -> bool:
@@ -113,14 +34,13 @@ def log_api_file_system_view(
     viewed_at: Optional[datetime] = None,
     team_id: Optional[int] = None,
 ) -> None:
+    """Log a FileSystem view if the request represents an authenticated session."""
+
     user = getattr(request, "user", None)
-    if not isinstance(user, User) or not user.is_authenticated:
+    if user is None or not getattr(user, "is_authenticated", False):
         return
 
-    if (
-        not _has_session_cookie(request)
-        and request.headers.get(ACTIVITY_LOG_CLIENT_HEADER, "").strip().lower() != "mcp"
-    ):
+    if not _has_session_cookie(request):
         return
 
     if is_impersonated_session(request):
@@ -131,22 +51,6 @@ def log_api_file_system_view(
         return
 
     resolved_team_id, representation = resolved
-
-    if request.headers.get(ACTIVITY_LOG_CLIENT_HEADER, "").strip().lower() == "mcp":
-        if (
-            representation.should_delete
-            or _agent_recents_flag(user, resolved_team_id, AGENT_RECENTS_RECORDING_FLAG) is not True
-        ):
-            return
-        log_agent_file_system_view(
-            user_id=user.id,
-            team_id=resolved_team_id,
-            file_type=representation.type,
-            ref=str(representation.ref),
-            surface=representation.surface,
-            viewed_at=viewed_at,
-        )
-        return
 
     logged_views = cast(Optional[set[CacheKey]], getattr(request, "_file_system_logged_views", None))
     if logged_views is None:
@@ -165,3 +69,22 @@ def log_api_file_system_view(
         team_id=resolved_team_id,
         viewed_at=viewed_at,
     )
+
+
+AGENT_RECENTS_FLAG = "today-agent-recents"
+
+
+def agent_recents_variant(user: User, team_id: int) -> str | bool | None:
+    if not user.distinct_id:
+        return None
+    try:
+        return posthoganalytics.get_feature_flag(
+            AGENT_RECENTS_FLAG,
+            user.distinct_id,
+            groups={"project": str(team_id)},
+            send_feature_flag_events=True,
+            only_evaluate_locally=True,
+        )
+    except Exception as error:
+        capture_exception(error)
+        return None

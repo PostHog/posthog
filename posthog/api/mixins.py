@@ -14,10 +14,9 @@ from rest_framework.exceptions import ParseError
 from rest_framework.request import Request
 from rest_framework.response import Response
 
-from posthog.api.file_system.file_system_logging import log_api_agent_file_system_response
+from posthog.api.file_system.file_system_logging import log_api_file_system_view
 from posthog.dataclasses import frozen
 from posthog.exceptions_capture import capture_exception
-from posthog.models.activity_logging.utils import ACTIVITY_LOG_CLIENT_HEADER
 
 logger = structlog.get_logger(__name__)
 
@@ -344,37 +343,22 @@ def validated_request(
 
 
 class FileSystemViewSetMixin:
-    def finalize_response(self, request: Request, response: Response, *args: Any, **kwargs: Any) -> Response:
+    """
+    A mixin for tracking file system views. Each GET on the resource logs a new view.
+    """
+
+    _file_system_view_instance: Any | None = None
+
+    def get_object(self) -> Any:
         parent = cast(Any, super())
-        response = cast(Response, parent.finalize_response(request, response, *args, **kwargs))
-        if request.headers.get(ACTIVITY_LOG_CLIENT_HEADER, "").strip().lower() != "mcp":
-            return response
-        standard_action = getattr(self, "action", None) in {
-            "retrieve",
-            "create",
-            "update",
-            "partial_update",
-        }
-        detail_action = getattr(self, "detail", False) and request.method in {"GET", "POST", "PUT", "PATCH"}
-        key_lookup = (
-            getattr(self, "action", None) == "list"
-            and getattr(self, "scope_object", None) == "feature_flag"
-            and request.query_params.get("key")
-        )
-        if 200 <= response.status_code < 300 and (standard_action or detail_action or key_lookup):
-            view = cast(Any, self)
-            if view._is_team_view or view._is_project_view:
-                try:
-                    object_ref = None
-                    if not standard_action:
-                        object_ref = view.kwargs.get(view.lookup_url_kwarg or view.lookup_field)
-                    log_api_agent_file_system_response(
-                        request,
-                        getattr(response, "data", None),
-                        team_id=view.team_id,
-                        scope_object=view.scope_object,
-                        object_ref=object_ref,
-                    )
-                except Exception as error:
-                    capture_exception(error)
+        instance = parent.get_object()
+        self._file_system_view_instance = instance
+        return instance
+
+    def retrieve(self, request: Request, *args: Any, **kwargs: Any) -> Response:
+        parent = cast(Any, super())
+        response = cast(Response, parent.retrieve(request, *args, **kwargs))
+        instance = getattr(self, "_file_system_view_instance", None)
+        if instance is not None:
+            log_api_file_system_view(request, instance)
         return response

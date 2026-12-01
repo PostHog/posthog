@@ -59288,6 +59288,11 @@ export namespace Schemas {
     }
 
     export interface FileSystemAgentRecentsPreview {
+      /**
+         * Time the existing MCP trace data was last refreshed. Null means no snapshot is ready.
+         * @nullable
+         */
+      agent_history_checked_at: string | null;
       /** Recent items from recorded browser views. */
       browser_recents: FileSystem[];
       /** Recent items from recorded browser and agent views. */

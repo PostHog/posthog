@@ -62,13 +62,13 @@ from posthog.api.utils import action
 from posthog.decorators import disallow_if_impersonated
 from posthog.exceptions import Conflict
 from posthog.helpers.trigram_search import MAX_SEARCH_LENGTH
+from posthog.models.file_system.agent_history import get_agent_history
 from posthog.models.file_system.constants import RETIRED_FILE_SYSTEM_TYPES, UNFILED_FILE_SYSTEM_TYPES
 from posthog.models.file_system.file_system import DEFAULT_SURFACE, FileSystem, join_path, split_path, surface_q
 from posthog.models.file_system.file_system_home_folder import FileSystemHomeFolder
 from posthog.models.file_system.file_system_representation import FileSystemRepresentation
 from posthog.models.file_system.file_system_shortcut import FileSystemShortcut
 from posthog.models.file_system.file_system_view_log import (
-    FileSystemAgentViewLog,
     FileSystemViewLog,
     get_recent_file_system_items,
     recent_view_logs,
@@ -363,6 +363,10 @@ class UnfiledFilesQuerySerializer(serializers.Serializer):
 
 
 class FileSystemAgentRecentsPreviewSerializer(serializers.Serializer):
+    agent_history_checked_at = serializers.DateTimeField(
+        allow_null=True,
+        help_text="Time the existing MCP trace data was last refreshed. Null means no snapshot is ready.",
+    )
     browser_recents = FileSystemSerializer(many=True, help_text="Recent items from recorded browser views.")
     combined_recents = FileSystemSerializer(many=True, help_text="Recent items from recorded browser and agent views.")
     frequent = FileSystemSerializer(many=True, help_text="Frequent browser items for the control variant.")
@@ -1089,7 +1093,7 @@ class FileSystemViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
             exclude_types=[*RETIRED_FILE_SYSTEM_TYPES, *UNFILED_FILE_SYSTEM_TYPES, "folder", "task"],
             file_system_queryset=queryset,
             frequent_on=timezone.now().astimezone(ZoneInfo(self.team.timezone or "UTC")).date(),
-            include_agent=include_agent,
+            agent_accesses=(get_agent_history(self.team, cast(User, request.user)).accesses if include_agent else None),
         )
         return Response(self.get_serializer(items, many=True).data)
 
@@ -1099,13 +1103,8 @@ class FileSystemViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
     )
     @action(methods=["GET"], detail=False, pagination_class=None)
     def agent_recents_preview(self, request: Request, **kwargs: object) -> Response:
-        latest_access = (
-            FileSystemAgentViewLog.objects.for_team(self.team.id)
-            .filter(user_id=cast(User, request.user).id, surface=self.file_system_surface)
-            .order_by("-viewed_at")
-            .values_list("viewed_at", flat=True)
-            .first()
-        )
+        history = get_agent_history(self.team, cast(User, request.user), wait=True)
+        latest_access = max((access.viewed_at for access in history.accesses), default=None)
         return Response(
             {
                 "browser_recents": self._list_recents(
@@ -1117,6 +1116,7 @@ class FileSystemViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
                 "frequent": self._list_frequent(request, include_agent=False).data,
                 "combined_frequent": self._list_frequent(request, include_agent=True).data,
                 "latest_agent_access_at": latest_access,
+                "agent_history_checked_at": history.checked_at,
                 "captured_at": timezone.now(),
             }
         )
@@ -1197,10 +1197,14 @@ class FileSystemViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
             exclude_types=exclude_types,
             file_system_queryset=base_queryset,
             descending=descending,
-            include_agent=(
-                descending and agent_recents_variant(cast(User, request.user), self.team.id) == "test"
-                if include_agent is None
-                else include_agent
+            agent_accesses=(
+                get_agent_history(self.team, cast(User, request.user)).accesses
+                if (
+                    descending and agent_recents_variant(cast(User, request.user), self.team.id) == "test"
+                    if include_agent is None
+                    else include_agent
+                )
+                else None
             ),
         )
         # Ordering is handled at the view-log query level, so a search scan that widened the window

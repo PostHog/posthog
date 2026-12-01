@@ -79,10 +79,10 @@ tools:
             idempotent: true
         title: Compare browser and agent recent items
         description: >
-            Compare the current user's browser recents with recents that include recorded agent accesses.
-            Uses the production access filters and queries. Browser-only and combined frequent items
+            Compare the current user's browser recents with recents derived from existing MCP tool traces.
+            Refreshes the bounded history cache and uses the production access filters. Browser-only and combined frequent items
             are returned separately. Frequency counts distinct project-local use days, not tool call volume.
-            A null latest_agent_access_at means no agent accesses have been recorded for this user and project.
+            A null latest_agent_access_at means no recoverable agent accesses are available for this user and project.
             Browser pins are not included. This read does not change history or feature flag assignment.
     file-system-move:
         operation: file_system_move_create

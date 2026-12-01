@@ -1,21 +1,170 @@
+import json
+from collections.abc import Iterator
 from datetime import UTC, date, datetime, timedelta
-from typing import Protocol, cast
+from typing import Any, Protocol, cast
+from uuid import uuid4
 
 import time_machine
+from posthog.test.base import BaseTest, ClickhouseTestMixin, _create_event, flush_persons_and_events
+from unittest.mock import patch
 
-from django.test import TestCase
+from django.test import TestCase, override_settings
 
-from posthog.models import FileSystem, FileSystemAgentViewLog, FileSystemViewLog, Organization, Team, User
+from posthog.models import FileSystem, FileSystemViewLog, Organization, Team, User
+from posthog.models.ai_events.test_util import bulk_create_ai_events
+from posthog.models.file_system.agent_history import AgentFileAccess, get_agent_history, refresh_agent_history
 from posthog.models.file_system.file_system_representation import FileSystemRepresentation
 from posthog.models.file_system.file_system_view_log import (
+    ViewDayRow,
+    _merge_view_day_rows,
     get_recent_file_system_items,
-    log_agent_file_system_view,
     log_file_system_view,
 )
-from posthog.models.scoping import reset_current_team_id, set_current_team_id
 
 from products.dashboards.backend.models.dashboard import Dashboard
 from products.product_analytics.backend.facade.models import Insight
+
+
+@override_settings(
+    CLOUD_DEPLOYMENT="US", CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}}
+)
+class TestAgentHistory(ClickhouseTestMixin, BaseTest):
+    def test_existing_traces_keep_user_project_region_and_dates_scoped(self) -> None:
+        self.team.timezone = "Asia/Kathmandu"
+        self.team.save()
+        moment = datetime(2026, 11, 15, 12, tzinfo=UTC)
+        child = Team.objects.create(organization=self.organization, name="Child", parent_team=self.team)
+        assert self.user.distinct_id is not None
+        defaults = {
+            "$mcp_project_id": self.team.id,
+            "$mcp_project_uuid": str(self.team.uuid),
+            "$mcp_region": "us",
+            "$ai_is_error": False,
+            "$ai_span_name": "feature-flag-get-definition",
+            "$ai_input_state": json.dumps({"id": 100}),
+        }
+        cases: list[tuple[dict[str, Any], datetime, str | None]] = [
+            ({}, moment, self.user.distinct_id),
+            ({}, moment - timedelta(hours=1), self.user.distinct_id),
+            ({}, moment - timedelta(hours=18, minutes=20), self.user.distinct_id),
+            (
+                {
+                    "$ai_span_name": "create-feature-flag",
+                    "$ai_input_state": "{}",
+                    "$ai_output_state": "id: 101\nkey: example-flag",
+                },
+                moment - timedelta(hours=17, minutes=40),
+                self.user.distinct_id,
+            ),
+            (
+                {
+                    "$ai_span_name": "feature-flag-get-definition-by-key",
+                    "$ai_input_state": "{}",
+                    "$ai_output_state": json.dumps(
+                        {"content": [{"type": "text", "text": "id: 102\nkey: another-flag"}]}
+                    ),
+                },
+                moment,
+                self.user.distinct_id,
+            ),
+            (
+                {
+                    "$ai_span_name": "dashboard-create",
+                    "$ai_input_state": "{}",
+                    "$ai_output_state": '<dashboard-reference informational="true">\n{"id":103}\n</dashboard-reference>',
+                },
+                moment,
+                self.user.distinct_id,
+            ),
+            ({"$mcp_project_id": child.id, "$ai_input_state": '{"id":501}'}, moment, self.user.distinct_id),
+            ({"$mcp_project_uuid": str(uuid4()), "$ai_input_state": '{"id":502}'}, moment, self.user.distinct_id),
+            ({"$mcp_region": "eu", "$ai_input_state": '{"id":503}'}, moment, self.user.distinct_id),
+            ({"$ai_is_error": True, "$ai_input_state": '{"id":504}'}, moment, self.user.distinct_id),
+            ({"is_impersonated": True, "$ai_input_state": '{"id":505}'}, moment, self.user.distinct_id),
+            ({"suppress_analytics": True, "$ai_input_state": '{"id":506}'}, moment, self.user.distinct_id),
+            (
+                {"$mcp_project_id": child.id, "$mcp_project_uuid": str(child.uuid), "$ai_input_state": '{"id":104}'},
+                moment,
+                self.user.distinct_id,
+            ),
+            ({"$ai_input_state": '{"id":507}'}, moment, "another-user"),
+            ({"$ai_input_state": '{"id":508}'}, moment - timedelta(days=36), self.user.distinct_id),
+            (
+                {
+                    "$ai_span_name": "feature-flag-get-all",
+                    "$ai_input_state": '{"id":509}',
+                    "$ai_output_state": '{"id":510}',
+                },
+                moment,
+                self.user.distinct_id,
+            ),
+            ({"$ai_input_state": "{}", "$ai_output_state": "found: false\nkey: absent"}, moment, self.user.distinct_id),
+            ({"$ai_input_state": json.dumps({"id": "x" * 201})}, moment, self.user.distinct_id),
+        ]
+        payloads = []
+        for properties, timestamp, distinct_id in cases:
+            payload = {
+                "team": self.team,
+                "event": "$ai_span",
+                "distinct_id": distinct_id,
+                "timestamp": timestamp,
+                "event_uuid": str(uuid4()),
+                "properties": {**defaults, **properties, "$ai_trace_id": str(uuid4())},
+            }
+            payloads.append(payload)
+            _create_event(**payload)
+        bulk_create_ai_events(payloads)
+        flush_persons_and_events()
+        with override_settings(LLM_ANALYTICS_INTERNAL_TEAM_ID=self.team.id), time_machine.travel(moment, tick=False):
+            history = refresh_agent_history(self.team, self.user)
+        self.assertEqual(
+            {(access.type, access.ref) for access in history.accesses},
+            {
+                ("feature_flag", "100"),
+                ("feature_flag", "101"),
+                ("feature_flag", "102"),
+                ("dashboard", "103"),
+                ("feature_flag", "104"),
+            },
+        )
+        access = next(access for access in history.accesses if access.ref == "100")
+        self.assertEqual(access.view_days, (date(2026, 11, 14), date(2026, 11, 15)))
+        self.assertEqual(
+            next(access for access in history.accesses if access.ref == "101").view_days, (date(2026, 11, 15),)
+        )
+        with (
+            time_machine.travel(moment, tick=False),
+            patch("posthog.hogql.query.execute_hogql_query", side_effect=AssertionError("Cache hit must not query")),
+        ):
+            self.assertEqual(get_agent_history(self.team, self.user), history)
+        with (
+            time_machine.travel(moment + timedelta(minutes=10), tick=False),
+            patch("posthog.tasks.file_system.refresh_agent_history_task.delay") as enqueue,
+        ):
+            self.assertEqual(get_agent_history(self.team, self.user), history)
+            self.assertEqual(get_agent_history(self.team, self.user), history)
+            self.assertEqual(enqueue.call_count, 1)
+            with (
+                override_settings(LLM_ANALYTICS_INTERNAL_TEAM_ID=self.team.id),
+                patch("posthog.hogql.query.execute_hogql_query", side_effect=RuntimeError("Source unavailable")),
+            ):
+                self.assertEqual(refresh_agent_history(self.team, self.user), history)
+
+    def test_cold_cache_schedules_once_and_keeps_users_separate(self) -> None:
+        with patch("posthog.tasks.file_system.refresh_agent_history_task.delay") as enqueue:
+            self.assertEqual(get_agent_history(self.team, self.user).accesses, ())
+            self.assertEqual(get_agent_history(self.team, self.user).accesses, ())
+            self.assertEqual(enqueue.call_count, 1)
+            other_user = User.objects.create_user("another@example.com", "password", "Another")
+            self.assertEqual(get_agent_history(self.team, other_user).accesses, ())
+            self.assertEqual(enqueue.call_count, 2)
+        with (
+            override_settings(CLOUD_DEPLOYMENT="EU"),
+            patch(
+                "posthog.tasks.file_system.refresh_agent_history_task.delay", side_effect=AssertionError("Wrong region")
+            ),
+        ):
+            self.assertEqual(get_agent_history(self.team, self.user).accesses, ())
 
 
 class FileSystemWithLastViewed(Protocol):
@@ -28,6 +177,80 @@ class TestFileSystemViewLog(TestCase):
         self.organization = Organization.objects.create(name="Test Org")
         self.team = Team.objects.create(organization=self.organization, name="Test Team")
         self.user = User.objects.create_user("user@posthog.com", "password", "User")
+
+    def test_agent_merge_streams_browser_history(self) -> None:
+        moment = datetime(2026, 11, 15, 12, tzinfo=UTC)
+        today = moment.date()
+
+        def browser() -> Iterator[ViewDayRow]:
+            yield "dashboard", "shared", moment - timedelta(hours=1), [today - timedelta(days=1)]
+            raise AssertionError("The remaining browser history must stay unread until the next result")
+
+        rows = _merge_view_day_rows(browser(), [("dashboard", "shared", moment, [today])])
+        row_type, ref, viewed_at, days = next(rows)
+        self.assertEqual((row_type, ref, viewed_at), ("dashboard", "shared", moment))
+        self.assertEqual(set(days or []), {today - timedelta(days=1), today})
+
+    def test_cached_agent_accesses_merge_with_browser_days_after_access_filtering(self) -> None:
+        moment = datetime(2026, 11, 15, 12, tzinfo=UTC)
+        today = moment.date()
+        for ref in ("browser", "shared", "agent", "denied"):
+            FileSystem.objects.create(team=self.team, type="dashboard", ref=ref, path=ref)
+        FileSystemViewLog.objects.create(
+            team=self.team,
+            user=self.user,
+            type="dashboard",
+            ref="shared",
+            viewed_at=moment - timedelta(hours=2),
+            view_days=[today - timedelta(days=1), today],
+        )
+        FileSystemViewLog.objects.create(
+            team=self.team,
+            user=self.user,
+            type="dashboard",
+            ref="browser",
+            viewed_at=moment - timedelta(hours=3),
+            view_days=[today - timedelta(days=3), today],
+        )
+        accesses = [
+            AgentFileAccess(type="dashboard", ref=ref, viewed_at=moment + timedelta(hours=offset), view_days=days)
+            for ref, offset, days in (
+                ("shared", 0, (today - timedelta(days=1), today)),
+                ("agent", 1, (today - timedelta(days=2), today - timedelta(days=1), today)),
+                ("denied", 2, tuple(today - timedelta(days=day) for day in range(10))),
+                ("deleted", 3, (today - timedelta(days=1), today)),
+            )
+        ]
+        permitted = FileSystem.objects.filter(team=self.team).exclude(ref="denied")
+        for descending, limit, expected in (
+            (True, 2, ["agent", "shared"]),
+            (False, 2, ["browser", "shared"]),
+            (True, None, ["agent", "shared", "browser"]),
+            (True, 0, []),
+        ):
+            with self.subTest(descending=descending, limit=limit):
+                items = get_recent_file_system_items(
+                    team_id=self.team.id,
+                    user_id=self.user.id,
+                    agent_accesses=accesses,
+                    file_system_queryset=permitted,
+                    descending=descending,
+                    limit=limit,
+                )
+                self.assertEqual([item.ref for item in items], expected)
+        with time_machine.travel(moment, tick=False), self.assertNumQueries(3):
+            frequent = get_recent_file_system_items(
+                team_id=self.team.id,
+                user_id=self.user.id,
+                agent_accesses=accesses,
+                file_system_queryset=permitted,
+                frequent_on=today,
+                limit=2,
+            )
+        self.assertEqual([item.ref for item in frequent], ["agent", "shared"])
+        self.assertEqual(
+            FileSystemViewLog.objects.get(team=self.team, ref="shared").view_days, [today - timedelta(days=1), today]
+        )
 
     def test_recent_items_sorting_by_views(self) -> None:
         insight = Insight.objects.create(
@@ -109,184 +332,6 @@ class TestFileSystemViewLog(TestCase):
             logs.first().viewed_at if logs.first() else None,  # type: ignore
             datetime(2024, 2, 1, 10, 0, 10, tzinfo=UTC),
         )
-
-    def test_agent_recents_merge_without_changing_browser_history(self) -> None:
-        moment = datetime(2026, 11, 1, tzinfo=UTC)
-        for ref in ("browser", "shared", "agent"):
-            FileSystem.objects.create(team=self.team, type="dashboard", ref=ref, path=ref)
-        for offset, ref in enumerate(("browser", "shared")):
-            FileSystemViewLog.objects.create(
-                team=self.team, user=self.user, type="dashboard", ref=ref, viewed_at=moment + timedelta(hours=offset)
-            )
-        for offset, ref in enumerate(("shared", "agent"), start=2):
-            FileSystemAgentViewLog.objects.for_team(self.team.id).create(
-                team=self.team, user=self.user, type="dashboard", ref=ref, viewed_at=moment + timedelta(hours=offset)
-            )
-        other_user = User.objects.create_user("other@example.com", None, "Other")
-        FileSystemAgentViewLog.objects.for_team(self.team.id).create(
-            team=self.team,
-            user=other_user,
-            type="dashboard",
-            ref="browser",
-            viewed_at=moment + timedelta(days=1),
-        )
-
-        browser = get_recent_file_system_items(team_id=self.team.id, user_id=self.user.id, limit=3)
-        scope_token = set_current_team_id(self.team.id, resolved_from_team_id=self.team.id)
-        self.addCleanup(reset_current_team_id, scope_token)
-        with self.assertNumQueries(2):
-            combined = get_recent_file_system_items(
-                team_id=self.team.id, user_id=self.user.id, limit=3, include_agent=True
-            )
-        self.assertEqual([row.ref for row in browser], ["shared", "browser"])
-        self.assertEqual([row.ref for row in combined], ["agent", "shared", "browser"])
-        for descending, limit, expected in (
-            (True, 2, ["agent", "shared"]),
-            (True, None, ["agent", "shared", "browser"]),
-            (False, 2, ["browser", "shared"]),
-            (False, None, ["browser", "shared", "agent"]),
-            (False, 0, []),
-        ):
-            with self.subTest(descending=descending, limit=limit):
-                items = get_recent_file_system_items(
-                    team_id=self.team.id,
-                    user_id=self.user.id,
-                    limit=limit,
-                    include_agent=True,
-                    descending=descending,
-                )
-                self.assertEqual([row.ref for row in items], expected)
-        self.assertEqual(
-            FileSystemViewLog.objects.get(team=self.team, user=self.user, ref="shared").viewed_at,
-            moment + timedelta(hours=1),
-        )
-
-    def test_agent_days_use_one_statement_and_keep_latest_access_on_late_updates(self) -> None:
-        self.team.timezone = "America/Los_Angeles"
-        self.team.save()
-        moments = [
-            datetime(2026, 2, 1, 9, tzinfo=UTC),
-            datetime(2026, 2, 1, 17, tzinfo=UTC),
-            datetime(2026, 2, 20, 9, tzinfo=UTC),
-            datetime(2026, 3, 11, 3, tzinfo=UTC),
-            datetime(2026, 3, 10, 6, tzinfo=UTC),
-            datetime(2026, 1, 1, 9, tzinfo=UTC),
-        ]
-        for moment in moments:
-            with self.assertNumQueries(1):
-                log_agent_file_system_view(
-                    user_id=self.user.id,
-                    team_id=self.team.id,
-                    file_type="doc",
-                    ref="agent-doc",
-                    surface="desktop" if moment == moments[-1] else "web",
-                    viewed_at=moment,
-                )
-
-        row = FileSystemAgentViewLog.objects.for_team(self.team.id).get(user=self.user)
-        self.assertEqual(row.view_days, [date(2026, 2, 20), date(2026, 3, 9), date(2026, 3, 10)])
-        self.assertEqual(row.viewed_at, moments[3])
-        self.assertEqual(row.surface, "web")
-        self.assertFalse(FileSystemViewLog.objects.filter(team=self.team, user=self.user).exists())
-
-        child = Team.objects.create(organization=self.organization, name="Child", parent_team=self.team)
-        with self.assertNumQueries(1):
-            log_agent_file_system_view(
-                user_id=self.user.id,
-                team_id=child.id,
-                file_type="doc",
-                ref="child-doc",
-                surface="web",
-                viewed_at=datetime(2026, 3, 10, 6, tzinfo=UTC),
-            )
-        child_row = FileSystemAgentViewLog.objects.for_team(self.team.id).get(ref="child-doc")
-        self.assertEqual(child_row.team_id, self.team.id)
-        self.assertEqual(child_row.view_days, [date(2026, 3, 9)])
-
-    @time_machine.travel("2026-12-01T12:00:00Z", tick=False)
-    def test_agent_frequency_merges_days_before_ranking_with_constant_queries(self) -> None:
-        moment = datetime(2026, 12, 1, 12, tzinfo=UTC)
-        today = moment.date()
-        browser_days = {"browser": [1, 2, 3], "shared": [0, 1], "split": [0]}
-        agent_days = {
-            "agent": [0, 1, 2, 3],
-            "shared": [0, 1],
-            "split": [1],
-            "burst": [0, 0, 0],
-            "blocked": [0, 1, 2, 3, 4],
-        }
-        for ref in browser_days.keys() | agent_days.keys():
-            FileSystem.objects.create(team=self.team, type="doc", ref=ref, path=ref)
-        for model, cases in ((FileSystemViewLog, browser_days), (FileSystemAgentViewLog, agent_days)):
-            logs = (
-                FileSystemAgentViewLog.objects.for_team(self.team.id)
-                if model is FileSystemAgentViewLog
-                else FileSystemViewLog.objects.all()
-            )
-            for ref, days in cases.items():
-                logs.create(
-                    team=self.team,
-                    user=self.user,
-                    type="doc",
-                    ref=ref,
-                    surface="web",
-                    viewed_at=moment - timedelta(days=min(days)),
-                    view_days=[today - timedelta(days=day) for day in days],
-                )
-        for ref, surface, age in (("desktop", "desktop", 0), ("expired", "web", 40)):
-            FileSystem.objects.create(team=self.team, type="doc", ref=ref, path=ref, surface=surface)
-            FileSystemAgentViewLog.objects.for_team(self.team.id).create(
-                team=self.team,
-                user=self.user,
-                type="doc",
-                ref=ref,
-                surface=surface,
-                viewed_at=moment - timedelta(days=age),
-                view_days=[today - timedelta(days=age + day) for day in range(6)],
-            )
-        other_user = User.objects.create_user("other@example.com", None, "Other")
-        FileSystemAgentViewLog.objects.for_team(self.team.id).create(
-            team=self.team,
-            user=other_user,
-            type="doc",
-            ref="burst",
-            surface="web",
-            viewed_at=moment,
-            view_days=[today - timedelta(days=day) for day in range(10)],
-        )
-        FileSystem.objects.bulk_create(
-            [FileSystem(team=self.team, type="doc", ref=f"noise-{i}", path=f"Noise/{i}") for i in range(64)]
-        )
-        FileSystemAgentViewLog.objects.for_team(self.team.id).bulk_create(
-            [
-                FileSystemAgentViewLog(
-                    team=self.team,
-                    user=self.user,
-                    type="doc",
-                    ref=f"noise-{i}",
-                    surface="web",
-                    viewed_at=moment,
-                    view_days=[today],
-                )
-                for i in range(64)
-            ]
-        )
-        scope_token = set_current_team_id(self.team.id, resolved_from_team_id=self.team.id)
-        self.addCleanup(reset_current_team_id, scope_token)
-        for include_agent, expected in (
-            (False, ["browser", "shared"]),
-            (True, ["agent", "browser", "split", "shared"]),
-        ):
-            with self.assertNumQueries(2):
-                items = get_recent_file_system_items(
-                    team_id=self.team.id,
-                    user_id=self.user.id,
-                    frequent_on=today,
-                    include_agent=include_agent,
-                    limit=4,
-                    file_system_queryset=FileSystem.objects.filter(team=self.team).exclude(ref="blocked"),
-                )
-            self.assertEqual([item.ref for item in items], expected)
 
     def test_view_log_keeps_one_entry_per_project_day_for_the_last_five_weeks(self) -> None:
         self.team.timezone = "America/Los_Angeles"
