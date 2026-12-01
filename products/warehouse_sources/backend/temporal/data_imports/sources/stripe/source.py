@@ -510,6 +510,11 @@ If automatic creation failed with a permissions error, the fix depends on how yo
             # the account/key configuration, not any one table. Same customer misconfiguration as the
             # platform-only rejection above, just Stripe's other wording for it.
             "connected accounts of your platform's connected accounts": "Stripe rejected the request because your API key belongs to a connected account, which cannot access other connected accounts. Remove the 'Account id' in your source settings, or use a platform API key instead, then reconnect.",
+            # The connected Stripe account's plan doesn't include a feature in live mode (seen for
+            # billing credit grants). Every retry hits the same account/plan combination and fails
+            # identically, so there's nothing to do but stop. Stripe's own text already tells the
+            # customer who to contact, so surface it as-is (None).
+            "does not include billing credit grants in livemode": None,
             # Deterministic credential/config errors from _get_api_key and OAuthMixin
             "Missing Stripe API key": "Stripe API key is not configured. Please update the source configuration.",
             "Missing Stripe integration ID": "Stripe integration ID is not configured. Please reconnect your Stripe account.",
