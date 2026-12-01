@@ -218,6 +218,7 @@ import { MCP_INTERVIEW_RECRUITMENT_FLAG } from '@/hono/interview-recruitment'
 import { RequestStateResolver } from '@/hono/request-state-resolver'
 import { ToolCatalog } from '@/hono/tool-catalog'
 import { StateLookupCache } from '@/lib/cache/StateLookupCache'
+import { CHATGPT_APP_OAUTH_CLIENT_ID } from '@/lib/oauth-constants'
 import type { MCPAnalyticsContext } from '@/lib/posthog/analytics'
 import { getPostHogClient } from '@/lib/posthog/client'
 import { evaluateFeatureFlags, resolveFeatureFlagOverrides } from '@/lib/posthog/flags'
@@ -1219,10 +1220,22 @@ describe('RequestStateResolver MCP client contexts', () => {
             tools: ['inbox-reports-list'],
             count: undefined,
         },
+        {
+            name: 'the test variant on the PostHog app for ChatGPT and Codex',
+            flag: 'test',
+            props: {},
+            scopes: ['*'],
+            tools: ['inbox-reports-list'],
+            oauthClientId: CHATGPT_APP_OAUTH_CLIENT_ID,
+            count: undefined,
+        },
     ])(
         'reads the inbox count only where the inbox line shows it: $name',
-        async ({ flag, props, scopes, tools, count }) => {
+        async ({ flag, props, scopes, tools, oauthClientId, count }) => {
             mockApiKey.scopes = scopes
+            if (oauthClientId) {
+                mockTokenStore.set('oauthClientId', oauthClientId)
+            }
             vi.mocked(evaluateFeatureFlags).mockResolvedValueOnce({
                 flags: { [MCP_SELF_DRIVING_NUDGE_FLAG]: flag },
                 payloads: {},

@@ -6,6 +6,7 @@ import { env } from '@/lib/env'
 import { McpSessionResetRequiredError } from '@/lib/errors'
 import { EVENT_SOURCE, resolveEventSource } from '@/lib/event-source'
 import { METRIC_LIST_TOOL } from '@/lib/metric-catalog'
+import { isChatGptAppConnection } from '@/lib/oauth-constants'
 import { buildMCPAnalyticsGroups, type MCPAnalyticsContext } from '@/lib/posthog/analytics'
 import {
     type EvaluatedFlags,
@@ -473,7 +474,11 @@ export class RequestStateResolver {
             filteredTools.some(({ name }) => name === METRIC_LIST_TOOL)
                 ? timed('metric_catalog', () => this.resolveMetricCatalog(context))
                 : undefined,
-            inboxNudgeShown ? timed('inbox_waiting_count', () => this.resolveInboxWaitingCount(context)) : undefined,
+            // OpenAI caches the exec schema, which carries the inbox line, across accounts of its PostHog app, so a
+            // person's own count must not reach that schema.
+            inboxNudgeShown && !isChatGptAppConnection(oauthClientId || undefined)
+                ? timed('inbox_waiting_count', () => this.resolveInboxWaitingCount(context))
+                : undefined,
         ])
         // Scope-gated hints are only consumed by the exec `search` command, which
         // only exists in single-exec mode — skip the extra scan otherwise.
