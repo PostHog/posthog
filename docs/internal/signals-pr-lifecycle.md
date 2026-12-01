@@ -322,15 +322,19 @@ These broader context checks remain prompt guidance; the source-repository restr
 
 The boolean `self-driving-github-optional` flag targets the canonical project group (project UUID, with its numeric `id` as a group property). It defaults to off, including in development.
 
-Pilot activation stores `activation_mode: github_optional` in the existing onboarding draft and completes through the existing activation API. It leaves `autostart_enabled` false regardless of pricing flags. Completed pilot activation also admits the project to scout discovery and dispatch while the flag is enabled, respecting fleet exclusions, withheld skills, permissions, and budgets. Fleet admission uses loaded local flag definitions and retries admission on later ticks when definitions are unavailable. Enabling the flag alone never creates scouts or enables sources. Already-active projects keep their settings.
+Activating without GitHub stores `activation_mode: github_optional` in the existing onboarding draft and completes through the existing activation API. It leaves `autostart_enabled` false regardless of pricing flags. Completed pilot activation also admits the project to scout discovery and dispatch while the flag is enabled, respecting fleet exclusions, withheld skills, permissions, and budgets. Fleet admission uses loaded local flag definitions and retries admission on later ticks when definitions are unavailable. Enabling the flag alone never creates scouts or enables sources. Already-active projects keep their settings.
 
-Quick setup activates an eligible project in pilot mode whether or not GitHub is connected.
+Quick pilot setup keeps automatic implementation off. A connected activation follows the GitHub path and a disconnected activation records the explicit skip.
 The guided steps use pilot mode only while GitHub is not connected.
 Their final step then keeps Connect GitHub as the main action and offers Activate without GitHub as the secondary one.
 Activate without GitHub opens a dialog that shows why Self-driving asks for GitHub access and offers to connect GitHub, and the project activates only after the person confirms there.
 Turning on automatic implementation in that step keeps GitHub required, because pull requests need it and the pilot mode leaves implementation off.
 A project that connects GitHub there activates through the standard path, so a draft saved before the connection does not keep the pilot mode.
 A guided pilot draft keeps `setup_mode: guided`: it does not need the general scout and starts no recommendations job.
+
+The `self-driving-githubless-onboarding` experiment assigns eligible organizations at regular web onboarding entry, including a resumed guided draft. The control arm requires GitHub. The test arm keeps the GitHub-first welcome and offers a second chance to connect before activating with PostHog data. The entry project, organization UUID and first assignment identify the explicit `$experiment_exposure`. Failed deliveries retry with the original event UUID and timestamp even if the entrant never returns. Subsequent visits and GitHub connections retain the assignment. Activated treatment projects retain data-only research access after recruitment ends. The separate project pilot continues to use its own flag.
+
+The completion event records `githubless_onboarding_variant`, `github_optional_available`, and `github_skipped`. Its `activation_mode` is set to `github_optional` when the user explicitly continued without GitHub. The seven-day outcome counts organizations with a report opened in the entry project after exposure, report creation and first visibility. The creation and first visibility timestamps come from the matching regional report row.
 
 An explicit `guaranteed_team_ids: []` in the `signals-scout` payload drains pilot teams too, blocking both scheduled and manual scout runs.
 

@@ -498,7 +498,7 @@ describe('Inbox setup', () => {
     )
 
     it.each([true, false])(
-        'activates the welcome screen in the pilot only with GitHub connected (%s), and keeps the pilot activation mode',
+        'activates the welcome screen in the pilot only with GitHub connected (%s), and records the connection',
         async (connected) => {
             githubOptional = true
             savedDraft = null
@@ -518,7 +518,8 @@ describe('Inbox setup', () => {
             await expectLogic(logic, () => logic.actions.activateQuickSetup()).toFinishAllListeners()
             if (connected) {
                 await waitFor(() => expect(logic.values.completed).toBe(true))
-                expect(logic.values.savedState?.draft?.activation_mode).toBe('github_optional')
+                expect(logic.values.savedState?.draft?.activation_mode).toBeUndefined()
+                expect(logic.values.savedState?.draft?.automatic_implementation).toBe(false)
             } else {
                 expect(logic.values.completed).toBe(false)
                 expect(savedDraft).toBeNull()
@@ -1107,6 +1108,38 @@ describe('Inbox setup', () => {
         expect(logic.values.isFinalStep).toBe(true)
         expect(logic.values.activationDisabledReason).toBeUndefined()
     })
+
+    it.each(['control', 'test'] as const)(
+        'uses the %s assignment for a resumed draft with an empty GitHub installation',
+        async (variant) => {
+            const capture = jest.spyOn(posthog, 'capture')
+            failCompletion = false
+            useMocks({
+                post: {
+                    '/api/projects/:id/signals/onboarding/expose/': {
+                        draft: savedDraft,
+                        completed_at: null,
+                        github_repository_access: false,
+                        githubless_onboarding_variant: variant,
+                    },
+                },
+            })
+            await expectLogic(logic, () => logic.actions.startSetup()).toFinishAllListeners()
+            await expectLogic(logic, () => logic.actions.expose()).toFinishAllListeners()
+            expect(logic.values.hasGithubIntegration).toBe(false)
+            expect(logic.values.quickSetupSkipsGithub).toBe(false)
+            await expectLogic(logic, () => logic.actions.requestActivation()).toFinishAllListeners()
+            expect(logic.values.githubSkipConfirmationVisible).toBe(variant === 'test')
+            if (variant === 'test') {
+                await expectLogic(logic, () => logic.actions.activate()).toFinishAllListeners()
+                expect(capture).toHaveBeenCalledWith(
+                    'self-driving onboarding step completed',
+                    expect.objectContaining({ step: 'github', skipped: true })
+                )
+            }
+            expect(logic.values.completed).toBe(variant === 'test')
+        }
+    )
 
     it.each([
         { pilot: false, connected: false, implementation: false, usageBasedPricing: true },

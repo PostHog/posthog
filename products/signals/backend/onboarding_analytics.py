@@ -49,6 +49,9 @@ class InboxOnboardingAnalytics:
         draft = (config.onboarding or {}).get("draft") or {}
         return {
             **cls.properties(config, user),
+            "githubless_onboarding_variant": (config.onboarding or {}).get("githubless_onboarding_variant"),
+            "github_optional_available": (config.onboarding or {}).get("github_optional_available"),
+            "github_skipped": (config.onboarding or {}).get("github_skipped"),
             "automatic_implementation": config.autostart_enabled,
             "implementation_priority": config.default_autostart_priority,
             "enabled_source_products": sorted(

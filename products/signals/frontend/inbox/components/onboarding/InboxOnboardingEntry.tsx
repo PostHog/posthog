@@ -10,18 +10,46 @@ import { InboxSetupFlow } from './InboxSetupFlow'
 
 export function InboxOnboardingEntry(): JSX.Element {
     const { expose, loadSetup } = useActions(inboxSetupLogic)
-    const { currentTeamId, inProgress, isQuickSetup, savedState, savedStateLoading, error } = useValues(inboxSetupLogic)
+    const {
+        currentTeamId,
+        inProgress,
+        isQuickSetup,
+        savedState,
+        savedStateLoading,
+        onboardingEntry,
+        onboardingEntryLoading,
+        onboardingOrigin,
+        githubIntegrations,
+        error,
+    } = useValues(inboxSetupLogic)
+    const integrationsKey = githubIntegrations
+        .map((integration) => [integration.id, integration.installation_status].join('/'))
+        .join(',')
+    const canEnter = !!savedState && !!currentTeamId
     useEffect(() => {
-        expose()
+        if (canEnter) {
+            expose()
+        }
+    }, [canEnter, currentTeamId, integrationsKey, onboardingOrigin, expose])
+    useEffect(() => {
         captureInboxWelcomeViewed()
-    }, [currentTeamId, expose])
-    if (!savedState && !inProgress) {
+    }, [currentTeamId])
+    if (
+        !canEnter ||
+        onboardingEntry?.teamId !== currentTeamId ||
+        onboardingEntry?.origin !== onboardingOrigin ||
+        onboardingEntryLoading
+    ) {
         return (
             <div className="mx-auto w-full max-w-2xl px-6 py-8">
                 {error ? (
                     <LemonBanner type="error">
                         <span>{error}</span>
-                        <LemonButton size="small" onClick={loadSetup} loading={savedStateLoading}>
+                        <LemonButton
+                            size="small"
+                            onClick={savedState ? expose : loadSetup}
+                            loading={savedStateLoading || onboardingEntryLoading}
+                        >
                             Retry
                         </LemonButton>
                     </LemonBanner>

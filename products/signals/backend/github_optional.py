@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from django.db.models import Q
+from django.db.models import Q, QuerySet
 
 import structlog
 import posthoganalytics
@@ -22,6 +22,9 @@ logger = structlog.get_logger(__name__)
 
 GITHUB_OPTIONAL_FLAG = "self-driving-github-optional"
 GITHUB_OPTIONAL_ACTIVATION = "github_optional"
+PILOT_ACTIVATION = Q(onboarding__draft__activation_mode=GITHUB_OPTIONAL_ACTIVATION) | Q(
+    onboarding__github_optional_available=True, onboarding__draft__setup_mode="quick"
+)
 
 
 class RepositoryAccessTemporarilyUnavailable(APIException):
@@ -81,33 +84,53 @@ class ResearchAccessPolicy:
     @staticmethod
     def enabled(team_id: int) -> bool:
         team = Team.objects.select_related("parent_team").get(id=team_id)
-        return ResearchAccessPolicy.enabled_for_project(team.parent_team or team)
+        project = team.parent_team or team
+        return ResearchAccessPolicy.activated_treatments().filter(
+            Q(team_id=project.id) | Q(team__parent_team_id=project.id)
+        ).exists() or ResearchAccessPolicy.enabled_for_project(project)
+
+    @staticmethod
+    def activated_treatments() -> QuerySet[SignalTeamConfig]:
+        return SignalTeamConfig.objects.filter(
+            onboarding__githubless_onboarding_variant="test",
+            onboarding__github_optional_available=True,
+            onboarding__completed_at__isnull=False,
+        ).exclude(onboarding__completed_at=None)
 
     @staticmethod
     def enrolled(team_id: int) -> bool:
+        project = Q(team_id=team_id) | Q(team__parent_team_id=team_id)
+        if ResearchAccessPolicy.activated_treatments().filter(project).exists():
+            return True
         return SignalTeamConfig.objects.filter(
-            Q(team_id=team_id) | Q(team__parent_team_id=team_id),
-            onboarding__draft__activation_mode=GITHUB_OPTIONAL_ACTIVATION,
+            project,
+            PILOT_ACTIVATION,
             onboarding__completed_at__isnull=False,
         ).exclude(onboarding__completed_at=None).exists() and ResearchAccessPolicy.enabled(team_id)
 
     @staticmethod
     def enrolled_team_ids(*, exclude_team_ids: set[int] | None = None) -> set[int]:
+        treatments = {
+            parent_id or team_id
+            for team_id, parent_id in ResearchAccessPolicy.activated_treatments().values_list(
+                "team_id", "team__parent_team_id"
+            )
+        } - (exclude_team_ids or set())
         # Even local-only evaluation loads definitions synchronously when the SDK is cold.
         client = posthoganalytics.default_client
         if client is None or client.feature_flags is None:
-            return set()
+            return treatments
         projects = {
             parent_id or team_id
             for team_id, parent_id in SignalTeamConfig.objects.filter(
-                onboarding__draft__activation_mode=GITHUB_OPTIONAL_ACTIVATION,
+                PILOT_ACTIVATION,
                 onboarding__completed_at__isnull=False,
             )
             .exclude(onboarding__completed_at=None)
             .values_list("team_id", "team__parent_team_id")
         }
-        projects -= exclude_team_ids or set()
-        return {
+        projects -= treatments | (exclude_team_ids or set())
+        return treatments | {
             project.id
             for project in Team.objects.filter(id__in=projects).only("id", "uuid")
             if ResearchAccessPolicy.enabled_for_project(project, only_evaluate_locally=True)

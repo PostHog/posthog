@@ -16,6 +16,7 @@ export function InboxQuickSetupAction(): JSX.Element {
     const { connectGithub, activateQuickSetup, resumeQuickSetup, retry } = useActions(inboxSetupLogic)
     const {
         hasGithubIntegration,
+        onboardingEntry,
         quickSetupSkipsGithub,
         quickActivationPending,
         saving,
@@ -62,7 +63,7 @@ export function InboxQuickSetupAction(): JSX.Element {
                     connectText="Connect GitHub"
                     emphasizeConnect
                     showPersonalConnectionHelp={false}
-                    showManageButton={false}
+                    showManageButton={onboardingEntry?.state.github_repository_access === false}
                     integrationSuffix={<></>}
                     connectDescription=""
                 />

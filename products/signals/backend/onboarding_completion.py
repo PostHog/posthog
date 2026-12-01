@@ -33,9 +33,15 @@ class InboxOnboardingReconciler:
         failure: Exception | None = None
         for integration in sorted(IntegrationManager.github.oauth.list(self.team_id), key=lambda row: row.id):
             github = GitHubIntegration(integration, source="signals_onboarding", priority=Priority.NORMAL)
+            if github.installation_unavailable():
+                continue
             try:
                 repositories, _ = github.list_repositories(per_page=1)
-            except (GitHubIntegrationError, GitHubRateLimitError, EgressBudgetExhausted, RequestException) as error:
+            except GitHubIntegrationError as error:
+                if error.status_code not in (403, 404, 410):
+                    failure = failure or error
+                continue
+            except (GitHubRateLimitError, EgressBudgetExhausted, RequestException) as error:
                 failure = failure or error
                 continue
             if repositories:
