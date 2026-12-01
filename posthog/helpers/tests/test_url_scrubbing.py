@@ -1,5 +1,6 @@
 import re
 from collections import OrderedDict
+from urllib.parse import urlsplit
 
 from django.test import SimpleTestCase
 
@@ -188,18 +189,18 @@ class TestScrubUrlForLogs(SimpleTestCase):
             ),
             (
                 "bearer",
-                "https://example.com/?h=Bearer%20fake.jwt-token-0123456789",
+                "https://example.com/?h=Bearer%20fake.jwt-token",
                 "https://example.com/?h=[REDACTED]",
             ),
-            ("bearer_with_space", "Bearer fake.jwt-token-0123456789 sent", "[REDACTED] sent"),
+            ("bearer_with_space", "Bearer fake.jwt-token sent", "[REDACTED] sent"),
             (
                 "bearer_lowercase",
-                "https://example.com/?h=bearer%20fake.jwt-token-0123456789",
+                "https://example.com/?h=bearer%20fake.jwt-token",
                 "https://example.com/?h=[REDACTED]",
             ),
             (
                 "bearer_encoded_token",
-                "https://example.com/?h=Bearer%20fake%2Ejwt%2Dtoken%2D0123&x=1",
+                "https://example.com/?h=Bearer%20fake%2Ejwt%2Dtoken&x=1",
                 "https://example.com/?h=[REDACTED]&x=1",
             ),
             (
@@ -207,7 +208,7 @@ class TestScrubUrlForLogs(SimpleTestCase):
                 "https://example.com/?a=phx_fake%31secret&b=1",
                 "https://example.com/?a=[REDACTED]&b=1",
             ),
-            ("bearer_with_slash", "Bearer fake/token+0123456789= sent", "[REDACTED] sent"),
+            ("bearer_with_slash", "Bearer fake/token+x= sent", "[REDACTED] sent"),
             (
                 "secret_after_encoded_delimiter",
                 "https://example.com/?next=%2Fkeys%2Fphx_fakeSecret123",
@@ -268,7 +269,9 @@ class TestScrubUrlForLogs(SimpleTestCase):
                 "from http://example.com/?token=[REDACTED] to wss://example.com/s",
             ),
             ("secret_shape_outside_url", "key phx_fakeSecret123 rejected", "key [REDACTED] rejected"),
-            ("posthog_key_after_bearer", "Authorization: Bearer phx_fakeSecret123", "Authorization: Bearer [REDACTED]"),
+            ("posthog_key_after_bearer", "Authorization: Bearer phx_fakeSecret123", "Authorization: [REDACTED]"),
+            ("posthog_key_inside_bearer", "sent Bearer abc.phx_fakeSecret123.rest0123 ok", "sent [REDACTED] ok"),
+            ("bearer_token_with_underscore", "sent Bearer abc_def_ghi_jkl_0123 ok", "sent [REDACTED] ok"),
             (
                 "credentials_in_fragment",
                 "redirect to https://example.com/cb#access_token=fake&state=s&next=https://u:pw@example.com/x done",
@@ -278,6 +281,21 @@ class TestScrubUrlForLogs(SimpleTestCase):
                 "routed_fragment",
                 "open https://example.com/#/callback?access_token=demo now",
                 "open https://example.com/#/callback?access_token=[REDACTED] now",
+            ),
+            (
+                "credential_value_with_bracket",
+                "login https://example.com/?password=hunter2)tail done",
+                "login https://example.com/?password=[REDACTED] done",
+            ),
+            (
+                "hash_router_query",
+                "open https://example.com/#/reset?token=fake&step=2 now",
+                "open https://example.com/#/reset?token=[REDACTED]&step=2 now",
+            ),
+            (
+                "bearer_in_url_without_digit",
+                "GET https://example.com/?h=Bearer%20onlyletterstoken done",
+                "GET https://example.com/?h=[REDACTED] done",
             ),
             ("backslash_user_info", "GET https:\\\\user:pw@example.com/a failed", "GET https:\\\\example.com/a failed"),
             (
@@ -289,6 +307,7 @@ class TestScrubUrlForLogs(SimpleTestCase):
     )
     def test_scrubs_log_text(self, _name: str, text: str, expected: str) -> None:
         assert scrub_log_text(text) == expected
+        assert scrub_log_text(expected) == expected
 
     @parameterized.expand(
         [
@@ -321,6 +340,7 @@ class TestScrubUrlForLogs(SimpleTestCase):
             ("fragment_then_fields", "Read (https://example.com/help#setup),status=failed"),
             ("fragment_path_at", "https://example.com/#next=https://docs.example.com/users//alice@example.com"),
             ("fragment_login_hint", "https://example.com/cb#next=https://app.example.com&login_hint=user@example.org"),
+            ("file_url_in_fragment", "See https://example.com/ci#file:///build@cache/report.log for details"),
             ("non_url_schemes", "mailto:someone@example.com and file:///build@cache/report.log"),
             ("unicode_and_emoji", "🦔 café 日本語 https://example.com/日本?q=café"),
             ("empty", ""),
@@ -336,11 +356,12 @@ class TestScrubUrlForLogs(SimpleTestCase):
     def test_log_event_scrubs_keys_and_values_of_nested_mappings(self) -> None:
         url = "https://user:pw@example.com/a?api_key=abc"
         scrubbed = "https://example.com/a?api_key=[REDACTED]"
-        event = {"event": url, "request": OrderedDict({url: [url]}), "count": 3}
+        event = {"event": url, "request": OrderedDict({url: [url]}), "target": urlsplit(url), "count": 3}
 
         assert scrub_log_event(None, "info", event) == {
             "event": scrubbed,
             "request": {scrubbed: [scrubbed]},
+            "target": scrubbed,
             "count": 3,
         }
 

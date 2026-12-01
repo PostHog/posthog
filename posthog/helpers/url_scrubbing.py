@@ -1,7 +1,7 @@
 import re
-from collections.abc import MutableMapping
+from collections.abc import Callable, MutableMapping
 from typing import Any
-from urllib.parse import unquote_plus
+from urllib.parse import ParseResult, SplitResult, unquote_plus
 
 REDACTED = "[REDACTED]"
 
@@ -78,15 +78,15 @@ _URL_IN_TEXT = re.compile(r"\b[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2}[^\s'\"<>`]+"
 
 
 def scrub_url_for_logs(value: object) -> str:
-    return _scrub_url(_as_text(value), keep_fragment=False)
+    return _scrub_url(_as_text(value), in_text=False)
 
 
 def scrub_log_text(text: str) -> str:
     if not isinstance(text, str):
         return text  # type: ignore[unreachable]
     if ":/" in text or ":\\" in text:
-        text = _URL_IN_TEXT.sub(lambda url: _scrub_url(url[0], keep_fragment=True), text)
-    return _redact_secret_shapes(text)
+        text = _URL_IN_TEXT.sub(lambda url: _scrub_url(url[0], in_text=True), text)
+    return _redact_secret_shapes(text, _looks_like_token)
 
 
 def scrub_log_event(
@@ -116,6 +116,8 @@ def _scrub_log_value(value: object, depth: int) -> object:
         return scrub_log_text(value)
     if isinstance(value, _JSON_SCALARS):
         return value
+    if isinstance(value, ParseResult | SplitResult):
+        return scrub_log_text(value.geturl())
     if depth > 0 and isinstance(value, dict):
         return {_scrub_log_value(key, 0): _scrub_log_value(item, depth - 1) for key, item in value.items()}
     if depth > 0 and isinstance(value, list):
@@ -130,23 +132,28 @@ def _scrub_log_value(value: object, depth: int) -> object:
     return value if scrubbed == text else scrubbed
 
 
-def _scrub_url(text: str, keep_fragment: bool) -> str:
+def _scrub_url(text: str, in_text: bool) -> str:
     before_fragment, hash_sign, fragment = _strip_user_info(text).partition("#")
     head, separator, query = before_fragment.partition("?")
     scrubbed = head + separator + _redact_credential_params(query)
-    if keep_fragment and hash_sign:
+    if in_text and hash_sign:
         scrubbed += hash_sign + _redact_credential_params(fragment)
-    return _redact_secret_shapes(scrubbed)
+    return _redact_secret_shapes(scrubbed, _any_token)
 
 
-def _redact_secret_shapes(text: str) -> str:
-    text = _SECRET_SHAPES.sub(REDACTED, text)
-    return _BEARER_TOKEN.sub(_redact_bearer, text) if "bearer" in text.lower() else text
+def _redact_secret_shapes(text: str, is_token: Callable[[str], bool]) -> str:
+    # Bearer goes first, so a key shape inside a bearer token cannot end the match early.
+    if "bearer" in text.lower():
+        text = _BEARER_TOKEN.sub(lambda match: REDACTED if is_token(match[1]) else match[0], text)
+    return _SECRET_SHAPES.sub(REDACTED, text)
 
 
-def _redact_bearer(match: re.Match[str]) -> str:
-    token = match[1]
-    return REDACTED if len(token) >= 16 and _DIGIT.search(token) else match[0]
+def _any_token(_token: str) -> bool:
+    return True
+
+
+def _looks_like_token(token: str) -> bool:
+    return len(token) >= 16 and _DIGIT.search(token) is not None
 
 
 def _as_text(value: object) -> str:
