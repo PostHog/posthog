@@ -241,6 +241,29 @@ class TestWorkflowSlackTeamMemberMessagesAPI(APIBaseTest):
         self.assertEqual(first.status_code, status.HTTP_409_CONFLICT)
         self.assertEqual(self._sent_to(), ["U-by-email"])
 
+    def test_a_refused_send_keeps_the_marker_of_a_request_that_took_over_its_key(self) -> None:
+        takeover: list[Any] = []
+        marker_lost = False
+
+        def post(**kwargs: Any) -> dict:
+            nonlocal marker_lost
+            if not marker_lost:
+                marker_lost = True
+                get_client().flushall()
+                takeover.append(self._post())
+                raise _slack_error("channel_not_found")
+            raise _slack_error("internal_error")
+
+        self.slack_client.chat_postMessage.side_effect = post
+
+        refused = self._post()
+        retry = self._post()
+
+        self.assertIn("did not confirm", takeover[0].json()["detail"])
+        self.assertIn("channel_not_found", refused.json()["detail"])
+        self.assertIn("did not confirm", retry.json()["detail"])
+        self.assertEqual(self.slack_client.chat_postMessage.call_count, 2)
+
     def test_blank_recipient_skips_the_step(self) -> None:
         response = self._post(recipient="  ")
 
@@ -312,6 +335,13 @@ class TestWorkflowSlackTeamMemberMessagesAPI(APIBaseTest):
                 2,
             ),
             ("access_denied_so_retry_sends", _slack_error("access_denied"), "access_denied", 200, 2),
+            (
+                "workspace_message_limit_so_retry_sends",
+                _slack_error("message_limit_exceeded"),
+                "message_limit_exceeded",
+                200,
+                2,
+            ),
             (
                 "app_access_restricted_so_retry_sends",
                 _slack_error("app_access_restricted"),

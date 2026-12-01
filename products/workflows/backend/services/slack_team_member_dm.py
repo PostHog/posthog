@@ -72,6 +72,7 @@ _REFUSED_SEND_ERRORS = frozenset(
         "invalid_blocks",
         "invalid_blocks_format",
         "is_archived",
+        "message_limit_exceeded",
         "messages_tab_disabled",
         "missing_scope",
         "msg_too_long",
@@ -107,7 +108,8 @@ def send_team_member_slack_dm(
 
     client = get_client()
     key = f"workflows:slack_dm_team_member:v1:{hashlib.sha256(f'{team.id}:{idempotency_key}'.encode()).hexdigest()}"
-    lease = f"{_IN_FLIGHT_PREFIX}{uuid.uuid4()}"
+    attempt = uuid.uuid4()
+    lease = f"{_IN_FLIGHT_PREFIX}{attempt}"
     if not client.set(key, lease, nx=True, ex=_IN_FLIGHT_TTL_SECONDS):
         return _replay(_decode(client.get(key)))
 
@@ -118,7 +120,7 @@ def send_team_member_slack_dm(
         _swap(client, key, lease, None)
         raise
 
-    unconfirmed = f"{_UNCONFIRMED_PREFIX}{slack_user_id}"
+    unconfirmed = f"{_UNCONFIRMED_PREFIX}{attempt}:{slack_user_id}"
     if not _swap(client, key, lease, unconfirmed, ex=_SENT_TTL_SECONDS):
         raise TeamMemberSlackDmInFlight()
     try:
