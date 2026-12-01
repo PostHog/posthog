@@ -19,6 +19,7 @@ import type { NotebookAppReleaseApi } from '../generated/api.schemas'
 import { WidgetFrameSessionContext } from '../NotebookNodeGeneratedWidget/widgetFrameSession'
 import { appSourceCells } from './notebookAppLayout'
 import { resolveAppSelection } from './notebookAppSelection'
+import { notebookAppSubmissionLogic } from './notebookAppSubmissionLogic'
 import { NotebookAppTableCanvas } from './NotebookAppTableCanvas'
 import { notebookAppViewerLogic, type ViewerProps } from './notebookAppViewerLogic'
 import { PublishedNotebookAppControls } from './PublishedNotebookAppControls'
@@ -66,9 +67,21 @@ function AppSession({
     initialTab?: unknown
 }): JSX.Element {
     const { shortId, sessionId } = viewer
+    const submissionSession = sessionId + '-' + release.revision
+    const submissions = notebookAppSubmissionLogic({ sessionId: submissionSession })
+    const { drafts } = useValues(submissions)
+    const submitting = Object.values(drafts).some((draft) => draft.sending)
     const { layout } = release
     const logic = notebookAppViewerLogic(viewer)
-    const { variables, chartFilterVariables, results, publishedResults, refreshFailed: error } = useValues(logic)
+    const {
+        variables,
+        chartFilterVariables,
+        results,
+        publishedResults,
+        dirty,
+        resultsLoading,
+        refreshFailed: error,
+    } = useValues(logic)
     const { changeInput, changeInputs } = useActions(logic)
     const cells = useMemo(() => appSourceCells(release.markdown), [release.markdown])
     const [activeTab, setActiveTab] = useState(
@@ -79,7 +92,10 @@ function AppSession({
         chartFilterVariables.map((v) => [
             v.name,
             (value: unknown) => {
-                if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
+                if (
+                    !submitting &&
+                    (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean')
+                ) {
                     changeInput(v.name, v.type === 'list' ? [String(value)] : value)
                 }
             },
@@ -93,7 +109,13 @@ function AppSession({
         >
             <h1>{layout.title || release.title || 'Untitled app'}</h1>
             {layout.description && <p>{layout.description}</p>}
-            <PublishedNotebookAppControls viewer={viewer} release={release} cells={cells} activeTab={activeTab} />
+            <PublishedNotebookAppControls
+                viewer={viewer}
+                release={release}
+                cells={cells}
+                activeTab={activeTab}
+                submitting={submitting}
+            />
             {results?.variables.some(
                 (variable) =>
                     !objectsEqual(variable.value, release.variables.find((v) => v.name === variable.name)?.value)
@@ -134,7 +156,7 @@ function AppSession({
                     variables={variables}
                     editing={false}
                     selectedId={null}
-                    canInteract
+                    canInteract={!submitting}
                     onInput={changeInputs}
                     renderOutput={(cell, block) => {
                         if (cell.type !== 'component' || cell.tagName !== 'SQLV2') {
@@ -148,7 +170,12 @@ function AppSession({
                             const sequence = ++selectionSequence.current
                             try {
                                 const input = await resolveAppSelection(selection, row, variables)
-                                if (!input || sequence !== selectionSequence.current || !logic.isMounted()) {
+                                if (
+                                    !input ||
+                                    sequence !== selectionSequence.current ||
+                                    !logic.isMounted() ||
+                                    Object.values(submissions.values.drafts).some((draft) => draft.sending)
+                                ) {
                                     return
                                 }
                                 changeInput(input.name, input.value)
@@ -173,6 +200,10 @@ function AppSession({
                         }
                         return (
                             <PublishedNotebookQuery
+                                block={block}
+                                submissionSession={submissionSession}
+                                project={viewer.project}
+                                pendingInputs={dirty || resultsLoading || error}
                                 cell={cell}
                                 sessionId={sessionId}
                                 draft={!!viewer.draft}
@@ -180,7 +211,7 @@ function AppSession({
                                 pinned={publishedResults[cell.id]}
                                 chartInputFilters={chartInputFilters}
                                 selectionColumn={selection?.column}
-                                onSelectResultRow={selection ? select : undefined}
+                                onSelectResultRow={selection && !submitting ? select : undefined}
                             />
                         )
                     }}

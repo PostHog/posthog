@@ -1,7 +1,10 @@
+import { Suspense } from 'react'
+
 import { LemonBanner, Spinner } from '@posthog/lemon-ui'
 
 import type { NotebookComponentBlockNode, NotebookComponentProps } from 'lib/components/MarkdownNotebook/types'
 import { lemonToast } from 'lib/lemon-ui/LemonToast'
+import { lazyWithRetry } from 'lib/utils/retryImport'
 import { getSqlV2PropsFromQueryProp } from 'scenes/notebooks/Notebook/markdownNotebookV2'
 
 import { getBreakdownValueKey } from '~/queries/nodes/DataVisualization/Components/seriesBreakdownLogic'
@@ -11,8 +14,13 @@ import { DataVisualizationNode, HogQLQueryResponse, NodeKind } from '~/queries/s
 import type { QueryContext } from '~/queries/types'
 import { ChartDisplayType } from '~/types'
 
+import type { NotebookAppBlockApi } from '../generated/api.schemas'
 import { type PublishedRunResult, type SavedRows, savedQueryResult } from './notebookAppPublishedResults'
 import type { ViewerOutput } from './notebookAppViewerLogic'
+
+const NotebookAppSubmission = lazyWithRetry(() =>
+    import('./NotebookAppSubmission').then(({ NotebookAppSubmission }) => ({ default: NotebookAppSubmission }))
+)
 
 function publishedVisualization(
     attributes: NotebookComponentProps,
@@ -89,6 +97,10 @@ function publishedQueryHeight(
 
 export function PublishedNotebookQuery({
     cell,
+    block,
+    submissionSession,
+    project,
+    pendingInputs,
     current,
     pinned,
     sessionId,
@@ -98,6 +110,10 @@ export function PublishedNotebookQuery({
     onSelectResultRow,
 }: {
     cell: NotebookComponentBlockNode
+    block: NotebookAppBlockApi
+    submissionSession: string
+    project: string
+    pendingInputs: boolean
     current?: ViewerOutput
     pinned?: PublishedRunResult
     sessionId: string
@@ -124,12 +140,32 @@ export function PublishedNotebookQuery({
         )
     }
     const { result, rows } = output
+    const key = sessionId + '-' + cell.id + '-' + (current?.generation ?? 'published')
+    if (!draft && block.submit_action) {
+        return (
+            <>
+                <Suspense fallback={<Spinner />}>
+                    <NotebookAppSubmission
+                        key={key}
+                        sessionId={submissionSession}
+                        draftKey={JSON.stringify([block.id, cell.id, current?.generation ?? 'published'])}
+                        action={block.submit_action}
+                        workflowId={block.workflow_id}
+                        project={project}
+                        columns={(result.columns ?? []).map(String)}
+                        rows={result.results}
+                        pendingInputs={pendingInputs}
+                    />
+                </Suspense>
+                {!current && <small className="text-secondary">{rowSummary(rows, result.results.length, draft)}</small>}
+            </>
+        )
+    }
     const viz = publishedVisualization(
         rows === 'partial' ? { ...attributes, outputTab: 'results' } : attributes,
         result,
         current?.query
     )
-    const key = sessionId + '-' + cell.id + '-' + (current?.generation ?? 'published')
     const height = publishedQueryHeight(viz.display, attributes.height)
     const filters: QueryContext['chartInputFilters'] =
         selectionColumn && onSelectResultRow

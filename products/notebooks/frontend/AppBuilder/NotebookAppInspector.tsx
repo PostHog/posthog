@@ -1,10 +1,17 @@
-import { Fragment } from 'react'
+import { Fragment, useState } from 'react'
 
 import { LemonButton, LemonCheckbox, LemonInput, LemonSelect, LemonTextArea } from '@posthog/lemon-ui'
 
+import { ApiConfig } from 'lib/api'
 import type { NotebookBlockNode } from 'lib/components/MarkdownNotebook/types'
 import { LemonLabel } from 'lib/lemon-ui/LemonLabel'
+import {
+    MarkdownNotebookEntityListPicker,
+    type MarkdownNotebookEntityListPickerItem,
+} from 'scenes/notebooks/Notebook/MarkdownNotebookEntityListPicker'
 import type { NotebookVariable } from 'scenes/notebooks/Notebook/notebookVariables'
+
+import { hogFlowsList } from 'products/workflows/frontend/generated/api'
 
 import type { NotebookAppBlockApi, NotebookAppLayoutApi } from '../generated/api.schemas'
 import { NotebookAppBindingSettings } from './NotebookAppBindingSettings'
@@ -36,8 +43,8 @@ export function NotebookAppInspector({
     onClose: () => void
     onSource: (id: string) => void
 }): JSX.Element {
-    const source = cells.find((cell) => cell.id === block?.node_id)
     const variableType = variables.find((variable) => variable.name === block?.variable)?.type
+    const source = cells.find((cell) => cell.id === block?.node_id)
     return (
         <aside
             className="NotebookAppBuilder__inspector border rounded bg-surface-primary p-3 flex flex-col gap-3"
@@ -125,7 +132,9 @@ export function NotebookAppInspector({
                                             (cell.type === 'component' && !!cell.props.nodeId)
                                     )
                                     .map((cell) => ({ value: cell.id, label: appCellTitle(cell) }))}
-                                onChange={(node_id) => onBlock(block.id, { node_id })}
+                                onChange={(node_id) =>
+                                    onBlock(block.id, { node_id, submit_action: undefined, workflow_id: undefined })
+                                }
                             />
                             <LemonLabel>Display</LemonLabel>
                             <LemonSelect
@@ -136,17 +145,27 @@ export function NotebookAppInspector({
                                     { value: 'source', label: 'Source' },
                                     { value: 'both', label: 'Source and output' },
                                 ]}
-                                onChange={(display) => onBlock(block.id, { display })}
+                                onChange={(display) =>
+                                    onBlock(
+                                        block.id,
+                                        display === 'source'
+                                            ? { display, submit_action: undefined, workflow_id: undefined }
+                                            : { display }
+                                    )
+                                }
                             />
                             {source?.type === 'component' &&
                                 source.tagName === 'SQLV2' &&
                                 block.display !== 'source' && (
-                                    <NotebookAppBindingSettings
-                                        cell={source}
-                                        block={block}
-                                        layout={layout}
-                                        onChange={(selection) => onBlock(block.id, { selection })}
-                                    />
+                                    <>
+                                        <NotebookAppBindingSettings
+                                            cell={source}
+                                            block={block}
+                                            layout={layout}
+                                            onChange={(selection) => onBlock(block.id, { selection })}
+                                        />
+                                        <RowActionSettings block={block} onBlock={onBlock} />
+                                    </>
                                 )}
                             <LemonButton size="small" type="secondary" onClick={() => onSource(block.node_id || '')}>
                                 Open source cell
@@ -258,5 +277,81 @@ export function NotebookAppInspector({
                 </>
             )}
         </aside>
+    )
+}
+
+async function loadRunnableWorkflows(): Promise<MarkdownNotebookEntityListPickerItem[]> {
+    const project = String(ApiConfig.getCurrentTeamId())
+    const pages = await Promise.all(
+        ['manual', 'schedule'].map((type) =>
+            hogFlowsList(project, { limit: 100, status: 'active', trigger: JSON.stringify({ type }) })
+        )
+    )
+    return pages.flatMap((page) =>
+        page.results.map(({ id, name, description }) => ({ id, name: name || id, description }))
+    )
+}
+
+function RowActionSettings({
+    block,
+    onBlock,
+}: {
+    block: NotebookAppBlockApi
+    onBlock: (id: string, patch: Partial<NotebookAppBlockApi>) => void
+}): JSX.Element | null {
+    const [workflowPickerBlock, setWorkflowPickerBlock] = useState<string | null>(null)
+    return (
+        <>
+            <LemonLabel>Row action</LemonLabel>
+            <LemonSelect
+                fullWidth
+                value={block.submit_action ?? 'none'}
+                options={[
+                    { value: 'none', label: 'None' },
+                    { value: 'create_cohort', label: 'Create a cohort' },
+                    { value: 'run_workflow', label: 'Run a workflow' },
+                ]}
+                onChange={(value) => {
+                    if (value === 'run_workflow') {
+                        setWorkflowPickerBlock(block.id)
+                    } else {
+                        onBlock(block.id, {
+                            submit_action: value === 'none' ? undefined : value,
+                            workflow_id: undefined,
+                        })
+                    }
+                }}
+            />
+            {workflowPickerBlock === block.id && (
+                <MarkdownNotebookEntityListPicker
+                    isOpen
+                    title="Select a workflow"
+                    searchPlaceholder="Search workflows"
+                    loadItems={loadRunnableWorkflows}
+                    onClose={() => setWorkflowPickerBlock(null)}
+                    onSelect={({ id }) => {
+                        onBlock(block.id, {
+                            submit_action: 'run_workflow',
+                            workflow_id: String(id),
+                        })
+                        setWorkflowPickerBlock(null)
+                    }}
+                />
+            )}
+            {block.submit_action === 'create_cohort' && (
+                <p className="text-xs text-secondary">Return person UUIDs in a column named person_id.</p>
+            )}
+            {block.submit_action === 'run_workflow' && (
+                <>
+                    <LemonButton type="secondary" size="small" onClick={() => setWorkflowPickerBlock(block.id)}>
+                        Change workflow
+                    </LemonButton>
+                    <p className="text-xs text-secondary">
+                        Choose an active manual or scheduled workflow. It receives the selected records in the rows
+                        variable.
+                    </p>
+                </>
+            )}
+        </>
     )
 }
