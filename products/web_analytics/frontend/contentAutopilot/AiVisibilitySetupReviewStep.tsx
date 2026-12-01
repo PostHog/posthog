@@ -1,6 +1,6 @@
 import { useActions, useValues } from 'kea'
 
-import { IconPlus } from '@posthog/icons'
+import { IconInfo, IconPlus } from '@posthog/icons'
 import {
     Button,
     Heading,
@@ -12,12 +12,16 @@ import {
     Skeleton,
     Switch,
     Text,
+    Tooltip,
+    TooltipContent,
+    TooltipTrigger,
 } from '@posthog/quill'
 
 import type { CheckFrequencyEnumApi } from 'products/web_analytics/frontend/generated/api.schemas'
 
 import { AiVisibilityBanner } from './AiVisibilityBanner'
 import { AiVisibilitySetupCostPanel } from './AiVisibilitySetupCostPanel'
+import { AiVisibilitySetupKeywordAddForm } from './AiVisibilitySetupKeywordAddForm'
 import { aiVisibilitySetupReviewLogic } from './aiVisibilitySetupReviewLogic'
 import { AiVisibilitySetupRunPanel } from './AiVisibilitySetupRunPanel'
 import { AiVisibilitySetupWizardFooter } from './AiVisibilitySetupWizardFooter'
@@ -26,14 +30,17 @@ import { contentAutopilotSetupLogic } from './contentAutopilotSetupLogic'
 import { FREQUENCY_OPTIONS, frequencyLabel } from './engineFrequency'
 import { engineLabel } from './utils'
 
-const SectionHeading = ({ title, detail }: { title: string; detail: string }): JSX.Element => (
-    <div>
+const SectionHeading = ({ title, info }: { title: string; info: string }): JSX.Element => (
+    <div className="flex items-center gap-1">
         <Heading size="sm" render={<h4 className="m-0" />}>
             {title}
         </Heading>
-        <Text size="xs" variant="muted" render={<p className="m-0" />}>
-            {detail}
-        </Text>
+        <Tooltip>
+            <TooltipTrigger delay={0} render={<Button size="icon-xs" aria-label={`About ${title.toLowerCase()}`} />}>
+                <IconInfo />
+            </TooltipTrigger>
+            <TooltipContent className="max-w-80">{info}</TooltipContent>
+        </Tooltip>
     </div>
 )
 
@@ -82,7 +89,7 @@ export const AiVisibilitySetupReviewStep = ({ onStartAgain }: { onStartAgain: ()
                     <section className="flex flex-col gap-2" data-attr="ai-visibility-setup-review-engines">
                         <SectionHeading
                             title="Engines"
-                            detail="More engines, and how many web searches each one runs per answer, are in settings."
+                            info="More engines, and how many web searches each one runs per answer, are in settings."
                         />
                         <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                             {engines.map((setting) => (
@@ -151,7 +158,7 @@ export const AiVisibilitySetupReviewStep = ({ onStartAgain }: { onStartAgain: ()
                                         ? `Prompts: ${activePromptCount} of ${prompts.length} on`
                                         : 'Prompts'
                                 }
-                                detail="The questions the engines answer. Turn one off to stop checking it."
+                                info="The questions the engines answer. Turn one off to stop checking it."
                             />
                             <Button
                                 variant="outline"
@@ -208,30 +215,35 @@ export const AiVisibilitySetupReviewStep = ({ onStartAgain }: { onStartAgain: ()
                             title={
                                 keywordRows.length ? `Keywords: ${keywordsOn} of ${keywordRows.length} on` : 'Keywords'
                             }
-                            detail="Words and phrases counted in the prompts, the engines' searches and their answers. They don't add checks."
+                            info="How often AI answers bring up these keywords. The Keywords tab shows them next to your Google search numbers. Keywords don't add checks."
                         />
                         {loadedKeywords ? (
                             keywordRows.length > 0 ? (
-                                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
-                                    {keywordRows.map((row) => (
-                                        <div key={row.keyword} className="rounded-md border px-3 py-2">
-                                            <Switch
-                                                checked={row.id !== null}
-                                                onCheckedChange={(on) => toggleKeyword(row, on)}
-                                                disabledReason={keywordsUpdating[row.keyword] ? 'Saving…' : undefined}
-                                                data-attr="ai-visibility-setup-review-keyword"
-                                            >
-                                                {row.keyword}
-                                            </Switch>
-                                        </div>
-                                    ))}
-                                </div>
-                            ) : (
+                                <>
+                                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                                        {keywordRows.map((row) => (
+                                            <div key={row.keyword} className="rounded-md border px-3 py-2">
+                                                <Switch
+                                                    checked={row.id !== null}
+                                                    onCheckedChange={(on) => toggleKeyword(row, on)}
+                                                    disabledReason={
+                                                        keywordsUpdating[row.keyword] ? 'Saving…' : undefined
+                                                    }
+                                                    data-attr="ai-visibility-setup-review-keyword"
+                                                >
+                                                    {row.keyword}
+                                                </Switch>
+                                            </div>
+                                        ))}
+                                    </div>
+                                    <AiVisibilitySetupKeywordAddForm />
+                                </>
+                            ) : pickingKeywords ? (
                                 <Text size="sm" variant="muted" render={<p className="m-0" />}>
-                                    {pickingKeywords
-                                        ? 'PostHog picks keywords after the prompts. They show here once saved.'
-                                        : 'No keywords yet. You can add them on the Keywords tab.'}
+                                    PostHog picks keywords after the prompts. They show here once saved.
                                 </Text>
+                            ) : (
+                                <AiVisibilitySetupKeywordAddForm />
                             )
                         ) : keywordsFailed ? (
                             <AiVisibilityBanner type="error" action={{ children: 'Try again', onClick: loadKeywords }}>
