@@ -10,7 +10,7 @@
             "type": "object"
         },
         "configuration": {
-            "description": "Full function configuration to test. Omit when use_draft is true.",
+            "description": "Function configuration to test. Omit it to test the saved function, or set use_draft to test its staged draft.",
             "properties": {
                 "_create_in_folder": {
                     "type": "string"
