@@ -9,12 +9,26 @@ import { MCP_INTENT_PROMPT_FLAG } from '@/hono/intent-prompt'
 import { MCP_INTERVIEW_RECRUITMENT_FLAG } from '@/hono/interview-recruitment'
 import { RequestStateResolver } from '@/hono/request-state-resolver'
 import * as constants from '@/lib/constants'
-import { getPostHogClient } from '@/lib/posthog'
 import { hash } from '@/lib/utils'
 import type { SessionScopedState, State } from '@/tools/types'
 
 import { contextMillHandler, handlers } from '../workers/fixtures/handlers'
 import { makeRedisRateLimitStubs } from './helpers/redis-rate-limit-stubs'
+
+const FLAGS_HOST = 'https://flags.posthog.invalid'
+const flagsAnswer: { enabled: ((key: string) => boolean) | undefined } = { enabled: undefined }
+
+vi.mock('@/lib/posthog/client', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@/lib/posthog/client')>()
+    const { PostHogMCP } = await import('@posthog/mcp-analytics')
+    const client = new PostHogMCP('phc_test', {
+        host: 'https://flags.posthog.invalid',
+        flushAt: 1,
+        flushInterval: 0,
+        disableCompression: true,
+    })
+    return { ...actual, getPostHogClient: () => client }
+})
 
 const PINNED_PROJECT = '1'
 const PINNED_ORG = '019d85ef-7e7d-0000-090c-f2f598b3949b'
@@ -37,6 +51,28 @@ function recordApiPath(request: StrictRequest<DefaultBodyType>): void {
 }
 
 const mswServer = setupServer(
+    http.post(`${FLAGS_HOST}/flags/`, async ({ request }) => {
+        const { flag_keys_to_evaluate: keys = [] } = (await request.json()) as { flag_keys_to_evaluate?: string[] }
+        const enabled = flagsAnswer.enabled
+        return HttpResponse.json({
+            flags: enabled
+                ? Object.fromEntries(
+                      keys.map((key) => [
+                          key,
+                          {
+                              key,
+                              enabled: enabled(key),
+                              reason: { code: 'condition_match' },
+                              metadata: { id: 1, version: 1 },
+                          },
+                      ])
+                  )
+                : {},
+            errorsWhileComputingFlags: false,
+            requestId: 'flags-request',
+        })
+    }),
+    http.post(`${FLAGS_HOST}/*`, () => HttpResponse.json({ status: 1 })),
     http.get('*/api/projects/:projectId/integrations/', () => HttpResponse.json({ results: [] })),
     http.get('*/api/projects/:projectId/', ({ params }) =>
         params.projectId === MISSING_PROJECT
@@ -60,6 +96,19 @@ const mswServer = setupServer(
         recordApiPath(request)
         return HttpResponse.json({})
     }),
+    // Tool calls also read these in the background, and no test here depends on the answer.
+    // A 404 fails each read at once. An unanswered read goes to the real network instead,
+    // where it fails and retries with backoff on every call.
+    ...[
+        'signals/inbox_status',
+        'data_catalog/metric_availability',
+        'business_knowledge/sources/availability',
+        'releases/flag_suggestions',
+    ].map((path) =>
+        http.get(`*/api/projects/:projectId/${path}/`, () =>
+            HttpResponse.json({ detail: 'Not found.' }, { status: 404 })
+        )
+    ),
     ...handlers,
     contextMillHandler
 )
@@ -117,9 +166,16 @@ type CallOptions = {
     sessionId?: string
     conversationId?: string
     mode?: 'tools' | 'cli'
+    userAgent?: string
+    meta?: Record<string, unknown>
 }
 
-function requestHeaders({ token = 'phx_default', sessionId, mode = 'tools' }: CallOptions): Record<string, string> {
+function requestHeaders({
+    token = 'phx_default',
+    sessionId,
+    mode = 'tools',
+    userAgent,
+}: CallOptions): Record<string, string> {
     return {
         Authorization: `Bearer ${token}`,
         'Content-Type': 'application/json',
@@ -127,6 +183,7 @@ function requestHeaders({ token = 'phx_default', sessionId, mode = 'tools' }: Ca
         'x-posthog-mcp-mode': mode,
         'x-posthog-flag-overrides': JSON.stringify({ 'organization-billing-api': true }),
         ...(sessionId ? { 'mcp-session-id': sessionId } : {}),
+        ...(userAgent ? { 'User-Agent': userAgent } : {}),
     }
 }
 
@@ -161,7 +218,7 @@ type ToolCallResponse = {
 async function postToolCall(
     name: string,
     args: Record<string, unknown>,
-    { query = `?project_id=${PINNED_PROJECT}`, conversationId, ...options }: CallOptions = {}
+    { query = `?project_id=${PINNED_PROJECT}`, conversationId, meta, ...options }: CallOptions = {}
 ): Promise<ToolCallResponse> {
     const response = await app.request(`/mcp${query}`, {
         method: 'POST',
@@ -170,7 +227,11 @@ async function postToolCall(
             jsonrpc: '2.0',
             id: 1,
             method: 'tools/call',
-            params: { name, arguments: conversationId ? { ...args, conversation_id: conversationId } : args },
+            params: {
+                name,
+                arguments: conversationId ? { ...args, conversation_id: conversationId } : args,
+                ...(meta ? { _meta: meta } : {}),
+            },
         }),
     })
     const raw = await response.text()
@@ -615,17 +676,7 @@ describe('pinned project with switch-project (Hono)', () => {
             }
             mswServer.events.on('request:start', record)
             const localApi = vi.spyOn(constants, 'isLocalApi').mockReturnValue(false)
-            const flags = vi
-                .spyOn(getPostHogClient(), 'getAllFlagsAndPayloads')
-                .mockImplementation(async (_distinctId, options) => ({
-                    featureFlags: Object.fromEntries(
-                        (options?.flagKeys ?? []).map((key) => [
-                            key,
-                            key !== MCP_INTERVIEW_RECRUITMENT_FLAG && key !== MCP_INTENT_PROMPT_FLAG,
-                        ])
-                    ),
-                    featureFlagPayloads: {},
-                }))
+            flagsAnswer.enabled = (key) => key !== MCP_INTERVIEW_RECRUITMENT_FLAG && key !== MCP_INTENT_PROMPT_FLAG
             try {
                 const results = await postBatch(
                     Array.from({ length: 100 }, (_, index) => ({
@@ -641,7 +692,7 @@ describe('pinned project with switch-project (Hono)', () => {
                 expect(results.map(({ result }) => Boolean(result?.isError))).toEqual(Array(100).fill(false))
                 expect(counts.get('/api/personal_api_keys/@current')).toBe(1)
                 expect(counts.get('/api/users/@me/')).toBe(1)
-                expect(flags).toHaveBeenCalledTimes(new Set(projects).size)
+                expect(counts.get('/flags/')).toBe(new Set(projects).size)
                 expect(counts.get(`/api/organizations/${OTHER_ORG}/projects/`) ?? 0).toBe(scopedOrg ? 1 : 0)
                 for (const project of new Set(projects)) {
                     const org = project === OTHER_PROJECT ? OTHER_ORG : PINNED_ORG
@@ -655,7 +706,7 @@ describe('pinned project with switch-project (Hono)', () => {
                 )
             } finally {
                 mswServer.events.removeListener('request:start', record)
-                flags.mockRestore()
+                flagsAnswer.enabled = undefined
                 localApi.mockRestore()
             }
         }
@@ -678,6 +729,24 @@ describe('pinned project with switch-project (Hono)', () => {
             org: PINNED_ORG,
         })
         expect(await targets(conversation)).toEqual({ project: OTHER_PROJECT, org: OTHER_ORG })
+    })
+
+    it('keeps a switch for a client that names its conversation only in `_meta`', async () => {
+        const claude = (id: string, conversationId?: string): CallOptions => ({
+            token: 'phx_client_conversation',
+            query: '',
+            userAgent: 'Claude-User',
+            meta: { 'com.anthropic/session': id },
+            conversationId,
+        })
+        const switched = await postToolCall('switch-project', { projectId: Number(OTHER_PROJECT) }, claude('chat-1'))
+        expect(switched.result?.isError).toBeFalsy()
+        expect(mintedConversationId(switched)).toBeUndefined()
+
+        expect(await targets(claude('chat-1'))).toEqual({ project: OTHER_PROJECT, org: OTHER_ORG })
+        // The agent echoes a handle on only some calls, so the client's id keys the selection.
+        expect(await targets(claude('chat-1', CONVERSATION_A))).toEqual({ project: OTHER_PROJECT, org: OTHER_ORG })
+        expect(await targets(claude('chat-2'))).toEqual({ project: PINNED_PROJECT, org: PINNED_ORG })
     })
 
     it.each([undefined, CONVERSATION_A])(

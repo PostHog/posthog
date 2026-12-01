@@ -35,11 +35,12 @@ from posthog.slack.formatting import escape_slack_mrkdwn
 from posthog.templatetags.posthog_assets import absolute_asset_url
 from posthog.user_permissions import UserPermissions
 
-from products.slack_app.backend.analytics import capture_slack_event
+from products.slack_app.backend.analytics import capture_setting_changed, capture_slack_event
 from products.slack_app.backend.feature_flags import (
     is_slack_app_byos_enabled,
     is_slack_app_link_search_scopes_enabled,
     is_slack_app_oauth_enabled,
+    is_slack_app_web_settings_enabled,
 )
 from products.slack_app.backend.logic.daily_focus import (
     DailyFocusAccess,
@@ -51,6 +52,7 @@ from products.slack_app.backend.logic.daily_focus import (
     set_daily_focus_time,
     turn_off_daily_focus,
     turn_on_daily_focus,
+    turn_on_daily_focus_by_default,
 )
 from products.slack_app.backend.logic.feature_tips.features import SlackFeature
 from products.slack_app.backend.logic.feature_tips.state import get_state, record_feature_used, set_tips_enabled
@@ -502,6 +504,7 @@ def render_home_view(
     has_project_access: bool = True,
     account_settings_url: str | None = None,
     interview_invite: dict | None = None,
+    web_settings_url: str | None = None,
 ) -> dict:
     """Render the Block Kit payload for `views.publish` on the App Home tab."""
 
@@ -538,6 +541,9 @@ def render_home_view(
     accounts = _linked_accounts_section_blocks(account_state, github_state, own_plan)
     if accounts:
         blocks.extend([{"type": "divider"}, *accounts])
+
+    if web_settings_url:
+        blocks.extend([{"type": "divider"}, _web_settings_block(web_settings_url)])
 
     if is_admin:
         blocks.extend(_workspace_blocks(project_state, channel_welcome_mode, stats_state))
@@ -587,6 +593,24 @@ def _workspace_blocks(
     if stats_state is not None:
         blocks.extend([{"type": "divider"}, *_stats_section_blocks(stats_state)])
     return blocks
+
+
+def _web_settings_block(url: str) -> dict:
+    return {
+        "type": "section",
+        "text": {
+            "type": "mrkdwn",
+            "text": "*More settings in PostHog*\nSettings for each channel, emoji reactions and more.",
+        },
+        "accessory": {"type": "button", "url": url, "text": {"type": "plain_text", "text": "Open settings"}},
+    }
+
+
+def _web_settings_url(integration: WorkspaceIntegration) -> str | None:
+    site_url = (settings.SITE_URL or "").rstrip("/")
+    if not site_url or not is_slack_app_web_settings_enabled(integration):
+        return None
+    return f"{site_url}/project/{integration.team.id}/settings/environment-slack-app"
 
 
 def _home_image(name: str, alt_text: str) -> dict:
@@ -1726,6 +1750,7 @@ def handle_app_home_opened(event: dict, slack_team_id: str, *, integration: Work
     if not slack_user_id:
         return
 
+    turn_on_daily_focus_by_default(integration, slack_user_id, source="home_default")
     slack = SlackIntegration(integration)
     render = _build_home_view(slack, integration, slack_user_id)
     try:
@@ -1818,18 +1843,42 @@ def handle_ai_preferences_block_action(payload: dict, action: dict) -> HttpRespo
         if picked in ThreadJoinMode.values and _resolve_home_user(integration, slack_user_id) is not None:
             set_thread_join_mode(integration.integration_id, slack_user_id, ThreadJoinMode(picked))
             capture_slack_event(integration, "slack app thread join mode set", slack_user_id=slack_user_id, mode=picked)
+            capture_setting_changed(
+                integration,
+                slack_user_id=slack_user_id,
+                scope="personal",
+                setting="thread_join",
+                source="home",
+                value=picked,
+            )
         republish()
         return HttpResponse(status=200)
 
     if action_id == ACTION_SET_UNTAGGED_FOLLOWUP_MODE:
         if (mode := _picked_untagged_mode(action)) is not None:
             set_untagged_followup_mode(integration.integration_id, slack_user_id, mode)
+            capture_setting_changed(
+                integration,
+                slack_user_id=slack_user_id,
+                scope="personal",
+                setting="untagged_replies",
+                source="home",
+                value=mode.value,
+            )
         republish()
         return HttpResponse(status=200)
 
     if action_id == ACTION_SET_UNTAGGED_QUESTION_MODE:
         if (mode := _picked_untagged_mode(action)) is not None:
             set_untagged_question_mode(integration.integration_id, slack_user_id, mode)
+            capture_setting_changed(
+                integration,
+                slack_user_id=slack_user_id,
+                scope="personal",
+                setting="untagged_questions",
+                source="home",
+                value=mode.value,
+            )
         republish()
         return HttpResponse(status=200)
 
@@ -1882,6 +1931,14 @@ def handle_ai_preferences_block_action(payload: dict, action: dict) -> HttpRespo
         picked = (action.get("selected_option") or {}).get("value")
         if picked in ChannelWelcomeMode.values:
             set_channel_welcome_mode(integration.integration_id, ChannelWelcomeMode(picked))
+            capture_setting_changed(
+                integration,
+                slack_user_id=slack_user_id,
+                scope="workspace",
+                setting="channel_welcome",
+                source="home",
+                value=picked,
+            )
         republish()
         return HttpResponse(status=200)
 
@@ -2345,6 +2402,7 @@ def _build_home_view(
         # The same settings page the GitHub card deep-links to.
         account_settings_url=github_state.settings_url,
         interview_invite=invite_section(INVITE_MESSAGE, book_button(integration.id, "home")),
+        web_settings_url=_web_settings_url(integration),
     )
     return _HomeRender(
         view=view,

@@ -1,0 +1,114 @@
+from datetime import UTC, datetime
+
+from posthog.dataclasses import frozen
+
+from ..facade.contracts import SeasonalAction
+from ..facade.enums import HogAccessory, SeasonalActionKind, SeasonalItemIcon, SeasonalItemRule
+
+
+@frozen
+class CampaignItem:
+    key: str
+    title: str
+    description: str
+    icon: SeasonalItemIcon
+    rule: SeasonalItemRule
+    action: SeasonalAction
+
+
+@frozen
+class Campaign:
+    key: str
+    starts_at: datetime
+    ends_at: datetime
+    title: str
+    description: str
+    bubble: str
+    done_title: str
+    done_description: str
+    items: tuple[CampaignItem, ...]
+    reason: str | None = None
+    badge: str | None = None
+    accessories: tuple[HogAccessory, ...] = ()
+    snow: bool = False
+    lights: bool = False
+
+
+def _ask_ai(prompt: str) -> SeasonalAction:
+    return SeasonalAction(kind=SeasonalActionKind.ASK_AI, prompt=prompt)
+
+
+def _open_page(path: str, button_text: str) -> SeasonalAction:
+    return SeasonalAction(kind=SeasonalActionKind.OPEN_PAGE, path=path, button_text=button_text)
+
+
+CAMPAIGNS: tuple[Campaign, ...] = (
+    Campaign(
+        key="winter-2026",
+        starts_at=datetime(2026, 12, 1, tzinfo=UTC),
+        ends_at=datetime(2027, 1, 6, tzinfo=UTC),
+        title="Before you log off",
+        description="A few things to set up so you hear about problems while you're away.",
+        badge="Seasonal",
+        bubble="Before you log off",
+        done_title="You're all set",
+        done_description="Enjoy the break.",
+        accessories=(HogAccessory.XMAS_HAT, HogAccessory.XMAS_SCARF),
+        snow=True,
+        lights=True,
+        items=(
+            CampaignItem(
+                key="errors",
+                title="Hear about new errors first",
+                description="Get an alert when a new issue appears.",
+                icon=SeasonalItemIcon.BUG,
+                rule=SeasonalItemRule.ERROR_ALERTS,
+                action=_open_page("/error_tracking/configuration/alerting", "Set up alerts"),
+            ),
+            CampaignItem(
+                key="phone",
+                title="Ask PostHog from your phone",
+                description="Connect PostHog to the Claude app.",
+                icon=SeasonalItemIcon.MESSAGE,
+                rule=SeasonalItemRule.CHAT_CONNECTOR,
+                action=_ask_ai("Help me connect PostHog to the Claude app."),
+            ),
+            CampaignItem(
+                key="metric",
+                title="Get alerted when a key metric changes",
+                description="Add an alert to the trends insight you check most.",
+                icon=SeasonalItemIcon.BELL,
+                rule=SeasonalItemRule.METRIC_ALERT,
+                action=_ask_ai("Add an alert to my most viewed trends insight."),
+            ),
+            CampaignItem(
+                key="scout",
+                title="Let the Inbox watch your project",
+                description="The Inbox reports problems it finds while you're away.",
+                icon=SeasonalItemIcon.SPARKLES,
+                rule=SeasonalItemRule.SCOUT,
+                action=_open_page("/inbox/activate", "Turn on"),
+            ),
+            CampaignItem(
+                key="flags",
+                title="Review your flags before you go",
+                description="Pause or schedule the flags you are still rolling out.",
+                icon=SeasonalItemIcon.TOGGLE,
+                rule=SeasonalItemRule.ACTIVE_FLAGS,
+                action=_open_page("/feature_flags", "Review flags"),
+            ),
+            CampaignItem(
+                key="experiments",
+                title="Decide on running experiments",
+                description="Ship, stop, or let your running experiments continue.",
+                icon=SeasonalItemIcon.ROCKET,
+                rule=SeasonalItemRule.RUNNING_EXPERIMENTS,
+                action=_open_page("/experiments", "Review experiments"),
+            ),
+        ),
+    ),
+)
+
+
+def active_campaign(now: datetime, campaigns: tuple[Campaign, ...] = CAMPAIGNS) -> Campaign | None:
+    return next((c for c in campaigns if c.starts_at <= now < c.ends_at), None)

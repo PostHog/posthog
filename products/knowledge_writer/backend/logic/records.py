@@ -16,6 +16,7 @@ PULL_REQUEST_FAILURE_STATE_KEY = "knowledge_writer_pull_request_failure"
 DOCS_CONTENT_ROOT_STATE_KEY = "knowledge_writer_docs_content_root"
 SOURCE_CHANGE_STATE_KEY = "knowledge_writer_source_change"
 ROUTED_PAGE_KEYS_STATE_KEY = "knowledge_writer_routed_page_keys"
+DRAFT_CONTENT_STATE_KEY = "knowledge_writer_draft_content"
 # Written only by the held-request intake this release removed; delete once no task state holds it.
 LEGACY_HELD_REQUESTS_STATE_KEY = "knowledge_writer_held_requests"
 SOURCE_CHANGE_FIELDS = frozenset({"source_repository", "source_commit_sha", "source_author_login"})
@@ -36,9 +37,23 @@ class SourceChange:
     author_login: str | None = None
 
 
+@dataclass(frozen=True, kw_only=True)
+class DraftContent:
+    task_run_id: str
+    files: list[dict]
+    changed_file_count: int
+    are_files_truncated: bool
+    extra_pages: list[str] | None
+    unsupported_lines: list[str] | None
+    grounding_ran: bool | None
+    companion_flags: list[str] | None
+    unrun_enforcers: list[str] | None
+
+
 request_json = TypeAdapter(DocsRequest)
 pull_request_json = TypeAdapter(WriterPullRequest)
 source_change_json = TypeAdapter(SourceChange)
+draft_content_json = TypeAdapter(DraftContent)
 
 
 def stored_request(entry: object) -> DocsRequest:
