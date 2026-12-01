@@ -47953,7 +47953,7 @@ export namespace Schemas {
          * @maximum 2147483647
          */
       cooldown_minutes?: number;
-      /** Whether destinations get a message when a firing ends. Incident destinations always get the resolve, so their incidents close. Defaults to true. */
+      /** False stops the message destinations get when a firing ends. True sends the resolve messages the source sends, and insight alerts send none. Incident destinations always get the resolve, so their incidents close. Defaults to true. */
       send_resolved?: boolean;
       /** Labels that say who owns the alert and how urgent it is, such as {"team": "checkout", "severity": "critical"}. Names use letters, digits and underscores. alertname and names that start with posthog_ are reserved. Values cannot use templates. */
       labels?: ErrorTrackingPlatformAlertConfigurationCreateLabels;
@@ -48018,7 +48018,7 @@ export namespace Schemas {
          * @maximum 2147483647
          */
       cooldown_minutes: number;
-      /** Whether destinations get a message when a firing ends. Incident destinations always get the resolve, so their incidents close. */
+      /** False stops the message destinations get when a firing ends. True sends the resolve messages the source sends, and insight alerts send none. Incident destinations always get the resolve, so their incidents close. */
       send_resolved?: boolean;
       /** Labels that say who owns the alert and how urgent it is, such as {"team": "checkout", "severity": "critical"}. Names use letters, digits and underscores. alertname and names that start with posthog_ are reserved. Values cannot use templates. */
       labels?: ErrorTrackingPlatformAlertConfigurationEditLabels;
@@ -69473,7 +69473,7 @@ export namespace Schemas {
          * @maximum 2147483647
          */
       cooldown_minutes: number;
-      /** Whether destinations get a message when a firing ends. Incident destinations always get the resolve, so their incidents close. */
+      /** False stops the message destinations get when a firing ends. True sends the resolve messages the source sends, and insight alerts send none. Incident destinations always get the resolve, so their incidents close. */
       send_resolved?: boolean;
       /** Labels that say who owns the alert and how urgent it is, such as {"team": "checkout", "severity": "critical"}. Names use letters, digits and underscores. alertname and names that start with posthog_ are reserved. Values cannot use templates. */
       labels?: InsightPlatformAlertConfigurationEditLabels;
@@ -74460,7 +74460,7 @@ export namespace Schemas {
          * @maximum 2147483647
          */
       cooldown_minutes?: number;
-      /** Whether destinations get a message when a firing ends. Incident destinations always get the resolve, so their incidents close. Defaults to true. */
+      /** False stops the message destinations get when a firing ends. True sends the resolve messages the source sends, and insight alerts send none. Incident destinations always get the resolve, so their incidents close. Defaults to true. */
       send_resolved?: boolean;
       /** Labels that say who owns the alert and how urgent it is, such as {"team": "checkout", "severity": "critical"}. Names use letters, digits and underscores. alertname and names that start with posthog_ are reserved. Values cannot use templates. */
       labels?: LogsPlatformAlertConfigurationCreateLabels;
@@ -74525,7 +74525,7 @@ export namespace Schemas {
          * @maximum 2147483647
          */
       cooldown_minutes: number;
-      /** Whether destinations get a message when a firing ends. Incident destinations always get the resolve, so their incidents close. */
+      /** False stops the message destinations get when a firing ends. True sends the resolve messages the source sends, and insight alerts send none. Incident destinations always get the resolve, so their incidents close. */
       send_resolved?: boolean;
       /** Labels that say who owns the alert and how urgent it is, such as {"team": "checkout", "severity": "critical"}. Names use letters, digits and underscores. alertname and names that start with posthog_ are reserved. Values cannot use templates. */
       labels?: LogsPlatformAlertConfigurationEditLabels;
@@ -78312,7 +78312,7 @@ export namespace Schemas {
          * @maximum 2147483647
          */
       cooldown_minutes?: number;
-      /** Whether destinations get a message when a firing ends. Incident destinations always get the resolve, so their incidents close. Defaults to true. */
+      /** False stops the message destinations get when a firing ends. True sends the resolve messages the source sends, and insight alerts send none. Incident destinations always get the resolve, so their incidents close. Defaults to true. */
       send_resolved?: boolean;
       /** Labels that say who owns the alert and how urgent it is, such as {"team": "checkout", "severity": "critical"}. Names use letters, digits and underscores. alertname and names that start with posthog_ are reserved. Values cannot use templates. */
       labels?: MetricsPlatformAlertConfigurationCreateLabels;
@@ -78382,7 +78382,7 @@ export namespace Schemas {
          * @maximum 2147483647
          */
       cooldown_minutes: number;
-      /** Whether destinations get a message when a firing ends. Incident destinations always get the resolve, so their incidents close. */
+      /** False stops the message destinations get when a firing ends. True sends the resolve messages the source sends, and insight alerts send none. Incident destinations always get the resolve, so their incidents close. */
       send_resolved?: boolean;
       /** Labels that say who owns the alert and how urgent it is, such as {"team": "checkout", "severity": "critical"}. Names use letters, digits and underscores. alertname and names that start with posthog_ are reserved. Values cannot use templates. */
       labels?: MetricsPlatformAlertConfigurationEditLabels;
@@ -85221,7 +85221,7 @@ export namespace Schemas {
       readonly datapoints_to_alarm: number;
       /** Minimum minutes between notifications for the same alert. */
       readonly cooldown_minutes: number;
-      /** Whether destinations get a message when a firing ends. Incident destinations always get the resolve, so their incidents close. */
+      /** False stops the message destinations get when a firing ends. True sends the resolve messages the source sends, and insight alerts send none. Incident destinations always get the resolve, so their incidents close. */
       readonly send_resolved: boolean;
       /** Blocked local time windows (HH:MM in the project timezone) when the alert does not run. Null means no quiet hours. */
       readonly schedule_restriction: AlertScheduleRestriction | null;
@@ -95312,7 +95312,7 @@ export namespace Schemas {
          * @maximum 2147483647
          */
       cooldown_minutes?: number;
-      /** Whether destinations get a message when a firing ends. Incident destinations always get the resolve, so their incidents close. */
+      /** False stops the message destinations get when a firing ends. True sends the resolve messages the source sends, and insight alerts send none. Incident destinations always get the resolve, so their incidents close. */
       send_resolved?: boolean;
       /** Labels that say who owns the alert and how urgent it is, such as {"team": "checkout", "severity": "critical"}. Names use letters, digits and underscores. alertname and names that start with posthog_ are reserved. Values cannot use templates. */
       labels?: PatchedErrorTrackingPlatformAlertConfigurationEditLabels;
@@ -97445,7 +97445,7 @@ export namespace Schemas {
          * @maximum 2147483647
          */
       cooldown_minutes?: number;
-      /** Whether destinations get a message when a firing ends. Incident destinations always get the resolve, so their incidents close. */
+      /** False stops the message destinations get when a firing ends. True sends the resolve messages the source sends, and insight alerts send none. Incident destinations always get the resolve, so their incidents close. */
       send_resolved?: boolean;
       /** Labels that say who owns the alert and how urgent it is, such as {"team": "checkout", "severity": "critical"}. Names use letters, digits and underscores. alertname and names that start with posthog_ are reserved. Values cannot use templates. */
       labels?: PatchedInsightPlatformAlertConfigurationEditLabels;
@@ -97874,7 +97874,7 @@ export namespace Schemas {
          * @maximum 2147483647
          */
       cooldown_minutes?: number;
-      /** Whether destinations get a message when a firing ends. Incident destinations always get the resolve, so their incidents close. */
+      /** False stops the message destinations get when a firing ends. True sends the resolve messages the source sends, and insight alerts send none. Incident destinations always get the resolve, so their incidents close. */
       send_resolved?: boolean;
       /** Labels that say who owns the alert and how urgent it is, such as {"team": "checkout", "severity": "critical"}. Names use letters, digits and underscores. alertname and names that start with posthog_ are reserved. Values cannot use templates. */
       labels?: PatchedLogsPlatformAlertConfigurationEditLabels;
@@ -98245,7 +98245,7 @@ export namespace Schemas {
          * @maximum 2147483647
          */
       cooldown_minutes?: number;
-      /** Whether destinations get a message when a firing ends. Incident destinations always get the resolve, so their incidents close. */
+      /** False stops the message destinations get when a firing ends. True sends the resolve messages the source sends, and insight alerts send none. Incident destinations always get the resolve, so their incidents close. */
       send_resolved?: boolean;
       /** Labels that say who owns the alert and how urgent it is, such as {"team": "checkout", "severity": "critical"}. Names use letters, digits and underscores. alertname and names that start with posthog_ are reserved. Values cannot use templates. */
       labels?: PatchedMetricsPlatformAlertConfigurationEditLabels;
@@ -98961,7 +98961,7 @@ export namespace Schemas {
          * @maximum 2147483647
          */
       cooldown_minutes?: number;
-      /** Whether destinations get a message when a firing ends. Incident destinations always get the resolve, so their incidents close. */
+      /** False stops the message destinations get when a firing ends. True sends the resolve messages the source sends, and insight alerts send none. Incident destinations always get the resolve, so their incidents close. */
       send_resolved?: boolean;
       /** Labels that say who owns the alert and how urgent it is, such as {"team": "checkout", "severity": "critical"}. Names use letters, digits and underscores. alertname and names that start with posthog_ are reserved. Values cannot use templates. */
       labels?: PatchedTracesPlatformAlertConfigurationEditLabels;
@@ -99036,7 +99036,7 @@ export namespace Schemas {
          * @maximum 2147483647
          */
       cooldown_minutes?: number;
-      /** Whether destinations get a message when a firing ends. Incident destinations always get the resolve, so their incidents close. */
+      /** False stops the message destinations get when a firing ends. True sends the resolve messages the source sends, and insight alerts send none. Incident destinations always get the resolve, so their incidents close. */
       send_resolved?: boolean;
       /** Labels that say who owns the alert and how urgent it is, such as {"team": "checkout", "severity": "critical"}. Names use letters, digits and underscores. alertname and names that start with posthog_ are reserved. Values cannot use templates. */
       labels?: PatchedWarehouseDestinationPlatformAlertConfigurationEditLabels;
@@ -99123,7 +99123,7 @@ export namespace Schemas {
          * @maximum 2147483647
          */
       cooldown_minutes?: number;
-      /** Whether destinations get a message when a firing ends. Incident destinations always get the resolve, so their incidents close. */
+      /** False stops the message destinations get when a firing ends. True sends the resolve messages the source sends, and insight alerts send none. Incident destinations always get the resolve, so their incidents close. */
       send_resolved?: boolean;
       /** Labels that say who owns the alert and how urgent it is, such as {"team": "checkout", "severity": "critical"}. Names use letters, digits and underscores. alertname and names that start with posthog_ are reserved. Values cannot use templates. */
       labels?: PatchedWarehouseSourcePlatformAlertConfigurationEditLabels;
@@ -104965,7 +104965,7 @@ export namespace Schemas {
          * @maximum 2147483647
          */
       cooldown_minutes?: number;
-      /** Whether destinations get a message when a firing ends. Incident destinations always get the resolve, so their incidents close. Defaults to true. */
+      /** False stops the message destinations get when a firing ends. True sends the resolve messages the source sends, and insight alerts send none. Incident destinations always get the resolve, so their incidents close. Defaults to true. */
       send_resolved?: boolean;
       /** Labels that say who owns the alert and how urgent it is, such as {"team": "checkout", "severity": "critical"}. Names use letters, digits and underscores. alertname and names that start with posthog_ are reserved. Values cannot use templates. */
       labels?: TracesPlatformAlertConfigurationCreateLabels;
@@ -105030,7 +105030,7 @@ export namespace Schemas {
          * @maximum 2147483647
          */
       cooldown_minutes?: number;
-      /** Whether destinations get a message when a firing ends. Incident destinations always get the resolve, so their incidents close. Defaults to true. */
+      /** False stops the message destinations get when a firing ends. True sends the resolve messages the source sends, and insight alerts send none. Incident destinations always get the resolve, so their incidents close. Defaults to true. */
       send_resolved?: boolean;
       /** Labels that say who owns the alert and how urgent it is, such as {"team": "checkout", "severity": "critical"}. Names use letters, digits and underscores. alertname and names that start with posthog_ are reserved. Values cannot use templates. */
       labels?: WarehouseDestinationPlatformAlertConfigurationCreateLabels;
@@ -105095,7 +105095,7 @@ export namespace Schemas {
          * @maximum 2147483647
          */
       cooldown_minutes?: number;
-      /** Whether destinations get a message when a firing ends. Incident destinations always get the resolve, so their incidents close. Defaults to true. */
+      /** False stops the message destinations get when a firing ends. True sends the resolve messages the source sends, and insight alerts send none. Incident destinations always get the resolve, so their incidents close. Defaults to true. */
       send_resolved?: boolean;
       /** Labels that say who owns the alert and how urgent it is, such as {"team": "checkout", "severity": "critical"}. Names use letters, digits and underscores. alertname and names that start with posthog_ are reserved. Values cannot use templates. */
       labels?: WarehouseSourcePlatformAlertConfigurationCreateLabels;
@@ -105162,7 +105162,7 @@ export namespace Schemas {
          * @maximum 2147483647
          */
       cooldown_minutes: number;
-      /** Whether destinations get a message when a firing ends. Incident destinations always get the resolve, so their incidents close. */
+      /** False stops the message destinations get when a firing ends. True sends the resolve messages the source sends, and insight alerts send none. Incident destinations always get the resolve, so their incidents close. */
       send_resolved?: boolean;
       /** Labels that say who owns the alert and how urgent it is, such as {"team": "checkout", "severity": "critical"}. Names use letters, digits and underscores. alertname and names that start with posthog_ are reserved. Values cannot use templates. */
       labels?: TracesPlatformAlertConfigurationEditLabels;
@@ -105227,7 +105227,7 @@ export namespace Schemas {
          * @maximum 2147483647
          */
       cooldown_minutes: number;
-      /** Whether destinations get a message when a firing ends. Incident destinations always get the resolve, so their incidents close. */
+      /** False stops the message destinations get when a firing ends. True sends the resolve messages the source sends, and insight alerts send none. Incident destinations always get the resolve, so their incidents close. */
       send_resolved?: boolean;
       /** Labels that say who owns the alert and how urgent it is, such as {"team": "checkout", "severity": "critical"}. Names use letters, digits and underscores. alertname and names that start with posthog_ are reserved. Values cannot use templates. */
       labels?: WarehouseDestinationPlatformAlertConfigurationEditLabels;
@@ -105292,7 +105292,7 @@ export namespace Schemas {
          * @maximum 2147483647
          */
       cooldown_minutes: number;
-      /** Whether destinations get a message when a firing ends. Incident destinations always get the resolve, so their incidents close. */
+      /** False stops the message destinations get when a firing ends. True sends the resolve messages the source sends, and insight alerts send none. Incident destinations always get the resolve, so their incidents close. */
       send_resolved?: boolean;
       /** Labels that say who owns the alert and how urgent it is, such as {"team": "checkout", "severity": "critical"}. Names use letters, digits and underscores. alertname and names that start with posthog_ are reserved. Values cannot use templates. */
       labels?: WarehouseSourcePlatformAlertConfigurationEditLabels;

@@ -217,8 +217,9 @@ class PlatformAlertConfigurationSerializer(serializers.Serializer):
     )
     send_resolved = serializers.BooleanField(
         read_only=True,
-        help_text="Whether destinations get a message when a firing ends. Incident destinations always get "
-        "the resolve, so their incidents close.",
+        help_text="False stops the message destinations get when a firing ends. True sends the resolve messages "
+        "the source sends, and insight alerts send none. Incident destinations always get the resolve, so their "
+        "incidents close.",
     )
     schedule_restriction = ScheduleRestrictionField(
         read_only=True,
@@ -407,8 +408,9 @@ class PlatformAlertConfigurationEditSerializer(serializers.Serializer):
     # Optional, so a full update that leaves them out keeps what is stored.
     send_resolved = serializers.BooleanField(
         required=False,
-        help_text="Whether destinations get a message when a firing ends. Incident destinations always get "
-        "the resolve, so their incidents close.",
+        help_text="False stops the message destinations get when a firing ends. True sends the resolve messages "
+        "the source sends, and insight alerts send none. Incident destinations always get the resolve, so their "
+        "incidents close.",
     )
     labels = serializers.DictField(
         child=serializers.CharField(),
