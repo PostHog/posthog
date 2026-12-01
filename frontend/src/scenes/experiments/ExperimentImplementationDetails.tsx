@@ -9,26 +9,23 @@ import { IconAndroidOS, IconAppleIOS, IconNodeJS } from 'lib/lemon-ui/icons'
 
 import { Experiment, MultivariateFlagVariant, SDKKey } from '~/types'
 
+import { AndroidSnippet } from 'products/experiments/frontend/components/ExperimentCodeSnippets/AndroidSnippet'
+import { FlutterSnippet } from 'products/experiments/frontend/components/ExperimentCodeSnippets/FlutterSnippet'
+import { GolangSnippet } from 'products/experiments/frontend/components/ExperimentCodeSnippets/GolangSnippet'
+import { IOSSnippet } from 'products/experiments/frontend/components/ExperimentCodeSnippets/IOSSnippet'
+import { JavaSnippet } from 'products/experiments/frontend/components/ExperimentCodeSnippets/JavaSnippet'
+import { JSSnippet } from 'products/experiments/frontend/components/ExperimentCodeSnippets/JSSnippet'
+import { NodeJSSnippet } from 'products/experiments/frontend/components/ExperimentCodeSnippets/NodeJSSnippet'
+import { PHPSnippet } from 'products/experiments/frontend/components/ExperimentCodeSnippets/PHPSnippet'
+import { PromptExperimentAgentPromptSnippet } from 'products/experiments/frontend/components/ExperimentCodeSnippets/PromptExperimentAgentPromptSnippet'
+import { PromptExperimentJSSnippet } from 'products/experiments/frontend/components/ExperimentCodeSnippets/PromptExperimentJSSnippet'
+import { PromptExperimentPythonSnippet } from 'products/experiments/frontend/components/ExperimentCodeSnippets/PromptExperimentPythonSnippet'
+import { PythonSnippet } from 'products/experiments/frontend/components/ExperimentCodeSnippets/PythonSnippet'
+import { ReactSnippet } from 'products/experiments/frontend/components/ExperimentCodeSnippets/ReactSnippet'
+import { RNSnippet } from 'products/experiments/frontend/components/ExperimentCodeSnippets/RNSnippet'
+import { RubySnippet } from 'products/experiments/frontend/components/ExperimentCodeSnippets/RubySnippet'
 import { getExperimentStatus } from 'products/experiments/frontend/experimentStatus'
 import { getExperimentVariants } from 'products/experiments/frontend/utils'
-
-import {
-    AndroidSnippet,
-    FlutterSnippet,
-    GolangSnippet,
-    IOSSnippet,
-    JSSnippet,
-    JavaSnippet,
-    NodeJSSnippet,
-    PHPSnippet,
-    PromptExperimentAgentPromptSnippet,
-    PromptExperimentJSSnippet,
-    PromptExperimentPythonSnippet,
-    PythonSnippet,
-    RNSnippet,
-    ReactSnippet,
-    RubySnippet,
-} from './ExperimentCodeSnippets'
 
 /** Where the snippet is shown: above the tabs while the experiment is a draft, or in the Code tab. */
 export type ImplementationSnippetPlacement = 'draft_header' | 'code_tab'
