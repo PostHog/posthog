@@ -13,13 +13,20 @@ describe('MetricsTableDrilldownModal', () => {
     beforeEach(() => initKeaTests())
     afterEach(() => cleanup())
 
-    it('loads six charts with bounded concurrency, retains them until a refresh, and frees slots on close', async () => {
+    it('loads six charts with bounded concurrency, retains them until a refresh, and reclaims slots a closed row holds', async () => {
         const pending: (() => void)[] = []
         let blockResponses = true
         let queryCalls = 0
         let inFlight = 0
         let maxInFlight = 0
+        let cancelledQueries = 0
         useMocks({
+            delete: {
+                '/api/projects/:team_id/query/:id/': () => {
+                    cancelledQueries++
+                    return [204]
+                },
+            },
             post: {
                 '/api/environments/:team_id/query/:kind': async () => {
                     queryCalls++
@@ -92,6 +99,7 @@ describe('MetricsTableDrilldownModal', () => {
             showRow()
             showRow('third-service')
             await waitFor(() => expect(queryCalls).toBe(18))
+            expect(cancelledQueries).toBe(6)
         } finally {
             blockResponses = false
             pending.forEach((resolve) => resolve())

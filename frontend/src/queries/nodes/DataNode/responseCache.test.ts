@@ -1,3 +1,5 @@
+import { TaskQueue } from 'scenes/dashboard/dashboardUtils'
+
 import { NodeKind } from '~/queries/schema/schema-general'
 import { initKeaTests } from '~/test/init'
 
@@ -86,4 +88,22 @@ test('reclaims the oldest released query first, and never one a node still uses'
     expect(abandoned).toEqual(['older', 'newer'])
     expect(getInflightResponse('in use')).toBe(inUse)
     expect(getInflightResponse('older')).toBeNull()
+})
+
+test('reclaims for a queue only the released queries that hold its slots', () => {
+    const queue = new TaskQueue(1)
+    const abandoned: string[] = []
+    const track = (key: string, loadQueue?: TaskQueue): void =>
+        trackInflightResponse(key, new Promise(() => {}), {
+            queryId: key,
+            loadQueue,
+            abort: () => {},
+            abandon: () => abandoned.push(key),
+        }).release()
+    track('elsewhere')
+    track('in queue', queue)
+
+    expect(reclaimReleasedQuery(queue)).toBe(true)
+    expect(reclaimReleasedQuery(queue)).toBe(false)
+    expect(abandoned).toEqual(['in queue'])
 })

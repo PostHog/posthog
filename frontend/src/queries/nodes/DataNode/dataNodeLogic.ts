@@ -1260,6 +1260,9 @@ export const dataNodeLogic = kea<dataNodeLogicType>([
                         ) {
                             reclaimReleasedQuery()
                         }
+                        if (props.loadQueue?.isFull) {
+                            reclaimReleasedQuery(props.loadQueue)
+                        }
                         const runQuery = async (): Promise<{
                             duration: number
                             serverDurationMs: number | null
@@ -1310,6 +1313,7 @@ export const dataNodeLogic = kea<dataNodeLogicType>([
                                 responsePromise.then(({ data }) => data as AnyResponseType | null),
                                 {
                                     queryId,
+                                    loadQueue: props.loadQueue,
                                     abort: () => abortController.abort(),
                                     abandon: () => {
                                         abortController.abort()

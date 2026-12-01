@@ -1,5 +1,5 @@
 import { useValues } from 'kea'
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 
 import { LemonModal } from '@posthog/lemon-ui'
 import { ChartHoverSync } from '@posthog/quill-charts'
@@ -55,23 +55,20 @@ export function MetricsTableDrilldownModal({
     onClose: () => void
 }): JSX.Element | null {
     const { timezone } = useValues(teamLogic)
-    const isOpen = names.length > 0
     // The default query queue runs serially; bound parallel work to this modal so its charts can load together.
-    // Each opening gets its own queue, so requests a closed drilldown left running hold no slots the next one needs.
+    // The queue outlives each opening, so requests a closed row left running count against the bound until reclaimed.
+    const [loadQueue] = useState(() => new TaskQueue(3))
     const queryContext = useMemo(
-        () =>
-            isOpen
-                ? {
-                      loadQueue: new TaskQueue(3),
-                      insightProps: {
-                          dashboardItemId: `new-metrics-drilldown-${resultsKey}` as const,
-                          retainResponseOnUnmount: true,
-                      },
-                  }
-                : null,
-        [isOpen, resultsKey]
+        () => ({
+            loadQueue,
+            insightProps: {
+                dashboardItemId: `new-metrics-drilldown-${resultsKey}` as const,
+                retainResponseOnUnmount: true,
+            },
+        }),
+        [loadQueue, resultsKey]
     )
-    if (!queryContext) {
+    if (names.length === 0) {
         return null
     }
     const { dateFrom, dateTo, interval, charts } = buildMetricsTableDrilldown(

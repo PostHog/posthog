@@ -1,6 +1,7 @@
 import { getContext } from 'kea'
 
 import { RetainedValues, setBackgroundTimeout } from 'lib/utils/retainedValues'
+import type { TaskQueue } from 'scenes/dashboard/dashboardUtils'
 
 import { AnyResponseType } from '~/queries/schema/schema-general'
 
@@ -33,7 +34,7 @@ export type InflightQuery = {
 type InflightQueries = {
     byKey: Map<string, InflightQuery>
     /** Queries waiting out their grace period, oldest first, with the function that abandons each one. */
-    released: Map<InflightQuery, () => void>
+    released: Map<InflightQuery, { abandon: () => void; loadQueue?: TaskQueue }>
 }
 const inflightQueries = new WeakMap<ReturnType<typeof getContext>, InflightQueries>()
 
@@ -47,15 +48,18 @@ function getInflightQueries(): InflightQueries {
     return queries
 }
 
-/** Abandons the oldest query that no node uses, so a query someone is waiting for can take its slot. */
-export function reclaimReleasedQuery(): boolean {
-    const { released } = getInflightQueries()
-    const oldest = released.entries().next().value
-    if (!oldest) {
-        return false
+/**
+ * Abandons the oldest query that no node uses, so a query someone is waiting for can take its slot.
+ * Given a queue, only abandons a query that holds a slot in that queue.
+ */
+export function reclaimReleasedQuery(loadQueue?: TaskQueue): boolean {
+    for (const entry of getInflightQueries().released.values()) {
+        if (!loadQueue || entry.loadQueue === loadQueue) {
+            entry.abandon()
+            return true
+        }
     }
-    oldest[1]()
-    return true
+    return false
 }
 
 export function responseCacheKey(
@@ -136,7 +140,12 @@ export function getInflightResponse(key: string | null): InflightQuery | null {
 export function trackInflightResponse(
     key: string,
     promise: Promise<AnyResponseType | null>,
-    { queryId, abort, abandon }: { queryId: string; abort: () => void; abandon: () => void }
+    {
+        queryId,
+        abort,
+        abandon,
+        loadQueue,
+    }: { queryId: string; abort: () => void; abandon: () => void; loadQueue?: TaskQueue }
 ): InflightQuery {
     const { byKey, released } = getInflightQueries()
     const retain = retainedResponses.bindSet()
@@ -171,7 +180,7 @@ export function trackInflightResponse(
                 return
             }
             stopGraceTimer()
-            released.set(query, abandonNow)
+            released.set(query, { abandon: abandonNow, loadQueue })
             graceTimer = setBackgroundTimeout(abandonNow, ABANDONED_QUERY_GRACE_PERIOD)
         },
         adopt: stopGraceTimer,
