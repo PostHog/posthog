@@ -52309,6 +52309,7 @@ export namespace Schemas {
      * * `end_experiment` - End Experiment
      * * `freeze_exposure` - Freeze Exposure
      * * `move_start_date` - Move Start Date
+     * * `show_setup_code` - Show Setup Code
      */
     export type ExperimentHealthFindingActionKindEnum = typeof ExperimentHealthFindingActionKindEnum[keyof typeof ExperimentHealthFindingActionKindEnum];
 
@@ -52325,6 +52326,7 @@ export namespace Schemas {
       EndExperiment: 'end_experiment',
       FreezeExposure: 'freeze_exposure',
       MoveStartDate: 'move_start_date',
+      ShowSetupCode: 'show_setup_code',
     } as const;
 
     /**
@@ -53455,6 +53457,7 @@ export namespace Schemas {
       AdjustDistribution: 'adjust_distribution',
       UseFirstSeenVariant: 'use_first_seen_variant',
       MoveStartDate: 'move_start_date',
+      ShowSetupCode: 'show_setup_code',
     } as const;
 
     export type ExperimentExposureHealthFindingCode = typeof ExperimentExposureHealthFindingCode[keyof typeof ExperimentExposureHealthFindingCode];

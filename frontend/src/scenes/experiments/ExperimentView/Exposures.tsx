@@ -25,8 +25,12 @@ import {
     serverSampleRatioFinding,
 } from 'products/experiments/frontend/health/exposureHealth'
 import { useHealthFindingReporting } from 'products/experiments/frontend/health/useHealthFindingReporting'
+import { zeroExposureCause } from 'products/experiments/frontend/health/zeroExposureCause'
+import { ZeroExposureCauseHeader } from 'products/experiments/frontend/health/ZeroExposureCauseHeader'
+import { ZeroExposureCauseState } from 'products/experiments/frontend/health/ZeroExposureCauseState'
 
 import { experimentLogic } from '../experimentLogic'
+import { experimentSceneLogic } from '../experimentSceneLogic'
 import { filterLowMultipleVariant, resolveMultipleVariantHandling } from '../utils'
 import { exposureCriteriaModalLogic } from './exposureCriteriaModalLogic'
 import { buildExposureSeries, getExposureCriteriaLabel } from './exposuresTransforms'
@@ -123,9 +127,11 @@ export function Exposures(): JSX.Element {
         excludedVariants,
         resolvedExposureEvent,
         healthUi,
+        healthFindings,
     } = useValues(experimentLogic)
     const { openExposureCriteriaModal } = useActions(exposureCriteriaModalLogic)
-    const { refreshExperimentResults } = useActions(experimentLogic)
+    const { refreshExperimentResults, reportHealthChecksOpened } = useActions(experimentLogic)
+    const { setActiveTabKey } = useActions(experimentSceneLogic)
 
     const [isCollapsed, setIsCollapsed] = useState(true)
     const exposuresElapsedSeconds = useElapsedSeconds(exposuresLoading)
@@ -177,9 +183,23 @@ export function Exposures(): JSX.Element {
             : null,
         !srmFinding
     )
-    // The collapsed header shows the total only, so the zero-exposure state is on screen in the open panel alone.
+    // With the health findings, the card names the cause the server found, in the collapsed header too. Without them,
+    // the collapsed header shows the total only, so the zero-exposure state is on screen in the open panel alone.
+    const zeroCause = hasZeroExposures && healthUi === 'panel' ? zeroExposureCause(healthFindings) : null
     const { reportOpened: reportZeroExposuresOpened, reportActedOn: reportZeroExposuresActedOn } =
-        useHealthFindingReporting(hasZeroExposures ? { code: 'zero_exposures' } : null, !isCollapsed)
+        useHealthFindingReporting(
+            zeroCause
+                ? {
+                      code: zeroCause.code,
+                      subcode: zeroCause.subcode ?? undefined,
+                      severity: zeroCause.severity,
+                      reason: zeroCause.reason ?? undefined,
+                  }
+                : hasZeroExposures && healthUi === 'warnings'
+                  ? { code: 'zero_exposures' }
+                  : null,
+            !!zeroCause || !isCollapsed
+        )
 
     const handleCollapseChange = useCallback(
         (activeKey: string | null) => {
@@ -224,6 +244,8 @@ export function Exposures(): JSX.Element {
                                     </span>
                                 )}
                             </div>
+                        ) : zeroCause ? (
+                            <ZeroExposureCauseHeader cause={zeroCause} />
                         ) : (
                             <>
                                 <span>
@@ -305,6 +327,16 @@ export function Exposures(): JSX.Element {
                                         </div>
                                     )}
                                 </div>
+                            ) : zeroCause ? (
+                                <ZeroExposureCauseState
+                                    cause={zeroCause}
+                                    exposures={exposures}
+                                    onActedOn={reportZeroExposuresActedOn}
+                                    onShowWhy={() => {
+                                        setActiveTabKey('health')
+                                        reportHealthChecksOpened('exposures_card')
+                                    }}
+                                />
                             ) : totalExposures === 0 ? (
                                 <div className="relative border rounded h-[200px] flex justify-center items-center">
                                     <div className="text-center">
