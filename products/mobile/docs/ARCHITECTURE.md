@@ -116,7 +116,8 @@ products/mobile/
                           notificationRouting, taskLookup, useNotificationRouting
       settings/           SettingsScreen, ProjectSwitcher, PushStatusGroup, SignOutSection, appInfo,
                           EnvironmentGroup (internal builds), LegalGroup, SettingsLinkRow, SettingsRadioRow,
-                          DefaultPageGroup, defaultPageStore (the tab the app opens on, Home by default)
+                          DefaultPageGroup, defaultPageStore (the tab the app opens on, Home by default),
+                          InboxViewGroup, inboxViewStore (the Inbox view setting, Compact by default)
       widgets/            chartWidgetSync (session copy and pin catalog for the Chart home screen widget),
                           chartWidgetCatalog (buildCatalog), useChartWidgetSync, useWidgetOpenedEvent;
                           see modules/chart-widget/README.md
@@ -232,7 +233,7 @@ Details per domain: [DATA.md](DATA.md), [HANDOFF.md](HANDOFF.md), [CHAT.md](CHAT
 `src/api/readCacheStore.ts` enforces limits and stores each entry through `src/lib/secureStorage.ts`.
 Native builds use SecureStore; the web preview uses memory.
 
-The allowlist covers aggregate Views and the first 20 Inbox rows, including signal counts.
+The allowlist covers aggregate Views and the first 20 Inbox rows, including signal counts but not descriptions.
 It excludes report bodies, transcripts, actor rows, searches, SQL results, and mutations.
 Inbox snapshots use a separate read-only query.
 
