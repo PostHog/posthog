@@ -261,6 +261,12 @@ describe('scrubUrlForLogs', () => {
             'redirect to https://example.com/cb#access_token=fake&state=s&next=https://u:pw@example.com/x done',
             'redirect to https://example.com/cb#access_token=[REDACTED]&state=s&next=https://example.com/x done',
         ],
+        ['apostrophe_in_password', "GET https://user:pa'ss@example.com/a failed", 'GET https://example.com/a failed'],
+        [
+            'question_mark_in_fragment_credential',
+            'open https://example.com/cb#access_token=fa?ke&state=s now',
+            'open https://example.com/cb#access_token=[REDACTED]&state=s now',
+        ],
         [
             'credential_value_with_bracket',
             'login https://example.com/?password=hunter2)tail done',

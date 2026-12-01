@@ -160,8 +160,13 @@ const redactParams = (params: string): string => params.split('&').map(redactPar
 
 const NESTED_USER_INFO = /(\b[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2})[^/\\?#@]*@/g
 
-const redactFragment = (fragment: string): string =>
-    fragment.replace(NESTED_USER_INFO, '$1').split('?').map(redactParams).join('?')
+const redactFragment = (fragment: string): string => {
+    const text = fragment.replace(NESTED_USER_INFO, '$1')
+    const query = text.indexOf('?')
+    return query >= 0 && !text.slice(0, query).includes('=')
+        ? `${text.slice(0, query + 1)}${redactParams(text.slice(query + 1))}`
+        : redactParams(text)
+}
 
 const scrubUrl = (value: unknown, inText: boolean): string => {
     const withoutUserInfo = clearParsedUserInfo(stripUserInfo(asText(value)))
@@ -176,7 +181,8 @@ const scrubUrl = (value: unknown, inText: boolean): string => {
 
 export const scrubUrlForLogs = (value: unknown): string => scrubUrl(value, false)
 
-const URL_IN_TEXT = /\b[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2}[^\s'"<>`]+/g
+const URL_IN_TEXT =
+    /\b[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2}(?:[^\s'"<>`/\\?#@:]*:(?![0-9]*')[^\s"<>`/\\?#@]*@)?[^\s'"<>`]+/g
 
 export const scrubLogText = (text: string): string =>
     typeof text === 'string'
