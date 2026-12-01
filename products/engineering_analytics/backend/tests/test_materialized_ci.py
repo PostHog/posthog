@@ -170,18 +170,20 @@ class TestMaterializedCI(BaseTest):
 
     @parameterized.expand(
         [
-            ("missing_pair", ["build_missing_or_stale"]),
-            ("disabled_view", ["build_missing_or_stale"]),
-            ("stale", ["build_missing_or_stale"]),
-            ("definition_not_built", ["definition_mismatch"]),
-            ("new_definition", ["definition_mismatch"]),
-            ("missing_stored_column", ["definition_mismatch"]),
-            ("wrong_viewset", ["build_missing_or_stale"]),
-            ("full_build_not_recorded", ["definition_mismatch"]),
+            ("missing_pair", [("build_missing_or_stale", ci_rows.JOBS_VIEW_NAME)]),
+            ("disabled_view", [("build_missing_or_stale", ci_rows.JOBS_VIEW_NAME)]),
+            ("deleted_table", [("build_missing_or_stale", ci_rows.JOBS_VIEW_NAME)]),
+            ("stale", [("build_missing_or_stale", ci_rows.JOBS_VIEW_NAME)]),
+            ("definition_not_built", [("definition_mismatch", ci_rows.JOBS_VIEW_NAME)]),
+            ("new_definition", [("definition_mismatch", ci_rows.JOBS_VIEW_NAME)]),
+            ("missing_stored_column", [("definition_mismatch", ci_rows.JOBS_VIEW_NAME)]),
+            ("wrong_viewset", [("build_missing_or_stale", ci_rows.JOBS_VIEW_NAME)]),
+            ("full_build_not_recorded", [("definition_mismatch", ci_rows.JOBS_VIEW_NAME)]),
+            ("reverted_after_build", [("build_missing_or_stale", ci_rows.RUNS_VIEW_NAME)]),
             ("never_built", []),
         ]
     )
-    def test_unusable_materializations_fall_back_together(self, condition: str, logged_gates: list[str]) -> None:
+    def test_unusable_materializations_fall_back_together(self, condition: str, logged: list[tuple[str, str]]) -> None:
         views = _ready_views(self)
         jobs = views[ci_rows.JOBS_VIEW_NAME]
         if condition == "full_build_not_recorded":
@@ -193,6 +195,10 @@ class TestMaterializedCI(BaseTest):
             DataWarehouseSavedQuery.objects.filter(id=jobs.id).update(deleted=True)
         elif condition == "disabled_view":
             DataWarehouseSavedQuery.objects.filter(id=jobs.id).update(is_materialized=False)
+        elif condition == "deleted_table":
+            assert jobs.table is not None
+            jobs.table.deleted = True
+            jobs.table.save(update_fields=["deleted"])
         elif condition == "stale":
             DataModelingJob.objects.filter(saved_query=jobs).update(
                 last_run_at=timezone.now() - MAX_MATERIALIZATION_AGE - timedelta(seconds=1)
@@ -208,6 +214,10 @@ class TestMaterializedCI(BaseTest):
             jobs.table.save(update_fields=["columns"])
         elif condition == "wrong_viewset":
             DataWarehouseSavedQuery.objects.filter(id=jobs.id).update(managed_viewset=None)
+        elif condition == "reverted_after_build":
+            DataWarehouseSavedQuery.objects.filter(id__in=[view.id for view in views.values()]).update(
+                is_materialized=False, table=None
+            )
         elif condition == "never_built":
             DataModelingJob.objects.filter(team=self.team).delete()
 
@@ -219,9 +229,7 @@ class TestMaterializedCI(BaseTest):
             assert "raw_github_workflow_jobs" in get_table_names(
                 parse_select(reader.jobs_source(since=_covered_since()) or "")
             )
-        assert [(event["gate"], event["view"]) for event in _fallback_events(logs)] == [
-            (gate, ci_rows.JOBS_VIEW_NAME) for gate in logged_gates
-        ]
+        assert [(event["gate"], event["view"]) for event in _fallback_events(logs)] == logged
 
     @parameterized.expand(
         [

@@ -134,8 +134,6 @@ class MaterializedCI:
                 saved_query__origin=DataWarehouseSavedQuery.Origin.MANAGED_VIEWSET,
                 saved_query__managed_viewset__kind=DataWarehouseManagedViewSetKind.ENGINEERING_ANALYTICS,
                 saved_query__deleted=False,
-                saved_query__is_materialized=True,
-                saved_query__table__deleted=False,
                 saved_query__name__in=(ci_rows.RUNS_VIEW_NAME, ci_rows.JOBS_VIEW_NAME),
             )
             .select_related("saved_query__table")
@@ -158,7 +156,9 @@ class MaterializedCI:
             if (
                 job is None
                 or view is None
+                or not view.is_materialized
                 or view.table is None
+                or view.table.deleted
                 or not is_materialization_fresh(job.last_run_at, int(MAX_MATERIALIZATION_AGE.total_seconds()))
             ):
                 _log_fallback(team, tables, name, "build_missing_or_stale")
