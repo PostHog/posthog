@@ -987,13 +987,10 @@ experiments: PostgresTable = PostgresTable(
             nullable=True,
             description="JSON statistical settings, e.g. the method (bayesian or frequentist) and its parameters.",
         ),
-        "_deleted": BooleanDatabaseField(name="deleted", nullable=True, hidden=True),
+        "_deleted": BooleanDatabaseField(name="deleted", hidden=True),
         "deleted": ExpressionField(
             name="deleted",
-            expr=ast.Call(
-                name="ifNull",
-                args=[ast.Call(name="toInt", args=[ast.Field(chain=["_deleted"])]), ast.Constant(value=0)],
-            ),
+            expr=ast.Call(name="toInt", args=[ast.Field(chain=["_deleted"])]),
             description="1 if the experiment has been deleted, 0 otherwise.",
         ),
     },
