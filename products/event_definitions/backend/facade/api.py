@@ -114,6 +114,11 @@ def update_definition_metadata(
     )
 
 
+def delete_retained_ee_rows(kind: contracts.DefinitionKind, definition_ids: Sequence[UUID | str]) -> None:
+    """Delete these definitions' rows in the retained ee table. Call it in the transaction that deletes them."""
+    definition_metadata.delete_retained_ee_rows(kind, definition_ids)
+
+
 def delete_retained_ee_rows_for_teams(team_ids: Sequence[int]) -> None:
     """Delete the teams' rows in the retained ee definition tables. Call it before the team's definitions are deleted."""
     definition_metadata.delete_retained_ee_rows_for_teams(team_ids)

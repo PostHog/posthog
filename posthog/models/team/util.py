@@ -461,6 +461,7 @@ def delete_team_records(team_ids: list[int], should_stop: Callable[[], bool] | N
     # A workflow that passed the small-tables step before these purges existed retries only this step, so they run
     # here too. Each purge finds nothing to delete once the small-tables step ran it.
     _delete_stack_frames_and_symbol_sets_for_teams(team_ids, should_stop=should_stop)
+    delete_retained_ee_rows_for_teams(team_ids)
     _delete_event_definitions_for_teams(team_ids, should_stop=should_stop)
 
     with transaction_with_timeouts(TEAM_RECORDS_LOCK_TIMEOUT_MS, TEAM_RECORDS_STATEMENT_TIMEOUT_MS):

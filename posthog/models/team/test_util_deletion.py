@@ -19,6 +19,7 @@ from posthog.models.team.util import (
     _delete_misc_small_tables_for_teams,
     _delete_retired_loops_for_teams,
     _delete_retired_warehouse_source_inputs_backups_for_teams,
+    delete_team_records,
 )
 
 from products.event_definitions.backend.facade.api import get_definition_metadata
@@ -253,6 +254,23 @@ class TestDeleteEventDefinitionsForTeams(BaseTest):
             )
 
             _delete_misc_small_tables_for_teams([self.team.id])
+
+            cursor.execute(
+                "SELECT count(*) FROM ee_enterpriseeventdefinition WHERE eventdefinition_ptr_id = %s", [described.id]
+            )
+            assert cursor.fetchone()[0] == 0
+
+    def test_the_team_records_step_deletes_the_retained_ee_rows(self, _sleep: MagicMock) -> None:
+        team = Team.objects.create(organization=self.organization)
+        described = self._create_event_definitions(team)
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "INSERT INTO ee_enterpriseeventdefinition (eventdefinition_ptr_id, description, updated_at, verified) "
+                "VALUES (%s, 'old', now(), false)",
+                [described.id],
+            )
+
+            delete_team_records([team.id])
 
             cursor.execute(
                 "SELECT count(*) FROM ee_enterpriseeventdefinition WHERE eventdefinition_ptr_id = %s", [described.id]

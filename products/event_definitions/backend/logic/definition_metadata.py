@@ -13,6 +13,8 @@ from django.db import connection, transaction
 from django.db.backends.utils import CursorWrapper
 from django.utils import timezone
 
+from posthog.dataclasses import frozen
+
 from products.event_definitions.backend.facade.contracts import (
     DefinitionKind,
     DefinitionMetadata,
@@ -27,19 +29,26 @@ from products.event_definitions.backend.models import (
 )
 from products.event_definitions.backend.models.definition_metadata import DefinitionMetadata as MetadataRow
 
+
 # The ee definition tables stay in Postgres until a later migration drops them. No foreign key or Django
 # cascade reaches them any more, so a definition or team delete clears their rows itself until then.
-_RETAINED_EE_TABLES: dict[DefinitionKind, tuple[str, str]] = {
-    "event": ("ee_enterpriseeventdefinition", "eventdefinition_ptr_id"),
-    "property": ("ee_enterprisepropertydefinition", "propertydefinition_ptr_id"),
+@frozen
+class _RetainedTable:
+    table: str
+    link_column: str
+
+
+_RETAINED_EE_TABLES: dict[DefinitionKind, _RetainedTable] = {
+    "event": _RetainedTable(table="ee_enterpriseeventdefinition", link_column="eventdefinition_ptr_id"),
+    "property": _RetainedTable(table="ee_enterprisepropertydefinition", link_column="propertydefinition_ptr_id"),
 }
 
 
-def _retained_ee_table(cursor: CursorWrapper, kind: DefinitionKind) -> tuple[str, str] | None:
-    """The retained ee table of this kind and its link column, or None once the table is gone."""
-    table, link_column = _RETAINED_EE_TABLES[kind]
-    cursor.execute("SELECT to_regclass(%s) IS NOT NULL", [table])
-    return (table, link_column) if cursor.fetchone()[0] else None
+def _retained_ee_table(cursor: CursorWrapper, kind: DefinitionKind) -> _RetainedTable | None:
+    """The retained ee table of this kind, or None once the table is gone."""
+    retained = _RETAINED_EE_TABLES[kind]
+    cursor.execute("SELECT to_regclass(%s) IS NOT NULL", [retained.table])
+    return retained if cursor.fetchone()[0] else None
 
 
 @contextmanager
@@ -55,10 +64,20 @@ def lock_definition_for_delete(kind: DefinitionKind, definition_id: UUID | str) 
     with transaction.atomic():
         with connection.cursor() as cursor:
             cursor.execute(f"SELECT 1 FROM {definition_table} WHERE id = %s FOR UPDATE", [str(definition_id)])
-            if retained := _retained_ee_table(cursor, kind):
-                table, link_column = retained
-                cursor.execute(f"DELETE FROM {table} WHERE {link_column} = %s", [str(definition_id)])
+        delete_retained_ee_rows(kind, [definition_id])
         yield
+
+
+def delete_retained_ee_rows(kind: DefinitionKind, definition_ids: Sequence[UUID | str]) -> None:
+    """Delete these definitions' rows in the retained ee table. Call it in the transaction that deletes them."""
+    if not definition_ids:
+        return
+    with connection.cursor() as cursor:
+        if retained := _retained_ee_table(cursor, kind):
+            cursor.execute(
+                f"DELETE FROM {retained.table} WHERE {retained.link_column} = ANY(%s::uuid[])",
+                [[str(definition_id) for definition_id in definition_ids]],
+            )
 
 
 def delete_retained_ee_rows_for_teams(team_ids: Sequence[int], batch_size: int = 10000) -> None:
@@ -73,7 +92,7 @@ def delete_retained_ee_rows_for_teams(team_ids: Sequence[int], batch_size: int =
             retained = _retained_ee_table(cursor, kind)
             if retained is None:
                 continue
-            table, link_column = retained
+            table, link_column = retained.table, retained.link_column
             definition_table = spec.definition_model._meta.db_table
             while True:
                 cursor.execute(
