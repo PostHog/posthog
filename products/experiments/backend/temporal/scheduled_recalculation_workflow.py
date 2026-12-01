@@ -1,5 +1,5 @@
 import asyncio
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 import temporalio.workflow
 from temporalio.common import RetryPolicy
@@ -144,85 +144,106 @@ class ScheduledExperimentRecalculationWorkflow(PostHogWorkflow):
         if not candidates:
             return {"hour": hour, "candidates": 0, "started": 0, "skipped": 0, "deferred": 0}
 
-        semaphore = asyncio.Semaphore(MAX_CONCURRENT_EXPERIMENTS)
-        deferred = 0
-        stop_starting = False
-
-        def _should_defer() -> bool:
-            nonlocal deferred
-            if wait_for_runs and (stop_starting or temporalio.workflow.now() >= start_before):
-                deferred += 1
-                return True
-            return False
-
-        async def _process(experiment_id: int) -> bool:
-            nonlocal deferred, stop_starting
-            async with semaphore:
-                if _should_defer():
-                    return False
-                has_exposures = await temporalio.workflow.execute_activity(
-                    check_experiment_exposures,
-                    args=[experiment_id, hour],
-                    start_to_close_timeout=timedelta(minutes=10),
-                    schedule_to_close_timeout=(start_before - temporalio.workflow.now()) if wait_for_runs else None,
-                    retry_policy=RetryPolicy(maximum_attempts=2),
-                )
-                if not has_exposures or _should_defer():
-                    return False
-                try:
-                    result = await temporalio.workflow.execute_activity(
-                        start_scheduled_recalculation,
-                        args=[experiment_id, hour, start_before] if wait_for_runs else [experiment_id, hour],
-                        start_to_close_timeout=START_ACTIVITY_TIMEOUT,
-                        schedule_to_close_timeout=(
-                            min(
-                                START_ACTIVITY_TIMEOUT * START_ACTIVITY_MAX_ATTEMPTS,
-                                start_before - temporalio.workflow.now(),
-                            )
-                            if wait_for_runs
-                            else None
-                        ),
-                        retry_policy=RetryPolicy(maximum_attempts=START_ACTIVITY_MAX_ATTEMPTS),
-                    )
-                except ActivityError:
-                    stop_starting = True
-                    raise
-                if not result.started:
-                    if result.skip_reason == SKIP_START_WINDOW_ELAPSED:
-                        deferred += 1
-                    elif result.skip_reason == SKIP_DISPATCH_UNCERTAIN:
-                        stop_starting = True
-                    return False
-                if wait_for_runs and result.recalculation_id is not None:
-                    try:
-                        await temporalio.workflow.execute_activity(
-                            wait_for_scheduled_recalculation,
-                            result.recalculation_id,
-                            schedule_to_close_timeout=RUN_WAIT_TIMEOUT,
-                            heartbeat_timeout=timedelta(minutes=1),
-                        )
-                    except ActivityError:
-                        stop_starting = True
-                        temporalio.workflow.logger.warning(
-                            f"scheduled recalculation {result.recalculation_id} wait ended before the run finished"
-                        )
-                return True
-
+        batch = _AdmissionCapBatch(hour=hour, start_before=start_before, wait_for_runs=wait_for_runs)
         outcomes = await asyncio.gather(
-            *[_process(candidate.experiment_id) for candidate in candidates], return_exceptions=True
+            *[batch.admit(candidate.experiment_id) for candidate in candidates], return_exceptions=True
         )
         started = sum(1 for outcome in outcomes if outcome is True)
 
         temporalio.workflow.logger.info(
-            f"scheduled recalculation hour {hour}: {started} of {len(candidates)} started, {deferred} deferred"
+            f"scheduled recalculation hour {hour}: {started} of {len(candidates)} started, {batch.deferred} deferred"
         )
         return {
             "hour": hour,
             "candidates": len(candidates),
             "started": started,
             "skipped": len(candidates) - started,
-            "deferred": deferred,
+            "deferred": batch.deferred,
         }
+
+
+class _AdmissionCapBatch:
+    """One firing of the path before the scheduled worker queue.
+
+    Each experiment holds one of MAX_CONCURRENT_EXPERIMENTS slots from its exposure check until its
+    run finishes. Without the wait patch, the window, the deferral and the stop do not apply.
+    """
+
+    def __init__(self, *, hour: int, start_before: datetime, wait_for_runs: bool) -> None:
+        self.hour = hour
+        self.start_before = start_before
+        self.wait_for_runs = wait_for_runs
+        self.slots = asyncio.Semaphore(MAX_CONCURRENT_EXPERIMENTS)
+        self.deferred = 0
+        self.stop_starting = False
+
+    async def admit(self, experiment_id: int) -> bool:
+        async with self.slots:
+            if self._defer():
+                return False
+            if not await self._has_exposures(experiment_id) or self._defer():
+                return False
+            result = await self._start(experiment_id)
+            if not result.started:
+                self._record_not_started(result)
+                return False
+            if self.wait_for_runs and result.recalculation_id is not None:
+                await self._wait_for_run(result.recalculation_id)
+            return True
+
+    def _defer(self) -> bool:
+        if self.wait_for_runs and (self.stop_starting or temporalio.workflow.now() >= self.start_before):
+            self.deferred += 1
+            return True
+        return False
+
+    def _window_left(self) -> timedelta:
+        return self.start_before - temporalio.workflow.now()
+
+    async def _has_exposures(self, experiment_id: int) -> bool:
+        return await temporalio.workflow.execute_activity(
+            check_experiment_exposures,
+            args=[experiment_id, self.hour],
+            start_to_close_timeout=timedelta(minutes=10),
+            schedule_to_close_timeout=self._window_left() if self.wait_for_runs else None,
+            retry_policy=RetryPolicy(maximum_attempts=2),
+        )
+
+    async def _start(self, experiment_id: int) -> ScheduledRecalculationStartResult:
+        args = [experiment_id, self.hour, self.start_before] if self.wait_for_runs else [experiment_id, self.hour]
+        start_budget = START_ACTIVITY_TIMEOUT * START_ACTIVITY_MAX_ATTEMPTS
+        try:
+            return await temporalio.workflow.execute_activity(
+                start_scheduled_recalculation,
+                args=args,
+                start_to_close_timeout=START_ACTIVITY_TIMEOUT,
+                schedule_to_close_timeout=min(start_budget, self._window_left()) if self.wait_for_runs else None,
+                retry_policy=RetryPolicy(maximum_attempts=START_ACTIVITY_MAX_ATTEMPTS),
+            )
+        except ActivityError:
+            # The run may be live, so releasing the slot for another start could exceed the cap.
+            self.stop_starting = True
+            raise
+
+    def _record_not_started(self, result: ScheduledRecalculationStartResult) -> None:
+        if result.skip_reason == SKIP_START_WINDOW_ELAPSED:
+            self.deferred += 1
+        elif result.skip_reason == SKIP_DISPATCH_UNCERTAIN:
+            self.stop_starting = True
+
+    async def _wait_for_run(self, recalculation_id: str) -> None:
+        try:
+            await temporalio.workflow.execute_activity(
+                wait_for_scheduled_recalculation,
+                recalculation_id,
+                schedule_to_close_timeout=RUN_WAIT_TIMEOUT,
+                heartbeat_timeout=timedelta(minutes=1),
+            )
+        except ActivityError:
+            self.stop_starting = True
+            temporalio.workflow.logger.warning(
+                f"scheduled recalculation {recalculation_id} wait ended before the run finished"
+            )
 
 
 def _run_activity_retry_policy() -> RetryPolicy:
