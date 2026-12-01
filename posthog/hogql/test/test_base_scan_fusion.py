@@ -22,6 +22,16 @@ BY_BROWSER = (
     f"ifNull(properties.$browser, 'none') AS browser FROM events WHERE event = '$pageview' AND {WINDOW} "
     "GROUP BY browser) WHERE browser IS NOT NULL"
 )
+# Each wrapper names the column twice. Tracing it without a cache doubles the work per wrapper and never returns.
+_WRAPPERS = 60
+WRAPPED = (
+    "SELECT groupArray(browser) AS browsers, groupArray(total) AS totals FROM "
+    + "(SELECT total, if(browser = '', browser, browser) AS browser FROM " * _WRAPPERS
+    + "(SELECT count() AS total, ifNull(properties.$browser, 'none') AS browser FROM events "
+    + f"WHERE event = '$pageview' AND {WINDOW} GROUP BY browser)"
+    + ")" * _WRAPPERS
+    + " WHERE browser IS NOT NULL"
+)
 BY_RAW_BROWSER = BY_BROWSER.replace("ifNull(properties.$browser, 'none')", "properties.$browser")
 TOTAL = f"SELECT count() AS total FROM events WHERE event = '$pageview' AND {WINDOW}"
 SIGNED_UP = f"(SELECT distinct_id FROM events WHERE event = 'signup' AND {WINDOW})"
@@ -63,6 +73,8 @@ class TestBaseScanFusionRule(SimpleTestCase):
                 True,
             ),
             ("outer_null_check_on_a_nullable_column", BY_RAW_BROWSER, BY_RAW_BROWSER, False),
+            ("null_check_through_many_wrappers", WRAPPED, WRAPPED, False),
+            ("window_over_the_groups", DAILY, DAILY.replace("count()", "min(count()) OVER ()"), False),
             ("nested_aggregate", DAILY, DAILY.replace("count()", "sum(count())"), False),
             ("set_filter", DAILY.replace(" GROUP BY", IN_SUBQUERY), DAILY.replace(" GROUP BY", NOT_IN_SUBQUERY), True),
             ("scalar_subquery_filter", DAILY, DAILY.replace(" GROUP BY", SCALAR_SUBQUERY), False),

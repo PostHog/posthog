@@ -36,6 +36,11 @@ class _Shape(TraversingVisitor):
         self.unfilterable = False
         self.unsupported = False
         self.aggregate_depth = 0
+        self.windows = 0
+
+    def visit_window_function(self, node: ast.WindowFunction) -> None:
+        self.windows += 1
+        super().visit_window_function(node)
 
     def visit_select_query(self, node: ast.SelectQuery) -> None:
         self.selects += 1
@@ -219,25 +224,34 @@ def _output(level: ast.SelectQuery, name: str) -> ast.Expr | None:
     return None
 
 
-def _never_null(expr: ast.Expr, levels: Sequence[ast.SelectQuery], depth: int) -> bool:
-    """Whether an expression in the SELECT at `depth` is provably never NULL. Its fields read the SELECT below."""
+def _never_null(
+    expr: ast.Expr, levels: Sequence[ast.SelectQuery], depth: int, known: dict[tuple[int, str], bool]
+) -> bool:
+    """Whether an expression in the SELECT at `depth` is provably never NULL. Its fields read the SELECT below.
+
+    `known` holds the answer for each column of each level. Without it, an expression that names one column twice
+    repeats the whole analysis underneath at every level, which doubles the work per level of nesting.
+    """
     if isinstance(expr, ast.Alias):
-        return _never_null(expr.expr, levels, depth)
+        return _never_null(expr.expr, levels, depth, known)
     if isinstance(expr, ast.Constant):
         return expr.value is not None
     if isinstance(expr, ast.Field):
         if len(expr.chain) != 1 or depth + 1 >= len(levels):
             return False
-        source = _output(levels[depth + 1], str(expr.chain[0]))
-        return source is not None and _never_null(source, levels, depth + 1)
+        name = str(expr.chain[0])
+        if (depth, name) not in known:
+            source = _output(levels[depth + 1], name)
+            known[(depth, name)] = source is not None and _never_null(source, levels, depth + 1, known)
+        return known[(depth, name)]
     if isinstance(expr, ast.Call) and expr.args:
         name = expr.name.lower()
         if name in _NULL_FALLBACKS:
-            return _never_null(expr.args[-1], levels, depth)
+            return _never_null(expr.args[-1], levels, depth, known)
         if name in _BRANCHES:
             # The conditions sit at even positions before the final else branch.
             values = [arg for index, arg in enumerate(expr.args) if index % 2 == 1 or index == len(expr.args) - 1]
-            return all(_never_null(value, levels, depth) for value in values)
+            return all(_never_null(value, levels, depth, known) for value in values)
     return False
 
 
@@ -255,9 +269,10 @@ def _only_checks_never_null_columns(conjunct: ast.Expr, levels: Sequence[ast.Sel
         return False
     if not isinstance(column, ast.Field) or len(column.chain) != 1:
         return False
+    known: dict[tuple[int, str], bool] = {}
     # The name can mean this SELECT's own alias or the column of the SELECT below, so both must hold.
     own = _output(levels[depth], str(column.chain[0]))
-    return _never_null(column, levels, depth) and (own is None or _never_null(own, levels, depth))
+    return _never_null(column, levels, depth, known) and (own is None or _never_null(own, levels, depth, known))
 
 
 @frozen
@@ -362,6 +377,9 @@ class BaseScanFusionRule:
                 return "the innermost SELECT needs an alias on every column"
             base_columns.append(expr.alias)
             column_shape = _shape(expr.expr)
+            # A window over the grouped rows would also see the groups that only the other queries keep.
+            if column_shape.windows:
+                return "the innermost SELECT uses a window function, which runs separately"
             if column_shape.aggregates == 0:
                 keys[expr.alias] = repr(expr.expr)
             elif column_shape.unfilterable:
