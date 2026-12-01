@@ -150525,7 +150525,7 @@ export namespace Schemas {
      */
     source_id?: string;
     /**
-     * Optional exact workflow name to scope results to, e.g. 'Backend CI'. Omit to rank every workflow. Pass it when you want one workflow's figures over the whole window rather than the top slice.
+     * Optional exact workflow name to scope results to, e.g. 'Backend CI'. Omit to rank every workflow.
      */
     workflow_name?: string;
     };
