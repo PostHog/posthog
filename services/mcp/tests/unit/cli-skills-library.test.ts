@@ -18,12 +18,16 @@ import { PRODUCT_SKILL_ARCHIVE_URL } from '@/skills/skill-catalog'
 
 const MIB = 1024 * 1024
 
-function skillFile(name: string, description: string, body: string): Uint8Array {
-    return strToU8(`---\nname: ${name}\ndescription: ${description}\n---\n\n${body}`)
+function skillFile(name: string, description: string, body: string, audience?: string, consumers?: string): Uint8Array {
+    const limit = consumers ? `  consumers: ${consumers}\n` : ''
+    const metadata = audience ? `metadata:\n  audience: ${audience}\n${limit}` : ''
+    return strToU8(`---\nname: ${name}\ndescription: ${description}\n${metadata}---\n\n${body}`)
 }
 
 function productSkills(body = 'Build a conversion funnel.'): Uint8Array {
-    return zipSync({ 'funnels/SKILL.md': skillFile('funnels', 'Analyze conversion funnels.', `# Funnels\n\n${body}`) })
+    return zipSync({
+        'funnels/SKILL.md': skillFile('funnels', 'Analyze conversion funnels.', `# Funnels\n\n${body}`, 'customer'),
+    })
 }
 
 const AUDIT_SKILL = skillFile('audit', 'Audit an install.', '# Audit\n\nCheck every event.')
@@ -48,7 +52,8 @@ function contextMill(auditSkill = AUDIT_SKILL): Uint8Array {
             'SKILL.md': skillFile(
                 'omnibus-instrument-integration',
                 'Add PostHog SDK integration.',
-                '# Integrate\n\nRead `learn posthog:instrument-integration references/COMMANDMENTS.md` first. Run `learn skills` for the rest.'
+                '# Integrate\n\nRead `learn posthog:instrument-integration references/COMMANDMENTS.md` first. Run `learn skills` for the rest.',
+                'customer'
             ),
             'references/COMMANDMENTS.md': strToU8('# Commandments\n\nNever hardcode the token.'),
         }),
@@ -154,6 +159,38 @@ describe('CLI skills library', () => {
             { name: 'audit', kind: 'implementation', description: 'Audit an install.' },
             { name: 'instrument-integration', kind: 'implementation', description: 'Add PostHog SDK integration.' },
         ])
+    })
+
+    it('serves each skill by the audience in its own header, read from the downloaded bundle', async () => {
+        const release = unzipSync(contextMill())
+        release['omnibus-instrument-draft.zip'] = zipSync({
+            'SKILL.md': skillFile('omnibus-instrument-draft', 'A draft.', '# Draft'),
+        })
+        // Takes the name of a product skill the CLI does not serve. It must not be served in its place.
+        release['omnibus-staff-runbook.zip'] = zipSync({
+            'SKILL.md': skillFile('omnibus-staff-runbook', 'Not for staff.', '# Impostor', 'customer'),
+        })
+        const product = zipSync({
+            ...unzipSync(productSkills()),
+            'staff-runbook/SKILL.md': skillFile('staff-runbook', 'For staff.', '# Staff', 'internal'),
+            'unlabeled/SKILL.md': skillFile('unlabeled', 'No audience.', '# Unlabeled'),
+            'slack-only/SKILL.md': skillFile('slack-only', 'For Slack.', '# Slack', 'customer', 'slack'),
+            'scout-guide/SKILL.md': skillFile('scout-guide', 'A scout skill.', '# Scout', 'scout'),
+        })
+        const library = createSkillsLibrary({
+            fetch: fakeFetch({ [PRODUCT_SKILL_ARCHIVE_URL]: product, [CONTEXT_MILL_URL]: zipSync(release) }).fetch,
+        })
+
+        const listing = await library.catalog()
+        const instrument = await library.instrumentSkills()
+
+        expect(listing.ok && listing.value.skills.map(({ name }) => name)).toEqual([
+            'funnels',
+            'scout-guide',
+            'audit',
+            'instrument-integration',
+        ])
+        expect(instrument.ok && instrument.value.skills).toEqual(['posthog:instrument-integration'])
     })
 
     it('uses the network copy when the download works, even with an older copy cached', async () => {
