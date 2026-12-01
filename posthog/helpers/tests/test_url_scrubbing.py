@@ -800,7 +800,7 @@ class TestScrubUrlForLogs(SimpleTestCase):
                 _Result(200, "https://user:pw@example.com/a?api_key=abc"),
                 "_Result(status=200, url='https://example.com/a?api_key=[REDACTED]')",
             ),
-            ("ordered_dict", OrderedDict({"page": 2}), "OrderedDict({'page': 2})"),
+            ("ordered_dict", OrderedDict({"pages": [1, 2]}), "OrderedDict({'pages': [1, 2]})"),
         ]
     )
     def test_log_event_keeps_container_types_on_the_console(self, _name: str, value: object, expected: str) -> None:

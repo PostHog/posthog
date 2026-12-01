@@ -219,13 +219,13 @@ def _scrub_readable_value(value: object, depth: int) -> object:
                 scrubbed_key = _unique_key(scrubbed_key, lambda name: name in scrubbed_dict or name in kept, suffixes)
             scrubbed_dict[scrubbed_key] = _scrub_log_value(item, depth - 1)
         unchanged = len(scrubbed_dict) == len(value) and all(
-            key in scrubbed_dict
-            and (scrubbed_dict[key] is item or (isinstance(item, str) and scrubbed_dict[key] == item))
-            for key, item in value.items()
+            key in scrubbed_dict and _same(scrubbed_dict[key], item) for key, item in value.items()
         )
         return value if unchanged else scrubbed_dict
     if isinstance(value, list | tuple):
         items = [_scrub_log_value(item, depth - 1) for item in value]
+        if all(_same(scrubbed, item) for scrubbed, item in zip(items, value)):
+            return value
         if isinstance(value, list):
             return items
         make = getattr(type(value), "_make", None)
@@ -233,6 +233,10 @@ def _scrub_readable_value(value: object, depth: int) -> object:
     if inspect.getattr_static(value, "__structlog__", None) is not None:
         return ScrubbedSerializerOnRender(value, depth)
     return ScrubbedOnRender(value)
+
+
+def _same(scrubbed: object, original: object) -> bool:
+    return scrubbed is original or (isinstance(original, str) and scrubbed == original)
 
 
 def _scrubbed_or_kept(text: str) -> str:
