@@ -4129,6 +4129,8 @@ _WRITE_SCOPES_HELP = (
     "`account_note:write` lets the scout write and retag notes on Customer analytics accounts. Its "
     "notes are always tagged `scout` and with its skill name, and the account notes API refuses its "
     "deletes. Account notes are also notebooks, so `notebook:write` can still edit or trash one. "
+    "`feature_request:write` lets the scout create and edit Customer analytics feature requests and "
+    "their evidence, with no delete. "
     "Grant only what this scout maintains. Only the person the scout's runs act as (whoever "
     "authored it) or a project admin can set it, and a scoped API key must itself carry each scope "
     "it grants. A dry run (`emit=false`) never holds the grant, and a run that acts as a project "

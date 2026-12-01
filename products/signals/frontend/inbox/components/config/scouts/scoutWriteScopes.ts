@@ -78,6 +78,14 @@ export const SCOUT_WRITE_SCOPE_ROWS: ScoutWriteScopeRow[] = [
         featureFlag: FEATURE_FLAGS.CUSTOMER_ANALYTICS_CSP,
     },
     {
+        scope: 'feature_request:write',
+        group: 'Customer analytics',
+        label: 'Feature requests',
+        description:
+            'Create and edit any feature request in this project, link accounts, and add, edit, or remove evidence. Requests cannot be deleted',
+        featureFlag: FEATURE_FLAGS.CUSTOMER_ANALYTICS_FEATURE_REQUESTS,
+    },
+    {
         scope: 'customer_task:write',
         group: 'Customer analytics',
         label: 'Customer tasks',

@@ -5,6 +5,7 @@ from uuid import uuid4
 from posthog.test.base import APIBaseTest
 from unittest.mock import patch
 
+from parameterized import parameterized
 from rest_framework import status
 
 from posthog.models import OrganizationMembership, PersonalAPIKey, Team, UploadedMedia, User
@@ -963,14 +964,15 @@ class TestFeatureRequestsAPI(APIBaseTest):
         self.assertEqual(restored.json()["product_areas"], created["product_areas"])
         self.assertEqual(len(history.json()), 2)
 
-    def test_scoped_personal_api_key_can_use_custom_actions(self) -> None:
+    @parameterized.expand([("feature_request:write",), ("customer_analytics:write",)])
+    def test_scoped_personal_api_key_can_use_custom_actions(self, scope: str) -> None:
         created = self.client.post(self.requests_url, self._payload(), format="json").json()
         key_value = generate_random_token_personal()
         PersonalAPIKey.objects.create(
             label="feature requests",
             user=self.user,
             secure_value=hash_key_value(key_value),
-            scopes=["customer_analytics:write"],
+            scopes=[scope],
         )
         self.client.logout()
         self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {key_value}")

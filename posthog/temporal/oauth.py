@@ -229,6 +229,10 @@ CONTEXT_LAYER_INTERNAL_SCOPE = "context_layer_internal:write"
 #                          presentation/scout_notes.py`). An account note is also a notebook, so
 #                          the default `notebook:write` still edits and soft-deletes one through
 #                          the notebooks API, without the scout tags.
+#   feature_request:write  Every Customer analytics feature request in the scout's project: create,
+#                          edit, archive and restore, link accounts and GitHub issues, and add, edit
+#                          or remove evidence. No delete. Product area changes also need manager
+#                          access to Customer analytics, which the acting person must hold.
 #   hog_flow_proposal:write
 #                          Queue a suggested change on a workflow whose owner opted in, for a
 #                          person to approve or reject. Deliberately not `hog_flow:write`, which
@@ -298,6 +302,7 @@ SCOUT_GRANTABLE_WRITE_SCOPES: frozenset[str] = frozenset(
         "alert:write",
         "customer_task:write",
         "account_note:write",
+        "feature_request:write",
         "llm_skill:write",
         "warehouse_view:write",
         "warehouse_table:write",
