@@ -6387,6 +6387,36 @@
         },
         "system_prompt_hint": "Error tracking setup recommendations and how to act on each (error-tracking category)"
     },
+    "error-tracking-releases-list": {
+        "description": "List error tracking releases for the current PostHog project, newest first. Filter by exact release name (`project`), exact `version`, or both. Multiple releases can share the same name and version. Each release includes its stored metadata except for the Git remote URL.",
+        "category": "Error tracking",
+        "feature": "error_tracking",
+        "summary": "List error tracking releases",
+        "title": "List error tracking releases",
+        "required_scopes": ["error_tracking:read"],
+        "api_operations": ["GET /api/projects/{project_id}/error_tracking/releases/"],
+        "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true
+        }
+    },
+    "error-tracking-releases-retrieve": {
+        "description": "Get an error tracking release by UUID, including its stored metadata except for the Git remote URL. Use `metadata.git` to find the commit and branch a release was built from, when available.",
+        "category": "Error tracking",
+        "feature": "error_tracking",
+        "summary": "Get error tracking release",
+        "title": "Get error tracking release",
+        "required_scopes": ["error_tracking:read"],
+        "api_operations": ["GET /api/projects/{project_id}/error_tracking/releases/{id}/"],
+        "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true
+        }
+    },
     "error-tracking-settings-get": {
         "description": "Get the error tracking ingestion settings for the current project. Returns `ingestion_enabled`, which is false when ingestion drops every exception the project sends, and the project-wide and per-issue exception rate limits, where each `*_rate_limit_value` is the maximum events ingested per bucket and each `*_rate_limit_bucket_size_minutes` is the bucket window. A null `*_rate_limit_value` means no limit is set. Also returns `ai_issue_summaries_enabled`, which is true when the project has turned on AI issue summaries. Read these before updating so you can preserve the fields you don't intend to change.",
         "category": "Error tracking",
@@ -6523,7 +6553,7 @@
         }
     },
     "error-tracking-symbol-sets-list": {
-        "description": "List source map symbol sets for the current project. Supports pagination plus filtering by exact `ref` or upload `status` (`valid`, `invalid`, or `all`) and sorting with `order_by`. Each result includes `has_uploaded_file` so you can tell whether the download tool will work.",
+        "description": "List source map symbol sets for the current project. Supports pagination plus filtering by exact `ref` or upload `status` (`valid`, `invalid`, or `all`) and sorting with `order_by`. Each result includes `has_uploaded_file` so you can tell whether the download tool will work. If linked to a release, use `release.id` with `error-tracking-releases-retrieve` for release details.",
         "category": "Error tracking",
         "feature": "error_tracking",
         "summary": "List error tracking symbol sets",
@@ -6538,7 +6568,7 @@
         }
     },
     "error-tracking-symbol-sets-retrieve": {
-        "description": "Get a source map symbol set by ID. If you only have a symbol set reference, call `error-tracking-symbol-sets-list` with the exact `ref` first.",
+        "description": "Get a source map symbol set by ID. If you only have a symbol set reference, call `error-tracking-symbol-sets-list` with the exact `ref` first. If linked to a release, use `release.id` with `error-tracking-releases-retrieve` for release details.",
         "category": "Error tracking",
         "feature": "error_tracking",
         "summary": "Get error tracking symbol set",
@@ -8494,7 +8524,7 @@
         "feature": "customer_analytics",
         "summary": "Create feature request product area",
         "title": "Create feature request product area",
-        "required_scopes": ["customer_analytics:write"],
+        "required_scopes": ["feature_request:write"],
         "api_operations": ["POST /api/projects/{project_id}/feature_request_product_areas/"],
         "annotations": {
             "destructiveHint": false,
@@ -8510,7 +8540,7 @@
         "feature": "customer_analytics",
         "summary": "List feature request product areas",
         "title": "List feature request product areas",
-        "required_scopes": ["customer_analytics:read"],
+        "required_scopes": ["feature_request:read"],
         "api_operations": ["GET /api/projects/{project_id}/feature_request_product_areas/"],
         "annotations": {
             "destructiveHint": false,
@@ -8526,7 +8556,7 @@
         "feature": "customer_analytics",
         "summary": "Update feature request product area",
         "title": "Update feature request product area",
-        "required_scopes": ["customer_analytics:write"],
+        "required_scopes": ["feature_request:write"],
         "api_operations": ["PATCH /api/projects/{project_id}/feature_request_product_areas/{id}/"],
         "annotations": {
             "destructiveHint": false,
@@ -8542,7 +8572,7 @@
         "feature": "customer_analytics",
         "summary": "Link account to feature request",
         "title": "Link account to feature request",
-        "required_scopes": ["customer_analytics:write"],
+        "required_scopes": ["feature_request:write"],
         "api_operations": ["POST /api/projects/{project_id}/feature_requests/{id}/add_account/"],
         "annotations": {
             "destructiveHint": false,
@@ -8558,7 +8588,7 @@
         "feature": "customer_analytics",
         "summary": "Add feature request evidence",
         "title": "Add feature request evidence",
-        "required_scopes": ["customer_analytics:write"],
+        "required_scopes": ["feature_request:write"],
         "api_operations": ["POST /api/projects/{project_id}/feature_requests/{id}/add_evidence/"],
         "annotations": {
             "destructiveHint": false,
@@ -8574,7 +8604,7 @@
         "feature": "customer_analytics",
         "summary": "Archive feature request",
         "title": "Archive feature request",
-        "required_scopes": ["customer_analytics:write"],
+        "required_scopes": ["feature_request:write"],
         "api_operations": ["POST /api/projects/{project_id}/feature_requests/{id}/archive/"],
         "annotations": {
             "destructiveHint": false,
@@ -8590,7 +8620,7 @@
         "feature": "customer_analytics",
         "summary": "Create feature request",
         "title": "Create feature request",
-        "required_scopes": ["customer_analytics:write"],
+        "required_scopes": ["feature_request:write"],
         "api_operations": ["POST /api/projects/{project_id}/feature_requests/"],
         "annotations": {
             "destructiveHint": false,
@@ -8606,7 +8636,7 @@
         "feature": "customer_analytics",
         "summary": "List feature request history",
         "title": "List feature request history",
-        "required_scopes": ["customer_analytics:read"],
+        "required_scopes": ["feature_request:read"],
         "api_operations": ["GET /api/projects/{project_id}/feature_requests/{id}/history/"],
         "annotations": {
             "destructiveHint": false,
@@ -8622,7 +8652,7 @@
         "feature": "customer_analytics",
         "summary": "Link feature request to GitHub issue",
         "title": "Link feature request to GitHub issue",
-        "required_scopes": ["customer_analytics:write"],
+        "required_scopes": ["feature_request:write"],
         "api_operations": ["POST /api/projects/{project_id}/feature_requests/{id}/link_github/"],
         "annotations": {
             "destructiveHint": false,
@@ -8638,7 +8668,7 @@
         "feature": "customer_analytics",
         "summary": "List feature requests",
         "title": "List feature requests",
-        "required_scopes": ["customer_analytics:read"],
+        "required_scopes": ["feature_request:read"],
         "api_operations": ["GET /api/projects/{project_id}/feature_requests/"],
         "annotations": {
             "destructiveHint": false,
@@ -8654,7 +8684,7 @@
         "feature": "customer_analytics",
         "summary": "Update feature request",
         "title": "Update feature request",
-        "required_scopes": ["customer_analytics:write"],
+        "required_scopes": ["feature_request:write"],
         "api_operations": ["PATCH /api/projects/{project_id}/feature_requests/{id}/"],
         "annotations": {
             "destructiveHint": false,
@@ -8670,7 +8700,7 @@
         "feature": "customer_analytics",
         "summary": "Delete feature request evidence",
         "title": "Delete feature request evidence",
-        "required_scopes": ["customer_analytics:write"],
+        "required_scopes": ["feature_request:write"],
         "api_operations": ["POST /api/projects/{project_id}/feature_requests/{id}/remove_evidence/"],
         "annotations": {
             "destructiveHint": true,
@@ -8686,7 +8716,7 @@
         "feature": "customer_analytics",
         "summary": "Restore feature request",
         "title": "Restore feature request",
-        "required_scopes": ["customer_analytics:write"],
+        "required_scopes": ["feature_request:write"],
         "api_operations": ["POST /api/projects/{project_id}/feature_requests/{id}/restore/"],
         "annotations": {
             "destructiveHint": false,
@@ -8702,7 +8732,7 @@
         "feature": "customer_analytics",
         "summary": "Get feature request",
         "title": "Get feature request",
-        "required_scopes": ["customer_analytics:read"],
+        "required_scopes": ["feature_request:read"],
         "api_operations": ["GET /api/projects/{project_id}/feature_requests/{id}/"],
         "annotations": {
             "destructiveHint": false,
@@ -8718,7 +8748,7 @@
         "feature": "customer_analytics",
         "summary": "List feature request status history",
         "title": "List feature request status history",
-        "required_scopes": ["customer_analytics:read"],
+        "required_scopes": ["feature_request:read"],
         "api_operations": ["GET /api/projects/{project_id}/feature_requests/{id}/status_history/"],
         "annotations": {
             "destructiveHint": false,
@@ -8734,7 +8764,7 @@
         "feature": "customer_analytics",
         "summary": "Update feature request evidence",
         "title": "Update feature request evidence",
-        "required_scopes": ["customer_analytics:write"],
+        "required_scopes": ["feature_request:write"],
         "api_operations": ["POST /api/projects/{project_id}/feature_requests/{id}/update_evidence/"],
         "annotations": {
             "destructiveHint": false,

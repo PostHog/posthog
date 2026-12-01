@@ -97,7 +97,7 @@ class TestSlackChannelScoutsAPI(APIBaseTest):
         config = SignalScoutConfig.objects.get(team=self.team, skill_name=response.json()["skill_name"])
         assert (config.source_product, config.source_id) == ("slack", str(source.id))
         assert config.display_name == "Support channels"
-        assert config.emit is False
+        assert config.emit is True
         assert config.precheck_query is not None
         assert "slack.c01" in config.precheck_query and "slack.c02" in config.precheck_query
         assert "slack.c03" not in config.precheck_query
