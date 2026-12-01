@@ -4650,6 +4650,24 @@ class TestLogTransformationAPI(ClickhouseTestMixin, APIBaseTest, QueryMatchingTe
                 None,
             ),
             (
+                "oversized_key_rejected",
+                {
+                    "filter_group": {
+                        "type": "AND",
+                        "values": [
+                            {
+                                "type": "AND",
+                                "values": [
+                                    {"key": "k" * 1025, "operator": "exact", "value": "prod", "type": "log_attribute"}
+                                ],
+                            }
+                        ],
+                    }
+                },
+                status.HTTP_400_BAD_REQUEST,
+                None,
+            ),
+            (
                 "empty_exact_value_rejected",
                 {
                     "filter_group": {

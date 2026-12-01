@@ -205,6 +205,8 @@ def _log_record_leaf_error(node: dict[str, Any]) -> str | None:
     if not isinstance(key, str) or not key.strip():
         # An empty key never resolves to a record value, so the filter would never match.
         return "Log record filters need a property key."
+    if len(key) > MAX_FILTER_GROUP_VALUE_LENGTH:
+        return f"Property key is longer than {MAX_FILTER_GROUP_VALUE_LENGTH} characters."
     return _log_record_value_error(key, operator, node.get("value"))
 
 
