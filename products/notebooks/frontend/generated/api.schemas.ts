@@ -303,6 +303,8 @@ export interface WidgetFrameColumnApi {
 }
 
 export interface WidgetFrameApi {
+    /** Notebook cell authorized for this version and dataframe slot. */
+    sourceNodeId?: string
     /** Logical dataframe name. */
     name: string
     /** Completed notebook run used for every page in this iframe load. */
@@ -731,6 +733,8 @@ export const NotebookAppBlockKindEnumApi = {
 /**
  * * `auto` - Automatic
  * * `select` - Dropdown
+ * * `query_select` - Query dropdown
+ * * `date_range` - Date range
  * * `slider` - Slider
  * * `table` - Editable table
  */
@@ -739,9 +743,36 @@ export type NotebookAppInputKindEnumApi = (typeof NotebookAppInputKindEnumApi)[k
 export const NotebookAppInputKindEnumApi = {
     Auto: 'auto',
     Select: 'select',
+    QuerySelect: 'query_select',
+    DateRange: 'date_range',
     Slider: 'slider',
     Table: 'table',
 } as const
+
+export interface NotebookAppSelectionApi {
+    /**
+     * Result column whose selected value sets the input.
+     * @maxLength 256
+     */
+    column: string
+    /**
+     * Published input to update.
+     * @maxLength 80
+     */
+    variable: string
+    /**
+     * Tab to open after selection.
+     * @maxLength 80
+     */
+    tab_id?: string
+    /**
+     * Optional Hog condition over row, value, and inputs.
+     * @maxLength 1200
+     */
+    condition?: string
+    /** Hog bytecode compiled by the server for this selection. */
+    condition_bytecode?: unknown[]
+}
 
 /**
  * * `output` - Output
@@ -807,10 +838,17 @@ export interface NotebookAppBlockApi {
      * @maxLength 80
      */
     variable?: string
+    /**
+     * End date variable for a date range.
+     * @maxLength 80
+     */
+    end_variable?: string
     /** Control used for an input.
      *
      * * `auto` - Automatic
      * * `select` - Dropdown
+     * * `query_select` - Query dropdown
+     * * `date_range` - Date range
      * * `slider` - Slider
      * * `table` - Editable table */
     input_kind?: NotebookAppInputKindEnumApi
@@ -821,11 +859,18 @@ export interface NotebookAppBlockApi {
      */
     table_columns?: string[]
     /**
+     * Column supplying choices for a query dropdown.
+     * @maxLength 256
+     */
+    option_column?: string
+    /**
      * Allowed values for a dropdown.
      * @maxItems 100
      * @items.maxLength 1000
      */
     options?: string[]
+    /** Action when a viewer selects a result. */
+    selection?: NotebookAppSelectionApi | null
     /** Slider minimum. */
     min?: number
     /** Slider maximum. */
@@ -981,7 +1026,39 @@ export interface PatchedNotebookApi {
     _create_in_folder?: string
 }
 
+export interface NotebookAppDraftQueryRequestApi {
+    /** @minimum 0 */
+    revision: number
+    variables: NotebookVariableApi[]
+    layout: NotebookAppLayoutApi
+}
+
+export interface NotebookAppWidgetSlotApi {
+    /**
+     * Completed source run approved for this published widget slot.
+     * @nullable
+     */
+    run_id?: string | null
+    node_id: string
+    version_id: string
+    slot: string
+}
+
+export interface NotebookAppViewerQueryApi {
+    node_id: string
+    query: string
+    matches_defaults: boolean
+    widget_slots?: NotebookAppWidgetSlotApi[]
+}
+
+export interface NotebookAppCellDependenciesApi {
+    node_id: string
+    dataframe: string
+    upstream: string[]
+}
+
 export interface NotebookAppReleaseReviewApi {
+    dependencies?: NotebookAppCellDependenciesApi[]
     has_previous: boolean
     problems: string[]
     /** @nullable */
@@ -992,12 +1069,6 @@ export interface NotebookAppViewerRequestApi {
     /** @minimum 0 */
     revision: number
     variables: NotebookVariableApi[]
-}
-
-export interface NotebookAppViewerQueryApi {
-    node_id: string
-    query: string
-    matches_defaults: boolean
 }
 
 export interface NotebookAppReleaseApi {
@@ -2015,9 +2086,24 @@ export type NotebooksWidgetSnapshotFrameParams = {
 }
 
 export type NotebooksWidgetFrameParams = {
+    /**
+     * Maximum rows to return. Use zero to check the binding and schema only.
+     * @minimum 0
+     * @maximum 500
+     */
     limit?: number
+    /**
+     * Zero-based row offset.
+     * @minimum 0
+     */
     offset?: number
+    /**
+     * Completed run selected by the first page request.
+     */
     run_id?: string
+    /**
+     * Version requesting the data.
+     */
     version_id?: string
 }
 

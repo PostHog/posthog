@@ -110,3 +110,19 @@ export function buildShareSeries(
     }
     return series
 }
+
+// Stacks a lab's shades as one block, so its whole share reads at a glance.
+export function groupShareSeries(series: ShareSeries[], groupOf: (label: string) => string | undefined): ShareSeries[] {
+    const total = (s: ShareSeries): number => s.data.reduce((sum, value) => sum + value, 0)
+    const groupKey = (s: ShareSeries): string => groupOf(s.label) ?? `series:${s.label}`
+    const groupTotals = new Map<string, number>()
+    for (const s of series) {
+        groupTotals.set(groupKey(s), (groupTotals.get(groupKey(s)) ?? 0) + total(s))
+    }
+    return [...series].sort(
+        (a, b) =>
+            groupTotals.get(groupKey(b))! - groupTotals.get(groupKey(a))! ||
+            groupKey(a).localeCompare(groupKey(b)) ||
+            total(b) - total(a)
+    )
+}

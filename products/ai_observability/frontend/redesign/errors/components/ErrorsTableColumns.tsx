@@ -1,20 +1,19 @@
 import { LemonTag } from '@posthog/lemon-ui'
 
 import { TZLabel } from 'lib/components/TZLabel'
-import { LemonProgress } from 'lib/lemon-ui/LemonProgress'
-import { LemonTableColumn, LemonTableColumns } from 'lib/lemon-ui/LemonTable'
-import { humanFriendlyNumber } from 'lib/utils/numbers'
+import { LemonTableColumns } from 'lib/lemon-ui/LemonTable'
 
 import { AiObservabilityErrorsListOrder, type ErrorListItemApi } from '../../../generated/api.schemas'
 import { ChangeTag } from '../../diagnostics/components/ChangeTag'
-import { SortHeader } from '../../diagnostics/components/SortHeader'
+import { CountCell } from '../../diagnostics/components/CountCell'
 import { TrendSparkline } from '../../diagnostics/components/TrendSparkline'
+import { VolumeCell } from '../../diagnostics/components/VolumeCell'
+import { sortableColumn } from '../../lists/components/sortableColumn'
 import type { CellLoads } from '../../shared/cellLoads'
+import { FirstSeenCell } from '../../shared/components/FirstSeenCell'
+import { FirstSeen, isNew } from '../../shared/firstSeen'
 import { TraceCellValue } from '../../traces/components/TraceCellValue'
-import type { ErrorFirstSeen } from '../errorFirstSeenLogic'
-import { isNewError } from '../isNewError'
 import { ErrorMessageCell } from './ErrorMessageCell'
-import { FirstSeenCell } from './FirstSeenCell'
 
 export interface ErrorsTableColumnsOptions {
     /** The most occurrences of any error in the selection, which every page scales its volume bars against. */
@@ -23,18 +22,10 @@ export interface ErrorsTableColumnsOptions {
     order: AiObservabilityErrorsListOrder | null
     onOrder: (order: AiObservabilityErrorsListOrder) => void
     onOpen: (item: ErrorListItemApi) => void
-    firstSeen: CellLoads<ErrorFirstSeen>
+    firstSeen: CellLoads<FirstSeen>
     /** The project's timezone, which first seen dates are shown in. */
     timezone: string
     'data-attr': string
-}
-
-function Count({ value }: { value: number }): JSX.Element {
-    return (
-        <span className="tabular-nums" translate="no">
-            {humanFriendlyNumber(value)}
-        </span>
-    )
 }
 
 export function errorsTableColumns({
@@ -46,20 +37,10 @@ export function errorsTableColumns({
     timezone,
     'data-attr': dataAttr,
 }: ErrorsTableColumnsOptions): LemonTableColumns<ErrorListItemApi> {
-    const sortable = (
-        label: string,
-        key: AiObservabilityErrorsListOrder
-    ): Pick<LemonTableColumn<ErrorListItemApi, undefined>, 'title' | 'key'> => ({
-        key,
-        title: (
-            <SortHeader
-                label={label}
-                active={order === key}
-                onSort={() => onOrder(key)}
-                // pinned: autocapture dashboards and tests select the sort headers by this value
-                data-attr={`${dataAttr}-order-${key}`}
-            />
-        ),
+    const sortable = sortableColumn<ErrorListItemApi, AiObservabilityErrorsListOrder>({
+        order,
+        onOrder,
+        'data-attr': dataAttr,
     })
 
     return [
@@ -71,19 +52,7 @@ export function errorsTableColumns({
         {
             ...sortable('Occurrences', AiObservabilityErrorsListOrder.Occurrences),
             align: 'right',
-            render: (_, { occurrences }) => (
-                <div className="flex flex-col items-end gap-1">
-                    <Count value={occurrences} />
-                    <div className="w-16">
-                        <LemonProgress
-                            percent={maxOccurrences > 0 ? (occurrences / maxOccurrences) * 100 : 0}
-                            bgColor="var(--color-border-primary)"
-                            strokeColor="var(--color-text-tertiary)"
-                            smoothing={false}
-                        />
-                    </div>
-                </div>
-            ),
+            render: (_, { occurrences }) => <VolumeCell value={occurrences} max={maxOccurrences} />,
         },
         {
             ...sortable('Change', AiObservabilityErrorsListOrder.Change),
@@ -92,7 +61,7 @@ export function errorsTableColumns({
                     <TraceCellValue>
                         {changeLabel === null ? null : <ChangeTag label={changeLabel} tone={changeTone} />}
                     </TraceCellValue>
-                    {isNewError(firstSeen.get(key)) ? (
+                    {isNew(firstSeen.get(key)) ? (
                         <LemonTag type="highlight" size="small">
                             New
                         </LemonTag>
@@ -108,12 +77,12 @@ export function errorsTableColumns({
         {
             ...sortable('Traces', AiObservabilityErrorsListOrder.Traces),
             align: 'right',
-            render: (_, { traces }) => <Count value={traces} />,
+            render: (_, { traces }) => <CountCell value={traces} />,
         },
         {
             ...sortable('Users', AiObservabilityErrorsListOrder.Users),
             align: 'right',
-            render: (_, { users }) => <Count value={users} />,
+            render: (_, { users }) => <CountCell value={users} />,
         },
         {
             title: 'Models',

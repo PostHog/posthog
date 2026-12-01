@@ -32,7 +32,7 @@ MAX_OUTPUT_LINES = 400
 
 
 class ResaveCohortsForm(forms.Form):
-    team_id = forms.IntegerField(required=False, help_text="Leave empty to re-save the cohorts of every team.")
+    team_id = forms.IntegerField(required=False, help_text="Leave empty to re-save the cohorts of every project.")
     batch_size = forms.IntegerField(initial=500, min_value=1, max_value=5000, help_text="Cohorts per batch.")
     dry_run = forms.BooleanField(
         initial=True, required=False, help_text="Report what would change without saving anything."
@@ -40,7 +40,7 @@ class ResaveCohortsForm(forms.Form):
 
 
 class OutputTail(TextIOBase):
-    """Keeps the last lines a command prints and counts them all, so a run across every team stays small in memory."""
+    """Keeps the last lines a command prints and counts them all, so a run across every project stays small in memory."""
 
     def __init__(self, keep: int) -> None:
         super().__init__()
@@ -192,7 +192,7 @@ def preview_resync_static_cohorts(request: HttpRequest, form: forms.Form) -> Pag
                 )
             ),
             Table(
-                columns=("ID", "Name", "Team", "Count", "Status"),
+                columns=("ID", "Name", "Project", "Count", "Status"),
                 rows=tuple(_resync_row(candidate) for candidate in candidates),
             ),
         )
@@ -234,8 +234,8 @@ class ResaveCohortsTool(ConsoleTool):
             blocks=(
                 Notice(
                     text=(
-                        "The re-save runs while the page loads, team by team, so a run across every team takes a "
-                        "while. Start with a dry run: it shows each team's changes without saving them."
+                        "The re-save runs while the page loads, project by project, so a run across every project takes a "
+                        "while. Start with a dry run: it shows each project's changes without saving them."
                     )
                 ),
             )
@@ -247,7 +247,7 @@ class ResaveCohortsTool(ConsoleTool):
                 key="run",
                 label="Re-save cohorts",
                 handler=resave_cohorts,
-                description="Re-saves the cohorts of one team, or of every team.",
+                description="Re-saves the cohorts of one project, or of every project.",
                 form_class=ResaveCohortsForm,
             ),
             ToolOperation(
