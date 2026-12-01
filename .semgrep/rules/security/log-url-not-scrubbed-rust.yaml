@@ -89,4 +89,4 @@ rules:
                       - pattern-inside: tracing::debug_span!(...)
                       - pattern-inside: trace_span!(...)
                       - pattern-inside: tracing::trace_span!(...)
-                - pattern-regex: '(?<!\{)\{(?:url|uri|\w+_url|\w+_uri)(?::[^}]*)?\}(?!\})'
+                - pattern-regex: '(?<!\{)(?:\{\{)*\{(?:url|uri|\w+_url|\w+_uri)(?::[^}]*)?\}'

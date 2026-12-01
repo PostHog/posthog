@@ -58,10 +58,30 @@ pub fn scrub_url_for_logs(input: &str) -> String {
 fn strip_user_info(input: &str) -> Cow<'_, str> {
     let authority_start = authority_start(input);
     let rest = &input[authority_start..];
-    match user_info_end(rest) {
-        Some(end) => Cow::Owned(format!("{}{}", &input[..authority_start], &rest[end..])),
-        None => Cow::Borrowed(input),
+    let Some(end) = user_info_end(rest).map(|end| authority_start + end) else {
+        return Cow::Borrowed(input);
+    };
+    let kept = match end_of_credential_value_around(input, end) {
+        Some(value_end) => format!("{REDACTED}{}", &input[value_end..]),
+        None => input[end..].to_owned(),
+    };
+    Cow::Owned(format!("{}{kept}", &input[..authority_start]))
+}
+
+fn end_of_credential_value_around(url: &str, position: usize) -> Option<usize> {
+    let query_start = url.find('?')? + 1;
+    let mut pair_start = query_start;
+    for pair in url[query_start..].split('&') {
+        let pair_end = pair_start + pair.len();
+        if let Some((name, _)) = pair.split_once('=') {
+            let value_start = pair_start + name.len() + 1;
+            if value_start < position && position <= pair_end && is_credential_param(name) {
+                return Some(pair_end);
+            }
+        }
+        pair_start = pair_end + 1;
     }
+    None
 }
 
 fn user_info_end(rest: &str) -> Option<usize> {
@@ -240,6 +260,16 @@ mod tests {
                 "at sign in a later path segment keeps the host and port",
                 "https://example.com:8443/users/a@example.org".into(),
                 "https://example.com:8443/users/a@example.org".into(),
+            ),
+            (
+                "at sign in a credential value after a port leaves no part of it",
+                "https://example.com:8443?token=left@right&page=2".into(),
+                "https://[REDACTED]&page=2".into(),
+            ),
+            (
+                "at sign in a credential value after a slash in the password leaves no part of it",
+                "postgres://alice:pa/ss@db.example.com/app?token=left@right".into(),
+                "postgres://[REDACTED]".into(),
             ),
             (
                 "user info without a scheme",

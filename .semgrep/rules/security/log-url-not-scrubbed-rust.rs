@@ -20,6 +20,9 @@ fn logs(req: Request, url: &str, webhook_url: String, config: Config) {
     info!("fetching {url}");
 
     // ruleid: log-url-not-scrubbed-rust
+    tracing::warn!("retry {{{url}}}");
+
+    // ruleid: log-url-not-scrubbed-rust
     warn!(target = %config.target_url, "retrying");
 
     // ruleid: log-url-not-scrubbed-rust
