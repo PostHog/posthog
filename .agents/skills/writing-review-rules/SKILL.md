@@ -47,12 +47,12 @@ When one area needs rules that the rest does not, give that subdirectory its own
 Use six months of history from an up-to-date, full clone.
 Run each source for the same paths.
 
-**Review threads.** [scripts/collect-review-threads.sh](scripts/collect-review-threads.sh) prints one JSON line per review thread on merged PRs that touched the paths: threads a person opened, and PostHog Review findings with their 👍 and 👎 counts.
+**Review threads.** [scripts/collect_review_threads.py](scripts/collect_review_threads.py) prints one JSON line per review thread on merged PRs that touched the paths: threads a person opened, and PostHog Review findings with their 👍 and 👎 counts.
 Each line also has the reply count and the first reply, which usually says whether the author fixed the problem or dismissed it.
 
 ```sh
 threads=$(mktemp -d)/threads.jsonl
-.agents/skills/writing-review-rules/scripts/collect-review-threads.sh 2026-06-01 products/<name>/ rust/<service>/ > "$threads"
+python3 .agents/skills/writing-review-rules/scripts/collect_review_threads.py 2026-06-01 products/<name> rust/<service> > "$threads"
 ```
 
 It makes one GitHub API call per PR, so a busy product with about 1,000 PRs takes a few minutes.
