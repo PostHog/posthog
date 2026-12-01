@@ -15,10 +15,10 @@ import { Experiment, ExperimentStatus } from '~/types'
 
 import { FeatureFlagCalledMetricsBanner } from 'products/experiments/frontend/components/FeatureFlagCalledMetricsBanner'
 import { NEW_EXPERIMENT } from 'products/experiments/frontend/constants'
+import { experimentLogic } from 'products/experiments/frontend/experimentLogic'
 import { ExperimentHealthChip } from 'products/experiments/frontend/health/ExperimentHealthChip'
 import { ExperimentHealthTab } from 'products/experiments/frontend/health/ExperimentHealthTab'
 
-import { experimentLogic } from '../experimentLogic'
 import { experimentSceneLogic } from '../experimentSceneLogic'
 import { ExperimentWarningBanner } from './ExperimentWarningBanners'
 import { Exposures } from './Exposures'

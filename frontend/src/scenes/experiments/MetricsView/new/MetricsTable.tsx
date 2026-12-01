@@ -15,10 +15,10 @@ import {
     getDefaultMetricTitle,
     getVariantInterval,
 } from 'products/experiments/frontend/components/MetricsView/shared/utils'
+import { experimentLogic } from 'products/experiments/frontend/experimentLogic'
 import { experimentMetricsLogic } from 'products/experiments/frontend/experimentMetricsLogic'
 import { isLaunched } from 'products/experiments/frontend/experimentStatus'
 
-import { experimentLogic } from '../../experimentLogic'
 import { MetricRowGroup } from './MetricRowGroup'
 import { SortableMetricRowGroup } from './SortableMetricRowGroup'
 import { TableHeader } from './TableHeader'

@@ -3,8 +3,7 @@ import { useActions, useValues } from 'kea'
 import { IconPencil } from '@posthog/icons'
 import { LemonButton } from '@posthog/lemon-ui'
 
-import { experimentLogic } from 'scenes/experiments/experimentLogic'
-
+import { experimentLogic } from 'products/experiments/frontend/experimentLogic'
 import { modalsLogic } from 'products/experiments/frontend/modalsLogic'
 
 import { ExperimentConclusionComment } from './ExperimentConclusionComment'

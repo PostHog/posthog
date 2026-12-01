@@ -3,9 +3,8 @@ import { useValues } from 'kea'
 
 import { LemonTag, Tooltip } from '@posthog/lemon-ui'
 
-import { experimentLogic } from '~/scenes/experiments/experimentLogic'
-
 import { EXPERIMENT_VARIANT_MULTIPLE } from 'products/experiments/frontend/constants'
+import { experimentLogic } from 'products/experiments/frontend/experimentLogic'
 import { getExperimentVariants, getVariantColor } from 'products/experiments/frontend/utils'
 
 export function VariantTag({

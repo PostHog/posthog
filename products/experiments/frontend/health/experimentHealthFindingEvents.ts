@@ -1,10 +1,5 @@
 import { dayjs } from 'lib/dayjs'
 import posthog from 'lib/posthog-typed'
-import type {
-    ExperimentHealthLoadTrigger,
-    ExperimentWarning,
-    ExperimentWarningKey,
-} from 'scenes/experiments/experimentLogic'
 
 import type {
     ExperimentExposureCriteria,
@@ -14,6 +9,11 @@ import type {
 } from '~/queries/schema/schema-general'
 import type { Experiment } from '~/types'
 
+import type {
+    ExperimentHealthLoadTrigger,
+    ExperimentWarning,
+    ExperimentWarningKey,
+} from 'products/experiments/frontend/experimentLogic'
 import { isLegacyExperiment } from 'products/experiments/frontend/utils'
 
 import { EXPERIMENT_VARIANT_MULTIPLE } from '../constants'

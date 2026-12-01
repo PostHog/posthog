@@ -17,7 +17,7 @@ import intervalsFrequentistLight from 'public/experiments/how-to-read/intervals-
 import significanceDark from 'public/experiments/how-to-read/significance-dark.png'
 import significanceLight from 'public/experiments/how-to-read/significance-light.png'
 
-import { experimentLogic } from '../../experimentLogic'
+import { experimentLogic } from 'products/experiments/frontend/experimentLogic'
 
 const SIGNIFICANCE_IMAGES = { light: significanceLight, dark: significanceDark }
 const INTERVAL_IMAGES = {

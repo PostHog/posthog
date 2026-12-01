@@ -8,7 +8,6 @@ import { LemonButton, LemonDialog, LemonDropdown, LemonMenu, LemonMenuItem, Lemo
 import { TaxonomicFilter } from 'lib/components/TaxonomicFilter/TaxonomicFilter'
 import { TaxonomicFilterGroupType } from 'lib/components/TaxonomicFilter/types'
 import { Spinner } from 'lib/lemon-ui/Spinner'
-import { experimentLogic, getSectionMetricUuids } from 'scenes/experiments/experimentLogic'
 import { isMetricThresholdCueVisible } from 'scenes/experiments/ExperimentMetricThreshold'
 import { urls } from 'scenes/urls'
 
@@ -16,6 +15,7 @@ import type { Breakdown, EventsNode, ExperimentMetric } from '~/queries/schema/s
 import { NodeKind } from '~/queries/schema/schema-general'
 import type { Experiment } from '~/types'
 
+import { experimentLogic, getSectionMetricUuids } from 'products/experiments/frontend/experimentLogic'
 import { experimentMetricsLogic } from 'products/experiments/frontend/experimentMetricsLogic'
 import {
     EXPOSURE_DEFAULT_EVENT,

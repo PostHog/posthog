@@ -24,12 +24,11 @@ import {
 } from 'products/experiments/frontend/components/ExperimentView/cuped'
 import { resolveSequentialEnabled } from 'products/experiments/frontend/components/ExperimentView/sequential'
 import { DEFAULT_LOOKBACK_DAYS } from 'products/experiments/frontend/constants'
+import { experimentLogic } from 'products/experiments/frontend/experimentLogic'
 import { CupedModal } from 'products/experiments/frontend/modals/CupedModal/CupedModal'
 import { StatsMethodModal } from 'products/experiments/frontend/modals/StatsMethodModal/StatsMethodModal'
 import { modalsLogic } from 'products/experiments/frontend/modalsLogic'
 import { getBaselineVariantKey } from 'products/experiments/frontend/utils'
-
-import { experimentLogic } from '../experimentLogic'
 
 export function SettingsTab(): JSX.Element {
     const { experiment, statsMethod, variants, experimentUpdateLoading } = useValues(experimentLogic)

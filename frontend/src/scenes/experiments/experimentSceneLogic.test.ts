@@ -8,7 +8,8 @@ import { NodeKind } from '~/queries/schema/schema-general'
 import { initKeaTests } from '~/test/init'
 import { Experiment } from '~/types'
 
-import { FORM_MODES } from './experimentLogic'
+import { FORM_MODES } from 'products/experiments/frontend/experimentLogic'
+
 import { DEFAULT_EXPERIMENT_TAB, experimentSceneLogic, getAvailableExperimentTabs } from './experimentSceneLogic'
 
 const LEGACY_EXPERIMENT = {
@@ -37,7 +38,7 @@ type ExperimentLogicMock = {
     }
 }
 
-jest.mock('./experimentLogic', () => {
+jest.mock('products/experiments/frontend/experimentLogic', () => {
     const experimentHolder: { current: any } = { current: undefined }
     const logicInstance = {
         mount: jest.fn(() => jest.fn()),
@@ -69,7 +70,7 @@ jest.mock('./experimentLogic', () => {
     }
 })
 
-const mockModule = require('./experimentLogic') as ExperimentLogicMock
+const mockModule = require('products/experiments/frontend/experimentLogic') as ExperimentLogicMock
 
 describe('experimentSceneLogic', () => {
     beforeEach(() => {

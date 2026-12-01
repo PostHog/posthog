@@ -6,11 +6,11 @@ import { LemonButton, LemonDivider, LemonTag, ProfilePicture, Tooltip } from '@p
 import { CopyToClipboardInline } from 'lib/components/CopyToClipboard'
 import { IconOpenInNew } from 'lib/lemon-ui/icons'
 import { cn } from 'lib/utils/css-classes'
-import { experimentLogic } from 'scenes/experiments/experimentLogic'
 import { urls } from 'scenes/urls'
 
 import { StatusTag } from 'products/experiments/frontend/components/StatusTag'
 import { TruncatedText } from 'products/experiments/frontend/components/TruncatedText'
+import { experimentLogic } from 'products/experiments/frontend/experimentLogic'
 import { getExperimentStatus, isExperimentPaused } from 'products/experiments/frontend/experimentStatus'
 import { ExperimentHealthChip } from 'products/experiments/frontend/health/ExperimentHealthChip'
 import { RunningTimeConfigModal } from 'products/experiments/frontend/modals/RunningTimeConfigModal/RunningTimeConfigModal'

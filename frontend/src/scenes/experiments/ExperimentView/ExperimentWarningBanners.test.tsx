@@ -12,8 +12,8 @@ import { initKeaTests } from '~/test/init'
 import { Experiment, ExperimentStatus } from '~/types'
 
 import { NEW_EXPERIMENT } from 'products/experiments/frontend/constants'
+import { experimentLogic } from 'products/experiments/frontend/experimentLogic'
 
-import { experimentLogic } from '../experimentLogic'
 import { ExperimentWarningBanner } from './ExperimentWarningBanners'
 
 const EXPERIMENT_ID = 7

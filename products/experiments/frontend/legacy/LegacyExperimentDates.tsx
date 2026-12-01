@@ -2,7 +2,8 @@ import { useValues } from 'kea'
 
 import { TZLabel } from 'lib/components/TZLabel'
 import { Label } from 'lib/ui/Label/Label'
-import { experimentLogic } from 'scenes/experiments/experimentLogic'
+
+import { experimentLogic } from 'products/experiments/frontend/experimentLogic'
 
 import { LegacyExperimentDate } from './LegacyExperimentDate'
 

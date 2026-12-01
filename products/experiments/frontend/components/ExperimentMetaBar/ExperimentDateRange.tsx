@@ -7,7 +7,8 @@ import { TZLabel } from 'lib/components/TZLabel'
 import { dayjs } from 'lib/dayjs'
 import { LemonCalendarSelect } from 'lib/lemon-ui/LemonCalendar/LemonCalendarSelect'
 import { Popover } from 'lib/lemon-ui/Popover'
-import { experimentLogic } from 'scenes/experiments/experimentLogic'
+
+import { experimentLogic } from 'products/experiments/frontend/experimentLogic'
 
 interface DateTriggerProps {
     date: string | null | undefined

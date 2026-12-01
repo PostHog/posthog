@@ -43,7 +43,6 @@ import { objectsEqual } from 'lib/utils/objects'
 import { capitalizeFirstLetter, humanList, slugify } from 'lib/utils/strings'
 import { showApprovalRequiredToast } from 'scenes/approvals/ApprovalRequiredBanner'
 import { dispatchChangeRequestCreated } from 'scenes/approvals/utils'
-import { experimentLogic } from 'scenes/experiments/experimentLogic'
 import {
     FeatureFlagsTab,
     carriedListFilterParams,
@@ -99,6 +98,7 @@ import { cohortsList, cohortsRetrieve } from 'products/cohorts/frontend/generate
 import { cohortsActivityRetrieve } from 'products/cohorts/frontend/generated/api'
 import type { CohortApi } from 'products/cohorts/frontend/generated/api.schemas'
 import { NEW_EARLY_ACCESS_FEATURE } from 'products/early_access_features/frontend/earlyAccessFeatureLogic'
+import { experimentLogic } from 'products/experiments/frontend/experimentLogic'
 import { percentageDistribution } from 'products/experiments/frontend/utils'
 import { deletedCohortFilters, withCohortAnnotationsFrom } from 'products/feature_flags/frontend/deletedCohortFilters'
 import {

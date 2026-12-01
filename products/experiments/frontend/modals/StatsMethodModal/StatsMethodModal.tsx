@@ -3,7 +3,6 @@ import { useActions, useValues } from 'kea'
 import { LemonButton, LemonInput, LemonLabel, LemonSelect } from '@posthog/lemon-ui'
 import { LemonModal } from '@posthog/lemon-ui'
 
-import { experimentLogic } from 'scenes/experiments/experimentLogic'
 import { experimentsConfigLogic } from 'scenes/settings/environment/experimentsConfigLogic'
 
 import { ExperimentStatsMethod } from '~/types'
@@ -17,6 +16,7 @@ import {
 } from 'products/experiments/frontend/components/ExperimentView/sequential'
 import { StatsMethodSelector } from 'products/experiments/frontend/components/StatsMethodSelector'
 import { CONFIDENCE_LEVEL_OPTIONS } from 'products/experiments/frontend/constants'
+import { experimentLogic } from 'products/experiments/frontend/experimentLogic'
 import { modalsLogic } from 'products/experiments/frontend/modalsLogic'
 
 export function StatsMethodModal(): JSX.Element {

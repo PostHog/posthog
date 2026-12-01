@@ -8,8 +8,9 @@ import { teamLogic } from 'scenes/teamLogic'
 
 import { ProductKey } from '~/queries/schema/schema-general'
 
+import { type ExperimentLogicProps, FORM_MODES, experimentLogic } from 'products/experiments/frontend/experimentLogic'
+
 import { createExperimentLogic } from './ExperimentForm/createExperimentLogic'
-import { type ExperimentLogicProps, FORM_MODES, experimentLogic } from './experimentLogic'
 import { experimentSceneLogic } from './experimentSceneLogic'
 import { ExperimentView } from './ExperimentView/ExperimentView'
 import { ExperimentWizard } from './ExperimentWizard/ExperimentWizard'

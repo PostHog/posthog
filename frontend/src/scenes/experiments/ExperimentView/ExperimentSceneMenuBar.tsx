@@ -47,12 +47,11 @@ import {
     confirmResetExperiment,
     confirmUnfreezeExposure,
 } from 'products/experiments/frontend/experimentActions'
+import { experimentLogic } from 'products/experiments/frontend/experimentLogic'
 import { isExperimentExposureFrozen, isExperimentPaused } from 'products/experiments/frontend/experimentStatus'
 import { getTotalExposures } from 'products/experiments/frontend/health/exposureHealth'
 import { modalsLogic } from 'products/experiments/frontend/modalsLogic'
 import { isLegacyExperiment } from 'products/experiments/frontend/utils'
-
-import { experimentLogic } from '../experimentLogic'
 
 const RESOURCE_TYPE = 'experiment'
 

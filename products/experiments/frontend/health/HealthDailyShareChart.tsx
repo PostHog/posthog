@@ -4,11 +4,11 @@ import { useMemo } from 'react'
 import { type Series, TimeSeriesLineChart, type TimeSeriesLineChartConfig } from '@posthog/quill-charts'
 
 import { useChartConfig, useChartTheme } from 'lib/charts/hooks'
-import { experimentLogic } from 'scenes/experiments/experimentLogic'
 import { teamLogic } from 'scenes/teamLogic'
 
 import type { ExperimentExposureQueryResponse } from '~/queries/schema/schema-general'
 
+import { experimentLogic } from 'products/experiments/frontend/experimentLogic'
 import { getExperimentVariants } from 'products/experiments/frontend/utils'
 
 import { HEALTH_CHART_MARKER_MARGIN, type HealthChartDayMarker, HealthChartDayMarkers } from './HealthChartDayMarkers'

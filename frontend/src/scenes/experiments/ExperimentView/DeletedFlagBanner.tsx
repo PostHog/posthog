@@ -8,9 +8,9 @@ import { urls } from 'scenes/urls'
 
 import { Experiment, FeatureFlagBasicType } from '~/types'
 
+import { experimentLogic } from 'products/experiments/frontend/experimentLogic'
 import { FeatureFlagDeletedBanner } from 'products/feature_flags/frontend/FeatureFlagDeletedBanner'
 
-import { experimentLogic } from '../experimentLogic'
 import { deletedFlagBannerLogic } from './deletedFlagBannerLogic'
 
 function DeletedFlagBannerContent({

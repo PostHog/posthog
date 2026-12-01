@@ -9,9 +9,8 @@ import { FeatureFlagReleaseConditions } from 'scenes/feature-flags/FeatureFlagRe
 import { groupsModel } from '~/models/groupsModel'
 import { FeatureFlagFilters, FeatureFlagGroupType } from '~/types'
 
+import { experimentLogic } from 'products/experiments/frontend/experimentLogic'
 import { modalsLogic } from 'products/experiments/frontend/modalsLogic'
-
-import { experimentLogic } from '../experimentLogic'
 
 export function ReleaseConditionsModal(): JSX.Element {
     const { experiment } = useValues(experimentLogic)

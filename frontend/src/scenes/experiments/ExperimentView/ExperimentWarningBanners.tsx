@@ -9,11 +9,10 @@ import { urls } from 'scenes/urls'
 
 import type { Experiment } from '~/types'
 
+import { experimentLogic } from 'products/experiments/frontend/experimentLogic'
+import type { ExperimentWarning } from 'products/experiments/frontend/experimentLogic'
 import { healthFindingForExperimentWarning } from 'products/experiments/frontend/health/experimentHealthFindingEvents'
 import { useHealthFindingReporting } from 'products/experiments/frontend/health/useHealthFindingReporting'
-
-import { experimentLogic } from '../experimentLogic'
-import type { ExperimentWarning } from '../experimentLogic'
 
 function reportExperimentInconsistencyWarningShown(experiment: Experiment, warningKey: string): void {
     posthog.capture('experiment inconsistency warning shown', {

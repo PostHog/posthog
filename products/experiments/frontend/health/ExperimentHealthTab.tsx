@@ -2,7 +2,7 @@ import { useValues } from 'kea'
 
 import { LemonBanner, LemonCard } from '@posthog/lemon-ui'
 
-import { experimentLogic } from 'scenes/experiments/experimentLogic'
+import { experimentLogic } from 'products/experiments/frontend/experimentLogic'
 
 import { HealthChecksPanel } from './HealthChecksPanel'
 

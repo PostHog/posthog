@@ -17,6 +17,7 @@ import { DefaultExposureEventNote } from 'products/experiments/frontend/componen
 import { NegatedEventFilterNote } from 'products/experiments/frontend/components/NegatedEventFilterNote'
 import { SelectableCard } from 'products/experiments/frontend/components/SelectableCard'
 import { commonActionFilterProps } from 'products/experiments/frontend/components/Selectors'
+import { experimentLogic } from 'products/experiments/frontend/experimentLogic'
 import { isLaunched } from 'products/experiments/frontend/experimentStatus'
 import {
     EXPOSURE_DEFAULT_EVENT,
@@ -35,7 +36,6 @@ import {
     getWarehouseNativeMismatchError,
 } from 'products/experiments/frontend/warehouseNative/warehouseNativeSources'
 
-import { experimentLogic } from '../experimentLogic'
 import { exposureCriteriaModalLogic } from './exposureCriteriaModalLogic'
 
 type ExposureCriteriaModalProps = {

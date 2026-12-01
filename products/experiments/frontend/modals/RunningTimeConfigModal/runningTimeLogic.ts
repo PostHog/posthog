@@ -6,13 +6,13 @@ import posthog from 'posthog-js'
 import api from 'lib/api'
 import { lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
 import { objectsEqual } from 'lib/utils/objects'
-import { experimentLogic, saveExperimentUpdate } from 'scenes/experiments/experimentLogic'
 
 import type { CachedNewExperimentQueryResponse } from '~/queries/schema/schema-general'
 import { experimentsConfigLogic } from '~/scenes/settings/environment/experimentsConfigLogic'
 import { ConversionRateInputType, Experiment } from '~/types'
 
 import { getDefaultMetricTitle } from 'products/experiments/frontend/components/MetricsView/shared/utils'
+import { experimentLogic, saveExperimentUpdate } from 'products/experiments/frontend/experimentLogic'
 import { experimentMetricsLogic } from 'products/experiments/frontend/experimentMetricsLogic'
 import { isExperimentExposureFrozen, isLaunched } from 'products/experiments/frontend/experimentStatus'
 import {

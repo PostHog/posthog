@@ -3,7 +3,6 @@ import { useEffect } from 'react'
 
 import { IconFlag } from '@posthog/icons'
 
-import { experimentLogic } from '~/scenes/experiments/experimentLogic'
 import { createPostHogWidgetNode } from '~/scenes/notebooks/Nodes/NodeWrapper'
 import { getNotebookWidgetDefaultView } from '~/scenes/notebooks/notebookWidgetCatalog'
 import { type NotebookNodeProps, NotebookNodeType } from '~/scenes/notebooks/types'
@@ -14,6 +13,7 @@ import {
     EXPERIMENT_NOTEBOOK_WIDGET_VIEWS,
     ExperimentNotebookWidgetAttributes,
 } from 'products/experiments/frontend/components/notebook/experimentNotebookWidgetViews'
+import { experimentLogic } from 'products/experiments/frontend/experimentLogic'
 import { getExperimentStatus } from 'products/experiments/frontend/experimentStatus'
 import {
     getExperimentStatusColor,

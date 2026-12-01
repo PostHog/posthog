@@ -32,8 +32,8 @@ import {
     isSignificant,
     isWinning,
 } from 'products/experiments/frontend/components/MetricsView/shared/utils'
+import { experimentLogic } from 'products/experiments/frontend/experimentLogic'
 
-import { experimentLogic } from '../../experimentLogic'
 import { ChartCell } from './ChartCell'
 import { HowToReadTooltip } from './HowToReadTooltip'
 

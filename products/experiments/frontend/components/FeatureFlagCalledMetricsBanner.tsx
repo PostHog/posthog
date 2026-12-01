@@ -5,7 +5,8 @@ import { useEffect } from 'react'
 import { LemonBanner, Link } from '@posthog/lemon-ui'
 
 import { getEventPropertiesForExperiment } from 'lib/utils/eventUsageLogic'
-import { experimentLogic } from 'scenes/experiments/experimentLogic'
+
+import { experimentLogic } from 'products/experiments/frontend/experimentLogic'
 
 import { useHealthFindingReporting } from '../health/useHealthFindingReporting'
 

@@ -1,7 +1,7 @@
 import { useActions, useValues } from 'kea'
 import { useCallback, useEffect } from 'react'
 
-import { experimentLogic } from 'scenes/experiments/experimentLogic'
+import { experimentLogic } from 'products/experiments/frontend/experimentLogic'
 
 import type {
     ExperimentHealthFinding,
