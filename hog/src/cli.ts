@@ -200,7 +200,6 @@ interface RunState {
     debug?: boolean
     options?: string[]
     command?: string
-    properties?: Record<string, unknown>
 }
 
 // commander reads `--no-fail` as turning off an option named `fail`, so `noFail` is set from it.
@@ -312,10 +311,10 @@ function createProgram(runtime: Runtime, mode: Mode, state: RunState, telemetry:
                 out.json(globals.raw && node.raw ? node.raw(result) : result)
             }
             state.exitCode = node.exitCode?.(result) ?? EXIT_SUCCESS
-            state.properties = {
+            telemetry.describeRun({
                 dry_run: options.dryRun === true,
                 ...node.telemetry?.({ result, args, options } as never),
-            }
+            })
         })
     }
 
@@ -731,7 +730,7 @@ export async function run(argv: readonly string[], baseRuntime: Runtime): Promis
         error_code: failure?.code ?? null,
         duration_ms: runtime.now() - started,
         options: state.options ?? [],
-        ...state.properties,
+        ...telemetry.runProperties,
     })
     // A run that failed before its command started has no state.debug, but --debug still applies.
     await telemetry.flush(state.debug ?? (debug || safeEnvFlag(runtime.env, GLOBAL_OPTIONS.debug.env)))

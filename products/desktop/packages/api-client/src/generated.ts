@@ -12696,6 +12696,10 @@ export namespace Schemas {
          * Whether the experiment is currently running (started and not yet stopped). A running experiment blocks deletion of the linked flag.
          */
         is_running: boolean;
+        /**
+         * The experiment rule of the flag that this experiment runs on, for a flag with rules. A rule runs one experiment.
+         */
+        feature_flag_rule_id: string | null;
     };
     /**
      * * `feature_flags` - feature_flags
@@ -12822,7 +12826,7 @@ export namespace Schemas {
          */
         is_used_in_replay_settings: boolean;
         /**
-         * Whether this flag can back an experiment: multivariate with 2 to 20 variants.
+         * Whether this flag can back an experiment: multivariate with 2 to 20 variants, or, for a flag with rules, an experiment rule with 2 to 20 variants.
          */
         is_eligible_for_experiment: boolean;
     };

@@ -165,7 +165,7 @@ def _force_nullable(batch: pa.RecordBatch) -> pa.RecordBatch:
 
 
 class UnstorableDecimalError(NonReportableApplicationError):
-    """A nested column holds a decimal with more digits than the 128-bit decimals Delta Lake has.
+    """A column holds a decimal, at any depth, that does not fit the 128-bit decimal Delta Lake stores it as.
 
     Non-retryable here rather than in the workflow's retry policy, so that a retry of the same
     query does not repeat the read and the writes before it fails on the same value again.
@@ -173,8 +173,9 @@ class UnstorableDecimalError(NonReportableApplicationError):
 
     def __init__(self, column: str) -> None:
         super().__init__(
-            f'Column "{column}" has decimal values with more than 38 digits, which is the most a '
-            f"materialized table can store. Round the values, or wrap the column in toString() to store it as text.",
+            f'Column "{column}" has decimal values that a materialized table cannot store. A stored decimal has '
+            f"at most 38 digits, and at most 37 of them after the decimal point. Round the values, or wrap the "
+            f"column in toString() to store it as text.",
             type="UnstorableDecimalError",
             non_retryable=True,
         )
@@ -219,9 +220,6 @@ def _transform_unsupported_decimals(batch: pa.RecordBatch) -> pa.RecordBatch:
     if all(target.type.equals(field.type) for target, field in zip(target_fields, schema)):
         return batch
 
-    precision = DELTA_MAX_DECIMAL_PRECISION
-    scale = DELTA_MAX_DECIMAL_PRECISION - 1
-
     new_columns: list[pa.Array] = []
     new_fields: list[pa.Field] = []
 
@@ -230,19 +228,6 @@ def _transform_unsupported_decimals(batch: pa.RecordBatch) -> pa.RecordBatch:
         if target.type.equals(field.type):
             new_fields.append(field)
             new_columns.append(col)
-        elif pa.types.is_decimal(field.type):
-            try:
-                cast_col = pc.cast(col, target.type)
-                new_fields.append(target)
-                new_columns.append(cast_col)
-            except Exception:
-                reduced_decimal_type = pa.decimal128(precision, scale)
-                # signals to the type checker that the underlying type is a pa.StringArray
-                string_col = typing.cast(pa.StringArray, pc.cast(col, pa.string()))
-                truncated = pc.utf8_slice_codeunits(string_col, 0, precision)
-                cast_reduced = pc.cast(truncated, reduced_decimal_type)
-                new_fields.append(field.with_type(reduced_decimal_type))
-                new_columns.append(cast_reduced)
         else:
             try:
                 new_columns.append(pc.cast(col, target.type))
