@@ -142,7 +142,8 @@ export function QuillErrorTrackingAlertEditor({ onClose, ...props }: ErrorTracki
                                     <Field key={section} data-invalid={!!error}>
                                         <Button
                                             variant="outline"
-                                            className="w-full justify-between"
+                                            size="lg"
+                                            className="min-h-10 w-full justify-between"
                                             onClick={() => setPage(section)}
                                         >
                                             <span className="flex-1 text-left">
@@ -167,8 +168,8 @@ export function QuillErrorTrackingAlertEditor({ onClose, ...props }: ErrorTracki
                                     <PlatformAlertNotifications {...notificationProps} section="list" />
                                     <Button
                                         variant="outline"
-                                        size="sm"
-                                        className="w-full justify-start"
+                                        size="lg"
+                                        className="min-h-10 w-full justify-start"
                                         onClick={() => setPage('destinations')}
                                         disabledReason={busyReason}
                                         data-attr="error-tracking-platform-alert-add-destination"

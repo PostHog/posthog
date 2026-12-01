@@ -1,3 +1,7 @@
+.ErrorTrackingAlertEditor__overview-action.LemonButton {
+    --lemon-button-height: 2.5rem;
+}
+
 @media (prefers-reduced-motion: no-preference) {
     .ErrorTrackingAlertEditor__destinations {
         animation: ErrorTrackingAlertEditor__destinationsEnter 160ms ease-out;

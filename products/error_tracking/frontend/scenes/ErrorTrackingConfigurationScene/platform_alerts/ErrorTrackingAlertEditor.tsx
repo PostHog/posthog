@@ -143,6 +143,7 @@ export function ErrorTrackingAlertEditor({ onClose, ...props }: ErrorTrackingAle
                                 <LemonButton
                                     type="secondary"
                                     fullWidth
+                                    className="ErrorTrackingAlertEditor__overview-action"
                                     sideIcon={<IconChevronDown className="-rotate-90" />}
                                     onClick={() => setPage(section)}
                                 >
@@ -158,8 +159,8 @@ export function ErrorTrackingAlertEditor({ onClose, ...props }: ErrorTrackingAle
                             <PlatformAlertNotifications {...notificationProps} section="list" />
                             <LemonButton
                                 type="secondary"
-                                size="small"
                                 fullWidth
+                                className="ErrorTrackingAlertEditor__overview-action"
                                 icon={<IconPlusSmall />}
                                 onClick={() => setPage('destinations')}
                                 disabledReason={busyReason}

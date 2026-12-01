@@ -19,7 +19,6 @@ export function ErrorTrackingAlertFilters(props: ErrorTrackingAlertEditorLogicPr
 
     return (
         <div className="space-y-4">
-            <p className="text-sm text-muted mb-0">All filters must match.</p>
             <section aria-label="Issue filters" className="space-y-2">
                 <h3 className="text-sm font-semibold mb-0">Issue filters</h3>
                 <PropertyFilters
@@ -40,9 +39,6 @@ export function ErrorTrackingAlertFilters(props: ErrorTrackingAlertEditorLogicPr
             </section>
             <section aria-label="Exception filters" className="space-y-2">
                 <h3 className="text-sm font-semibold mb-0">Exception filters</h3>
-                <p className="text-sm text-muted mb-0">
-                    Changes without a triggering exception cannot match exception filters.
-                </p>
                 <PropertyFilters
                     propertyFilters={exceptionFilters}
                     onChange={(filters) => setAlertFormValue('properties', [...issueFilters, ...filters])}
