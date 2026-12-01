@@ -1,6 +1,6 @@
 rules:
-    # The ratchet step runs every rule in this folder and compares its findings per file with the
-    # sibling <rule>-baseline.txt, so existing hits pass and a new one fails.
+    # The ratchet job runs every rule in this folder and compares its findings per file with
+    # baselines/<rule>.txt, so existing hits pass and a new one fails.
     - id: log-url-not-scrubbed-python
       message: |
           Wrap a URL in `scrub_url_for_logs` before you log it:
@@ -14,7 +14,7 @@ rules:
           fragment and redacts credential query values and secret key shapes.
 
           After you wrap the URLs in a file, lower its count in
-          `.semgrep/rules/ratchet/log-url-not-scrubbed-python-baseline.txt`, or remove the line
+          `.semgrep/rules/ratchet/baselines/log-url-not-scrubbed-python.txt`, or remove the line
           at zero.
       severity: INFO
       languages: [python]
