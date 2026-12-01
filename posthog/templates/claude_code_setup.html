@@ -4,59 +4,195 @@
         <meta charset="UTF-8">
         <meta name="viewport" content="width=device-width, initial-scale=1.0">
         <meta name="robots" content="noindex">
+        <meta name="color-scheme" content="light dark">
         <title>Set up PostHog with Claude Code</title>
+        <link rel="icon"
+              type="image/png"
+              sizes="32x32"
+              href="/static/icons/favicon-32x32.png">
+        {# The colors and sizes copy the sign-in screens (AuthScene.scss and LemonButton.scss), because this page doesn't load the app's stylesheet. #}
         <style>
-            body {
-                font-family: -apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', 'Roboto', 'Helvetica Neue', helvetica, arial, sans-serif;
-                display: flex;
-                align-items: center;
-                justify-content: center;
-                min-height: 100vh;
-                margin: 0;
-                background: #fafaf9;
-                color: #1d1f27;
-            }
-
-            main {
-                max-width: 28rem;
-                padding: 1.5rem;
-                text-align: center;
-                line-height: 1.5;
-            }
-
-            h1 {
-                font-size: 1.5rem;
-            }
-
-            a {
-                color: inherit;
-            }
-
-            .open-app {
-                display: inline-block;
-                margin: 0.5rem 0 1rem;
-                padding: 0.625rem 1.25rem;
-                border-radius: 0.375rem;
-                background: #f1a82c;
-                color: #000;
-                font-weight: 600;
-                text-decoration: none;
+            :root {
+                --backdrop-top: #eef4fa;
+                --backdrop-mid: #dbe8f4;
+                --backdrop-bottom: #c4d8ea;
+                --backdrop-glow: rgb(255 255 255 / 55%);
+                --card-bg: #f6f5f0;
+                --card-border: #e3e0d4;
+                --card-shadow: rgb(20 44 72 / 18%);
+                --ink: hsl(0deg 0% 5%);
+                --ink-muted: hsl(0deg 0% 25%);
+                --secondary-border: hsl(78deg 13% 85%);
+                --secondary-border-hover: hsl(69deg 8% 65%);
+                --secondary-frame: #e1dddd;
             }
 
             @media (prefers-color-scheme: dark) {
-                body {
-                    background: #1d1f27;
-                    color: #fff;
+                :root {
+                    --backdrop-top: #16232f;
+                    --backdrop-mid: #101a24;
+                    --backdrop-bottom: #0a1119;
+                    --backdrop-glow: rgb(150 185 220 / 12%);
+                    --card-bg: hsl(235deg 8% 15%);
+                    --card-border: hsl(230deg 8% 20%);
+                    --card-shadow: rgb(0 0 0 / 45%);
+                    --ink: hsl(0deg 0% 90%);
+                    --ink-muted: hsl(0deg 0% 65%);
+                    --secondary-border: hsl(230deg 8% 20%);
+                    --secondary-border-hover: hsl(230deg 8% 40%);
+                    --secondary-frame: #323232;
+                }
+
+                .logo {
+                    filter: brightness(0) invert(1);
+                }
+            }
+
+            body {
+                margin: 0;
+                font-family: -apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', 'Roboto', 'Helvetica Neue', helvetica, arial, sans-serif;
+                color: var(--ink);
+                -webkit-font-smoothing: antialiased;
+            }
+
+            main {
+                display: flex;
+                flex-direction: column;
+                align-items: center;
+                justify-content: center;
+                box-sizing: border-box;
+                min-height: 100vh;
+                padding: 4.5rem 1rem;
+                background-color: var(--backdrop-mid);
+                background-image:
+                    radial-gradient(80% 70% at 50% 30%, var(--backdrop-glow), transparent 70%),
+                    linear-gradient(180deg, var(--backdrop-top) 0%, var(--backdrop-mid) 55%, var(--backdrop-bottom) 100%);
+            }
+
+            .logo {
+                display: block;
+                width: auto;
+                height: 28px;
+                margin-bottom: 1rem;
+            }
+
+            .card {
+                box-sizing: border-box;
+                width: 27rem;
+                max-width: 100%;
+                padding: 2rem 1.25rem;
+                text-align: center;
+                background: var(--card-bg);
+                border: 1px solid var(--card-border);
+                border-radius: 1rem;
+                box-shadow: 0 16px 40px var(--card-shadow);
+            }
+
+            h1 {
+                margin: 0;
+                font-size: 1.25rem;
+                font-weight: 700;
+                line-height: 1.25;
+                letter-spacing: -0.025em;
+            }
+
+            p {
+                margin: 0.5rem 0 1.5rem;
+                font-size: 0.875rem;
+                line-height: 1.25rem;
+                color: var(--ink-muted);
+                text-wrap: pretty;
+            }
+
+            .actions {
+                display: flex;
+                flex-direction: column;
+                gap: 0.5rem;
+            }
+
+            .button {
+                display: flex;
+                align-items: center;
+                justify-content: center;
+                box-sizing: border-box;
+                min-height: 2.875rem;
+                margin-bottom: 0.1875rem;
+                padding: 0.5rem;
+                font-size: 1rem;
+                font-weight: 500;
+                line-height: 1.5rem;
+                text-decoration: none;
+                background: var(--button-bg);
+                border: 1px solid var(--button-border);
+                border-radius: 0.375rem;
+                box-shadow: 0 0.1875rem 0 0 var(--button-frame);
+                transition: transform 200ms ease;
+            }
+
+            .button:hover {
+                border-color: var(--button-border-hover);
+                box-shadow: 0 0.21875rem 0 0 var(--button-frame);
+                transform: translateY(-0.03125rem);
+            }
+
+            .button:active {
+                box-shadow: 0 0.15625rem 0 0 var(--button-frame);
+                transform: translateY(0.03125rem);
+            }
+
+            .button-primary {
+                --button-bg: #f7a501;
+                --button-border: #b17816;
+                --button-border-hover: #8e5b03;
+                --button-frame: #b17816;
+
+                color: #111;
+            }
+
+            .button-secondary {
+                --button-bg: transparent;
+                --button-border: var(--secondary-border);
+                --button-border-hover: var(--secondary-border-hover);
+                --button-frame: var(--secondary-frame);
+
+                color: var(--ink);
+            }
+
+            .note {
+                margin: 1rem 0 0;
+                font-size: 0.75rem;
+                line-height: 1rem;
+            }
+
+            @media (min-width: 576px) {
+                .logo {
+                    height: 40px;
+                }
+            }
+
+            @media (min-width: 640px) {
+                main {
+                    padding-inline: 2.5rem;
+                }
+
+                .card {
+                    padding-inline: 2.25rem;
                 }
             }
         </style>
     </head>
     <body>
         <main>
-            <h1>Set up PostHog with Claude Code</h1>
-            <p>Claude Code installs PostHog in your app and checks that events arrive.</p>
-            <a id="open-app" class="open-app" href="{{ links.app }}">Open in Claude Code</a>
-            <p><a id="use-web" href="{{ links.web }}">Use Claude on the web instead</a></p>
+            <img class="logo" src="/static/posthog-logo.svg" alt="PostHog">
+            <div class="card">
+                <h1>Set up PostHog with Claude Code</h1>
+                <p>Claude Code installs PostHog in your app and checks that events arrive.</p>
+                <div class="actions">
+                    <a id="open-app" class="button button-primary" href="{{ links.app }}">Open in Claude Code</a>
+                    <a id="use-web" class="button button-secondary" href="{{ links.web }}">Use Claude on the web instead</a>
+                </div>
+                <p class="note">Claude Code opens in the Claude desktop app.</p>
+            </div>
         </main>
     </body>
 </html>
