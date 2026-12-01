@@ -90,7 +90,7 @@ function QuillCheckDotsTooltip({ datapoints, periods }: { datapoints: number; pe
 }
 
 export function QuillLogsAlertTrigger(): JSX.Element {
-    const { alertForm } = useValues(logsAlertFormLogic)
+    const { alertForm, sendResolvedDisabledReason } = useValues(logsAlertFormLogic)
     const { timezone } = useValues(teamLogic)
     const { setAlertFormValue } = useActions(logsAlertFormLogic)
     const idPrefix = useId()
@@ -253,6 +253,7 @@ export function QuillLogsAlertTrigger(): JSX.Element {
                             id={`${idPrefix}-send-resolved`}
                             checked={alertForm.sendResolved}
                             onCheckedChange={(checked: boolean) => setAlertFormValue('sendResolved', checked)}
+                            disabledReason={sendResolvedDisabledReason}
                         />
                         <FieldLabel htmlFor={`${idPrefix}-send-resolved`}>Notify when the alert resolves</FieldLabel>
                     </Field>

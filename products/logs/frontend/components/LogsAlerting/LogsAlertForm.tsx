@@ -129,7 +129,7 @@ export function LogsAlertFilters({ filterError }: { filterError?: string }): JSX
 }
 
 export function LogsAlertTrigger(): JSX.Element {
-    const { alertForm } = useValues(logsAlertFormLogic)
+    const { alertForm, sendResolvedDisabledReason } = useValues(logsAlertFormLogic)
     const { timezone } = useValues(teamLogic)
     const { setAlertFormValue } = useActions(logsAlertFormLogic)
     const enabledAdvancedOptionsCount = countEnabledAdvancedOptions(alertForm)
@@ -248,6 +248,7 @@ export function LogsAlertTrigger(): JSX.Element {
                     <LemonSwitch
                         checked={alertForm.sendResolved}
                         onChange={(checked) => setAlertFormValue('sendResolved', checked)}
+                        disabledReason={sendResolvedDisabledReason}
                         label="Notify when the alert resolves"
                         bordered
                     />

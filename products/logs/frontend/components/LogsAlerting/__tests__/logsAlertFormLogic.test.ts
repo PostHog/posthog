@@ -132,6 +132,19 @@ describe('logsAlertFormLogic', () => {
         })
     })
 
+    it.each([
+        ['a new alert', null, false],
+        ['an alert the platform owns', { ...MOCK_ALERT, platform_owned: true }, false],
+        ['an alert the logs stack owns', MOCK_ALERT, true],
+    ])('disables the resolve toggle only when the logs stack owns the alert: %s', (_, alert, disabled) => {
+        const logic = logsAlertFormLogic({ alert })
+        logic.mount()
+
+        expect(Boolean(logic.values.sendResolvedDisabledReason)).toBe(disabled)
+
+        logic.unmount()
+    })
+
     describe('errors validation', () => {
         // kea-forms exposes alertFormValidationErrors which always returns
         // the raw computed errors, regardless of touched/submit state.
