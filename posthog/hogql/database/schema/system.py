@@ -45,8 +45,11 @@ from posthog.hogql.database.schema.tagged_items import TaggedItemsTable
 from posthog.hogql.database.scoped_lazy_table import ScopedLazyTable
 from posthog.hogql.errors import ResolutionError
 from posthog.hogql.escape_sql import escape_clickhouse_string
+from posthog.hogql.functions.mapping import HOGQL_COMPARISON_MAPPING
+from posthog.hogql.helpers.timestamp_visitor import is_time_or_interval_constant
 from posthog.hogql.parser import parse_expr, parse_select
 from posthog.hogql.property_access_types import RestrictedProperty
+from posthog.hogql.visitor import clone_expr
 
 from posthog.constants import AvailableFeature
 from posthog.scopes.catalog import APIScopeObject
@@ -685,7 +688,8 @@ class _PlatformInsightAlertEventsTable(Table):
         return "_platform_insight_alert_events"
 
 
-# The labels, the group's key and the raw source detail stay out, because they hold raw breakdown values.
+# The labels, the group's key and the source detail stay out, because they hold raw breakdown values. A hidden field
+# would not keep them out, because a query that names a hidden field still reads it.
 platform_insight_alert_events: _PlatformInsightAlertEventsTable = _PlatformInsightAlertEventsTable(
     description="Internal table of the check history of insight alerts the alerts platform holds; not for direct querying, use `system.alert_checks`.",
     fields={
@@ -703,7 +707,6 @@ platform_insight_alert_events: _PlatformInsightAlertEventsTable = _PlatformInsig
         "consecutive_failures": IntegerDatabaseField(name="consecutive_failures", nullable=False),
         "muted_notification": StringDatabaseField(name="muted_notification", nullable=False),
         "occurred_at": DateTimeDatabaseField(name="occurred_at", nullable=False),
-        "source_detail": StringDatabaseField(name="source_detail", nullable=False, hidden=True),
     },
 )
 
@@ -726,13 +729,11 @@ _ALERT_CHECKS_SELECT = """
         e.error_message AS error_message,
         e.consecutive_failures AS consecutive_failures,
         e.muted_notification AS muted_notification,
-        e.query_duration_ms AS query_duration_ms,
-        JSONExtract(e.source_detail, 'triggered_dates', 'Array(String)') AS triggered_dates,
-        JSONExtract(e.source_detail, 'breaches', 'Array(String)') AS breaches
+        e.query_duration_ms AS query_duration_ms
     FROM (
         SELECT
             configuration_id, alert_id, occurred_at, previous_state, state, episode_started_at, value, error_message,
-            consecutive_failures, muted_notification, query_duration_ms, source_detail
+            consecutive_failures, muted_notification, query_duration_ms
         FROM system._platform_insight_alert_events
         WHERE kind IN {check_kinds}
         LIMIT 1 BY configuration_id, alert_id, evaluation_key
@@ -741,13 +742,87 @@ _ALERT_CHECKS_SELECT = """
 """
 
 
+_RANGE_OPS = frozenset(
+    {ast.CompareOperationOp.Gt, ast.CompareOperationOp.GtEq, ast.CompareOperationOp.Lt, ast.CompareOperationOp.LtEq}
+)
+_FLIPPED_RANGE_OPS = {
+    ast.CompareOperationOp.Gt: ast.CompareOperationOp.Lt,
+    ast.CompareOperationOp.GtEq: ast.CompareOperationOp.LtEq,
+    ast.CompareOperationOp.Lt: ast.CompareOperationOp.Gt,
+    ast.CompareOperationOp.LtEq: ast.CompareOperationOp.GtEq,
+}
+
+
+def _conjuncts(expr: Optional[ast.Expr]) -> list[ast.Expr]:
+    if expr is None:
+        return []
+    if isinstance(expr, ast.And):
+        return [conjunct for inner in expr.exprs for conjunct in _conjuncts(inner)]
+    if isinstance(expr, ast.Call) and expr.name == "and":
+        return [conjunct for inner in expr.args for conjunct in _conjuncts(inner)]
+    return [expr]
+
+
+def _reads_table(table_type: Optional[ast.Type], table: LazyTable) -> bool:
+    while isinstance(table_type, ast.TableAliasType):
+        table_type = table_type.table_type
+    return isinstance(table_type, ast.LazyTableType) and table_type.table is table
+
+
+def _is_column_of(expr: ast.Expr, column: str, table_type: ast.Type) -> bool:
+    if not isinstance(expr, ast.Field | ast.Alias):
+        return False
+    field_type = expr.type
+    while isinstance(field_type, ast.FieldAliasType):
+        field_type = field_type.type
+    return isinstance(field_type, ast.FieldType) and field_type.name == column and field_type.table_type is table_type
+
+
 class _AlertChecksTable(ScopedLazyTable):
     def lazy_select(
         self, table_to_add: LazyTableToAdd, context: HogQLContext, node: ast.SelectQuery
     ) -> ast.SelectQuery | ast.SelectSetQuery:
         from products.alerts_platform.backend.facade.api import check_kinds  # noqa: PLC0415
 
-        return parse_select(_ALERT_CHECKS_SELECT, placeholders={"check_kinds": ast.Constant(value=list(check_kinds()))})
+        rows = parse_select(_ALERT_CHECKS_SELECT, placeholders={"check_kinds": ast.Constant(value=list(check_kinds()))})
+        assert isinstance(rows, ast.SelectQuery) and rows.select_from is not None
+        checks = rows.select_from.table
+        assert isinstance(checks, ast.SelectQuery) and checks.where is not None
+        checks.where = ast.And(exprs=[checks.where, *self._checked_at_bounds(node)])
+        return rows
+
+    def _checked_at_bounds(self, node: ast.SelectQuery) -> list[ast.Expr]:
+        """The constant bounds on `checked_at` in the query's top-level conjuncts, as bounds on `occurred_at`. The
+        outer filter cannot pass the deduplication, so without them every read covers the full retention window.
+        Two copies of one check share `occurred_at`, so a bound keeps or drops both and the deduplication is the same.
+        """
+        # The table to add does not say which alias it reads for, and each alias is resolved in turn. A field keeps
+        # the type of the alias it was resolved against, so a bound applies only when one alias of this table is
+        # left and the field is on that alias.
+        if node.type is None:
+            return []
+        unresolved = [table for table in node.type.tables.values() if _reads_table(table, self)]
+        if len(unresolved) != 1:
+            return []
+        bounds: list[ast.Expr] = []
+        for conjunct in _conjuncts(node.where) + _conjuncts(node.prewhere):
+            if isinstance(conjunct, ast.Call) and conjunct.name in HOGQL_COMPARISON_MAPPING and len(conjunct.args) == 2:
+                conjunct = ast.CompareOperation(
+                    op=HOGQL_COMPARISON_MAPPING[conjunct.name], left=conjunct.args[0], right=conjunct.args[1]
+                )
+            if not isinstance(conjunct, ast.CompareOperation) or conjunct.op not in _RANGE_OPS:
+                continue
+            for field, bound, op in (
+                (conjunct.left, conjunct.right, conjunct.op),
+                (conjunct.right, conjunct.left, _FLIPPED_RANGE_OPS[conjunct.op]),
+            ):
+                if _is_column_of(field, "checked_at", unresolved[0]) and is_time_or_interval_constant(bound):
+                    bounds.append(
+                        ast.CompareOperation(
+                            op=op, left=ast.Field(chain=["occurred_at"]), right=clone_expr(bound, clear_types=True)
+                        )
+                    )
+        return bounds
 
     def to_printed_clickhouse(self, context: HogQLContext) -> str:
         return "alert_checks"
@@ -761,7 +836,8 @@ alert_checks: _AlertChecksTable = _AlertChecksTable(
     description=(
         "Check history of insight alerts; one row per check, or one per group per check for an alert that groups "
         "by breakdown. Only alerts the alerts platform evaluates have rows here: an alert its own stack still "
-        "evaluates returns none. Checks are kept for 90 days."
+        "evaluates returns none. Checks are kept for 90 days. Bound `checked_at` with a constant range, such as "
+        "`checked_at > now() - INTERVAL 1 DAY`, so the read skips older checks."
     ),
     fields={
         "alert_id": StringDatabaseField(name="alert_id", description="Alert the check belongs to; joins to alerts.id."),
@@ -799,12 +875,6 @@ alert_checks: _AlertChecksTable = _AlertChecksTable(
         ),
         "query_duration_ms": IntegerDatabaseField(
             name="query_duration_ms", nullable=True, description="How long the insight query took, in milliseconds."
-        ),
-        "triggered_dates": StringArrayDatabaseField(
-            name="triggered_dates", description="Dates of the insight points an anomaly detector flagged on this check."
-        ),
-        "breaches": StringArrayDatabaseField(
-            name="breaches", description="Descriptions of the threshold breaches this check found."
         ),
     },
 )

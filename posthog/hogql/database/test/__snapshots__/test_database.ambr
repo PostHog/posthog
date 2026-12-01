@@ -3943,7 +3943,7 @@
       },
       "system.alert_checks": {
           "certification": null,
-          "description": "Check history of insight alerts; one row per check, or one per group per check for an alert that groups by breakdown. Only alerts the alerts platform evaluates have rows here: an alert its own stack still evaluates returns none. Checks are kept for 90 days.",
+          "description": "Check history of insight alerts; one row per check, or one per group per check for an alert that groups by breakdown. Only alerts the alerts platform evaluates have rows here: an alert its own stack still evaluates returns none. Checks are kept for 90 days. Bound `checked_at` with a constant range, such as `checked_at > now() - INTERVAL 1 DAY`, so the read skips older checks.",
           "fields": {
               "alert_id": {
                   "chain": null,
@@ -4065,28 +4065,6 @@
                   "schema_valid": true,
                   "table": null,
                   "type": "integer"
-              },
-              "triggered_dates": {
-                  "chain": null,
-                  "description": "Dates of the insight points an anomaly detector flagged on this check.",
-                  "fields": null,
-                  "hogql_value": "triggered_dates",
-                  "id": null,
-                  "name": "triggered_dates",
-                  "schema_valid": true,
-                  "table": null,
-                  "type": "array"
-              },
-              "breaches": {
-                  "chain": null,
-                  "description": "Descriptions of the threshold breaches this check found.",
-                  "fields": null,
-                  "hogql_value": "breaches",
-                  "id": null,
-                  "name": "breaches",
-                  "schema_valid": true,
-                  "table": null,
-                  "type": "array"
               }
           },
           "id": "system.alert_checks",
@@ -21548,7 +21526,7 @@
       },
       "system.alert_checks": {
           "certification": null,
-          "description": "Check history of insight alerts; one row per check, or one per group per check for an alert that groups by breakdown. Only alerts the alerts platform evaluates have rows here: an alert its own stack still evaluates returns none. Checks are kept for 90 days.",
+          "description": "Check history of insight alerts; one row per check, or one per group per check for an alert that groups by breakdown. Only alerts the alerts platform evaluates have rows here: an alert its own stack still evaluates returns none. Checks are kept for 90 days. Bound `checked_at` with a constant range, such as `checked_at > now() - INTERVAL 1 DAY`, so the read skips older checks.",
           "fields": {
               "alert_id": {
                   "chain": null,
@@ -21670,28 +21648,6 @@
                   "schema_valid": true,
                   "table": null,
                   "type": "integer"
-              },
-              "triggered_dates": {
-                  "chain": null,
-                  "description": "Dates of the insight points an anomaly detector flagged on this check.",
-                  "fields": null,
-                  "hogql_value": "triggered_dates",
-                  "id": null,
-                  "name": "triggered_dates",
-                  "schema_valid": true,
-                  "table": null,
-                  "type": "array"
-              },
-              "breaches": {
-                  "chain": null,
-                  "description": "Descriptions of the threshold breaches this check found.",
-                  "fields": null,
-                  "hogql_value": "breaches",
-                  "id": null,
-                  "name": "breaches",
-                  "schema_valid": true,
-                  "table": null,
-                  "type": "array"
               }
           },
           "id": "system.alert_checks",

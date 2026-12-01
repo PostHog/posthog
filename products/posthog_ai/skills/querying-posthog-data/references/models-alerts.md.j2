@@ -42,7 +42,7 @@ Use it to find state changes between two reads, instead of reading each alert on
 ### Important Notes
 
 - An alert that its own stack still evaluates has no rows in this table
-- Checks are kept for 90 days. Filter on `checked_at` to keep the read small
+- Checks are kept for 90 days. Always bound `checked_at` with a constant range in the top-level `WHERE`, such as `checked_at > now() - INTERVAL 1 DAY`. Without that bound, or with the bound inside an `OR`, the query reads every check from the last 90 days
 - `state` and `previous_state` use the platform's values (`firing`, `not_firing`, `errored`, `snoozed`, `broken`), not the labels in `system.alerts.state`
 - A check changed the alert's state when `previous_state != state`
 - An alert that groups by breakdown writes one row per group on each check. `group_id` tells the groups apart, and is NULL on a row about the whole alert

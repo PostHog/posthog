@@ -1472,31 +1472,35 @@ class TestSystemTablesTeamIsolation(NonAtomicBaseTest):
 class TestSystemAlertTablesAccess(BaseTest):
     @parameterized.expand(
         [
-            ("alerts", "alert:read", "alert"),
-            ("alert_checks", "alert:read", "alert"),
-            ("logs_alerts", "logs:read", "logs"),
+            ("alerts", "alert:read", {"alert", "insight"}),
+            ("alert_checks", "alert:read", {"alert", "insight"}),
+            ("_platform_insight_alert_events", "alert:read", {"alert", "insight"}),
+            ("logs_alerts", "logs:read", {"logs"}),
         ]
     )
-    def test_alert_tables_keep_their_scope_gate(self, table_name: str, scope: str, resource: str) -> None:
+    def test_alert_tables_keep_their_scope_gate(self, table_name: str, scope: str, resources_read: set[str]) -> None:
         psak = ProjectSecretAPIKey.objects.create(
             team=self.team, label=table_name, secure_value="sha256$" + "f" * 64, scopes=["insight:read"]
         )
-        _, denied = _compute_system_table_access_decision(self.team, ProjectSecretAPIKeyUser(psak))
-        assert table_name in denied
+        sql = f"SELECT count() FROM system.{table_name}"
+        denied_context = HogQLContext(
+            team_id=self.team.pk,
+            enable_select_queries=True,
+            database=Database.create_for(team=self.team, user=ProjectSecretAPIKeyUser(psak)),
+        )
+        with self.assertRaises(QueryError):
+            prepare_and_print_ast(parse_select(sql), denied_context, dialect="clickhouse")
 
         psak.scopes = [scope]
         psak.save()
         _, denied = _compute_system_table_access_decision(self.team, ProjectSecretAPIKeyUser(psak))
-        assert table_name not in denied
         assert "insights" in denied
         database = Database.create_for(team=self.team, user=ProjectSecretAPIKeyUser(psak))
         context = HogQLContext(team_id=self.team.pk, enable_select_queries=True, database=database)
-        prepare_and_print_ast(parse_select(f"SELECT count() FROM system.{table_name}"), context, dialect="clickhouse")
+        prepare_and_print_ast(parse_select(sql), context, dialect="clickhouse")
 
-        resources = queried_access_controlled_resources(
-            HogQLQuery(query=f"SELECT count() FROM system.{table_name}"), self.team
-        )
-        assert resources is not None and resource in resources
+        # The cache key partitions on these, so a reader with narrower grants is never served a wider reader's rows.
+        assert resources_read <= (queried_access_controlled_resources(HogQLQuery(query=sql), self.team) or set())
 
 
 class TestSystemAlertTablesReadPlatform(NonAtomicBaseTest):
@@ -1642,10 +1646,15 @@ class TestSystemAlertTablesReadPlatform(NonAtomicBaseTest):
         )
 
         now = timezone.now()
-        fired = {"previous_state": "not_firing", "state": "firing", "value": 120.0}
-        alerts_platform_testing.record_check(
-            copy, team_id=self.team.pk, at=now - timedelta(hours=2), source_detail={"breaches": ["above 100"]}, **fired
-        )
+        for fired, hours_ago in ((copy, 2), (shadow, 1), (logs, 1), (denied, 1)):
+            alerts_platform_testing.record_check(
+                fired,
+                team_id=self.team.pk,
+                at=now - timedelta(hours=hours_ago),
+                previous_state="not_firing",
+                state="firing",
+                value=120.0,
+            )
         alerts_platform_testing.record_check(
             native,
             team_id=self.team.pk,
@@ -1654,8 +1663,6 @@ class TestSystemAlertTablesReadPlatform(NonAtomicBaseTest):
             state="errored",
             error_message="query failed",
         )
-        for unread in (shadow, logs, denied):
-            alerts_platform_testing.record_check(unread, team_id=self.team.pk, at=now - timedelta(hours=1), **fired)
 
         self.organization.available_product_features = [
             {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
@@ -1673,11 +1680,16 @@ class TestSystemAlertTablesReadPlatform(NonAtomicBaseTest):
 
         checks = execute_hogql_query(
             """
-            SELECT a.id, c.previous_state, c.state, c.value, c.error_message, c.breaches
+            SELECT a.id, c.previous_state, c.state, c.value, c.error_message
             FROM system.alert_checks AS c
             INNER JOIN system.alerts AS a ON a.id = c.alert_id
             ORDER BY c.checked_at
             """,
+            team=self.team,
+            user=self.user,
+        ).results
+        recent = execute_hogql_query(
+            "SELECT alert_id FROM system.alert_checks WHERE now() - INTERVAL 90 MINUTE < checked_at",
             team=self.team,
             user=self.user,
         ).results
@@ -1688,10 +1700,56 @@ class TestSystemAlertTablesReadPlatform(NonAtomicBaseTest):
         ).results
 
         assert checks == [
-            (str(moved.id), "not_firing", "firing", 120.0, "", ["above 100"]),
-            (str(native), "firing", "errored", None, "query failed", []),
+            (str(moved.id), "not_firing", "firing", 120.0, ""),
+            (str(native), "firing", "errored", None, "query failed"),
         ]
+        assert recent == [(str(native),)]
         assert {row[0] for row in raw} == {str(copy), str(native)}
+
+    @parameterized.expand(
+        [
+            (
+                "a range bound",
+                "SELECT count() FROM system.alert_checks WHERE checked_at > now() - INTERVAL 1 DAY",
+                True,
+            ),
+            (
+                "a reversed bound beside another filter",
+                "SELECT count() FROM system.alert_checks WHERE state = 'firing' AND now() - INTERVAL 1 DAY < checked_at",
+                True,
+            ),
+            (
+                "an aliased bound beside a join to the alerts",
+                "SELECT count() FROM system.alert_checks AS c INNER JOIN system.alerts AS a ON a.id = c.alert_id"
+                " WHERE c.checked_at >= now() - INTERVAL 1 DAY AND c.state = 'firing'",
+                True,
+            ),
+            (
+                "a bound inside an OR",
+                "SELECT count() FROM system.alert_checks WHERE checked_at > now() - INTERVAL 1 DAY OR state = 'firing'",
+                False,
+            ),
+            (
+                "a bound on one side of a self-join",
+                "SELECT count() FROM system.alert_checks AS a INNER JOIN system.alert_checks AS b ON a.alert_id = b.alert_id"
+                " WHERE a.checked_at > now() - INTERVAL 1 DAY",
+                False,
+            ),
+        ]
+    )
+    def test_alert_checks_bounds_the_history_read_only_by_a_bound_every_row_must_meet(
+        self, _name: str, sql: str, bounded: bool
+    ):
+        context = HogQLContext(
+            team_id=self.team.pk,
+            enable_select_queries=True,
+            database=Database.create_for(team=self.team, user=self.user),
+        )
+        printed, _ = prepare_and_print_ast(parse_select(sql), context, dialect="clickhouse")
+
+        history_reads = [read.split("LIMIT 1", 1)[0] for read in printed.split("FROM platform_alert_events WHERE")[1:]]
+        assert history_reads
+        assert all(("platform_alert_events.occurred_at" in read) is bounded for read in history_reads)
 
 
 class TestDataWarehouseSourcesLiveQueryability(BaseTest):
