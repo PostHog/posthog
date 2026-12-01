@@ -16,7 +16,8 @@ from slack_sdk.errors import SlackApiError
 
 from posthog.egress.slack.client import SlackWebClient
 from posthog.helpers.email_utils import EmailLookupHandler
-from posthog.models.integration import Integration, SlackIntegration
+from posthog.integrations import IntegrationManager, IntegrationNotFound, IntegrationRecord
+from posthog.models.integration import SlackIntegration
 from posthog.models.organization import OrganizationMembership
 from posthog.models.team import Team
 from posthog.models.user import User
@@ -29,6 +30,7 @@ from products.workflows.backend.facade.contracts import (
     TeamMemberSlackDm,
     TeamMemberSlackDmInFlight,
     TeamMemberSlackDmIntegrationNotFound,
+    TeamMemberSlackDmLookupUnavailable,
     TeamMemberSlackDmResult,
     TeamMemberSlackDmUndeliverable,
 )
@@ -45,6 +47,7 @@ _SENT_TTL_SECONDS = 24 * 60 * 60
 _IN_FLIGHT_PREFIX = "inflight:"
 _SENT_PREFIX = "sent:"
 _UNCONFIRMED_PREFIX = "unconfirmed:"
+_TEMPORARY_LOOKUP_ERRORS = frozenset({"fatal_error", "internal_error", "request_timeout", "service_unavailable"})
 _UNCONFIRMED_DETAIL = (
     "Slack did not confirm the message, so the team member may or may not have it. "
     "Check Slack before you run this step again."
@@ -74,6 +77,7 @@ _REFUSED_SEND_ERRORS = frozenset(
         "not_allowed_token_type",
         "not_authed",
         "not_in_channel",
+        "rate_limited",
         "ratelimited",
         "restricted_action",
         "team_access_not_granted",
@@ -136,10 +140,9 @@ def _replay(held: str) -> TeamMemberSlackDmResult:
 
 
 def _slack_integration(team_id: int, integration_id: int) -> SlackIntegration:
-    integration = Integration.objects.filter(
-        id=integration_id, team_id=team_id, kind=Integration.IntegrationKind.SLACK
-    ).first()
-    if integration is None:
+    try:
+        integration = IntegrationManager.slack.any.get(team_id, integration_id)
+    except IntegrationNotFound:
         raise TeamMemberSlackDmIntegrationNotFound()
     return SlackIntegration(
         integration, source="workflows_slack_dm_team_member", timeout_seconds=_SLACK_CALL_TIMEOUT_SECONDS
@@ -212,24 +215,27 @@ def _membership_by_email(memberships: QuerySet[OrganizationMembership], email: s
 
 
 def _resolve_slack_member(
-    slack: SlackIntegration, client: SlackWebClient, integration: Integration, user: User
+    slack: SlackIntegration, client: SlackWebClient, integration: IntegrationRecord, user: User
 ) -> str | None:
     """The user's Slack member id in this workspace, or None when they cannot receive a DM.
 
-    The Slack account the user linked to PostHog answers first. Their PostHog email against the
-    workspace directory is the fallback, so the step works before anyone links an account.
-    `get_user_by_id` then rejects bots, guests, deactivated members, and Slack Connect members whose
-    home workspace is another one. `users.lookupByEmail` also returns Slack Connect members, whose
-    profile email is set by another workspace's admin.
+    The Slack account the user linked to PostHog decides when there is one, even when Slack no longer
+    lets it receive a DM, because the email address may now belong to someone else in Slack. Without a
+    link, their PostHog email against the workspace directory finds them, so the step works before
+    anyone links an account. `get_user_by_id` then rejects bots, guests, deactivated members, and Slack
+    Connect members whose home workspace is another one. `users.lookupByEmail` also returns Slack Connect
+    members, whose profile email is set by another workspace's admin.
     """
     try:
         linked = _linked_slack_member_id(user, integration)
-        if linked and slack.get_user_by_id(linked):
-            return linked
+        if linked:
+            return linked if slack.get_user_by_id(linked) else None
         by_email = _slack_member_id_by_email(client, user.email)
-        return by_email if by_email and by_email != linked and slack.get_user_by_id(by_email) else None
+        return by_email if by_email and slack.get_user_by_id(by_email) else None
     except SlackApiError as exc:
         _raise_if_rate_limited(exc)
+        if _slack_error_code(exc) in _TEMPORARY_LOOKUP_ERRORS:
+            raise TeamMemberSlackDmLookupUnavailable() from exc
         if _slack_error_code(exc) == "missing_scope":
             raise TeamMemberSlackDmUndeliverable(
                 "PostHog cannot look up members in this Slack workspace. Reconnect Slack to give it the "
@@ -240,7 +246,7 @@ def _resolve_slack_member(
         ) from exc
 
 
-def _linked_slack_member_id(user: User, integration: Integration) -> str | None:
+def _linked_slack_member_id(user: User, integration: IntegrationRecord) -> str | None:
     link = (
         UserIntegration.objects.filter(
             user=user,
@@ -301,7 +307,7 @@ def _raise_if_rate_limited(exc: SlackApiError) -> None:
 
 
 def _rate_limit_detail(exc: SlackApiError) -> str | None:
-    if _slack_error_code(exc) != "ratelimited":
+    if _slack_error_code(exc) not in ("rate_limited", "ratelimited"):
         return None
     retry_after = exc.response.headers.get("Retry-After", "a few")
     return f"Slack is rate limiting PostHog in this workspace. Run the step again in {retry_after} seconds."

@@ -1,5 +1,6 @@
 from typing import Any, cast
 
+import structlog
 from drf_spectacular.utils import OpenApiResponse, extend_schema
 from rest_framework import serializers, status, viewsets
 from rest_framework.permissions import IsAuthenticated
@@ -14,6 +15,7 @@ from products.workflows.backend.facade.contracts import (
     TeamMemberSlackDm,
     TeamMemberSlackDmInFlight,
     TeamMemberSlackDmIntegrationNotFound,
+    TeamMemberSlackDmLookupUnavailable,
     TeamMemberSlackDmUndeliverable,
 )
 from products.workflows.backend.facade.enums import TeamMemberSlackDmOutcome
@@ -91,6 +93,10 @@ class WorkflowSlackTeamMemberMessageViewSet(viewsets.GenericViewSet):
                 response=WorkflowSlackTeamMemberMessageResponseSerializer,
                 description="The message can't reach the recipient",
             ),
+            503: OpenApiResponse(
+                response=WorkflowSlackTeamMemberMessageResponseSerializer,
+                description="Slack could not look up the team member right now. Nothing was sent, so the caller retries.",
+            ),
         },
         summary="Send a workflow Slack message to a team member",
     )
@@ -108,15 +114,16 @@ class WorkflowSlackTeamMemberMessageViewSet(viewsets.GenericViewSet):
         data = serializer.validated_data
 
         try:
-            result = send_team_member_slack_dm(
-                team_id=team_id,
-                integration_id=data["integration_id"],
-                message=TeamMemberSlackDm(
-                    recipient=data["recipient"],
-                    text=data["text"],
-                ),
-                idempotency_key=data["idempotency_key"],
-            )
+            with structlog.contextvars.bound_contextvars(hog_flow_id=str(request.auth)):
+                result = send_team_member_slack_dm(
+                    team_id=team_id,
+                    integration_id=data["integration_id"],
+                    message=TeamMemberSlackDm(
+                        recipient=data["recipient"],
+                        text=data["text"],
+                    ),
+                    idempotency_key=data["idempotency_key"],
+                )
         except TeamMemberSlackDmIntegrationNotFound:
             return _respond(
                 "The Slack workspace connection no longer exists. Select a connected Slack workspace.",
@@ -124,6 +131,10 @@ class WorkflowSlackTeamMemberMessageViewSet(viewsets.GenericViewSet):
             )
         except TeamMemberSlackDmInFlight:
             return _respond("This Slack message is already being sent. Trying again.", status.HTTP_409_CONFLICT)
+        except TeamMemberSlackDmLookupUnavailable:
+            return _respond(
+                "Slack could not look up the team member right now. Trying again.", status.HTTP_503_SERVICE_UNAVAILABLE
+            )
         except TeamMemberSlackDmUndeliverable as exc:
             return _respond(str(exc), status.HTTP_422_UNPROCESSABLE_ENTITY)
 

@@ -27,6 +27,7 @@ from products.workflows.backend.presentation.views.workflow_slack_team_member_me
 
 SECRET = "test-workflow-slack-dm-team-member-jwt"
 SLACK_WORKSPACE_ID = "T123"
+ROLLOUT_FLAG = "workflow-slack-dm-team-member-action"
 
 
 def _slack_member(member_id: str, **overrides: object) -> dict:
@@ -72,8 +73,12 @@ class TestWorkflowSlackTeamMemberMessagesAPI(APIBaseTest):
             category=["Custom"],
             free=True,
         )
-        flag_patch = patch("posthoganalytics.feature_enabled", return_value=True)
-        self.feature_enabled = flag_patch.start()
+        self.flags_on = {(ROLLOUT_FLAG, str(self.team.uuid))}
+        flag_patch = patch(
+            "posthoganalytics.feature_enabled",
+            side_effect=lambda key, distinct_id, **_: (key, distinct_id) in self.flags_on,
+        )
+        flag_patch.start()
         self.addCleanup(flag_patch.stop)
 
     def _lookup_by_email(self, email: str) -> dict:
@@ -153,17 +158,24 @@ class TestWorkflowSlackTeamMemberMessagesAPI(APIBaseTest):
         self.assertEqual(response.json()["slack_user_id"], "U-by-email")
         self.assertEqual(self._sent_to(), ["U-by-email"])
 
-    def test_a_linked_slack_account_that_left_falls_back_to_the_email_match(self) -> None:
-        self._link_slack("U-left")
-        self.slack_client.users_info.side_effect = lambda user: _slack_member(user, deleted=user == "U-left")
+    @parameterized.expand([("left_slack", {"deleted": True}), ("became_a_guest", {"is_restricted": True})])
+    def test_a_linked_slack_account_that_cannot_get_dms_is_not_replaced_by_the_email_match(
+        self, _name: str, linked_state: dict
+    ) -> None:
+        self._link_slack("U-linked")
+        self.slack_client.users_info.side_effect = lambda user: _slack_member(
+            user, **(linked_state if user == "U-linked" else {})
+        )
 
         response = self._post()
 
-        self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.assertEqual(self._sent_to(), ["U-by-email"])
+        self.assertEqual(response.status_code, status.HTTP_422_UNPROCESSABLE_ENTITY)
+        self.assertIn("could not find Ada", response.json()["detail"])
+        self.assertEqual(self._sent_to(), [])
 
     def test_switched_off_flag_stops_new_sends(self) -> None:
-        self.feature_enabled.return_value = False
+        other_team = Team.objects.create(organization=self.organization)
+        self.flags_on = {(ROLLOUT_FLAG, str(other_team.uuid)), ("another-flag", str(self.team.uuid))}
 
         response = self._post()
 
@@ -197,6 +209,32 @@ class TestWorkflowSlackTeamMemberMessagesAPI(APIBaseTest):
         self.assertIn("did not confirm", retries[0].json()["detail"])
         self.assertEqual(self.slack_client.chat_postMessage.call_count, 1)
 
+    def test_request_that_loses_its_lease_during_member_lookup_does_not_send(self) -> None:
+        def lookup_while_lease_expires(email: str) -> dict:
+            for key in get_client().keys("workflows:slack_dm_team_member:*"):
+                get_client().set(key, "inflight:another-request")
+            return self._lookup_by_email(email)
+
+        self.slack_client.users_lookupByEmail.side_effect = lookup_while_lease_expires
+
+        response = self._post()
+
+        self.assertEqual(response.status_code, status.HTTP_409_CONFLICT)
+        self.slack_client.chat_postMessage.assert_not_called()
+
+    def test_temporary_lookup_error_asks_for_a_retry_that_sends_once(self) -> None:
+        self.slack_client.users_lookupByEmail.side_effect = [
+            _slack_error("internal_error"),
+            {"ok": True, "user": {"id": "U-by-email"}},
+        ]
+
+        failed = self._post()
+        retried = self._post()
+
+        self.assertEqual(failed.status_code, status.HTTP_503_SERVICE_UNAVAILABLE)
+        self.assertEqual(retried.status_code, status.HTTP_200_OK)
+        self.assertEqual(self._sent_to(), ["U-by-email"])
+
     def test_blank_recipient_skips_the_step(self) -> None:
         response = self._post(recipient="  ")
 
@@ -219,6 +257,13 @@ class TestWorkflowSlackTeamMemberMessagesAPI(APIBaseTest):
             (
                 "rate_limited_so_retry_sends",
                 _slack_error("ratelimited", headers={"Retry-After": "7"}),
+                "again in 7 seconds",
+                200,
+                2,
+            ),
+            (
+                "rate_limited_spelled_with_underscore_so_retry_sends",
+                _slack_error("rate_limited", headers={"Retry-After": "7"}),
                 "again in 7 seconds",
                 200,
                 2,

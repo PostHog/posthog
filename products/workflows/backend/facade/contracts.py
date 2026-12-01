@@ -1598,3 +1598,7 @@ class TeamMemberSlackDmUndeliverable(Exception):
 
 class TeamMemberSlackDmInFlight(Exception):
     """Another attempt of the same workflow step is still sending this message."""
+
+
+class TeamMemberSlackDmLookupUnavailable(Exception):
+    """Slack could not look up the member right now. Nothing was sent, so the caller can retry."""
