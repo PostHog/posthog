@@ -491,6 +491,8 @@ def refresh_scanner_estimate(
     if updated:
         scanner.estimated_monthly_observations = projection
         scanner.estimated_at = estimated_at
+        scanner.sweep_state.estimated_monthly_observations = projection
+        scanner.sweep_state.estimated_at = estimated_at
 
 
 def is_experiment_linkage_unresolved(scanner: ReplayScanner, error: Exception) -> bool:

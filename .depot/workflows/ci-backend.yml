@@ -7,7 +7,7 @@
 #   failure summary.
 # - Depot resolves ./.github/actions/<x> from .depot/actions/<x>. Every local action needs a
 #   mirror there or setup fails with "action manifest not found". Mirrors explain intentional
-#   differences in their headers; .github/workflows/ci-depot-action-mirrors.yml checks the rest.
+#   differences in their headers; tools/hogli-commands/hogli_commands/depot_mirrors.py checks the rest.
 # - With no inputs, actions/checkout uses Depot's fast clone, which has no remote.
 #   turbo-discover must add `origin` before fetching history.
 # - Every job has read-only permissions. CI report sections use a posthog-tests token scoped
@@ -241,7 +241,7 @@ jobs:
             # gate reads this output, so the label cannot reach them while the paths
             # filter says false. Nothing under .github/ is in the backend filter, so
             # a sharding or timing script change was untestable on its own PR.
-            backend: ${{ contains(github.event.pull_request.labels.*.name, 'run-ci-backend') && 'true' || ((steps.filter.outputs.backend || 'true') == 'true' || steps.filter.outputs.product_skills_read_at_runtime == 'true') && 'true' || 'false' }}
+            backend: ${{ contains(github.event.pull_request.labels.*.name, 'run-ci-backend') && 'true' || ((steps.filter.outputs.backend || 'true') == 'true' || steps.filter.outputs.product_skills_read_at_runtime == 'true' || steps.filter.outputs.product_prompts_read_at_runtime == 'true' || steps.filter.outputs.core_markdown_read_at_runtime == 'true') && 'true' || 'false' }}
             timing_scripts: ${{ fromJSON(toJSON(steps.filter.outputs)).timing_scripts }}
             backend_files: ${{ steps.filter.outputs.backend_files }}
             migrations: ${{ steps.filter.outputs.migrations || 'true' }}
@@ -249,8 +249,8 @@ jobs:
             # migrations, and a step env string over 128 KiB fails the spawn (E2BIG).
             migrations_review_files: ${{ steps.filter.outputs.migrations_review_files }}
             migrations_any: ${{ steps.filter.outputs.migrations_any || 'true' }}
-            # What the replay gate in check-migrations keys off. A ClickHouse or
-            # async-migration change does not pay for a replay of a history the Django
+            # What the replay gate in check-migrations keys off. A ClickHouse
+            # migration change does not pay for a replay of a history the Django
             # planner never sees.
             migration_replay: ${{ steps.filter.outputs.migration_replay || 'true' }}
             tasks_temporal: ${{ steps.filter.outputs.tasks_temporal || 'true' }}
@@ -258,7 +258,7 @@ jobs:
             # The label has to reach discovery as well: `backend` alone only starts the
             # discover job, which then sees no legacy change and no affected product and
             # emits an empty matrix. A forced legacy change makes it test everything.
-            legacy: ${{ contains(github.event.pull_request.labels.*.name, 'run-ci-backend') && 'true' || (steps.filter.outputs.legacy || 'true') }}
+            legacy: ${{ contains(github.event.pull_request.labels.*.name, 'run-ci-backend') && 'true' || ((steps.filter.outputs.legacy || 'true') == 'true' || steps.filter.outputs.core_markdown_read_at_runtime == 'true') && 'true' || 'false' }}
             schema: ${{ steps.filter.outputs.schema || 'true' }}
             product_yamls: ${{ steps.filter.outputs.product_yamls || 'false' }}
             repo_invariants: ${{ steps.filter.outputs.repo_invariants || 'false' }}
@@ -305,6 +305,8 @@ jobs:
                   reuse-filters: |
                       backend
                       product_skills_read_at_runtime
+                      product_prompts_read_at_runtime
+                      core_markdown_read_at_runtime
                       legacy
                       schema
                       timing_scripts
@@ -387,9 +389,10 @@ jobs:
                         - pytest.ini
                         - conftest.py # Root conftest loads for every pytest run
                         - .test_quarantine.json # Un-quarantining must re-run the affected tests
-                        # turbo-discover reads hoglint's import map for the dependent cascade, and
-                        # repo-checks runs `hoglint compare`, which judges the policy, the ledger
-                        # and the exceptions, so a policy-only PR must still dispatch both.
+                        # turbo-discover reads Hoglint's watched sets and import map for isolation
+                        # and the dependent cascade, and repo-checks runs `hoglint compare`, which
+                        # judges the policy, the ledger and the exceptions, so a policy-only PR
+                        # must still dispatch both.
                         - hoglint.toml
                         - hoglint.ledger
                         - hoglint.exceptions.toml
@@ -423,10 +426,9 @@ jobs:
                         # Transitional: branches that predate the move still carry the
                         # resolver at tools/owners.
                         - 'tools/owners/**'
-                        # hoglint's Isolated level reads each product's contract-check
-                        # inputs, so an inputs-only edit must run `hoglint compare`. product:lint
-                        # --all checks the isolation baseline against those claims, so a
-                        # baseline-only edit must run it too.
+                        # A product's turbo.json overrides its backend:test task, which
+                        # turbo-discover reads. product:lint --all checks the isolation baseline
+                        # against the ledger's level lines, so a baseline-only edit must run it.
                         - 'products/*/turbo.json'
                         - products/isolation_baseline.txt
                         # Make sure we run if someone is explicitly changing the workflow
@@ -461,10 +463,27 @@ jobs:
                         - turbo.json
                         - bin/download-mmdb
                         - bin/hogli
+                      # Skills that backend code reads at runtime. tasks hashes every product's
+                      # skills tree, so every skills file counts, and the backend filter's
+                      # '!**/*.md' exclude would veto its Markdown. CROSS_PRODUCT_SKILLS_READERS in
+                      # turbo-discover.js names the products each skills file reaches.
                       product_skills_read_at_runtime:
-                        - 'products/signals/skills/**'
-                        - 'products/review_hog/skills/**'
-                        - 'products/workflows/skills/**'
+                        - 'products/*/skills/**'
+                      # Prompts that product code sends to a model, or that its tests read. The
+                      # backend filter's '!**/*.md' exclude vetoes them, and no include can undo an
+                      # exclude, so they need a filter of their own. Any Markdown in a prompts/
+                      # directory counts, so a new prompt file needs no entry here.
+                      # isProductPromptMarkdown in turbo-discover.js matches the same files.
+                      product_prompts_read_at_runtime:
+                        - 'products/**/prompts/**/*.md'
+                        - '!products/*/frontend/**'
+                        - '!products/desktop/**'
+                      # Core Markdown that Django reads at runtime, which the backend and legacy
+                      # filters' Markdown excludes veto. It sets `legacy` as well as `backend`,
+                      # because only a legacy edit runs Django for a file outside products/.
+                      # CORE_MARKDOWN_READ_AT_RUNTIME in turbo-discover.js lists the same files.
+                      core_markdown_read_at_runtime:
+                        - posthog/templates/llms_txt.md
                       legacy:
                         # Non-product backend code — when only products/ change,
                         # turbo-discover uses Turbo query affectedness to detect changed
@@ -571,7 +590,6 @@ jobs:
                       migration_replay:
                         - '**/migrations/*.py'
                         - '!posthog/clickhouse/migrations/*.py'
-                        - '!posthog/async_migrations/migrations/*.py'
                         - 'products/db_routing.yaml'
                         - 'posthog/product_db_config.py'
                         - 'posthog/product_db_router.py'
@@ -632,7 +650,7 @@ jobs:
                         # this tree, and the backend filter matches only the ones the test setup imports.
                         - 'tools/hogli-commands/**'
                       hoglint:
-                        # hoglint reads every Python file under the repo root (hoglint.toml
+                        # Hoglint reads every Python file under the repo root (hoglint.toml
                         # `source_roots`), and the backend filter leaves some of them out, such as
                         # bin/, rust/, nodejs/ and the root scripts. A change to any of them must
                         # still run `hoglint compare` in repo-checks.
@@ -693,6 +711,7 @@ jobs:
                         - 'services/mcp/schema/generated-tool-definitions.json'
                         # Exec command reference templates - feed generate-exec-docs.ts
                         - 'services/mcp/src/templates/sections/**/*'
+                        - 'products/*/mcp/instructions/**/*'
                         - 'services/mcp/schema/exec-command-reference.md'
                         # WebMCP exec tool - rendered from the templates above by generate-webmcp-exec-tool.ts
                         - 'services/mcp/src/hono/instructions.ts'
@@ -928,14 +947,32 @@ jobs:
               run: node .github/scripts/backend-full-run-state.js >> "$GITHUB_OUTPUT"
             - name: Install turbo
               uses: ./.depot/actions/setup-turbo
-            # turbo-discover.js runs .github/scripts/hoglint_map.py under `uv run
-            # --no-project` for the dependent cascade; the script pins hoglint, so no
-            # Python project sync is needed. A missing uv widens the cascade to
-            # every product rather than failing the job.
+            # turbo-discover.js runs .github/scripts/hoglint_run.py under `uv run
+            # --no-project` for `hoglint watched --map`: which products are isolated, their
+            # watched files and the dependent cascade. The script pins Hoglint and Django, so
+            # no Python project sync is needed. A missing uv makes no product isolated and
+            # widens the cascade to every product rather than failing the job.
             - uses: ./.depot/actions/setup-uv
               with:
                   enable-cache: false
               continue-on-error: true
+            # Hoglint's fact database from a recent master push, so `hoglint watched --map` extracts
+            # only the files that changed since. turbo-discover.js runs Hoglint only on a diff without
+            # a legacy change. Only .github/workflows/ci-backend-hoglint-facts-mirror.yml writes the
+            # GitHub artifact read here: it runs only on master and takes facts only from repo-checks
+            # of a master push run, so no pull request can write or pre-create what this job installs.
+            # .github/scripts/hoglint_fact_cache.py checks the zip before anything reaches Hoglint's
+            # root. Pull requests only: the merge queue run stays cold. Any failure starts Hoglint cold.
+            - name: Install the Hoglint fact database
+              id: hoglint-facts
+              if: github.event_name == 'pull_request' && !startsWith(github.head_ref, 'trunk-merge/') && needs.changes.outputs.legacy != 'true'
+              timeout-minutes: 4
+              continue-on-error: true
+              env:
+                  GH_TOKEN: ${{ github.token }}
+              run: |
+                  python3 .github/scripts/hoglint_fact_cache.py download "$RUNNER_TEMP/hoglint-facts.zip"
+                  python3 .github/scripts/hoglint_fact_cache.py install "$RUNNER_TEMP/hoglint-facts.zip" "$RUNNER_TEMP/hoglint-facts"
             - name: Restore test durations from cache
               timeout-minutes: 2
               continue-on-error: true
@@ -1070,8 +1107,8 @@ jobs:
                   SKIP_PRODUCT_TESTS: ${{ vars.SKIP_PRODUCT_TESTS || '' }}
               run: |
                   # turbo-discover.js uses Turbo's Git affectedness to detect
-                  # changed products. Non-isolated product changes trigger the
-                  # full suite (all products + Django).
+                  # changed products. A change to a product that is not isolated, or
+                  # to a watched file of one that is, triggers Django.
                   RESULT=$(node .github/scripts/turbo-discover.js)
                   echo "Result: $RESULT"
                   echo "matrix=$(echo "$RESULT" | jq -c '.matrix')" >> $GITHUB_OUTPUT
@@ -1142,7 +1179,7 @@ jobs:
               if: steps.schema-cache.outputs.cache-matched-key == ''
               uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
               with:
-                  version: '0.13.4'
+                  version: '0.13.10'
                   enable-cache: true
                   cache-dependency-glob: uv.lock
                   save-cache: false
@@ -1795,13 +1832,14 @@ jobs:
         # product_yamls: ownership-only PRs still need the owners.yaml lint below.
         # hoglint: Python the backend filter leaves out still needs `hoglint compare`.
         if: (needs.changes.outputs.backend == 'true' || needs.changes.outputs.product_yamls == 'true' || needs.changes.outputs.repo_invariants == 'true' || needs.changes.outputs.hoglint == 'true') && github.event_name != 'schedule'
-        # Room for the hoglint step's own 5-minute cap and the scaffold check on top of the other checks.
+        # Room for the Hoglint step's own 5-minute cap and the scaffold check on top of the other checks.
         timeout-minutes: 15
         outputs:
             deterministic_failure: ${{ steps.deterministic-failure.outputs.deterministic_failure || 'false' }}
         permissions:
             contents: read
             pull-requests: read # list PR files for the deleted-migration check
+            actions: read # download the mirrored Hoglint fact database
         name: Repo checks (depot-ubuntu-24.04)
         runs-on: depot-ubuntu-24.04
         steps:
@@ -1828,6 +1866,18 @@ jobs:
               timeout-minutes: 5
               retry: 1
               run: UV_PROJECT_ENVIRONMENT=$pythonLocation timeout --kill-after=10s "$PY_DEPS_SYNC_TIMEOUT" uv sync --frozen --dev
+            # The same install as in turbo-discover, for `hoglint compare`, which scans the base and
+            # the head. Above the setup boundary, so a failure here never cancels the run.
+            - name: Install the Hoglint fact database
+              id: hoglint-facts
+              if: github.event_name == 'pull_request' && !startsWith(github.head_ref, 'trunk-merge/')
+              timeout-minutes: 4
+              continue-on-error: true
+              env:
+                  GH_TOKEN: ${{ github.token }}
+              run: |
+                  python .github/scripts/hoglint_fact_cache.py download "$RUNNER_TEMP/hoglint-facts.zip"
+                  python .github/scripts/hoglint_fact_cache.py install "$RUNNER_TEMP/hoglint-facts.zip" "$RUNNER_TEMP/hoglint-facts"
             # Block deleting historical migration files (see safe-django-migrations.md).
             # Two steps, so a failed PR-files read fails the job instead of handing the
             # check an empty list. The read uses the ambient token, which only reads here.
@@ -1859,17 +1909,17 @@ jobs:
               if: steps.fetch-deleted-migrations.outcome == 'success'
               run: ./bin/hogli lint:migration-deletions < "$RUNNER_TEMP/deleted-migration-paths.txt"
             # The required boundary check. A pull request is judged against its base: old debt
-            # passes, and a new finding, a stale or new ledger line, a new unknown or a failed level
-            # claim fails the job. A crossing (public-surface, model-crossings, get-model) only
+            # passes, and a new finding, a stale or new ledger line or a new unknown fails the
+            # job. A crossing (public-surface, model-crossings, get-model) only
             # reports. A finding on a line the pull request adds or edits becomes an annotation, and
             # the step summary splits the rows that block from the rows that only report. The full
             # view (`--all`) lists every row, which the default view can cut short. The script only
-            # reports; hoglint's exit decides the step. It runs before the scaffold, which edits
+            # reports; Hoglint's exit decides the step. It runs before the scaffold, which edits
             # tracked files that compare would read as part of the change. Exit 1 (violations) and 2
             # (a blocking incomplete result or a config error) come from the tree, so they are a
             # deterministic failure. Exit 2 with a line about "the base engine" is not: compare
             # could not install, start or ask the engine the base pins, which a retry can fix. That
-            # case and any other status (3: hoglint could not run, 124 or 137: the timeout) set
+            # case and any other status (3: Hoglint could not run, 124 or 137: the timeout) set
             # `transient`, so the job fails without cancelling the rest of the run.
             - name: Check boundaries (hoglint)
               id: hoglint
@@ -1892,9 +1942,35 @@ jobs:
                   esac
                   if [ "$transient" = true ]; then echo "transient=true" >> "$GITHUB_OUTPUT"; fi
                   exit "$status"
+            # The only source of the Hoglint fact database that pull requests install: a master push
+            # whose check passed. This job installed nothing, so the database holds only what this
+            # master tree's check extracted. .github/workflows/ci-backend-hoglint-facts-mirror.yml
+            # copies the newest of these Depot artifacts into the GitHub artifact that pull request
+            # jobs read. `event_name == 'push'` also leaves out `depot ci run` (event `api`), which
+            # has the master ref but runs an unreviewed patch. Before the scaffold bootstrap, which
+            # edits tracked files. Both steps continue on error, because neither may fail the job or
+            # flag a deterministic failure.
+            - name: Stage the Hoglint fact database
+              id: hoglint-facts-stage
+              if: github.event_name == 'push' && github.ref == 'refs/heads/master' && steps.hoglint.outcome == 'success'
+              timeout-minutes: 2
+              continue-on-error: true
+              run: python .github/scripts/hoglint_fact_cache.py stage "$RUNNER_TEMP/hoglint-facts"
+            - name: Upload the Hoglint fact database
+              id: hoglint-facts-upload
+              if: github.event_name == 'push' && github.ref == 'refs/heads/master' && steps.hoglint-facts-stage.outcome == 'success'
+              timeout-minutes: 5
+              continue-on-error: true
+              uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+              with:
+                  name: hoglint-facts
+                  path: ${{ runner.temp }}/hoglint-facts
+                  # The mirror copies the newest one every few hours and never reads an older one.
+                  retention-days: 1
+                  if-no-files-found: error
             - name: Bootstrap scaffold product
               run: ./bin/hogli product:bootstrap spline_reticulator --non-interactive
-            # A bootstrapped product must pass hoglint from its first commit, its Isolated level
+            # A bootstrapped product must pass Hoglint from its first commit, its Isolated level
             # included. Bootstrap writes the product's level line into this job's copy of the
             # ledger, so a plain check also proves that bootstrap leaves the ledger complete.
             - name: Check the scaffold product (hoglint)
@@ -1956,7 +2032,7 @@ jobs:
               run: python .github/scripts/check-new-events-schema-targets.py --against HEAD^1 --committed
             # Deterministic = a static check above failed after setup completed.
             # A retry can't fix it, so this signals the cancellation gate to stop the run.
-            # A hoglint step that could not finish says so with `transient`, and is not one.
+            # A Hoglint step that could not finish says so with `transient`, and is not one.
             - name: Flag deterministic failure
               id: deterministic-failure
               if: failure() && steps.setup-complete.outcome == 'success' && steps.hoglint.outputs.transient != 'true' && steps.hoglint-scaffold.outputs.transient != 'true'
@@ -1997,7 +2073,7 @@ jobs:
               continue-on-error: true
               timeout-minutes: 1
               with:
-                  version: '0.13.4'
+                  version: '0.13.10'
             - name: Report the repo check failure
               if: startsWith(github.head_ref, 'trunk-merge/')
               continue-on-error: true
@@ -2140,7 +2216,7 @@ jobs:
               id: setup-uv
               uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
               with:
-                  version: '0.13.4'
+                  version: '0.13.10'
                   enable-cache: true
                   cache-dependency-glob: uv.lock
                   save-cache: ${{ env.IS_MASTER == 'true' }}
@@ -2568,8 +2644,9 @@ jobs:
                   # to exactly the files the analyzer classified, because heuristics
                   # over directory names produce false bypasses for unrelated
                   # systems (ClickHouse, async migrations) that share the
-                  # `migrations/` directory naming.
-                  ANALYZED_PATHS=$(jq -c '[.migrations[].file_path | select(. != null)]' migration_analysis.json 2>/dev/null || echo '[]')
+                  # `migrations/` directory naming. An empty `__init__.py` next to an
+                  # analyzed migration rides along, so a new migrations package can pass.
+                  ANALYZED_PATHS=$(jq -c '[.migrations[] | .file_path, .package_init_path | select(. != null)] | unique' migration_analysis.json 2>/dev/null || echo '[]')
                   MARKER="<!-- stamphog:v1 ${ANALYZED_PATHS} -->"
 
                   # Truncate the human report to fit the check-run output
@@ -2861,7 +2938,7 @@ jobs:
               id: setup-uv
               uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
               with:
-                  version: '0.13.4'
+                  version: '0.13.10'
                   enable-cache: true
                   cache-dependency-glob: uv.lock
                   save-cache: ${{ env.IS_MASTER == 'true' }}
@@ -3639,7 +3716,7 @@ jobs:
               id: setup-uv-tests
               uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
               with:
-                  version: '0.13.4'
+                  version: '0.13.10'
                   enable-cache: true
                   cache-dependency-glob: uv.lock
                   save-cache: ${{ env.IS_MASTER == 'true' }}
@@ -4049,7 +4126,7 @@ jobs:
                       fi
                       # No --store-durations, because the timing data describes legacy-table runs only.
                       # shellcheck disable=SC2086
-                      timeout --signal=INT --kill-after=30s "$TEST_RUN_TIMEOUT" pytest -v --tb=short --reuse-db -o junit_duration_report=call "${json_targets[@]}" -m "not async_migrations" \
+                      timeout --signal=INT --kill-after=30s "$TEST_RUN_TIMEOUT" pytest -v --tb=short --reuse-db -o junit_duration_report=call "${json_targets[@]}" \
                           "${JSON_SPLIT[@]}" \
                           "${RETRY_ARGS[@]}" -r fEsxXR \
                           --junitxml=junit-core.xml \
@@ -4072,7 +4149,7 @@ jobs:
                                           --splitting-algorithm="$SPLITTING_ALGORITHM" "${SPLIT_GRANULARITY[@]}")
                       fi
                       # shellcheck disable=SC2086
-                      timeout --signal=INT --kill-after=30s "$TEST_RUN_TIMEOUT" pytest -v --tb=short --reuse-db -o junit_duration_report=call $targets -m "not async_migrations" \
+                      timeout --signal=INT --kill-after=30s "$TEST_RUN_TIMEOUT" pytest -v --tb=short --reuse-db -o junit_duration_report=call $targets \
                           "${SELECTED_SPLIT[@]}" \
                           "${RETRY_ARGS[@]}" -r fEsxXR \
                           --junitxml=junit-core.xml \
@@ -4088,7 +4165,7 @@ jobs:
                         full_ignores+=(--ignore=posthog/hogql_queries --ignore=posthog/hogql)
                     fi
                     # shellcheck disable=SC2086
-                    timeout --signal=INT --kill-after=30s "$TEST_RUN_TIMEOUT" pytest -v --tb=short --reuse-db -o junit_duration_report=call $full_targets -m "not async_migrations" \
+                    timeout --signal=INT --kill-after=30s "$TEST_RUN_TIMEOUT" pytest -v --tb=short --reuse-db -o junit_duration_report=call $full_targets \
                         --ignore=posthog/temporal \
                         --ignore=posthog/dags \
                         --ignore=common/hogvm/python/test \
@@ -4185,7 +4262,7 @@ jobs:
                                           --splitting-algorithm="$SPLITTING_ALGORITHM" "${SPLIT_GRANULARITY[@]}")
                       fi
                       # shellcheck disable=SC2086
-                      timeout --signal=INT --kill-after=30s "$TEST_RUN_TIMEOUT" pytest -v --tb=short --reuse-db -o junit_duration_report=call $TEMPORAL_FILES -m "not async_migrations" \
+                      timeout --signal=INT --kill-after=30s "$TEST_RUN_TIMEOUT" pytest -v --tb=short --reuse-db -o junit_duration_report=call $TEMPORAL_FILES \
                           "${SELECTED_SPLIT[@]}" \
                           "${RETRY_ARGS[@]}" -r fEsxXR \
                           --junitxml=junit-temporal.xml \
@@ -4194,7 +4271,7 @@ jobs:
                       # No per-test pytest --timeout; rely on TEST_RUN_TIMEOUT as the single
                       # safety net. The per-test timeout also terminates the whole process, so it adds
                       # no protection beyond that bound.
-                      timeout --signal=INT --kill-after=30s "$TEST_RUN_TIMEOUT" pytest -v --tb=short --reuse-db -o junit_duration_report=call posthog/temporal products/signals/backend/emission -m "not async_migrations" \
+                      timeout --signal=INT --kill-after=30s "$TEST_RUN_TIMEOUT" pytest -v --tb=short --reuse-db -o junit_duration_report=call posthog/temporal products/signals/backend/emission \
                           --splits ${{ matrix.concurrency }} --group ${{ matrix.group }} \
                           --durations=100 --durations-min=1.0 --store-durations \
                           --pytest-durations=100 \
@@ -4459,7 +4536,7 @@ jobs:
                   printf '  %s\n' "${failed[@]}"
                   set +e
                   # shellcheck disable=SC2086
-                  pytest -v --tb=short --reuse-db -o junit_duration_report=call "${failed[@]}" -m "not async_migrations" \
+                  pytest -v --tb=short --reuse-db -o junit_duration_report=call "${failed[@]}" \
                       --force-reruns 2 --reruns-delay 1 -r fEsxXR \
                       --junitxml="$rerun_dir/junit.xml" \
                       $PYTEST_ARGS
@@ -5179,7 +5256,7 @@ jobs:
             - uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
               if: steps.timing-reporter.outputs.available == 'true'
               with:
-                  version: '0.13.4'
+                  version: '0.13.10'
             - name: Download junit artifacts
               if: steps.timing-reporter.outputs.available == 'true'
               uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0

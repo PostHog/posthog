@@ -19,32 +19,49 @@ def _driver(domain: str = "acme") -> SourceDriver:
     return SourceDriver(BoldDeskSource(), BoldDeskSourceConfig(domain=domain, api_key=API_KEY))
 
 
-def _page(rows: list[dict[str, Any]], count: int | None = None) -> ScriptedResponse:
-    return ScriptedResponse(json={"result": rows, "count": count if count is not None else len(rows)})
+def _page(rows: list[dict[str, Any]], count: int | None = None, key: str = "result") -> ScriptedResponse:
+    return ScriptedResponse(json={key: rows, "count": count if count is not None else len(rows)})
 
 
-def _tickets(start: int, n: int) -> list[dict[str, Any]]:
+def _rows(id_field: str, start: int, n: int) -> list[dict[str, Any]]:
     return [
-        {"ticketId": i, "createdOn": "2026-01-01T00:00:00Z", "lastUpdatedOn": "2026-01-02T00:00:00Z"}
+        {id_field: i, "createdOn": "2026-01-01T00:00:00Z", "lastUpdatedOn": "2026-01-02T00:00:00Z"}
         for i in range(start, start + n)
     ]
 
 
+def _tickets(start: int, n: int) -> list[dict[str, Any]]:
+    return _rows("ticketId", start, n)
+
+
 class TestPagination:
-    def test_walks_pages_until_a_short_page_and_saves_the_next_page_before_it(self) -> None:
+    @pytest.mark.parametrize(
+        ("schema", "key", "id_field", "path", "order_by"),
+        [
+            ("tickets", "result", "ticketId", "/api/v1/tickets", "ticketId asc"),
+            # The chat module returns its rows under `items`, not `result`.
+            ("chat_conversations", "items", "conversationId", "/api/v1/chat/conversations", "created"),
+        ],
+    )
+    def test_walks_pages_until_a_short_page_and_saves_the_next_page_before_it(
+        self, schema: str, key: str, id_field: str, path: str, order_by: str
+    ) -> None:
         result = _driver("https://Acme.bolddesk.com/").run(
-            "tickets",
-            [_page(_tickets(1, 100), count=150), _page(_tickets(101, 50), count=150)],
+            schema,
+            [
+                _page(_rows(id_field, 1, 100), count=150, key=key),
+                _page(_rows(id_field, 101, 50), count=150, key=key),
+            ],
             should_use_incremental_field=False,
         )
 
         assert result.raised is None
         assert len(result.rows) == 150
         assert {request.headers.get("host") for request in result.requests} == {"acme.bolddesk.com"}
-        assert result.paths == ["/api/v1/tickets", "/api/v1/tickets"]
+        assert result.paths == [path, path]
         assert result.params("Page") == ["1", "2"]
         assert result.params("PerPage") == ["100", "100"]
-        assert result.params("OrderBy") == ["ticketId asc", "ticketId asc"]
+        assert result.params("OrderBy") == [order_by, order_by]
         assert {request.headers.get("x-api-key") for request in result.requests} == {API_KEY}
         assert result.committed_states == [BoldDeskResumeConfig(next_page=2)]
 
@@ -108,6 +125,18 @@ class TestIncrementalRequestShaping:
                 "lastModifiedOn",
                 "2026-01-02T03:04:05Z",
                 {"Q": 'lastModifiedOn:{"from":"2026-01-02T03:04:05.000Z"}', "OrderBy": "articleId"},
+            ),
+            (
+                "ticket_histories",
+                "updatedOn",
+                "2026-01-02T03:04:05Z",
+                {"updatedFromDate": "2026-01-02T03:04:05+00:00", "OrderBy": "transactionId asc", "Q": None},
+            ),
+            (
+                "chat_conversations",
+                "lastModifiedOn",
+                "2026-01-02T03:04:05Z",
+                {"Q": 'lastmodifiedon:{"from":"2026-01-02T03:04:05.000Z"}', "OrderBy": "created"},
             ),
             # The first incremental sync has no watermark, so it reads every row.
             ("ticket_updates", "updatedOn", None, {"Q": None, "OrderBy": "ticketUpdateId asc"}),

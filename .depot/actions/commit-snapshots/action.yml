@@ -1,8 +1,7 @@
-# Depot mirror of .github/actions/commit-snapshots. Only the CI report steps differ. On Depot CI
-# github.token is the Depot Code Access token that every Depot job shares, and it must not write,
-# so the section posts with inputs.ci-report-token. An empty token skips the section, because an
-# empty GITHUB_TOKEN leaves the ambient one in place. A checkout whose update-ci-report.mjs does
-# not adopt tests-posthog[bot] comments skips it too, because it would add a comment per write.
+# Depot mirror of .github/actions/commit-snapshots. On Depot CI github.token is the Depot Code
+# Access token that every Depot job shares, and it must not write, so ci-report-token defaults to
+# empty. A checkout whose update-ci-report.mjs does not adopt tests-posthog[bot] comments skips the
+# CI report section, because it would add a comment per write.
 name: Commit Aggregated Snapshots
 description: Applies snapshot patches, counts changes, commits, and updates the CI report
 
@@ -37,6 +36,8 @@ inputs:
     ci-report-token:
         description: 'GitHub token that posts the CI report section; empty skips the section'
         required: false
+        # Post as github-actions[bot] or tests-posthog[bot], never with inputs.github-token. The report
+        # engine adopts only their comments, so any other identity creates duplicate reports.
         default: ''
     extra-files:
         description: 'Additional file paths to include in the commit (space-separated)'

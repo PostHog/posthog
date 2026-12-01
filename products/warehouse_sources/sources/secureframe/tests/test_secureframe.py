@@ -81,6 +81,10 @@ class TestPagination:
             ("ssp_report_sections", "/ssp_report_sections"),
             ("ssp_report_section_blocks", "/ssp_report_section_blocks"),
             ("ssp_report_assessment_objectives", "/ssp_report_assessment_objectives"),
+            ("ssp_roles", "/ssp_roles"),
+            ("ssp_duties", "/ssp_duties"),
+            ("ssp_duty_roles", "/ssp_duty_roles"),
+            ("ssp_vendors", "/ssp_vendors"),
         ],
     )
     def test_top_level_array_envelopes_are_flattened(self, endpoint, expected_path):

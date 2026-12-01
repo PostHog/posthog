@@ -285,7 +285,7 @@ export const scannerAlertNotificationLogic = kea<scannerAlertNotificationLogicTy
         ],
     }),
 
-    listeners(({ actions, values, props }) => ({
+    listeners(({ actions, values, props, cache }) => ({
         addSelectedNotification: () => {
             if (values.selectedType === VISION_ALERT_NOTIFICATION_TYPE_SLACK) {
                 if (!values.slackChannelValue || !values.selectedSlackIntegration) {
@@ -350,10 +350,13 @@ export const scannerAlertNotificationLogic = kea<scannerAlertNotificationLogicTy
             actions.loadExistingHogFunctions()
         },
         createPendingHogFunctions: async ({ alertId }) => {
-            const pending = values.pendingNotifications
+            // A second add can arrive while the first is still being created, and must not send the first again.
+            const creating: Set<PendingVisionAlertNotification> = (cache.creating ??= new Set())
+            const pending = values.pendingNotifications.filter((notification) => !creating.has(notification))
             if (pending.length === 0) {
                 return
             }
+            pending.forEach((notification) => creating.add(notification))
 
             const projectId = String(values.currentTeamId)
             const results = await Promise.allSettled(
@@ -375,6 +378,10 @@ export const scannerAlertNotificationLogic = kea<scannerAlertNotificationLogicTy
             )
 
             const failedNotifications = pending.filter((_, i) => results[i].status === 'rejected')
+            pending.forEach((notification) => creating.delete(notification))
+            // Keeps what was added while this batch was in flight, which belongs to a later call.
+            const addedMeanwhile = values.pendingNotifications.filter((notification) => !pending.includes(notification))
+            actions.setPendingNotifications([...failedNotifications, ...addedMeanwhile])
             actions.loadExistingHogFunctions(alertId)
 
             if (failedNotifications.length > 0) {
@@ -383,10 +390,8 @@ export const scannerAlertNotificationLogic = kea<scannerAlertNotificationLogicTy
                         ? `Could not add ${failedNotifications.length} notification destination(s). Save the alert to try again.`
                         : `Alert saved, but ${failedNotifications.length} notification destination(s) could not be created. Reopen the alert to add them again.`
                 )
-                actions.setPendingNotifications(failedNotifications)
             } else {
                 lemonToast.success(`${pending.length} notification destination(s) created.`)
-                actions.clearPendingNotifications()
             }
         },
     })),
