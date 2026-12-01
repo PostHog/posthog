@@ -236,11 +236,12 @@ A warehouse source row has `config["warehouse_source_type"]`. Every other access
 ## Mirror to the credentials service
 
 `mirror/` copies `posthog_integration` rows to the credentials service (`PUT /v1/integrations/mirror`) while Django stays the source of truth.
-Nothing calls it yet.
 
 - `mirror/snapshot.py` reads the row from the primary database by its id. A row that is gone gives a delete. The delete keeps no tombstone when the team is gone. The snapshot checks the team in the database, because a task argument is not proof. A row is refused when it belongs to another team, or when its id was never given out, because a tombstone for a future id would refuse the real row later. A `sensitive_config` key with ciphertext under it goes to `legacy_unreadable_keys`, not to the service. A `sensitive_config` that is not a JSON object sends `{}` and `["__all__"]`. A row with an integer that a JSON number cannot carry exactly (above 2^53) is refused, because the service would round it.
 - `mirror/client.py` sends rows of one team, at most 100 rows and about 512 KB in one request. A row larger than the 1 MiB service body limit is not sent and gets the outcome `oversized`. The worker deployment signs the token, and the token owner is the team.
 - `mirror/tasks.py` holds `mirror_integration_row` on the `integrations` Celery queue. The broker carries ids only. It retries an unavailable service, a failed primary database connection and a lost race (`conflict` with code `concurrent_write`), up to 8 times. On a key conflict with another mirrored row, it mirrors that row first and then tries once more. A key conflict that is still there retries the task later, because the task of the other row may not have run yet. A refused or oversized row does not retry, because a retry sends the same row. It does nothing when `CREDENTIALS_SERVICE_URL` is empty.
+- `mirror/signal_handlers.py` holds the `post_save` and `post_delete` receivers on `Integration`. They are the one exception to the rule against model signal receivers, because the mirror must see every write, also a team delete and the writers that do not use the SDK. `DjangoBackend.update_by_external_id` writes with a `bulk_update`, which sends no signal, so it schedules each changed row itself.
+- `mirror/schedule.py` enqueues the task with ids only, after the transaction commits. A rollback enqueues nothing. It skips a save that writes only the GitHub repository cache columns. Before it enqueues, it checks the rollout flag for the team and kind. The task checks the flag again before it sends, and counts a row with the flag off as `dual_write_off`. A row of a deleted team is always sent, because its copy must be deleted. A failure to enqueue is counted and logged, and never reaches the writer.
 
 | Metric                                                             | Answers                                                                                                     |
 | ------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------- |
@@ -248,8 +249,9 @@ Nothing calls it yet.
 | `integrations_mirror_task_retries_total{reason}`                   | How often the task retries (`unavailable`, `database`, `concurrent_write`, `key_conflict`)                  |
 | `integrations_mirror_task_give_ups_total{reason, kind, operation}` | How many rows the task stopped retrying. An `operation="delete"` give-up is not sent again by a later write |
 | `integrations_mirror_lag_seconds`                                  | Time from the Django commit to the mirror answer                                                            |
+| `integrations_mirror_enqueue_failures_total{kind}`                 | How many committed writes did not get a mirror task                                                         |
 
-`outcome` is a service outcome, `oversized`, a refusal (`team_mismatch`, `lossy_number`, `unallocated_id`), `unavailable`, `database`, or `failed` (the task or the service failed in another way).
+`outcome` is a service outcome, `oversized`, `dual_write_off`, a refusal (`team_mismatch`, `lossy_number`, `unallocated_id`), `unavailable`, `database`, or `failed` (the task or the service failed in another way).
 
 ## Metrics
 
@@ -287,6 +289,7 @@ The product sets `IntegrationUsage.type` (for example `warehouse_source`, `workf
 ## Run work on delete and write
 
 Do not add a foreign key to `Integration` or a model signal receiver on it. They stop working when the rows leave the Django database.
+The mirror receivers in `mirror/signal_handlers.py` are the only exception, and they go away with the Django rows.
 Put the work in a hook. A product defines its hooks in `products/<product>/backend/integration_hooks.py`:
 
 ```python

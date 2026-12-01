@@ -16,6 +16,7 @@ from celery.utils.time import get_exponential_backoff_interval
 from posthog.celery_queues import CeleryQueue
 from posthog.integrations.backend.service_transport import IntegrationServiceUnavailable
 from posthog.integrations.mirror.client import CONCURRENT_WRITE, MirrorClient, MirrorOrigin, MirrorOutcome, MirrorResult
+from posthog.integrations.mirror.gate import mirror_allowed
 from posthog.integrations.mirror.metrics import (
     FAILED,
     MIRROR_LAG,
@@ -56,8 +57,12 @@ def mirror_row(
     """Mirrors the current state of one row. On a key conflict with another mirrored row, mirrors that row first.
 
     When the service loses a race on that row, the result is the holder's retryable result.
-    Raises `RefusedRow` for a row that the task must not send.
+    Raises `RefusedRow` for a row that the task must not send. Returns a `dual_write_off` result, and sends
+    nothing, when the rollout flag is off for the team and kind.
     """
+    if not mirror_allowed(team_id, kind):
+        MIRROR_ROWS.labels(kind=kind, outcome=MirrorOutcome.DUAL_WRITE_OFF.value).inc()
+        return MirrorResult(legacy_id=legacy_id, outcome=MirrorOutcome.DUAL_WRITE_OFF)
     client = client or MirrorClient()
     row = read_snapshot(team_id=team_id, kind=kind, legacy_id=legacy_id)
     result = _send(client, team_id, row, origin)
@@ -132,6 +137,8 @@ def mirror_integration_row(
         )
         return
     else:
+        if result.outcome == MirrorOutcome.DUAL_WRITE_OFF:
+            return
         _observe_lag(committed_at)
         if result.retryable:
             reason, code = CONCURRENT_WRITE, result.code

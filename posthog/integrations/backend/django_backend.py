@@ -37,6 +37,7 @@ from posthog.integrations.contracts import (
     UpdatedRows,
 )
 from posthog.integrations.enums import AuthType
+from posthog.integrations.mirror.schedule import schedule_mirror
 from posthog.integrations.secret_reads import (
     UndecryptedIntegrationSecretError,
     integration_secret_decrypt_counter,
@@ -374,6 +375,8 @@ class DjangoBackend:
                     fields.update(row_fields)
             if changed:
                 _rows().bulk_update(changed, sorted(fields))
+                for row in changed:
+                    schedule_mirror(row.team_id, row.kind, row.id, deleted=False, update_fields=fields)
         return len(changed)
 
     def delete_by_external_id(self, scope: RowScope, *, external_id: str) -> int:
