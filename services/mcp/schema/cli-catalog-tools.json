@@ -43789,7 +43789,15 @@
             "list": false,
             "filter": null,
             "stripNulls": false,
-            "enrich": null,
+            "enrich": {
+                "kind": "item",
+                "baseUrl": "/inbox",
+                "joiner": "/",
+                "prefix": "scouts/",
+                "field": "skill_name",
+                "suffix": "",
+                "source": "result"
+            },
             "agentNote": null,
             "informational": null,
             "textInclude": []
@@ -43959,8 +43967,8 @@
                 "kind": "item",
                 "baseUrl": "/inbox",
                 "joiner": "/",
-                "prefix": "",
-                "field": "id",
+                "prefix": "scouts/",
+                "field": "skill_name",
                 "suffix": "",
                 "source": "result"
             },
@@ -46963,8 +46971,8 @@
                 "kind": "item",
                 "baseUrl": "/inbox",
                 "joiner": "/",
-                "prefix": "",
-                "field": "id",
+                "prefix": "scouts/",
+                "field": "skill_name",
                 "suffix": "",
                 "source": "result"
             },
