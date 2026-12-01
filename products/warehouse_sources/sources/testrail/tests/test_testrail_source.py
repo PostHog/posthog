@@ -1,7 +1,6 @@
 from unittest import mock
 
 from products.warehouse_sources.sources.testrail._config import TestrailSourceConfig
-from products.warehouse_sources.sources.testrail.settings import ENDPOINTS, TESTRAIL_ENDPOINTS
 from products.warehouse_sources.sources.testrail.source import TestrailSource
 
 
@@ -46,12 +45,3 @@ class TestTestrailSource:
         self.source.source_for_pipeline(self.config, mock.MagicMock(), inputs)
 
         assert mock_source.call_args.kwargs["db_incremental_field_last_value"] is None
-
-    def test_every_endpoint_uses_a_table_wide_primary_key(self) -> None:
-        # TestRail record IDs are instance-global; a non-unique key would multi-match on merge.
-        # Case statuses carry no `id`, and case change ids are only documented per case.
-        exceptions = {"case_statuses": ["case_status_id"], "case_history": ["case_id", "id"]}
-        assert {name: config.primary_keys for name, config in TESTRAIL_ENDPOINTS.items()} == {
-            name: exceptions.get(name, ["id"]) for name in TESTRAIL_ENDPOINTS
-        }
-        assert set(TESTRAIL_ENDPOINTS) == set(ENDPOINTS)

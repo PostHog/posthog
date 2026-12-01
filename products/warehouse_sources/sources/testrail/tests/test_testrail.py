@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from datetime import UTC, date, datetime
 from typing import Any, Optional
 from urllib.parse import parse_qsl
@@ -8,9 +9,13 @@ from unittest.mock import MagicMock, patch
 import requests
 from parameterized import parameterized
 
+from products.warehouse_sources.sources.sdk.testing import RecordedRequest, ScriptedResponse, SourceDriver
 from products.warehouse_sources.sources.testrail import testrail
+from products.warehouse_sources.sources.testrail._config import TestrailSourceConfig
 from products.warehouse_sources.sources.testrail.settings import ENDPOINTS, PAGE_SIZE, TESTRAIL_ENDPOINTS
+from products.warehouse_sources.sources.testrail.source import TestrailSource
 from products.warehouse_sources.sources.testrail.testrail import (
+    TestrailCaseStatusesUnavailableError,
     TestrailResumeConfig,
     TestrailRetryableError,
     _extract_items,
@@ -30,7 +35,6 @@ class _FakeResumableManager:
     def __init__(self, state: TestrailResumeConfig | None = None) -> None:
         self._state = state
         self.saved: list[TestrailResumeConfig] = []
-        self.safe_points = 0
 
     def can_resume(self) -> bool:
         return self._state is not None
@@ -40,9 +44,6 @@ class _FakeResumableManager:
 
     def save_state(self, data: TestrailResumeConfig) -> None:
         self.saved.append(data)
-
-    def safe_point(self) -> None:
-        self.safe_points += 1
 
 
 def _parse_api_url(url: str) -> tuple[str, Optional[int], dict[str, str]]:
@@ -279,76 +280,129 @@ class TestRunScopedFanOut:
         assert all(params["created_after"] == "1700000000" for params in api.params_for("get_results_for_run"))
 
 
-class TestCaseHistoryEndpoint:
-    def _api(self) -> _FakeApi:
-        def history_50(params: dict[str, str]) -> dict:
-            if params["offset"] == "0":
-                return _bulk("history", [{"id": 1, "created_on": 1700000100}], has_more=True)
-            return _bulk("history", [{"id": 2, "created_on": 1700000200}])
+_FUTURE = 4102444800
 
-        return _FakeApi(
-            {
-                ("get_projects", None): _bulk("projects", [{"id": 1}]),
-                ("get_suites", 1): [{"id": 10}, {"id": 11}],
-                ("get_cases", 1): lambda params: _bulk(
-                    "cases",
-                    ([{"id": 50}, {"id": 51}] if params["suite_id"] == "10" else [{"id": 60}])[int(params["offset"]) :],
-                ),
-                ("get_history_for_case", 50): history_50,
-                ("get_history_for_case", 51): _bulk("history", []),
-                ("get_history_for_case", 60): _bulk("history", [{"id": 3, "created_on": 1700000300}]),
-            }
-        )
 
-    def test_walks_every_case_history_and_stages_the_next_case_before_each_yield(self, monkeypatch: Any) -> None:
-        api = self._api()
-        manager = _FakeResumableManager()
-        rows = _collect(api, "case_history", monkeypatch, manager=manager)
+def _case_history_script(
+    cases_by_suite: dict[int, list[int]], histories: dict[int, list[dict[str, Any]] | int]
+) -> Callable[[RecordedRequest], ScriptedResponse]:
+    """Answers a one-project instance. A history is a list of pages, or an error status."""
 
-        assert [(row["case_id"], row["id"]) for row in rows] == [(50, 1), (50, 2), (60, 3)]
-        assert [params["offset"] for params in api.params_for("get_history_for_case")] == [
-            "0",
-            str(PAGE_SIZE),
-            "0",
-            "0",
-        ]
-        # A non-final history page keeps the cursor on its case; the last page moves past it.
-        assert [(s.parent_path, s.offset) for s in manager.saved] == [
-            ([1, 10], 0),
-            ([1, 10], 1),
-            ([1, 10], 2),
-            ([1, 11], 1),
-        ]
-        # Case 51 has no history, so the walk reaches a safe point instead of yielding.
-        assert manager.safe_points == 1
+    def answer(request: RecordedRequest) -> ScriptedResponse:
+        method, path_id, params = _parse_api_url(request.url)
+        offset = int(params.get("offset", 0))
+        if method == "get_projects":
+            return ScriptedResponse(json=_bulk("projects", [{"id": 1}]))
+        if method == "get_suites":
+            return ScriptedResponse(json=[{"id": suite_id} for suite_id in cases_by_suite])
+        if method == "get_cases":
+            cases = [{"id": case_id} for case_id in cases_by_suite[int(params["suite_id"])]]
+            return ScriptedResponse(json=_bulk("cases", cases[offset:]))
+        assert method == "get_history_for_case" and path_id is not None
+        history = histories[path_id]
+        if isinstance(history, int):
+            return ScriptedResponse(status=history, json={"error": "Field :case_id is not a valid test case."})
+        pages = [history[i : i + PAGE_SIZE] for i in range(0, len(history), PAGE_SIZE)] or [[]]
+        page = offset // PAGE_SIZE
+        return ScriptedResponse(json=_bulk("history", pages[page], has_more=page + 1 < len(pages)))
 
-    @pytest.mark.parametrize(
-        "use_incremental, last_value, expected_cutoff",
-        [(False, None, None), (True, 1700000000, "1700000000")],
-        ids=["full_refresh", "incremental"],
+    return answer
+
+
+def _changes(*created_on: int, start_id: int = 1) -> list[dict[str, Any]]:
+    return [{"id": start_id + i, "created_on": value} for i, value in enumerate(created_on)]
+
+
+def _drive_case_history(script: Any, resume_state: Any = None, **inputs: Any) -> Any:
+    driver = SourceDriver(
+        TestrailSource(), TestrailSourceConfig(subdomain="acme", username="qa@example.com", api_key="key")
     )
-    def test_watermark_filters_the_case_listing_not_the_history(
-        self, use_incremental: bool, last_value: Any, expected_cutoff: Optional[str], monkeypatch: Any
-    ) -> None:
-        api = self._api()
-        _collect(
-            api,
-            "case_history",
-            monkeypatch,
-            should_use_incremental_field=use_incremental,
-            db_incremental_field_last_value=last_value,
+    return driver.run("case_history", script, resume_state=resume_state, **inputs)
+
+
+class TestCaseHistoryEndpoint:
+    def test_commits_each_case_before_yielding_and_skips_deleted_cases(self) -> None:
+        long_history = _changes(*range(1700000001, 1700000001 + PAGE_SIZE + 1))
+        script = _case_history_script(
+            {10: [50, 51, 52], 11: [60]},
+            {50: long_history, 51: 400, 52: [], 60: _changes(1700000500, start_id=900)},
         )
-        assert [params.get("updated_after") for params in api.params_for("get_cases")] == [expected_cutoff] * 2
-        assert all("updated_after" not in params for params in api.params_for("get_history_for_case"))
+        result = _drive_case_history(script)
 
-    def test_resume_restarts_at_the_saved_case_position(self, monkeypatch: Any) -> None:
-        api = self._api()
-        manager = _FakeResumableManager(TestrailResumeConfig(parent_path=[1, 10], offset=1))
-        rows = _collect(api, "case_history", monkeypatch, manager=manager)
+        assert result.raised is None
+        assert [(row["case_id"], row["id"]) for row in result.rows] == [
+            *[(50, change["id"]) for change in long_history],
+            (60, 900),
+        ]
+        # The first page of case 50 commits a cursor at its next history page, so a resume
+        # reads only the rest. The deleted and the empty case each commit at a safe point.
+        assert [(s.parent_path, s.offset, s.history_offset) for s in result.committed_states] == [
+            ([1, 10], 0, PAGE_SIZE),
+            ([1, 10], 1, 0),
+            ([1, 10], 2, 0),
+            ([1, 10], 3, 0),
+            ([1, 11], 1, 0),
+        ]
 
-        # Suite 10 restarts at case 51 (no history), so case 50 is not read again.
-        assert [params["offset"] for params in api.params_for("get_cases")] == ["1", "0"]
-        assert [(row["case_id"], row["id"]) for row in rows] == [(60, 3)]
+    def test_resume_continues_inside_a_long_case_history(self) -> None:
+        long_history = _changes(*range(1700000001, 1700000001 + PAGE_SIZE + 1))
+        script = _case_history_script({10: [50, 51]}, {50: long_history, 51: _changes(1700000900, start_id=900)})
+        result = _drive_case_history(
+            script, resume_state=TestrailResumeConfig(parent_path=[1, 10], offset=0, history_offset=PAGE_SIZE)
+        )
+
+        assert result.raised is None
+        assert [(row["case_id"], row["id"]) for row in result.rows] == [(50, long_history[-1]["id"]), (51, 900)]
+
+    @parameterized.expand(
+        [
+            ("full_refresh", {}, None, None, [1000, 1700000100, 1700000200, _FUTURE]),
+            (
+                "incremental",
+                {"incremental_field": "created_on", "db_incremental_field_last_value": 1700000000},
+                None,
+                "1700000000",
+                [1700000100, 1700000200],
+            ),
+            (
+                "incremental_resumed_keeps_saved_window",
+                {"incremental_field": "created_on", "db_incremental_field_last_value": 1700000000},
+                TestrailResumeConfig(parent_path=[1, 10], offset=0, window_end=1700000150),
+                "1700000000",
+                [1700000100],
+            ),
+        ]
+    )
+    def test_incremental_lists_updated_cases_and_keeps_changes_inside_the_window(
+        self,
+        _name: str,
+        inputs: dict[str, Any],
+        resume_state: Optional[TestrailResumeConfig],
+        expected_cutoff: Optional[str],
+        expected_created_on: list[int],
+    ) -> None:
+        script = _case_history_script({10: [50]}, {50: _changes(1000, 1700000100, 1700000200, _FUTURE)})
+        result = _drive_case_history(script, resume_state=resume_state, **inputs)
+
+        assert result.raised is None
+        cases_requests = [r for r in result.requests if "get_cases" in r.url]
+        assert [_parse_api_url(r.url)[2].get("updated_after") for r in cases_requests] == [expected_cutoff]
+        assert [row["created_on"] for row in result.rows] == expected_created_on
+
+
+class TestCaseStatusesEndpoint:
+    @parameterized.expand([("bad_request", 400), ("forbidden", 403)])
+    def test_unavailable_edition_raises_the_enterprise_error(self, _name: str, status: int) -> None:
+        driver = SourceDriver(
+            TestrailSource(), TestrailSourceConfig(subdomain="acme", username="qa@example.com", api_key="key")
+        )
+        result = driver.run(
+            "case_statuses",
+            [ScriptedResponse(status=status, json={"error": "This feature is not available for your edition."})],
+        )
+
+        assert isinstance(result.raised, TestrailCaseStatusesUnavailableError)
+        assert any(key in str(result.raised) for key in TestrailSource().get_non_retryable_errors())
 
 
 class TestUsersEndpoint:
