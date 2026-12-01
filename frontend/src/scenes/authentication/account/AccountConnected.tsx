@@ -92,6 +92,16 @@ function chatReturnMessage(errorCode: string, errorMessage: string | null): stri
     return 'Go back to your chat and tell the assistant to continue.'
 }
 
+function setupStepReturnMessage(errorCode: string, errorMessage: string | null): string {
+    if (errorCode === 'github_install_pending') {
+        return `${GITHUB_INSTALL_PENDING_MESSAGE} After it's approved, pick a repository in the PostHog tab you came from.`
+    }
+    if (errorCode) {
+        return `${describeGithubSetupError(errorCode, errorMessage)} Close this tab and try again from the PostHog tab you came from.`
+    }
+    return 'Close this tab and pick a repository in the PostHog tab you came from.'
+}
+
 const VALID_KINDS: ReadonlyArray<Exclude<AccountConnectedKind, 'invalid'>> = [
     'github-login',
     'github-integration',
@@ -112,8 +122,9 @@ export const scene: SceneExport<AccountConnectedProps> = {
  * Unified return page for PostHog Desktop / web: social SSO link (`github-login`), personal GitHub
  * integration (`github-integration`), or team Slack integration (`slack-integration`). Navigates
  * to the matching `posthog-code://…` deep link so the desktop app refreshes its integrations —
- * except when started from Slack (`connect_from=slack`) or from an AI chat through the PostHog MCP
- * (`connect_from=mcp`), where it shows a terminal state and the user returns there manually.
+ * except when started from Slack (`connect_from=slack`), from an AI chat through the PostHog MCP
+ * (`connect_from=mcp`), or from the setup step after OAuth consent (`connect_from=oauth_setup`),
+ * where it shows a terminal state and the user returns there manually.
  */
 function isValidKind(kind: AccountConnectedKind | undefined): kind is Exclude<AccountConnectedKind, 'invalid'> {
     return typeof kind === 'string' && (VALID_KINDS as readonly string[]).includes(kind)
@@ -130,8 +141,11 @@ export function AccountConnected({ kind }: AccountConnectedProps): JSX.Element {
     const startedFromSlack = searchParams.connect_from === 'slack'
     // pinned: `mcp` is the `connect_from` value in the GitHub connect URL the PostHog MCP hands out.
     const startedFromChat = searchParams.connect_from === 'mcp'
-    const opensDesktopApp = !startedFromSlack && !startedFromChat
+    // pinned: `oauth_setup` is the `connect_from` value setupStepGitHubLogic puts in its GitHub connect URL.
+    const startedFromSetupStep = searchParams.connect_from === 'oauth_setup'
+    const opensDesktopApp = !startedFromSlack && !startedFromChat && !startedFromSetupStep
     const isPending = errorCode === 'github_install_pending'
+    const showsPendingState = (startedFromChat || startedFromSetupStep) && isPending
     // Allowlist-style check — `paramsToProps` is expected to map unknown kinds to `'invalid'`,
     // but guarding directly against the valid set means a route mismatch (e.g. project-prefix
     // edge case) can't crash `posthogCodeDeepUrl` with an undefined deep-link host.
@@ -158,7 +172,7 @@ export function AccountConnected({ kind }: AccountConnectedProps): JSX.Element {
     return (
         <AccountConnectedCard
             icon={
-                startedFromChat && isPending ? (
+                showsPendingState ? (
                     // The auth scene maps `text-warning` to the primary text color, so read `--warning` directly
                     <IconHourglass className="text-[var(--warning)] text-5xl" />
                 ) : isError ? (
@@ -167,19 +181,19 @@ export function AccountConnected({ kind }: AccountConnectedProps): JSX.Element {
                     <IconCheckCircle className="text-success text-5xl" />
                 )
             }
-            title={startedFromChat && isPending ? `${label} install needs approval` : headline(kind, label, isError)}
+            title={showsPendingState ? `${label} install needs approval` : headline(kind, label, isError)}
             sub={showLoginLine ? `You can now log into PostHog using ${label}.` : undefined}
             notes={
-                startedFromChat && isPending
+                showsPendingState
                     ? AUTH_NOTES.accountConnected.pending
                     : isError
                       ? AUTH_NOTES.accountConnected.failed
                       : AUTH_NOTES.accountConnected.connected
             }
         >
-            {startedFromChat ? (
+            {startedFromChat || startedFromSetupStep ? (
                 <AuthBanner variant={isPending ? 'warning' : isError ? 'danger' : 'note'}>
-                    {chatReturnMessage(
+                    {(startedFromChat ? chatReturnMessage : setupStepReturnMessage)(
                         errorCode,
                         typeof searchParams.error_message === 'string' ? searchParams.error_message : null
                     )}

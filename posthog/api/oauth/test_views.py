@@ -53,7 +53,7 @@ from posthog.models.oauth import (
 from posthog.models.organization import Organization, OrganizationMembership
 from posthog.models.organization_ip_restrictions import OrganizationIPRestrictions
 from posthog.models.team.team import Team
-from posthog.models.user import User
+from posthog.models.user import OnboardingSkippedReason, User
 from posthog.scopes.ceilings import MIN_SCOPES_BEFORE_TRUNCATION
 from posthog.scopes.exposure import ALL_SCOPES, UNPRIVILEGED_SCOPES
 from posthog.scopes.oauth import ALWAYS_ALLOWED_SCOPES, EMA_ISSUER_MANAGE_SCOPE
@@ -506,6 +506,43 @@ class TestOAuthAPI(APIBaseTest):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         template_context = mock_render.call_args.kwargs["context"]
         self.assertNotIn("oauth_mcp_consent", template_context)
+
+    @parameterized.expand(
+        [
+            ("test_arm", OnboardingSkippedReason.CONNECTOR, False, "test", {"variant": "test"}),
+            ("control_arm", OnboardingSkippedReason.CONNECTOR, False, "control", {"variant": "control"}),
+            ("web_signup", None, False, "test", None),
+            ("organization_already_sends_events", OnboardingSkippedReason.CONNECTOR, True, "test", None),
+        ]
+    )
+    @patch("posthog.api.oauth.connect_setup_step.posthoganalytics.get_feature_flag")
+    def test_authorize_offers_the_setup_step_only_to_new_connector_signups(
+        self,
+        _name: str,
+        skipped_reason: OnboardingSkippedReason | None,
+        ingested_event: bool,
+        flag_variant: str,
+        expected_step: dict[str, str] | None,
+        mock_get_feature_flag: MagicMock,
+    ) -> None:
+        mock_get_feature_flag.return_value = flag_variant
+        self.user.onboarding_skipped_reason = skipped_reason
+        self.user.onboarding_skipped_organization_id = self.organization.id
+        self.user.date_joined = timezone.now()
+        self.user.save()
+        self.team.ingested_event = ingested_event
+        self.team.save()
+
+        response = self.client.get(f"{self.base_authorization_url}&resource=https%3A%2F%2Fmcp.posthog.com%2Fmcp")
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.context["posthog_app_context"].get("oauth_connect_setup_step"), expected_step)
+        if expected_step is None:
+            mock_get_feature_flag.assert_not_called()
+        else:
+            self.assertEqual(
+                mock_get_feature_flag.call_args.kwargs["groups"], {"organization": str(self.organization.id)}
+            )
 
     def test_authorize_reports_whether_access_controls_apply(self):
         def applies() -> bool:

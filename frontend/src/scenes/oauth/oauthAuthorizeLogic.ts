@@ -43,6 +43,7 @@ import { userLogic } from 'scenes/userLogic'
 
 import type {
     OAuthApplicationPublicMetadata,
+    OAuthConnectSetupStepContext,
     OAuthEmaIssuerConsent,
     OAuthGrantAccess,
     OrganizationBasicType,
@@ -57,6 +58,9 @@ export type OAuthAuthorizationFormValues = {
     scoped_teams: number[]
     access_type: 'all' | 'organizations' | 'teams'
 }
+
+// pinned: values of the `exit` property on `oauth_setup_step_redirected`
+export type OAuthSetupStepExit = 'hog_setup' | 'github' | 'no_codebase' | 'skip'
 
 const grantReachesSelection = (access: OAuthGrantAccess | null, selection: OAuthAuthorizationFormValues): boolean => {
     if (!access) {
@@ -204,6 +208,7 @@ export interface oauthAuthorizeLogicValues {
     alreadyGrantedScopes: string[]
     appName: string
     authorizationComplete: boolean
+    connectSetupStepVariant: OAuthConnectSetupStepContext['variant'] | null
     consentResourceScopes: string[]
     earlierGrantAccess: OAuthGrantAccess | null
     earlierGrantScopes: string[]
@@ -243,6 +248,8 @@ export interface oauthAuthorizeLogicValues {
     scopes: string[]
     scopesWereDefaulted: boolean
     selectedOrganization: string | null
+    setupStepExit: OAuthSetupStepExit | null
+    setupStepVisible: boolean
     showCreateProject: boolean
     showOauthAuthorizationErrors: boolean
     sortedTeams: TeamBasicType[] | null
@@ -263,6 +270,9 @@ export interface oauthAuthorizeLogicActions {
     }
     createNewProject: (name: string) => {
         name: string
+    }
+    leaveSetupStep: (exit: OAuthSetupStepExit) => {
+        exit: OAuthSetupStepExit
     }
     loadAllTeams: () => any
     loadAllTeamsFailure: (
@@ -377,6 +387,9 @@ export interface oauthAuthorizeLogicActions {
     setTeamHint: (teamId: number | null) => {
         teamId: number | null
     }
+    showSetupStep: () => {
+        value: true
+    }
     submitOauthAuthorization: () => {
         value: boolean
     }
@@ -483,6 +496,8 @@ export const oauthAuthorizeLogic = kea<oauthAuthorizeLogicType>([
         reauthenticate: true,
         setReauthenticationDismissed: (dismissed: boolean) => ({ dismissed }),
         continueAfterReauthentication: true,
+        showSetupStep: true,
+        leaveSetupStep: (exit: OAuthSetupStepExit) => ({ exit }),
     }),
     loaders({
         allTeams: [
@@ -518,9 +533,15 @@ export const oauthAuthorizeLogic = kea<oauthAuthorizeLogicType>([
             },
         ],
     }),
-    listeners(({ values, actions }) => ({
+    listeners(({ values, actions, cache }) => ({
         loadOAuthApplicationSuccess: () => {
             actions.setReauthenticationPrompt(oauthReauthenticationPrompt(values.appName))
+        },
+        showSetupStep: () => {
+            cache.setupStepShownAt = Date.now()
+        },
+        leaveSetupStep: () => {
+            actions.submitOauthAuthorization()
         },
         reauthenticate: async () => {
             actions.setReauthenticationDismissed(false)
@@ -710,6 +731,20 @@ export const oauthAuthorizeLogic = kea<oauthAuthorizeLogicType>([
                 setRedirecting: (_, { redirectUrl }) => redirectUrl,
             },
         ],
+        setupStepVisible: [
+            false,
+            {
+                showSetupStep: () => true,
+                // Nothing was granted, so the person goes back to the consent form, where the error shows.
+                submitOauthAuthorizationFailure: () => false,
+            },
+        ],
+        setupStepExit: [
+            null as OAuthSetupStepExit | null,
+            {
+                leaveSetupStep: (_, { exit }) => exit,
+            },
+        ],
         selectedOrganization: [
             null as string | null,
             {
@@ -815,7 +850,7 @@ export const oauthAuthorizeLogic = kea<oauthAuthorizeLogicType>([
             }
         },
     })),
-    forms(({ actions }) => ({
+    forms(({ actions, cache }) => ({
         oauthAuthorization: {
             defaults: {
                 scoped_organizations: [],
@@ -834,6 +869,13 @@ export const oauthAuthorizeLogic = kea<oauthAuthorizeLogicType>([
                         : undefined,
             }),
             submit: async (values: OAuthAuthorizationFormValues) => {
+                const { connectSetupStepVariant, setupStepExit } = oauthAuthorizeLogic.values
+                // The grant happens when the person leaves the step, not before it. The authorization code
+                // is short-lived, and connecting GitHub during the step can outlast it.
+                if (connectSetupStepVariant === 'test' && setupStepExit === null) {
+                    actions.showSetupStep()
+                    return
+                }
                 // The scope rows only describe resource scopes, so they would drop the EMA scope.
                 const emaIssuerConsent = oauthAuthorizeLogic.values.emaIssuerConsent
                 const scopes = emaIssuerConsent ? [emaIssuerConsent.scope] : oauthAuthorizeLogic.values.effectiveScopes
@@ -847,6 +889,18 @@ export const oauthAuthorizeLogic = kea<oauthAuthorizeLogicType>([
                 )
                 if (!result) {
                     return
+                }
+                if (setupStepExit !== null) {
+                    posthog.capture(
+                        'oauth_setup_step_redirected',
+                        {
+                            client_name: oauthAuthorizeLogic.values.appName,
+                            exit: setupStepExit,
+                            seconds_on_step: Math.round((Date.now() - cache.setupStepShownAt) / 1000),
+                        },
+                        // The page navigates to the client right after this, which would drop a batched event.
+                        { transport: 'sendBeacon' }
+                    )
                 }
                 // Swap the form for a "Redirecting…" view so the user sees progress
                 // while the browser navigates — for HTTP loopback redirects (Cursor,
@@ -865,6 +919,11 @@ export const oauthAuthorizeLogic = kea<oauthAuthorizeLogicType>([
     selectors(() => ({
         // The server sets this flag once for the page, so no action changes it.
         accessControlsApply: [() => [], (): boolean => getAppContext()?.oauth_consent_access_controls_apply === true],
+        connectSetupStepVariant: [
+            () => [],
+            (): OAuthConnectSetupStepContext['variant'] | null =>
+                getAppContext()?.oauth_connect_setup_step?.variant ?? null,
+        ],
         reauthenticationRequired: [() => [], (): boolean => getAppContext()?.oauth_reauthentication_required === true],
         emaIssuerConsent: [
             () => [],

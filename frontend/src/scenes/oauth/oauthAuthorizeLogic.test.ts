@@ -666,6 +666,82 @@ describe('oauthAuthorizeLogic', () => {
         })
     })
 
+    describe('setup step for a new connector signup', () => {
+        let grantRequests: Record<string, any>[]
+
+        const mountWithSetupStep = (variant: 'control' | 'test' | null): void => {
+            logic.unmount()
+            window.POSTHOG_APP_CONTEXT = {
+                ...window.POSTHOG_APP_CONTEXT,
+                oauth_connect_setup_step: variant ? { variant } : undefined,
+            } as AppContext
+            logic = oauthAuthorizeLogic()
+            logic.mount()
+        }
+
+        beforeEach(() => {
+            grantRequests = []
+            useMocks({
+                post: {
+                    '/oauth/authorize/': async ({ request }) => {
+                        grantRequests.push((await request.json()) as Record<string, any>)
+                        // No `redirect_to`, so the logic does not navigate the test page away.
+                        return {}
+                    },
+                },
+            })
+        })
+
+        afterEach(() => {
+            jest.restoreAllMocks()
+        })
+
+        it.each([
+            { variant: null, showsStep: false },
+            { variant: 'control' as const, showsStep: false },
+            { variant: 'test' as const, showsStep: true },
+        ])('with variant $variant, authorizing shows the step: $showsStep', async ({ variant, showsStep }) => {
+            mountWithSetupStep(variant)
+
+            await expectLogic(logic, () => logic.actions.submitOauthAuthorization()).toFinishAllListeners()
+
+            expect(logic.values.setupStepVisible).toBe(showsStep)
+            expect(grantRequests).toHaveLength(showsStep ? 0 : 1)
+        })
+
+        it('grants access once the person leaves the step', async () => {
+            mountWithSetupStep('test')
+            await expectLogic(logic, () => logic.actions.submitOauthAuthorization()).toFinishAllListeners()
+
+            await expectLogic(logic, () => logic.actions.leaveSetupStep('github')).toFinishAllListeners()
+
+            expect(grantRequests).toEqual([expect.objectContaining({ allow: true })])
+            expect(logic.values.setupStepExit).toBe('github')
+        })
+
+        it('returns to the consent form when the grant fails, and grants on the next authorize', async () => {
+            jest.spyOn(lemonToast, 'error').mockImplementation(jest.fn())
+            useMocks({ post: { '/oauth/authorize/': () => [400, { error: 'invalid_scope' }] } })
+            mountWithSetupStep('test')
+            await expectLogic(logic, () => logic.actions.submitOauthAuthorization()).toFinishAllListeners()
+
+            await expectLogic(logic, () => logic.actions.leaveSetupStep('skip')).toFinishAllListeners()
+            expect(logic.values.setupStepVisible).toBe(false)
+
+            useMocks({
+                post: {
+                    '/oauth/authorize/': async ({ request }) => {
+                        grantRequests.push((await request.json()) as Record<string, any>)
+                        return {}
+                    },
+                },
+            })
+            await expectLogic(logic, () => logic.actions.submitOauthAuthorization()).toFinishAllListeners()
+            expect(logic.values.setupStepVisible).toBe(false)
+            expect(grantRequests).toHaveLength(1)
+        })
+    })
+
     describe('describeOAuthError', () => {
         it('names the parameter that the serializer rejected', () => {
             expect(describeOAuthError({ state: ['Not a valid string.'] })).toBe(

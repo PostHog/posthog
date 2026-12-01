@@ -26,6 +26,7 @@ import { OAuthAuthorizeEmaIssuer } from './OAuthAuthorizeEmaIssuer'
 import { OAuthAuthorizeLayout } from './OAuthAuthorizeLayout'
 import { oauthAuthorizeLogic } from './oauthAuthorizeLogic'
 import { OAuthAuthorizeReauthentication } from './OAuthAuthorizeReauthentication'
+import { OAuthConnectSetupStep } from './setupStep/OAuthConnectSetupStep'
 
 export const OAuthAuthorizeError = ({
     title,
@@ -109,6 +110,7 @@ export const OAuthAuthorize = (): JSX.Element => {
         selectedOrganization,
         emaIssuerConsent,
         reauthenticationRequired,
+        setupStepVisible,
         user,
     } = useValues(oauthAuthorizeLogic)
     const {
@@ -219,6 +221,14 @@ export const OAuthAuthorize = (): JSX.Element => {
         return (
             <OAuthAuthorizeLayout>
                 <OAuthAuthorizeRedirecting appName={appName} redirectUrl={redirectUrl} />
+            </OAuthAuthorizeLayout>
+        )
+    }
+
+    if (setupStepVisible) {
+        return (
+            <OAuthAuthorizeLayout>
+                <OAuthConnectSetupStep />
             </OAuthAuthorizeLayout>
         )
     }

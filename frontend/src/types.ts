@@ -5111,6 +5111,8 @@ export interface AppContext {
     oauth_ema_issuer_consent?: OAuthEmaIssuerConsent
     /** Set when `/authorize` would issue a code without consent but the sign-in is too old: the page asks for a re-auth, then reloads. */
     oauth_reauthentication_required?: boolean
+    /** Set for a person who signed up inside this connection flow: the `oauth-connect-setup-step` variant their organization is in. */
+    oauth_connect_setup_step?: OAuthConnectSetupStepContext
     /** Set on `/toolbar_oauth/error` after the server refuses a toolbar sign-in request. */
     toolbar_oauth_error?: ToolbarOAuthErrorContext
     /** The user's configured homepage for the current team, bootstrapped so navigation can honor it on first paint. */
@@ -7844,6 +7846,10 @@ export type OAuthEmaIssuerConsent = {
 export type OAuthMcpConsentContext = {
     is_mcp_resource: boolean
     scopes?: string[]
+}
+
+export type OAuthConnectSetupStepContext = {
+    variant: 'control' | 'test'
 }
 
 export type OAuthGrantAccess = {

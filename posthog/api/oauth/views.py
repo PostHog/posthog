@@ -63,6 +63,7 @@ from posthog.api.oauth.client_assertion import (
     verify_client_assertion,
 )
 from posthog.api.oauth.client_auth import verify_client_secret
+from posthog.api.oauth.connect_setup_step import connect_setup_step_context
 from posthog.api.oauth.device import (
     DEVICE_CODE_GRANT_TYPE,
     DEVICE_POLL_WAITING_ERRORS,
@@ -1931,6 +1932,12 @@ class OAuthAuthorizationView(OAuthLibMixin, APIView):
             )
             if oauth_mcp_consent is not None:
                 template_context["oauth_mcp_consent"] = oauth_mcp_consent
+
+        template_context.update(
+            connect_setup_step_context(
+                request.user, resource=request.query_params.get("resource"), client_name=application.name
+            )
+        )
 
         return render_template("index.html", request, context=template_context)
 
