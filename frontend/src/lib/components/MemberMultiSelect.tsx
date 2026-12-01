@@ -12,6 +12,7 @@ import { MemberSelectMultipleOptions } from './MemberSelectMultipleOptions'
 import { useMemberFilterClearAction } from './useMemberFilterClearAction'
 
 export type MemberMultiSelectProps = {
+    includeServiceAccounts?: boolean
     defaultLabel?: string
     // Array of user IDs (numbers)
     value: number[]
@@ -21,6 +22,7 @@ export type MemberMultiSelectProps = {
 }
 
 export function MemberMultiSelect({
+    includeServiceAccounts = false,
     defaultLabel = 'Any user',
     value,
     excludedMembers,
@@ -28,8 +30,8 @@ export function MemberMultiSelect({
     children,
     ...buttonProps
 }: MemberMultiSelectProps & Pick<LemonButtonProps, 'type' | 'size'>): JSX.Element {
-    const { meFirstMembers } = useValues(membersLogic)
-    const { ensureAllMembersLoaded, setSearch } = useActions(membersLogic)
+    const { meFirstMembers } = useValues(membersLogic({ includeServiceAccounts }))
+    const { ensureAllMembersLoaded, setSearch } = useActions(membersLogic({ includeServiceAccounts }))
     const [showPopover, setShowPopover] = useState(false)
 
     const selectedMembersAsUsers = useMemo(() => {
@@ -80,6 +82,7 @@ export function MemberMultiSelect({
             onVisibilityChange={handleVisibilityChange}
             overlay={
                 <MemberSelectMultipleOptions
+                    includeServiceAccounts={includeServiceAccounts}
                     value={value || []}
                     onChange={onChange}
                     excludedMembers={excludedMembers}

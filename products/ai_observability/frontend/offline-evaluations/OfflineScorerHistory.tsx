@@ -147,6 +147,7 @@ export function OfflineScorerHistory(props: OfflineScorerHistoryProps): JSX.Elem
                             <div data-attr="offline-history-author-filter">
                                 <LemonLabel>Author</LemonLabel>
                                 <MemberSelect
+                                    includeServiceAccounts
                                     value={filters.created_by ?? null}
                                     size="small"
                                     defaultLabel="Any author"

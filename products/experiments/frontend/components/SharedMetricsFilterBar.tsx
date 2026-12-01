@@ -28,6 +28,7 @@ export function SharedMetricsFilterBar(): JSX.Element {
             <div className="flex items-center gap-2">
                 <b>Created by</b>
                 <MemberMultiSelect
+                    includeServiceAccounts
                     defaultLabel="Any user"
                     value={filters.created_by_id ?? []}
                     size="xsmall"

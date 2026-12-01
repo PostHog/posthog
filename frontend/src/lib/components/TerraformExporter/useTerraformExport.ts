@@ -148,7 +148,7 @@ async function exportAccessControl(
         // nosemgrep: prefer-codegen-api -- the access control endpoints are excluded from the OpenAPI schema
         api.get<{ access_controls: AccessControlRule[] }>(`api/projects/${projectId}/resource_access_controls`),
         fetchAllPages((offset) => rolesList(organizationId, { offset })),
-        fetchAllPages((offset) => membersList(organizationId, { offset })),
+        fetchAllPages((offset) => membersList(organizationId, { offset, include_service_accounts: true })),
     ])
 
     if (checkStale()) {

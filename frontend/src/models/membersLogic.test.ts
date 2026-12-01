@@ -120,6 +120,62 @@ describe('membersLogic', () => {
         ])
     })
 
+    it('isolates opt-in members through loading, searching and refreshing', async () => {
+        const serviceAccount = {
+            ...MOCK_SECOND_ORGANIZATION_MEMBER,
+            user: { ...MOCK_SECOND_ORGANIZATION_MEMBER.user, first_name: 'Automation' },
+        }
+        let serviceAccountName = 'Automation'
+        useMocks({
+            get: {
+                '/api/organizations/:organization/members/': ({ request }) => {
+                    const params = new URL(request.url).searchParams
+                    const members =
+                        params.get('include_service_accounts') === 'true'
+                            ? [
+                                  MOCK_DEFAULT_ORGANIZATION_MEMBER,
+                                  {
+                                      ...serviceAccount,
+                                      user: { ...serviceAccount.user, first_name: serviceAccountName },
+                                  },
+                              ]
+                            : [MOCK_DEFAULT_ORGANIZATION_MEMBER]
+                    return {
+                        results: members.filter(
+                            (member) => !params.get('search') || member.user.first_name.includes(params.get('search')!)
+                        ),
+                        next: null,
+                    }
+                },
+            },
+        })
+        const includingServiceAccounts = membersLogic({ includeServiceAccounts: true })
+        includingServiceAccounts.mount()
+
+        await expectLogic(logic, () => logic.actions.loadAllMembers()).toFinishAllListeners()
+        await expectLogic(includingServiceAccounts, () =>
+            includingServiceAccounts.actions.loadAllMembers()
+        ).toFinishAllListeners()
+        expect(logic.values.members).toEqual([MOCK_DEFAULT_ORGANIZATION_MEMBER])
+        expect(includingServiceAccounts.values.members).toEqual([MOCK_DEFAULT_ORGANIZATION_MEMBER, serviceAccount])
+
+        await expectLogic(includingServiceAccounts, () =>
+            includingServiceAccounts.actions.setSearch('Automation')
+        ).toDispatchActions(['loadSearchedMembersSuccess'])
+        expect(includingServiceAccounts.values.filteredMembers).toEqual([serviceAccount])
+        expect(logic.values.search).toBe('')
+        expect(logic.values.members).toEqual([MOCK_DEFAULT_ORGANIZATION_MEMBER])
+
+        serviceAccountName = 'Renamed automation'
+        await expectLogic(includingServiceAccounts, () =>
+            includingServiceAccounts.actions.ensureAllMembersLoaded()
+        ).toFinishAllListeners()
+        expect(
+            includingServiceAccounts.values.members?.find((member) => member.id === serviceAccount.id)?.user.first_name
+        ).toBe(serviceAccountName)
+        expect(logic.values.members).toEqual([MOCK_DEFAULT_ORGANIZATION_MEMBER])
+    })
+
     describe('postRemoveMember', () => {
         beforeEach(() => {
             silenceKeaLoadersErrors()

@@ -11,6 +11,7 @@ import { MemberSelectRow } from './MemberSelectRow'
 const NO_EXCLUDED_MEMBERS: number[] = []
 
 export type MemberSelectMultipleOptionsProps = {
+    includeServiceAccounts?: boolean
     /** Currently selected member user ids. */
     value: number[]
     onChange: (value: number[]) => void
@@ -19,12 +20,13 @@ export type MemberSelectMultipleOptionsProps = {
 }
 
 export function MemberSelectMultipleOptions({
+    includeServiceAccounts = false,
     value,
     onChange,
     excludedMembers = NO_EXCLUDED_MEMBERS,
 }: MemberSelectMultipleOptionsProps): JSX.Element {
-    const { me, selectableMembers, membersLoading, search } = useValues(membersLogic)
-    const { setSearch } = useActions(membersLogic)
+    const { me, selectableMembers, membersLoading, search } = useValues(membersLogic({ includeServiceAccounts }))
+    const { setSearch } = useActions(membersLogic({ includeServiceAccounts }))
     const searchInputRef = useRef<HTMLInputElement>(null)
     // The dropdown unmounts this list when it closes, so each open takes a new snapshot of the selection.
     const [selectedAtOpen] = useState(() => new Set(value))

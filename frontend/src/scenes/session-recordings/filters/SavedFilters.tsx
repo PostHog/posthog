@@ -241,6 +241,7 @@ export function SavedFilters({
                     stopPropagation={true}
                 />
                 <MemberSelect
+                    includeServiceAccounts
                     defaultLabel="Any user"
                     value={filters.createdBy && filters.createdBy !== 'All users' ? filters.createdBy : null}
                     onChange={(user) => setSavedPlaylistsFilters({ createdBy: user?.id ?? 'All users' })}

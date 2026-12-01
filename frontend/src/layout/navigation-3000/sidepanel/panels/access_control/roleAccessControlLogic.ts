@@ -267,9 +267,16 @@ export type roleAccessControlLogicType = MakeLogicType<
 export const roleAccessControlLogic = kea<roleAccessControlLogicType>([
     path(['scenes', 'accessControl', 'roleAccessControlLogic']),
     connect(() => ({
-        values: [membersLogic, ['sortedMembers'], teamLogic, ['currentProjectId'], userLogic, ['hasAvailableFeature']],
+        values: [
+            membersLogic({ includeServiceAccounts: true }),
+            ['sortedMembers'],
+            teamLogic,
+            ['currentProjectId'],
+            userLogic,
+            ['hasAvailableFeature'],
+        ],
         actions: [
-            membersLogic,
+            membersLogic({ includeServiceAccounts: true }),
             ['ensureAllMembersLoaded'],
             organizationLogic,
             ['loadCurrentOrganization', 'loadCurrentOrganizationSuccess'],
