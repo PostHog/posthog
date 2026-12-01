@@ -16,6 +16,7 @@ from urllib3.exceptions import ProtocolError
 
 from posthog.models.scoping import team_scope
 from posthog.security.pinned_requests import SSRFBlockedError
+from posthog.security.url_validation import UNRESOLVED_HOST_REASON
 
 from products.alerts_platform.backend.delivery.dispatch import deliver
 from products.alerts_platform.backend.delivery.thread_store import DatabaseThreadStore
@@ -236,6 +237,7 @@ class TestWebhookTransport(SimpleTestCase):
             ("gone", 410, None, DestinationRefused),
             ("redirected", 307, None, DestinationMisconfigured),
             ("blocked", 0, SSRFBlockedError(f"{SECRET_URL} resolves to a private address"), DestinationMisconfigured),
+            ("unresolved", 0, SSRFBlockedError(UNRESOLVED_HOST_REASON), DeliveryError),
             ("request timeout", 408, None, DestinationUnavailable),
             ("rate limited", 429, None, DestinationUnavailable),
             ("server error", 503, None, DestinationUnavailable),

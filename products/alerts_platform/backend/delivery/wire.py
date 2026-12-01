@@ -16,6 +16,7 @@ import requests
 from urllib3.exceptions import ProtocolError
 
 from posthog.security.pinned_requests import SSRFBlockedError, pinned_session
+from posthog.security.url_validation import UNRESOLVED_HOST_REASON
 
 from products.alerts_platform.backend.delivery.transport import (
     DeliveryAmbiguous,
@@ -100,7 +101,10 @@ def post_json(
             status = response.status_code
             refused = _is_owner_refusal(status, response, owner_refusals)
             response.close()
-    except SSRFBlockedError:
+    except SSRFBlockedError as error:
+        # A failed lookup reaches here too, and a DNS timeout passes on a retry.
+        if str(error) == UNRESOLVED_HOST_REASON:
+            raise DeliveryError(f"The {display_name} destination's host could not be resolved.") from None
         raise DestinationMisconfigured(
             f"The {display_name} destination URL points to an address PostHog does not send to."
         ) from None
