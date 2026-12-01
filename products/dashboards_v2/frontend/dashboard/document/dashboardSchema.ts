@@ -2,7 +2,6 @@ import { z } from 'zod'
 
 import { AccessControlLevel } from '~/types'
 
-import { timeRangeSchema } from '../../filters/time/timeRangeSchema'
 import { ACCENT_COLOR_KEYS, HEX_COLOR } from '../../panels/core/accentColors'
 import {
     contentPanelPartsSchema,
@@ -86,17 +85,16 @@ export const dashboardTabSchema = z.union([gridTabSchema, linkTabSchema])
 
 /**
  * A filter a person added to the dashboard. `type` names a kind of filter the host supplies, and `config` is that
- * kind's own settings, such as which property it filters on. The value picked is not saved: each viewer picks their own.
+ * kind's own settings, such as which property it filters on. Each viewer picks their own value, unless the filter is
+ * locked: then everyone who can't edit the dashboard gets `value`.
  */
 export const dashboardFilterSchema = z.object({
-    // `$time` holds the picked time range among filter values: see `TIME_FILTER_ID`.
-    id: z
-        .string()
-        .min(1)
-        .refine((id) => id !== '$time', 'A filter id cannot be $time'),
+    id: z.string().min(1),
     type: z.string().min(1),
     label: z.string().optional(),
     config: z.unknown(),
+    locked: z.boolean().optional(),
+    value: z.unknown().optional(),
 })
 
 export const ONE_GRID_TAB = 'A dashboard needs at least one tab with tiles'
@@ -117,10 +115,11 @@ export const dashboardSchema = z.object({
     folder: z.string().optional(),
     /** The viewer's access to this dashboard, as v1 dashboards carry it. Missing means the project-wide level. */
     user_access_level: z.enum(AccessControlLevel).optional(),
-    /** The time range of every panel that does not set its own. Missing means each panel keeps its own. */
-    time: timeRangeSchema.optional(),
-    /** Whether viewers see a filter bar. Missing means no, so a dashboard shows filters only once an editor allows them. */
-    allowFilters: z.boolean().optional(),
+    /**
+     * Whether viewers see the filter bar to pick a time range and filter values. Hiding it locks the view without
+     * deleting the filters: the saved default time range still applies, and the other filters wait unapplied.
+     */
+    showFilterBar: z.boolean().optional(),
     filters: z.array(dashboardFilterSchema).optional(),
     tabs: z.array(dashboardTabSchema).refine((tabs) => tabs.some((tab) => 'tiles' in tab), ONE_GRID_TAB),
 })

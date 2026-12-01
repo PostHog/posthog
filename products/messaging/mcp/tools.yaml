@@ -246,7 +246,6 @@ tools:
             or invalid addresses (these also block transactional email), complaint for spam reports, and manual for
             anything else. An address that already has an entry keeps it. A bounce also makes that entry block
             transactional email, unless someone removed it from the list. Repeating a call is safe.
-        feature_flag: workflows-bulk-suppressions-mcp
     suppressions-list:
         operation: messaging_suppressions_suppressions_retrieve
         enabled: true
@@ -259,7 +258,6 @@ tools:
             for a recipient who reported a message as spam, and MANUAL for one a person or a tool added. Transactional
             email skips an address only after a hard bounce, and this list doesn't show which entries had one. Use this
             before suppressions-remove to check an address and its source.
-        feature_flag: workflows-bulk-suppressions-mcp
         response:
             informational_wrapper:
                 tag: email-suppression-list
@@ -282,4 +280,3 @@ tools:
             and remove them only after the user confirms that list. An address that reported spam is removed only with
             confirm_complaints set to true; without it, the call removes nothing and returns 400. The response lists the
             removed addresses and the ones that were not on the list. Repeating a call is safe.
-        feature_flag: workflows-bulk-suppressions-mcp

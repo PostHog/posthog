@@ -211,8 +211,9 @@ export const kitchenSinkDashboard: Dashboard = {
     version: 2,
     title: 'Dashboards v2',
     description: 'Every panel, section and chart option on one dashboard.',
-    allowFilters: true,
+    showFilterBar: true,
     filters: [
+        { id: 'time', type: 'time', label: 'Time range', config: {} },
         { id: 'browser', type: 'property', label: 'Browser', config: { key: '$browser', source: 'event' } },
         { id: 'path', type: 'property', label: 'Path', config: { key: '$pathname', source: 'event' } },
         { id: 'source', type: 'property', label: 'Referring domain', config: { key: '$referring_domain', source: 'event' } },
