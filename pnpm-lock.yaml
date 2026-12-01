@@ -2625,9 +2625,6 @@ importers:
       d3:
         specifier: '*'
         version: 7.9.0
-      eslint:
-        specifier: '*'
-        version: 8.57.0(supports-color@10.2.2)
       jest:
         specifier: '*'
         version: 30.0.5(@types/node@26.6.6)(esbuild-register@3.6.0(esbuild@0.28.2)(supports-color@10.2.2))(supports-color@10.2.2)(ts-node@10.9.2(@swc/core@1.16.20)(@types/node@26.6.6)(typescript@6.0.3))
@@ -4520,9 +4517,6 @@ importers:
       clsx:
         specifier: '*'
         version: 2.1.1
-      eslint:
-        specifier: '*'
-        version: 8.57.0(supports-color@10.2.2)
       fast-equals:
         specifier: 'catalog:'
         version: 6.4.1

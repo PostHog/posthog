@@ -186,7 +186,9 @@ class TestAccountViewContentValidation(SimpleTestCase):
                     {"query": case["query"]},
                     None
                     if case["valid"]
-                    else case.get("error", "SQL query must filter by {account_external_id} in every SELECT's WHERE."),
+                    else case.get(
+                        "error", "SQL query must use {account_external_id} to filter results to the current account."
+                    ),
                 )
                 for case in json.loads(
                     (Path(__file__).parents[2] / "frontend/components/Accounts/accountSqlQuery.test.json").read_text()
