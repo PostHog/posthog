@@ -10,6 +10,7 @@ from posthog.hogql.database.lazy_join_tags import (
     DEFINITION_METADATA,
     DEFINITION_TAGS,
     ENDPOINT_CURRENT_VERSION,
+    REPLAY_SCANNER_SWEEP_STATE,
     TASK_LATEST_RUN,
     TICKET_ASSIGNMENT,
     TICKET_TAGS,
@@ -1919,6 +1920,91 @@ session_recordings: PostgresTable = PostgresTable(
     },
 )
 
+
+def _main_environment_id(context: HogQLContext) -> int:
+    """The team id that project-level rows are stored under: the parent's for a child environment, else the team's own."""
+    if context.team is not None:
+        return int(context.team.parent_team_id or context.team.pk)
+    from posthog.models.scoping.manager import resolve_effective_team_id  # noqa: PLC0415
+
+    assert context.team_id is not None
+    return resolve_effective_team_id(context.team_id)
+
+
+class _ReplayScannerScopedPostgresTable(PostgresTable, DANGEROUS_NoTeamIdCheckTable):
+    """The sweep-state row carries the project's main environment as `team_id`, not the scanner's own team.
+
+    The framework's auto-injected `team_id = X` guard is skipped, because it would drop the rows of scanners
+    in child environments; isolation instead flows from the predicate scoping through `system.replay_scanners`,
+    whose own team_id guard the framework re-applies to the inner reference.
+    """
+
+    predicates: list[Expr] = [parse_expr("scanner_id IN (SELECT id FROM system.replay_scanners)")]
+
+    def to_printed_clickhouse(self, context: HogQLContext) -> str:
+        table = super().to_printed_clickhouse(context)
+        if context.team_id is None:
+            return table
+        # The predicate above runs in ClickHouse, so without this the Postgres read fetches every project's rows.
+        return f"(SELECT * FROM {table} WHERE team_id = {_main_environment_id(context)})"
+
+    def creator_owned_object_ids(
+        self, user_access_control: "UserAccessControl", team_id: Optional[int], candidate_ids: Optional[frozenset[str]]
+    ) -> frozenset[str]:
+        from products.replay_vision.backend.facade.api import scanner_ids_created_by  # noqa: PLC0415
+
+        if team_id is None:
+            raise ValueError("system._replay_scanner_sweep_states needs a team to resolve scanner access")
+        return scanner_ids_created_by(team_id=team_id, user_id=user_access_control.user.pk, scanner_ids=candidate_ids)
+
+
+replay_scanner_sweep_states: _ReplayScannerScopedPostgresTable = _ReplayScannerScopedPostgresTable(
+    name="_replay_scanner_sweep_states",
+    postgres_table_name="replay_vision_replayscannersweepstate",
+    access_scope="replay_scanner",
+    # Child of scanner: object-level access control applies to the parent scanner.
+    access_control_id_field="scanner_id",
+    description="Internal table backing the sweep columns of `system.replay_scanners`; not for direct querying.",
+    fields={
+        "scanner_id": UUIDDatabaseField(
+            name="scanner_id", description="Scanner the row belongs to; joins to `system.replay_scanners.id`."
+        ),
+        "estimated_monthly_observations": IntegerDatabaseField(
+            name="estimated_monthly_observations",
+            nullable=True,
+            description="Last projection of observations per month (NULL before the first estimate).",
+        ),
+        "last_swept_at": DateTimeDatabaseField(
+            name="last_swept_at", nullable=True, description="When the scheduled sweep last ran (NULL before it has)."
+        ),
+    },
+)
+
+
+def replay_scanner_sweep_state_join(
+    join_to_add: LazyJoinToAdd, context: HogQLContext, node: ast.SelectQuery
+) -> ast.JoinExpr:
+    if not join_to_add.fields_accessed:
+        raise ResolutionError("No fields requested from `replay_scanners.sweep_state`")
+    fields: dict[str, list[str | int]] = {**join_to_add.fields_accessed, "scanner_id": ["scanner_id"]}
+    return ast.JoinExpr(
+        table=ast.SelectQuery(
+            select=[ast.Alias(alias=alias, expr=ast.Field(chain=chain)) for alias, chain in fields.items()],
+            select_from=ast.JoinExpr(table=ast.Field(chain=["system", "_replay_scanner_sweep_states"])),
+        ),
+        alias=join_to_add.to_table,
+        join_type="LEFT JOIN",
+        constraint=ast.JoinConstraint(
+            constraint_type="ON",
+            expr=ast.CompareOperation(
+                op=ast.CompareOperationOp.Eq,
+                left=ast.Field(chain=[join_to_add.from_table, "id"]),
+                right=ast.Field(chain=[join_to_add.to_table, "scanner_id"]),
+            ),
+        ),
+    )
+
+
 replay_scanners: PostgresTable = PostgresTable(
     name="replay_scanners",
     postgres_table_name="replay_vision_replayscanner",
@@ -1927,6 +2013,8 @@ replay_scanners: PostgresTable = PostgresTable(
     # Inline scanners are throwaway rows behind one-off scans; REST never lists them either.
     predicates=[parse_expr("origin = 'configured'")],
     description="Replay Vision scanners: standing LLM probes over session recordings; one row per saved scanner.",
+    # `SELECT *` returned these two columns while the scanner row held them.
+    asterisk_traversers=["estimated_monthly_observations", "last_swept_at"],
     fields={
         "id": UUIDDatabaseField(
             name="id",
@@ -1969,13 +2057,20 @@ replay_scanners: PostgresTable = PostgresTable(
             nullable=True,
             description="Per-period credit cap for this scanner (NULL when uncapped).",
         ),
-        "estimated_monthly_observations": IntegerDatabaseField(
-            name="estimated_monthly_observations",
-            nullable=True,
+        "sweep_state": LazyJoin(
+            from_field=["id"],
+            to_field=["scanner_id"],
+            join_table="system._replay_scanner_sweep_states",
+            resolver=REPLAY_SCANNER_SWEEP_STATE,
+            hidden=True,
+        ),
+        "estimated_monthly_observations": FieldTraverser(
+            chain=["sweep_state", "estimated_monthly_observations"],
             description="Last projection of observations per month (NULL before the first estimate).",
         ),
-        "last_swept_at": DateTimeDatabaseField(
-            name="last_swept_at", nullable=True, description="When the scheduled sweep last ran (NULL before it has)."
+        "last_swept_at": FieldTraverser(
+            chain=["sweep_state", "last_swept_at"],
+            description="When the scheduled sweep last ran (NULL before it has).",
         ),
         "created_by_id": IntegerDatabaseField(
             name="created_by_id", nullable=True, description="User who created the scanner (NULL when deleted)."
@@ -5264,6 +5359,9 @@ class SystemTables(TableNode):
             name="_property_definition_metadata", table=property_definition_metadata, hidden=True
         ),
         "replay_scanners": TableNode(name="replay_scanners", table=replay_scanners),
+        "_replay_scanner_sweep_states": TableNode(
+            name="_replay_scanner_sweep_states", table=replay_scanner_sweep_states, hidden=True
+        ),
         "revenue_analytics_config": TableNode(name="revenue_analytics_config", table=revenue_analytics_config),
         "scout_configs": TableNode(name="scout_configs", table=scout_configs),
         "scout_run_emissions": TableNode(name="scout_run_emissions", table=scout_run_emissions),
