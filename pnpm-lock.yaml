@@ -787,6 +787,9 @@ importers:
       '@posthog/products-growth':
         specifier: workspace:*
         version: link:../products/growth
+      '@posthog/products-highlights':
+        specifier: workspace:*
+        version: link:../products/highlights
       '@posthog/products-legal-documents':
         specifier: workspace:*
         version: link:../products/legal_documents
@@ -4419,6 +4422,8 @@ importers:
       kea-test-utils:
         specifier: 'catalog:'
         version: 0.2.4(kea@4.0.0-pre.6(patch_hash=139b8d1f1304f9d9da452a9a1244c94ea679dbcb85687d8999563146879fb6f5)(react@18.3.1))
+
+  products/highlights: {}
 
   products/knowledge_writer: {}
 

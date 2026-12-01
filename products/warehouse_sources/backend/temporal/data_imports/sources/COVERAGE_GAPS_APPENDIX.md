@@ -4793,7 +4793,7 @@ Diffed against: <https://api-engineering.nyc3.cdn.digitaloceanspaces.com/spec-ci
 - [x] `/v2/actions (and /v2/droplets/{droplet_id}/actions)` — account-wide action history: creates, resizes, power cycles with status and timing — the state-transition log for infrastructure (high)
 - [x] `/v2/apps/{app_id}/deployments (+ /v2/apps/{app_id}/events)` — App Platform deployment history and phase transitions; apps are synced but not their deploy activity (medium) — added as `app_deployments` and `app_events`
 - [x] `/v2/kubernetes/clusters/{cluster_id}/node_pools` — node pool sizing per cluster, needed to explain Kubernetes cost and capacity (medium) — added as `kubernetes_node_pools`
-- [ ] `/v2/tags/{tag_id}/resources` — resolves tags (already synced as names) to the resources they are applied to (medium) — not buildable: the spec exposes only POST and DELETE on this path, so tag membership cannot be read back. `/v2/tags` carries per-resource-type counts and a `last_tagged_uri`, which is the closest available data and is already synced.
+- [ ] `/v2/tags/{tag_id}/resources` — resolves tags (already synced as names) to the resources they are applied to (medium) — not buildable: the spec exposes only POST and DELETE on this path, so tag membership cannot be read back. `/v2/tags` carries per-resource-type counts and a `last_tagged_uri`, which is the closest available data and is already synced. Skipped: the API has no read operation on this path.
 - [x] `/v2/domains/{domain_name}/records` — DNS records under the domains already synced (medium) — added as `domain_records`
 - [x] `/v2/databases/{database_cluster_uuid}/backups and /v2/databases/{database_cluster_uuid}/events` — backup inventory and cluster event history for managed databases (medium) — added as `database_backups` and `database_events`
 - [x] `/v2/uptime/checks (+ /checks/{check_id}/state)` — uptime check inventory and current state for availability reporting (low) — added as `uptime_checks` and `uptime_check_states`
@@ -6443,7 +6443,7 @@ Note (2026-11-19): Parsed the live Swagger 2.0 document and compared every colle
 
 ## Gerrit — gaps
 
-Today (8): `accounts`, `change_comments`, `change_files`, `changes`, `group_members`, `groups`, `project_branches`, `projects`
+Today (12): `accounts`, `change_comments`, `change_files`, `change_reviewers`, `changes`, `group_members`, `groups`, `project_branches`, `project_labels`, `project_submit_requirements`, `project_tags`, `projects`
 
 Diffed against: <https://gerrit-review.googlesource.com/Documentation/rest-api-changes.html>
 
@@ -6451,10 +6451,10 @@ Diffed against: <https://gerrit-review.googlesource.com/Documentation/rest-api-c
 - [x] `groups/{group-id}/members` — join table resolving accounts to the groups we already sync (high)
 - [x] `changes/{change-id}/revisions/{revision-id}/files` — per-file insertions/deletions for code churn and review-size analysis (high)
 - [x] `projects/{project-name}/branches` — lookup resolving the branch string carried on every change (medium)
-- [ ] `changes/{change-id}/reviewers` — explicit reviewer and CC list per change, including reviewers who never voted (medium)
-- [ ] `projects/{project-name}/labels` — label definitions that resolve the label names appearing in change votes (medium)
-- [ ] `projects/{project-name}/tags` — release tags per project for cut-to-ship analysis (medium)
-- [ ] `projects/{project-name}/submit_requirements` — submit requirement definitions behind change submittability (low)
+- [x] `changes/{change-id}/reviewers` — explicit reviewer and CC list per change, including reviewers who never voted (medium) — added as `change_reviewers`, from the `reviewers` map that the change listing returns with the LABELS option, so no request per change is needed
+- [x] `projects/{project-name}/labels` — label definitions that resolve the label names appearing in change votes (medium) — added as `project_labels`
+- [x] `projects/{project-name}/tags` — release tags per project for cut-to-ship analysis (medium) — added as `project_tags`
+- [x] `projects/{project-name}/submit_requirements` — submit requirement definitions behind change submittability (low) — added as `project_submit_requirements`
 - [ ] `groups/{group-id}/groups` — included subgroups, needed to expand nested group membership (low)
 - [ ] `groups/{group-id}/log.audit` — membership change history over time (low)
 
@@ -14662,18 +14662,18 @@ Re-audited 2026-11-19 against <https://api.tailscale.com/api/v2?outputOpenapiSch
 
 ## Tally — gaps
 
-Today (7): `workspaces`, `forms`, `folders`, `questions`, `submissions`, `form_analytics_metrics`, `webhooks`
+Today (11): `workspaces`, `forms`, `folders`, `questions`, `submissions`, `form_analytics_metrics`, `form_analytics_visits`, `form_analytics_submissions`, `form_analytics_dimensions`, `form_analytics_drop_off`, `webhooks`
 
 Diffed against: <https://developers.tally.so/api-reference/changelog>
 
 - [x] `GET /workspaces/{workspaceId}/folders` — Folders that organize a workspace's forms; fanned out per workspace (added)
 - [x] `GET /forms/{formId}/analytics/metrics` — Aggregate per-form metrics (visits, submissions, completion rate); fanned out per form with `period=all` (added)
-- [ ] `GET /forms/{formId}/analytics/visits` — Form visits over time; a time series, not a table row per resource, so it needs a bucketed shape before it is worth syncing (low)
-- [ ] `GET /forms/{formId}/analytics/submissions` — Completed and partial submissions over time; same time-series shape caveat as visits (low)
-- [ ] `GET /forms/{formId}/analytics/dimensions` — Visitor breakdowns by source, browser, OS, device, and location (low)
-- [ ] `GET /forms/{formId}/analytics/drop-off` — Per-question drop-off statistics (low)
+- [x] `GET /forms/{formId}/analytics/visits` — Form visits over time; a time series, not a table row per resource, so it needs a bucketed shape before it is worth syncing (low) → `form_analytics_visits` (full refresh, fan-out over `forms` with `period=all`, one row per time bucket)
+- [x] `GET /forms/{formId}/analytics/submissions` — Completed and partial submissions over time; same time-series shape caveat as visits (low) → `form_analytics_submissions` (full refresh, fan-out over `forms` with `period=all`, one row per time bucket)
+- [x] `GET /forms/{formId}/analytics/dimensions` — Visitor breakdowns by source, browser, OS, device, and location (low) → `form_analytics_dimensions` (full refresh, fan-out over `forms` with `period=all`, one row per dimension and value)
+- [x] `GET /forms/{formId}/analytics/drop-off` — Per-question drop-off statistics (low) → `form_analytics_drop_off` (full refresh, fan-out over `forms` with `period=all`, one row per question block)
 
-Note: The folders and form-analytics endpoints were announced in the June 2026 releases (v0.8.0, v0.9.0) and are additive, so they are reachable with the source's pinned `tally-version: 2025-02-01`. Folders returns a bare JSON array; the metrics endpoint returns a single aggregate object per form. The remaining analytics endpoints are time series rather than one-row-per-resource tables, so they are deferred until a bucketed table shape is designed for them.
+Note: The folders and form-analytics endpoints were announced in the June 2026 releases (v0.8.0, v0.9.0) and are additive, so they are reachable with the source's pinned `tally-version: 2025-02-01`. Folders returns a bare JSON array; the metrics endpoint returns a single aggregate object per form. The visits and submissions endpoints are time series, so their tables hold one row per form and time bucket; dimensions holds one row per form, dimension and value; drop-off holds one row per question block.
 
 ## Tavus — gaps
 
