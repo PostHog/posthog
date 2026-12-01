@@ -686,7 +686,10 @@ def materialized_view_read_scopes(
     or when it or a view it reads changed after the copy was built, since the copy may hold what the old one read.
     `lookups` comes from `warehouse_lookups` and shares name lookups between the views one query reads.
     """
-    from posthog.hogql.database.database import access_controlled_posthog_tables  # noqa: PLC0415
+    from posthog.hogql.database.database import (  # noqa: PLC0415
+        PRODUCT_RESOURCE_TABLES,
+        access_controlled_posthog_tables,
+    )
 
     if table.saved_query_id is None:
         return frozenset()
@@ -694,7 +697,7 @@ def materialized_view_read_scopes(
     from posthog.schema import HogQLQuery  # noqa: PLC0415
 
     gated_tables = access_controlled_posthog_tables()
-    gated = frozenset(gated_tables.values())
+    gated = frozenset(gated_tables.values()) | frozenset(PRODUCT_RESOURCE_TABLES)
     # A backing table read under its own name carries the view's id but not its definition.
     definition = table.saved_query_sql or _saved_query_definition(table.saved_query_id, team.pk)
     if definition is None:
@@ -719,7 +722,11 @@ def materialized_view_read_scopes(
     # log), still names whatever the copy read through it.
     if _reads_a_name_that_resolves_to_nothing(walk.read_names, catalog, team, fresh_as_of):
         return gated
-    return frozenset(scopes & gated)
+    # The root `logs` tables carry no access scope of their own, so the walk can't map them to a resource.
+    read_products = {
+        resource for resource, names in PRODUCT_RESOURCE_TABLES.items() if not walk.read_names.isdisjoint(names)
+    }
+    return frozenset((scopes & gated) | read_products)
 
 
 @cache

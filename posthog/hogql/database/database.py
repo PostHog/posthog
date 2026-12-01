@@ -1236,8 +1236,14 @@ class Database(BaseModel):
         return False
 
     def denied_posthog_table_scopes(self) -> set[str]:
-        """The resources whose `posthog.*` tables access control removed from this database."""
-        return {scope for name, scope in access_controlled_posthog_tables().items() if name in self._denied_tables}
+        """The resources whose product tables access control removed from this database."""
+        scopes: set[str] = {
+            scope for name, scope in access_controlled_posthog_tables().items() if name in self._denied_tables
+        }
+        scopes |= {
+            resource for resource, names in PRODUCT_RESOURCE_TABLES.items() if not self._denied_tables.isdisjoint(names)
+        }
+        return scopes
 
     def is_table_access_denied(self, table_name: str | list[str]) -> bool:
         """True if access control denied this table when the HogQL database was built.

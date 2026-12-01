@@ -42,6 +42,8 @@ class _GateCase:
     view_sql: str
     denied: bool
     access_level: str = "none"
+    # The product whose access level `access_level` sets.
+    resource: str = "tracing"
     # The view's definition was edited after its copy was built.
     edited_after_build: bool = False
     # (source table, joined table) warehouse joins.
@@ -87,6 +89,15 @@ _GATE_CASES = [
     _GateCase(name="edited_after_build", view_sql="SELECT '' AS name", denied=True, edited_after_build=True),
     _GateCase(name="unedited_without_trace_read", view_sql="SELECT '' AS name", denied=False),
     _GateCase(name="trace_read_in_a_query_tag", view_sql=_TAG_TRACE_READ, denied=True),
+    _GateCase(name="root_logs_table_read", view_sql="SELECT * FROM logs", denied=True, resource="logs"),
+    _GateCase(
+        name="root_logs_table_read_by_a_logs_viewer",
+        view_sql="SELECT * FROM logs",
+        denied=False,
+        access_level="viewer",
+        resource="logs",
+        recorded=frozenset({"logs"}),
+    ),
     _GateCase(name="trace_read_in_a_scalar_query_tag", view_sql=_SCALAR_TAG_TRACE_READ, denied=True),
     _GateCase(
         name="trace_read_through_a_warehouse_join",
@@ -947,7 +958,7 @@ class TestDeniedTableError(BaseTest):
         from products.warehouse_sources.backend.facade.models import DataWarehouseTable, ExternalDataSource
         from products.warehouse_sources.backend.facade.types import ExternalDataSourceType
 
-        self._restrict_tracing(case.access_level)
+        self._restrict_resource(case.resource, case.access_level)
         backing_table = DataWarehouseTable.objects.create(
             team=self.team,
             name="slow_spans_backing",
@@ -1099,7 +1110,7 @@ class TestDeniedTableError(BaseTest):
         )
         from products.warehouse_sources.backend.facade.models import DataWarehouseTable
 
-        self._restrict_tracing("none")
+        self._restrict_resource("tracing", "none")
         built_at = datetime.now(UTC) - timedelta(minutes=5)
 
         def backing(name: str) -> DataWarehouseTable:
@@ -1204,7 +1215,7 @@ class TestDeniedTableError(BaseTest):
 
         from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery
 
-        self._restrict_tracing("viewer")
+        self._restrict_resource("tracing", "viewer")
         built_at = datetime.now(UTC)
         upstream_view = DataWarehouseSavedQuery.objects.create(
             team=self.team, name="edited_src", query={"query": "SELECT '' AS name"}, columns={"name": "String"}
@@ -1223,7 +1234,7 @@ class TestDeniedTableError(BaseTest):
 
         assert read_scopes == set()
 
-    def _restrict_tracing(self, access_level: str) -> None:
+    def _restrict_resource(self, resource: str, access_level: str) -> None:
         from posthog.constants import AvailableFeature
 
         from products.access_control.backend.models.access_control import AccessControl
@@ -1235,7 +1246,7 @@ class TestDeniedTableError(BaseTest):
         OrganizationMembership.objects.filter(user=self.user, organization=self.organization).update(
             level=OrganizationMembership.Level.MEMBER
         )
-        AccessControl.objects.create(team=self.team, resource="tracing", access_level=access_level)
+        AccessControl.objects.create(team=self.team, resource=resource, access_level=access_level)
 
     def _materialized_view(
         self, name: str, sql: str, *, built_at: datetime, query_updated_at: datetime | None = None
