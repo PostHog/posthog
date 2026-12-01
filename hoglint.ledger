@@ -44,10 +44,9 @@ aio-behavior-no-orm-io	products.ai_observability.backend.models.llm_prompt.LLMPr
 aio-behavior-no-orm-io	products.ai_observability.backend.models.parser_recipe.ParserRecipe	products.ai_observability.backend.logic.traces.team_recipes	instance-many(for_team)	1
 aio-behavior-no-orm-io	products.ai_observability.backend.models.parser_recipe.ParserRecipe	products.ai_observability.backend.logic.traces.team_recipes	write(create)	1
 aio-behavior-no-orm-io	products.ai_observability.backend.models.provider_keys.LLMProviderKey	products.ai_observability.backend.logic.evaluations.judge_preview	instance-single	1
-aio-logic-no-drf	products.ai_observability.backend.logic.clustering.permissions	rest_framework.exceptions.PermissionDenied	1
-aio-logic-no-drf	products.ai_observability.backend.logic.clustering.permissions	rest_framework.exceptions.ValidationError	1
-aio-logic-no-drf	products.ai_observability.backend.logic.eval_suggestions.accept	rest_framework.exceptions.ValidationError	1
-aio-logic-no-drf	products.ai_observability.backend.logic.eval_suggestions.accept	rest_framework.request.Request	1
+aio-logic-no-drf	products.ai_observability.backend.logic.clustering.permissions	rest_framework.exceptions	1
+aio-logic-no-drf	products.ai_observability.backend.logic.eval_suggestions.accept	rest_framework.exceptions	1
+aio-logic-no-drf	products.ai_observability.backend.logic.eval_suggestions.accept	rest_framework.request	1
 aio-logic-no-drf	products.ai_observability.backend.logic.eval_suggestions.judge_calibration	rest_framework.serializers	1
 aio-logic-no-drf	products.ai_observability.backend.logic.traces.summary_generation	rest_framework.exceptions	1
 aio-no-temporal-workflow-imports	products.ai_observability.backend.logic.evaluations.judge_preview	posthog.temporal.ai_observability.evaluation_llm_judge	1
@@ -621,7 +620,6 @@ export-shape	products.signals.backend.anomaly_scores.search.AnomalyOrder	product
 export-shape	products.signals.backend.emission.temporal_settings.EMIT_SIGNALS_WORKFLOWS	products.signals.backend.facade.temporal	export-unknown	1
 export-shape	products.signals.backend.facade.onboarding.InboxOnboarding	products.signals.backend.facade.onboarding	export-shape(class)	1
 export-shape	products.signals.backend.first_report_scout_types.FirstReportStatus	products.signals.backend.facade.inbox_status	export-shape(class)	1
-export-shape	products.signals.backend.free_trial.FreeTrialPullRequestRefused	products.signals.backend.facade.self_driving	export-shape(class)	1
 export-shape	products.signals.backend.hybrid_search.SearchMode	products.signals.backend.facade.api	export-shape(class)	1
 export-shape	products.signals.backend.inbox_status.InboxSetupState	products.signals.backend.facade.inbox_status	export-shape(class)	1
 export-shape	products.signals.backend.inbox_summary.INBOX_SUMMARY_PERIOD	products.signals.backend.facade.api	export-unknown	1
@@ -636,7 +634,6 @@ export-shape	products.signals.backend.temporal.WORKFLOWS	products.signals.backen
 export-shape	products.signals.backend.temporal.emit_eval_signal.EmitEvalSignalInputs	products.signals.backend.facade.temporal	export-shape(class)	1
 export-shape	products.signals.backend.temporal.emit_eval_signal.EmitEvalSignalWorkflow	products.signals.backend.facade.temporal	export-shape(class)	1
 export-shape	products.signals.backend.trial.billing.TrialContinuation	products.signals.backend.facade.trial_enrollment	export-shape(class)	1
-export-shape	products.signals.backend.trial.policy.TrialRefused	products.signals.backend.facade.trial_enrollment	export-shape(class)	1
 export-shape	products.signals.backend.trial.service.TrialService	products.signals.backend.facade.trial_enrollment	export-shape(class)	1
 export-shape	products.slack_app.backend.logic.progress_phases.OTHER_WORK	products.slack_app.backend.facade.api	export-unknown	1
 export-shape	products.stamphog.backend.facade.api.LazyDTOList	products.stamphog.backend.facade.api	export-shape(class)	1
@@ -654,13 +651,6 @@ export-shape	products.subscriptions.backend.facade.contracts.SubscriptionTrigger
 export-shape	products.subscriptions.backend.facade.contracts.Unset	products.subscriptions.backend.facade.api	export-shape(class)	1
 export-shape	products.subscriptions.backend.facade.contracts.Unset	products.subscriptions.backend.facade.contracts	export-shape(class)	1
 export-shape	products.subscriptions.backend.temporal.WORKFLOWS	products.subscriptions.backend.facade.temporal	export-unknown	1
-export-shape	products.tasks.backend.exceptions.SandboxCleanupError	products.tasks.backend.facade.sandbox	export-shape(class)	1
-export-shape	products.tasks.backend.exceptions.SandboxExecutionError	products.tasks.backend.facade.sandbox	export-shape(class)	1
-export-shape	products.tasks.backend.exceptions.SandboxNotFoundError	products.tasks.backend.facade.sandbox	export-shape(class)	1
-export-shape	products.tasks.backend.exceptions.SandboxNotRunningError	products.tasks.backend.facade.sandbox	export-shape(class)	1
-export-shape	products.tasks.backend.exceptions.SandboxProvisionError	products.tasks.backend.facade.exceptions	export-shape(class)	1
-export-shape	products.tasks.backend.exceptions.SandboxProvisionError	products.tasks.backend.facade.sandbox	export-shape(class)	1
-export-shape	products.tasks.backend.exceptions.SandboxTimeoutError	products.tasks.backend.facade.sandbox	export-shape(class)	1
 export-shape	products.tasks.backend.facade.api.TASK_SERVER_ONLY_ORIGIN_PRODUCTS	products.tasks.backend.facade.api	export-unknown	1
 export-shape	products.tasks.backend.facade.api._AutoArchiveUnchanged	products.tasks.backend.facade.api	export-shape(class)	1
 export-shape	products.tasks.backend.logic.services.agent_instructions.AgentInstructionsStore	products.tasks.backend.facade.agent_instructions	export-shape(class)	1
@@ -889,23 +879,21 @@ facade-logic	products.stamphog.backend.facade.tasks.queue_inbox_pr_review	produc
 facade-logic	products.tasks.backend.facade.repo_selection.repository_accessible_via_integration	products.tasks.backend.facade.repo_selection	1
 facade-logic	products.tasks.backend.facade.repo_selection.resolve_team_github_integration_id	products.tasks.backend.facade.repo_selection	1
 facade-no-drf	products.access_control.backend.facade.api	django.http.response	1
-facade-no-drf	products.billing_alerts.backend.facade.api	rest_framework.exceptions.ValidationError	1
+facade-no-drf	products.billing_alerts.backend.facade.api	rest_framework.exceptions	1
 facade-no-drf	products.canvas.backend.facade.api	django.http.request	1
 facade-no-drf	products.canvas.backend.facade.api	django.http.response	1
 facade-no-drf	products.cdp.backend.facade.api	products.cdp.backend.api.hog_function	1
 facade-no-drf	products.exports.backend.facade.api	django.http.response	1
 facade-no-drf	products.feature_flags.backend.facade.api	products.feature_flags.backend.api.feature_flag	1
-facade-no-drf	products.feature_flags.backend.facade.api	rest_framework.exceptions.ValidationError	1
+facade-no-drf	products.feature_flags.backend.facade.api	rest_framework.exceptions	1
 facade-no-drf	products.logs.backend.facade.retention_views	products.logs.backend.presentation.views.retention_api	1
 facade-no-drf	products.managed_warehouse.backend.facade.api	products.managed_warehouse.backend.presentation.views	1
 facade-no-drf	products.signals.backend.facade.api	products.skills.backend.api.skill_services	1
 facade-no-drf	products.signals.backend.facade.scout_access	?	1
 facade-no-drf	products.skills.backend.facade.api	products.skills.backend.api.skill_services	1
 facade-no-drf	products.tasks.backend.facade.api	products.tasks.backend.presentation.serializers	1
-facade-no-drf	products.tasks.backend.facade.api	rest_framework.exceptions.PermissionDenied	1
-facade-no-drf	products.tasks.backend.facade.api	rest_framework.exceptions.Throttled	1
-facade-no-drf	products.tasks.backend.facade.api	rest_framework.exceptions.ValidationError	1
-facade-no-drf	products.tasks.backend.facade.client_provenance	rest_framework.request.Request	1
+facade-no-drf	products.tasks.backend.facade.api	rest_framework.exceptions	1
+facade-no-drf	products.tasks.backend.facade.client_provenance	rest_framework.request	1
 facade-no-state	django.db.transaction.atomic	products.access_control.backend.facade.api	reference	3
 facade-no-state	django.db.transaction.atomic	products.aeo.backend.facade.api	reference	4
 facade-no-state	django.db.transaction.atomic	products.alerts.backend.facade.api	reference	3
@@ -932,6 +920,8 @@ facade-no-state	django.db.transaction.atomic	products.tasks.backend.facade.canva
 facade-no-state	django.db.transaction.atomic	products.tasks.backend.facade.onboarding	reference	1
 facade-no-state	django.db.transaction.atomic	products.warehouse_sources.backend.facade.api	reference	1
 facade-no-state	posthog.models.comment.comment.Comment	products.conversations.backend.facade.api	write(create)	2
+facade-no-state	posthog.models.oauth.OAuthAccessToken	products.tasks.backend.facade.api	instance-many(filter)	1
+facade-no-state	posthog.models.oauth.OAuthRefreshToken	products.tasks.backend.facade.api	write(delete)	1
 facade-no-state	posthog.models.tag.Tag	products.customer_analytics.backend.facade.api	write(get_or_create)	2
 facade-no-state	posthog.models.team.team.Team	products.signals.backend.facade.api	lock	1
 facade-no-state	products.access_control.backend.models.access_control.AccessControl	products.access_control.backend.facade.api	lock	2
