@@ -87,6 +87,11 @@ _DATE_TOKENS = {
 # A run of one letter is one token, so a run with no strftime code, such as DDD (day of the year), stays as written.
 _DATE_TOKEN = re.compile(r"([A-Za-z])\1*|[^A-Za-z]+")
 _MAX_OUTPUT_CHARS = 5_000_000
+_URL_ATTRIBUTES = frozenset(
+    {"href", "src", "action", "formaction", "background", "poster", "cite", "data", "longdesc", "xlink:href", "ping"}
+)
+# An entity could hide where the query starts.
+_LINK_QUERY = re.compile(r"https?://[^&?#\s<>\"']{0,2000}[?#]", re.IGNORECASE)
 # The entities are written escaped, because an editor that parses the HTML decodes it once, and so does a send.
 HTML_ESCAPE = ' | escape | replace: "=", "&amp;#x3D;" | replace: "`", "&amp;#x60;"'
 
@@ -146,6 +151,7 @@ class HandlebarsToLiquid:
         self._dialect = dialect
         self.unsupported: list[str] = []
         self.converted: list[str] = []
+        self.person_values: list[str] = []
         self._root_value = root_value
         self._split_text = split_text
         self._root_path = root_path
@@ -154,6 +160,8 @@ class HandlebarsToLiquid:
         self._allows_raw = allows_raw
         self.read_root = False
         self._html = HtmlContext() if is_html else None
+        # What the source wrote in the attribute so far, or None when a block makes that unclear.
+        self._attribute_start: str | None = ""
         self._loop_names: list[str] = []
         self._after_raw_html = False
         self._written = 0
@@ -232,8 +240,12 @@ class HandlebarsToLiquid:
         if piece.value_path is None:
             return piece.liquid or ""
         value = self._print_piece(piece.value_path, raw=piece.raw)
-        if piece.person_path is not None:
+        if piece.person_path is not None and self._person_value_fits():
+            self.person_values.append(piece.source)
             person = self._print_piece(piece.person_path, raw=False)
+            if self._html is not None and self._html.state == "sq":
+                # A single quote would end the attribute for an editor that parses the HTML.
+                person = person.replace("['", '["').replace("']", '"]')
             # A send through the API prints only what the app passes. An event or a workflow can also pass the value.
             condition = f'event.event == "$transactional_email" or {piece.value_path} != nil'
             value = f"{{% if {condition} %}}{value}{{% else %}}{person}{{% endif %}}"
@@ -434,7 +446,14 @@ class HandlebarsToLiquid:
             index_name=names[1] if len(names) == 2 else None,
         )
         untrusted = self._html is not None and self._html.untrusted
-        before = (len(self.unsupported), len(self.converted), self._written, self._assigned, self._after_raw_html)
+        before = (
+            len(self.unsupported),
+            len(self.converted),
+            len(self.person_values),
+            self._written,
+            self._assigned,
+            self._after_raw_html,
+        )
         # The second pass of the body follows whatever raw HTML the first pass printed.
         self._after_raw_html = self._after_raw_html or (self.is_html and _has_raw_output(block.body))
         start = self._snapshot()
@@ -469,8 +488,8 @@ class HandlebarsToLiquid:
             # Each pass after the first starts where the last one ended, so values converted for the first pass
             # could land somewhere else, such as an unquoted attribute. A condition in the body whose branches end
             # in different places hides where that is.
-            unsupported, converted, self._written, self._assigned, self._after_raw_html = before
-            del self.unsupported[unsupported:], self.converted[converted:]
+            unsupported, converted, person_values, self._written, self._assigned, self._after_raw_html = before
+            del self.unsupported[unsupported:], self.converted[converted:], self.person_values[person_values:]
             if self._html is not None and start is not None:
                 self._html.restore(start)
                 self._html.untrusted = untrusted
@@ -742,8 +761,44 @@ class HandlebarsToLiquid:
         )
 
     def _feed(self, text: str) -> None:
-        if self._html is not None:
-            self._html.feed(text)
+        if self._html is None:
+            return
+        was_in_value = self._in_attribute()
+        self._html.feed(text)
+        if not self._in_attribute():
+            self._attribute_start = ""
+            return
+        quote = '"' if self._html.state == "dq" else "'"
+        _head, found, tail = text.rpartition(quote)
+        if found or not was_in_value:
+            self._attribute_start = tail if found else None
+        elif self._attribute_start is not None:
+            self._attribute_start += text
+
+    def _in_attribute(self) -> bool:
+        return self._html is not None and self._html.where() == "value"
+
+    def _in_link_query(self) -> bool:
+        return (
+            self._in_attribute()
+            and self._attribute_start is not None
+            and bool(_LINK_QUERY.match(self._attribute_start))
+        )
+
+    def _person_value_fits(self) -> bool:
+        """Anyone with the project's public token can set a person's property, so it never picks where a link goes or
+        what an image loads. After the `?` of a written-out address, it only fills the query."""
+        if self._html is None:
+            return True
+        # A meta refresh's content holds the address it sends the reader to.
+        is_url = self._html.attribute in _URL_ATTRIBUTES or (
+            self._html.tag_name == "meta" and self._html.attribute == "content"
+        )
+        if not is_url:
+            return True
+        if self._html.state not in ("dq", "sq", "before_value", "unquoted"):
+            return True
+        return self._in_link_query()
 
     def _snapshot(self) -> Place | None:
         return self._html.snapshot() if self._html is not None else None
@@ -751,10 +806,13 @@ class HandlebarsToLiquid:
     def _branch(
         self, start: Place | None, ends: list[Place | None], nodes: tuple[object, ...], frames: tuple[_Frame, ...]
     ) -> str:
+        self._attribute_start = None if start is not None and start.state in ("dq", "sq") else ""
         if self._html is not None and start is not None:
             self._html.restore(start)
         converted = self._nodes(nodes, frames)
         ends.append(self._snapshot())
+        if self._in_attribute():
+            self._attribute_start = None
         return converted
 
     def _merge(self, ends: list[Place | None]) -> None:

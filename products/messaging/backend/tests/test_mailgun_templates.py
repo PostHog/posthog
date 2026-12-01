@@ -51,10 +51,46 @@ class TestMailgunTemplateConversion(SimpleTestCase):
                 '{% if text1 == &quot;y&quot; %}a">{% else %}b">{% endif %}',
             ),
             (
-                "recipient_variable_in_a_link",
+                "recipient_variable_as_a_whole_link",
                 "handlebars",
                 '<a href="%recipient.x%" title="z">',
-                f'<a href="{_recipient_x(PLAIN_X).replace(chr(34), "&quot;")}" title="z">',
+                f'<a href="{PLAIN_X.replace(chr(34), "&quot;")}" title="z">',
+            ),
+            (
+                "recipient_variable_as_an_image",
+                "handlebars",
+                "<img src='%recipient.x%'>",
+                f"<img src='{PLAIN_X}'>",
+            ),
+            (
+                "recipient_variable_as_a_ping_target",
+                "handlebars",
+                '<a ping="%recipient.x%">',
+                f'<a ping="{PLAIN_X.replace(chr(34), "&quot;")}">',
+            ),
+            (
+                "recipient_variable_in_a_meta_refresh",
+                "handlebars",
+                '<meta http-equiv="refresh" content="0;url=%recipient.x%">',
+                f'<meta http-equiv="refresh" content="0;url={PLAIN_X.replace(chr(34), "&quot;")}">',
+            ),
+            (
+                "hyphenated_recipient_variable_in_a_single_quoted_attribute",
+                "handlebars",
+                "<a title='%recipient.home-city%'>",
+                "<a title='"
+                + _recipient(
+                    '{{ variables.home-city | join: "," }}',
+                    '{{ person.properties["home-city"] | join: "," }}',
+                    "variables.home-city",
+                )
+                + "'>",
+            ),
+            (
+                "recipient_variable_in_a_link_query",
+                "handlebars",
+                '<a href="https://example.com/?c=%recipient.x%">',
+                f'<a href="https://example.com/?c={_recipient_x(PLAIN_X).replace(chr(34), "&quot;")}">',
             ),
             (
                 "after_a_style",
@@ -207,7 +243,7 @@ class TestMailgunTemplateConversion(SimpleTestCase):
                 True,
                 _recipient(
                     ESCAPED_X.replace("variables.x", "variables.first-name"),
-                    ESCAPED_X.replace("variables.x", "person.properties.first-name"),
+                    ESCAPED_X.replace("variables.x", "person.properties['first-name']"),
                     "variables.first-name",
                 ),
             ),
@@ -363,6 +399,16 @@ class TestMailgunTemplateConversion(SimpleTestCase):
                 "person",
                 '<a title="%recipient.city%">{{plan}}',
                 ["Mailgun fills %recipient.city% for each", "Your app passes plan when"],
+            ),
+            (
+                "whole_link",
+                '<a href="%recipient.site%">',
+                ["Your app passes site when"],
+            ),
+            (
+                "loop_kept_as_text",
+                "<p>{{#each items}}%recipient.city%<a {{/each}}</p>",
+                [],
             ),
             (
                 "app_only",

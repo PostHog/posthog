@@ -370,7 +370,7 @@
         }
       }
     },
-    "liquid": "<p>{% if event.event == \"$transactional_email\" or variables.home-city != nil %}{{ variables.home-city | join: \",\" }}{% else %}{{ person.properties.home-city | join: \",\" }}{% endif %}</p>",
+    "liquid": "<p>{% if event.event == \"$transactional_email\" or variables.home-city != nil %}{{ variables.home-city | join: \",\" }}{% else %}{{ person.properties['home-city'] | join: \",\" }}{% endif %}</p>",
     "expected": "<p>Oslo &lt;b&gt;</p>"
   },
   {
@@ -390,7 +390,7 @@
         }
       }
     },
-    "liquid": "<p>{% if event.event == \"$transactional_email\" or variables.home-city != nil %}{{ variables.home-city | join: \",\" }}{% else %}{{ person.properties.home-city | join: \",\" }}{% endif %}</p>",
+    "liquid": "<p>{% if event.event == \"$transactional_email\" or variables.home-city != nil %}{{ variables.home-city | join: \",\" }}{% else %}{{ person.properties['home-city'] | join: \",\" }}{% endif %}</p>",
     "expected": "<p>Rome</p>"
   },
   {
@@ -408,7 +408,7 @@
         }
       }
     },
-    "liquid": "<p>{% if event.event == \"$transactional_email\" or variables.home-city != nil %}{{ variables.home-city | join: \",\" }}{% else %}{{ person.properties.home-city | join: \",\" }}{% endif %}</p>",
+    "liquid": "<p>{% if event.event == \"$transactional_email\" or variables.home-city != nil %}{{ variables.home-city | join: \",\" }}{% else %}{{ person.properties['home-city'] | join: \",\" }}{% endif %}</p>",
     "expected": "<p></p>"
   },
   {
@@ -428,7 +428,7 @@
         }
       }
     },
-    "liquid": "<p>{% if event.event == \"$transactional_email\" or variables.home-city != nil %}{{ variables.home-city | join: \",\" }}{% else %}{{ person.properties.home-city | join: \",\" }}{% endif %}</p>",
+    "liquid": "<p>{% if event.event == \"$transactional_email\" or variables.home-city != nil %}{{ variables.home-city | join: \",\" }}{% else %}{{ person.properties['home-city'] | join: \",\" }}{% endif %}</p>",
     "expected": "<p>Rome</p>"
   }
 ]

@@ -15,7 +15,6 @@ from products.messaging.backend.provider_imports.handlebars_liquid import (
     TextValue,
     _Frame,
 )
-from products.messaging.backend.provider_imports.html_context import Place
 from products.messaging.backend.provider_imports.sendgrid_handlebars import _Block, _Literal, _Output, _Path, _Text
 
 _MAX_DEPTH = 50
@@ -33,9 +32,6 @@ _LIQUID_PROPERTIES = frozenset({"size", "first", "last"})
 # as `content` and anything that holds script or style.
 _PLAIN_ATTRIBUTES = frozenset({"align", "alt", "class", "height", "id", "lang", "name", "title", "valign", "width"})
 _LINK_ATTRIBUTES = frozenset({"href", "src"})
-# Go rejects an unsafe scheme and rewrites a path, and Liquid can do neither, so a value only fits after a written-out
-# address. An entity could hide where the query starts.
-_LINK_QUERY = re.compile(r"https?://[^&?#\s<>\"']{0,2000}[?#]", re.IGNORECASE)
 
 
 class GoUnsupported(Exception):
@@ -201,8 +197,6 @@ class GoToLiquid(HandlebarsToLiquid):
         super().__init__(is_html=is_html, dialect="mailgun", split_text=split_text)
         self._kinds: dict[str, str] = {}
         self._inline_kinds = 0
-        # What the source wrote in the attribute so far, or None when a block makes that unclear.
-        self._attribute_start: str | None = ""
 
     def convert_go(self, text: str) -> str:
         converted = self.convert(_Parser(text).parse())
@@ -254,17 +248,8 @@ class GoToLiquid(HandlebarsToLiquid):
 
     # HTML context -----------------------------------------------------------------------------------------------------
 
-    def _in_attribute(self) -> bool:
-        return self._html is not None and self._html.where() == "value"
-
     def _in_link_query(self) -> bool:
-        return (
-            self._html is not None
-            and self._in_attribute()
-            and self._html.attribute in _LINK_ATTRIBUTES
-            and self._attribute_start is not None
-            and bool(_LINK_QUERY.match(self._attribute_start))
-        )
+        return self._html is not None and self._html.attribute in _LINK_ATTRIBUTES and super()._in_link_query()
 
     def _value_fits(self, *, raw: bool, in_attribute: bool) -> bool:
         if self._html is None:
@@ -289,26 +274,3 @@ class GoToLiquid(HandlebarsToLiquid):
 
     def _is_whole_unquoted_value(self, following: str) -> bool:
         return False
-
-    def _feed(self, text: str) -> None:
-        was_in_value = self._in_attribute()
-        super()._feed(text)
-        if not self._in_attribute():
-            self._attribute_start = ""
-            return
-        assert self._html is not None
-        quote = '"' if self._html.state == "dq" else "'"
-        head, found, tail = text.rpartition(quote)
-        if found or not was_in_value:
-            self._attribute_start = tail if found else None
-        elif self._attribute_start is not None:
-            self._attribute_start += text
-
-    def _branch(
-        self, start: Place | None, ends: list[Place | None], nodes: tuple[object, ...], frames: tuple[_Frame, ...]
-    ) -> str:
-        self._attribute_start = None if start is not None and start.state in ("dq", "sq") else ""
-        converted = super()._branch(start, ends, nodes, frames)
-        if self._in_attribute():
-            self._attribute_start = None
-        return converted

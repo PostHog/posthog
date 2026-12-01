@@ -37,7 +37,6 @@ _FIXED_VARIABLE = re.compile(
 _LIQUID_PROPERTIES = frozenset({"size", "first", "last"})
 _UNSUBSCRIBE_URLS = frozenset({"unsubscribe_url", "tag_unsubscribe_url", "mailing_list_unsubscribe_url"})
 _MAILGUN_VARIABLE = re.compile(f"{_FIXED_VARIABLE.pattern}|{_RECIPIENT_VARIABLE.pattern}")
-_FIXED_UNSUBSCRIBE = re.compile(r"%(?:unsubscribe_url|tag_unsubscribe_url|mailing_list_unsubscribe_url)%")
 # The person property the contacts import writes for a variable, or None when it writes none. Any other variable has the
 # property of its own name.
 _PERSON_PROPERTIES: Mapping[str, str | None] = {
@@ -53,6 +52,7 @@ _TRANSACTIONAL_BRANCH = re.compile(
 )
 _LIQUID_TAG = re.compile(r"\{[{%].{0,2000}?[%}]\}", re.DOTALL)
 _APP_VALUE = re.compile(r"\bvariables\.([\w-]+)")
+_IDENTIFIER = re.compile(r"[A-Za-z_$][A-Za-z0-9_$]*")
 # Looks like a Mailgun variable, but Mailgun fills nothing for it. Two hex digits are an encoded character in a link,
 # and a percent right after a number, as in 50%off%, is text.
 _PERCENT_TAG = re.compile(r"(?<![0-9])%(?![0-9A-Fa-f]{2}%)[A-Za-z_][\w.-]{0,127}%")
@@ -160,7 +160,10 @@ def _too_many_values(text: str) -> bool:
 
 def _person_path(match: re.Match[str]) -> str | None:
     name = _PERSON_PROPERTIES[match[1]] if match[1] else _IDENTITY_PROPERTIES.get(loose_name(match[2]), match[2])
-    return f"person.properties.{name}" if name else None
+    if not name:
+        return None
+    # A send reloads the properties a template names before a step runs, and reads a dotted name only up to a hyphen.
+    return f"person.properties.{name}" if _IDENTIFIER.fullmatch(name) else f"person.properties['{name}']"
 
 
 def _split_mailgun_variables(text: str) -> Iterator[str | TextValue]:
@@ -198,11 +201,6 @@ def _convert_handlebars(text: str, is_html: bool) -> ConvertedText:
     return _converted(converter, converted, text)
 
 
-def _has_person_path(tag: str) -> bool:
-    match = _MAILGUN_VARIABLE.fullmatch(tag)
-    return match is not None and not _FIXED_UNSUBSCRIBE.fullmatch(tag) and _person_path(match) is not None
-
-
 def _app_values(converted: str) -> tuple[str, ...]:
     tags = _LIQUID_TAG.findall(_TRANSACTIONAL_BRANCH.sub("", converted))
     return tuple(dict.fromkeys(_APP_VALUE.findall("".join(tags))))
@@ -213,7 +211,7 @@ def _converted(converter: HandlebarsToLiquid, converted: str, text: str) -> Conv
     done = converter.converted
     return ConvertedText(
         text=converted,
-        recipient_variables=tuple(tag for tag in dict.fromkeys(done) if _has_person_path(tag)),
+        recipient_variables=tuple(dict.fromkeys(converter.person_values)),
         app_values=_app_values(converted),
         unsupported=tuple(converter.unsupported),
         has_tags="{{" in text,
