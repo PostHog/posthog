@@ -451,8 +451,26 @@ class TestFrameConverters(SimpleTestCase):
             (
                 "trends_pie_by_breakdown",
                 [
-                    ("Safari", {"series_index": "0", "breakdown_value": "Safari", "breakdown": "$browser"}, [[3]]),
-                    ("Chrome", {"series_index": "0", "breakdown_value": "Chrome", "breakdown": "$browser"}, [[2]]),
+                    (
+                        "Safari",
+                        {
+                            "series_index": "0",
+                            "breakdown_value": "Safari",
+                            "breakdown": "$browser",
+                            "breakdown_type": "event",
+                        },
+                        [[3]],
+                    ),
+                    (
+                        "Chrome",
+                        {
+                            "series_index": "0",
+                            "breakdown_value": "Chrome",
+                            "breakdown": "$browser",
+                            "breakdown_type": "event",
+                        },
+                        [[2]],
+                    ),
                 ],
             ),
             (
