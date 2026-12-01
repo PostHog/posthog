@@ -30,6 +30,8 @@ RUN apt-get update && \
     # Upgrades the CA bundle that the pinned base image freezes.
     "ca-certificates" \
     "build-essential" \
+    # sentencepiece (aeo-sentiment group) has no wheel for this Python, so uv builds it, and its build runs cmake.
+    "cmake" \
     "git" \
     "libpq-dev" \
     "libxmlsec1=1.2.37-2" \
@@ -52,7 +54,7 @@ RUN --mount=type=cache,id=uv-libxmlsec1.2.37-2,target=/root/.cache/uv \
     # it into the venv so the image never depends on this bind mount's path surviving.
     --mount=type=bind,source=packages/owners-yaml,target=packages/owners-yaml \
     --mount=type=bind,source=packages/personhog-proto,target=packages/personhog-proto \
-    uv sync --locked --no-dev --no-editable --no-install-project --group sentiment --no-binary-package lxml --no-binary-package xmlsec
+    uv sync --locked --no-dev --no-editable --no-install-project --group sentiment --group aeo-sentiment --no-binary-package lxml --no-binary-package xmlsec
 
 ENV PATH=/python-runtime/bin:$PATH \
     PYTHONPATH=/python-runtime \

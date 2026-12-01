@@ -6232,6 +6232,9 @@ dependencies = [
 ]
 
 [package.dev-dependencies]
+aeo-sentiment = [
+    { name = "sentencepiece" },
+]
 dev = [
     { name = "aioresponses" },
     { name = "autoevals" },
@@ -6320,7 +6323,6 @@ proto-codegen = [
 ]
 sentiment = [
     { name = "optimum", extra = ["onnxruntime"], marker = "extra == 'group-7-posthog-sentiment'" },
-    { name = "sentencepiece" },
     { name = "torch", version = "2.10.0", source = { registry = "https://pypi.org/simple" } },
 ]
 
@@ -6536,6 +6538,7 @@ requires-dist = [
 ]
 
 [package.metadata.requires-dev]
+aeo-sentiment = [{ name = "sentencepiece", specifier = "==0.2.0" }]
 dev = [
     { name = "aioresponses", specifier = "==0.7.9" },
     { name = "autoevals", specifier = "==0.2.0" },
@@ -6621,7 +6624,6 @@ proto-codegen = [
 ]
 sentiment = [
     { name = "optimum", extras = ["onnxruntime"], specifier = "~=1.25.3" },
-    { name = "sentencepiece", specifier = "==0.2.0" },
     { name = "torch", specifier = "~=2.10.0" },
 ]
 
