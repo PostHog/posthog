@@ -30,10 +30,13 @@ caller cannot surface a 409/change request), so ``ApprovalRequired`` is never ra
 from datetime import datetime
 from typing import Any, Literal
 
+from django.db.models import F
+
 import structlog
 from rest_framework.exceptions import ValidationError
 
 from posthog.api.utils import ServiceRequest
+from posthog.dataclasses import frozen
 from posthog.models.team.team import Team
 from posthog.models.user import User
 
@@ -46,6 +49,7 @@ from products.feature_flags.backend.api.feature_flag import (
 from products.feature_flags.backend.encrypted_flag_payloads import REDACTED_PAYLOAD_VALUE
 from products.feature_flags.backend.facade.config import detect_config_format
 from products.feature_flags.backend.facade.filters import set_feature_enrollment
+from products.feature_flags.backend.flag_status import ROLLOUT_PARTIAL, FeatureFlagStatusChecker
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.feature_flags.backend.ownership import MINTED_OWNER_CONTEXT_KEY, flag_owner_kind
 from products.feature_flags.backend.request_usage import (
@@ -449,3 +453,38 @@ def existing_flag_ids(
     if access_control is not None:
         queryset = access_control.filter_queryset_by_access_level(queryset, include_all_if_admin=True)
     return set(queryset.values_list("id", flat=True))
+
+
+ROLLING_OUT_FLAGS_SCANNED = 50
+
+
+@frozen
+class RollingOutFlag:
+    id: int
+    key: str
+    max_rollout_percentage: int | float | None
+    has_targeting_conditions: bool
+
+
+def flags_rolling_out_created_by(*, team: Team, user_id: int, limit: int) -> list[RollingOutFlag]:
+    """Active flags the person created that are only partly rolled out, most recently changed first."""
+    checker = FeatureFlagStatusChecker()
+    found: list[RollingOutFlag] = []
+    flags = FeatureFlag.objects.filter(team=team, active=True, archived=False, created_by_id=user_id).order_by(
+        F("updated_at").desc(nulls_last=True), "-id"
+    )[:ROLLING_OUT_FLAGS_SCANNED]
+    for flag in flags:
+        summary = checker.get_rollout_summary(flag)
+        if checker.rollout_state_and_variant(flag, summary)[0] != ROLLOUT_PARTIAL:
+            continue
+        found.append(
+            RollingOutFlag(
+                id=flag.id,
+                key=flag.key,
+                max_rollout_percentage=summary.max_rollout_percentage,
+                has_targeting_conditions=summary.has_targeting_conditions,
+            )
+        )
+        if len(found) == limit:
+            break
+    return found

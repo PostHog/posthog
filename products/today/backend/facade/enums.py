@@ -63,9 +63,9 @@ class SeasonalActionKind(LabeledStrEnum):
 class SeasonalItemRule(LabeledStrEnum):
     ALWAYS = "always", "Everyone"
     ERROR_ALERTS = "error_alerts", "Uses error tracking; done when new issues alert"
-    METRIC_ALERT = "metric_alert", "Viewed a trends insight; done when the user has an insight alert"
+    METRIC_ALERT = "metric_alert", "Has a key trends insight; done when one of them has an alert"
     SCOUT = "scout", "Can set up the Inbox with AI on; done when the Inbox is watching"
-    ACTIVE_FLAGS = "active_flags", "Has an active flag they created; the person ticks it"
+    ROLLING_OUT_FLAGS = "rolling_out_flags", "Created a flag that is only partly rolled out; the person ticks it"
     RUNNING_EXPERIMENTS = "running_experiments", "Has a running experiment of their own"
     CHAT_CONNECTOR = "chat_connector", "Everyone; done when the Claude app is connected"
 

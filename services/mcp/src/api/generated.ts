@@ -122672,6 +122672,21 @@ export namespace Schemas {
       Warning: 'warning',
     } as const;
 
+    export interface SeasonalChoice {
+      /** Stable key of the choice within its item, such as insight:abc123. */
+      key: string;
+      /** Name of the thing to act on, such as an insight or a flag. */
+      title: string;
+      /** Short note on why it is listed or its state, such as Pinned. */
+      detail: string;
+      /** The path inside the project to open for this choice. */
+      path: string;
+      /** The button text, or the state to show when the choice is done. */
+      button_text: string;
+      /** Whether this choice is already done, such as an insight with an alert. */
+      done: boolean;
+    }
+
     export interface SeasonalChecklistItem {
       /** Stable key of the item within its campaign. Progress is stored by this key. */
       key: string;
@@ -122704,6 +122719,8 @@ export namespace Schemas {
          * @nullable
          */
       done: boolean | null;
+      /** Up to three specific things the item applies to, such as the person's key insights, each with its own page. Empty when the item has one action. */
+      choices: SeasonalChoice[];
     }
 
     export interface SeasonalChecklist {

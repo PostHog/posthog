@@ -246,6 +246,16 @@ class SeasonalAction:
 
 
 @dataclass(frozen=True)
+class SeasonalChoice:
+    key: str
+    title: str
+    detail: str
+    path: str
+    button_text: str
+    done: bool
+
+
+@dataclass(frozen=True)
 class SeasonalChecklistItem:
     key: str
     title: str
@@ -253,6 +263,7 @@ class SeasonalChecklistItem:
     icon: SeasonalItemIcon | None
     action: SeasonalAction
     done: bool | None
+    choices: list[SeasonalChoice] = field(default_factory=list)
 
 
 @dataclass(frozen=True)

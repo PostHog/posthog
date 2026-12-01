@@ -4,10 +4,12 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any, cast
 
+import time_machine
 from posthog.test.base import APIBaseTest
 from unittest.mock import PropertyMock, patch
 
 from django.test import SimpleTestCase
+from django.utils import timezone
 
 from parameterized import parameterized
 from rest_framework import status
@@ -25,8 +27,9 @@ from products.today.backend.logic.seasonal_campaigns import (
     CampaignItem,
     active_campaign,
     resolve_action,
+    resolve_choices,
 )
-from products.today.backend.logic.seasonal_rules import Facts, RuleResult, ViewedInsight, evaluate, select
+from products.today.backend.logic.seasonal_rules import Facts, KeyInsight, RuleResult, evaluate, select
 
 CHECKLIST_MODULE = "products.today.backend.logic.seasonal_checklist"
 
@@ -69,6 +72,9 @@ def serve(*items: CampaignItem):
 
 
 R = SeasonalItemRule
+KEY_INSIGHT = KeyInsight(id=1, short_id="abc123", name="Weekly signups", source="pinned")
+ROLLING_OUT = SimpleNamespace(id=7, key="new-checkout", max_rollout_percentage=50, has_targeting_conditions=False)
+RUNNING = SimpleNamespace(id=9, name="Pricing page test", started_at=NOW - timedelta(days=12))
 
 
 class TestSeasonalChecklistAPI(APIBaseTest):
@@ -129,8 +135,8 @@ class TestSeasonalChecklistAPI(APIBaseTest):
                 "products.today.backend.feature_flags.feature_enabled_or_false",
                 side_effect=lambda flag, *args, **kwargs: flag in BOTH_FLAGS,
             ),
-            patch.object(Facts, "has_own_active_flags", new_callable=PropertyMock, return_value=True),
-            serve(item("flags", R.ACTIVE_FLAGS), item("first"), item("second")),
+            patch.object(Facts, "rolling_out_flags", new_callable=PropertyMock, return_value=[ROLLING_OUT]),
+            serve(item("flags", R.ROLLING_OUT_FLAGS), item("first"), item("second")),
         ):
             response = self.client.get(f"/api/projects/{self.team.id}/today/seasonal_checklist/", **headers)
 
@@ -140,7 +146,7 @@ class TestSeasonalChecklistAPI(APIBaseTest):
         return Team.objects.create(organization=self.organization, project=self.project, parent_team=self.team)
 
     def _get_items(
-        self, team: Team, facts: Mapping[str, bool], items: tuple[CampaignItem, ...], **headers: Any
+        self, team: Team, facts: Mapping[str, object], items: tuple[CampaignItem, ...], **headers: Any
     ) -> list[str]:
         with (
             patch(
@@ -181,9 +187,9 @@ class TestSeasonalChecklistAPI(APIBaseTest):
 
         with patch.object(
             Facts,
-            "recent_trends_insights",
+            "key_trends_insights",
             new_callable=PropertyMock,
-            side_effect=lambda: [ViewedInsight(id=1, short_id="abc123")] if visible[0] else [],
+            side_effect=lambda: [KEY_INSIGHT] if visible[0] else [],
         ):
             before = self._get_items(self.team, {}, campaign_items)
             visible[0] = False
@@ -196,8 +202,8 @@ class TestSeasonalChecklistAPI(APIBaseTest):
             ("scout, key scoped to the project", R.SCOUT, ["inbox:read"], True, True),
             ("scout, legacy task scope", R.SCOUT, ["task:read"], True, True),
             ("scout, key scoped only to the environment", R.SCOUT, ["inbox:read"], False, False),
-            ("flags, key scoped to the project", R.ACTIVE_FLAGS, ["feature_flag:read"], True, True),
-            ("flags, key scoped only to the environment", R.ACTIVE_FLAGS, ["feature_flag:read"], False, False),
+            ("flags, key scoped to the project", R.ROLLING_OUT_FLAGS, ["feature_flag:read"], True, True),
+            ("flags, key scoped only to the environment", R.ROLLING_OUT_FLAGS, ["feature_flag:read"], False, False),
             ("errors, key scoped only to the environment", R.ERROR_ALERTS, ["error_tracking:read"], False, False),
             (
                 "experiments, key scoped only to the environment",
@@ -221,7 +227,11 @@ class TestSeasonalChecklistAPI(APIBaseTest):
             scoped_teams=[environment.id, self.team.id] if include_project else [environment.id],
         )
         self.client.logout()
-        facts = dict.fromkeys(("has_own_active_flags", "uses_error_tracking", "has_running_experiment"), True)
+        facts = {
+            "rolling_out_flags": [ROLLING_OUT],
+            "uses_error_tracking": True,
+            "running_experiments": [RUNNING],
+        }
 
         items = self._get_items(
             environment,
@@ -284,31 +294,45 @@ class TestActiveCampaign(SimpleTestCase):
         assert active_campaign(now, (campaign,)) == (campaign if active else None)
 
 
-def campaign_facts(*insights: ViewedInsight) -> Facts:
-    return cast(Facts, SimpleNamespace(user=SimpleNamespace(pk=2), recent_trends_insights=list(insights)))
+def campaign_facts(**values: object) -> Facts:
+    defaults: dict[str, object] = {
+        "user": SimpleNamespace(pk=2),
+        "key_trends_insights": [],
+        "alerted_insight_ids": set(),
+        "rolling_out_flags": [],
+        "running_experiments": [],
+    }
+    return cast(Facts, SimpleNamespace(**{**defaults, **values}))
 
 
-def campaign_action(key: str, viewer: Facts) -> SeasonalAction:
-    entry = next(entry for campaign in CAMPAIGNS for entry in campaign.items if entry.key == key)
-    return resolve_action(entry, viewer)
+def campaign_item(key: str) -> CampaignItem:
+    return next(entry for campaign in CAMPAIGNS for entry in campaign.items if entry.key == key)
 
 
 class TestCampaigns(SimpleTestCase):
     @parameterized.expand(
         [
-            ("viewed a trends insight", (ViewedInsight(id=1, short_id="abc123"),)),
-            ("viewed no trends insight", ()),
+            ("no data", {}),
+            (
+                "data for every item",
+                {
+                    "key_trends_insights": [KEY_INSIGHT],
+                    "rolling_out_flags": [ROLLING_OUT],
+                    "running_experiments": [RUNNING],
+                },
+            ),
         ]
     )
-    def test_every_campaign_can_be_served(self, _name: str, insights: tuple[ViewedInsight, ...]) -> None:
+    def test_every_campaign_can_be_served(self, _name: str, values: dict[str, object]) -> None:
         keys = [campaign.key for campaign in CAMPAIGNS]
         assert len(keys) == len(set(keys))
+        viewer = campaign_facts(**values)
         for campaign in CAMPAIGNS:
             assert campaign.starts_at < campaign.ends_at, campaign.key
             item_keys = [entry.key for entry in campaign.items]
             assert len(item_keys) == len(set(item_keys)), campaign.key
             for entry in campaign.items:
-                action = resolve_action(entry, campaign_facts(*insights))
+                action = resolve_action(entry, viewer)
                 if action.kind == SeasonalActionKind.ASK_AI:
                     assert action.prompt and action.prompt.strip(), entry.key
                 elif action.kind == SeasonalActionKind.OPEN_URL:
@@ -318,28 +342,96 @@ class TestCampaigns(SimpleTestCase):
                     assert action.button_text, entry.key
                     assert action.path and action.path.startswith("/"), entry.key
                     assert not action.path.startswith("//") and "\\" not in action.path, entry.key
+                for choice in resolve_choices(entry, viewer):
+                    assert choice.path.startswith("/") and not choice.path.startswith("//"), entry.key
 
     @parameterized.expand(
         [
-            ("metric opens the last viewed insight's alerts", "metric", "/insights/abc123/alerts"),
-            (
-                "experiments shows the person's running ones",
-                "experiments",
-                "/experiments?status=running&created_by_id=%5B2%5D",
-            ),
-            ("flags shows the person's active ones", "flags", "/feature_flags?active=true&created_by_id=%5B2%5D"),
             (
                 "errors opens the alert wizard",
                 "errors",
                 "/error_tracking/configuration/alerting?wizard_step=destination",
             ),
+            ("flags lists the person's flags", "flags", "/feature_flags?active=true&created_by_id=%5B2%5D"),
+            (
+                "experiments lists the person's running ones",
+                "experiments",
+                "/experiments?status=running&created_by_id=%5B2%5D",
+            ),
         ]
     )
     def test_page_actions_open_a_filtered_view(self, _name: str, key: str, path: str) -> None:
-        action = campaign_action(
-            key, campaign_facts(ViewedInsight(id=1, short_id="abc123"), ViewedInsight(id=2, short_id="def456"))
-        )
+        action = resolve_action(campaign_item(key), campaign_facts())
         assert (action.kind, action.path) == (SeasonalActionKind.OPEN_PAGE, path)
+
+    def test_the_metric_prompt_names_the_key_insights(self) -> None:
+        action = resolve_action(campaign_item("metric"), campaign_facts(key_trends_insights=[KEY_INSIGHT]))
+        assert action.kind == SeasonalActionKind.ASK_AI and "Weekly signups" in (action.prompt or "")
+
+    @parameterized.expand(
+        [
+            (
+                "insight without an alert",
+                "metric",
+                {"key_trends_insights": [KEY_INSIGHT]},
+                [("Weekly signups", "Pinned", "/insights/abc123/alerts?alert_id=new", "Add an alert", False)],
+            ),
+            (
+                "insight with an alert",
+                "metric",
+                {"key_trends_insights": [KEY_INSIGHT], "alerted_insight_ids": {1}},
+                [("Weekly signups", "Pinned", "/insights/abc123/alerts?alert_id=new", "Alert on", True)],
+            ),
+            (
+                "at most three insights",
+                "metric",
+                {
+                    "key_trends_insights": [
+                        KeyInsight(id=index, short_id=f"s{index}", name=f"Insight {index}", source="recent")
+                        for index in range(5)
+                    ]
+                },
+                [
+                    (
+                        f"Insight {index}",
+                        "Viewed recently",
+                        f"/insights/s{index}/alerts?alert_id=new",
+                        "Add an alert",
+                        False,
+                    )
+                    for index in range(3)
+                ],
+            ),
+            (
+                "flag at a percentage",
+                "flags",
+                {"rolling_out_flags": [ROLLING_OUT]},
+                [("new-checkout", "50% rollout", "/feature_flags/7", "Open", False)],
+            ),
+            (
+                "flag targeted at some users",
+                "flags",
+                {
+                    "rolling_out_flags": [
+                        SimpleNamespace(id=8, key="beta", max_rollout_percentage=100, has_targeting_conditions=True)
+                    ]
+                },
+                [("beta", "Targeted release", "/feature_flags/8", "Open", False)],
+            ),
+            (
+                "running experiment",
+                "experiments",
+                {"running_experiments": [RUNNING]},
+                [("Pricing page test", "Running for 12 days", "/experiments/9", "Open", False)],
+            ),
+        ]
+    )
+    def test_choices_open_the_exact_page(
+        self, _name: str, key: str, values: dict[str, object], expected: list[tuple[str, str, str, str, bool]]
+    ) -> None:
+        with time_machine.travel(NOW, tick=False):
+            choices = resolve_choices(campaign_item(key), campaign_facts(**values))
+        assert [(c.title, c.detail, c.path, c.button_text, c.done) for c in choices] == expected
 
     def test_campaign_windows_do_not_overlap(self) -> None:
         ordered = sorted(CAMPAIGNS, key=lambda campaign: campaign.starts_at)
@@ -350,11 +442,11 @@ def facts(**values: object) -> Facts:
     defaults: dict[str, object] = {
         "uses_error_tracking": False,
         "has_new_issue_alert": False,
-        "viewed_trends_insight": False,
-        "has_insight_alert": False,
+        "key_trends_insights": [],
+        "alerted_insight_ids": set(),
         "inbox": SimpleNamespace(setup_state=InboxSetupState.NOT_STARTED, can_configure=True),
-        "has_own_active_flags": False,
-        "has_running_experiment": False,
+        "rolling_out_flags": [],
+        "running_experiments": [],
         "has_chat_connector": False,
     }
     return cast(Facts, SimpleNamespace(**{**defaults, **values}))
@@ -375,21 +467,21 @@ class TestSeasonalRules(SimpleTestCase):
                 {"uses_error_tracking": True, "has_new_issue_alert": True},
                 RuleResult(shown=True, done=True),
             ),
-            ("metric_alert", {"has_insight_alert": True}, RuleResult(shown=False)),
-            ("metric_alert", {"viewed_trends_insight": True}, RuleResult(shown=True, done=False)),
+            ("metric_alert", {"alerted_insight_ids": {1}}, RuleResult(shown=False)),
+            ("metric_alert", {"key_trends_insights": [KEY_INSIGHT]}, RuleResult(shown=True, done=False)),
             (
                 "metric_alert",
-                {"viewed_trends_insight": True, "has_insight_alert": True},
+                {"key_trends_insights": [KEY_INSIGHT], "alerted_insight_ids": {1}},
                 RuleResult(shown=True, done=True),
             ),
             ("scout", {}, RuleResult(shown=True, done=False)),
             ("scout", {"inbox": inbox(InboxSetupState.ACTIVE)}, RuleResult(shown=True, done=True)),
             ("scout", {"inbox": inbox(InboxSetupState.AI_DISABLED)}, RuleResult(shown=False)),
             ("scout", {"inbox": inbox(InboxSetupState.NOT_STARTED, can_configure=False)}, RuleResult(shown=False)),
-            ("active_flags", {}, RuleResult(shown=False)),
-            ("active_flags", {"has_own_active_flags": True}, RuleResult(shown=True)),
+            ("rolling_out_flags", {}, RuleResult(shown=False)),
+            ("rolling_out_flags", {"rolling_out_flags": [ROLLING_OUT]}, RuleResult(shown=True)),
             ("running_experiments", {}, RuleResult(shown=False)),
-            ("running_experiments", {"has_running_experiment": True}, RuleResult(shown=True)),
+            ("running_experiments", {"running_experiments": [RUNNING]}, RuleResult(shown=True)),
             ("chat_connector", {}, RuleResult(shown=True, done=False)),
             ("chat_connector", {"has_chat_connector": True}, RuleResult(shown=True, done=True)),
         ]
@@ -442,34 +534,88 @@ class TestFacts(SimpleTestCase):
         ):
             assert Facts(TEAM, USER).has_new_issue_alert is expected
 
+    @parameterized.expand(
+        [
+            ("browser session", None, ["p1", "d1", "r1"]),
+            ("token without dashboard access", frozenset({"insight:read"}), ["p1", "r1"]),
+        ]
+    )
+    def test_key_trends_insights_rank_pins_then_dashboard_then_recent(
+        self, _name: str, scopes: frozenset[str] | None, expected: list[str]
+    ) -> None:
+        def definition(short_id: str, kind: str = "TrendsQuery") -> SimpleNamespace:
+            return SimpleNamespace(id=hash(short_id), name=short_id, query={"source": {"kind": kind}})
 
-class TestOwnActiveFlags(APIBaseTest):
-    def _flag(self, key: str, *, active: bool, author: User) -> None:
+        pins = [SimpleNamespace(key="insight:p1"), SimpleNamespace(key="metric:revenue")]
+        home = SimpleNamespace(
+            tiles=[SimpleNamespace(insight_short_id=short_id) for short_id in ("d1", "p1", "funnel")]
+        )
+        recent = [
+            SimpleNamespace(short_id=short_id, last_viewed_at=timezone.now()) for short_id in ("r1", "p1", "hidden")
+        ]
+        definitions = {short_id: definition(short_id) for short_id in ("p1", "d1", "r1")} | {
+            "funnel": definition("funnel", "FunnelsQuery")
+        }
+        with (
+            patch(f"{RULES_MODULE}.get_choices", return_value=SimpleNamespace(pins=pins)),
+            patch(f"{RULES_MODULE}.home_dashboard_insights", return_value=home),
+            patch(f"{RULES_MODULE}.recently_viewed_insights", return_value=recent),
+            patch(
+                f"{RULES_MODULE}.viewable_insight_definitions",
+                side_effect=lambda team, user, short_ids: {s: definitions[s] for s in short_ids if s in definitions},
+            ),
+        ):
+            found = Facts(TEAM, USER, scopes).key_trends_insights
+
+        assert [(insight.short_id, insight.source) for insight in found] == [
+            (short_id, {"p": "pinned", "d": "dashboard", "r": "recent"}[short_id[0]]) for short_id in expected
+        ]
+
+
+class TestRollingOutFlags(APIBaseTest):
+    def _flag(self, key: str, *, author: User, active: bool = True, groups: list[dict] | None = None) -> None:
         self.client.force_login(author)
         response = self.client.post(
             f"/api/projects/{self.team.id}/feature_flags/",
-            {"key": key, "active": active, "filters": {"groups": [{"properties": [], "rollout_percentage": 50}]}},
+            {
+                "key": key,
+                "active": active,
+                "filters": {"groups": groups or [{"properties": [], "rollout_percentage": 50}]},
+            },
             format="json",
         )
         assert response.status_code == status.HTTP_201_CREATED, response.json()
 
     @parameterized.expand(
         [
-            ("own active flag", True, True, True),
-            ("own disabled flag", True, False, False),
-            ("someone else's active flag", False, True, False),
+            ("own flag at 50%", True, True, [{"properties": [], "rollout_percentage": 50}], True),
+            (
+                "own flag targeted at some users",
+                True,
+                True,
+                [
+                    {
+                        "properties": [{"key": "email", "type": "person", "value": "x", "operator": "icontains"}],
+                        "rollout_percentage": 100,
+                    }
+                ],
+                True,
+            ),
+            ("own flag at 100%", True, True, [{"properties": [], "rollout_percentage": 100}], False),
+            ("own disabled flag", True, False, [{"properties": [], "rollout_percentage": 50}], False),
+            ("someone else's flag at 50%", False, True, [{"properties": [], "rollout_percentage": 50}], False),
         ]
     )
-    def test_counts_only_active_flags_the_person_created(
-        self, _name: str, own: bool, active: bool, expected: bool
+    def test_lists_only_the_person_s_partial_rollouts(
+        self, _name: str, own: bool, active: bool, groups: list[dict], listed: bool
     ) -> None:
         other = User.objects.create_and_join(self.organization, "today-flag-author@example.com", "password")
-        self._flag("rollout", active=active, author=self.user if own else other)
+        self._flag("rollout", author=self.user if own else other, active=active, groups=groups)
 
-        assert Facts(self.team, self.user).has_own_active_flags is expected
+        assert [flag.key for flag in Facts(self.team, self.user).rolling_out_flags] == (["rollout"] if listed else [])
 
     def test_reads_the_owning_project_in_an_environment(self) -> None:
         environment = Team.objects.create(organization=self.organization, project=self.project, parent_team=self.team)
-        self._flag("rollout", active=True, author=self.user)
+        self._flag("rollout", author=self.user)
 
-        assert Facts(environment, self.user).has_own_active_flags is True
+        assert [flag.key for flag in Facts(environment, self.user).rolling_out_flags] == ["rollout"]

@@ -34,6 +34,7 @@ import { LinkPrimitive } from 'lib/lemon-ui/Link'
 
 import type { SeasonalChecklistItemApi, SeasonalItemIconEnumApi } from '../generated/api.schemas'
 import { todaySeasonalChecklistLogic } from './todaySeasonalChecklistLogic'
+import { TodaySeasonalChoices } from './TodaySeasonalChoices'
 
 const ICONS: Record<SeasonalItemIconEnumApi, typeof IconBell> = {
     bell: IconBell,
@@ -105,6 +106,14 @@ export function TodaySeasonalChecklistRow({ item }: { item: SeasonalChecklistIte
     const { setItemDone, itemActionClicked } = useActions(todaySeasonalChecklistLogic)
     const done = doneKeys.has(item.key)
     const Icon = item.icon ? ICONS[item.icon] : null
+    const withChoices = item.choices.length > 0 && !done
+    const actionButton = (
+        <TodaySeasonalActionButton
+            item={item}
+            primary={nextItemKey === item.key}
+            onClick={() => itemActionClicked(item.key)}
+        />
+    )
 
     return (
         <Item data-attr="today-seasonal-checklist-item">
@@ -125,17 +134,15 @@ export function TodaySeasonalChecklistRow({ item }: { item: SeasonalChecklistIte
             <ItemContent>
                 <ItemTitle className={done ? 'text-muted-foreground' : undefined}>{item.title}</ItemTitle>
                 <ItemDescription className="line-clamp-none">{item.description}</ItemDescription>
+                {withChoices ? (
+                    <>
+                        <TodaySeasonalChoices item={item} />
+                        <div className="mt-2">{actionButton}</div>
+                    </>
+                ) : null}
             </ItemContent>
             <ItemActions>
-                {done ? (
-                    <Badge variant="completed">Done</Badge>
-                ) : (
-                    <TodaySeasonalActionButton
-                        item={item}
-                        primary={nextItemKey === item.key}
-                        onClick={() => itemActionClicked(item.key)}
-                    />
-                )}
+                {done ? <Badge variant="completed">Done</Badge> : withChoices ? null : actionButton}
             </ItemActions>
         </Item>
     )

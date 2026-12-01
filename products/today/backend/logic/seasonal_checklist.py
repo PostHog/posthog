@@ -9,7 +9,7 @@ from products.authorization.backend.facade.enums import Action, ResourceType
 
 from ..facade.contracts import SeasonalChecklist, SeasonalChecklistItem
 from ..facade.enums import SeasonalItemRule
-from .seasonal_campaigns import active_campaign, resolve_action
+from .seasonal_campaigns import active_campaign, resolve_action, resolve_choices
 from .seasonal_rules import RULES, Facts, Rule, RuleResult, evaluate, select
 
 
@@ -52,7 +52,7 @@ def seasonal_checklist(
     campaign = active_campaign(now)
     if campaign is None:
         return None
-    facts = Facts(team, user)
+    facts = Facts(team, user, scopes)
     results = _rule_results(team, user, facts, {item.rule for item in campaign.items}, scopes, project_owner_access)
     candidates = [
         (
@@ -62,6 +62,7 @@ def seasonal_checklist(
                 description=item.description,
                 icon=item.icon,
                 action=resolve_action(item, facts),
+                choices=resolve_choices(item, facts),
                 done=result.done,
             ),
             result.done,

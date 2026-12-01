@@ -27,6 +27,24 @@ const checklist: SeasonalChecklistApi = {
             icon: 'bell',
             action: { kind: 'ask_ai', prompt: 'Add an alert to my most viewed insight.' },
             done: null,
+            choices: [
+                {
+                    key: 'insight:abc123',
+                    title: 'Weekly signups',
+                    detail: 'Pinned',
+                    path: '/insights/abc123/alerts?alert_id=new',
+                    button_text: 'Add an alert',
+                    done: false,
+                },
+                {
+                    key: 'insight:def456',
+                    title: 'Revenue',
+                    detail: 'On your dashboard',
+                    path: '/insights/def456/alerts?alert_id=new',
+                    button_text: 'Alert on',
+                    done: true,
+                },
+            ],
         },
         {
             key: 'errors',
@@ -35,6 +53,7 @@ const checklist: SeasonalChecklistApi = {
             icon: 'bug',
             action: { kind: 'open_page', path: '/error_tracking/configuration/alerting', button_text: 'Set up alerts' },
             done: null,
+            choices: [],
         },
         {
             key: 'flags',
@@ -43,6 +62,7 @@ const checklist: SeasonalChecklistApi = {
             icon: 'toggle',
             action: { kind: 'open_page', path: '/feature_flags', button_text: 'Review flags' },
             done: null,
+            choices: [],
         },
         {
             key: 'mcp',
@@ -51,6 +71,7 @@ const checklist: SeasonalChecklistApi = {
             icon: 'plug',
             action: { kind: 'ask_ai', prompt: 'Help me connect PostHog to the Claude app.' },
             done: true,
+            choices: [],
         },
     ],
 }

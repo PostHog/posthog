@@ -31,6 +31,7 @@ const checklist: SeasonalChecklistApi = {
             icon: 'bell',
             action: { kind: 'ask_ai', prompt: 'Add an alert to my most viewed insight.' },
             done: null,
+            choices: [],
         },
     ],
 }

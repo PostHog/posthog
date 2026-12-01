@@ -42,6 +42,7 @@ from ..facade.contracts import (
     SeasonalAction,
     SeasonalChecklist,
     SeasonalChecklistItem,
+    SeasonalChoice,
     SignalPreview,
     SignalView,
 )
@@ -598,6 +599,18 @@ class SeasonalActionSerializer(DataclassSerializer):
         dataclass = SeasonalAction
 
 
+class SeasonalChoiceSerializer(DataclassSerializer):
+    key = serializers.CharField(help_text="Stable key of the choice within its item, such as insight:abc123.")
+    title = serializers.CharField(help_text="Name of the thing to act on, such as an insight or a flag.")
+    detail = serializers.CharField(help_text="Short note on why it is listed or its state, such as Pinned.")
+    path = serializers.CharField(help_text="The path inside the project to open for this choice.")
+    button_text = serializers.CharField(help_text="The button text, or the state to show when the choice is done.")
+    done = serializers.BooleanField(help_text="Whether this choice is already done, such as an insight with an alert.")
+
+    class Meta:
+        dataclass = SeasonalChoice
+
+
 class SeasonalChecklistItemSerializer(DataclassSerializer):
     key = serializers.CharField(help_text="Stable key of the item within its campaign. Progress is stored by this key.")
     title = serializers.CharField(help_text="Short title of the item.")
@@ -609,6 +622,10 @@ class SeasonalChecklistItemSerializer(DataclassSerializer):
     done = serializers.BooleanField(
         allow_null=True,
         help_text="Whether PostHog can see the item is already done for this person. Null when it cannot tell, so the person ticks it.",
+    )
+    choices = SeasonalChoiceSerializer(
+        many=True,
+        help_text="Up to three specific things the item applies to, such as the person's key insights, each with its own page. Empty when the item has one action.",
     )
 
     class Meta:

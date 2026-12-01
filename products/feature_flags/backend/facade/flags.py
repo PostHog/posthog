@@ -37,10 +37,6 @@ def has_active_flags(team: Team) -> bool:
     return FeatureFlag.objects.filter(team=team, active=True).exists()
 
 
-def has_active_flags_created_by(team: Team, user_id: int) -> bool:
-    return FeatureFlag.objects.filter(team=team, active=True, created_by_id=user_id).exists()
-
-
 @frozen
 class FlagEvaluationsConfig:
     """An organization's flag_evaluations mode, and whether it asks ingestion to keep writing $feature_flag_called to
