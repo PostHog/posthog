@@ -481,6 +481,9 @@ Each replica admits at most four Git requests per execution, eight per team and
 buffering, and refuses excess requests with `429`, `Retry-After: 1` and the audit
 and metric outcome `concurrency_limited`. There is no waiting queue. Completion,
 cancellation and errors release the slot; key reloads preserve active counts.
+The worker starts a run's initial clones in waves of at most four to stay inside the
+per-execution limit, and a clone refused with `429` retries on the longer capacity
+budget instead of the ordinary clone delays.
 These initial limits bound retained negotiation bodies to 64 MiB of payload per
 replica, excluding allocation overhead and stream buffers. Slow-reader capacity
 and backpressure still need measurement before raising them. The caps bound
@@ -684,7 +687,10 @@ The cache uses team, run and execution as its key, evicts the least recently use
 Each cache belongs to one regional client.
 
 Active entries refresh on the first request after 19–21 seconds, or earlier when
-needed to leave two lookup budgets before the cache's local expiry cutoff.
+needed to leave two lookup budgets before the cache's local expiry cutoff, but never
+sooner than one second after the lookup that filled them. A margin larger than the
+cache's own lifetime is capped, so `lookup_timeout_seconds=14` still serves reads from
+cache instead of refreshing on every request.
 That request waits for the lookup; other requests can use the still-valid entry.
 An unavailable registry leaves the current lease usable and schedules the next refresh attempt at least one second later.
 That retry delay survives lease expiry; requests then return unavailable until the retry is due.

@@ -123,6 +123,43 @@ func TestCacheRefreshLeavesTimeForSequentialLookups(t *testing.T) {
 	})
 }
 
+func TestCacheRefreshMarginBeyondLifetimeKeepsEntry(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		calls := 0
+		cache, err := NewCache(CacheConfig{
+			Lookup: func(_ context.Context, key identity.LookupRequest) (identity.Registration, error) {
+				calls++
+				return registrationFor(key, time.Now().Add(leaseDuration)), nil
+			},
+			MaxEntries: 1, MaxConcurrentLookups: 1,
+			// The margin a 14-second lookup timeout produces; larger than the cache's
+			// own 27-second lifetime.
+			RefreshBeforeExpiry: 28 * time.Second,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := cache.Lookup(t.Context(), testLookup); err != nil {
+			t.Fatal(err)
+		}
+		for range 100 {
+			if _, err := cache.Lookup(t.Context(), testLookup); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if calls != 1 {
+			t.Fatalf("sequential reads made %d registry lookups; want one", calls)
+		}
+		time.Sleep(refreshFloor + time.Second)
+		if _, err := cache.Lookup(t.Context(), testLookup); err != nil {
+			t.Fatal(err)
+		}
+		if calls != 2 {
+			t.Fatalf("reads after the refresh floor = %d lookups; want two", calls)
+		}
+	})
+}
+
 func TestCacheRefreshRevocation(t *testing.T) {
 	for _, cancelRefresh := range []bool{false, true} {
 		t.Run(fmt.Sprint(cancelRefresh), func(t *testing.T) {

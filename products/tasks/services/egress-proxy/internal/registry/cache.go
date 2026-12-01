@@ -15,6 +15,13 @@ import (
 const (
 	leaseDuration = 30 * time.Second
 	clockMargin   = 3 * time.Second
+	// refreshFloor is the shortest time a successful entry stays cached before the next
+	// lookup, even when the configured margin schedules the refresh in the past.
+	refreshFloor = time.Second
+	// maxRefreshBeforeExpiry is the longest margin that still leaves refreshFloor of use
+	// from an entry. A margin above it comes from a large lookup timeout and would
+	// otherwise make every sequential request refresh.
+	maxRefreshBeforeExpiry = leaseDuration - clockMargin - refreshFloor
 )
 
 type CacheConfig struct {
@@ -59,10 +66,12 @@ func NewCache(config CacheConfig) (*Cache, error) {
 	if config.Lookup == nil || config.MaxEntries <= 0 || config.MaxConcurrentLookups <= 0 || config.RefreshBeforeExpiry < 0 {
 		return nil, errors.New("invalid registry cache configuration")
 	}
+	// A margin beyond the cache's own lifetime cannot shorten the wait below refreshFloor.
+	refreshBeforeExpiry := min(config.RefreshBeforeExpiry, maxRefreshBeforeExpiry)
 	started := time.Now()
 	return &Cache{
 		lookup: config.Lookup, maxEntries: config.MaxEntries, maxPending: config.MaxConcurrentLookups,
-		refreshBeforeExpiry: config.RefreshBeforeExpiry,
+		refreshBeforeExpiry: refreshBeforeExpiry,
 		started:             started,
 		clock: func() clockReading {
 			now := time.Now()
@@ -148,6 +157,17 @@ func (c *Cache) refresh(ctx context.Context, key identity.LookupRequest, previou
 		entry.refreshAt = started.elapsed + refreshDelay()
 		if c.refreshBeforeExpiry > 0 {
 			entry.refreshAt = min(entry.refreshAt, entry.deadline-c.refreshBeforeExpiry)
+		}
+		// A short lease, or a margin that consumes it, can leave the refresh due before
+		// the lookup that just succeeded; a lookup that returns the same lease gains
+		// nothing from running again straight away. Hold the fresh entry for refreshFloor
+		// instead of refreshing on every sequential request.
+		floor := min(started.elapsed+refreshFloor, entry.deadline)
+		if previous.registration.LeaseExpiresAt.Equal(registration.LeaseExpiresAt) {
+			floor = min(finished.elapsed+refreshFloor, entry.deadline)
+		}
+		if entry.refreshAt < floor {
+			entry.refreshAt = floor
 		}
 		if registration.Revoked || remaining <= 0 || !entry.valid(finished) {
 			err = identity.ErrUnauthorized
