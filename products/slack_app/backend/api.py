@@ -135,7 +135,10 @@ from products.slack_app.backend.services import (
     turn_feedback,
 )
 from products.slack_app.backend.services.channel_metadata import schedule_channel_metadata_refresh
-from products.slack_app.backend.services.channel_settings import resolve_channel_untagged_question_mode
+from products.slack_app.backend.services.channel_settings import (
+    may_answer_untagged_question,
+    resolve_channel_untagged_question_mode,
+)
 from products.slack_app.backend.services.commands import SLASH_COMMAND_PREFIX, mention_command_redirect
 from products.slack_app.backend.services.integration_resolver import (
     ResolutionResult,
@@ -172,7 +175,6 @@ from products.slack_app.backend.services.slack_scopes import REQUIRED_SLACK_SCOP
 from products.slack_app.backend.services.slack_settings import (
     resolve_channel_welcome_mode,
     resolve_untagged_followup_mode,
-    resolve_untagged_question_mode,
     set_untagged_question_mode,
 )
 from products.slack_app.backend.services.slack_user_info import (
@@ -2701,8 +2703,8 @@ def _route_untagged_question(
     if _us_should_handle_instead(slack_team_id, [SLACK_INTEGRATION_KIND], can_defer, incoming_host):
         return _proxy_event_and_return_route(request, other_domain, {ALREADY_EMITTED_HEADER: "1"})
 
-    # One indexed read, ahead of user resolution, which can call Slack's users.info for every author.
-    if resolve_untagged_question_mode(slack_team_id, slack_user_id) == UntaggedFollowupMode.NEVER:
+    # Indexed reads, ahead of user resolution, which can call Slack's users.info for every author.
+    if not may_answer_untagged_question(slack_team_id, slack_user_id, channel):
         return ROUTE_HANDLED_LOCALLY
 
     resolution = resolve_user_for_workspace(

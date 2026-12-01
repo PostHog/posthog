@@ -15,13 +15,17 @@ from github import (
     _normalize_reviews_for_prompt,
     _reaction_emoji,
     _trusted_reactor_predicate,
+    default_branch_generated_paths,
     ensure_commits,
     git_touched_paths,
     is_bot_author,
+    linguist_generated_paths,
     parse_provenance_trailers,
     write_pr_diff,
 )
 from policy import DenyException
+
+ALL_PATHS = ("gen/api.ts", "gen/deep/types.ts", "rpc/svc.pb.go", "src/app.py")
 
 
 def test_normalize_reviews_marks_current_head_and_preserves_stale_reviews() -> None:
@@ -225,6 +229,64 @@ def test_shallow_checkout_diffs_from_the_given_merge_base(tmp_path: Path) -> Non
     full_diff = write_pr_diff(base_tip, head, origin)
     shallow_diff = write_pr_diff(base_tip, head, shallow, merge_base)
     assert shallow_diff.read_text() == full_diff.read_text()
+
+
+@pytest.mark.parametrize(
+    "gitattributes, expected",
+    [
+        pytest.param("gen/** linguist-generated\n", {"gen/api.ts", "gen/deep/types.ts"}, id="directory-glob"),
+        pytest.param("*.pb.go linguist-generated=true\n", {"rpc/svc.pb.go"}, id="value-true"),
+        pytest.param("gen/** linguist-generated=false\n", set(), id="value-false"),
+        pytest.param(
+            "* linguist-generated\nsrc/app.py -linguist-generated\n",
+            set(ALL_PATHS) - {"src/app.py"},
+            id="unset-wins-later",
+        ),
+        pytest.param("api.ts linguist-generated\n", {"gen/api.ts"}, id="bare-name-matches-any-depth"),
+        # A symlinked .gitattributes on GitHub reads as its link text, which names no attribute.
+        pytest.param("../shared/gitattributes", set(), id="symlink-link-text"),
+        pytest.param("", set(), id="absent"),
+    ],
+)
+def test_linguist_generated_paths_follow_git_pattern_rules(gitattributes: str, expected: set[str]) -> None:
+    assert linguist_generated_paths(list(ALL_PATHS), gitattributes) == expected
+
+
+def test_linguist_generated_paths_ignore_the_callers_git_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    attributes = tmp_path / "global-attributes"
+    attributes.write_text("* linguist-generated\n")
+    config = tmp_path / "gitconfig"
+    config.write_text(f"[core]\n    attributesFile = {attributes}\n")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(config))
+
+    assert linguist_generated_paths(["src/app.py"], "gen/** linguist-generated\n") == frozenset()
+
+
+def test_cli_generated_paths_come_from_the_default_branch_gitattributes(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    _git(tmp_path, "init", "--quiet", "-b", "main", str(repo))
+    _git(repo, "config", "user.name", "t")
+    _git(repo, "config", "user.email", "t@example.com")
+    (repo / ".gitattributes").write_text("gen.ts linguist-generated\n")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "--quiet", "-m", "root")
+    _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    # An unmerged lower layer of a stack is the upper layer's merge base, and its author controls it.
+    _git(repo, "checkout", "--quiet", "-b", "parent")
+    (repo / ".gitattributes").write_text("gen.ts linguist-generated\nown.ts linguist-generated\n")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "--quiet", "-m", "parent marks the upper layer's file generated")
+    _git(repo, "checkout", "--quiet", "-b", "upper")
+    (repo / "own.ts").write_text("hand-written\n")
+    (repo / "gen.ts").write_text("regenerated\n")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "--quiet", "-m", "upper layer")
+    paths = ["gen.ts", "own.ts"]
+
+    assert default_branch_generated_paths(paths, "main", repo) == {"gen.ts"}
+    assert default_branch_generated_paths(paths, "missing", repo) == frozenset()
 
 
 @pytest.mark.parametrize(

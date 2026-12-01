@@ -5846,6 +5846,25 @@ export const PropertyDefinitionTypeNameEnumApi = {
     Session: 'session',
 } as const
 
+export interface QueryUsageDayApi {
+    /** Day in the project's timezone. */
+    date: string
+    /** Query executions on this day. */
+    count: number
+}
+
+export interface QueryUsageApi {
+    /** Query executions that referenced this definition in the last 30 days, including cached insight views. The window starts at midnight 29 days ago in the project's timezone and includes today. */
+    total: number
+    /**
+     * Query executions in the 30 days before that window, up to the same time of day as now. Null on list responses, and when usage tracking did not cover that whole period.
+     * @nullable
+     */
+    previous_total: number | null
+    /** Query executions per day for the last 30 days, oldest first. The last day is today and is still in progress. */
+    daily: QueryUsageDayApi[]
+}
+
 /**
  * Serializer mixin that handles tags for objects.
  */
@@ -5877,6 +5896,13 @@ export interface EnterprisePropertyDefinitionApi {
      * @nullable
      */
     readonly group_type_index: number | null
+    /** How often queries used this definition in the last 30 days. Only computed when the request passes `include=query_usage`, and null when it doesn't or when the counts could not be loaded in time. */
+    readonly query_usage: QueryUsageApi | null
+    /**
+     * Up to three values recently seen for this event property, in sort order. Only computed on the list when the request passes `include=example_values`. Null when it doesn't, for other property types, for hidden or restricted properties, for users without access to query results, and when the values could not be loaded in time.
+     * @nullable
+     */
+    readonly example_values: readonly string[] | null
 }
 
 export interface PaginatedEnterprisePropertyDefinitionListApi {
@@ -5919,6 +5945,13 @@ export interface PatchedEnterprisePropertyDefinitionApi {
      * @nullable
      */
     readonly group_type_index?: number | null
+    /** How often queries used this definition in the last 30 days. Only computed when the request passes `include=query_usage`, and null when it doesn't or when the counts could not be loaded in time. */
+    readonly query_usage?: QueryUsageApi | null
+    /**
+     * Up to three values recently seen for this event property, in sort order. Only computed on the list when the request passes `include=example_values`. Null when it doesn't, for other property types, for hidden or restricted properties, for users without access to query results, and when the values could not be loaded in time.
+     * @nullable
+     */
+    readonly example_values?: readonly string[] | null
 }
 
 /**
@@ -6660,10 +6693,10 @@ export interface LeakedKeyReportApi {
 }
 
 /**
- * * `personal_api_key` - Personal Api Key
- * * `project_secret_api_key` - Project Secret Api Key
- * * `oauth_access_token` - Oauth Access Token
- * * `oauth_refresh_token` - Oauth Refresh Token
+ * * `personal_api_key` - Personal API key
+ * * `project_secret_api_key` - Project secret API key
+ * * `oauth_access_token` - OAuth access token
+ * * `oauth_refresh_token` - OAuth refresh token
  */
 export type LeakedKeyTypeEnumApi = (typeof LeakedKeyTypeEnumApi)[keyof typeof LeakedKeyTypeEnumApi]
 
@@ -6679,10 +6712,10 @@ export interface LeakedKeyReportResponseApi {
     found: boolean
     /** The type of key that was found and revoked, or null if no match was found. A legacy feature flags secure API key matches as project_secret_api_key through its migrated row (#63111).
      *
-     * * `personal_api_key` - Personal Api Key
-     * * `project_secret_api_key` - Project Secret Api Key
-     * * `oauth_access_token` - Oauth Access Token
-     * * `oauth_refresh_token` - Oauth Refresh Token */
+     * * `personal_api_key` - Personal API key
+     * * `project_secret_api_key` - Project secret API key
+     * * `oauth_access_token` - OAuth access token
+     * * `oauth_refresh_token` - OAuth refresh token */
     type: LeakedKeyTypeEnumApi | null
 }
 
@@ -8138,6 +8171,10 @@ export type PropertyDefinitionsListParams = {
      */
     group_type_index?: number
     /**
+     * Extra data to compute for each definition. `query_usage` adds how often queries used the definition in the last 30 days. `example_values` adds up to three values seen recently, for event properties on the list. Pass values as repeated or comma-separated parameters.
+     */
+    include?: PropertyDefinitionsListIncludeItem[]
+    /**
      * Whether to return only (or excluding) feature flag properties ($feature/*). Flags are global, not per-event, so they can't be scoped by event_names/filter_by_event_names — pass is_feature_flag=true to list them all.
      * @nullable
      */
@@ -8157,6 +8194,14 @@ export type PropertyDefinitionsListParams = {
      */
     offset?: number
     /**
+     * Sort by query usage in the last 30 days. `-query_usage` puts the most queried properties first and `query_usage` puts unqueried ones first. Ties sort by name. Both also set `query_usage` on each result. Refused with a 400 when more than 250,000 properties have queries. Omit for the default order.
+     *
+     * * `-query_usage` - Most queried first
+     * * `query_usage` - Least queried first
+     * @minLength 1
+     */
+    ordering?: string
+    /**
      * Comma-separated list of properties to filter
      * @minLength 1
      */
@@ -8165,6 +8210,11 @@ export type PropertyDefinitionsListParams = {
      * Searches properties by name
      */
     search?: string
+    /**
+     * JSON-encoded list of tag names, at most 100 names of up to 255 characters each. Keeps properties that carry any of them.
+     * @minLength 1
+     */
+    tags?: string
     /**
      * What property definitions to return
      *
@@ -8182,6 +8232,14 @@ export type PropertyDefinitionsListParams = {
     verified?: boolean | null
 }
 
+export type PropertyDefinitionsListIncludeItem =
+    (typeof PropertyDefinitionsListIncludeItem)[keyof typeof PropertyDefinitionsListIncludeItem]
+
+export const PropertyDefinitionsListIncludeItem = {
+    ExampleValues: 'example_values',
+    QueryUsage: 'query_usage',
+} as const
+
 export type PropertyDefinitionsListType = (typeof PropertyDefinitionsListType)[keyof typeof PropertyDefinitionsListType]
 
 export const PropertyDefinitionsListType = {
@@ -8189,6 +8247,20 @@ export const PropertyDefinitionsListType = {
     Person: 'person',
     Group: 'group',
     Session: 'session',
+} as const
+
+export type PropertyDefinitionsRetrieveParams = {
+    /**
+     * Extra data to compute for each definition. `query_usage` adds how often queries used the definition in the last 30 days. Pass values as repeated or comma-separated parameters.
+     */
+    include?: PropertyDefinitionsRetrieveIncludeItem[]
+}
+
+export type PropertyDefinitionsRetrieveIncludeItem =
+    (typeof PropertyDefinitionsRetrieveIncludeItem)[keyof typeof PropertyDefinitionsRetrieveIncludeItem]
+
+export const PropertyDefinitionsRetrieveIncludeItem = {
+    QueryUsage: 'query_usage',
 } as const
 
 export type TagDefinitionsListParams = {

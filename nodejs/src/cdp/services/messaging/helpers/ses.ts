@@ -17,7 +17,7 @@ import {
     TRACKING_CODE_HEADER_NAME,
     trackingCodeFormatCounter,
 } from './tracking-code'
-import { sentTransactionalEmailIdentity } from './transactional-email-identity'
+import { sentCallerEmailTags, sentTransactionalEmailIdentity } from './transactional-email-identity'
 
 // Below the default, so a batch records well within the 30s heartbeat health check.
 export const SES_NOTIFICATIONS_PER_BATCH = 200
@@ -106,11 +106,22 @@ export const SES_LINK_INDEX_TAG = 'phl'
 // reset token, so its events keep no subject and only each clicked link's origin. `$link_index` still
 // tells the links apart.
 export const SES_SENSITIVE_TAG = 'ph_sensitive'
+export const SES_MESSAGE_ID_TAG = 'ph_msg'
 
 // SES message tag set at send time on transactional emails, the only emails whose status is recorded,
 // and echoed back on every event for that message. SES allows only ASCII letters, digits, underscores
 // and dashes in a tag, so the value is 'true' as for SES_SENSITIVE_TAG.
 export const SES_EMAIL_STATUS_TAG = 'ph_email_status'
+
+export type SesSentMessage = {
+    teamId: string
+    functionId?: string
+    actionId: string
+    messageTag: string
+    sesMessageId: string
+}
+
+const SENT_MESSAGE_EVENT_TYPES = new Set<SesEventRecord['eventType']>(['Send', 'Delivery', 'Bounce'])
 
 const isTransactionalMail = (mail: { tags?: Record<string, string[]> }): boolean =>
     mail.tags?.[SES_EMAIL_STATUS_TAG]?.[0] === 'true'
@@ -572,6 +583,7 @@ export class SesWebhookHandler extends SnsEnvelopeVerifier {
         }[]
         // Status changes of transactional emails, for the email_status table.
         emailStatusUpdates?: SesEmailStatusUpdate[]
+        sentMessages?: SesSentMessage[]
     }> {
         // Payloads carry recipients and clicked links, including reset links from sensitive emails,
         // so the logs keep identifiers only.
@@ -634,6 +646,7 @@ export class SesWebhookHandler extends SnsEnvelopeVerifier {
         // affects every team, so it only takes events from a configured topic.
         const fromTrustedTopic = verdict.fromEnvelope && this.allowedTopicArns.size > 0
         const emailStatusUpdates: SesEmailStatusUpdate[] = []
+        const sentMessages: SesSentMessage[] = []
 
         for (const rec of records) {
             logger.info('[SesWebhookHandler] processing record', {
@@ -679,7 +692,11 @@ export class SesWebhookHandler extends SnsEnvelopeVerifier {
                     $email_message_id: rec.mail.messageId,
                     ...(isSensitive ? {} : { $email_subject: rec.mail.commonHeaders?.subject }),
                     ...(isTransactionalMail(rec.mail)
-                        ? { $email_transactional: true, ...sentTransactionalEmailIdentity(rec.mail.tags) }
+                        ? {
+                              $email_transactional: true,
+                              ...sentTransactionalEmailIdentity(rec.mail.tags),
+                              ...sentCallerEmailTags(rec.mail.tags),
+                          }
                         : {}),
                 }
 
@@ -804,6 +821,17 @@ export class SesWebhookHandler extends SnsEnvelopeVerifier {
             // able to perturb production suppression state by targeting a bad recipient.
             const suppressionAllowed = teamId && codeIsTrusted && !isTest
 
+            const messageTag = rec.mail.tags?.[SES_MESSAGE_ID_TAG]?.[0]
+            if (
+                suppressionAllowed &&
+                fromTrustedTopic &&
+                messageTag &&
+                actionId &&
+                SENT_MESSAGE_EVENT_TYPES.has(rec.eventType)
+            ) {
+                sentMessages.push({ teamId, functionId, actionId, messageTag, sesMessageId: rec.mail.messageId })
+            }
+
             // Record permanent bounces in the suppression list so future sends to the address are
             // blocked. The SMTP diagnostic is threaded through for operator visibility on the row.
             if (suppressionAllowed && rec.eventType === 'Bounce' && rec.bounce.bounceType === 'Permanent') {
@@ -908,6 +936,7 @@ export class SesWebhookHandler extends SnsEnvelopeVerifier {
             complainedRecipients,
             deliveredRecipients,
             emailStatusUpdates,
+            sentMessages,
         }
     }
 }
