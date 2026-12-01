@@ -1,5 +1,5 @@
 // A copy of snippetFunctions, DEFAULT_SNIPPET_METHODS and SDK_DEFAULTS_DATE from docs/onboarding/product-analytics/_snippets,
-// because the MCP image does not include docs/. tests/unit/get-started-card.test.ts fails when the copies differ.
+// because the MCP image does not include docs/. tests/unit/js-snippet.test.ts fails when the copies differ.
 const SNIPPET_METHODS =
     'init capture register register_once register_for_session unregister opt_out_capturing has_opted_out_capturing opt_in_capturing reset isFeatureEnabled getFeatureFlag getFeatureFlagPayload reloadFeatureFlags group identify setPersonProperties setPersonPropertiesForFlags resetPersonPropertiesForFlags setGroupPropertiesForFlags resetGroupPropertiesForFlags resetGroups onFeatureFlags addFeatureFlagsHandler onSessionId getSurveys getActiveMatchingSurveys renderSurvey canRenderSurvey getNextSurveyStep'
 

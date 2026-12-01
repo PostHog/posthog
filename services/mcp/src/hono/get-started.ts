@@ -9,6 +9,7 @@ import { buildMCPAnalyticsGroups } from '@/lib/posthog/analytics'
 import type { FlagValue } from '@/lib/posthog/flags'
 import { MCP_SCOPE_PRESET, resolveScopePreset } from '@/lib/scope-preset'
 import { formatPrompt } from '@/lib/utils'
+import { withUiApp } from '@/resources/ui-apps'
 import { GET_STARTED_RESOURCE_URI } from '@/resources/ui-apps.generated'
 import BY_HAND from '@/templates/get-started/by-hand.md'
 import CHAT_STEPS from '@/templates/get-started/chat.md'
@@ -22,13 +23,12 @@ import {
     POSTHOG_FORMATTED_RESULTS_OVERRIDE_KEY,
     type ZodObjectAny,
 } from '@/tools/types'
-import type { GetStartedCardData } from '@/ui-apps/apps/get-started-card'
+import { GET_STARTED_TOOL_NAME, type GetStartedCardData } from '@/ui-apps/apps/get-started-card'
 
 import { getEffectiveMCPClientIdentity } from './mcp-context'
 import type { ResolvedState } from './request-state-resolver'
 import { toMcpInputSchema } from './tool-catalog'
 
-export const GET_STARTED_TOOL_NAME = 'get-started'
 export const MCP_GET_STARTED_FLAG = 'mcp-get-started-tool'
 export const GET_STARTED_TOOL_DESCRIPTION = TOOL_DESCRIPTION.trim()
 
@@ -154,12 +154,16 @@ export function buildGetStartedToolEntry(state: Pick<ResolvedState, 'getStarted'
     }
 }
 
-export function createGetStartedTool(state: ResolvedState): {
+type GetStartedCardResult = GetStartedCardData & { [POSTHOG_FORMATTED_RESULTS_OVERRIDE_KEY]: string }
+
+interface GetStartedToolDefinition {
     name: string
     schema: ZodObjectAny
-    handler: (context: Context) => Promise<unknown>
+    handler: (context: Context) => Promise<string | GetStartedCardResult>
     _meta?: { ui: { resourceUri: string } }
-} {
+}
+
+export function createGetStartedTool(state: ResolvedState): GetStartedToolDefinition {
     if (!showsCard(state)) {
         return {
             name: GET_STARTED_TOOL_NAME,
@@ -167,12 +171,11 @@ export function createGetStartedTool(state: ResolvedState): {
             handler: async (context) => getStartedText(context, state, await readProject(context)),
         }
     }
-    return {
+    return withUiApp<GetStartedToolDefinition>('get-started', {
         name: GET_STARTED_TOOL_NAME,
         schema: GET_STARTED_SCHEMA,
         handler: (context) => getStartedCard(context, state),
-        _meta: { ui: { resourceUri: GET_STARTED_RESOURCE_URI } },
-    }
+    })
 }
 
 async function readProject(context: Context): Promise<CachedProject> {
@@ -188,7 +191,7 @@ async function readProject(context: Context): Promise<CachedProject> {
 }
 
 // The text goes to the model, and to the user on a client that cannot show the card.
-async function getStartedCard(context: Context, state: ResolvedState): Promise<Record<string, unknown>> {
+async function getStartedCard(context: Context, state: ResolvedState): Promise<GetStartedCardResult> {
     const project = await readProject(context)
     const projectId = String(project.id)
     const { mcpVendorClient } = getEffectiveMCPClientIdentity(state.requestContext, state.sessionContext)
@@ -196,8 +199,9 @@ async function getStartedCard(context: Context, state: ResolvedState): Promise<R
         project_id: project.id,
         project_name: project.name ?? '',
         has_events: project.ingested_event,
+        issued_at: new Date().toISOString(),
         shell_access: vendorShellAccess(mcpVendorClient),
-        hog_prompt: `Set up PostHog in this app.\n\n${hogSteps(project)}`,
+        hog_prompt: `Set up PostHog in this app.\n\n${codingAgentSteps(context, project)}`,
         github_connect_url: await cardGitHubConnectUrl(context, state, projectId),
         snippet: buildJsSnippet({ projectToken: project.api_token, apiHost: project.api_host }),
         _posthogUrl: settingsUrl(context, projectId),

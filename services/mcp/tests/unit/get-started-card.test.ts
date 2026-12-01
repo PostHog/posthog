@@ -1,11 +1,8 @@
-import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 
-import { buildJsSnippet } from '@/lib/js-snippet'
-import { cardActions } from '@/ui-apps/apps/get-started-card'
+import { cardActions, checksFirstEvent, checkStep, FIRST_EVENT_CHECK_LIMIT_MS } from '@/ui-apps/apps/get-started-card'
 
-// Imported at run time, because this package's compiler options reject the docs files.
-const DOCS_SNIPPETS = new URL('../../../../docs/onboarding/product-analytics/_snippets/', import.meta.url)
+const ISSUED_AT = '2026-12-01T12:00:00.000Z'
 
 describe('get-started card', () => {
     it.each([
@@ -25,28 +22,77 @@ describe('get-started card', () => {
         }
     )
 
-    it('builds the same snippet as the docs onboarding builder', async () => {
-        const { buildJsHtmlSnippet, DEFAULT_SNIPPET_METHODS } = await import(
-            /* @vite-ignore */ fileURLToPath(new URL('js-snippet-builder.ts', DOCS_SNIPPETS))
+    it.each([
+        {
+            card: 'a card without events, a minute after the server built it',
+            hasEvents: false,
+            ageMs: 60_000,
+            expected: true,
+        },
+        {
+            card: 'a card without events, past the check window',
+            hasEvents: false,
+            ageMs: FIRST_EVENT_CHECK_LIMIT_MS,
+            expected: false,
+        },
+        { card: 'a card that already shows the first event', hasEvents: true, ageMs: 60_000, expected: false },
+    ])('checks for the first event on $card: $expected', ({ hasEvents, ageMs, expected }) => {
+        expect(checksFirstEvent({ has_events: hasEvents, issued_at: ISSUED_AT }, Date.parse(ISSUED_AT) + ageMs)).toBe(
+            expected
         )
-        const { SDK_DEFAULTS_DATE } = await import(
-            /* @vite-ignore */ fileURLToPath(new URL('sdkDefaults.ts', DOCS_SNIPPETS))
-        )
+    })
 
-        expect(buildJsSnippet({ projectToken: 'phc_example', apiHost: 'https://us.i.posthog.com' })).toBe(
-            buildJsHtmlSnippet({
-                projectToken: 'phc_example',
-                methods: DEFAULT_SNIPPET_METHODS,
-                options: {
-                    api_host: { content: 'https://us.i.posthog.com', enabled: true },
-                    defaults: { content: SDK_DEFAULTS_DATE, enabled: true },
-                    person_profiles: {
-                        content: 'identified_only',
-                        comment: "or 'always' to create profiles for anonymous users as well",
-                        enabled: true,
-                    },
-                },
-            })
-        )
+    it.each([
+        {
+            answer: 'a first call that fails',
+            input: 'failed',
+            answered: false,
+            failures: 0,
+            expected: { state: 'stopped', reason: 'unsupported' },
+        },
+        {
+            answer: 'a later call that fails',
+            input: 'failed',
+            answered: true,
+            failures: 0,
+            expected: { state: 'checking', failures: 1 },
+        },
+        {
+            answer: 'a third failure in a row',
+            input: 'failed',
+            answered: true,
+            failures: 2,
+            expected: { state: 'stopped', reason: 'errors' },
+        },
+        {
+            answer: 'an error result',
+            input: { card: null, isError: true },
+            answered: true,
+            failures: 0,
+            expected: { state: 'checking', failures: 1 },
+        },
+        {
+            answer: 'the same project, still without events',
+            input: { card: { project_id: 7, has_events: false } },
+            answered: true,
+            failures: 2,
+            expected: { state: 'checking', failures: 0 },
+        },
+        {
+            answer: 'the same project with its first event',
+            input: { card: { project_id: 7, has_events: true } },
+            answered: false,
+            failures: 0,
+            expected: { state: 'received' },
+        },
+        {
+            answer: 'another project that has events',
+            input: { card: { project_id: 8, has_events: true } },
+            answered: true,
+            failures: 0,
+            expected: { state: 'stopped', reason: 'other_project' },
+        },
+    ] as const)('steps on $answer', ({ input, answered, failures, expected }) => {
+        expect(checkStep(input, { answered, failures, projectId: 7 })).toEqual(expected)
     })
 })

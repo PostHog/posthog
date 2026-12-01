@@ -18,6 +18,7 @@ import {
     MCP_SERVED_SKILLS_LIST_FLAG,
     MCP_TIME_SERIES_CHARTS_FLAG,
 } from '@/hono/constants'
+import type { GetStartedVariant } from '@/hono/get-started'
 import { InstructionsBuilder } from '@/hono/instructions'
 import type { ResolvedState } from '@/hono/request-state-resolver'
 import { ToolCatalog, toMcpInputSchema } from '@/hono/tool-catalog'
@@ -34,7 +35,6 @@ import { makeSkillFile, SkillCatalog } from '@/skills/skill-catalog'
 import { GENERATED_TOOL_MAP } from '@/tools/generated'
 import { getToolDefinition } from '@/tools/toolDefinitions'
 import { POSTHOG_FORMATTED_RESULTS_OVERRIDE_KEY, type State } from '@/tools/types'
-import { readHasEvents } from '@/ui-apps/apps/get-started-card'
 import { APP_DATA_META_KEY } from '@/ui-apps/types'
 
 import { makeToolExecutorState, mockApi } from '../shared/test-utils'
@@ -1084,16 +1084,17 @@ describe('ToolExecutor', () => {
 
         function getStartedState(options: {
             vendorClient: string
-            variant: 'control' | 'text' | 'card'
+            variant: GetStartedVariant
             sessionVendorClient?: string
             tools?: { name: string }[]
             apiHost?: string
             projectName?: string
             ingestedEvent?: boolean
             ingestedEventWithinAMinute?: boolean
+            rendersApps?: boolean
         }): ResolvedState {
             const base = makeToolExecutorState([])
-            return makeToolExecutorState(options.tools ?? [{ name: 'wizard-install-start' }], {
+            const state = makeToolExecutorState(options.tools ?? [{ name: 'wizard-install-start' }], {
                 useSingleExec: true,
                 getStarted: { variant: options.variant, awaitingFirstEvent: !options.ingestedEvent },
                 requestContext: { ...base.requestContext, mcpVendorClient: options.vendorClient },
@@ -1119,6 +1120,11 @@ describe('ToolExecutor', () => {
                     },
                 } as any,
             })
+            if (options.rendersApps) {
+                state.renderUiEnabled = true
+                vi.mocked(state.clientProfile.prefersFormattedText).mockReturnValue(true)
+            }
+            return state
         }
 
         it.each([
@@ -1227,7 +1233,8 @@ describe('ToolExecutor', () => {
                 expect({
                     includes: includes.filter((fact) => !text.includes(fact)),
                     excludes: excludes.filter((fact) => text.includes(fact)),
-                }).toEqual({ includes: [], excludes: [] })
+                    appData: result.structuredContent ?? result._meta?.[APP_DATA_META_KEY],
+                }).toEqual({ includes: [], excludes: [], appData: undefined })
             }
         )
 
@@ -1235,27 +1242,48 @@ describe('ToolExecutor', () => {
             { project: 'a project with no events', ingestedEvent: false },
             { project: 'a project that received its first event', ingestedEvent: true },
         ])(
-            'answers the card arm on $project with the text steps and the data the card reads',
+            'answers the card arm on $project with the text arm steps and the card data in app-only metadata',
             async ({ ingestedEvent }) => {
-                const state = getStartedState({ vendorClient: 'ClaudeAI', variant: 'card', ingestedEvent })
+                const cardArm = getStartedState({
+                    vendorClient: 'ClaudeAI',
+                    variant: 'card',
+                    ingestedEvent,
+                    rendersApps: true,
+                })
+                const textArm = getStartedState({
+                    vendorClient: 'ClaudeAI',
+                    variant: 'text',
+                    ingestedEvent,
+                    rendersApps: true,
+                })
 
-                const result = (await executor.handleToolCall({ name: 'get-started', arguments: {} }, state)) as any
-                const card = result._meta?.[APP_DATA_META_KEY] ?? result.structuredContent
+                const result = (await executor.handleToolCall({ name: 'get-started', arguments: {} }, cardArm)) as any
+                const textArmResult = (await executor.handleToolCall(
+                    { name: 'get-started', arguments: {} },
+                    textArm
+                )) as any
+                const card = result._meta?.[APP_DATA_META_KEY]
 
                 expect({
-                    textMatchesTextArm: result.content[0].text.includes(
-                        ingestedEvent ? 'received its first event' : githubConnectUrl
-                    ),
-                    hasEvents: readHasEvents(result),
-                    shellAccess: card.shell_access,
-                    githubConnectUrl: card.github_connect_url,
-                    snippetHasToken: card.snippet.includes("posthog.init('phc_example', {"),
-                    snippetHasHost: card.snippet.includes("api_host: 'https://us.i.posthog.com'"),
+                    text: result.content[0].text,
+                    structuredContent: result.structuredContent,
+                    hasEvents: card?.has_events,
+                    issuedAtIsDate: !Number.isNaN(Date.parse(card?.issued_at)),
+                    shellAccess: card?.shell_access,
+                    githubConnectUrl: card?.github_connect_url,
+                    hogPromptHasSteps: card?.hog_prompt.includes(hogSteps),
+                    hogPromptHasFallback: card?.hog_prompt.includes('If hog cannot be installed'),
+                    snippetHasToken: card?.snippet.includes("posthog.init('phc_example', {"),
+                    snippetHasHost: card?.snippet.includes("api_host: 'https://us.i.posthog.com'"),
                 }).toEqual({
-                    textMatchesTextArm: true,
+                    text: textArmResult.content[0].text,
+                    structuredContent: undefined,
                     hasEvents: ingestedEvent,
+                    issuedAtIsDate: true,
                     shellAccess: 'no',
                     githubConnectUrl,
+                    hogPromptHasSteps: true,
+                    hogPromptHasFallback: true,
                     snippetHasToken: true,
                     snippetHasHost: true,
                 })
