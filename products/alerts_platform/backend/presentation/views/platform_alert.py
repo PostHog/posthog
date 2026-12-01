@@ -722,11 +722,17 @@ class PlatformAlertConfigurationViewSet(TeamAndOrgViewSetMixin, viewsets.Generic
     def _source_kinds_with(
         self, access_level: Literal["viewer", "editor"], scope_action: Literal["read", "write"]
     ) -> list[str]:
+        # The `object_access` hook of a kind gates each read of its alerts. The source's own alert API needs no
+        # access to the whole resource and no scope beyond `alert:read`, which this viewset already requires.
+        gated_per_object = {kind.value for kind, spec in editable_source_configs().items() if spec.object_access}
         return [
             source_kind
             for source_kind, resource in SOURCE_KIND_RESOURCE.items()
             if source_kind in self.open_source_kinds
-            and resource_permitted(self.request, self.user_access_control, resource, access_level, scope_action)
+            and (
+                (scope_action == "read" and source_kind in gated_per_object)
+                or resource_permitted(self.request, self.user_access_control, resource, access_level, scope_action)
+            )
         ]
 
     def _readable_source_kinds(self) -> list[str]:

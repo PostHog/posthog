@@ -575,23 +575,50 @@ class TestPlatformOwnedInsightAlert(ClickhouseTestMixin, APIBaseTest):
         expected = status.HTTP_200_OK if shown else status.HTTP_404_NOT_FOUND
         assert (retrieved.status_code, events.status_code) == (expected, expected), retrieved.json()
 
-    @parameterized.expand([("member_who_can_view_the_insight", False), ("member_who_cannot_view_the_insight", True)])
+    @parameterized.expand(
+        [
+            ("member_who_can_view_the_insight", None, None, False, None, True),
+            ("member_who_cannot_view_the_insight", None, "none", False, None, False),
+            ("member_with_a_viewer_grant_on_the_insight_only", "none", "viewer", False, None, True),
+            ("creator_of_the_insight_without_insight_access", "none", None, True, None, True),
+            ("member_without_insight_access", "none", None, False, None, False),
+            ("key_with_only_the_alert_read_scope", None, None, False, ["alert:read"], True),
+        ]
+    )
     def test_the_platform_api_shows_an_insight_alert_only_to_a_reader_of_its_insight(
-        self, _name: str, insight_hidden: bool
+        self,
+        _name: str,
+        insights_access: str | None,
+        insight_access: str | None,
+        is_creator: bool,
+        key_scopes: list[str] | None,
+        shown: bool,
     ) -> None:
         url = self._platform_alerts_url()
-        if insight_hidden:
+        if insights_access is not None or insight_access is not None:
             self.organization.available_product_features = [
                 {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
             ]
             self.organization.save()
             self.organization_membership.level = OrganizationMembership.Level.MEMBER
             self.organization_membership.save()
+        if insights_access is not None:
+            AccessControl.objects.create(resource="insight", team=self.team, access_level=insights_access)
+        if insight_access is not None:
             AccessControl.objects.create(
-                resource="insight", resource_id=str(self.alert.insight_id), team=self.team, access_level="none"
+                resource="insight",
+                resource_id=str(self.alert.insight_id),
+                team=self.team,
+                access_level=insight_access,
+                organization_member=self.organization_membership if insight_access == "viewer" else None,
             )
+        if is_creator:
+            Insight.objects.filter(id=self.alert.insight_id).update(created_by=self.user)
+        if key_scopes is not None:
+            self.client.logout()
+            self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {self.create_personal_api_key_with_scopes(key_scopes)}")
 
-        self._assert_platform_reads(url, shown=not insight_hidden)
+        self._assert_platform_reads(url, shown=shown)
 
     @parameterized.expand(
         [
