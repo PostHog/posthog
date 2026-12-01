@@ -28,6 +28,7 @@ import {
     EXAMPLE_ENGINE_SETTINGS,
     EXAMPLE_SETUP_CONTEXT,
     EXAMPLE_PROMPTS,
+    EXAMPLE_FULL_CHECK,
     EXAMPLE_PROMPT_CHECKS,
     EXAMPLE_PROMPT_CITATIONS,
     EXAMPLE_PROMPT_VERSIONS,
@@ -129,6 +130,7 @@ const workspaceHandlers = ({
                 200,
                 { count: EXAMPLE_PROMPT_CHECKS.length, next: null, previous: null, results: EXAMPLE_PROMPT_CHECKS },
             ],
+            '/api/projects/:team_id/aeo_prompts/:id/checks/:check_id/': () => [200, EXAMPLE_FULL_CHECK],
         },
         post: {
             '/api/environments/:team_id/query/:query_kind/': queryResponse,
@@ -199,7 +201,7 @@ OverviewTab.parameters = { testOptions: { snapshotBrowsers: [] } }
 export const OverviewTabFiltered: StoryFn<typeof ContentAutopilot> = () => <WorkspaceTabStory tab="overview" />
 OverviewTabFiltered.decorators = OverviewTab.decorators
 OverviewTabFiltered.parameters = {
-    pageUrl: '/web/content-autopilot?date_from=-7d&engine=claude-web-search&topic=Product%20analytics',
+    pageUrl: '/web/ai-visibility?date_from=-7d&engine=claude-web-search&topic=Product%20analytics',
     testOptions: { snapshotBrowsers: [] },
 }
 
