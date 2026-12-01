@@ -240,6 +240,8 @@ class HighlightDetection:
 class SeasonalAction:
     kind: SeasonalActionKind
     prompt: str | None = None
+    path: str | None = None
+    button_text: str | None = None
 
 
 @dataclass(frozen=True)
