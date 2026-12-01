@@ -1672,7 +1672,7 @@ class TicketViewSet(TaggedItemViewSetMixin, TeamAndOrgViewSetMixin, AccessContro
         responses={200: TicketTagSerializer(many=True)},
     )
     @action(detail=False, methods=["get"], throttle_classes=[TicketTagsBurstThrottle, TicketTagsSustainedThrottle])
-    def tags(self, request, *args, **kwargs):
+    def tags(self, request: Request, *args: Any, **kwargs: Any) -> Response:
         """List the names of the tags on the team's tickets, in alphabetical order.
 
         A tag counts when at least one ticket the caller can see carries it. Tags used only on

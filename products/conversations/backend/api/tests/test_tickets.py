@@ -75,7 +75,7 @@ from products.conversations.backend.reply_dedupe import (
     reserve,
 )
 from products.conversations.backend.services.attachments import CONVERSATIONS_ATTACHMENT_MEDIA_PURPOSE
-from products.dashboards.backend.models.dashboard import Dashboard
+from products.dashboards.backend.facade.testing import create_dashboard
 
 from ee.clickhouse.materialized_columns.columns import get_bloom_filter_lower_index_name
 
@@ -1334,18 +1334,18 @@ class TestTicketTagsList(APIBaseTest):
             for i in range(2)
         ]
 
-    def _list(self, **params: str) -> dict:
-        response = self.client.get(f"/api/projects/{self.team.id}/conversations/tickets/tags/", params)
+    def _list(self, team: Team | None = None, **params: str) -> dict:
+        response = self.client.get(f"/api/projects/{(team or self.team).id}/conversations/tickets/tags/", params)
         assert response.status_code == status.HTTP_200_OK, response.json()
         return response.json()
 
-    def _tag(self, obj: Ticket | Dashboard, *names: str) -> None:
+    def _tag(self, ticket: Ticket, *names: str) -> None:
         for name in names:
-            tag, _ = Tag.objects.get_or_create(name=name, team_id=obj.team_id)
-            obj.tagged_items.create(tag=tag)
+            tag, _ = Tag.objects.get_or_create(name=name, team_id=ticket.team_id)
+            ticket.tagged_items.create(tag=tag)
 
-    def _names(self, **params: str) -> list[str]:
-        return [row["name"] for row in self._list(**params)["results"]]
+    def _names(self, team: Team | None = None, **params: str) -> list[str]:
+        return [row["name"] for row in self._list(team, **params)["results"]]
 
     def _new_ticket(self, team: Team) -> Ticket:
         return Ticket.objects.create_with_number(
@@ -1362,24 +1362,29 @@ class TestTicketTagsList(APIBaseTest):
 
         assert self._names() == ["billing", "feature-request", "urgent"]
 
-    @parameterized.expand(["dashboard", "other_team_ticket", "sibling_environment_ticket", "deleted_ticket"])
+    @parameterized.expand(["dashboard", "other_team_ticket", "deleted_ticket"])
     def test_leaves_out_tags_on_no_visible_ticket_of_this_team(self, case):
         self._tag(self.tickets[0], "billing")
         if case == "dashboard":
-            self._tag(Dashboard.objects.create(team=self.team, name="Weekly numbers"), "elsewhere")
+            create_dashboard(team_id=self.team.id, name="Weekly numbers", tags=["elsewhere"])
         elif case == "other_team_ticket":
             other_team = self.create_team_with_organization(organization=Organization.objects.create(name="Other"))
             self._tag(self._new_ticket(other_team), "elsewhere")
-        elif case == "sibling_environment_ticket":
-            environment = Team.objects.create(
-                organization=self.organization, project=self.project, parent_team=self.team
-            )
-            self._tag(self._new_ticket(environment), "elsewhere")
         else:
             self._tag(self.tickets[1], "elsewhere")
             Ticket.all_objects.filter(id=self.tickets[1].id).update(deleted_at=timezone.now())
 
         assert self._names() == ["billing"]
+
+    def test_each_environment_lists_only_its_own_tickets_tags(self):
+        # Both tags are stored on the project's root team, so the child environment's call
+        # finds its tag only because the tag lookup is rewritten to the root team.
+        environment = Team.objects.create(organization=self.organization, project=self.project, parent_team=self.team)
+        self._tag(self.tickets[0], "billing")
+        self._tag(self._new_ticket(environment), "elsewhere")
+
+        assert self._names() == ["billing"]
+        assert self._names(environment) == ["elsewhere"]
 
     def test_leaves_out_tags_only_on_tickets_the_caller_cannot_open(self):
         self.organization.available_product_features = [{"key": "access_control", "name": "Access control"}]
