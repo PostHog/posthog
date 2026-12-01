@@ -1,7 +1,6 @@
 import json
 import uuid
 import hashlib
-import functools
 import dataclasses
 from collections.abc import Collection, Iterable
 from contextlib import nullcontext
@@ -48,9 +47,10 @@ from posthog.settings import EE_AVAILABLE
 from posthog.taxonomy.definition_listing import (
     DEFINITION_LIST_STATEMENT_TIMEOUT_MS,
     DefinitionListTimedOut,
-    definition_list_select_column,
+    definition_list_select,
     definition_read_db_alias,
 )
+from posthog.taxonomy.definition_metadata_view import attach_metadata_users, with_metadata
 from posthog.taxonomy.definition_search import search_plan
 from posthog.taxonomy.property_examples import (
     EXAMPLE_VALUES_CONTEXT_KEY,
@@ -112,18 +112,13 @@ class PropertyDefinitionsTimedOut(DefinitionListTimedOut):
     default_detail = "Loading properties took too long. Try a narrower search, or try again in a moment."
 
 
-@functools.cache
-def property_definition_model(is_enterprise: bool) -> type[PropertyDefinition]:
-    """The model the list query runs through, which the enterprise extension replaces."""
-    if is_enterprise:
-        from ee.models.property_definition import EnterprisePropertyDefinition
-
-        return EnterprisePropertyDefinition
-    return PropertyDefinition
+# The name deployments put in READ_REPLICA_OPT_IN to send this list to the replica. It names the model the
+# list read before the metadata tables replaced it, so the opt-in already set keeps working.
+_LIST_REPLICA_OPT_IN = "EnterprisePropertyDefinition"
 
 
 def read_db_alias() -> str:
-    return definition_read_db_alias(property_definition_model(EE_AVAILABLE))
+    return definition_read_db_alias(PropertyDefinition, _LIST_REPLICA_OPT_IN if EE_AVAILABLE else None)
 
 
 class SeenTogetherQuerySerializer(serializers.Serializer):
@@ -939,18 +934,10 @@ class PropertyDefinitionViewSet(
 
             order_by_verified = False
             if EE_AVAILABLE:
-                enterprise_model = property_definition_model(EE_AVAILABLE)
-
-                # Prevent fetching deprecated `tags` field. Tags are separately fetched in TaggedItemSerializerMixin
                 property_definition_fields = ", ".join(
-                    [
-                        definition_list_select_column(f, PropertyDefinition, _METADATA_TABLE)
-                        for f in enterprise_model._meta.get_fields()
-                        if isinstance(f, Field) and f.column is not None and f.column not in ["deprecated_tags", "tags"]
-                    ]
+                    definition_list_select(PropertyDefinition, "property", _METADATA_TABLE)
                 )
-
-                queryset = enterprise_model.objects
+                queryset = PropertyDefinition.objects.db_manager(read_db_alias())
 
                 order_by_verified = True
 
@@ -1219,12 +1206,16 @@ class PropertyDefinitionViewSet(
         if not EE_AVAILABLE or self.action == "destroy":
             return non_enterprise_property
 
-        from ee.models.property_definition import EnterprisePropertyDefinition
-
         metadata = get_definition_metadata("property", [non_enterprise_property.id]).get(
             str(non_enterprise_property.id)
         )
-        return EnterprisePropertyDefinition.from_metadata(non_enterprise_property, metadata)
+        return with_metadata("property", non_enterprise_property, metadata)
+
+    def paginate_queryset(self, queryset: Any) -> list | None:
+        page = cast(list | None, super().paginate_queryset(queryset))
+        if EE_AVAILABLE and page is not None:
+            attach_metadata_users(page)
+        return page
 
     @extend_schema(parameters=[PropertyDefinitionQuerySerializer, PROPERTY_INCLUDE_PARAMETER])
     def list(self, request: request.Request, *args: Any, **kwargs: Any) -> response.Response:

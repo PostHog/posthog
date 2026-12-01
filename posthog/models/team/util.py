@@ -173,7 +173,7 @@ def _delete_event_definitions_for_teams(
 
     The cascade loads every event definition of a team into memory at once, so a team with millions of them
     runs the worker out of memory. A queryset delete per batch keeps memory bounded, and it still cascades to
-    the rows that reference each definition, such as EnterpriseEventDefinition.
+    the rows that reference each definition, such as its metadata.
 
     Each batch resumes the (team_id, name) index walk at the last name it deleted, so no batch reads the index
     entries of rows that earlier batches deleted. ``should_stop`` is checked before each batch.

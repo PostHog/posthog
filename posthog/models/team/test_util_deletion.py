@@ -20,9 +20,9 @@ from posthog.models.team.util import (
     _delete_retired_warehouse_source_inputs_backups_for_teams,
 )
 
+from products.event_definitions.backend.facade.api import get_definition_metadata
+from products.event_definitions.backend.facade.testing import set_definition_metadata
 from products.event_definitions.backend.models import EventDefinition, EventProperty
-
-from ee.models.event_definition import EnterpriseEventDefinition
 
 _CLIENT_PATCH = "posthog.personhog_client.client.get_personhog_client"
 
@@ -215,21 +215,23 @@ class TestDeleteEventPropertiesForTeams(BaseTest):
 
 @patch("posthog.models.team.util.time.sleep")
 class TestDeleteEventDefinitionsForTeams(BaseTest):
-    def _create_event_definitions(self, team: Team) -> None:
+    def _create_event_definitions(self, team: Team) -> EventDefinition:
         EventDefinition.objects.bulk_create(EventDefinition(team=team, name=f"event_{i}") for i in range(4))
-        EnterpriseEventDefinition.objects.create(team=team, name="enterprise_event", description="described")
+        described = EventDefinition.objects.create(team=team, name="described_event")
+        set_definition_metadata("event", described.id, description="described")
+        return described
 
     @parameterized.expand([(1,), (2,), (10000,)])
     def test_deletes_every_definition_of_the_team_and_no_other(self, _sleep: MagicMock, batch_size: int) -> None:
         other_team = Team.objects.create(organization=self.organization)
-        self._create_event_definitions(self.team)
-        self._create_event_definitions(other_team)
+        deleted = self._create_event_definitions(self.team)
+        kept = self._create_event_definitions(other_team)
 
         _delete_event_definitions_for_teams([self.team.id], batch_size=batch_size)
 
         assert not EventDefinition.objects.filter(team_id=self.team.id).exists()
         assert EventDefinition.objects.filter(team_id=other_team.id).count() == 5
-        assert EnterpriseEventDefinition.objects.filter(team_id=other_team.id).count() == 1
+        assert get_definition_metadata("event", [deleted.id, kept.id]).keys() == {str(kept.id)}
 
     def test_stop_ends_the_purge_between_batches(self, _sleep: MagicMock) -> None:
         self._create_event_definitions(self.team)

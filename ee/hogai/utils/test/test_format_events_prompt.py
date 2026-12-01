@@ -11,7 +11,8 @@ from posthog.schema import CachedTeamTaxonomyQueryResponse, MaxEventContext, Tea
 from posthog.hogql_queries.ai.team_taxonomy_query_runner import LOOKBACK_DAYS
 from posthog.hogql_queries.query_runner import ExecutionMode
 
-from products.event_definitions.backend.facade.api import copy_definition_metadata
+from products.event_definitions.backend.facade.testing import set_definition_metadata
+from products.event_definitions.backend.models import EventDefinition
 
 from ee.hogai.utils.helpers import (
     MAX_EVENT_DESCRIPTION_LENGTH,
@@ -20,7 +21,6 @@ from ee.hogai.utils.helpers import (
     format_events_xml,
     format_events_yaml,
 )
-from ee.models.event_definition import EnterpriseEventDefinition
 
 # Mock CORE_FILTER_DEFINITIONS_BY_GROUP for consistent testing
 MOCK_CORE_FILTER_DEFINITIONS = {
@@ -116,9 +116,8 @@ class TestFormatEventsPrompt(BaseTest):
         return mock_runner
 
     def _define_event(self, name: str, description: str) -> None:
-        definition = EnterpriseEventDefinition.objects.create(team=self.team, name=name, description=description)
-        copy_definition_metadata("event", [definition.pk])
-        EnterpriseEventDefinition.objects.filter(pk=definition.pk).update(description="stale")
+        definition = EventDefinition.objects.create(team=self.team, name=name)
+        set_definition_metadata("event", definition.pk, description=description)
 
     @patch("ee.hogai.utils.helpers.TeamTaxonomyQueryRunner")
     def test_format_events_xml_basic(self, mock_runner_class):

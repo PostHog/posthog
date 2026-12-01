@@ -114,26 +114,8 @@ def update_definition_metadata(
     )
 
 
-def copy_definition_metadata(kind: contracts.DefinitionKind, definition_ids: Sequence[UUID | str]) -> int:
-    return definition_metadata.copy_definition_metadata(kind, definition_ids)
-
-
-def copy_definition_metadata_on_commit(kind: contracts.DefinitionKind, definition_id: UUID | str) -> None:
-    definition_metadata.copy_definition_metadata_on_commit(kind, definition_id)
-
-
-@contextmanager
-def batch_definition_metadata_copies() -> Iterator[None]:
-    with definition_metadata.batch_definition_metadata_copies():
-        yield
-
-
 @contextmanager
 def lock_definition_for_delete(kind: contracts.DefinitionKind, definition_id: UUID | str) -> Iterator[None]:
-    """A transaction to delete one definition in, which locks its rows in the order the metadata copy needs."""
+    """A transaction to delete one definition in, which locks its row in the order metadata writes need."""
     with definition_metadata.lock_definition_for_delete(kind, definition_id):
         yield
-
-
-def next_enterprise_definition_ids(kind: contracts.DefinitionKind, *, after: str | None, limit: int) -> list[str]:
-    return definition_metadata.next_enterprise_definition_ids(kind, after=after, limit=limit)

@@ -12,15 +12,14 @@ from posthog.api.object_media_preview import visible_previews, with_preview_medi
 from posthog.api.shared import UserBasicSerializer
 from posthog.api.tagged_item import TaggedItemSerializerMixin
 from posthog.event_usage import groups
-from posthog.models import ObjectMediaPreview
+from posthog.models import ObjectMediaPreview, User
 from posthog.models.organization import OrganizationMembership
+from posthog.taxonomy.definition_metadata_view import with_metadata
 from posthog.taxonomy.query_usage import QueryUsageFieldMixin
 
 from products.event_definitions.backend.facade.api import update_definition_metadata
 from products.event_definitions.backend.facade.contracts import DefinitionMetadataChange
 from products.event_definitions.backend.models import EventDefinition
-
-from ee.models.event_definition import EnterpriseEventDefinition
 
 # The serializer fields that live in the metadata table, with the metadata field each one writes
 METADATA_FIELDS = {
@@ -74,9 +73,30 @@ class EnterpriseEventDefinitionSerializerExtension(OpenApiSerializerExtension):
         return schema
 
 
-class EnterpriseEventDefinitionSerializer(QueryUsageFieldMixin, TaggedItemSerializerMixin, serializers.ModelSerializer):
+class DefinitionMetadataFieldsSerializer(serializers.Serializer):
+    """The metadata fields both definition serializers show, which the definition carries as attributes."""
+
+    description = serializers.CharField(
+        allow_blank=True, allow_null=True, required=False, style={"base_template": "textarea.html"}
+    )
+    # Null for a definition whose metadata nobody edited
+    updated_at = serializers.DateTimeField(read_only=True, allow_null=True)
     updated_by = UserBasicSerializer(read_only=True)
+    verified = serializers.BooleanField(required=False)
+    verified_at = serializers.DateTimeField(read_only=True, allow_null=True)
     verified_by = UserBasicSerializer(read_only=True)
+    hidden = serializers.BooleanField(allow_null=True, required=False)
+
+
+class EnterpriseEventDefinitionSerializer(
+    QueryUsageFieldMixin, TaggedItemSerializerMixin, DefinitionMetadataFieldsSerializer, serializers.ModelSerializer
+):
+    owner = serializers.PrimaryKeyRelatedField(
+        queryset=User.objects.all(),
+        allow_null=True,
+        required=False,
+        help_text="ID of the user responsible for the event. Null removes the owner.",
+    )
     created_by = UserBasicSerializer(read_only=True)
     is_action = serializers.SerializerMethodField(read_only=True)
     action_id = serializers.IntegerField(read_only=True)
@@ -99,7 +119,7 @@ class EnterpriseEventDefinitionSerializer(QueryUsageFieldMixin, TaggedItemSerial
     )
 
     class Meta:
-        model = EnterpriseEventDefinition
+        model = EventDefinition
         fields = (
             "id",
             "name",
@@ -129,20 +149,12 @@ class EnterpriseEventDefinitionSerializer(QueryUsageFieldMixin, TaggedItemSerial
             "media_preview_urls",
             "query_usage",
         )
-        extra_kwargs = {
-            "owner": {"help_text": "ID of the user responsible for the event. Null removes the owner."},
-            # Null for a definition whose metadata nobody edited
-            "updated_at": {"allow_null": True},
-        }
         read_only_fields = [
             "id",
             "name",
             "created_at",
-            "updated_at",
             "last_seen_at",
             "last_updated_at",
-            "verified_at",
-            "verified_by",
             "scheduled_deletion_at",
             # Action fields
             "is_action",
@@ -244,31 +256,12 @@ class EnterpriseEventDefinitionSerializer(QueryUsageFieldMixin, TaggedItemSerial
 
         return validated_data
 
-    def update(
-        self, event_definition: EnterpriseEventDefinition, validated_data: dict[str, Any]
-    ) -> EnterpriseEventDefinition:
+    def update(self, event_definition: EventDefinition, validated_data: dict[str, Any]) -> EventDefinition:
         """Write the metadata and any definition fields, and track a verification toggle.
 
-        The instance is read-only: it carries the definition and its metadata for the response.
+        The instance carries the definition and its metadata for the response.
         """
         user = self.context["request"].user
-
-        # Track verification status changes for analytics
-        if "verified" in validated_data:
-            verified_old = event_definition.verified
-            verified_new = validated_data["verified"]
-            if verified_old != verified_new:
-                posthoganalytics.capture(
-                    "event verification toggled",
-                    distinct_id=str(user.distinct_id),
-                    properties={
-                        "verified": verified_new,
-                        "event_name": event_definition.name,
-                        "is_custom_event": not event_definition.name.startswith("$"),
-                    },
-                    groups=groups(user.organization),
-                )
-
         validated_data.pop("tags", None)
         updated_by = validated_data.pop("updated_by", user)
         change = split_definition_update(validated_data)
@@ -281,16 +274,27 @@ class EnterpriseEventDefinitionSerializer(QueryUsageFieldMixin, TaggedItemSerial
         )
         if not written:
             raise exceptions.NotFound("Event definition not found.")
-        for name, value in validated_data.items():
+        before, after = written[0].before, written[0].after
+
+        if "verified" in validated_data and before.verified != after.verified:
+            posthoganalytics.capture(
+                "event verification toggled",
+                distinct_id=str(user.distinct_id),
+                properties={
+                    "verified": after.verified,
+                    "event_name": event_definition.name,
+                    "is_custom_event": not event_definition.name.startswith("$"),
+                },
+                groups=groups(user.organization),
+            )
+
+        for name, value in change.definition.items():
             setattr(event_definition, name, value)
-        event_definition.updated_by = updated_by
-        updated_at = written[0].after.updated_at
-        assert updated_at is not None  # every write sets it
-        event_definition.updated_at = updated_at
+        with_metadata("event", event_definition, after)
         self._attempt_set_tags(self.initial_data.get("tags"), event_definition)
         return event_definition
 
-    def create(self, validated_data: dict[str, Any]) -> EnterpriseEventDefinition:
+    def create(self, validated_data: dict[str, Any]) -> EventDefinition:
         validated_data.pop("tags", None)
         user = self.context["request"].user
         updated_by = validated_data.pop("updated_by", user)
@@ -304,7 +308,7 @@ class EnterpriseEventDefinitionSerializer(QueryUsageFieldMixin, TaggedItemSerial
                 lambda _current: DefinitionMetadataChange(metadata=change.metadata),
                 updated_by_id=updated_by.pk if updated_by else None,
             )
-        instance = EnterpriseEventDefinition.from_metadata(event_definition, written[0].after)
+        instance = with_metadata("event", event_definition, written[0].after)
         self._attempt_set_tags(self.initial_data.get("tags"), instance)
         return instance
 

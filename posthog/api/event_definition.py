@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import uuid
 import builtins
-import functools
 from collections import defaultdict
 from collections.abc import Sequence
 from contextlib import nullcontext
@@ -12,7 +11,7 @@ from typing import Any, Literal, Optional, cast
 from django.core.cache import cache
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import DEFAULT_DB_ALIAS, connections, transaction
-from django.db.models import Field, Manager
+from django.db.models import Manager
 from django.http import Http404
 from django.utils import timezone
 
@@ -76,9 +75,10 @@ from posthog.settings import EE_AVAILABLE
 from posthog.taxonomy.definition_listing import (
     DEFINITION_LIST_STATEMENT_TIMEOUT_MS,
     DefinitionListTimedOut,
-    definition_list_select_column,
+    definition_list_select,
     definition_read_db_alias,
 )
+from posthog.taxonomy.definition_metadata_view import attach_metadata_users, with_metadata
 from posthog.taxonomy.definition_search import (
     LARGE_PROJECT_COUNT_CAP,
     NAME_ORDER_MIN_DEFINITIONS,
@@ -109,8 +109,6 @@ from products.event_definitions.backend.facade.contracts import DefinitionMetada
 from products.event_definitions.backend.models import EventDefinition, EventDefinitionMetadata
 from products.event_definitions.backend.models.property_definition import effective_project_id_expr
 
-# If EE is enabled, we use ee.api.ee_event_definition.EnterpriseEventDefinitionSerializer
-
 EVENT_DEFINITIONS_TIMED_OUT_COUNTER = Counter(
     "event_definitions_list_timed_out_total",
     "Event definition list requests cancelled by the statement timeout.",
@@ -136,18 +134,13 @@ class EventDefinitionsTimedOut(DefinitionListTimedOut):
     default_detail = "Loading events took too long. Try a narrower search, or try again in a moment."
 
 
-@functools.cache
-def event_definition_model(is_enterprise: bool) -> type[EventDefinition]:
-    """The model the list query runs through, which the enterprise extension replaces."""
-    if is_enterprise:
-        from ee.models.event_definition import EnterpriseEventDefinition
-
-        return EnterpriseEventDefinition
-    return EventDefinition
+# The name deployments put in READ_REPLICA_OPT_IN to send this list to the replica. It names the model the
+# list read before the metadata tables replaced it, so the opt-in already set keeps working.
+_LIST_REPLICA_OPT_IN = "EnterpriseEventDefinition"
 
 
 def read_db_alias() -> str:
-    return definition_read_db_alias(event_definition_model(EE_AVAILABLE))
+    return definition_read_db_alias(EventDefinition, _LIST_REPLICA_OPT_IN if EE_AVAILABLE else None)
 
 
 _METADATA_TABLE = EventDefinitionMetadata._meta.db_table
@@ -218,16 +211,12 @@ def create_event_definitions_sql(
         order_expressions = []
 
     # Django defers a model field that is missing from a raw result and loads it later with one query
-    # per row, so the select keeps every field. Only the deprecated tags stay out: nothing reads them.
-    event_definition_fields = {
-        definition_list_select_column(f, EventDefinition, _METADATA_TABLE)
-        for f in event_definition_model(is_enterprise)._meta.get_fields()
-        if isinstance(f, Field) and f.column is not None and f.column not in ["deprecated_tags", "tags"]
-    }
-    # Sorted because a set iterates in an order that depends on the process hash seed. Unsorted,
-    # every worker emits a different statement text, so pg_stat_statements and Performance Insights
-    # split this query's load across hundreds of fingerprints and none of them looks expensive.
-    selected_fields = sorted(event_definition_fields)
+    # per row, so the select keeps every field.
+    selected_fields = (
+        definition_list_select(EventDefinition, "event", _METADATA_TABLE)
+        if is_enterprise
+        else sorted(f'posthog_eventdefinition."{f.column}"' for f in EventDefinition._meta.concrete_fields)
+    )
 
     additional_ordering = []
     for order_expression, order_direction in order_expressions:
@@ -577,7 +566,7 @@ class EventDefinitionViewSet(
         # Only `event_custom` and `event_posthog` change the rows, in `_event_definitions_source_sql`.
         event_type = self._requested_event_type()
 
-        event_definition_object_manager: Manager = event_definition_model(EE_AVAILABLE).objects
+        event_definition_object_manager: Manager = EventDefinition.objects.db_manager(read_db_alias())
 
         search = self.request.GET.get("search", None)
         has_search_terms = bool(search and search.strip())
@@ -915,6 +904,8 @@ class EventDefinitionViewSet(
             queryset = self.filter_queryset(self.get_queryset())
             page = self.paginate_queryset(queryset)
             objects = page if page is not None else list(queryset)
+            if EE_AVAILABLE:
+                attach_metadata_users(objects)
 
             # Batch-fetch media preview URLs to avoid N+1 queries in the serializer
             event_ids = [obj.id for obj in objects]
@@ -969,10 +960,8 @@ class EventDefinitionViewSet(
         if not EE_AVAILABLE or self.action == "destroy":
             return definition
 
-        from ee.models.event_definition import EnterpriseEventDefinition
-
         metadata = get_definition_metadata("event", [definition.id]).get(str(definition.id))
-        return EnterpriseEventDefinition.from_metadata(definition, metadata)
+        return with_metadata("event", definition, metadata)
 
     def _bulk_hide_enabled(self, user: User) -> bool:
         team = self.team
@@ -1089,13 +1078,11 @@ class EventDefinitionViewSet(
     def bulk_update_verified(self, request: request.Request, *args, **kwargs) -> response.Response:
         """Mark multiple event definitions as verified or unverified in one request.
 
-        In the same vein as ``bulk_update_tags``, but ``verified`` lives on the enterprise
-        ``EnterpriseEventDefinition`` extension rather than the base row, so this action:
+        In the same vein as ``bulk_update_tags``, but ``verified`` lives in the definition's metadata
+        rather than on the base row, so this action:
         - requires an enterprise license;
         - scopes by project (``team__project_id``) and relies on project membership — the same
           boundary the single-object update path uses — rather than object-level RBAC;
-        - lazily promotes ingestion-created base rows to ``EnterpriseEventDefinition`` (mirroring
-          ``_get_event_definition``) before setting ``verified``;
         - mirrors the single-object semantics: verifying stamps ``verified_by``/``verified_at`` and
           unhides the event (an event cannot be both hidden and verified); unverifying clears them;
         - logs a "changed" activity per event so the History tab matches the single-object path.
@@ -1180,9 +1167,9 @@ class EventDefinitionViewSet(
     def bulk_update_hidden(self, request: request.Request, *args, **kwargs) -> response.Response:
         """Hide or unhide multiple event definitions in one request.
 
-        Mirrors ``bulk_update_verified``: ``hidden`` lives on the ``EnterpriseEventDefinition``
-        extension, so this requires an enterprise license, scopes by project, lazily promotes base
-        rows, skips events already in the target state, and logs a "changed" activity per event.
+        Mirrors ``bulk_update_verified``: ``hidden`` lives in the definition's metadata, so this
+        requires an enterprise license, scopes by project, skips events already in the target state,
+        and logs a "changed" activity per event.
         Mirrors the single-object semantics: hiding unverifies the event (an event cannot be both
         hidden and verified); unhiding cancels a scheduled delete.
         """
@@ -1290,10 +1277,8 @@ class EventDefinitionViewSet(
         if not EE_AVAILABLE:
             raise serializers.ValidationError("Stopping ingestion of an event requires an enterprise license.")
 
-        from ee.models.event_definition import EnterpriseEventDefinition
-
-        # EE_AVAILABLE is checked above, so get_object returns an EnterpriseEventDefinition.
-        instance = cast(EnterpriseEventDefinition, self.get_object())
+        # EE_AVAILABLE is checked above, so get_object returns the definition with its metadata.
+        instance = self.get_object()
         if instance.name.startswith("$"):
             raise serializers.ValidationError("PostHog events can't be dropped from here.")
 
@@ -1329,7 +1314,7 @@ class EventDefinitionViewSet(
             raise exceptions.NotFound("Event definition not found.")
         instance.ingestion_stopped_at = stopped_at
         instance.scheduled_deletion_at = stopped_at + SCHEDULED_DELETION_DELAY
-        instance = EnterpriseEventDefinition.from_metadata(instance, written[0].after)
+        instance = with_metadata("event", instance, written[0].after)
 
         log_activity(
             organization_id=None,
@@ -1376,7 +1361,6 @@ class EventDefinitionViewSet(
         """Handle context and side effects for event definition creation."""
         user = cast(User, self.request.user)
 
-        # Build save kwargs - only include updated_by for enterprise
         save_kwargs: dict[str, Any] = {
             "team_id": self.team_id,
             "project_id": self.project_id,
@@ -1384,8 +1368,7 @@ class EventDefinitionViewSet(
             "last_seen_at": None,
         }
 
-        # Add updated_by only for EnterpriseEventDefinition
-        if hasattr(serializer.Meta.model, "updated_by"):
+        if EE_AVAILABLE:
             save_kwargs["updated_by"] = user
 
         event_definition = serializer.save(**save_kwargs)
@@ -1413,9 +1396,8 @@ class EventDefinitionViewSet(
         if "tags" not in before_state or before_state["tags"] is None:
             before_state["tags"] = []
 
-        # Only pass updated_by for EnterpriseEventDefinition
         save_kwargs: dict[str, Any] = {}
-        if hasattr(instance, "updated_by"):
+        if EE_AVAILABLE:
             save_kwargs["updated_by"] = user
 
         event_definition = serializer.save(**save_kwargs)

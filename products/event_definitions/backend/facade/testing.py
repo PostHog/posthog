@@ -4,6 +4,10 @@ Suites outside this product plant and read definition rows through here instead 
 models.
 """
 
+from typing import Any
+from uuid import UUID
+
+from ..logic.definition_metadata import update_definition_metadata
 from ..models.property_definition import PropertyDefinition as PropertyDefinitionModel
 from . import contracts
 from .enums import PropertyDefinitionType, PropertyType
@@ -12,6 +16,7 @@ __all__ = [
     "create_property_definition",
     "find_property_definitions",
     "property_definition_exists",
+    "set_definition_metadata",
     "set_property_type",
 ]
 
@@ -84,3 +89,16 @@ def find_property_definitions(
         **{field: value for field, value in filters.items() if value is not None}
     )
     return [_to_property_definition(instance) for instance in queryset.order_by("name", "id")]
+
+
+def set_definition_metadata(
+    kind: contracts.DefinitionKind, definition_id: UUID | str, *, updated_by_id: int | None = None, **fields: Any
+) -> contracts.DefinitionMetadata:
+    """Write these metadata fields of one definition, as an edit would. Users go by id, e.g. `verified_by_id`."""
+    written = update_definition_metadata(
+        kind,
+        [definition_id],
+        lambda _current: contracts.DefinitionMetadataChange(metadata=fields),
+        updated_by_id=updated_by_id,
+    )
+    return written[0].after
