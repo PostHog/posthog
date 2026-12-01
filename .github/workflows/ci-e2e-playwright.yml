@@ -728,6 +728,12 @@ jobs:
                   private-key: ${{ secrets.GH_APP_POSTHOG_SETUP_ACTIONS_PRIVATE_KEY }}
                   skip-token-revoke: true
 
+            - name: Set up Python
+              uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+              with:
+                  python-version: 3.14.10
+                  token: ${{ steps.setup-gh-token.outputs.token || github.token }}
+
             # Direct install: Tests run the explicit PR head, which may predate the local action.
             - name: Install uv
               id: setup-uv
@@ -831,9 +837,8 @@ jobs:
             - parallel:
                   - name: Install Python dependencies
                     shell: bash
-                    # The PR head can require a different Python from the workflow's merge ref.
                     run: |
-                        UV_PROJECT_ENVIRONMENT=.venv uv sync --frozen --dev
+                        UV_PROJECT_ENVIRONMENT=$pythonLocation uv sync --frozen --dev
 
                   - name: Install package.json dependencies with pnpm
                     run: |
@@ -845,9 +850,6 @@ jobs:
                         COMPOSE_FILE: docker-compose.dev.yml:docker-compose.profiles.yml
                         COMPOSE_PROFILES: capture,temporal
                     run: bin/ci-wait-for-docker wait capture temporal
-
-            - name: Activate project Python
-              run: echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
 
             - name: Install the working version of hogql-parser
               # The paths filter runs on pull requests only. A dispatched branch always builds its own parser,
@@ -879,7 +881,7 @@ jobs:
                   sudo cp out/usr/local/lib/libantlr4-runtime.so* /usr/lib/
                   sudo ldconfig
                   cd ..
-                  uv pip install --python .venv/bin/python ./common/hogql_parser
+                  pip install ./common/hogql_parser
 
             - name: Create test database
               shell: bash
