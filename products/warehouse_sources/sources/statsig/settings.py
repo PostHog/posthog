@@ -25,6 +25,9 @@ ENDPOINTS: dict[str, StatsigEndpoint] = {
     "holdouts": StatsigEndpoint(path="/console/v1/holdouts"),
     "param_stores": StatsigEndpoint(path="/console/v1/param_stores"),
     "autotunes": StatsigEndpoint(path="/console/v1/autotunes"),
+    "tags": StatsigEndpoint(path="/console/v1/tags"),
+    "release_pipelines": StatsigEndpoint(path="/console/v1/release_pipelines"),
+    "unit_id_types": StatsigEndpoint(path="/console/v1/unit_id_types", primary_key="name", partition_key="name"),
 }
 
 # Timestamp filters need live verification before they can safely control a sync watermark.

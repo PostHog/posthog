@@ -16,7 +16,10 @@ export function Integration({
     const integrations = useIntegrations(kind)
 
     return (
-        <div className="flex flex-col">
+        // w-full because callers such as the Self-driving welcome screen place this in an items-start column,
+        // which sizes it to its content. A LemonBanner child is a size container with no intrinsic width,
+        // so without a button next to it the column collapses to a few pixels.
+        <div className="flex w-full flex-col">
             <div className="flex flex-col gap-y-2">
                 {integrations.map((integration) => (
                     <IntegrationView key={integration.id} integration={integration} suffix={integrationSuffix} />

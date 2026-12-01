@@ -53,14 +53,19 @@ function DashboardContentTile({ id, panel, editable }: DashboardContentTileProps
  */
 function WindowedContentTile({ id, panel, editable, panels }: WindowedContentTileProps): JSX.Element {
     const sentinel = useRef<HTMLSpanElement>(null)
-    const mounted = useTileMounted(sentinel)
+    const inView = useTileMounted(sentinel)
+    const panelType = findPanel(panels, panel.type)
+    const wasInView = useRef(false)
+    wasInView.current ||= inView
+    const mounted = inView || (wasInView.current && !!panelType?.keepMounted(panel))
+    const canArrange = editable && (panelType?.movable(panel) ?? true)
     return (
         <>
             <span ref={sentinel} aria-hidden className="DashboardTileGrid__sentinel" />
             {mounted ? (
-                <DashboardContentTile id={id} panel={panel} editable={editable} />
+                <DashboardContentTile id={id} panel={panel} editable={canArrange} />
             ) : (
-                <ContentTilePlaceholder panel={panel} definition={findPanel(panels, panel.type)} editable={editable} />
+                <ContentTilePlaceholder panel={panel} definition={panelType} editable={canArrange} />
             )}
         </>
     )
@@ -125,6 +130,10 @@ export function DashboardTileGrid({
         [editable, panels]
     )
     const findCarried = useCallback((id: string) => findTile(dashboard, id), [dashboard])
+    const isMovable = useCallback(
+        (tile: Tile) => isSectionPanel(tile.panel) || (findPanel(panels, tile.panel.type)?.movable(tile.panel) ?? true),
+        [panels]
+    )
     const onPlaceTiles = useCallback(
         (places: Record<string, TilePlace>, resized?: string) =>
             onEdit({ edit: 'placeTiles', grid: gridId, places, resized }),
@@ -143,6 +152,7 @@ export function DashboardTileGrid({
             width={width}
             editable={editable}
             sizeOf={sizeOf}
+            isMovable={isMovable}
             renderTile={renderTile}
             findCarried={findCarried}
             onPlaceTiles={onPlaceTiles}

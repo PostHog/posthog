@@ -66,7 +66,7 @@ func TestPythonCapability(t *testing.T) {
 		PeerCertificates:  []*x509.Certificate{certificate},
 		VerifiedChains:    [][]*x509.Certificate{{certificate}},
 	}
-	if got, err := verifier.Authorize(request); err != nil || got != contract.Registration {
+	if got, err := verifier.Authorize(request); err != nil || got.Registration != contract.Registration {
 		t.Fatalf("Authorize() = %v, %v; want Python-issued run identity", got, err)
 	}
 }

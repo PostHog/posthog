@@ -51,8 +51,17 @@ describe('showAction', () => {
         expect(findTile(board, 'other')?.panel).not.toHaveProperty('appearance')
     })
 
-    it('tints a tile and clears the tint again, ticking the current color', () => {
-        let board: Dashboard = { version: 2, title: 'Test', tabs: [{ id: 'tab', title: 'Tab', tiles: [text('a')] }] }
+    const section: Tile = {
+        id: 'a',
+        place: { x: 0, y: 0, w: 24, h: 8 },
+        panel: { type: 'section', title: 'a', tiles: [] },
+    }
+
+    it.each([
+        { kind: 'tile', tile: text('a') },
+        { kind: 'section', tile: section },
+    ])('tints a $kind and clears the tint again, ticking the current color', ({ tile: start }) => {
+        let board: Dashboard = { version: 2, title: 'Test', tabs: [{ id: 'tab', title: 'Tab', tiles: [start] }] }
         const pick = (color: string): MenuAction => {
             const tile = findTile(board, 'a')!
             const menu = { key: 'background-color', label: 'Background color', dataAttr: 'background-color' }
@@ -69,5 +78,27 @@ describe('showAction', () => {
         pick('default').onSelect!()
         expect(pick('default').checked).toBe(true)
         expect(findTile(board, 'a')?.panel.appearance).not.toHaveProperty('backgroundColor')
+    })
+
+    it('moves a description below the title and back to the icon, and offers nothing without a description', () => {
+        const start = text('a')
+        const described = { ...start, panel: { ...start.panel, description: 'What it counts' } }
+        let board: Dashboard = { version: 2, title: 'Test', tabs: [{ id: 'tab', title: 'Tab', tiles: [described] }] }
+        const menu = { key: 'parts', label: 'Show', dataAttr: 'parts' }
+        const choices = (tile: Tile): MenuAction[] =>
+            showAction(menu, [tile], DEFAULT_PANELS, null, (edit: PresentationEdit) => {
+                board = applyPresentationEdit(board, edit)
+            })!.submenu!.filter((item) => item.section === 'Description')
+        const pick = (mode: string): MenuAction =>
+            choices(findTile(board, 'a')!).find((item) => item.key === `description-${mode}`)!
+
+        expect(pick('icon').checked).toBe(true)
+        pick('below').onSelect!()
+        expect(pick('below').checked).toBe(true)
+        pick('icon').onSelect!()
+        expect(findTile(board, 'a')?.panel.appearance).not.toHaveProperty('description')
+        expect(choices(start)).toEqual([])
+        const describedSection = { ...section, panel: { ...section.panel, description: 'What it groups' } }
+        expect(choices(describedSection).map((item) => item.label)).toEqual(['In an icon', 'Below the title', 'Hidden'])
     })
 })

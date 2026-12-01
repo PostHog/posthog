@@ -27,6 +27,7 @@ import {
     RoleId,
     RoleSpec,
     configHashOf,
+    configurationSetsOf,
     consumerGroupsOf,
     intakeTopicsOf,
     portOf,
@@ -104,6 +105,7 @@ export type Action =
           holdMs: number
           commits: () => readonly WriterSample[]
           signal: AbortSignal
+          warmReader: boolean
       }
 
 export type Actuation = FaultHold & { journal?(): FailoverJournal & { exit?: RoleTermination }; refused?(): boolean }
@@ -312,6 +314,7 @@ export function createEnvironment({
                         holdMs: action.holdMs,
                         commits: action.commits,
                         signal: action.signal,
+                        warmReader: action.warmReader,
                     })
             }
         },
@@ -381,6 +384,7 @@ export function createEnvironment({
             PROBE_INTERVAL_MS
         )
         await edge.clearFaults()
+        await edge.setConfigurationSets(configurationSetsOf(direct[0].env))
         postgresServers = postgresServersOf(specs[0], postgresUrl)
         cyclotronUrl = cyclotronUrlOf(specs[0])
         await deleteUnfinishedJobs(cyclotronUrl)
@@ -477,6 +481,7 @@ export function createEnvironment({
             trackingKeys: secrets.encryptionSaltKeys,
             caDir: path.join(stateDir, 'edge-ca'),
             feedbackUrl: `http://127.0.0.1:${portOf({ role: 'cdp-api', replica: 0 })}/public/m/ses_webhook`,
+            configurationSets: configurationSetsOf(env),
         })
         const specs = roleSpecs(env, edge, secrets, stateDir, {}, sesRateLimiterValkey)
         running = specs

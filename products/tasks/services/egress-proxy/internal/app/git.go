@@ -14,7 +14,7 @@ import (
 	"github.com/PostHog/posthog/products/tasks/services/egress-proxy/internal/telemetry"
 )
 
-func newGitRead(config GitReadConfig, region string, lookupTimeout, requestTimeout time.Duration, expirations map[string]time.Time) (*gitread.Adapter, []*http.Transport, error) {
+func newGitRead(config GitReadConfig, region string, lookupTimeout time.Duration, expirations map[string]time.Time, authorize gitread.Authorize) (*gitread.Adapter, []*http.Transport, error) {
 	smokescreen, err := url.Parse(config.SmokescreenURL)
 	if err != nil || smokescreen.Hostname() == "" || (smokescreen.Scheme != "http" && smokescreen.Scheme != "https") ||
 		smokescreen.User != nil || smokescreen.Opaque != "" || smokescreen.RawQuery != "" || smokescreen.ForceQuery ||
@@ -54,7 +54,7 @@ func newGitRead(config GitReadConfig, region string, lookupTimeout, requestTimeo
 	upstream.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: upstreamRoots.pool}
 	upstream.MaxConnsPerHost = 64
 	adapter, err := gitread.New(gitread.Config{
-		Lookup: client.Lookup, Transport: upstream, LookupTimeout: lookupTimeout, RequestTimeout: requestTimeout,
+		Authorize: authorize, Lookup: client.Lookup, Transport: upstream, LookupTimeout: lookupTimeout, RequestTimeout: config.requestTimeout(),
 	})
 	return adapter, []*http.Transport{grants, upstream}, err
 }
@@ -117,7 +117,7 @@ func rejectGit(w http.ResponseWriter, r *http.Request, status int) {
 	w.WriteHeader(status)
 }
 
-func serveGit(w http.ResponseWriter, r *http.Request, adapter *gitread.Adapter, registration identity.Registration, record *telemetry.Record, event *telemetry.Event) {
+func serveGit(w http.ResponseWriter, r *http.Request, adapter *gitread.Adapter, authorization identity.Authorization, record *telemetry.Record, event *telemetry.Event) {
 	event.Operation = "git_read"
 	w.Header().Set("Cache-Control", "no-store")
 	response := &gitResponse{ResponseWriter: w}
@@ -136,7 +136,7 @@ func serveGit(w http.ResponseWriter, r *http.Request, adapter *gitread.Adapter, 
 			event.Status = response.status
 		}
 	}()
-	operation, err := adapter.Prepare(r, registration)
+	operation, err := adapter.Prepare(r, authorization)
 	if err != nil {
 		event.Outcome, event.Status = gitFailure(err)
 		record.Emit(*event)
@@ -144,6 +144,14 @@ func serveGit(w http.ResponseWriter, r *http.Request, adapter *gitread.Adapter, 
 		return
 	}
 	event.CredentialVersion = operation.CredentialVersion
+	defer func() {
+		switch {
+		case errors.Is(operation.RenewalFailure, gitread.ErrDenied):
+			event.FailureReason = "authorization_denied"
+		case errors.Is(operation.RenewalFailure, gitread.ErrUnavailable):
+			event.FailureReason = "authorization_unavailable"
+		}
+	}()
 	event.Outcome, event.Status = "allowed", http.StatusOK
 	record.Emit(*event)
 	event.Outcome, event.Status = "interrupted", 0
