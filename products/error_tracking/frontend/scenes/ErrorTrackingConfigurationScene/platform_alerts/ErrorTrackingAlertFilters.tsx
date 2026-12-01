@@ -19,7 +19,7 @@ export function ErrorTrackingAlertFilters(props: ErrorTrackingAlertEditorLogicPr
 
     return (
         <div className="space-y-4">
-            <section aria-label="Issue filters" className="space-y-2">
+            <section aria-label="Issue filters" className="flex flex-col gap-3">
                 <h3 className="text-sm font-semibold mb-0">Issue filters</h3>
                 <PropertyFilters
                     propertyFilters={issueFilters}
@@ -37,7 +37,7 @@ export function ErrorTrackingAlertFilters(props: ErrorTrackingAlertEditorLogicPr
                     buttonSize="small"
                 />
             </section>
-            <section aria-label="Exception filters" className="space-y-2">
+            <section aria-label="Exception filters" className="flex flex-col gap-3">
                 <h3 className="text-sm font-semibold mb-0">Exception filters</h3>
                 <PropertyFilters
                     propertyFilters={exceptionFilters}

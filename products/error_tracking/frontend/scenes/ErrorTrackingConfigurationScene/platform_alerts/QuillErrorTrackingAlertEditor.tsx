@@ -117,7 +117,9 @@ export function QuillErrorTrackingAlertEditor({ onClose, ...props }: ErrorTracki
                         {view === 'overview' && (
                             <FieldSet disabled={saving} className="min-w-0 gap-4">
                                 <Field data-invalid={!!errors.name}>
-                                    <FieldLabel htmlFor={`${formId}-name`}>Name</FieldLabel>
+                                    <FieldLabel htmlFor={`${formId}-name`} className="pb-2">
+                                        Name
+                                    </FieldLabel>
                                     <Input
                                         id={`${formId}-name`}
                                         value={alertForm.name}
@@ -140,16 +142,18 @@ export function QuillErrorTrackingAlertEditor({ onClose, ...props }: ErrorTracki
                                     ] as const
                                 ).map(([section, summary, error]) => (
                                     <Field key={section} data-invalid={!!error}>
+                                        <FieldLabel htmlFor={`${formId}-${section}`} className="pb-2">
+                                            {ALERT_EDITOR_PAGE_TITLES[section]}
+                                        </FieldLabel>
                                         <Button
+                                            id={`${formId}-${section}`}
                                             variant="outline"
                                             size="lg"
                                             className="min-h-10 w-full justify-between"
+                                            aria-label={`${ALERT_EDITOR_PAGE_TITLES[section]}: ${summary}`}
                                             onClick={() => setPage(section)}
                                         >
-                                            <span className="flex-1 text-left">
-                                                {ALERT_EDITOR_PAGE_TITLES[section]}
-                                            </span>
-                                            <Text size="xs" variant="muted" render={<span />}>
+                                            <Text size="sm" variant="muted" render={<span />}>
                                                 {summary}
                                             </Text>
                                             <IconChevronDown className="size-3.5 -rotate-90 text-muted-foreground" />

@@ -126,7 +126,7 @@ export function ErrorTrackingAlertEditor({ onClose, ...props }: ErrorTrackingAle
                 {saveError && <LemonBanner type="error">{saveError}</LemonBanner>}
                 {view === 'overview' && (
                     <fieldset disabled={saving} className="flex flex-col gap-4 border-0 p-0 m-0 min-w-0">
-                        <LemonField name="name" label="Name">
+                        <LemonField name="name" label="Name" labelClassName="pb-1">
                             <LemonInput
                                 maxLength={MAX_ALERT_NAME_LENGTH}
                                 placeholder="e.g. Production issue changes"
@@ -139,18 +139,23 @@ export function ErrorTrackingAlertEditor({ onClose, ...props }: ErrorTrackingAle
                                 ['filters', pluralize(alertForm.properties.length, 'filter'), errors.properties],
                             ] as const
                         ).map(([section, summary, error]) => (
-                            <LemonField.Pure key={section} error={error}>
+                            <LemonField.Pure
+                                key={section}
+                                label={ALERT_EDITOR_PAGE_TITLES[section]}
+                                labelClassName="pb-1"
+                                htmlFor={`${formId}-${section}`}
+                                error={error}
+                            >
                                 <LemonButton
+                                    id={`${formId}-${section}`}
                                     type="secondary"
                                     fullWidth
                                     className="ErrorTrackingAlertEditor__overview-action"
+                                    aria-label={`${ALERT_EDITOR_PAGE_TITLES[section]}: ${summary}`}
                                     sideIcon={<IconChevronDown className="-rotate-90" />}
                                     onClick={() => setPage(section)}
                                 >
-                                    <span className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 w-full">
-                                        <span>{ALERT_EDITOR_PAGE_TITLES[section]}</span>
-                                        <span className="text-xs font-normal text-muted">{summary}</span>
-                                    </span>
+                                    <span className="font-normal text-muted">{summary}</span>
                                 </LemonButton>
                             </LemonField.Pure>
                         ))}
