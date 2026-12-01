@@ -301,6 +301,25 @@ class TestBatchAudience(ClickhouseTestMixin, BaseTest):
 
         assert (size.affected, size.total) == expected
 
+    def test_cached_preview_shows_the_count_a_fresh_check_just_made(self):
+        self._create_audience(["a@x.com", "b@x.com"])
+
+        def affected(use_cached_counts: bool) -> int:
+            return get_audience_size(
+                team_id=self.team.pk,
+                filters=FILTERS,
+                group_type_index=None,
+                dedupe_key=None,
+                sends_email=True,
+                use_cached_counts=use_cached_counts,
+            ).affected
+
+        stale = affected(True)
+        _create_person(team=self.team, distinct_ids=["user-3"], uuid=_uuid(3), properties={"subscribed": "true"})
+        flush_persons_and_events()
+
+        assert (stale, affected(False), affected(True)) == (2, 3, 3)
+
     def test_audience_size_counts_again_after_the_test_account_filters_change(self):
         self._create_audience(["a@example.com", "b@internal.example.com"])
 
