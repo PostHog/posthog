@@ -114,6 +114,35 @@ class TestDataWarehouseAPI(APIBaseTest):
             self.assertIsNone(body["trino"])
             mock_trino_status.assert_not_called()
 
+    @parameterized.expand(
+        [
+            ("shared_hoglake_catalog", "hoglake", None),
+            ("per_org_catalog", "org_my_warehouse", "prod"),
+        ]
+    )
+    def test_warehouse_status_presents_the_schema_the_catalog_serves(
+        self, _name: str, catalog: str, expected_schema: str | None
+    ) -> None:
+        views = "products.data_warehouse.backend.presentation.views.data_warehouse.managed_warehouse"
+        trino_status = {
+            "state": "ready",
+            "ready_at": "2026-09-01T12:00:00Z",
+            "connection": {"host": "my-warehouse.dw.example.com", "port": 443, "catalog": catalog, "username": "root"},
+            "hoglake": True,
+        }
+        with (
+            patch(f"{views}.status_for", return_value=Response({"state": "ready"}, status=200)),
+            patch(f"{views}.team_backfill_state", return_value={"has_backfill": False, "table_suffix": None}),
+            patch(f"{views}.team_onboarding_state", return_value={"team_onboarded": True, "schema_name": "prod"}),
+            patch(f"{views}.ensure_direct_connection_tables"),
+            patch(f"{views}.data_ops_variant", return_value="trino"),
+            patch(f"{views}.trino_status_for", return_value=trino_status),
+        ):
+            response = self.client.get(f"/api/projects/{self.team.id}/data_warehouse/warehouse_status/")
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.json()["schema_name"], expected_schema or f"team_{self.team.id}")
+
     def test_warehouse_status_skips_the_trino_read_until_the_warehouse_is_ready(self) -> None:
         views = "products.data_warehouse.backend.presentation.views.data_warehouse.managed_warehouse"
         pgwire = {"host": "my-warehouse.dw.example.com", "port": 5432, "database": "ducklake", "username": "root"}

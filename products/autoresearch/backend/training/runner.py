@@ -722,6 +722,19 @@ def build_agent_description(
              style as each iteration's `headline`.
            - `reader_summary`: one or two sentences on what this run learned about user behavior.
            - `next_steps`: a short list (at most 5) of what to try next, a few words each.
+           Also pass your verdict on what this pipeline's research should do next. It is advice:
+           the backend checks it against its own data before it acts on it, so base it on what this
+           run and the history showed, not on what you hope:
+           - `verdict`, one of:
+             - `continue`: the search still finds gains, or has more worth trying.
+             - `refresh_only`: the search is finished. The model only needs retraining on fresh
+               data, with no new search.
+             - `wait_for_outcomes`: nothing more can be learned until realized results arrive.
+             - `needs_attention`: the data or the definition has a problem that training cannot
+               fix, for example the target event stopped arriving or changed meaning.
+           - `verdict_reason`: one or two plain sentences on why, 300 characters or fewer.
+           - `verdict_next_run_in_days` (optional): in how many days the next run is worth
+             starting. It is a suggestion, and the backend clamps it.
            Also pass `model_explanation`, which the model card charts. Use exactly this shape:
            `{{"method": "<how you computed importance, one short line>", "top_features": [{{"name": "<feature column>", "importance": <number >= 0>, "direction": "positive" | "negative"}}]}}`.
            List at most {MAX_TOP_FEATURES} features of the winning iteration, strongest first. `direction` is

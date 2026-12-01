@@ -341,6 +341,7 @@ def _single_page_app_child_source(
     name: str,
     path: str,
     extra_params: dict[str, Any],
+    data_selector: str = "data",
 ) -> Resource:
     params: dict[str, Any] = {"app_slug": {"type": "resolve", "resource": "apps", "field": "slug"}, **extra_params}
     child_resource: EndpointResource = {
@@ -349,7 +350,7 @@ def _single_page_app_child_source(
         "endpoint": {
             "path": path,
             "params": params,
-            "data_selector": "data",
+            "data_selector": data_selector,
             "paginator": SinglePagePaginator(),
             "response_actions": [{"status_code": 404, "action": "ignore"}],
         },
@@ -397,23 +398,25 @@ def _organizations_source(
     return rest_api_resource(rest_config, team_id, job_id, None)
 
 
-def _organization_members_source(
+def _organization_child_source(
     api_token: str,
     team_id: int,
     job_id: str,
+    name: str,
+    path: str,
 ) -> Resource:
     """Fan out over organizations without resume.
 
-    An account belongs to a handful of organizations and each membership listing is one page, so a
-    retry re-fetches the whole table cheaply and merge dedupes it.
+    An account belongs to a handful of organizations and each per-organization listing is one page,
+    so a retry re-fetches the whole table cheaply and merge dedupes it.
     """
     child_resource: EndpointResource = {
-        "name": "organization_members",
+        "name": name,
         "include_from_parent": ["slug"],
         "endpoint": {
-            "path": "/organizations/{org_slug}/members",
+            "path": path,
             "params": {"org_slug": {"type": "resolve", "resource": "organizations", "field": "slug"}},
-            # The members listing returns a bare JSON array, not a `{"data": [...]}` envelope.
+            # The members and groups listings return a bare JSON array, not a `{"data": [...]}` envelope.
             "data_selector": "$",
             "paginator": SinglePagePaginator(),
             "response_actions": [{"status_code": 404, "action": "ignore"}],
@@ -425,7 +428,7 @@ def _organization_members_source(
         "resources": [_organizations_resource(), child_resource],
     }
     resources = rest_api_resources(rest_config, team_id, job_id, None)
-    return next(resource for resource in resources if getattr(resource, "name", None) == "organization_members")
+    return next(resource for resource in resources if getattr(resource, "name", None) == name)
 
 
 def _workflows_source(
@@ -462,19 +465,30 @@ def _branches_source(
     )
 
 
-def _artifacts_source(
+def _build_child_source(
     api_token: str,
     team_id: int,
     job_id: str,
     after: int | None,
+    child_resource: EndpointResource,
+    finished_builds_only: bool = False,
 ) -> Resource:
-    """Two-level fan-out: apps -> builds -> per-build artifact listings.
+    """Two-level fan-out: apps -> builds -> one listing per build.
 
     The incremental filter applies at the parent builds level (`after` on trigger time), and each
-    artifact row carries `build_triggered_at` (plus `app_slug`/`build_slug`) so the pipeline can
+    child row carries `build_triggered_at` (plus `app_slug`/`build_slug`) so the pipeline can
     watermark on it. With two dependent resources the framework disables resume; retries re-fetch and
     merge dedupes on the primary key.
     """
+    rename_app_slug = rename_parent_fields("apps", {"slug": "app_slug"})
+
+    def _builds_map(row: dict[str, Any]) -> dict[str, Any] | list[dict[str, Any]]:
+        # Status 0 is a build that has not finished yet; dropping it here means no child request is
+        # made for it.
+        if finished_builds_only and row.get("status") == 0:
+            return []
+        return rename_app_slug(row)
+
     builds_resource: EndpointResource = {
         "name": "builds",
         "include_from_parent": ["slug"],
@@ -485,18 +499,37 @@ def _artifacts_source(
             "paginator": _cursor_paginator(),
             "response_actions": [{"status_code": 404, "action": "ignore"}],
         },
-        "data_map": rename_parent_fields("apps", {"slug": "app_slug"}),
+        "data_map": _builds_map,
     }
+
+    rest_config: RESTAPIConfig = {
+        "client": _client_config(api_token),
+        "resources": [_apps_resource(), builds_resource, child_resource],
+    }
+    resources = rest_api_resources(rest_config, team_id, job_id, None)
+    child_name = child_resource["name"]
+    return next(resource for resource in resources if getattr(resource, "name", None) == child_name)
+
+
+def _build_child_params() -> dict[str, Any]:
+    return {
+        "app_slug": {"type": "resolve", "resource": "builds", "field": "app_slug"},
+        "build_slug": {"type": "resolve", "resource": "builds", "field": "slug"},
+    }
+
+
+def _artifacts_source(
+    api_token: str,
+    team_id: int,
+    job_id: str,
+    after: int | None,
+) -> Resource:
     artifacts_resource: EndpointResource = {
         "name": "artifacts",
         "include_from_parent": ["app_slug", "slug", "triggered_at"],
         "endpoint": {
             "path": "/apps/{app_slug}/builds/{build_slug}/artifacts",
-            "params": {
-                "app_slug": {"type": "resolve", "resource": "builds", "field": "app_slug"},
-                "build_slug": {"type": "resolve", "resource": "builds", "field": "slug"},
-                "limit": PAGE_LIMIT,
-            },
+            "params": {**_build_child_params(), "limit": PAGE_LIMIT},
             "data_selector": "data",
             "paginator": _cursor_paginator(),
             "response_actions": [{"status_code": 404, "action": "ignore"}],
@@ -505,13 +538,57 @@ def _artifacts_source(
             "builds", {"app_slug": "app_slug", "slug": "build_slug", "triggered_at": "build_triggered_at"}
         ),
     }
+    return _build_child_source(api_token, team_id, job_id, after, artifacts_resource)
 
-    rest_config: RESTAPIConfig = {
-        "client": _client_config(api_token),
-        "resources": [_apps_resource(), builds_resource, artifacts_resource],
+
+def _explode_build_test_results(row: dict[str, Any]) -> list[dict[str, Any]]:
+    """Explode the nested `test_suites` tree into one row per test case, numbered in report order."""
+    parent = {
+        "app_slug": row.get("_builds_app_slug"),
+        "build_slug": row.get("_builds_slug"),
+        "build_triggered_at": row.get("_builds_triggered_at"),
     }
-    resources = rest_api_resources(rest_config, team_id, job_id, None)
-    return next(resource for resource in resources if getattr(resource, "name", None) == "artifacts")
+    rows: list[dict[str, Any]] = []
+
+    def _walk(suites: Any, path: list[Any]) -> None:
+        for suite in suites or []:
+            if not isinstance(suite, dict):
+                continue
+            suite_path = [*path, suite.get("name")]
+            for case in suite.get("test_cases") or []:
+                if isinstance(case, dict):
+                    rows.append({**case, **parent, "test_suite_path": suite_path, "test_case_index": len(rows)})
+            _walk(suite.get("test_suites"), suite_path)
+
+    _walk(row.get("test_suites"), [])
+    return rows
+
+
+def _build_test_results_source(
+    api_token: str,
+    team_id: int,
+    job_id: str,
+    after: int | None,
+) -> Resource:
+    test_results_resource: EndpointResource = {
+        "name": "build_test_results",
+        "include_from_parent": ["app_slug", "slug", "triggered_at"],
+        "endpoint": {
+            "path": "/apps/{app_slug}/builds/{build_slug}/test-results",
+            # An explicit sort keeps the order of the test cases, and so their index, stable between reads.
+            "params": {**_build_child_params(), "sort_by": "name"},
+            # The body is one `{"test_suites": [...]}` object; data_map explodes it into test cases.
+            "data_selector": "$",
+            # The endpoint has no paging params, and `limit` is only an optional cap, so one
+            # unlimited request returns every test case of the build.
+            "paginator": SinglePagePaginator(),
+            "response_actions": [{"status_code": 404, "action": "ignore"}],
+        },
+        "data_map": _explode_build_test_results,
+    }
+    # Bitrise answers 400 for a build that has not finished yet, so those builds are not requested.
+    # A later sync reads them through the incremental lookback window.
+    return _build_child_source(api_token, team_id, job_id, after, test_results_resource, finished_builds_only=True)
 
 
 def bitrise_source(
@@ -544,7 +621,13 @@ def bitrise_source(
     elif endpoint == "organizations":
         resource = _organizations_source(api_token, team_id, job_id)
     elif endpoint == "organization_members":
-        resource = _organization_members_source(api_token, team_id, job_id)
+        resource = _organization_child_source(
+            api_token, team_id, job_id, name="organization_members", path="/organizations/{org_slug}/members"
+        )
+    elif endpoint == "organization_groups":
+        resource = _organization_child_source(
+            api_token, team_id, job_id, name="organization_groups", path="/organizations/{org_slug}/groups"
+        )
     elif endpoint == "artifacts":
         resource = _artifacts_source(api_token, team_id, job_id, after)
     elif endpoint == "archived_builds":
@@ -571,6 +654,29 @@ def bitrise_source(
         resource = _flat_cursor_source(api_token, team_id, job_id, resumable_source_manager, _activities_resource())
     elif endpoint == "available_stacks":
         resource = _available_stacks_source(api_token, team_id, job_id)
+    elif endpoint == "quarantined_tests":
+        resource = _single_page_app_child_source(
+            api_token,
+            team_id,
+            job_id,
+            resumable_source_manager,
+            name="quarantined_tests",
+            path="/apps/{app_slug}/quarantined-tests",
+            extra_params={},
+            data_selector="quarantined_tests",
+        )
+    elif endpoint == "build_test_results":
+        resource = _build_test_results_source(api_token, team_id, job_id, after)
+    elif endpoint == "test_devices":
+        resource = _single_page_app_child_source(
+            api_token,
+            team_id,
+            job_id,
+            resumable_source_manager,
+            name="test_devices",
+            path="/apps/{app_slug}/test-devices",
+            extra_params={},
+        )
     else:
         raise ValueError(f"Unknown Bitrise endpoint: {endpoint}")
 
