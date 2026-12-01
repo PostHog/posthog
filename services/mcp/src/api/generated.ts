@@ -11096,6 +11096,7 @@ export namespace Schemas {
       GooglePubsub: 'google-pubsub',
       GoogleCloudServiceAccount: 'google-cloud-service-account',
       GoogleCloudStorage: 'google-cloud-storage',
+      GoogleAdmob: 'google-admob',
       GoogleAds: 'google-ads',
       GoogleAnalytics: 'google-analytics',
       GoogleCalendar: 'google-calendar',
@@ -19325,6 +19326,11 @@ export namespace Schemas {
          */
       readonly next_research_at: string | null;
       /**
+         * How many research runs in a row failed, when they push next_research_at back. From the second failed run, each failure doubles the gap to the next scheduled run, up to 28 days. A completed run ends the backoff. Null when the schedule is not backing off.
+         * @nullable
+         */
+      readonly research_backoff_failed_runs: number | null;
+      /**
          * Why the best model of the newest completed training run did not go live, for example a failed fit or a failed scorability check. Set only while the pipeline is bootstrapping with no champion.
          * @nullable
          */
@@ -25139,10 +25145,10 @@ export namespace Schemas {
     } as const;
 
     /**
-     * * `pending` - Waiting for Stamphog
+     * * `pending` - Waiting for auto-approval
      * * `open` - Waiting for a person
      * * `approved` - Approved by a person
-     * * `stamphog_approved` - Approved by Stamphog
+     * * `stamphog_approved` - Auto-approved
      * * `merged` - Merged
      * * `closed` - Closed
      */
@@ -30960,10 +30966,10 @@ export namespace Schemas {
       readonly id: string;
       /** 'pending' while auto-approval reviews the head, so nothing is posted yet. 'open' when auto-approval did not approve and the request waits for a person. 'approved' when a person approved the current head; a new push sets 'open' again. 'stamphog_approved' when auto-approval approved, so no person needs to look. 'merged' or 'closed' when the pull request merged or closed. Only 'pending', 'open' and 'approved' are active, and a pull request has at most one active request.
        *
-       * * `pending` - Waiting for Stamphog
+       * * `pending` - Waiting for auto-approval
        * * `open` - Waiting for a person
        * * `approved` - Approved by a person
-       * * `stamphog_approved` - Approved by Stamphog
+       * * `stamphog_approved` - Auto-approved
        * * `merged` - Merged
        * * `closed` - Closed */
       readonly status: BroadcastRequestStatusEnum;
@@ -31041,6 +31047,20 @@ export namespace Schemas {
        * * `missing` - Missing
        * * `unavailable` - Unavailable */
       owners_file: OwnersFileStatusEnum;
+    }
+
+    export interface CodeReviewApprovalProjectSettings {
+      /** Whether every repository of the project may send pull requests to broadcast_slack_channel_id for people to review, through `stamp --allow-broadcast`, review requests with allow_broadcast set to true, and pull request links posted in the channel. A repository with broadcast_enabled set to false stays out, and one set to true uses its own channel. Turning it on needs a channel. Defaults to false. */
+      broadcast_enabled?: boolean;
+      /** Slack channel ID, such as 'C0123456789', where auto-approval posts pull requests of the project's repositories that need a person to review. It uses the project's Slack integration, which must be able to post in the channel. Blank when no channel is set. */
+      broadcast_slack_channel_id?: string;
+      /** Display name of the Slack channel in broadcast_slack_channel_id, without the '#'. Letters, digits, '-' and '_' only, up to 80 characters, like a Slack channel name. Shown in replies only, so a stale name does not change where requests go. */
+      broadcast_slack_channel_name?: string;
+      /**
+         * When a manager last saved the settings. Null while the defaults apply.
+         * @nullable
+         */
+      updated_at?: string | null;
     }
 
     /**
@@ -31225,9 +31245,12 @@ export namespace Schemas {
       readonly routing_fork_labels: CodeReviewApprovalRepositoryRoutingForkLabels;
       /** Whether a clean PostHog Review run on a pull request that opened or was marked ready starts a silent auto-approval review of that head, whatever review_mode says. A silent review posts only an approval: any other verdict is stored and nothing is written to the pull request. Only for review_mode 'label' in a repository where PostHog Review runs automatic reviews: 'all' refuses it, and setting review_mode to 'all' turns it off. With routing_mode 'fallback', a head waits for that silent review before routing. Defaults to false. */
       readonly review_on_clean_external_review: boolean;
-      /** Whether `stamp --allow-broadcast` and review requests with allow_broadcast set to true may ask people to review. When auto-approval does not approve the pull request, it posts the pull request to broadcast_slack_channel_id. Turning it on needs a channel. Defaults to false. */
-      readonly broadcast_enabled: boolean;
-      /** Slack channel ID, such as 'C0123456789', where auto-approval posts pull requests that need a person to review. It uses the project's Slack integration, which must be able to post in the channel. Blank when no channel is set. */
+      /**
+         * Whether this repository's pull requests may go to a Slack channel for people to review, through `stamp --allow-broadcast`, review requests with allow_broadcast set to true, and pull request links posted in the channel. Null, the default, follows the project settings. True uses this repository's own broadcast_slack_channel_id instead and needs one. False keeps the repository out even when the project turns Broadcast on.
+         * @nullable
+         */
+      readonly broadcast_enabled: boolean | null;
+      /** Slack channel ID, such as 'C0123456789', where auto-approval posts pull requests that need a person to review. Used only while broadcast_enabled is true. It uses the project's Slack integration, which must be able to post in the channel. Blank when no channel is set. */
       readonly broadcast_slack_channel_id: string;
       /** Display name of the Slack channel in broadcast_slack_channel_id, without the '#'. Letters, digits, '-' and '_' only, up to 80 characters, like a Slack channel name. Shown in replies only, so a stale name does not change where requests go. */
       readonly broadcast_slack_channel_name: string;
@@ -31283,10 +31306,13 @@ export namespace Schemas {
       routing_fork_labels?: CodeReviewApprovalRepositoryWriteRoutingForkLabels;
       /** Whether a clean PostHog Review run on a pull request that opened or was marked ready starts a silent auto-approval review of that head, whatever review_mode says. A silent review posts only an approval: any other verdict is stored and nothing is written to the pull request. Only for review_mode 'label' in a repository where PostHog Review runs automatic reviews: 'all' refuses it, and setting review_mode to 'all' turns it off. With routing_mode 'fallback', a head waits for that silent review before routing. Defaults to false. */
       review_on_clean_external_review?: boolean;
-      /** Whether `stamp --allow-broadcast` and review requests with allow_broadcast set to true may ask people to review. When auto-approval does not approve the pull request, it posts the pull request to broadcast_slack_channel_id. Turning it on needs a channel. Defaults to false. */
-      broadcast_enabled?: boolean;
       /**
-         * Slack channel ID, such as 'C0123456789', where auto-approval posts pull requests that need a person to review. It uses the project's Slack integration, which must be able to post in the channel. Blank when no channel is set.
+         * Whether this repository's pull requests may go to a Slack channel for people to review, through `stamp --allow-broadcast`, review requests with allow_broadcast set to true, and pull request links posted in the channel. Null, the default, follows the project settings. True uses this repository's own broadcast_slack_channel_id instead and needs one. False keeps the repository out even when the project turns Broadcast on.
+         * @nullable
+         */
+      broadcast_enabled?: boolean | null;
+      /**
+         * Slack channel ID, such as 'C0123456789', where auto-approval posts pull requests that need a person to review. Used only while broadcast_enabled is true. It uses the project's Slack integration, which must be able to post in the channel. Blank when no channel is set.
          * @maxLength 64
          */
       broadcast_slack_channel_id?: string;
@@ -31396,7 +31422,7 @@ export namespace Schemas {
          * @nullable
          */
       summary?: string | null;
-      /** Whether a standing stamphog approval (posted at the head, or kept there because the diff did not change) covers the head this routing run decided on. That is the head routing last decided on with latest_per_pr, which is usually but not always the merged head. */
+      /** Whether a standing auto-approval (posted at the head, or kept there because the diff did not change) covers the head this routing run decided on. That is the head routing last decided on with latest_per_pr, which is usually but not always the merged head. */
       auto_approved?: boolean;
     }
 
@@ -46208,7 +46234,8 @@ export namespace Schemas {
       tags?: unknown[];
       /** @nullable */
       readonly created_at: string | null;
-      readonly updated_at: string;
+      /** @nullable */
+      readonly updated_at: string | null;
       readonly updated_by: UserBasic;
       /** @nullable */
       readonly last_seen_at: string | null;
@@ -46255,7 +46282,8 @@ export namespace Schemas {
       tags?: unknown[];
       /** @nullable */
       readonly created_at: string | null;
-      readonly updated_at: string;
+      /** @nullable */
+      readonly updated_at: string | null;
       readonly updated_by: UserBasic;
       /** @nullable */
       readonly last_seen_at: string | null;
@@ -46323,7 +46351,8 @@ export namespace Schemas {
       description?: string | null;
       tags?: unknown[];
       readonly is_numerical: boolean;
-      readonly updated_at: string;
+      /** @nullable */
+      readonly updated_at: string | null;
       readonly updated_by: UserBasic;
       /** @nullable */
       readonly is_seen_on_filtered_events: boolean | null;
@@ -70355,6 +70384,7 @@ export namespace Schemas {
      * * `firebase` - Firebase
      * * `github` - Github
      * * `gitlab` - Gitlab
+     * * `google-admob` - Google Admob
      * * `google-ads` - Google Ads
      * * `google-analytics` - Google Analytics
      * * `google-calendar` - Google Calendar
@@ -70413,6 +70443,7 @@ export namespace Schemas {
       Firebase: 'firebase',
       Github: 'github',
       Gitlab: 'gitlab',
+      GoogleAdmob: 'google-admob',
       GoogleAds: 'google-ads',
       GoogleAnalytics: 'google-analytics',
       GoogleCalendar: 'google-calendar',
@@ -70471,6 +70502,7 @@ export namespace Schemas {
        * * `firebase` - Firebase
        * * `github` - Github
        * * `gitlab` - Gitlab
+       * * `google-admob` - Google Admob
        * * `google-ads` - Google Ads
        * * `google-analytics` - Google Analytics
        * * `google-calendar` - Google Calendar
@@ -70640,6 +70672,7 @@ export namespace Schemas {
        * * `firebase` - Firebase
        * * `github` - Github
        * * `gitlab` - Gitlab
+       * * `google-admob` - Google Admob
        * * `google-ads` - Google Ads
        * * `google-analytics` - Google Analytics
        * * `google-calendar` - Google Calendar
@@ -72803,34 +72836,31 @@ export namespace Schemas {
     }
 
     /**
-     * * `personal_api_key` - personal_api_key
-     * * `project_secret_api_key` - project_secret_api_key
-     * * `team_secret_token` - team_secret_token
-     * * `oauth_access_token` - oauth_access_token
-     * * `oauth_refresh_token` - oauth_refresh_token
+     * * `personal_api_key` - Personal Api Key
+     * * `project_secret_api_key` - Project Secret Api Key
+     * * `oauth_access_token` - Oauth Access Token
+     * * `oauth_refresh_token` - Oauth Refresh Token
      */
-    export type LeakedKeyReportResponseTypeEnum = typeof LeakedKeyReportResponseTypeEnum[keyof typeof LeakedKeyReportResponseTypeEnum];
+    export type LeakedKeyTypeEnum = typeof LeakedKeyTypeEnum[keyof typeof LeakedKeyTypeEnum];
 
 
-    export const LeakedKeyReportResponseTypeEnum = {
+    export const LeakedKeyTypeEnum = {
       PersonalApiKey: 'personal_api_key',
       ProjectSecretApiKey: 'project_secret_api_key',
-      TeamSecretToken: 'team_secret_token',
       OauthAccessToken: 'oauth_access_token',
       OauthRefreshToken: 'oauth_refresh_token',
     } as const;
 
     export interface LeakedKeyReportResponse {
-      /** Whether a matching PostHog key or token was found. It was revoked, or, for team_secret_token, its project admins were told to rotate it. */
+      /** Whether a matching PostHog key or token was found and revoked. */
       found: boolean;
-      /** The type of key that was found and revoked, or null if no match was found. team_secret_token means the string is a legacy feature flags secure API key: its migrated project secret API key row was removed, but the legacy key itself cannot be auto-rotated, so project admins are emailed to rotate it.
+      /** The type of key that was found and revoked, or null if no match was found. A legacy feature flags secure API key matches as project_secret_api_key through its migrated row (#63111).
        *
-       * * `personal_api_key` - personal_api_key
-       * * `project_secret_api_key` - project_secret_api_key
-       * * `team_secret_token` - team_secret_token
-       * * `oauth_access_token` - oauth_access_token
-       * * `oauth_refresh_token` - oauth_refresh_token */
-      type: LeakedKeyReportResponseTypeEnum | null;
+       * * `personal_api_key` - Personal Api Key
+       * * `project_secret_api_key` - Project Secret Api Key
+       * * `oauth_access_token` - Oauth Access Token
+       * * `oauth_refresh_token` - Oauth Refresh Token */
+      type: LeakedKeyTypeEnum | null;
     }
 
     export interface LegacyDesktopAccessResponse {
@@ -80297,6 +80327,8 @@ export namespace Schemas {
     /**
      * * `auto` - Automatic
      * * `select` - Dropdown
+     * * `query_select` - Query dropdown
+     * * `date_range` - Date range
      * * `slider` - Slider
      * * `table` - Editable table
      */
@@ -80306,6 +80338,8 @@ export namespace Schemas {
     export const NotebookAppInputKindEnum = {
       Auto: 'auto',
       Select: 'select',
+      QuerySelect: 'query_select',
+      DateRange: 'date_range',
       Slider: 'slider',
       Table: 'table',
     } as const;
@@ -80399,10 +80433,17 @@ export namespace Schemas {
          * @maxLength 80
          */
       variable?: string;
+      /**
+         * End date variable for a date range.
+         * @maxLength 80
+         */
+      end_variable?: string;
       /** Control used for an input.
        *
        * * `auto` - Automatic
        * * `select` - Dropdown
+       * * `query_select` - Query dropdown
+       * * `date_range` - Date range
        * * `slider` - Slider
        * * `table` - Editable table */
       input_kind?: NotebookAppInputKindEnum;
@@ -80412,6 +80453,11 @@ export namespace Schemas {
          * @items.maxLength 80
          */
       table_columns?: string[];
+      /**
+         * Column supplying choices for a query dropdown.
+         * @maxLength 256
+         */
+      option_column?: string;
       /**
          * Allowed values for a dropdown.
          * @maxItems 100
@@ -87479,6 +87525,28 @@ export namespace Schemas {
       results: ScoreDefinition[];
     }
 
+    export interface ServiceAccount {
+      /** Stable identifier of the service account. */
+      readonly id: string;
+      /** Display name of the service account. */
+      readonly name: string;
+      /** User identity used for permissions and object attribution. */
+      readonly user: UserBasic;
+      /** Whether credentials can authenticate as this account. */
+      readonly is_active: boolean;
+      /** When the service account was created. */
+      readonly created_at: string;
+    }
+
+    export interface PaginatedServiceAccountList {
+      count: number;
+      /** @nullable */
+      next?: string | null;
+      /** @nullable */
+      previous?: string | null;
+      results: ServiceAccount[];
+    }
+
     /**
      * Read-only serializer for Integration info embedded in external references
      */
@@ -94446,6 +94514,21 @@ export namespace Schemas {
       source_url?: string | null;
     }
 
+    export interface PatchedCodeReviewApprovalProjectSettingsWrite {
+      /** Whether every repository of the project may send pull requests to broadcast_slack_channel_id for people to review, through `stamp --allow-broadcast`, review requests with allow_broadcast set to true, and pull request links posted in the channel. A repository with broadcast_enabled set to false stays out, and one set to true uses its own channel. Turning it on needs a channel. Defaults to false. */
+      broadcast_enabled?: boolean;
+      /**
+         * Slack channel ID, such as 'C0123456789', where auto-approval posts pull requests of the project's repositories that need a person to review. It uses the project's Slack integration, which must be able to post in the channel. Blank when no channel is set.
+         * @maxLength 64
+         */
+      broadcast_slack_channel_id?: string;
+      /**
+         * Display name of the Slack channel in broadcast_slack_channel_id, without the '#'. Letters, digits, '-' and '_' only, up to 80 characters, like a Slack channel name. Shown in replies only, so a stale name does not change where requests go.
+         * @maxLength 255
+         */
+      broadcast_slack_channel_name?: string;
+    }
+
     /**
      * On fork pull requests, routing adds the mapped label instead of requesting a review from the team, so an outside author cannot notify it. Keys are owners.yaml team slugs such as 'team-devex', values are GitHub label names. A team with no entry gets a review request as usual. Sending the field replaces the whole map, and an empty object removes every label.
      */
@@ -94489,10 +94572,13 @@ export namespace Schemas {
       routing_fork_labels?: PatchedCodeReviewApprovalRepositoryWriteRoutingForkLabels;
       /** Whether a clean PostHog Review run on a pull request that opened or was marked ready starts a silent auto-approval review of that head, whatever review_mode says. A silent review posts only an approval: any other verdict is stored and nothing is written to the pull request. Only for review_mode 'label' in a repository where PostHog Review runs automatic reviews: 'all' refuses it, and setting review_mode to 'all' turns it off. With routing_mode 'fallback', a head waits for that silent review before routing. Defaults to false. */
       review_on_clean_external_review?: boolean;
-      /** Whether `stamp --allow-broadcast` and review requests with allow_broadcast set to true may ask people to review. When auto-approval does not approve the pull request, it posts the pull request to broadcast_slack_channel_id. Turning it on needs a channel. Defaults to false. */
-      broadcast_enabled?: boolean;
       /**
-         * Slack channel ID, such as 'C0123456789', where auto-approval posts pull requests that need a person to review. It uses the project's Slack integration, which must be able to post in the channel. Blank when no channel is set.
+         * Whether this repository's pull requests may go to a Slack channel for people to review, through `stamp --allow-broadcast`, review requests with allow_broadcast set to true, and pull request links posted in the channel. Null, the default, follows the project settings. True uses this repository's own broadcast_slack_channel_id instead and needs one. False keeps the repository out even when the project turns Broadcast on.
+         * @nullable
+         */
+      broadcast_enabled?: boolean | null;
+      /**
+         * Slack channel ID, such as 'C0123456789', where auto-approval posts pull requests that need a person to review. Used only while broadcast_enabled is true. It uses the project's Slack integration, which must be able to post in the channel. Blank when no channel is set.
          * @maxLength 64
          */
       broadcast_slack_channel_id?: string;
@@ -95738,7 +95824,8 @@ export namespace Schemas {
       tags?: unknown[];
       /** @nullable */
       readonly created_at?: string | null;
-      readonly updated_at?: string;
+      /** @nullable */
+      readonly updated_at?: string | null;
       readonly updated_by?: UserBasic;
       /** @nullable */
       readonly last_seen_at?: string | null;
@@ -95778,7 +95865,8 @@ export namespace Schemas {
       description?: string | null;
       tags?: unknown[];
       readonly is_numerical?: boolean;
-      readonly updated_at?: string;
+      /** @nullable */
+      readonly updated_at?: string | null;
       readonly updated_by?: UserBasic;
       /** @nullable */
       readonly is_seen_on_filtered_events?: boolean | null;
@@ -101809,6 +101897,14 @@ export namespace Schemas {
       description?: string | null;
       /** Whether the scorer is archived. */
       archived?: boolean;
+    }
+
+    export interface PatchedServiceAccountWrite {
+      /**
+         * Display name of the service account.
+         * @maxLength 150
+         */
+      name?: string;
     }
 
     export type PatchedSessionRecordingExternalReferencesItem = { [key: string]: unknown };
@@ -122810,6 +122906,7 @@ export namespace Schemas {
     /**
      * * `ask_ai` - Do it with PostHog AI
      * * `open_page` - Open a page in PostHog
+     * * `open_url` - Open a PostHog guide in a new tab
      */
     export type SeasonalActionKindEnum = typeof SeasonalActionKindEnum[keyof typeof SeasonalActionKindEnum];
 
@@ -122817,13 +122914,15 @@ export namespace Schemas {
     export const SeasonalActionKindEnum = {
       AskAi: 'ask_ai',
       OpenPage: 'open_page',
+      OpenUrl: 'open_url',
     } as const;
 
     export interface SeasonalAction {
-      /** What the item's button does. ask_ai starts PostHog AI with the prompt. open_page opens a page in PostHog.
+      /** What the item's button does. ask_ai starts PostHog AI with the prompt. open_page opens a page in PostHog. open_url opens a PostHog guide in a new tab.
        *
        * * `ask_ai` - Do it with PostHog AI
-       * * `open_page` - Open a page in PostHog */
+       * * `open_page` - Open a page in PostHog
+       * * `open_url` - Open a PostHog guide in a new tab */
       kind: SeasonalActionKindEnum;
       /**
          * For ask_ai, the prompt PostHog AI starts with. Null for other actions.
@@ -122836,10 +122935,15 @@ export namespace Schemas {
          */
       path?: string | null;
       /**
-         * For open_page, the button text. Null for other actions.
+         * For open_page and open_url, the button text. Null for other actions.
          * @nullable
          */
       button_text?: string | null;
+      /**
+         * For open_url, the posthog.com page to open in a new tab. Null for other actions.
+         * @nullable
+         */
+      url?: string | null;
     }
 
     /**
@@ -122880,6 +122984,21 @@ export namespace Schemas {
       Warning: 'warning',
     } as const;
 
+    export interface SeasonalChoice {
+      /** Stable key of the choice within its item, such as insight:abc123. */
+      key: string;
+      /** Name of the thing to act on, such as an insight or a flag. */
+      title: string;
+      /** Short note on why it is listed or its state, such as Pinned. */
+      detail: string;
+      /** The path inside the project to open for this choice. */
+      path: string;
+      /** The button text, or the state to show when the choice is done. */
+      button_text: string;
+      /** Whether this choice is already done, such as an insight with an alert. */
+      done: boolean;
+    }
+
     export interface SeasonalChecklistItem {
       /** Stable key of the item within its campaign. Progress is stored by this key. */
       key: string;
@@ -122912,6 +123031,13 @@ export namespace Schemas {
          * @nullable
          */
       done: boolean | null;
+      /** Up to three specific things the item applies to, such as the person's key insights, each with its own page. Empty when the item has one action. */
+      choices: SeasonalChoice[];
+      /**
+         * Label for the collapsed list of choices, such as Your key insights. Null when the item has no choices.
+         * @nullable
+         */
+      choices_title: string | null;
     }
 
     export interface SeasonalChecklist {
@@ -123552,6 +123678,14 @@ export namespace Schemas {
          * @maxItems 1000
          */
       policies?: ToolPolicyEntry[];
+    }
+
+    export interface ServiceAccountWrite {
+      /**
+         * Display name of the service account.
+         * @maxLength 150
+         */
+      name: string;
     }
 
     export interface ServiceEdge {
@@ -142324,6 +142458,17 @@ export namespace Schemas {
     offset?: number;
     };
 
+    export type ServiceAccountsListParams = {
+    /**
+     * Number of results to return per page.
+     */
+    limit?: number;
+    /**
+     * The initial index from which to return the results.
+     */
+    offset?: number;
+    };
+
     export type AccountNotesListParams = {
     /**
      * Only return notes linked to this account.
@@ -142880,6 +143025,7 @@ export namespace Schemas {
      * * `SandboxEnvironment` - SandboxEnvironment
      * * `SandboxCustomImage` - SandboxCustomImage
      * * `StamphogRepoConfig` - StamphogRepoConfig
+     * * `StamphogProjectSettings` - StamphogProjectSettings
      * * `ReviewRepository` - ReviewRepository
      * * `ReviewProjectSettings` - ReviewProjectSettings
      * * `ReviewInstallationClaim` - ReviewInstallationClaim
@@ -143008,6 +143154,7 @@ export namespace Schemas {
       SandboxEnvironment: 'SandboxEnvironment',
       SandboxCustomImage: 'SandboxCustomImage',
       StamphogRepoConfig: 'StamphogRepoConfig',
+      StamphogProjectSettings: 'StamphogProjectSettings',
       ReviewRepository: 'ReviewRepository',
       ReviewProjectSettings: 'ReviewProjectSettings',
       ReviewInstallationClaim: 'ReviewInstallationClaim',
@@ -143122,6 +143269,7 @@ export namespace Schemas {
      * * `SandboxEnvironment` - SandboxEnvironment
      * * `SandboxCustomImage` - SandboxCustomImage
      * * `StamphogRepoConfig` - StamphogRepoConfig
+     * * `StamphogProjectSettings` - StamphogProjectSettings
      * * `ReviewRepository` - ReviewRepository
      * * `ReviewProjectSettings` - ReviewProjectSettings
      * * `ReviewInstallationClaim` - ReviewInstallationClaim
@@ -143238,6 +143386,7 @@ export namespace Schemas {
       SandboxEnvironment: 'SandboxEnvironment',
       SandboxCustomImage: 'SandboxCustomImage',
       StamphogRepoConfig: 'StamphogRepoConfig',
+      StamphogProjectSettings: 'StamphogProjectSettings',
       ReviewRepository: 'ReviewRepository',
       ReviewProjectSettings: 'ReviewProjectSettings',
       ReviewInstallationClaim: 'ReviewInstallationClaim',
@@ -153428,6 +153577,7 @@ export namespace Schemas {
      * * `firebase` - Firebase
      * * `github` - Github
      * * `gitlab` - Gitlab
+     * * `google-admob` - Google Admob
      * * `google-ads` - Google Ads
      * * `google-analytics` - Google Analytics
      * * `google-calendar` - Google Calendar
@@ -153497,6 +153647,7 @@ export namespace Schemas {
       Firebase: 'firebase',
       Github: 'github',
       Gitlab: 'gitlab',
+      GoogleAdmob: 'google-admob',
       GoogleAds: 'google-ads',
       GoogleAnalytics: 'google-analytics',
       GoogleCalendar: 'google-calendar',

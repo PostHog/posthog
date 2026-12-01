@@ -837,6 +837,15 @@ class AutoresearchPipelineSerializer(DataclassSerializer):
             "Null when research_interval_days is null."
         ),
     )
+    research_backoff_failed_runs = serializers.IntegerField(
+        read_only=True,
+        allow_null=True,
+        help_text=(
+            "How many research runs in a row failed, when they push next_research_at back. From the second failed "
+            "run, each failure doubles the gap to the next scheduled run, up to 28 days. A completed run ends the "
+            "backoff. Null when the schedule is not backing off."
+        ),
+    )
     not_promoted_reason = serializers.CharField(
         read_only=True,
         allow_null=True,
@@ -981,6 +990,7 @@ class AutoresearchPipelineSerializer(DataclassSerializer):
             "effective_agent_reasoning_effort",
             "training_phase",
             "next_research_at",
+            "research_backoff_failed_runs",
             "not_promoted_reason",
             "success_auc",
             "plateau_iterations",
