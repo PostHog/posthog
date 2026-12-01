@@ -88,7 +88,7 @@ class SeasonalCampaignItem(models.Model):
     rule = models.CharField(
         max_length=32,
         choices=SeasonalItemRule.choices,
-        default=SeasonalItemRule.ALWAYS,
+        default=SeasonalItemRule.ALWAYS.value,
         help_text="Who sees the item and when it counts as done. The rules live in code.",
     )
     action_kind = models.CharField(max_length=32, choices=SeasonalActionKind.choices)
