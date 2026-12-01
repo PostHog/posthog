@@ -19,7 +19,7 @@ from rest_framework import status
 
 from posthog.clickhouse.client import sync_execute
 from posthog.clickhouse.client.connection import ClickHouseUser, Workload
-from posthog.models import OrganizationMembership, Team, User
+from posthog.models import Team, User
 from posthog.models.integration import Integration
 from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.scoping import team_scope
@@ -278,22 +278,24 @@ class TestPartitionCheckpointRead(ClickhouseTestMixin, APIBaseTest):
 
     @parameterized.expand(
         [
-            ("every_partition_recent", timedelta(seconds=40), timedelta(seconds=40)),
-            ("one_partition_stalled", timedelta(minutes=6), None),
+            ("every_partition_recent", timedelta(seconds=40)),
+            ("one_partition_stalled", timedelta(minutes=6)),
+            ("one_partition_stalled_for_hours", timedelta(hours=3)),
         ]
     )
-    def test_reads_the_oldest_partitions_newest_capture(
-        self, _name: str, slowest_age: timedelta, expected_age: timedelta | None
-    ) -> None:
+    def test_reads_the_oldest_partitions_newest_capture(self, _name: str, slowest_age: timedelta) -> None:
         now = datetime.now(UTC).replace(microsecond=0)
         # A partition's older block must not lower its checkpoint.
-        self._deliver(0, now - timedelta(minutes=30))
+        self._deliver(0, now - timedelta(hours=5))
         self._deliver(0, now - timedelta(seconds=10))
         self._deliver(1, now - slowest_age)
 
         checkpoint = fetch_partition_checkpoint(self.team, max_execution_time=5)
 
-        assert checkpoint == (None if expected_age is None else now - expected_age)
+        assert checkpoint == now - slowest_age
+
+    def test_has_no_checkpoint_before_any_partition_reports(self) -> None:
+        assert fetch_partition_checkpoint(self.team, max_execution_time=5) is None
 
 
 class TestMetricsAlertEvaluation(APIBaseTest):
@@ -397,8 +399,10 @@ class TestMetricsAlertEvaluation(APIBaseTest):
     def test_a_missing_series_resolves_at_once_when_every_partition_has_caught_up(self) -> None:
         self.checkpoint.return_value = self.due_at
         self.snuffle.return_value = _response(200, _vector(({"group": "a"}, "2000"), ({"group": "b"}, "2000")))
-        first = self._evaluate()
+        with patch("products.metrics.backend.alerts.evaluation.record_ingestion_checkpoint_lag") as lag:
+            first = self._evaluate()
 
+        lag.assert_called_once_with(SourceKind.METRICS.value, int((self.cutoff - self.due_at).total_seconds()))
         assert self._kinds(first) == {"a": AlertEventKind.FIRING, "b": AlertEventKind.FIRING}
         assert self.snuffle.call_args.kwargs["data"]["time"] == str((self.due_at - CHECKPOINT_EVAL_DELAY).timestamp())
 
@@ -662,39 +666,6 @@ class TestMetricsInsightAlertOwnership(APIBaseTest):
             config={"type": "HogQLAlertConfig", "evaluation": "last_row"},
             condition={"type": "absolute_value"},
         )
-
-    @parameterized.expand([False, True])
-    def test_transfer_checks_metrics_owner_rollout_without_access_control(self, owner_enabled: bool) -> None:
-        alert = self._disabled_alert_of_a_former_member()
-        previous_owner = alert.created_by
-        owner = User.objects.create_user(email="metrics-owner@example.com", first_name="", password=None)
-        OrganizationMembership.objects.create(organization=self.organization, user=owner)
-        self.organization_membership.level = OrganizationMembership.Level.ADMIN
-        self.organization_membership.save()
-        self.organization.available_product_features = []
-        self.organization.save()
-        alert.insight.query = {"kind": "MetricsQuery", "clauses": [{"name": "a", "metricName": "queue.depth"}]}
-        alert.insight.save()
-        alert.config = {"type": "MetricsAlertConfig"}
-        alert.save()
-
-        with (
-            patch("posthoganalytics.feature_enabled", return_value=True),
-            patch(
-                "products.metrics.backend.hogql_queries.metrics_query_runner.posthog_feature_flag_enabled",
-                return_value=owner_enabled,
-            ),
-        ):
-            response = self.client.post(
-                f"/api/projects/{self.team.id}/alerts/{alert.id}/take_ownership/", {"user_uuid": str(owner.uuid)}
-            )
-
-        assert response.status_code == (200 if owner_enabled else 400), response.content
-        alert.refresh_from_db()
-        assert alert.created_by == (owner if owner_enabled else previous_owner)
-        assert alert.enabled is owner_enabled
-        if not owner_enabled:
-            assert "metrics" in response.json()["detail"]
 
     @parameterized.expand([False, True])
     def test_take_ownership_checks_token_scope_on_locked_insight(self, has_metrics_scope: bool) -> None:

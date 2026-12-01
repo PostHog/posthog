@@ -53,8 +53,7 @@ use personhog_proto::personhog::types::v1::{
     RaisePersonVersionFloorsRequest, RaisePersonVersionFloorsResponse,
     RestoreOutcome as ProtoRestoreOutcome, RestorePersonResult, RestorePersonsRequest,
     RestorePersonsResponse, SetPersonDistinctIdVersionFloorRequest,
-    SetPersonDistinctIdVersionFloorResponse, SetPersonVersionFloorRequest,
-    SetPersonVersionFloorResponse, SplitPersonRequest, SplitPersonResponse,
+    SetPersonDistinctIdVersionFloorResponse, SplitPersonRequest, SplitPersonResponse,
     SplitResult as ProtoSplitResult, TeamDistinctId, TombstonedDistinctId, TombstonedPerson,
     UpdateGroupRequest, UpdateGroupResponse, UpdateGroupTypeMappingRequest,
     UpdateGroupTypeMappingResponse, UpsertHashKeyOverridesRequest, UpsertHashKeyOverridesResponse,
@@ -1573,21 +1572,6 @@ impl PersonHogReplica for PersonHogReplicaService {
         Ok(Response::new(SetPersonDistinctIdVersionFloorResponse {
             person: person.map(Into::into),
         }))
-    }
-
-    async fn set_person_version_floor(
-        &self,
-        request: Request<SetPersonVersionFloorRequest>,
-    ) -> Result<Response<SetPersonVersionFloorResponse>, Status> {
-        let req = request.into_inner();
-
-        let updated = self
-            .storage
-            .set_person_version_floor(req.team_id, req.person_id, req.min_version)
-            .await
-            .map_err(|e| log_and_convert_error(e, "set_person_version_floor"))?;
-
-        Ok(Response::new(SetPersonVersionFloorResponse { updated }))
     }
 
     // ============================================================

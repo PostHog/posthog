@@ -1,11 +1,14 @@
 """Facade for today. The only module other products and the presentation layer import."""
 
+from django.utils import timezone
+
 from posthog.models import Team, User
 
 from products.signals.backend.facade import api as signals
 
 from ..feature_flags import (
     is_enabled_for as is_enabled_for,
+    is_seasonal_checklist_enabled_for,
     may_ask_jev as may_ask_jev,
 )
 from ..logic import (
@@ -16,6 +19,7 @@ from ..logic import (
     report_page as report_pages,
 )
 from ..logic.jev import GatewayJev
+from ..logic.seasonal_checklist import clear_progress, save_progress, seasonal_checklist
 from . import contracts
 
 
@@ -78,3 +82,30 @@ def set_hidden_pulse_numbers(
 ) -> contracts.HiddenPulseNumbers:
     kept = pulse_pins.set_hidden(team=team, user_id=user.id, keys=keys)
     return contracts.HiddenPulseNumbers(hidden=pulse_pins.named_hidden(team=team, user=user, keys=kept, scopes=scopes))
+
+
+def get_seasonal_checklist(
+    *, team: Team, user: User, scopes: frozenset[str] | None, project_owner_access: bool
+) -> contracts.SeasonalChecklist | None:
+    if not is_seasonal_checklist_enabled_for(user, team):
+        return None
+    return seasonal_checklist(team, user, timezone.now(), scopes=scopes, project_owner_access=project_owner_access)
+
+
+def set_seasonal_progress(
+    *, team: Team, user: User, campaign: str, completed_keys: list[str], dismissed: bool
+) -> contracts.SeasonalProgress | None:
+    """Save the items the person ticked and whether they hid the checklist. None when the checklist is off or the
+    campaign is not the active one. Unknown item keys are dropped."""
+    if not is_seasonal_checklist_enabled_for(user, team):
+        return None
+    return save_progress(
+        team, user, timezone.now(), campaign=campaign, completed_keys=completed_keys, dismissed=dismissed
+    )
+
+
+def reset_seasonal_progress(*, team: Team, user: User) -> bool:
+    """Forget the person's ticks and the hidden state for the active campaign. False when the checklist is off."""
+    if not is_seasonal_checklist_enabled_for(user, team):
+        return False
+    return clear_progress(team, user, timezone.now())

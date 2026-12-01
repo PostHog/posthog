@@ -36,7 +36,13 @@ const mockResolve = llmSkillsResolveNameRetrieve as jest.MockedFunction<typeof l
 const mockFilesRetrieve = llmSkillsNameFilesRetrieve as jest.MockedFunction<typeof llmSkillsNameFilesRetrieve>
 const mockRename = llmSkillsNameRenameCreate as jest.MockedFunction<typeof llmSkillsNameRenameCreate>
 
-const MOCK_FILE = { path: 'scripts/run.sh', content: 'echo hi', content_type: 'text/x-shellscript' }
+const MOCK_FILE = {
+    path: 'scripts/run.sh',
+    content: 'echo hi',
+    content_type: 'text/x-shellscript',
+    content_total_length: 7,
+    content_next_offset: null,
+}
 
 const MOCK_OWNER = { id: 1, uuid: 'user-uuid-1', email: 'test@example.com' }
 const MOCK_NEW_OWNER = { id: 2, uuid: 'user-uuid-2', email: 'other@example.com' }
@@ -350,13 +356,13 @@ describe('llmSkillLogic', () => {
             )
         })
 
-        it('caps a folder drop at 200 files and says so instead of silently failing on publish', async () => {
-            await upload(Array.from({ length: 205 }, (_, i) => asUpload(`content ${i}`, `references/file-${i}.txt`)))
+        it('caps a folder drop at 500 files and says so instead of silently failing on publish', async () => {
+            await upload(Array.from({ length: 505 }, (_, i) => asUpload(`content ${i}`, `references/file-${i}.txt`)))
 
-            expect(logic.values.skillForm.files).toHaveLength(200)
-            expect(logic.values.skillForm.files[199].path).toBe('references/file-199.txt')
+            expect(logic.values.skillForm.files).toHaveLength(500)
+            expect(logic.values.skillForm.files[499].path).toBe('references/file-499.txt')
             expect(jest.mocked(lemonToast.error)).toHaveBeenCalledWith(
-                "Some files weren't added: a skill can have at most 200 bundled files"
+                "Some files weren't added: a skill can have at most 500 bundled files"
             )
         })
     })
@@ -412,6 +418,24 @@ describe('llmSkillLogic', () => {
             expect(logic.values.isSkillMissing).toBe(false)
             expect(logic.values.isSkillAccessDenied).toBe(false)
             expect(logic.values.hasSkillLoadError).toBe(false)
+        })
+
+        // A scout's skill lives on the canonical parent team, so a child environment that asked its own
+        // team would read the scout's skill as missing.
+        it('reads a skill from the team it is given rather than the current one', async () => {
+            mockResolve.mockImplementation(async (projectId) => {
+                if (projectId !== '99') {
+                    throw new ApiError('Not found', 404)
+                }
+                return resolveResponse(mockSkill)
+            })
+
+            logic = llmSkillLogic({ skillName: 'my-test-skill', teamId: 99 })
+            logic.mount()
+            await expectLogic(logic).toDispatchActions(['loadSkillSuccess'])
+
+            expect(logic.values.isSkillMissing).toBe(false)
+            expect(logic.values.skill).toMatchObject({ name: 'my-test-skill', version: 2 })
         })
     })
 })

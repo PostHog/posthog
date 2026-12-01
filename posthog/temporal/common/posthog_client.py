@@ -42,6 +42,8 @@ EXPECTED_CONTROL_FLOW_ERROR_TYPES = frozenset(
         "trace_not_settled",
         "session_not_settled",
         "TaskSpendPending",
+        "TaskRunDeletedError",
+        "TaskRunNotReadyError",
         "TransientRepartitionError",
         "EmbeddingServiceUnavailable",
         "AIFeaturesCloudOnly",

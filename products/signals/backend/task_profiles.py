@@ -188,6 +188,7 @@ _SCOUT = replace(
     mcp_agent="scout",
     mcp_scopes=SCOUT_MCP_SCOPES,
     github_resolution=GithubResolution.ALWAYS,
+    done_on_turn_close=True,
 )
 
 SCOUT = replace(_SCOUT, key="signals.scout")

@@ -26,7 +26,10 @@ from products.engineering_analytics.backend.logic.queries._curated import (
     CuratedGitHubSource,
     ReadyToMergeSql,
 )
-from products.engineering_analytics.backend.logic.queries._workflow_filters import DECISIVE_FAILURE_CONCLUSIONS_SQL
+from products.engineering_analytics.backend.logic.queries._workflow_filters import (
+    DECISIVE_FAILURE_CONCLUSIONS_SQL,
+    NO_OP_RUN_FLAG,
+)
 from products.engineering_analytics.backend.logic.queries.ci_cards import FAILING_CI_SQL, OPEN_PR_SQL, stuck_pr_sql
 from products.engineering_analytics.backend.logic.queries.pr_cost import PullRequestKey, query_pr_costs
 
@@ -101,7 +104,7 @@ _PUSH_ACTIVITY_SELECT = """
         SELECT
             repo_owner, repo_name, pr_number, head_sha,
             min(first_start) AS started_at,
-            if(countIf(last_end IS NOT NULL) = 0, NULL, dateDiff('second', min(first_start), max(last_end))) AS wall_seconds,
+            if(countIf(last_end IS NOT NULL) = 0, NULL, dateDiff('second', min(first_work_start), max(last_end))) AS wall_seconds,
             countIf(s = 'completed' AND c IN (__DECISIVE_FAILURES__)) > 0 AS failed,
             countIf(s IS NULL OR s != 'completed') > 0 AS pending,
             sum(rerun_runs) AS rerun_runs
@@ -109,7 +112,8 @@ _PUSH_ACTIVITY_SELECT = """
             SELECT
                 repo_owner, repo_name, pr_number, head_sha, workflow_name,
                 min(run_started_at) AS first_start,
-                max(if(status = 'completed', updated_at, NULL)) AS last_end,
+                min(if(NOT __NO_OP_RUN__, run_started_at, NULL)) AS first_work_start,
+                max(if(status = 'completed' AND NOT __NO_OP_RUN__, updated_at, NULL)) AS last_end,
                 argMax(status, run_started_at) AS s,
                 argMax(conclusion, run_started_at) AS c,
                 countIf(run_attempt > 1) AS rerun_runs
@@ -143,6 +147,7 @@ def query_pr_push_activity(
         _PUSH_ACTIVITY_SELECT.replace("__RUNS_SOURCE__", curated.run_source(scoped=True))
         .replace("__PUSH_HISTORY_LIMIT__", str(_PUSH_HISTORY_LIMIT))
         .replace("__DECISIVE_FAILURES__", DECISIVE_FAILURE_CONCLUSIONS_SQL)
+        .replace("__NO_OP_RUN__", NO_OP_RUN_FLAG)
     )
     response = curated.run(
         curated.scoped_to_pr_history(sql),

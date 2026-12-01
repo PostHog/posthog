@@ -377,6 +377,7 @@ export const SuspendedWithRunHistory: Story = {
                                 results: Array.from({ length: Math.min(10, 25 - offset) }, (_, index) => ({
                                     id: `run-${offset + index}`,
                                     status: 'Failed',
+                                    trigger: index === 0 ? 'manual' : 'scheduled',
                                     rows_materialized: 0,
                                     rows_expected: null,
                                     error: 'The source table orders is unavailable.',
