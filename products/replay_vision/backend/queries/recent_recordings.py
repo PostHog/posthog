@@ -23,6 +23,9 @@ _HAS_RECORDINGS_TTL_S = 6 * 3600
 _NO_RECORDINGS_TTL_S = 5 * 60
 # Every scanner read waits on this check on a cache miss, so a slow ClickHouse must fail it fast instead.
 _MAX_EXECUTION_SECONDS = 3
+# A failed check is not repeated for this long, so a struggling ClickHouse is not asked again on every scanner read.
+_FAILED_CHECK_TTL_S = 60
+_CHECK_FAILED = "failed"
 
 
 def _cache_key(team_id: int) -> str:
@@ -34,6 +37,8 @@ def has_recent_recordings(team: Team) -> bool | None:
     cached = cache.get(_cache_key(team.id))
     if isinstance(cached, bool):
         return cached
+    if cached == _CHECK_FAILED:
+        return None
     tag_queries(team_id=team.id, product=Product.REPLAY_VISION, feature=Feature.QUERY)
     query = parse_select(
         "SELECT 1 FROM raw_session_replay_events WHERE min_first_timestamp >= {since} LIMIT 1",
@@ -50,7 +55,7 @@ def has_recent_recordings(team: Team) -> bool | None:
         )
     except Exception:
         logger.warning("replay_vision.has_recent_recordings_failed", team_id=team.id, exc_info=True)
-        # Not cached, so the next read retries.
+        cache.set(_cache_key(team.id), _CHECK_FAILED, timeout=_FAILED_CHECK_TTL_S)
         return None
     found = bool(response.results)
     cache.set(_cache_key(team.id), found, timeout=_HAS_RECORDINGS_TTL_S if found else _NO_RECORDINGS_TTL_S)
