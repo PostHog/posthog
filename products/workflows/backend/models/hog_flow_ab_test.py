@@ -37,7 +37,7 @@ class HogFlowABTest(TeamScopedRootMixin, UUIDModel):
         return f"HogFlowABTest {self.id} ({self.hog_flow_id}/{self.action_id})"
 
 
-class HogFlowABTestAssignment(models.Model):
+class HogFlowABTestAssignment(TeamScopedRootMixin):
     """The arm a person got in a test. The first claim wins, so a person keeps one arm for the test's life."""
 
     # The plugin server inserts these rows with raw SQL, so every column it leaves out has a database default.
