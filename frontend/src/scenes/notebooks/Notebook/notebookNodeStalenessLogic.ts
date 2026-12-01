@@ -141,6 +141,13 @@ export interface notebookNodeStalenessLogicActions {
         inputNodeIds: string[]
         nodeId: string
     }
+    runForWidgetVariables: (
+        names: string[],
+        content: JSONContent | null
+    ) => {
+        content: JSONContent | null
+        names: string[]
+    }
     runStaleChain: (
         content: JSONContent | null,
         rootNodeId?: string | null
@@ -148,10 +155,6 @@ export interface notebookNodeStalenessLogicActions {
         content: JSONContent | null
         rootNodeId: string | null
     }
-    runForWidgetVariables: (
-        names: string[],
-        content: JSONContent | null
-    ) => { names: string[]; content: JSONContent | null }
     runWidgetDataChain: (
         content: JSONContent | null,
         nodeIds: string[]

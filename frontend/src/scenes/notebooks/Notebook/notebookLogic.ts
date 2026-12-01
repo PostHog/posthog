@@ -651,8 +651,8 @@ export interface notebookLogicActions {
         variables: NotebookVariable[],
         widgetInput?: string
     ) => {
-        widgetInput?: string
         variables: NotebookVariable[]
+        widgetInput: string | undefined
     }
     showMarkdownMergeConflictDetails: (conflicts: NotebookCollaborationConflict[]) => {
         conflicts: NotebookCollaborationConflict[]
