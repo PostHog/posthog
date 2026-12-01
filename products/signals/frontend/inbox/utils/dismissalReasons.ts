@@ -12,6 +12,7 @@ export const DISMISSAL_REASON_OPTIONS = [
     { value: 'wrong_repo', label: 'Agent picked the wrong repository' },
     { value: 'wontfix_intentional', label: "Won't fix - intentional behavior" },
     { value: 'wontfix_irrelevant', label: 'Not relevant to this project' },
+    { value: 'stale_cleanup', label: 'Clearing out old reports' },
     { value: 'other', label: 'Something else…' },
 ] as const
 

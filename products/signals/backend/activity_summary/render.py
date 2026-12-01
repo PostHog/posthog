@@ -219,6 +219,7 @@ DISMISSAL_REASON_LABELS: Mapping[str, str] = {
     "verified_manually": "verified manually",
     "no_action_needed": "no action needed",
     "pr_merged": "pull request merged",
+    "stale_cleanup": "stale cleanup",
 }
 # Dismissals of this many reports inside the window are one bulk triage, such as a bulk state change.
 MIN_INBOX_BULK_TRIAGE = 10
