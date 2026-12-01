@@ -8,7 +8,7 @@ import time_machine
 from posthog.test.base import APIBaseTest, ClickhouseTestMixin, _create_event, flush_persons_and_events
 from unittest.mock import patch
 
-from django.db import OperationalError
+from django.db import OperationalError, connection
 from django.test import SimpleTestCase, override_settings
 
 from clickhouse_driver.errors import ServerException
@@ -563,7 +563,18 @@ class TestTransactionalEmailLog(TransactionalEmailLogHelpers, ClickhouseTestMixi
         message_id = self._send(10, "jane@example.com", [("sent", 1, "")])
         url = self._record_person_emails({"a send": (10, message_id, self.workflow_id)})
 
-        with patch("posthog.api.person.get_workflow_view_access", side_effect=OperationalError("connection lost")):
+        workflow_reads = 0
+
+        def fail_the_workflow_reads_after_the_names(execute, sql, params, many, context):
+            nonlocal workflow_reads
+            if '"posthog_hogflow"' in sql:
+                workflow_reads += 1
+                # The list reads the workflows' names before it looks up the reader's access to them.
+                if workflow_reads > 1:
+                    raise OperationalError("server closed the connection unexpectedly")
+            return execute(sql, params, many, context)
+
+        with connection.execute_wrapper(fail_the_workflow_reads_after_the_names):
             response = self.client.get(url)
 
         assert response.status_code == status.HTTP_200_OK, response.json()
