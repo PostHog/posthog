@@ -79,7 +79,6 @@ const meta: Meta<typeof AddIntegrationButton> = {
         featureFlags: [
             FEATURE_FLAGS.MARKETING_ANALYTICS_APPLE_ADS,
             FEATURE_FLAGS.MARKETING_ANALYTICS_OPENAI_ADS,
-            FEATURE_FLAGS.MARKETING_ANALYTICS_AMAZON_ADS,
             FEATURE_FLAGS.MARKETING_ANALYTICS_TWITTER_ADS,
         ],
         testOptions: { viewport: { width: 520, height: 1024 } },

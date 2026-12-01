@@ -93,7 +93,6 @@ const meta: Meta<LemonMenuOverlayProps> = {
         featureFlags: [
             FEATURE_FLAGS.MARKETING_ANALYTICS_APPLE_ADS,
             FEATURE_FLAGS.MARKETING_ANALYTICS_OPENAI_ADS,
-            FEATURE_FLAGS.MARKETING_ANALYTICS_AMAZON_ADS,
             FEATURE_FLAGS.MARKETING_ANALYTICS_ROKT_ADS,
         ],
         docs: {
