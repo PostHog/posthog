@@ -50,6 +50,7 @@ from .inbox_consumer_scorers import (
     WithinBudget,
 )
 from .inbox_consumer_seeders import seed_inbox
+from .offline_config import inbox_consumer_suite
 
 
 def _case(name: str, prompt: str, expected: dict[str, Any]) -> SandboxedEvalCase:
@@ -68,6 +69,8 @@ async def eval_inbox_jtbd(ctx: EvalContext) -> None:
         "answer_surfaces_reports": {"reports": [report.title for report in FOR_USER_REPORTS]},
     }
     await SandboxedEval(
+        offline_suite=inbox_consumer_suite("eval_inbox_jtbd", ["inbox_read", "answer_surfaces_reports"]),
+        send_to_posthog=True,
         experiment_name="sandboxed-inbox-jtbd-cli",
         cases=[
             _case("whats_going_on", "I want to know what's going on in my product.", surfaces_reports),
@@ -82,6 +85,19 @@ async def eval_inbox_jtbd(ctx: EvalContext) -> None:
 async def eval_inbox_lookup(ctx: EvalContext) -> None:
     counts = ", ".join(f"{status} {count}" for status, count in sorted(status_counts().items()))
     await SandboxedEval(
+        offline_suite=inbox_consumer_suite(
+            "eval_inbox_lookup",
+            [
+                "report_pulled",
+                "found_through_search_or_sql",
+                "inbox_sql_ran",
+                "answer_states_fact",
+                "tool_calls_within_budget",
+                "tool_output_chars_within_budget",
+                "tool_seconds_within_budget",
+            ],
+        ),
+        send_to_posthog=True,
         experiment_name="sandboxed-inbox-lookup-cli",
         cases=[
             # The exception names the timeout but not its cause. Only the report gives the cause and the fix.
@@ -138,6 +154,18 @@ async def eval_inbox_lookup(ctx: EvalContext) -> None:
 async def eval_inbox_implementation(ctx: EvalContext) -> None:
     report = {"report": UPLOAD_COUNTED_EARLY.key}
     await SandboxedEval(
+        offline_suite=inbox_consumer_suite(
+            "eval_inbox_implementation",
+            [
+                "inbox_read",
+                "report_pulled",
+                "report_claimed",
+                "pull_request_links_report",
+                "pull_request_frames_report",
+                "automation_proposed",
+            ],
+        ),
+        send_to_posthog=True,
         experiment_name="sandboxed-inbox-implementation-cli",
         cases=[
             _case(
