@@ -255,6 +255,22 @@ class TestWorkflowSlackTeamMemberMessagesAPI(APIBaseTest):
         self.assertEqual(retry.json()["detail"], "The message was already sent.")
         self.assertEqual(self.slack_client.chat_postMessage.call_count, 1)
 
+    def test_a_send_that_finishes_after_another_request_took_its_key_is_not_sent_again(self) -> None:
+        def post_while_another_request_holds_the_key(**kwargs: Any) -> dict:
+            client = get_client()
+            for key in client.keys("workflows:slack_dm_team_member:*"):
+                client.set(key, "inflight:another-request")
+            return {"ok": True}
+
+        self.slack_client.chat_postMessage.side_effect = post_while_another_request_holds_the_key
+
+        first = self._post()
+        retry = self._post()
+
+        self.assertEqual(first.status_code, status.HTTP_200_OK)
+        self.assertEqual(retry.json()["detail"], "The message was already sent.")
+        self.assertEqual(self.slack_client.chat_postMessage.call_count, 1)
+
     def test_a_refused_send_keeps_the_marker_of_a_request_that_took_over_its_key(self) -> None:
         takeover: list[Any] = []
         marker_lost = False
@@ -349,6 +365,7 @@ class TestWorkflowSlackTeamMemberMessagesAPI(APIBaseTest):
                 2,
             ),
             ("access_denied_so_retry_sends", _slack_error("access_denied"), "access_denied", 200, 2),
+            ("network_policy_denied_so_retry_sends", _slack_error("accesslimited"), "accesslimited", 200, 2),
             ("truncated_request_so_retry_sends", _slack_error("request_timeout"), "request_timeout", 200, 2),
             (
                 "workspace_message_limit_so_retry_sends",
@@ -366,6 +383,20 @@ class TestWorkflowSlackTeamMemberMessagesAPI(APIBaseTest):
             ),
             ("outcome_unknown_so_retry_stays_unknown", TimeoutError("read timed out"), "did not confirm", 422, 1),
             ("slack_internal_error_so_retry_stays_unknown", _slack_error("internal_error"), "did not confirm", 422, 1),
+            (
+                "slack_unavailable_so_retry_stays_unknown",
+                _slack_error("service_unavailable"),
+                "did not confirm",
+                422,
+                1,
+            ),
+            (
+                "http_error_without_a_code_so_retry_stays_unknown",
+                _slack_error("", status_code=502),
+                "did not confirm",
+                422,
+                1,
+            ),
         ]
     )
     def test_failed_send_then_retry(

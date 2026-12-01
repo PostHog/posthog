@@ -58,41 +58,7 @@ class _SendRefused(Exception):
     pass
 
 
-_REFUSED_SEND_ERRORS = frozenset(
-    {
-        "access_denied",
-        "account_inactive",
-        "app_access_restricted",
-        "cannot_dm_bot",
-        "channel_not_found",
-        "ekm_access_denied",
-        "enterprise_is_restricted",
-        "invalid_arguments",
-        "invalid_auth",
-        "invalid_blocks",
-        "invalid_blocks_format",
-        "is_archived",
-        "message_limit_exceeded",
-        "messages_tab_disabled",
-        "missing_scope",
-        "msg_too_long",
-        "no_permission",
-        "no_text",
-        "not_allowed_token_type",
-        "not_authed",
-        "not_in_channel",
-        "org_login_required",
-        "rate_limited",
-        "ratelimited",
-        "request_timeout",
-        "restricted_action",
-        "team_access_not_granted",
-        "token_expired",
-        "token_revoked",
-        "two_factor_setup_required",
-        "user_disabled",
-    }
-)
+_UNCONFIRMED_SEND_ERRORS = frozenset({"fatal_error", "internal_error", "service_unavailable"})
 
 
 def send_team_member_slack_dm(
@@ -129,9 +95,7 @@ def send_team_member_slack_dm(
     except _SendRefused as exc:
         _swap(client, key, unconfirmed, None)
         raise TeamMemberSlackDmUndeliverable(str(exc)) from exc
-    sent = f"{_SENT_PREFIX}{slack_user_id}"
-    if not _swap(client, key, unconfirmed, sent, ex=_SENT_TTL_SECONDS):
-        client.set(key, sent, nx=True, ex=_SENT_TTL_SECONDS)
+    client.set(key, f"{_SENT_PREFIX}{slack_user_id}", ex=_SENT_TTL_SECONDS)
     return TeamMemberSlackDmResult(
         outcome=TeamMemberSlackDmOutcome.SENT, detail="The message was sent.", slack_user_id=slack_user_id
     )
@@ -181,7 +145,7 @@ def _post(slack: SlackIntegration, team: Team, slack_user_id: str, text: str) ->
         )
     except SlackApiError as exc:
         code = _slack_error_code(exc)
-        if code not in _REFUSED_SEND_ERRORS and not _is_rate_limited(exc):
+        if not _is_rate_limited(exc) and (code is None or code in _UNCONFIRMED_SEND_ERRORS):
             logger.warning("slack_dm_team_member_outcome_unknown", team_id=team.id, error=code)
             raise TeamMemberSlackDmUndeliverable(_UNCONFIRMED_DETAIL) from exc
         logger.warning("slack_dm_team_member_failed", team_id=team.id, error=code)
