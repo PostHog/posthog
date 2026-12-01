@@ -1,4 +1,5 @@
 import re
+import math
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import replace
 from decimal import Decimal
@@ -235,6 +236,11 @@ _BOOLEAN_PRINTED_FUNCTIONS = frozenset(
         "notempty",
     }
 )
+_NEVER_NULL_BOOLEAN_FUNCTIONS = frozenset({"empty", "notempty"})
+_BRANCH_PRESERVED_TYPES: tuple[type[ast.BooleanType] | type[ast.IntervalType], ...] = (
+    ast.BooleanType,
+    ast.IntervalType,
+)
 _ANY_HEAVY_CAPACITY = 10
 _SCALAR_ARRAY_ITEM_TYPES = (
     ast.BooleanType,
@@ -399,6 +405,42 @@ _FIRST_ARGUMENT_TYPE_AGGREGATES = frozenset(
         "minif",
     }
 )
+_INTERVAL_PRESERVING_AGGREGATES = _FIRST_ARGUMENT_TYPE_AGGREGATES | {"sum", "sumif", "avg", "avgif"}
+_ARITHMETIC_CALL_OPERATORS = {
+    "plus": ast.ArithmeticOperationOp.Add,
+    "minus": ast.ArithmeticOperationOp.Sub,
+    "multiply": ast.ArithmeticOperationOp.Mult,
+}
+
+
+@frozen
+class _ArithmeticOperands:
+    op: ast.ArithmeticOperationOp
+    left: ast.Expr
+    right: ast.Expr
+
+
+def _arithmetic_operands(node: ast.Expr) -> _ArithmeticOperands | None:
+    if isinstance(node, ast.ArithmeticOperation):
+        return _ArithmeticOperands(op=node.op, left=node.left, right=node.right)
+    if isinstance(node, ast.Call) and len(node.args) == 2 and node.name.lower() in _ARITHMETIC_CALL_OPERATORS:
+        return _ArithmeticOperands(
+            op=_ARITHMETIC_CALL_OPERATORS[node.name.lower()], left=node.args[0], right=node.args[1]
+        )
+    return None
+
+
+def _branch_values(node: ast.Expr) -> list[ast.Expr] | None:
+    if not isinstance(node, ast.Call):
+        return None
+    name = node.name.lower()
+    if name == "if" and len(node.args) == 3:
+        return node.args[1:]
+    if name == "multiif" and len(node.args) % 2 == 1:
+        return [*node.args[1:-1:2], node.args[-1]]
+    if name in {"coalesce", "ifnull"}:
+        return node.args
+    return None
 
 
 class TrinoPrinter(PostgresPrinter):
@@ -697,9 +739,11 @@ class TrinoPrinter(PostgresPrinter):
                 branches.append(branch)
         return branches
 
-    def visit_constant(self, node: ast.Constant):
+    def visit_constant(self, node: ast.Constant) -> str:
         if isinstance(node.value, str):
             return self._string_literal(node.value)
+        if isinstance(node.value, float) and math.isfinite(node.value):
+            return f"DOUBLE '{node.value!r}'"
         return super().visit_constant(node)
 
     def _string_literal(self, value: str) -> str:
@@ -1102,10 +1146,14 @@ class TrinoPrinter(PostgresPrinter):
         if name in {"tostartofyear", "tostartofquarter"}:
             unit = "year" if name == "tostartofyear" else "quarter"
             return f"CAST(date_trunc('{unit}', {self._visit_unary_arg(node)}) AS DATE)"
-        if name in {"floor", "ceil"} and len(node.args) == 2:
+        if len(node.args) == 2 and (
+            name in {"floor", "ceil"}
+            or (name == "trunc" and isinstance(self._resolve_type(node.args[0]), ast.FloatType))
+        ):
             binary_args = self._visit_binary_args(node)
             scale = f"power(10, {binary_args.right})"
-            return f"({name}({binary_args.left} * {scale}) / {scale})"
+            rounding = "truncate" if name == "trunc" else name
+            return f"({rounding}({binary_args.left} * {scale}) / {scale})"
         if name == "tostartofinterval":
             return self._visit_start_of_interval(node)
         if name == "date_bin":
@@ -1634,10 +1682,14 @@ class TrinoPrinter(PostgresPrinter):
         return super()._visit_in_values(node)
 
     def _date_offset(self, left: ast.Expr, right: ast.Expr, *, subtract: bool) -> DateOffset | None:
-        return date_offset(left, right, subtract=subtract, resolve_type=self._resolve_type, is_numeric=self._is_numeric)
+        return date_offset(
+            left, right, subtract=subtract, resolve_type=self._resolve_type, is_numeric=self._is_numeric_or_boolean
+        )
 
     def _print_date_offset(self, offset: DateOffset) -> str:
         amount = self.visit(offset.amount)
+        if isinstance(self._resolve_type(offset.amount), ast.BooleanType):
+            amount = f"CAST({amount} AS BIGINT)"
         if offset.subtract:
             amount = f"-({amount})"
         return f"date_add('{offset.unit}', CAST({amount} AS BIGINT), {self.visit(offset.date)})"
@@ -1711,7 +1763,7 @@ class TrinoPrinter(PostgresPrinter):
                 return ast.IntegerType()
             return self._tuple_arithmetic_type(node)
         if isinstance(node, ast.Call) and node.name.lower() in _BOOLEAN_PRINTED_FUNCTIONS:
-            return ast.BooleanType()
+            return ast.BooleanType(nullable=node.name.lower() not in _NEVER_NULL_BOOLEAN_FUNCTIONS)
         offset = self._date_offset_of(node)
         if offset is not None:
             amount_type = self._resolve_type(offset.amount)
@@ -1724,6 +1776,16 @@ class TrinoPrinter(PostgresPrinter):
         if isinstance(node, ast.Call) and node.name.lower() in _DATE_FUNCTIONS and node.args:
             argument_type = self._resolve_type(node.args[0])
             return ast.DateType(nullable=argument_type is None or argument_type.nullable)
+        interval_type = self._interval_type(node)
+        if interval_type is not None:
+            return interval_type
+        shared_branch_type = self._shared_branch_type(node)
+        if shared_branch_type is not None:
+            return shared_branch_type
+        if isinstance(node, ast.Array):
+            array_literal_type = self._array_literal_type(node)
+            if array_literal_type is not None:
+                return array_literal_type
         if isinstance(node, (ast.SelectQuery, ast.SelectSetQuery)):
             return self._subquery_scalar_type(node)
         if isinstance(node, ast.TypeCast) and isinstance(
@@ -1739,15 +1801,14 @@ class TrinoPrinter(PostgresPrinter):
         ):
             division_type = node.type.resolve_constant_type(self.context) if node.type is not None else None
             return ast.FloatType(nullable=division_type.nullable if division_type is not None else True)
+        operands = _arithmetic_operands(node)
         sides: tuple[ast.Expr, ast.Expr] | None = None
-        if isinstance(node, ast.ArithmeticOperation) and node.op in (
+        if operands is not None and operands.op in (
             ast.ArithmeticOperationOp.Add,
             ast.ArithmeticOperationOp.Sub,
             ast.ArithmeticOperationOp.Mult,
         ):
-            sides = (node.left, node.right)
-        elif isinstance(node, ast.Call) and node.name.lower() in {"plus", "minus", "multiply"} and len(node.args) == 2:
-            sides = (node.args[0], node.args[1])
+            sides = (operands.left, operands.right)
         if (
             sides is not None
             and any(isinstance(self._resolve_type(side), ast.FloatType) for side in sides)
@@ -1902,6 +1963,72 @@ class TrinoPrinter(PostgresPrinter):
         ):
             return merged_type
         return resolved
+
+    def _interval_type(self, node: ast.Expr) -> ast.IntervalType | None:
+        operands = _arithmetic_operands(node)
+        if operands is not None:
+            return self._interval_arithmetic_type(operands)
+        if isinstance(node, ast.Call) and node.name.lower() in _INTERVAL_PRESERVING_AGGREGATES and node.args:
+            argument_type = self._resolve_type(node.args[0])
+            if isinstance(argument_type, ast.IntervalType):
+                return argument_type
+        return None
+
+    def _interval_arithmetic_type(self, operands: _ArithmeticOperands) -> ast.IntervalType | None:
+        op = operands.op
+        left_type = self._resolve_type(operands.left)
+        right_type = self._resolve_type(operands.right)
+        nullable = any(side_type is None or side_type.nullable for side_type in (left_type, right_type))
+        dates = (ast.DateType, ast.DateTimeType)
+        if op == ast.ArithmeticOperationOp.Sub and isinstance(left_type, dates) and isinstance(right_type, dates):
+            return ast.IntervalType(nullable=nullable)
+        if (
+            op in (ast.ArithmeticOperationOp.Add, ast.ArithmeticOperationOp.Sub)
+            and isinstance(left_type, ast.IntervalType)
+            and isinstance(right_type, ast.IntervalType)
+        ):
+            return ast.IntervalType(nullable=nullable)
+        if op == ast.ArithmeticOperationOp.Mult and (
+            (isinstance(left_type, ast.IntervalType) and self._is_numeric(operands.right))
+            or (isinstance(right_type, ast.IntervalType) and self._is_numeric(operands.left))
+        ):
+            return ast.IntervalType(nullable=nullable)
+        return None
+
+    def _shared_branch_type(self, node: ast.Expr) -> ast.BooleanType | ast.IntervalType | None:
+        values = _branch_values(node)
+        if values is None:
+            return None
+        typed_values = [value for value in values if not _is_null_constant(value)]
+        value_types = [self._resolve_type(value) for value in typed_values]
+        shared_type = next(
+            (
+                branch_type
+                for branch_type in _BRANCH_PRESERVED_TYPES
+                if value_types and all(isinstance(value_type, branch_type) for value_type in value_types)
+            ),
+            None,
+        )
+        if shared_type is None:
+            return None
+        nullable_values = [value_type is None or value_type.nullable for value_type in value_types]
+        if isinstance(node, ast.Call) and node.name.lower() in {"coalesce", "ifnull"}:
+            return shared_type(nullable=all(nullable_values))
+        return shared_type(nullable=len(typed_values) < len(values) or any(nullable_values))
+
+    def _array_literal_type(self, node: ast.Array) -> ast.ArrayType | None:
+        typed_items = [item for item in node.exprs if not _is_null_constant(item)]
+        item_types = [item_type for item in typed_items if (item_type := self._resolve_type(item)) is not None]
+        if not item_types or len(item_types) < len(typed_items):
+            return None
+        first_type = item_types[0]
+        if not all(type(item_type) is type(first_type) for item_type in item_types):
+            return None
+        resolved = node.type.resolve_constant_type(self.context) if node.type is not None else None
+        if isinstance(resolved, ast.ArrayType) and type(resolved.item_type) is type(first_type):
+            return None
+        nullable = len(typed_items) < len(node.exprs) or any(item_type.nullable for item_type in item_types)
+        return ast.ArrayType(nullable=False, item_type=replace(first_type, nullable=nullable))
 
     def _is_boolean_column(self, select_type: ast.SelectQueryType | ast.SelectSetQueryType, name: str) -> bool:
         # Column types record the resolver's view of an expression, which reads a view column as its saved integer
@@ -2102,7 +2229,7 @@ class TrinoPrinter(PostgresPrinter):
     def _is_integer_operand(self, node: ast.Expr) -> bool:
         while isinstance(node, ast.Alias):
             node = node.expr
-        if isinstance(self._resolve_type(node), ast.IntegerType):
+        if isinstance(self._resolve_type(node), (ast.IntegerType, ast.BooleanType)):
             return True
         # The resolver loses array columns of derived tables, but these always return an integer in ClickHouse.
         if isinstance(node, ast.Call) and node.name.lower() in {"length", "lengthutf8", "empty", "notempty"}:
@@ -2129,6 +2256,9 @@ class TrinoPrinter(PostgresPrinter):
 
     def _is_numeric(self, node: ast.Expr) -> bool:
         return isinstance(self._resolve_type(node), (ast.IntegerType, ast.FloatType, ast.DecimalType))
+
+    def _is_numeric_or_boolean(self, node: ast.Expr) -> bool:
+        return self._is_numeric(node) or isinstance(self._resolve_type(node), ast.BooleanType)
 
     def _visit_internal_integer_cast(self, node: ast.Call) -> str:
         if len(node.args) != 1:
@@ -2324,12 +2454,9 @@ class TrinoPrinter(PostgresPrinter):
             if len(node.args) == 3:
                 return constant_integer(node.args[2])
             return self._max_decimal_scale(node.args)
-        if name == "if" and len(node.args) == 3:
-            return self._max_decimal_scale(node.args[1:])
-        if name == "multiif" and len(node.args) % 2 == 1:
-            return self._max_decimal_scale([*node.args[1:-1:2], node.args[-1]])
-        if name in {"coalesce", "ifnull"}:
-            return self._max_decimal_scale(node.args)
+        branch_values = _branch_values(node)
+        if branch_values is not None:
+            return self._max_decimal_scale(branch_values)
         return None
 
     def _max_decimal_scale(self, values: Sequence[ast.Expr]) -> int | None:
@@ -2804,7 +2931,7 @@ class TrinoPrinter(PostgresPrinter):
                 node, f"{node.name} does not support these aggregate modifiers in Trino mode."
             )
         value_type = self._resolve_type(node.args[0])
-        if isinstance(value_type, ast.IntegerType):
+        if isinstance(value_type, (ast.IntegerType, ast.BooleanType)):
             value = f"CAST({self.visit(node.args[0])} AS BIGINT)"
         elif isinstance(value_type, ast.StringType):
             value = self.visit(node.args[0])
@@ -3986,16 +4113,30 @@ class TrinoPrinter(PostgresPrinter):
                 node,
             )
         digits = precision.value
-        step = "0." + "0" * (digits - 1) + "1" if digits > 0 else "1" + "0" * -digits
-        half = "0." + "0" * digits + "5" if digits >= 0 else "5" + "0" * (-digits - 1)
         source = self.visit(node.args[0])
         value = "__hogql_round_value"
+        if isinstance(self._resolve_type(node.args[0]), ast.FloatType):
+            return self._round_double_half_even(source, digits, value)
+        step = "0." + "0" * (digits - 1) + "1" if digits > 0 else "1" + "0" * -digits
+        half = "0." + "0" * digits + "5" if digits >= 0 else "5" + "0" * (-digits - 1)
         rounded = f"round({value}, {digits})"
         return (
             f"element_at(transform(ARRAY[{source}], {value} -> "
             f"CASE WHEN abs({value} - {rounded}) = DECIMAL '{half}' "
             f"AND mod({rounded}, DECIMAL '{step}' * 2) <> 0 "
             f"THEN {rounded} - sign({value}) * DECIMAL '{step}' ELSE {rounded} END), 1)"
+        )
+
+    @staticmethod
+    def _round_double_half_even(source: str, digits: int, value: str) -> str:
+        scale = f"power(10, {abs(digits)})"
+        scaled = f"({source} * {scale})" if digits >= 0 else f"({source} / {scale})"
+        unscale = "/" if digits >= 0 else "*"
+        rounded = f"round({value})"
+        return (
+            f"element_at(transform(ARRAY[{scaled}], {value} -> "
+            f"(CASE WHEN abs({value} - floor({value})) = 0.5 AND mod({rounded}, 2) <> 0 "
+            f"THEN {rounded} - sign({value}) ELSE {rounded} END) {unscale} {scale}), 1)"
         )
 
     def _visit_constant_regex(self, node: ast.Call) -> str:

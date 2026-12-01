@@ -417,7 +417,8 @@ def test_ignores_clickhouse_cte_materialization_hint() -> None:
         ("right(user_id, 2)", 'substr("users"."user_id", -(2))'),
         ("upperUTF8(user_id)", 'upper("users"."user_id")'),
         ("fromUnixTimestamp64Milli(1000)", "from_unixtime((CAST(1000 AS DOUBLE) / 1000e0))"),
-        ("TRUNC(1.234, 2)", "truncate(1.234, 2)"),
+        ("TRUNC(1.234, 2)", "(truncate(DOUBLE '1.234' * power(10, 2)) / power(10, 2))"),
+        ("TRUNC(toDecimal(1.234, 3), 2)", "SELECT truncate(element_at(transform(ARRAY[DOUBLE '1.234']"),
         ("hasAny([1, 2], [2, 3])", "(cardinality(array_intersect(ARRAY[1, 2], ARRAY[2, 3])) > 0)"),
         (
             "range(2, 5)",
@@ -428,7 +429,7 @@ def test_ignores_clickhouse_cte_materialization_hint() -> None:
         ("JSON_VALUE(user_id, '$.key')", 'json_value("users"."user_id", \'lax $.key\')'),
         (
             "quantileIf(0.9)(length(user_id), user_id != '')",
-            'approx_percentile(length("users"."user_id"), 0.9) FILTER',
+            'approx_percentile(length("users"."user_id"), DOUBLE \'0.9\') FILTER',
         ),
         ("argMax(user_id, created_at)", 'max_by("users"."user_id", "users"."created_at")'),
         ("toIntervalMonth(3)", "(CAST(3 AS BIGINT) * INTERVAL '1' MONTH)"),
@@ -463,8 +464,8 @@ def test_ignores_clickhouse_cte_materialization_hint() -> None:
             "replaceOne(user_id, 'a', 'b')",
             "CASE WHEN length('a') = 0 OR strpos(\"users\".\"user_id\", 'a') = 0",
         ),
-        ("floor(1.234, 2)", "(floor(1.234 * power(10, 2)) / power(10, 2))"),
-        ("ceil(-1.234, 2)", "(ceil(-1.234 * power(10, 2)) / power(10, 2))"),
+        ("floor(1.234, 2)", "(floor(DOUBLE '1.234' * power(10, 2)) / power(10, 2))"),
+        ("ceil(-1.234, 2)", "(ceil(DOUBLE '-1.234' * power(10, 2)) / power(10, 2))"),
         ("md5(user_id AS TEXT)", 'to_hex(md5(to_utf8(CAST("users"."user_id" AS VARCHAR))))'),
         ("splitByString(',', user_id, 2)", 'ELSE slice(split("users"."user_id", \',\'), 1, 2) END'),
         ("splitByString('', user_id)", 'regexp_extract_all("users"."user_id", \'(?s).\')'),
@@ -672,6 +673,37 @@ def test_ignores_clickhouse_cte_materialization_hint() -> None:
             'TRY(CAST(json_extract_scalar(json_extract("users"."properties", concat(\'$[\', json_format(CAST(CAST("users"."user_id" AS VARCHAR) AS JSON)), \']\')), \'$\') AS DOUBLE)), CAST(NULL AS DOUBLE))',
         ),
         ("JSONExtract(properties, 'a', 'Float64')", "AS DOUBLE)), CAST(0 AS DOUBLE))"),
+        (
+            "if(1 = 1, empty(''), notEmpty('a')) + 1",
+            "(CAST(CASE WHEN (1 = 1) THEN ('' IS NULL OR '' = '') ELSE ('a' IS NOT NULL AND 'a' <> '') END AS INTEGER) + 1)",
+        ),
+        (
+            "coalesce(empty(''), empty('a')) + 1",
+            "(CAST(coalesce(('' IS NULL OR '' = ''), ('a' IS NULL OR 'a' = '')) AS INTEGER) + 1)",
+        ),
+        (
+            "created_at - (now() - created_at) * 2",
+            '("users"."created_at" - ((now() - "users"."created_at") * 2))',
+        ),
+        (
+            "toDate(created_at) - (today() - toDate(created_at))",
+            '(CAST("users"."created_at" AS DATE) - (CURRENT_DATE - CAST("users"."created_at" AS DATE)))',
+        ),
+        (
+            "created_at - if(id > 0, now() - created_at, now() - created_at)",
+            '("users"."created_at" - CASE WHEN',
+        ),
+        (
+            "max(created_at) - avg(now() - created_at)",
+            '(max("users"."created_at") - avg((now() - "users"."created_at")))',
+        ),
+        ("0.1 + 0.2", "(DOUBLE '0.1' + DOUBLE '0.2')"),
+        ("arrayResize([empty('')], 3)", "repeat(FALSE, "),
+        ("toDate(created_at) + if(1 = 1, empty(user_id), empty('a'))", "date_add('day', CAST(CAST(CASE WHEN"),
+        ("toDate(created_at) - empty(user_id)", 'date_add(\'day\', CAST(-(CAST(("users"."user_id" IS NULL'),
+        ("intDiv(if(1 = 1, empty(user_id), empty('a')), 2)", "(CAST(CASE WHEN"),
+        ("anyHeavy(if(1 = 1, empty(user_id), empty('a')))", "approx_most_frequent(1, CAST(CASE WHEN"),
+        ("roundBankers(2.45, 1)", "abs(__hogql_round_value - floor(__hogql_round_value)) = 0.5"),
     ],
 )
 def test_prints_core_trino_expression_mappings(expression: str, expected: str) -> None:
@@ -1112,6 +1144,7 @@ def test_regex_character_classes_keep_clickhouse_meaning(pattern: str, expected:
         ("SELECT sumOrDefault(1.5 + 1) FROM users WHERE false", "DOUBLE '0'", "NULL)"),
         # nullIf can always return NULL, so sumOrDefault must not invent a 0.
         ("SELECT sumOrDefault(nullIf(true, 1)) FROM users", "NULL)", ", 0)"),
+        ("SELECT minOrDefault([empty(user_id)]) FROM users WHERE false", "ARRAY[])", "NULL)"),
         # A window's OVER (ORDER BY ...) can't see output aliases, so the alias still expands there.
         (
             "SELECT toStartOfMonth(users.created_at) AS month, count() AS users, sum(count()) OVER (ORDER BY month) AS running FROM users GROUP BY month ORDER BY month",
@@ -3023,7 +3056,7 @@ def test_prints_additional_semantics_safe_trino_expressions(expression: str, exp
             "UUIDv7ToDateTime(toUUID('01a09219-c11f-7429-a26e-794d5a382dd4'))",
             "from_base(substr(replace(CAST(",
         ),
-        ("make_timestamp(2024, 1, 2, 3, 4, 5.25)", "CAST(truncate(5.25) AS BIGINT)"),
+        ("make_timestamp(2024, 1, 2, 3, 4, 5.25)", "CAST(truncate(DOUBLE '5.25') AS BIGINT)"),
         (
             "make_timestamptz(2024, 1, 2, 3, 4, 5, 'America/New_York')",
             "with_timezone(IF(TRY_CAST(format(",
@@ -3491,7 +3524,7 @@ def test_rejects_trino_identifiers_that_can_collide_with_parameter_binding(ident
         ("avgArrayOrNull([id]) OVER ()", 'count(ARRAY["users"."id"]) OVER ()'),
         ("avgArray([id]) OVER ()", "IF(cardinality(__hogql_values) = 0, nan()"),
         ("sumMap(map('a', id)) OVER ()", "map_from_entries(transform("),
-        ("avgWeighted(id, 1.0) OVER ()", 'array_agg(ROW("users"."id", 1.0)) OVER ()'),
+        ("avgWeighted(id, 1.0) OVER ()", 'array_agg(ROW("users"."id", DOUBLE \'1.0\')) OVER ()'),
         ("skewPopIf(id, id > 1) OVER ()", 'array_agg(IF((("users"."id" > 1)), CAST('),
         ("simpleLinearRegression(id, id * 2) OVER ()", "__hogql_state[5] * __hogql_state[1]"),
         ("groupUniqArrayArrayIf([id], id > 1) OVER ()", 'array_agg(IF((("users"."id" > 1)), ARRAY['),
