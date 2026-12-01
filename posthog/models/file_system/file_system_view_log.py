@@ -61,8 +61,8 @@ class FileSystemViewLog(UUIDModel):
 
 
 class FileSystemAgentViewLog(UUIDModel, TeamScopedRootMixin):
-    team = models.ForeignKey("Team", on_delete=models.CASCADE, db_constraint=False)
-    user = models.ForeignKey("User", on_delete=models.CASCADE, db_constraint=False)
+    team = models.ForeignKey("Team", on_delete=models.CASCADE, db_constraint=False, related_name="+")
+    user = models.ForeignKey("User", on_delete=models.CASCADE, db_constraint=False, related_name="+")
     type = models.CharField(max_length=150)
     ref = models.CharField(max_length=200)
     viewed_at = models.DateTimeField(default=timezone.now)

@@ -24,7 +24,7 @@ from django.db.models import (
     Value,
     When,
 )
-from django.db.models.functions import Cast, Concat, Lower
+from django.db.models.functions import Cast, Concat, Left, Lower
 from django.utils import timezone
 
 from drf_spectacular.utils import OpenApiResponse, extend_schema
@@ -363,15 +363,17 @@ class UnfiledFilesQuerySerializer(serializers.Serializer):
 
 
 class FileSystemAgentPreviewItemSerializer(serializers.ModelSerializer):
-    path = serializers.SerializerMethodField(help_text="Workspace-authored file path, limited to 256 characters.")
+    path = serializers.CharField(
+        source="preview_path",
+        read_only=True,
+        max_length=256,
+        help_text="Workspace-authored file path, limited to 256 characters.",
+    )
     last_viewed_at = serializers.DateTimeField(read_only=True, allow_null=True)
 
     class Meta:
         model = FileSystem
         fields = ["id", "type", "ref", "path", "last_viewed_at"]
-
-    def get_path(self, obj: FileSystem) -> str:
-        return obj.path[:256]
 
 
 class FileSystemAgentRecentsPreviewSerializer(serializers.Serializer):
@@ -1107,7 +1109,7 @@ class FileSystemViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
         queryset = FileSystem.objects.filter(surface_q(self.file_system_surface), team_id=self.team.id)
         queryset = self._filter_by_access_control(queryset)
         if self.action == "agent_recents_preview":
-            queryset = queryset.defer("meta", "href")
+            queryset = queryset.only("id", "type", "ref", "created_by__id").annotate(preview_path=Left("path", 256))
         items = get_recent_file_system_items(
             team_id=self.team.id,
             user_id=cast(User, request.user).id,
@@ -1207,7 +1209,9 @@ class FileSystemViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
         )
         base_queryset = self._filter_by_access_control(base_queryset)
         if self.action == "agent_recents_preview":
-            base_queryset = base_queryset.defer("meta", "href")
+            base_queryset = base_queryset.only("id", "type", "ref", "created_by__id").annotate(
+                preview_path=Left("path", 256)
+            )
         if search_param:
             base_queryset = self._apply_search_to_queryset(
                 base_queryset, search_param, basename_only=str_to_bool(request.query_params.get("search_name_only"))

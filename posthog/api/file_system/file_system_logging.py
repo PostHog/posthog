@@ -117,7 +117,8 @@ def log_api_agent_file_system_response(request: Request, data: object, *, team_i
     if isinstance(ref, bool) or not isinstance(ref, (str, int)):
         return
     entry = (
-        FileSystem.objects.filter(team_id=team_id, ref=str(ref), shortcut=False)
+        FileSystem.objects.filter(team_id=team_id, ref=str(ref))
+        .exclude(shortcut=True)
         .filter(Q(type=scope_object) | Q(type__startswith=f"{scope_object}/"))
         .only("type", "ref", "surface")
         .first()

@@ -29,7 +29,7 @@ from posthog.session_recordings.models.session_recording_playlist import Session
 from products.actions.backend.facade.api import get_action
 from products.actions.backend.facade.testing import create_action
 from products.approvals.backend.models import ChangeRequest
-from products.canvas.backend.models import Canvas
+from products.canvas.backend.facade.testing import create_canvas
 from products.cdp.backend.models.hog_functions.hog_function import HogFunction, HogFunctionType
 from products.cohorts.backend.models.cohort import Cohort
 from products.dashboards.backend.models.dashboard import Dashboard
@@ -39,7 +39,7 @@ from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.notebooks.backend.models import Notebook
 from products.product_analytics.backend.facade.models import Insight
 from products.surveys.backend.models import Survey
-from products.tasks.backend.models import Channel
+from products.tasks.backend.facade.api import create_private_channel
 
 
 def _ensure_session_cookie(client) -> None:
@@ -583,6 +583,8 @@ class TestFileSystemAgentHistory(APIBaseTest):
     )
     def test_mcp_records_supported_product_retrievals(self, name: str, case: FileSystemActivityCase) -> None:
         instance = case.create_instance(self)
+        if name == "insight":
+            FileSystem.objects.filter(team=self.team, ref=case.ref_getter(instance)).update(shortcut=None)
         client = self._mcp_client()
         endpoint = {"insight": "insights", "dashboard": "dashboards", "experiment": "experiments"}[name]
         with patch(
@@ -611,23 +613,22 @@ class TestFileSystemAgentHistory(APIBaseTest):
         assert list(FileSystemAgentViewLog.objects.for_team(self.team.id).values_list("ref", flat=True)) == [ref]
 
     def test_mcp_records_canvas_retrieval(self) -> None:
-        channel = Channel.objects.for_team(self.team.id).create(
-            team=self.team, name="Example channel", created_by=self.user
-        )
-        canvas = Canvas.objects.for_team(self.team.id).create(
-            team=self.team,
-            channel=channel,
+        channel = create_private_channel(self.team.id, self.user.id, name="Example channel", member_ids=[], star=False)
+        assert channel is not None
+        canvas_id = create_canvas(
+            team_id=self.team.id,
+            channel_id=channel.id,
             name="Example canvas",
-            created_by=self.user,
+            created_by_id=self.user.id,
         )
         client = self._mcp_client()
         with patch(
             "posthog.api.file_system.file_system_logging.posthoganalytics.get_feature_flag", return_value="test"
         ):
-            response = client.get(f"/api/projects/{self.team.id}/canvases/{canvas.id}/")
+            response = client.get(f"/api/projects/{self.team.id}/canvases/{canvas_id}/")
         assert response.status_code == 200, response.json()
         assert list(FileSystemAgentViewLog.objects.for_team(self.team.id).values_list("ref", flat=True)) == [
-            str(canvas.id)
+            str(canvas_id)
         ]
 
     def test_recording_failure_does_not_fail_the_object_request(self) -> None:

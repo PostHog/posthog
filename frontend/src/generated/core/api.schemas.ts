@@ -5586,7 +5586,10 @@ export interface FileSystemAgentPreviewItemApi {
      * @nullable
      */
     ref?: string | null
-    /** Workspace-authored file path, limited to 256 characters. */
+    /**
+     * Workspace-authored file path, limited to 256 characters.
+     * @maxLength 256
+     */
     readonly path: string
     /** @nullable */
     readonly last_viewed_at: string | null
