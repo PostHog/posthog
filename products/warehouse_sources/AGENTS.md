@@ -98,7 +98,7 @@ How it stays fast:
 | DRF viewsets and serializers                                                                                  | `backend/presentation/views/`, routed in `backend/routes.py`                                                                            |
 | Domain logic that the API, the facade and workers share                                                       | `backend/logic/`                                                                                                                        |
 | ORM models                                                                                                    | `backend/models/` (this includes `DataWarehouseTable` and `DataWarehouseCredential`)                                                    |
-| A new vendor                                                                                                  | `sources/<vendor>/`, importing shared code only from `sources/sdk/`                                                                     |
+| A new vendor                                                                                                  | `sources/<vendor>/`, under the rules in `sources/AGENTS.md`                                                                             |
 | Shared source building blocks (base classes, `SourceResponse`, `rest_source/`, `sql/`, tracked HTTP and gRPC) | `backend/temporal/data_imports/sources/common/`                                                                                         |
 | How one vendor behaves                                                                                        | The vendor's source class, never the API, the pipeline or the workflow                                                                  |
 | The import workflow and its activities                                                                        | `external_data_job.py` and `workflow_activities/`                                                                                       |
@@ -111,7 +111,8 @@ How it stays fast:
 | A side effect right after the load commits                                                                    | An entry in `POST_LOAD_STEPS` (`pipelines/common/load.py`)                                                                              |
 | Work that another product owns (signals, revenue analytics, person properties)                                | A `register_*` hook in `external_product_hooks.py`, which that product calls from its `AppConfig.ready()`                               |
 | Temporal schedules for a schema, CDC or schema discovery                                                      | `products/data_warehouse/backend/logic/data_load/service.py`                                                                            |
-| Per-environment config (sizes, timeouts, task queues)                                                         | `DATA_WAREHOUSE_*` settings in `posthog/settings/data_warehouse.py`                                                                     |
+| Per-environment config (sizes, timeouts)                                                                      | `DATA_WAREHOUSE_*` settings in `posthog/settings/data_warehouse.py`                                                                     |
+| Task queue names                                                                                              | `posthog/settings/temporal.py`                                                                                                          |
 | A rollout or kill switch                                                                                      | A feature flag, evaluated through `schema_flags.py`                                                                                     |
 | Ops entry points                                                                                              | A thin management command in `backend/management/commands/` or a PostHog Admin action in `backend/console.py`, both calling shared code |
 
@@ -120,8 +121,8 @@ How it stays fast:
 ### Boundaries
 
 - **Other products import this product only through `backend/facade/`.** `[review]` The product is isolated in `hoglint.ledger`. `hoglint public-surface` reports an import past the facade, but it does not block. A facade returns contracts, never ORM objects, and a contract carries no `job_inputs` or secret. To expose more, add a function to a facade module. Do not edit `hoglint.ledger` or `hoglint.exceptions.toml` to make a check pass.
-- **This product never imports signals, revenue analytics or another product that depends on it.** `[review]` Those products import this product, so the import would make a cycle. Add a registration hook (`register_...`) to `external_product_hooks.py` instead. When nothing registers, the pipeline does nothing.
-- **A vendor directory imports only `sources.sdk` and itself.** `[lint: hoglint sources-vendors-use-sdk, hoglint sources-vendors-independent]` See [`sources/AGENTS.md`](sources/AGENTS.md).
+- **The pipeline (`backend/temporal/`) never imports signals, revenue analytics or another product that depends on this product.** `[review]` Those products import this product, so the import would make a cycle. Two views in `backend/presentation/views/external_data_source/` import the revenue analytics facade today. Do not add more. Add a registration hook (`register_...`) to `external_product_hooks.py` instead. When nothing registers, the pipeline does nothing.
+- **Read [`sources/AGENTS.md`](sources/AGENTS.md) before you change a vendor directory.** It holds the import and test rules for vendors.
 - **Source capabilities never import `data_warehouse` types.** `[review]` The source says what it supports. `data_warehouse` builds the `DataWarehouseTable` rows, viewsets and HogQL from that answer.
 
 ### Behavior lives on the source
@@ -142,7 +143,7 @@ How it stays fast:
 - **A change to the commands that a workflow body emits is gated with `workflow.patched(...)`.** `[review]` `external_data_job.py` and `post_import_job.py` have long-running executions. Read `.claude/rules/temporal-workflow-versioning.md` first.
 - **A workflow never gates its commands on a flag, a database read or the wall clock that it reads in the workflow body.** `[review]` An activity decides and returns the value. The workflow carries it as recorded history. `create_job_model.py` and `destinations/enablement.py` show the pattern. Static config, such as a task queue name from `settings`, and `workflow.now()` are safe.
 - **A new post-import step is a `POST_IMPORT_STEPS` entry, not new code in the workflow body.** `[review]` The gate runs on the activity side, so the command sequence stays a loop over recorded step keys.
-- **Code on the `django.setup()` path never imports temporalio, deltalake or pyarrow.** `[review]` This covers models, `AppConfig.ready()` and the facade modules that they load. Put a value that a model needs in a leaf module, as `retry_limits.py` and `schema_flags.py` do. Import `facade/temporal.py` only from the worker bootstrap and activity modules. Setup-time code uses `facade/hooks.py`.
+- **Code on the `django.setup()` path never imports temporalio, deltalake or pyarrow.** `[review]` This covers models, `AppConfig.ready()` and the facade modules that they load. Put a value that a model needs in a leaf module, as `retry_limits.py` does. Import `facade/temporal.py` only from the worker bootstrap and activity modules. Setup-time code uses `facade/hooks.py`.
 
 ### Pipeline
 
@@ -152,13 +153,13 @@ How it stays fast:
 ### Errors
 
 - **A vendor's non-retryable errors go in its `get_non_retryable_errors()`.** `[review]` The key is a substring of the exception text, and the value is the message the user sees (or `None`). A match fails the job and disables the schema, so a key must match only errors the user can fix.
-- **`Any_Source_Errors` in `external_data_job.py` holds only errors that apply to every source.** `[review]` Use `auth_non_retryable_errors()` in `sources/common/errors.py` for the usual 401 and 403 map.
+- **`Any_Source_Errors` in `external_data_job.py` holds only errors that apply to every source.** `[review]` Use `auth_non_retryable_errors()` for the usual 401 and 403 map. It lives in `backend/temporal/data_imports/sources/common/errors.py`, and a vendor imports it from `sources.sdk`.
 - **An error that PostHog causes (app database, warehouse bucket) is never shown as a customer error.** `[review]` Finalization marks it as a platform failure.
 - **Keep the text of a raised error stable.** `[review]` The non-retryable maps match on it, so a reworded message can stop the match.
 
 ## Tests
 
 - Source tests follow [`backend/temporal/data_imports/sources/AGENTS.md`](backend/temporal/data_imports/sources/AGENTS.md).
-- Tests under `sources/<vendor>/` run in their own CI job with no Postgres, ClickHouse, Redis or Kafka. See [`sources/AGENTS.md`](sources/AGENTS.md). Tests of the in-tree sources under `backend/` run in the product shard, which has these services.
-- A test sits in the `tests/` directory next to the module that it tests. `backend/tests/` holds API tests and tests that cover more than one module. `backend/test/` holds helpers that other tests import.
+- Vendor tests under `sources/<vendor>/` run in their own CI job. [`sources/AGENTS.md`](sources/AGENTS.md) says what that job does not have. Tests of the in-tree sources under `backend/` run in the product shard.
+- A new test goes in the test directory that is already next to its module, `test/` or `tests/`. A new test directory is `tests/`. `backend/tests/` holds API tests and tests that cover more than one module. `backend/test/` holds helpers that other tests import.
 - Run the tests for the files you change: `hogli test products/warehouse_sources/backend/<path>`.
