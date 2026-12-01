@@ -61,6 +61,8 @@ class PowerBiAdminEndpointConfig:
     # When set, the table reads workspace scan results: `path` is the scan request, these are its
     # query params, and the workspace list is scanned in batches of SCAN_BATCH_SIZE.
     scan_params: dict[str, str] = field(default_factory=dict)
+    # Off for responses that can carry data source credentials, which the sample scrubber does not know.
+    capture_samples: bool = True
 
 
 POWER_BI_ADMIN_ENDPOINTS: dict[str, PowerBiAdminEndpointConfig] = {
@@ -158,6 +160,7 @@ POWER_BI_ADMIN_ENDPOINTS: dict[str, PowerBiAdminEndpointConfig] = {
         primary_keys=["dataset_id", "datasourceInstanceId"],
         description="Upstream data sources and connection details of each semantic model",
         scan_params={"lineage": "true", "datasourceDetails": "true"},
+        capture_samples=False,
     ),
 }
 

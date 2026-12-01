@@ -523,9 +523,20 @@ SCAN_RESULT: dict[str, Any] = {
         {"id": "w2"},
     ],
     "datasourceInstances": [
-        {"datasourceId": "s1", "datasourceType": "Sql", "connectionDetails": {"server": "db.example.com"}},
+        {
+            "datasourceId": "s1",
+            "datasourceType": "Sql",
+            "connectionDetails": {"server": "db.example.com"},
+            "connectionString": "data source=db.example.com;user id=fake-user;password=fake-password",
+        },
     ],
-    "misconfiguredDatasourceInstances": [{"datasourceId": "s2", "datasourceType": "Web"}],
+    "misconfiguredDatasourceInstances": [
+        {
+            "datasourceId": "s2",
+            "datasourceType": "Web",
+            "connectionDetails": {"url": "https://fake-user:fake-pass@api.example.com:8443/odata?token=fake-token#top"},
+        }
+    ],
 }
 
 
@@ -573,6 +584,7 @@ class TestScanEndpoints:
             {
                 "datasourceId": "s2",
                 "datasourceType": "Web",
+                "connectionDetails": {"url": "https://api.example.com:8443/odata"},
                 "datasourceInstanceId": "s2",
                 "is_misconfigured": True,
                 "dataset_id": "d1",
@@ -582,6 +594,8 @@ class TestScanEndpoints:
         scan_request = next(r for r in result.requests if r.path == SCAN_PATH)
         assert scan_request.param("lineage") == "true"
         assert scan_request.param("datasourceDetails") == "true"
+        # The response can carry data source credentials, so it never reaches sample capture.
+        assert [options["capture"] for options in result.session_options] == [False]
 
     def test_workspaces_are_scanned_in_sorted_batches_of_100_and_the_cursor_is_the_last_id(self) -> None:
         workspace_ids = [f"w{i:03d}" for i in range(150)]
@@ -595,7 +609,9 @@ class TestScanEndpoints:
             PowerBiAdminResumeConfig(last_workspace_id="w149"),
         ]
         workspace_request = next(r for r in result.requests if r.path == WORKSPACES_PATH)
-        assert workspace_request.param("excludeInActiveWorkspaces") == "true"
+        assert workspace_request.query == {}
+        # A retry after the finished walk must scan from the start, not skip every workspace.
+        assert result.completed_state is None
 
     def test_resume_scans_only_workspaces_after_the_saved_id(self) -> None:
         # w2 was deleted and w0 created since the saved attempt: neither may shift the walk.

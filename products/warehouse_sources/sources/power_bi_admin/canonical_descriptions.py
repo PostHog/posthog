@@ -246,11 +246,10 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "datasourceInstanceId": "Identifier of the data source instance in the workspace scan.",
             "is_misconfigured": "Whether Power BI reports the semantic model's use of this data source as misconfigured.",
             "datasourceType": "Type of the data source, for example Sql, AnalysisServices, or SharePointList.",
-            "connectionDetails": "Connection details of the data source, such as server, database, URL, or path.",
+            "connectionDetails": "Connection details of the data source, such as server, database, URL, or path. The URL has no credentials or query string.",
             "datasourceId": "Identifier of the data source.",
             "gatewayId": "Identifier of the bound gateway. Empty when the data source is not bound to a gateway.",
             "name": "Deprecated data source name, only available for DirectQuery.",
-            "connectionString": "Deprecated data source connection string, only available for DirectQuery.",
         },
     },
 }

@@ -1,4 +1,5 @@
 import dataclasses
+import urllib.parse
 from collections.abc import Callable, Iterator
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, Optional
@@ -122,12 +123,13 @@ class PowerBiAdminClient:
         client_id: str,
         client_secret: str,
         logger: FilteringBoundLogger,
+        capture: bool = True,
     ) -> None:
         self._tenant_id = tenant_id.strip()
         self._client_id = client_id.strip()
         self._client_secret = client_secret
         self._logger = logger
-        self._session = make_tracked_session(redact_values=(client_secret,))
+        self._session = make_tracked_session(redact_values=(client_secret,), capture=capture)
         self._token: Optional[str] = None
 
     @property
@@ -347,11 +349,23 @@ def _report_user_rows(result: dict[str, Any]) -> list[dict[str, Any]]:
     ]
 
 
+def _without_credentials(instance: dict[str, Any]) -> dict[str, Any]:
+    # A DirectQuery connection string and a web data source URL can hold a password or a token.
+    row = {key: value for key, value in instance.items() if key != "connectionString"}
+    details = row.get("connectionDetails")
+    if isinstance(details, dict) and isinstance(details.get("url"), str):
+        url = urllib.parse.urlsplit(details["url"])
+        host = url.hostname or ""
+        netloc = f"{host}:{url.port}" if url.port else host
+        row["connectionDetails"] = {**details, "url": urllib.parse.urlunsplit((url.scheme, netloc, url.path, "", ""))}
+    return row
+
+
 def _dataset_datasource_rows(result: dict[str, Any]) -> list[dict[str, Any]]:
     # Datasets only reference data sources by id; the details are listed once per scan, and a
     # usage can point at either instance list.
     instances = {
-        instance.get("datasourceId"): instance
+        instance.get("datasourceId"): _without_credentials(instance)
         for key in ("datasourceInstances", "misconfiguredDatasourceInstances")
         for instance in result.get(key) or []
         if instance.get("datasourceId")
@@ -453,7 +467,8 @@ def _scan_pages(
 
     # The workspace list has no documented order, so sort it: the cursor is then a workspace id,
     # and workspaces created or deleted between attempts cannot shift a resumed walk.
-    workspaces = client.get("/workspaces/modified", params={"excludeInActiveWorkspaces": "true"}) or []
+    # Without filters the list holds every workspace, like the `groups` table.
+    workspaces = client.get("/workspaces/modified") or []
     resumable_source_manager.safe_point()
     workspace_ids = sorted({str(workspace["id"]) for workspace in workspaces if workspace.get("id")})
     if last_workspace_id is not None:
@@ -535,7 +550,7 @@ def _get_rows(
     db_incremental_field_last_value: Any,
 ) -> Iterator[list[dict[str, Any]]]:
     config = POWER_BI_ADMIN_ENDPOINTS[endpoint]
-    client = PowerBiAdminClient(tenant_id, client_id, client_secret, logger)
+    client = PowerBiAdminClient(tenant_id, client_id, client_secret, logger, capture=config.capture_samples)
     resume = resumable_source_manager.load_state() if resumable_source_manager.can_resume() else None
 
     if endpoint == ACTIVITY_EVENTS_ENDPOINT:
@@ -591,6 +606,8 @@ def power_bi_admin_source(
         # Days are walked oldest-first, and each day is refetched from its start, so the
         # watermark only ever moves forward.
         sort_mode="asc",
+        # A scan table's last cursor skips every workspace, so a retry after a finished walk must start again.
+        on_complete=resumable_source_manager.clear_state if config.scan_params else None,
     )
 
 
