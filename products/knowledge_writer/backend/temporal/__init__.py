@@ -1,6 +1,11 @@
 from typing import TYPE_CHECKING
 
 from .merge_workflow import MergeCheckWorkflow, run_merge_check_activity, tell_docs_check_waiters_activity
+from .pending_request_workflow import (
+    PendingRequestWorkflow,
+    launch_pending_request_activity,
+    poll_pending_request_activity,
+)
 from .publish_workflow import (
     PublishWorkflow,
     StartHeldRequestsWorkflow,
@@ -20,6 +25,7 @@ WORKFLOWS = [
     MergeReconcileWorkflow,
     WriterPullRequestWorkflow,
     StartHeldRequestsWorkflow,
+    PendingRequestWorkflow,
 ]
 ACTIVITIES: list[ActivityDefinition] = [
     publish_docs_pull_request_activity,
@@ -29,4 +35,6 @@ ACTIVITIES: list[ActivityDefinition] = [
     reconcile_merged_pull_requests_activity,
     settle_pull_request_activity,
     start_held_requests_activity,
+    poll_pending_request_activity,
+    launch_pending_request_activity,
 ]

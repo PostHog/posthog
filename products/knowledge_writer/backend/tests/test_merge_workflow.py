@@ -32,9 +32,10 @@ from posthog.token_bucket import Budget
 
 from products.knowledge_writer.backend.adapters.repo_merge import pull_request_dedupe_id
 from products.knowledge_writer.backend.facade import finished_check_hooks
-from products.knowledge_writer.backend.facade.contracts import DocsCommandRequest, IntakeOutcome
+from products.knowledge_writer.backend.facade.contracts import DocsCommandRequest, IntakeOutcome, IntakeStatus
 from products.knowledge_writer.backend.facade.enums import DocsRequestSource, MergeCheckFailure
 from products.knowledge_writer.backend.facade.finished_check_hooks import FinishedDocsCheck
+from products.knowledge_writer.backend.temporal import pending_request_workflow
 from products.knowledge_writer.backend.temporal.client import (
     docs_check_id,
     merge_check_workflow_id,
@@ -47,6 +48,14 @@ from products.knowledge_writer.backend.temporal.merge_workflow import (
     check_merge,
     merge_check_budget_key,
     tell_docs_check_waiters_activity,
+)
+from products.knowledge_writer.backend.temporal.pending_request_workflow import (
+    PendingRequestInputs,
+    PendingRequestWorkflow,
+    launch_pending_request_activity,
+    pending_request_workflow_id,
+    poll_pending_request_activity,
+    start_pending_request_workflow,
 )
 from products.knowledge_writer.backend.temporal.reconcile_workflow import (
     PULL_REQUESTS_PER_PAGE,
@@ -67,6 +76,7 @@ START_MERGE_CHECK = "products.knowledge_writer.backend.temporal.client.start_mer
 KNOWLEDGE_WRITER_ENABLED = "products.knowledge_writer.backend.settings.is_writer_enabled"
 RECONCILE_MODULE = "products.knowledge_writer.backend.temporal.reconcile_workflow"
 MERGE_WORKFLOW_MODULE = "products.knowledge_writer.backend.temporal.merge_workflow"
+PENDING_REQUEST_MODULE = "products.knowledge_writer.backend.temporal.pending_request_workflow"
 TEMPORAL_CONNECT = "products.knowledge_writer.backend.temporal.client.async_connect"
 SIGNAL_PULL_REQUEST_CLOSED = "products.knowledge_writer.backend.temporal.client.signal_pull_request_closed"
 WRITER_BRANCH = "knowledge-writer/0123456789ab"
@@ -335,6 +345,51 @@ def test_a_docs_command_check_judges_the_merge_its_pull_request_names_and_return
     assert finished == FinishedDocsCheck(
         status="no_docs", failure_reason=failure_reason, pull_request_url=None, reason=verdict.reason
     )
+
+
+@pytest.mark.parametrize(
+    "scripted_outcomes, expected_can_wait",
+    [
+        pytest.param(["waiting", "waiting", "waiting", "started"], [True, True, True, False], id="wait_runs_out"),
+        pytest.param(["waiting", "capped", "started"], [True, True, True], id="cap_clears_while_waiting"),
+        pytest.param(
+            ["waiting", "waiting", "waiting", ConnectionError("GitHub blip"), "started"],
+            [True, True, True, False, False],
+            id="final_launch_retries_a_github_blip",
+        ),
+    ],
+)
+async def test_a_waiting_request_polls_until_it_launches(
+    monkeypatch, scripted_outcomes: list[IntakeStatus | Exception], expected_can_wait: list[bool]
+) -> None:
+    monkeypatch.setattr(pending_request_workflow, "MAX_POLLS", 3)
+    remaining_outcomes = iter(scripted_outcomes)
+    polled_can_wait: list[bool] = []
+
+    def launch_pending_request(serialized_request: str, *, team_id: int, can_wait: bool) -> IntakeOutcome:
+        polled_can_wait.append(can_wait)
+        outcome = next(remaining_outcomes)
+        if isinstance(outcome, Exception):
+            raise outcome
+        return IntakeOutcome(status=outcome)
+
+    monkeypatch.setattr(pending_request_workflow, "launch_pending_request", launch_pending_request)
+    inputs = PendingRequestInputs(team_id=1, dedupe_id="repo_merge:PostHog/posthog#7", request_json="{}")
+    async with await WorkflowEnvironment.start_time_skipping() as env:
+        async with Worker(
+            env.client,
+            task_queue=settings.VIDEO_EXPORT_TASK_QUEUE,
+            workflows=[PendingRequestWorkflow],
+            activities=[poll_pending_request_activity, launch_pending_request_activity],
+            workflow_runner=UnsandboxedWorkflowRunner(),
+        ):
+            with patch(f"{PENDING_REQUEST_MODULE}.async_connect", new=AsyncMock(return_value=env.client)):
+                for _redelivery in range(2):
+                    await start_pending_request_workflow(inputs)
+            await env.sleep(pending_request_workflow.POLL_INTERVAL * 4)
+            await env.client.get_workflow_handle(pending_request_workflow_id(inputs.dedupe_id)).result()
+
+    assert polled_can_wait == expected_can_wait
 
 
 @pytest.mark.parametrize(

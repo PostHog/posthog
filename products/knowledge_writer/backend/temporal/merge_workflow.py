@@ -39,6 +39,7 @@ from ..facade.finished_check_hooks import FinishedDocsCheck, get_finished_docs_c
 from ..logic import intake
 from ..logic.pull_requests import GITHUB_READ_ERRORS, docs_github, github_app_login
 from ..settings import docs_source, writer_settings
+from .pending_request_workflow import start_pending_request
 
 logger = structlog.get_logger(__name__)
 
@@ -150,7 +151,9 @@ def record_judged_merge_check_failed(
 
 
 def submit_verdict(inputs: MergeCheckInputs, verdict: AdapterVerdict) -> FinishedDocsCheck:
-    outcome = intake.submit(replace(verdict, check_id=inputs.check_id), team_id=inputs.team_id)
+    outcome = intake.submit(replace(verdict, check_id=inputs.check_id), team_id=inputs.team_id, can_wait=True)
+    if verdict.request is not None and outcome.status == "waiting":
+        start_pending_request(verdict.request, team_id=inputs.team_id)
     return FinishedDocsCheck(
         status=outcome.status,
         failure_reason=verdict.failure_reason,

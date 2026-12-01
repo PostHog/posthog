@@ -1,7 +1,9 @@
+import json
 import dataclasses
 from uuid import UUID
 
 from django.db import IntegrityError, connection
+from django.utils import timezone
 
 import structlog
 from pydantic import TypeAdapter, ValidationError
@@ -12,6 +14,7 @@ from posthog.models.team import Team
 
 from products.tasks.backend.facade import api as tasks_facade
 
+from ...merge_check.sources import LandedChange
 from ..facade.contracts import AdapterVerdict, IntakeOutcome, InvalidAdapterVerdict
 from ..feature_flags import is_agent_launch_enabled
 from ..settings import WriterSettings, writer_settings
@@ -22,7 +25,7 @@ from .caps import (
     daily_run_cap_reached,
     in_flight_writer_run_count,
 )
-from .grounding import read_source_diff
+from .grounding import UNREAD_PULL_REQUEST_NUMBER, read_source_diff
 from .launch import rules_file_paths, start_writer
 from .pull_requests import (
     GITHUB_READ_ERRORS,
@@ -42,6 +45,7 @@ from .records import (
     stored_request,
     task_request,
 )
+from .releases import SHIPPED_AT_MERGE, ShipState, ship_state
 from .routing import route_request
 from .server_commit import DocsCommitFailed, base_tree, docs_branch_head
 
@@ -61,9 +65,9 @@ def parse_verdict(payload: object) -> AdapterVerdict:
         raise InvalidAdapterVerdict(str(error)) from error
 
 
-def submit(payload: object, *, team_id: int) -> IntakeOutcome:
+def submit(payload: object, *, team_id: int, can_wait: bool = False) -> IntakeOutcome:
     verdict = parse_verdict(payload)
-    outcome = intake_outcome(verdict, team_id=team_id)
+    outcome = intake_outcome(verdict, team_id=team_id, can_wait=can_wait)
     logger.info(
         "knowledge_writer_intake_outcome",
         source=verdict.source,
@@ -81,23 +85,46 @@ class WriterLaunchDeferred(Exception):
     pass
 
 
-def intake_outcome(verdict: AdapterVerdict, *, team_id: int) -> IntakeOutcome:
+def intake_outcome(verdict: AdapterVerdict, *, team_id: int, can_wait: bool) -> IntakeOutcome:
     writer = writer_settings()
     if writer is None or writer.team_id != team_id:
         return IntakeOutcome(status="unconfigured")
-    outcome = launch_outcome(verdict, writer, team_id=team_id)
+    outcome = launch_outcome(verdict, writer, team_id=team_id, can_wait=can_wait)
     capture_verdict(verdict, team_id=team_id)
     return outcome
 
 
-def launch_outcome(verdict: AdapterVerdict, writer: WriterSettings, *, team_id: int) -> IntakeOutcome:
+def launch_outcome(verdict: AdapterVerdict, writer: WriterSettings, *, team_id: int, can_wait: bool) -> IntakeOutcome:
     if verdict.request is None:
         return IntakeOutcome(status="no_docs")
-    return launch_request(verdict.request, writer, team_id=team_id)
+    return launch_request(verdict.request, writer, team_id=team_id, can_wait=can_wait)
+
+
+def launch_pending_request(serialized_request: str, *, team_id: int, can_wait: bool) -> IntakeOutcome:
+    writer = writer_settings()
+    if writer is None or writer.team_id != team_id:
+        return IntakeOutcome(status="unconfigured")
+    request = stored_request(json.loads(serialized_request))
+    outcome = launch_request(request, writer, team_id=team_id, can_wait=can_wait)
+    logger.info(
+        "knowledge_writer_intake_outcome",
+        source=request.source,
+        team_id=team_id,
+        dedupe_id=request.dedupe_id,
+        status=outcome.status,
+        task_id=str(outcome.task_id) if outcome.task_id else None,
+        is_final_attempt=not can_wait,
+    )
+    return outcome
 
 
 def launch_request(
-    request: DocsRequest, writer: WriterSettings, *, team_id: int, replacing_task_id: UUID | None = None
+    request: DocsRequest,
+    writer: WriterSettings,
+    *,
+    team_id: int,
+    replacing_task_id: UUID | None = None,
+    can_wait: bool = False,
 ) -> IntakeOutcome:
     existing_task = tasks_facade.get_task_by_origin_key(team_id, request.dedupe_id)
     if existing_task is not None and existing_task.id != replacing_task_id:
@@ -108,6 +135,9 @@ def launch_request(
     if daily_run_cap_reached(writer):
         alert_cap_reached("daily_run", team_id=team_id, dedupe_id=request.dedupe_id)
         return IntakeOutcome(status="capped")
+    ship = read_ship_state(request, writer, team_id=team_id)
+    if can_wait and (ship is None or not ship.is_shipped):
+        return IntakeOutcome(status="waiting")
     routing = route_request(request, team_id=team_id, github=source_repository_github(team_id))
     if routing.is_every_page_in_source_repository:
         return IntakeOutcome(status="docs_in_source_repo")
@@ -135,6 +165,7 @@ def launch_request(
             base_sha=base_sha,
             source_diff=read_source_diff(source_github(team_id, source_change, writer.docs_repository), source_change),
             rules_text_by_path=rules_text_by_path,
+            shipped_releases=ship.releases if ship else (),
             before_task_create=lambda: admit_launch(writer, listed_open_count, request, replacing_task_id),
         )
     except WriterCapReached:
@@ -143,6 +174,25 @@ def launch_request(
     except IntegrityError:
         return IntakeOutcome(status="duplicate")
     return IntakeOutcome(status="started", task_id=task_id)
+
+
+def read_ship_state(request: DocsRequest, writer: WriterSettings, *, team_id: int) -> ShipState | None:
+    source_change = source_change_of(request)
+    github = source_github(team_id, source_change, writer.docs_repository)
+    if github is None or source_change.repository is None or source_change.commit_sha is None:
+        return SHIPPED_AT_MERGE
+    merge = LandedChange(
+        repository=source_change.repository,
+        after=source_change.commit_sha,
+        pull_request_number=UNREAD_PULL_REQUEST_NUMBER,
+    )
+    try:
+        return ship_state(github, merge, now=timezone.now())
+    except GITHUB_READ_ERRORS as error:
+        logger.warning(
+            "knowledge_writer_ship_state_unreadable", dedupe_id=request.dedupe_id, error_type=type(error).__name__
+        )
+        return None
 
 
 def relaunch_run_without_base(task_run_id: UUID, *, team_id: int) -> bool:

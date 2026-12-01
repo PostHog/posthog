@@ -74,6 +74,7 @@ from products.knowledge_writer.backend.logic.records import (
 from products.knowledge_writer.backend.logic.writer_change import MAX_WRITER_CHANGE_BYTES, WRITER_CHANGE_ARTIFACT_NAME
 from products.knowledge_writer.backend.task_profiles import WRITER
 from products.knowledge_writer.backend.temporal.merge_workflow import MergeCheckInputs, check_merge
+from products.knowledge_writer.backend.temporal.pending_request_workflow import PendingRequestInputs
 from products.knowledge_writer.backend.temporal.publish_workflow import (
     MAX_FAILURE_CHARACTERS,
     PublishInputs,
@@ -138,6 +139,7 @@ WRITER_APP_LOGIN = "posthog-app[bot]"
 CAPTURE_VERDICT = "products.knowledge_writer.backend.logic.intake.capture_verdict"
 KNOWLEDGE_WRITER_ENABLED = "products.knowledge_writer.backend.settings.is_writer_enabled"
 MERGE_WORKFLOW_MODULE = "products.knowledge_writer.backend.temporal.merge_workflow"
+PENDING_REQUEST_MODULE = "products.knowledge_writer.backend.temporal.pending_request_workflow"
 START_PUBLISH = "products.knowledge_writer.backend.temporal.client.start_publish"
 CAPTURE_DRAFT = "products.knowledge_writer.backend.logic.pull_requests.ph_scoped_capture"
 GROUNDING_GATEWAY = "products.knowledge_writer.backend.logic.grounding.build_anthropic_client"
@@ -280,6 +282,9 @@ class DocsGitHub:
         is_review_response_lost: bool = False,
         listing_status_code: int = 200,
         is_signing_refused: bool = False,
+        source_diff: str = SOURCE_DIFF,
+        source_committed_at: str | None = None,
+        releases: list[dict] | None = None,
     ) -> None:
         self.listed: list[dict] = [
             {
@@ -307,6 +312,9 @@ class DocsGitHub:
         self.requested_reviewers: list[str] = []
         self.listing_status_code = listing_status_code
         self.is_signing_refused = is_signing_refused
+        self.source_diff = source_diff
+        self.source_committed_at = source_committed_at
+        self.releases = releases or []
         self.trees: list[dict] = []
         self.commits: list[dict] = []
         self.commit_shas: list[str] = []
@@ -348,7 +356,10 @@ class DocsGitHub:
         if path.endswith("/git/refs"):
             return self.create_ref(kwargs["json_body"])
         if path.startswith("/repos/PostHog/posthog/commits/"):
-            return MagicMock(status_code=200, text=SOURCE_DIFF)
+            commit = {"commit": {"committer": {"date": self.source_committed_at}}}
+            return MagicMock(status_code=200, text=self.source_diff, json=MagicMock(return_value=commit))
+        if path == "/repos/PostHog/posthog/releases":
+            return _replied(self.releases)
         if "/contents/docs/published/docs/" in path:
             if self.lookup_error is not None:
                 raise self.lookup_error
@@ -1642,6 +1653,80 @@ def test_a_transient_launch_lookup_failure_retries_on_the_same_report_and_record
         (True, None),
     ]
     assert len({event_uuid for event_uuid, _needs_docs, _failure_reason in verdicts}) == 2
+
+
+RELEASE_NOTE = "Add retention presets that keep recordings for 90 days."
+SOURCE_DIFF_WITH_RELEASE_NOTE = SOURCE_DIFF + (
+    "diff --git a/.changeset/retention-presets.md b/.changeset/retention-presets.md\n"
+    "new file mode 100644\n"
+    "--- /dev/null\n"
+    "+++ b/.changeset/retention-presets.md\n"
+    "@@ -0,0 +1,5 @@\n"
+    "+---\n"
+    '+"example-sdk": minor\n'
+    "+---\n"
+    "+\n"
+    f"+{RELEASE_NOTE}\n"
+)
+SHIPPING_RELEASE_URL = "https://github.com/PostHog/posthog/releases/tag/example-sdk-v4.29.0"
+
+
+def _release(tag: str, *, published_ago: timedelta, notes: str) -> dict:
+    return {
+        "tag_name": tag,
+        "html_url": f"https://github.com/PostHog/posthog/releases/tag/{tag}",
+        "published_at": (timezone.now() - published_ago).isoformat(),
+        "body": notes,
+        "draft": False,
+        "prerelease": False,
+    }
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "is_released_while_waiting, can_wait, names_the_release",
+    [
+        pytest.param(True, True, True, id="launches_once_a_release_carries_its_note"),
+        pytest.param(False, False, False, id="final_attempt_launches_unreleased"),
+    ],
+)
+def test_a_merge_whose_release_note_is_unreleased_waits_and_launches_once_released_or_on_the_final_attempt(
+    team, writer_env, is_released_while_waiting, can_wait, names_the_release
+) -> None:
+    docs_github = DocsGitHub(
+        source_diff=SOURCE_DIFF_WITH_RELEASE_NOTE,
+        source_committed_at=(timezone.now() - timedelta(hours=2)).isoformat(),
+        releases=[_release("example-sdk-v4.28.0", published_ago=timedelta(days=3), notes="Fix a crash.")],
+    )
+    started_pending: list[PendingRequestInputs] = []
+
+    async def record_pending_start(pending_inputs: PendingRequestInputs) -> None:
+        started_pending.append(pending_inputs)
+
+    inputs = MergeCheckInputs(commit_sha="a" * 40, team_id=team.id, pull_request_number=123, check_id="merge-check")
+    with (
+        patch(FLAG_CHECK, return_value=True),
+        patch(f"{MERGE_WORKFLOW_MODULE}.docs_github", return_value=MagicMock()),
+        patch(f"{MERGE_WORKFLOW_MODULE}.judge_client", return_value=MagicMock()),
+        patch(f"{MERGE_WORKFLOW_MODULE}.run_merge_check", return_value=_needs_docs_report()),
+        patch(f"{PENDING_REQUEST_MODULE}.start_pending_request_workflow", new=record_pending_start),
+        patch(START_WORKFLOW),
+        patch(CAPTURE_DRAFT),
+        patch(GITHUB_REQUEST, side_effect=docs_github),
+    ):
+        finished = check_merge(inputs, is_final_attempt=False)
+        if is_released_while_waiting:
+            docs_github.releases.append(
+                _release("example-sdk-v4.29.0", published_ago=timedelta(hours=1), notes=f"- abc1234: {RELEASE_NOTE}")
+            )
+        (pending,) = started_pending
+        launched = intake.launch_pending_request(pending.request_json, team_id=team.id, can_wait=can_wait)
+
+    assert finished.status == "waiting"
+    assert launched.status == "started"
+    task = tasks_facade.get_task_by_origin_key(team.id, pending.dedupe_id)
+    assert task is not None
+    assert (SHIPPING_RELEASE_URL in task.description) == names_the_release
 
 
 NAV_BASE_TEXT = """export const docsMenu = [
