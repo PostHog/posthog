@@ -488,8 +488,6 @@ export const workflowsOnboardingWizardLogic = kea<workflowsOnboardingWizardLogic
                 selectTemplate: (_, { templateId }) => templateId,
             },
         ],
-        // A person who opens the wizard fresh starts at the first open step. One who came back from a
-        // sign-in, or who moved through the steps, stays where they are.
         hasPositioned: [
             false,
             {
@@ -498,15 +496,12 @@ export const workflowsOnboardingWizardLogic = kea<workflowsOnboardingWizardLogic
                 positionAtFirstOpenStep: () => true,
             },
         ],
-        // Until the URL sets the path, `wizardPath` holds its default. Positioning before that would
-        // rewrite the URL to the default path.
         initialized: [
             false,
             {
                 initWizard: () => true,
             },
         ],
-        // A person who comes back with a template picked, or picks one, stays on the template list.
         templatesShown: [
             false,
             {
@@ -527,7 +522,6 @@ export const workflowsOnboardingWizardLogic = kea<workflowsOnboardingWizardLogic
                 setCustomFrequencyCap: (_, { cap }) => cap,
             },
         ],
-        // Wrapped, because a cleared field is null and must still read as a choice over the saved value.
         holdHoursChoice: [
             null as { hours: number | null } | null,
             {
@@ -566,7 +560,6 @@ export const workflowsOnboardingWizardLogic = kea<workflowsOnboardingWizardLogic
             (currentTeam: TeamType | null): number | null =>
                 currentTeam?.workflows_config?.marketing_frequency_cap_hold_hours ?? null,
         ],
-        // A non-admin cannot save, so the step shows what is saved instead of the defaults.
         shownFrequencyCapChoice: [
             (s) => [s.frequencyCapChoice, s.savedFrequencyCap, s.canEditSendingRules],
             (
@@ -622,7 +615,6 @@ export const workflowsOnboardingWizardLogic = kea<workflowsOnboardingWizardLogic
                 engagementEventsChoice ??
                 (canEditSendingRules || !!currentTeam?.workflows_config?.capture_workflows_engagement_events),
         ],
-        // Matches the admin restriction on the frequency cap in project settings.
         canEditSendingRules: [
             (s) => [s.currentTeam],
             (currentTeam: TeamType | null): boolean =>
@@ -675,7 +667,6 @@ export const workflowsOnboardingWizardLogic = kea<workflowsOnboardingWizardLogic
             (currentStep: WizardStepKey, wizardPath: WorkflowsOnboardingPath, journeyFirst: boolean): WizardStepCopy =>
                 wizardStepCopy(currentStep, wizardPath, journeyFirst),
         ],
-        // Suggestions are messages to users, so the automation path never offers them.
         offersSuggestions: [
             (s) => [s.wizardPath, s.journeyFirst],
             (wizardPath: WorkflowsOnboardingPath, journeyFirst: boolean): boolean =>
@@ -722,7 +713,6 @@ export const workflowsOnboardingWizardLogic = kea<workflowsOnboardingWizardLogic
                     (connection) => !integrations?.some((integration) => integration.kind === connection)
                 ),
         ],
-        /** Which steps are done. `null` while the messaging setup data is still loading. */
         stepDone: [
             (s) => [
                 s.wizardPath,
@@ -750,8 +740,6 @@ export const workflowsOnboardingWizardLogic = kea<workflowsOnboardingWizardLogic
                 if (wizardPath === 'automation') {
                     return { template: picked, connect: missingConnections.length === 0, create: false }
                 }
-                // A failed setup check leaves the guide unknown. The channel gate only needs the integrations,
-                // so a failed check must not block a person whose email channel is connected.
                 if (!guideSteps && !(setupCheckFailed && integrations)) {
                     return null
                 }
@@ -770,7 +758,6 @@ export const workflowsOnboardingWizardLogic = kea<workflowsOnboardingWizardLogic
                 }
             },
         ],
-        /** Why the person cannot move on from this step yet, or null when they can. */
         continueDisabledReason: [
             (s) => [
                 s.currentStep,
@@ -822,8 +809,6 @@ export const workflowsOnboardingWizardLogic = kea<workflowsOnboardingWizardLogic
         ],
     }),
     listeners(({ actions, values, cache }) => {
-        // Sent once the wizard settles on a step, so a person who opens it fresh does not count a view of
-        // the first step before it moves to their first open one.
         const captureStepViewed = (): void => {
             // pinned: analytics event name - renaming breaks dashboards
             posthog.capture('workflows onboarding wizard step viewed', {
@@ -839,8 +824,6 @@ export const workflowsOnboardingWizardLogic = kea<workflowsOnboardingWizardLogic
                 if (!isOnboardingPath(path)) {
                     return
                 }
-                // The messaging steps depend on the connected channels, so a step read before they load
-                // would land on the wrong step, or on none.
                 if (path === 'messaging' && values.integrations === null && values.chosenReachChannels === null) {
                     cache.pendingSearchParams = searchParams
                     return
@@ -949,8 +932,6 @@ export const workflowsOnboardingWizardLogic = kea<workflowsOnboardingWizardLogic
                 if (path !== 'automation') {
                     posthog.getFeatureFlag(FEATURE_FLAGS.WORKFLOWS_WIZARD_JOURNEY_FIRST)
                 }
-                // The automation path and a link to a named step never move, so their first step is already settled.
-                // Reads the payload, because positioning can run before this listener and set `hasPositioned`.
                 if (step !== null || path === 'automation') {
                     captureStepViewed()
                 }
@@ -990,7 +971,6 @@ export const workflowsOnboardingWizardLogic = kea<workflowsOnboardingWizardLogic
                 })
                 actions.createWorkflowFromTemplate(template)
             },
-            // A suggestion card creates and opens the workflow itself, so it skips `next` and `finish`.
             finishWithSuggestion: () => {
                 // pinned: analytics event name - renaming breaks dashboards
                 posthog.capture('workflows onboarding wizard step completed', {
@@ -1030,8 +1010,6 @@ export const workflowsOnboardingWizardLogic = kea<workflowsOnboardingWizardLogic
             actions.openFromUrl(searchParams)
         },
     })),
-    // Keeps the step and the picked template in the URL, so a person who leaves to sign in to Slack
-    // comes back to the same place.
     actionToUrl(({ values }) => {
         const toUrl = (): [string, Record<string, any>, Record<string, any>, { replace: boolean }] => [
             urls.workflows(ONBOARDING_WIZARD_TAB),

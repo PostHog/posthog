@@ -38,7 +38,7 @@ describe('workflowLogic schedule reducers', () => {
             })
 
             expect(logic.values.scheduleState.frequency).toBe('weekly')
-            expect(logic.values.scheduleState.weekdays).toContain(0) // Monday
+            expect(logic.values.scheduleState.weekdays).toContain(0)
         })
 
         it('initializes reducers from a one-time schedule', async () => {
@@ -123,8 +123,6 @@ describe('workflowLogic schedule reducers', () => {
     })
 
     describe('hasUnsavedChanges', () => {
-        // Schedules saved through the API or MCP keep the rrule as written, which is often not the
-        // exact string the picker regenerates.
         it.each([
             ['the picker format', WEEKLY_MONDAY_RRULE],
             ['no interval', 'FREQ=WEEKLY;BYDAY=MO'],
@@ -153,13 +151,12 @@ describe('workflowLogic schedule reducers', () => {
 
     describe('end-to-end scenarios', () => {
         it('scenario 1: new workflow - create schedule from scratch', async () => {
-            // Pick a date, toggle repeat on, select weekly on Monday
             logic.actions.setScheduleStartsAt(STARTS_AT)
             logic.actions.setScheduleRepeating(true)
             logic.actions.setScheduleState({
                 ...DEFAULT_STATE,
                 frequency: 'weekly',
-                weekdays: [0], // Monday
+                weekdays: [0],
             })
 
             const pending = logic.values.pendingSchedule
@@ -173,9 +170,7 @@ describe('workflowLogic schedule reducers', () => {
         it('scenario 2: edit existing schedule produces updated pendingSchedule', async () => {
             logic.actions.setSchedules([makeSchedule()])
 
-            // Change frequency to daily
             logic.actions.setScheduleState({ ...DEFAULT_STATE, frequency: 'daily', interval: 1 })
-            // Change timezone - wall clock stays 9:00 AM, UTC shifts
             logic.actions.setScheduleTimezone('US/Eastern', 'UTC')
 
             const pending = logic.values.pendingSchedule
@@ -189,7 +184,6 @@ describe('workflowLogic schedule reducers', () => {
         it('scenario 3: clear changes reverts end type and count', async () => {
             logic.actions.setSchedules([makeSchedule()])
 
-            // Change end type to after_count with count 5
             logic.actions.setScheduleState({
                 ...logic.values.scheduleState,
                 endType: 'after_count',
@@ -197,7 +191,6 @@ describe('workflowLogic schedule reducers', () => {
             })
             expect(logic.values.hasUnsavedChanges).toBe(true)
 
-            // Clear changes
             await expectLogic(logic, () => {
                 logic.actions.resetWorkflow(logic.values.workflow)
             }).toMatchValues({
@@ -219,11 +212,11 @@ describe('workflowLogic schedule reducers', () => {
 
     describe('timezone reinterpretation', () => {
         it.each([
-            ['Europe/Helsinki', '2026-04-10T06:00:00.000Z'], // UTC+3
-            ['US/Eastern', '2026-04-10T13:00:00.000Z'], // EDT UTC-4
-            ['Asia/Kolkata', '2026-04-10T03:30:00.000Z'], // UTC+5:30
-            ['Pacific/Auckland', '2026-04-09T21:00:00.000Z'], // NZST UTC+12
-            ['UTC', '2026-04-10T09:00:00.000Z'], // No shift
+            ['Europe/Helsinki', '2026-04-10T06:00:00.000Z'],
+            ['US/Eastern', '2026-04-10T13:00:00.000Z'],
+            ['Asia/Kolkata', '2026-04-10T03:30:00.000Z'],
+            ['Pacific/Auckland', '2026-04-09T21:00:00.000Z'],
+            ['UTC', '2026-04-10T09:00:00.000Z'],
         ])('setScheduleStartsAtFromPicker reinterprets 9:00 AM as %s', (timezone, expected) => {
             logic.actions.setScheduleTimezone(timezone)
             logic.actions.setScheduleStartsAtFromPicker('2026-04-10T09:00:00.000Z')
@@ -237,11 +230,11 @@ describe('workflowLogic schedule reducers', () => {
         })
 
         it.each([
-            ['US/Eastern', '2026-04-10T13:00:00.000Z'], // EDT UTC-4
-            ['Asia/Kolkata', '2026-04-10T03:30:00.000Z'], // UTC+5:30
-            ['Pacific/Auckland', '2026-04-09T21:00:00.000Z'], // NZST UTC+12
+            ['US/Eastern', '2026-04-10T13:00:00.000Z'],
+            ['Asia/Kolkata', '2026-04-10T03:30:00.000Z'],
+            ['Pacific/Auckland', '2026-04-09T21:00:00.000Z'],
         ])('changing timezone to %s preserves wall-clock time', (newTimezone, expected) => {
-            logic.actions.setSchedules([makeSchedule()]) // 09:00 UTC
+            logic.actions.setSchedules([makeSchedule()])
             logic.actions.setScheduleTimezone(newTimezone, 'UTC')
             expect(logic.values.scheduleStartsAt).toBe(expected)
         })

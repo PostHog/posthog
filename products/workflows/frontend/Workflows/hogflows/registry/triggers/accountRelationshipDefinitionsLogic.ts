@@ -87,7 +87,6 @@ export const accountRelationshipDefinitionsLogic = kea<accountRelationshipDefini
                 scope: 'accountRelationshipDefinitionsLogic.load',
             })
         },
-        // The logic can mount before the project resolves; retry the load once it does.
         loadCurrentProjectSuccess: () => {
             actions.loadDefinitions()
         },

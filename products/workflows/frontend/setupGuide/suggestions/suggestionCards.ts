@@ -6,7 +6,6 @@ import type {
 
 export type SuggestionStepKind = DataSuggestionStepKindEnumApi
 
-/** One suggested workflow card, written by the AI from the project's events. */
 export interface SuggestionCard {
     key: string
     stage: DataSuggestionStageEnumApi

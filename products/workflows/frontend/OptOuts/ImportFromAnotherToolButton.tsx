@@ -11,7 +11,6 @@ import { AccessControlLevel, AccessControlResourceType } from '~/types'
 import { providerImportLogic } from './providerImportLogic'
 import { ImportEntryPoint } from './providerImportOrder'
 
-/** Opens the import window from a scene header. The scene renders the window itself. */
 export function ImportFromAnotherToolButton({
     entryPoint,
     dataAttr,

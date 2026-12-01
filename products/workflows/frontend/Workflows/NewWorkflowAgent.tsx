@@ -9,7 +9,6 @@ import { newWorkflowLogic } from './newWorkflowLogic'
 import { NewWorkflowModal } from './NewWorkflowModal'
 import { NEW_WORKFLOW_SUGGESTIONS } from './workflowAgentContext'
 
-/** The AI-first "New workflow" screen: the composer first, with the template modal behind the escape hatch. */
 export function NewWorkflowAgent(): JSX.Element {
     const { openEditorFromAiComposer } = useActions(newWorkflowLogic)
 

@@ -1,8 +1,6 @@
 import { isDuration, isSignedDuration, parseDuration, splitPartialDuration } from './durations'
 
 describe('durations', () => {
-    // A cleared field emits the unit on its own. That once reached the API as conversion.window and
-    // failed the save, so the storable-value matchers have to keep rejecting it.
     test.each([
         ['7d', true],
         ['12h', true],

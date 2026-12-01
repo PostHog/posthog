@@ -83,7 +83,6 @@ export const manifest: ProductManifest = {
         },
     },
     routes: {
-        // URL: [Scene, SceneKey]
         '/workflows': ['Workflows', 'workflows'],
         '/workflows/advent': ['WorkflowsAdventCalendar', 'workflowsAdventCalendar'],
         '/workflows/:tab': ['Workflows', 'workflows'],
@@ -96,7 +95,6 @@ export const manifest: ProductManifest = {
             'workflowsLibraryTemplateFromMessage',
         ],
         '/broadcasts': ['Broadcasts', 'broadcasts'],
-        // Literal tab paths, listed before '/broadcasts/:id' so a tab never opens as a broadcast id.
         '/broadcasts/library': ['Broadcasts', 'broadcasts'],
         '/broadcasts/channels': ['Broadcasts', 'broadcasts'],
         '/broadcasts/opt-outs': ['Broadcasts', 'broadcasts'],
@@ -117,10 +115,8 @@ export const manifest: ProductManifest = {
         '/transactional/metrics': ['Transactional', 'transactional'],
         '/transactional/log/:id': ['TransactionalEmailLogEntry', 'transactionalEmailLogEntry'],
         '/transactional/code-emails/:id': ['TransactionalCodeEmail', 'transactionalCodeEmail'],
-        // A template opened from a section's Templates tab stays in that section.
         '/transactional/library/templates/:id': ['WorkflowsLibraryTemplate', 'workflowsLibraryTemplate'],
         '/broadcasts/library/templates/:id': ['WorkflowsLibraryTemplate', 'workflowsLibraryTemplate'],
-        // kea-router matches in declaration order, so the literal 'new' comes before ':id'.
         '/broadcasts/new': ['Broadcast', 'broadcast'],
         '/broadcasts/:id': ['Broadcast', 'broadcast'],
     },

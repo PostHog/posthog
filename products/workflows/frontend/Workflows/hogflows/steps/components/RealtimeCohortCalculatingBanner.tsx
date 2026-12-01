@@ -7,7 +7,6 @@ import { RealtimeCohortStatusApi } from 'products/workflows/frontend/generated/a
 import { isRealtimeCohortCalculating } from '../realtimeCohortStatus'
 
 export interface RealtimeCohortCalculatingBannerProps {
-    /** The audience's realtime cohort, when the audience is one. */
     status: RealtimeCohortStatusApi | null | undefined
 }
 
@@ -20,7 +19,6 @@ export function RealtimeCohortCalculatingBanner({ status }: RealtimeCohortCalcul
         return (
             <LemonBanner type="info">
                 Cohort {cohort} is still calculating
-                {/* Its own element, so page translation can't detach the text that each status refresh changes. */}
                 {status.percent_complete != null ? <span> ({status.percent_complete}% done)</span> : null}. This send
                 waits for it and starts on its own once it's ready.
             </LemonBanner>

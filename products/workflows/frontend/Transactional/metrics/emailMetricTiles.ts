@@ -9,16 +9,12 @@ export interface MetricTile {
     key: 'sent' | 'delivered' | 'bounced' | 'complained'
     title: string
     format: MetricTileFormat
-    /** The period's value: a count, or a percentage from 0 to 100. Null when there is nothing to divide by. */
     value: number | null
-    /** The value for each bucket, in the same unit as `value`. */
     points: number[]
     count: number
-    /** What a rate divides by, for the caption. */
     baseLabel: 'sent' | 'delivered' | null
     bases: number[]
     counts: number[]
-    /** Percent change for a count, percentage points for a rate. Null when there is nothing to compare with. */
     change: number | null
     goodDirection: 'up' | 'down'
 }
@@ -31,7 +27,6 @@ function rate(count: number, base: number): number {
     return base > 0 ? (count / base) * 100 : 0
 }
 
-/** A rate per bucket. A bucket with nothing to divide by keeps the rate around it, since no sends is not a 0% rate. */
 function ratePoints(counts: number[], bases: number[]): number[] {
     const firstKnown = bases.findIndex((base) => base > 0)
     let last = firstKnown >= 0 ? rate(counts[firstKnown], bases[firstKnown]) : 0
@@ -73,7 +68,6 @@ function rateTile(
     }
 }
 
-/** The four summary numbers for the period, with a value per bucket for each trend line. */
 export function buildMetricTiles(stats: TransactionalEmailStatsOverTimeApi): MetricTile[] {
     const sent = stats.buckets.map((bucket) => bucket.counts.sent)
     const totalSent = sum(sent)

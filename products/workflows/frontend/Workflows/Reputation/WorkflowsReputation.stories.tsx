@@ -25,8 +25,6 @@ const baseResponse: TeamEmailReputationResponseApi = {
             email_sending_paused_reason: '',
         },
         {
-            // Under the complaint floor: 0.56% here is one complaint in 180 sends, so the rate
-            // shows without a verdict. The bounce rate clears its own, much lower, floor.
             hog_flow_id: '0199c0de-0000-7000-8000-000000000002',
             hog_flow_name: 'Trial nudge',
             emails_sent: 180,
@@ -44,7 +42,6 @@ const baseResponse: TeamEmailReputationResponseApi = {
             delivery_rate: 0.69,
             bounce_rate: 0.008,
             transient_bounce_rate: 0.29,
-            // Gmail runs no feedback loop, so a complaint rate here would be unmeasurable.
             complaint_rate: null,
             complaint_base: 0,
             unavailable: [],
@@ -80,7 +77,6 @@ const baseResponse: TeamEmailReputationResponseApi = {
             unavailable: [],
         },
         {
-            // Too little volume to rate: one bounce here would read as 12.5%.
             isp: 'Aol',
             emails_sent: 8,
             delivery_rate: 1,
@@ -139,15 +135,11 @@ const meta: Meta<typeof WorkflowsReputation> = {
     component: WorkflowsReputation,
     parameters: {
         layout: 'padded',
-        // Pinned before the Nov 3, 2026 email metrics incident so its banner stays out of the snapshots.
         mockDate: '2026-09-04 12:00:00',
         testOptions: { waitForLoadersToDisappear: true },
         featureFlags: [FEATURE_FLAGS.WORKFLOWS_SENDING_TIER_REQUESTS],
     },
     decorators: [
-        // The scene root is a size container, so it adds no width of its own. The padded layout
-        // shrink-wraps the story root in visual review, which would collapse the scene to zero width.
-        // A fixed width also lets a story set the scene width that the container queries respond to.
         (Story, { parameters }) => (
             <div className={parameters.sceneWidth === 'narrow' ? 'w-130' : 'w-300'}>
                 <Story />
@@ -167,14 +159,11 @@ export const OneProviderFiltering: StoryFn = () => {
 }
 
 export const NoProviderData: StoryFn = () => {
-    // What every project sees until Virtual Deliverability Manager is collecting.
     useStorybookMocks(mockReputation({ ...baseResponse, isps: [] }))
     return <WorkflowsReputation />
 }
 
 export const ProviderDataWithoutWorkflowRates: StoryFn = () => {
-    // Domain-level sends with nothing from a workflow in the window: the card has to stay on screen
-    // and say what the table below counts, rather than claiming there is no data.
     useStorybookMocks(mockReputation({ ...baseResponse, reputation: null, aws: null }))
     return <WorkflowsReputation />
 }
@@ -185,7 +174,6 @@ export const SharedSendingDomain: StoryFn = () => {
 }
 
 export const DomainWithheldFromCaller: StoryFn = () => {
-    // A domain a project the viewer cannot open also sends from: excluded rather than blended in.
     useStorybookMocks(mockReputation({ ...baseResponse, isps: [], isp_withheld_domains: ['mail.example.com'] }))
     return <WorkflowsReputation />
 }
@@ -219,8 +207,6 @@ export const WithInfrastructureHealthInNarrowScene: StoryFn = () => {
     useStorybookMocks(mockReputation(withInfrastructure))
     return <WorkflowsReputation />
 }
-// A 1280px window with the nav and the side panel open leaves about 520px of scene. The cards and the
-// allowance columns must stack by the scene's width, which a wide story viewport alone never shows.
 WithInfrastructureHealthInNarrowScene.parameters = { sceneWidth: 'narrow' }
 
 export const InfrastructureHealthWithoutTeamSends: StoryFn = () => {
@@ -252,7 +238,6 @@ export const InfrastructureHealthWithoutTeamSends: StoryFn = () => {
 }
 
 export const AllowanceWaitingAfterChange: StoryFn = () => {
-    // Raised recently, so the time-at-tier wait still applies whatever the project sends.
     useStorybookMocks(
         mockReputation({
             ...baseResponse,
@@ -297,7 +282,6 @@ export const AllowanceAtTopTier: StoryFn = () => {
 AllowanceAtTopTier.parameters = { testOptions: { snapshotBrowsers: [] } }
 
 export const AllowanceRatesOverLimit: StoryFn = () => {
-    // The 30-day rates further down still read healthy while the 7-day bounce rate is over.
     useStorybookMocks(
         mockReputation({
             ...baseResponse,

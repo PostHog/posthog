@@ -73,7 +73,6 @@ describe('renderEmailHtml', () => {
         const html = renderEmailHtml(doc(paragraph('{% if a %}'), paragraph('Shown'), paragraph('{% endif %}')))
 
         expect(html).toMatch(/\{% if a %\}<tr>.*Shown.*<\/tr>\{% endif %\}/s)
-        // A variable between the tags is content, so that line is sent.
         const withVariable = renderEmailHtml(
             doc({
                 type: 'paragraph',
@@ -114,7 +113,6 @@ describe('renderEmailHtml', () => {
             expect(output).not.toMatch(/position:fixed|url\(|onclick/)
         }
         expect(canvas).toContain('font-size:18px')
-        // The page style goes into the editor's own stylesheet in the app.
         expect(
             resolvePageStyle({ h1Size: '32px}body{background:url(x)}' as any, bodyBackgroundColor: 'red;x' })
         ).toMatchObject({ h1Size: 32, bodyBackgroundColor: '#ffffff' })
@@ -283,7 +281,6 @@ describe('renderEmailHtml', () => {
 
         expect(html).toContain('font-size:0;line-height:0')
         expect(html.match(/class="ph-col ph-col-gap" style="[^"]*font-size:16px;line-height:1\.5/g)).toHaveLength(2)
-        // Outlook ignores inline-block, and a div's background and padding, so the real table cells carry them.
         expect(html).toContain(
             '<!--[if mso]></td><td width="368" valign="top" bgcolor="#111111" style="padding:0px 0px 0px 8px"><![endif]-->'
         )

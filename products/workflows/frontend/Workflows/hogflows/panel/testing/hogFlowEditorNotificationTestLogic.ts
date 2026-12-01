@@ -32,7 +32,6 @@ import type { HogFlow, HogFlowAction } from '../../types'
 import { createGlobalsFromResponse } from './hogFlowEditorTestLogic'
 import type { HogflowTestInvocation } from './hogFlowEditorTestLogic'
 
-// Time range constants for event search
 const STANDARD_SEARCH_RANGE = `-7d`
 
 function emailDisabledReason(email: string | null): string | null {
@@ -622,10 +621,8 @@ export const hogFlowEditorNotificationTestLogic = kea<hogFlowEditorNotificationT
             actions.submitTestInvocation()
         },
         loadSamplePersonByDistinctId: async ({ distinctId }) => {
-            // Store the selected distinctId so we can reload it later
             actions.setSelectedPersonDistinctId(distinctId)
             try {
-                // First, get the person by distinct_id
                 const personResponse = await api.persons.list({ distinct_id: distinctId, limit: 1 })
                 if (!personResponse?.results?.[0]) {
                     actions.setSampleGlobalsError(`No person found with distinct_id: ${distinctId}`)
@@ -635,7 +632,6 @@ export const hogFlowEditorNotificationTestLogic = kea<hogFlowEditorNotificationT
 
                 const person = personResponse.results[0]
 
-                // Find the most recent event for this person
                 const query: EventsQuery = {
                     kind: NodeKind.EventsQuery,
                     fixedProperties: [
@@ -662,7 +658,6 @@ export const hogFlowEditorNotificationTestLogic = kea<hogFlowEditorNotificationT
                 let event = eventResponse?.results?.[0]?.[0]
 
                 if (!event) {
-                    // If no event found, create a minimal example event
                     event = {
                         uuid: uuid(),
                         distinct_id: distinctId,
@@ -682,14 +677,12 @@ export const hogFlowEditorNotificationTestLogic = kea<hogFlowEditorNotificationT
             } catch (error: any) {
                 actions.setSampleGlobalsError(`Failed to load person: ${error.message || 'Unknown error'}`)
                 actions.loadSamplePersonByDistinctIdFailure('Failed to load person')
-                // prevent infinite retry loops for deleted persons
                 if (values.selectedPersonDistinctId === distinctId) {
                     actions.setSelectedPersonDistinctId(null)
                 }
             }
         },
         setPersonSearchTerm: async ({ term }, breakpoint) => {
-            // Debounce search - wait 300ms before searching
             await breakpoint(300)
 
             if (term === values.personSearchTerm && term.trim()) {
@@ -705,12 +698,9 @@ export const hogFlowEditorNotificationTestLogic = kea<hogFlowEditorNotificationT
         },
         loadSamplePersonsSuccess: ({ samplePersons }) => {
             if (samplePersons.length > 0) {
-                // Prefer persisted selectedPersonDistinctId if available, otherwise use first person
                 const distinctId = values.selectedPersonDistinctId ?? samplePersons[0].distinct_ids?.[0]
                 if (distinctId) {
-                    // Check if persisted sampleGlobals matches the selected person
                     const persistedPersonMatches = values.sampleGlobals?.event?.distinct_id === distinctId
-                    // Only reload if we don't have globals or if they don't match the selected person
                     if (!values.sampleGlobals || !persistedPersonMatches) {
                         actions.loadSamplePersonByDistinctId({ distinctId })
                     }
@@ -718,7 +708,6 @@ export const hogFlowEditorNotificationTestLogic = kea<hogFlowEditorNotificationT
             }
         },
         loadSamplePersonsFailure: () => {
-            // Only create example person if loading fails
             if (!values.sampleGlobals) {
                 const exampleGlobals = createExampleEvent(
                     values.workflow.team_id,
@@ -735,7 +724,6 @@ export const hogFlowEditorNotificationTestLogic = kea<hogFlowEditorNotificationT
             }
         },
         loadSamplePersonByDistinctIdSuccess: ({ sampleGlobals }) => {
-            // Reorder with person first before setting
             if (sampleGlobals) {
                 const reorderedGlobals = reorderGlobalsForEmailAction(sampleGlobals)
                 actions.setSampleGlobals(JSON.stringify(reorderedGlobals, null, 2))
@@ -751,8 +739,6 @@ export const hogFlowEditorNotificationTestLogic = kea<hogFlowEditorNotificationT
 ])
 
 export function reorderGlobalsForEmailAction(globals: CyclotronJobInvocationGlobals): CyclotronJobInvocationGlobals {
-    // Reorder globals to show person before event for email actions,
-    // because that's where we expect users to want to make changes
     return Object.fromEntries(
         Object.entries(globals).sort(([keyA], [keyB]) => {
             const order: Record<string, number> = {

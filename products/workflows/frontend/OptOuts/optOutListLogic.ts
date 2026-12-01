@@ -311,8 +311,6 @@ export const optOutListLogic = kea<optOutListLogicType>([
             1,
             {
                 setCurrentPage: (_, { page }) => page,
-                // Track the page that actually loaded, so a discarded stale response can't
-                // desync the label from the rows.
                 loadOptOutPersonsSuccess: (state, { payload }) => payload?.page ?? state,
             },
         ],
@@ -332,8 +330,6 @@ export const optOutListLogic = kea<optOutListLogicType>([
             },
         ],
         pendingRemoveIdentifier: [
-            // Which row's removal is in flight: removeOptOutLoading alone is one boolean for the
-            // whole table, so every row's Remove button would show "Removing…" during any removal.
             null as string | null,
             {
                 removeOptOut: (_, identifier) => identifier,
@@ -352,8 +348,6 @@ export const optOutListLogic = kea<optOutListLogicType>([
             {
                 setCsvFile: (_, { file }) => file,
                 setShowImportCsvModal: () => null,
-                // Clear the picked file once an import produced a result, so the drop zone
-                // is ready for the next file; keep it when the file couldn't be read at all.
                 importCsvSuccess: (state, { csvImportResult }) => (csvImportResult ? null : state),
             },
         ],
@@ -422,9 +416,6 @@ export const optOutListLogic = kea<optOutListLogicType>([
             },
             optOutPersons: {
                 __default: EMPTY_OPT_OUTS,
-                // Single loader for every page fetch (initial, search, next, prev) so overlapping
-                // requests share one action key and the breakpoint can discard the stale one — a
-                // pagination response resolving after a search reload must not overwrite it.
                 loadOptOutPersons: async ({ page }, breakpoint): Promise<PaginatedOptOutsApi> => {
                     try {
                         const result = await fetchPage(page)
@@ -435,9 +426,6 @@ export const optOutListLogic = kea<optOutListLogicType>([
                             throw e
                         }
                         lemonToast.error('Failed to load opt-outs')
-                        // Rethrow so kea-loaders emits a *Failure action: optOutPersons keeps its
-                        // previous value instead of rendering a failed fetch as "no opt-outs found",
-                        // and the currentPage reducer (which only moves on *Success) stays put.
                         throw e
                     }
                 },
@@ -507,8 +495,6 @@ export const optOutListLogic = kea<optOutListLogicType>([
                                 }
                             }
                         } catch (e: any) {
-                            // Already-applied chunks stay applied; re-uploading is safe because
-                            // importing only ever opts recipients out.
                             const remaining = parsed.entries.length - start
                             result.errors.push(
                                 e?.error ||
@@ -544,7 +530,6 @@ export const optOutListLogic = kea<optOutListLogicType>([
         loadPreviousPage: () => actions.loadOptOutPersons(Math.max(1, values.currentPage - 1)),
     })),
     afterMount(({ props, actions }) => {
-        // If no category is provided or it's a marketing category, load opt-out persons
         if (!props.category?.id || props.category?.category_type === 'marketing') {
             actions.loadOptOutPersons()
         }

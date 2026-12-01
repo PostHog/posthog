@@ -17,7 +17,6 @@ import {
 } from './emailEditorFeedbackSurvey'
 import { useEscapeToClose } from './useEscapeToClose'
 
-/** On the old editor's bar: asks once why someone left the new editor. */
 export function EmailEditorSwitchBackFeedback(): JSX.Element | null {
     const { isDismissed } = useValues(lemonBannerLogic({ dismissKey: SWITCH_BACK_DISMISS_KEY }))
     const { dismiss } = useActions(lemonBannerLogic({ dismissKey: SWITCH_BACK_DISMISS_KEY }))

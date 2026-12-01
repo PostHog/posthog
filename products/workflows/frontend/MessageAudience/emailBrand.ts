@@ -5,7 +5,6 @@ import type { MessageDraftEmail } from './messageDrafts'
 
 export type EmailBrandSource = 'template' | 'last_sent'
 
-/** An email someone already designed, whose layout, colors, images and footer a new draft can borrow. */
 export interface EmailBrand {
     source: EmailBrandSource
     html: string
@@ -14,10 +13,8 @@ export interface EmailBrand {
 
 type DesignContent = Record<string, any>
 
-// The template's own words. The draft replaces them, and everything else in the design stays.
 const WORDING_TYPES = new Set(['text', 'heading', 'button'])
 const SENT_BROADCASTS_TO_CHECK = 5
-// The brand only decorates the draft, so a slow lookup must not hold up the draft itself.
 const BRAND_TIMEOUT_MS = 5000
 
 function plainText(html: string): string {
@@ -35,7 +32,6 @@ function visibleEverywhere(content: DesignContent): boolean {
     return !content.values?.hideDesktop && !content.values?.hideMobile
 }
 
-/** The inbox preview text belongs to the template's own campaign, so the draft must not inherit it. */
 function clearPreheader(doc: Document, design: Record<string, any>): void {
     const preheader = String(design.body?.values?.preheaderText ?? '').trim()
     if (!preheader) {
@@ -70,10 +66,6 @@ function designContents(design: Record<string, any>): DesignContent[][] | null {
     return columns
 }
 
-/**
- * The rendered block for each design block, column by column. Only HTML exported by the visual editor has this
- * shape, so anything else returns null and the draft keeps its plain layout.
- */
 function renderedBlocks(doc: Document, columns: DesignContent[][]): Element[][] | null {
     const renderedColumns = Array.from(doc.querySelectorAll('.u-col'))
     if (renderedColumns.length !== columns.length) {
@@ -83,11 +75,6 @@ function renderedBlocks(doc: Document, columns: DesignContent[][]): Element[][] 
     return blocks.every((rendered, index) => rendered.length === columns[index].length) ? blocks : null
 }
 
-/**
- * The draft inside the brand's design: the brand keeps its layout, colors, images, dividers, social links and
- * unsubscribe block, its longest text block becomes the draft's paragraphs, and its other text is dropped.
- * Returns null when the brand can't be read, so the caller keeps the unbranded draft.
- */
 export function applyEmailBrand(
     email: { design?: Record<string, any> | null },
     brand: EmailBrand
@@ -171,7 +158,6 @@ export function applyEmailBrand(
 
 function emailContent(value: unknown, templating: unknown): { html: string; design: Record<string, any> } | null {
     const email = value as { html?: unknown; design?: unknown } | null | undefined
-    // Drafts render with Liquid, so a design written for Hog would keep its expressions as literal text.
     if (templating === 'hog') {
         return null
     }
@@ -180,10 +166,6 @@ function emailContent(value: unknown, templating: unknown): { html: string; desi
         : null
 }
 
-/**
- * The brand a new draft borrows: the newest saved email template, or when there is none, the email of the
- * broadcast sent most recently. Null when neither has a design the draft can go into.
- */
 export async function loadEmailBrand(
     projectId: string,
     probe: { design?: Record<string, any> | null }
@@ -194,7 +176,6 @@ export async function loadEmailBrand(
             new Promise<null>((resolve) => setTimeout(() => resolve(null), BRAND_TIMEOUT_MS)),
         ])
     } catch {
-        // The brand is a nicety. A draft without it is still complete, so a failed lookup stays quiet.
         return null
     }
 }

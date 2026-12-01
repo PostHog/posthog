@@ -12,8 +12,6 @@ import { AccessControlAction } from 'lib/components/AccessControlAction'
 
 import { AccessControlLevel, AccessControlResourceType } from '~/types'
 
-// Module-level so AccessControlAction sees a stable element type and reconciles instead of
-// remounting; an inline child would close the draft menu whenever autosave re-rendered the header.
 function PublishActions({
     isPrimary,
     draftActionPending,

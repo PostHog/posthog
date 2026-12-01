@@ -51,7 +51,6 @@ describe('HogFlowEditorPanelLogs', () => {
                 </BindLogic>
             </Provider>
         )
-        // Runs past the logs loader's debounce, where a mounted viewer would send its query.
         await act(async () => {
             await jest.advanceTimersByTimeAsync(1000)
         })

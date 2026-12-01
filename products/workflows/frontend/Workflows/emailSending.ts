@@ -9,9 +9,7 @@ import type { HogFlowEmailSendingRateLimitApi } from '../generated/api.schemas'
 export interface EmailSendingPause {
     paused: boolean
     reason: string
-    /** Only PostHog staff can lift the pause. */
     pausedByStaff: boolean
-    /** Staff pauses and repeat pauses (tripped again soon after a resume) have no resume button. */
     requiresSupport: boolean
 }
 
@@ -22,7 +20,6 @@ interface PausableFlow {
     email_sending_pause_requires_support?: boolean | null
 }
 
-/** Read off the saved row, never an editor form: a pause is server state. */
 export function emailSendingPause(flow: PausableFlow | null | undefined): EmailSendingPause {
     return {
         paused: !!flow?.email_sending_paused_at,
@@ -45,7 +42,6 @@ export function openResumeEmailSendingDialog(subject: 'workflow' | 'broadcast', 
     })
 }
 
-/** Resumes sending and toasts the outcome. Never throws, because the caller reloads the flow either way. */
 export async function requestResumeEmailSending(projectId: string, id: string): Promise<void> {
     try {
         await hogFlowsResumeEmailSending(projectId, id)

@@ -12,14 +12,7 @@ export interface EmailSendingRateLimitPickerProps {
     onChange: (value: HogFlowEmailSendingRateLimitApi | null) => void
 }
 
-/**
- * Editor for a flow's email pacing, shared by the workflow trigger panel and the broadcast wizard.
- * Callers decide when to show it, because the conditions differ: a workflow needs an email step
- * before pacing means anything, while a broadcast always has one.
- */
 export function EmailSendingRateLimitPicker({ value, onChange }: EmailSendingRateLimitPickerProps): JSX.Element {
-    // Mirror the count locally so clearing the field doesn't snap back to the committed value
-    // mid-edit; reconcile when the stored value changes externally (toggle, another editor).
     const [displayCount, setDisplayCount] = useState<number | undefined>(value?.count)
     useEffect(() => {
         setDisplayCount(value?.count)
@@ -52,8 +45,6 @@ export function EmailSendingRateLimitPicker({ value, onChange }: EmailSendingRat
                         size="small"
                         className="w-24"
                         min={1}
-                        // Mirror the API's accepted range (min_value=1, max_value=1_000_000) so an
-                        // out-of-range entry is clamped here instead of failing the save.
                         max={1_000_000}
                         aria-label="Maximum emails per period"
                         value={displayCount ?? NaN}

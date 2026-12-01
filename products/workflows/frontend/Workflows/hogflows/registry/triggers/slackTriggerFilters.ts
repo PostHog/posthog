@@ -3,7 +3,6 @@ import { PropertyFilterType, PropertyOperator } from '~/types'
 /** pinned: analytics event name emitted by the Slack trigger */
 const SLACK_MESSAGE_RECEIVED_EVENT = '$slack_message_received'
 
-/** The stored trigger config a Slack message workflow uses. */
 export type InternalEventTriggerConfig = {
     type: 'internal-event'
     filters: {
@@ -13,8 +12,6 @@ export type InternalEventTriggerConfig = {
     }
 }
 
-// Callers pass whatever trigger a workflow carries, including legacy and malformed shapes, so
-// every level is checked before it is read.
 export function isSlackMessageTriggerConfig(config: unknown): config is InternalEventTriggerConfig {
     if (!config || typeof config !== 'object') {
         return false
@@ -34,7 +31,6 @@ export function isSlackMessageTriggerConfig(config: unknown): config is Internal
     )
 }
 
-/** Who is allowed to start a run. Each mode compiles to exactly one property filter. */
 export type SlackPosterMode = 'anyone' | 'people' | 'specific_people' | 'apps' | 'specific_apps'
 
 export const SLACK_POSTER_MODE_OPTIONS: { value: SlackPosterMode; label: string; description: string }[] = [
@@ -65,10 +61,6 @@ export const SLACK_POSTER_MODE_OPTIONS: { value: SlackPosterMode; label: string;
     },
 ]
 
-/**
- * Property keys the native controls own. Anything else a person adds survives untouched in the
- * advanced list, so the two editors never fight over the same entry.
- */
 const OWNED_KEYS = new Set(['channel', 'user', 'bot_id', 'app_id', 'thread_ts'])
 
 export interface SlackTriggerFilters {
@@ -79,7 +71,6 @@ export interface SlackTriggerFilters {
     additional: Record<string, any>[]
 }
 
-/** The picker round-trips a channel as `C123|#name`, but the event carries the bare id. */
 export function channelId(value: string): string {
     return value.split('|')[0]
 }
@@ -114,8 +105,6 @@ export function decodeSlackFilters(properties: Record<string, any>[] | undefined
 
     let posterMode: SlackPosterMode = 'anyone'
     let posterIds: string[] = []
-    // Keyed on the entry existing, not on it having values: the mode is chosen before any id is
-    // typed, and reading the values would snap the control back to "anyone" while you fill it in.
     if (user) {
         posterMode = 'specific_people'
         posterIds = values(user)
@@ -162,9 +151,6 @@ export function encodeSlackFilters(filters: SlackTriggerFilters): Record<string,
     }
 
     if (filters.topLevelOnly) {
-        // A top-level post carries no thread_ts, so absence is what separates it from a reply.
-        // Avoids comparing against the boolean is_thread_reply, where a string/bool mismatch
-        // would silently never match.
         properties.push(presence('thread_ts', PropertyOperator.IsNotSet))
     }
 

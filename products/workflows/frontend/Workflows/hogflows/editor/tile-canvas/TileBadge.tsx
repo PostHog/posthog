@@ -30,7 +30,6 @@ export function TileBadge({
             translate="no"
         >
             {placement === 'count' ? (
-                // Beside a stack's step count, a bare number reads as steps rather than people.
                 <span className="inline-flex items-center gap-0.5">
                     <IconPerson className={size === 'mini' ? 'size-2.5' : 'size-3'} />
                     {children}

@@ -22,19 +22,6 @@ import { EnableEngagementEventsBanner } from './EnableEngagementEventsBanner'
 import { HogFlowFunctionMappings } from './HogFlowFunctionMappings'
 import { WorkflowAutoSaveIndicator } from './WorkflowAutoSaveIndicator'
 
-// Builds the sample globals the input editor uses for autocomplete and unknown-global warnings.
-// The available globals depend on the trigger type: batch runs have no external triggering event,
-// but the worker backfills a real event.distinct_id at dequeue, so batch must expose `event` too or
-// the editor wrongly flags {event.distinct_id} as unknown.
-//
-// The trigger type decides which globals exist, while `realSampleGlobals` (a recent matching event,
-// loaded by the test panel) decides what is inside them, so autocomplete offers the property names
-// the run will actually carry rather than invented ones. Only an event trigger gets a real sample:
-// hogFlowEditorTestLogic synthesizes an example $pageview for every other trigger, whose property
-// names a batch or webhook run never carries, so the sample is ignored outside an event trigger.
-// Placeholders stand in for the rest: globals the sample has not loaded yet, globals it leaves
-// undefined such as `person` on an anonymous event, and globals such as `request` that no event
-// carries at all.
 export function buildSampleGlobals(
     trigger: { type?: string; filters?: unknown } | undefined | null,
     variables: Array<Record<string, any>> | undefined | null,
@@ -43,7 +30,6 @@ export function buildSampleGlobals(
     const triggerType = trigger?.type
     const workflowVariables: Record<string, any> = {}
     variables?.forEach((variable) => {
-        // Use placeholder values based on variable type
         if (variable.type === 'string') {
             workflowVariables[variable.key] = 'example_value'
         } else if (variable.type === 'number') {
@@ -57,8 +43,6 @@ export function buildSampleGlobals(
         }
     })
 
-    // The worker attaches project and source to every step invocation whatever the trigger
-    // (buildHogFunctionInvocation), so they are never unknown globals.
     const sampleGlobals: Record<string, any> = {
         project: {
             id: 1,
@@ -97,9 +81,6 @@ export function buildSampleGlobals(
         }
         sampleGlobals.groups = {}
     } else if (triggerType === 'batch') {
-        // Batch runs carry a synthesized event whose distinct_id the worker backfills from the
-        // person, so {event.distinct_id} resolves at runtime. Expose it here so the editor
-        // doesn't flag it as an unknown global.
         sampleGlobals.event = {
             event: '$batch_hog_flow_invocation',
             distinct_id: 'user123',
@@ -114,8 +95,6 @@ export function buildSampleGlobals(
             },
         }
     } else if (isSlackMessageTriggerConfig(trigger)) {
-        // Property names mirror what the Slack trigger emits (slack_workflow_events.py). No
-        // person: Slack-triggered runs are person-less.
         sampleGlobals.event = {
             event: '$slack_message_received',
             distinct_id: 'U0123456789',
@@ -138,8 +117,6 @@ export function buildSampleGlobals(
             timestamp: '2024-01-01T12:00:00Z',
         }
     } else if (isGithubEventTriggerConfig(trigger)) {
-        // Property names mirror what the GitHub trigger emits (github_workflow_events.py). No
-        // person: GitHub-triggered runs are person-less.
         sampleGlobals.event = {
             event: '$github_event_received',
             distinct_id: 'octocat',
@@ -174,13 +151,10 @@ export function buildSampleGlobals(
         ...Object.fromEntries(
             Object.entries(sampleGlobals).map(([key, placeholder]) => [key, realGlobalsByKey[key] ?? placeholder])
         ),
-        // Variables are author-declared, so no run samples them and the typed placeholders always stand.
         variables: workflowVariables,
     }
 }
 
-// The AI task step's Slack thread toggle only means something when a Slack message can start
-// the workflow; on other triggers the runtime no-ops it, so hide it rather than explain it.
 export function filterInputsSchemaForTrigger<T extends { key: string }>(
     templateId: string,
     trigger: { type?: string; filters?: unknown } | undefined | null,
@@ -212,8 +186,6 @@ export function HogFlowFunctionConfiguration({
     emailFieldErrors?: EmailFieldErrors
 }): JSX.Element {
     const { workflow, logicProps, hogFunctionTemplatesById, hogFunctionTemplatesByIdLoading } = useValues(workflowLogic)
-    // The test panel loads a recent matching event; reuse it so autocomplete offers the property
-    // names this workflow really carries. Already mounted by the surrounding step detail panel.
     const { sampleGlobals: realSampleGlobals } = useValues(hogFlowEditorTestLogic(logicProps))
     const { currentTeam } = useValues(teamLogic)
 
@@ -231,8 +203,6 @@ export function HogFlowFunctionConfiguration({
                 setInputs({ ...defaults, ...currentInputs })
             }
         }
-        // Re-run once the template resolves: it loads asynchronously, so on first render it can still be
-        // undefined and the defaults would otherwise never be applied.
     }, [templateId, !!template])
 
     if (hogFunctionTemplatesByIdLoading) {
@@ -249,13 +219,10 @@ export function HogFlowFunctionConfiguration({
 
     const sampleGlobals = buildSampleGlobals(workflow?.trigger, workflow?.variables, realSampleGlobals)
 
-    // Native push carries a long tail of optional Android/iOS override fields. Keep the core message
-    // fields inline and tuck the platform-specific ones into collapsed sections so the form stays flat.
     const inputsSchema = filterInputsSchemaForTrigger(templateId, workflow?.trigger, template.inputs_schema ?? [])
     const isPlatformInput = (key: string): boolean => key.startsWith('android_') || key.startsWith('ios_')
     const isSilentPush = isPushStep && inputs?.delivery?.value === 'silent'
     const isHiddenForSilentPush = (key: string): boolean => isSilentPush && ['title', 'body', 'image'].includes(key)
-    // The template leaves the title optional so a silent push can skip it. Every other push needs one.
     const coreInputsSchema = isPushStep
         ? inputsSchema
               .filter((s) => !isPlatformInput(s.key) && !isHiddenForSilentPush(s.key))
@@ -271,14 +238,10 @@ export function HogFlowFunctionConfiguration({
 
     const renderInputs = (schema: typeof inputsSchema): JSX.Element => (
         <CyclotronJobInputs
-            // The email step is just its message, so the preview takes whatever height the panel
-            // has left rather than sitting above a blank gap
             className={isEmailStep ? 'flex-1' : undefined}
             errors={errors}
             warnings={warnings}
             emailFieldErrors={emailFieldErrors}
-            // Email edits propagate live into the workflow form, where auto-save persists them
-            // (into the staged draft on active workflows), so the editor needs no save step.
             emailLiveChanges
             emailSaveIndicator={<WorkflowAutoSaveIndicator />}
             configuration={{ inputs: inputs as Record<string, CyclotronJobInputType>, inputs_schema: schema }}
@@ -360,10 +323,6 @@ export function HogFlowFunctionConfiguration({
     )
 }
 
-// Reaching this fallback means the workflow editor finished loading the template list but the
-// referenced template was not in it — typically a server-side filter regression (see PR #61992)
-// or a workflow that points at a deleted/renamed template. Surfaces to error tracking so an
-// alert can fire before users start reporting it.
 function TemplateNotFoundFallback({ templateId }: { templateId: string }): JSX.Element {
     useEffect(() => {
         posthog.captureException(new Error('Workflow editor: hog function template not found'), {

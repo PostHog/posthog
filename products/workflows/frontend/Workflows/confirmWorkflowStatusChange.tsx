@@ -27,7 +27,6 @@ export function confirmWorkflowStatusChange({
     onConfirm: () => void
 }): void {
     trackStatusChangeShown(workflowId, surface, status)
-    // The dialog stays clickable while it animates closed, and a second click would save twice.
     let confirmed = false
     LemonDialog.open({
         title: statusChangeTitle(status),

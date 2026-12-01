@@ -69,7 +69,6 @@ function template(
         }),
         { id: 'exit', type: 'exit', name: 'Exit', config: {} },
     ] as HogFlowAction[]
-    // The shipped templates chain their steps with `continue` edges, and the card reads that chain
     const edges = actions.slice(0, -1).map((action, index) => ({
         from: action.id,
         to: actions[index + 1].id,
@@ -91,8 +90,6 @@ function template(
     }
 }
 
-// Copied from the templates that ship in products/workflows/backend/templates, so the card is
-// measured against the copy people actually see
 const TEMPLATES: HogFlowTemplate[] = [
     template(
         'New support ticket notification',
@@ -128,7 +125,6 @@ const TEMPLATES: HogFlowTemplate[] = [
         ['conditional_branch', ['function', 'template-slack']],
         ['sales', 'slack']
     ),
-    // Stands in for the AI template on the way, so the badge has something to sit on
     template(
         'Triage a new error with an agent',
         'Hand a new error to an AI agent. It reads the stack trace, finds the change that caused it, and opens a draft pull request.',
@@ -202,11 +198,9 @@ const Template: StoryFn<WorkflowTemplateCardProps> = (props) => (
 export const Basic: StoryFn<WorkflowTemplateCardProps> = Template.bind({})
 Basic.args = templateArgs(TEMPLATES[1])
 
-// The longest description that ships, next to the menu a team template shows
 export const LongestDescription: StoryFn<WorkflowTemplateCardProps> = Template.bind({})
 LongestDescription.args = { ...templateArgs(TEMPLATES[3]), onEdit: () => {}, onDelete: () => {} }
 
-// A template that hands work to an agent, so the AI badge shows
 export const Ai: StoryFn = () => (
     <div className="w-[26rem]">
         <WorkflowTemplateCard {...templateArgs(TEMPLATES[4])} />
@@ -216,14 +210,12 @@ export const Ai: StoryFn = () => (
 export const Blank: StoryFn<WorkflowTemplateCardProps> = Template.bind({})
 Blank.args = BLANK_ARGS
 
-// The picker drops to one column in a narrow modal, so the card has to hold up at this width
 export const Narrow: StoryFn = () => (
     <div className="w-64">
         <WorkflowTemplateCard {...templateArgs(TEMPLATES[3])} />
     </div>
 )
 
-// The picker's own layout: columns, so a long description makes one card taller and nothing else
 export const Picker: StoryFn = () => (
     <div className="WorkflowTemplateChooser w-[54rem]">
         <WorkflowTemplateCard {...BLANK_ARGS} />

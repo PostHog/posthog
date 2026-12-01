@@ -12,7 +12,6 @@ import {
     sanitizeAgentFieldName,
 } from './hogFlowOutputMappingLogic'
 
-// Mirrors the tasks API caps (RESULT_BYTE_CAP, RESULT_STRING_CAP): past them the result is cut silently.
 const RESULT_BYTE_CAP = 4096
 const RESULT_STRING_CAP = 1500
 
@@ -52,7 +51,6 @@ function AgentFieldNameInput({
         if (draft !== name) {
             onCommit(draft)
         }
-        // A refused name (one another field already uses) snaps back to the saved one.
         setDraft(name)
     }
     return (
@@ -72,7 +70,6 @@ function AgentFieldNameInput({
     )
 }
 
-// Commits on blur, so a half-typed path is never saved and an `output.<name>` path gets the agent field checks.
 function ResultPathInput({ path, onCommit }: { path: string; onCommit: (path: string) => void }): JSX.Element {
     const [draft, setDraft] = useState(path)
     useEffect(() => setDraft(path), [path])

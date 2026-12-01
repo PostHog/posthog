@@ -16,8 +16,6 @@ import type { HogFlow, HogFlowActionNode } from '../types'
 import { hogFlowEditorTestLogic } from './testing/hogFlowEditorTestLogic'
 
 export type OutputMapping = { key: string; result_path: string; spread?: boolean | null }
-// The variable types the output schema of an AI task step can express. Other input types stay
-// selectable only from the variables tab.
 export type WorkflowVariableType = 'string' | 'number' | 'boolean' | 'json'
 export const WORKFLOW_VARIABLE_TYPE_OPTIONS: { value: WorkflowVariableType; label: string }[] = [
     { value: 'string', label: 'Text' },
@@ -26,12 +24,10 @@ export const WORKFLOW_VARIABLE_TYPE_OPTIONS: { value: WorkflowVariableType; labe
     { value: 'json', label: 'JSON' },
 ]
 
-// A key must be addressable as `variables.<key>` in a template, so only identifier characters survive.
 export function sanitizeVariableKey(key: string): string {
     return key.replace(/[^A-Za-z0-9_]+/g, '_')
 }
 
-// Names the task result uses for itself (RUN_OUTPUT_RESERVED_KEYS in the tasks API), which it refuses as fields.
 const RESERVED_AGENT_FIELD_NAMES = new Set([
     'final_message',
     'pr_url',
@@ -43,7 +39,6 @@ const RESERVED_AGENT_FIELD_NAMES = new Set([
     'commit_push',
 ])
 
-// The tasks API also rejects a leading digit, so an agent field name gets an underscore in front.
 export function sanitizeAgentFieldName(name: string): string {
     return sanitizeVariableKey(name).replace(/^(\d)/, '_$1').slice(0, 64)
 }
@@ -300,7 +295,6 @@ export const hogFlowOutputMappingLogic = kea<hogFlowOutputMappingLogicType>([
                     return updated
                 },
                 setMappingVariable: (state, { index, key }) => {
-                    // Two rows storing into one variable would race; the second pick is dropped.
                     if (key && state.some((mapping, i) => i !== index && mapping.key === key)) {
                         return state
                     }
@@ -310,9 +304,7 @@ export const hogFlowOutputMappingLogic = kea<hogFlowOutputMappingLogicType>([
                 },
                 setAgentField: (state, { index, name }) => {
                     const path = name ? `output.${name}` : ''
-                    // A new field names its variable too; an existing one keeps the variable later steps read.
                     const key = state[index].key || name
-                    // Clearing a saved field's name would turn it into a mapping of the whole result.
                     if ((!name && state[index].key) || RESERVED_AGENT_FIELD_NAMES.has(name)) {
                         return state
                     }
@@ -401,8 +393,6 @@ export const hogFlowOutputMappingLogic = kea<hogFlowOutputMappingLogicType>([
             } as HogFlowAction)
         }
 
-        // A mapping can name a variable the workflow does not have yet. Creating it here keeps the
-        // author on the step instead of sending them to the variables tab and back.
         const ensureVariable = (key: string, label: string): void => {
             const existingVars = values.workflow.variables ?? []
             if (existingVars.some((v) => v.key === key)) {
@@ -444,10 +434,9 @@ export const hogFlowOutputMappingLogic = kea<hogFlowOutputMappingLogicType>([
             setAgentField: ({ index }, _, __, previousState) => {
                 const mapping = values.mappings[index]
                 if (mapping === selectors.mappings(previousState)[index]) {
-                    return // refused
+                    return
                 }
                 const key = mapping?.key
-                // Also brings back a variable deleted in the variables tab, so type and description edits land.
                 if (key) {
                     ensureVariable(key, key)
                 }
@@ -471,7 +460,6 @@ export const hogFlowOutputMappingLogic = kea<hogFlowOutputMappingLogicType>([
                         actions.setMappings(updated)
                     }
                 }
-                // If ≥2 mappings, pendingPath is already set by the reducer
             },
             assignPendingPathToMapping: ({ index, path }) => {
                 const updated = [...values.mappings]
@@ -520,9 +508,6 @@ export const hogFlowOutputMappingLogic = kea<hogFlowOutputMappingLogicType>([
 
                     const config = sanitizeWorkflow(JSON.parse(JSON.stringify(workflow)), hogFunctionTemplatesById)
 
-                    // Strip output_variable from the current action so the backend
-                    // only executes the step and returns the raw result without
-                    // trying to store it in variables (which can hit the 5KB limit).
                     const currentAction = config.actions?.find((a: any) => a.id === selectedNode.data.id)
                     if (currentAction) {
                         delete currentAction.output_variable

@@ -9,7 +9,6 @@ import { ChannelCatalogCard } from './ChannelCatalogCard'
 import { channelCatalogLogic } from './channelCatalogLogic'
 import { CATALOG_CHANNELS, CATALOG_GRID_CLASS } from './channelSummary'
 
-/** Every channel a workflow can send through, with whether this project has it set up. */
 export function ChannelCatalog(): JSX.Element {
     const { channels, activeCount, integrationsLoadFailed } = useValues(channelCatalogLogic)
     const restrictedReason = useRestrictedArea({

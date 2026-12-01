@@ -42,7 +42,6 @@ export function emailSenderWarning(integrations: Pick<IntegrationConfigApi, 'kin
     return verified ? null : UNVERIFIED_SENDER_MESSAGE
 }
 
-// The checks only advise, so a slow one must not hold the person on the page.
 const CHECK_TIMEOUT_MS = 5000
 
 function withinTimeout<T>(request: Promise<T>): Promise<T | null> {
@@ -52,17 +51,12 @@ function withinTimeout<T>(request: Promise<T>): Promise<T | null> {
     ])
 }
 
-// A verified sender can sit on a later page, so only a complete list can say none is verified.
 function senderWarningOf(integrations: PaginatedIntegrationConfigListApi | null): string | null {
     return integrations && Array.isArray(integrations.results) && !integrations.next
         ? emailSenderWarning(integrations.results)
         : null
 }
 
-/**
- * What would stop the email from going out, checked when the person clicks so the entry point costs nothing
- * on page view. A check that fails or times out stays quiet: the broadcast launch and the workflow editor check again.
- */
 export async function loadMessageAudienceWarnings(
     audience: MessageAudience,
     destination: MessageAudienceDestination,
@@ -70,7 +64,6 @@ export async function loadMessageAudienceWarnings(
 ): Promise<string[]> {
     const projectId = String(ApiConfig.getCurrentProjectId())
     const inProjectEnvironment = String(ApiConfig.getCurrentTeamId()) === projectId
-    // A workflow sends per person as they qualify, so a cohort that is still calculating doesn't hold it up.
     const cohortIds = destination === 'broadcast' ? audienceCohortIds(audience.properties) : []
     const testSenderStatus =
         offerTestSender && destination === 'workflow' && inProjectEnvironment
@@ -106,10 +99,6 @@ const WARNING_KINDS = new Map([
 
 let opening = false
 
-/**
- * Opens the broadcast or workflow, asking first when something would stop the email from going out. A second click
- * while the checks run does nothing.
- */
 export async function openMessageAudience(
     audience: MessageAudience,
     destination: MessageAudienceDestination,
@@ -126,7 +115,6 @@ export async function openMessageAudience(
         const startedOn = router.values.location.pathname
         const warnings = await loadMessageAudienceWarnings(audience, destination, { offerTestSender: true })
         if (router.values.location.pathname !== startedOn) {
-            // The person left the page while the checks ran.
             return
         }
         if (warnings.length === 0) {
@@ -139,7 +127,6 @@ export async function openMessageAudience(
             attemptId,
             warnings.map((warning) => WARNING_KINDS.get(warning) ?? 'cohort_cannot_launch')
         )
-        // The modal covers the entry point, and Continue shows its own loading state while it opens the email.
         LemonDialog.open({
             title: 'Before you send',
             content: (

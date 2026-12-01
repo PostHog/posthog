@@ -11,13 +11,11 @@ import { IntegrationType } from '~/types'
 
 export type PushPlatform = 'ios' | 'android'
 
-// Mirrors DEVICE_SUBSCRIPTION_PREFIX in nodejs/src/cdp/utils/push-subscription-utils.ts.
 const DEVICE_SUBSCRIPTION_PREFIX = '$device_push_subscription_'
 const DEVICE_POLL_INTERVAL_MS = 5000
 const MAX_DEVICE_POLL_INTERVAL_MS = 30_000
 const POLLS_PER_INTERVAL_STEP = 12
 const MAX_BACKOFF_STEPS = 4
-// Covers clock skew and ingestion lag between the full count and the first look at recent events.
 const RECENT_REGISTRATION_MARGIN_MINUTES = 10
 const PERSONS_RECHECK_INTERVAL_MS = 60_000
 
@@ -127,9 +125,7 @@ export const pushDeviceCheckLogic = kea<pushDeviceCheckLogicType>([
                     }
                     const legacyKey = `${DEVICE_SUBSCRIPTION_PREFIX}${appId}`
                     const tags = { productKey: 'workflows', scene: 'Workflows', name: 'push_setup_registered_devices' }
-                    // The default refresh mode serves a cached count for hours, so a new device would never show.
                     const refresh = { refresh: 'force_blocking' as const }
-                    // Match the key or the key plus `:`, so `com.app` never counts devices of `com.app.dev`.
                     const countSubscribedPersons = async (): Promise<number> => {
                         const response = await api.queryHogQL<[number][]>(
                             hogql`SELECT count() FROM persons WHERE arrayExists(key -> key = ${legacyKey} OR startsWith(key, ${`${legacyKey}:`}), JSONExtractKeys(properties))`,
@@ -149,7 +145,6 @@ export const pushDeviceCheckLogic = kea<pushDeviceCheckLogicType>([
                         cache.successfulChecks = 0
                         return count
                     }
-                    // The person scan above found no device, so only a registration since then can change the answer.
                     const response = await api.queryHogQL<[number][]>(
                         hogql`SELECT count() FROM events WHERE event = '$set' AND timestamp >= ${cache.recentSince} AND arrayExists(key -> key = ${legacyKey} OR startsWith(key, ${`${legacyKey}:`}), JSONExtractKeys(properties.$set))`,
                         { ...tags, name: 'push_setup_recent_device_registrations' },
@@ -157,13 +152,11 @@ export const pushDeviceCheckLogic = kea<pushDeviceCheckLogicType>([
                     )
                     breakpoint()
                     const registrations = response.results?.[0]?.[0] ?? 0
-                    // A person row can land after its event, so an unconfirmed registration is rechecked, at most once a minute.
                     const recheckDue =
                         registrations > 0 && Date.now() - cache.personsCheckedAt >= PERSONS_RECHECK_INTERVAL_MS
                     if (registrations <= cache.checkedRegistrations && !recheckDue) {
                         return 0
                     }
-                    // A registration event stays after the device unsubscribes, so the person count decides.
                     const count = await countSubscribedPersons()
                     cache.checkedRegistrations = registrations
                     cache.personsCheckedAt = Date.now()
@@ -207,7 +200,6 @@ export const pushDeviceCheckLogic = kea<pushDeviceCheckLogicType>([
             (providerIntegrations: IntegrationType[]): string[] =>
                 providerIntegrations.map(pushAppId).filter((appId): appId is string => appId !== null),
         ],
-        // The snippet and the device check both use this one app, so a device on another app never marks it ready.
         appId: [(s) => [s.appIds], (appIds: string[]): string | null => appIds[0] ?? null],
         deviceRegistered: [(s) => [s.registeredDeviceCount], (count: number | null): boolean => (count ?? 0) > 0],
     }),
@@ -239,7 +231,6 @@ export const pushDeviceCheckLogic = kea<pushDeviceCheckLogicType>([
             setPlatform: () => {
                 stopChecking()
                 cache.failedChecks = 0
-                // Also supersedes a check still running for the old platform, so its count is dropped.
                 actions.loadRegisteredDeviceCount()
             },
             loadIntegrationsSuccess: () => actions.syncPolling(),

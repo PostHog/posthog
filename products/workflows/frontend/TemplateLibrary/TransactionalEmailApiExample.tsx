@@ -27,7 +27,6 @@ export function TransactionalEmailApiExample({
     variables,
 }: {
     templateId: string
-    /** The email's `{{ variables.* }}` names. The snippet shows a sample when the email uses none. */
     variables?: string[]
 }): JSX.Element {
     const { currentTeam, currentTeamIdStrict } = useValues(teamLogic)
@@ -35,7 +34,6 @@ export function TransactionalEmailApiExample({
 
     const projectToken = currentTeam?.api_token ?? '<ph_project_api_key>'
     const host = apiHostOrigin()
-    // The SDKs find the app host themselves only on PostHog Cloud, where the ingestion host differs from the app's.
     const appHost = host === window.location.origin ? host : null
     const data: [string, string][] = variables?.length
         ? variables.map((name) => [name, '...'])

@@ -132,7 +132,6 @@ export function WorkflowsTable(): JSX.Element {
         selectedArchivedCount,
         localWorkflowTags,
     } = useValues(logic)
-    // Only an unfiltered Automations tab is truly empty. With a search or filter, the plain message fits.
     const showAutomationEmptyState =
         filters.type === 'automation' &&
         !filters.search &&
@@ -158,15 +157,11 @@ export function WorkflowsTable(): JSX.Element {
     } = useActions(logic)
 
     useOnMountEffect(() => {
-        // Tricky: unmount the new workflow logic when leaving the new workflow scene
-        // We can't just reset state within the logic's unmount as that would trigger when switching tabs
         const newWorkflowLogic = workflowLogic.findMounted({
             id: 'new',
         })
         newWorkflowLogic?.unmount()
 
-        // Since logic isn't getting unmounted when navigating away from this scene, we need to reload workflows
-        // when the component re-mounts
         loadWorkflows()
     })
 
@@ -226,8 +221,6 @@ export function WorkflowsTable(): JSX.Element {
                                         {suggestionsAvailable &&
                                             item.status === 'active' &&
                                             item.suggestions_enabled && (
-                                                // Reads only: the row link already renders an anchor, and an
-                                                // interactive element inside it is unreachable by keyboard.
                                                 <LemonTag
                                                     type={item.pending_suggestions ? 'completion' : 'option'}
                                                     data-attr="workflow-list-suggestions"
@@ -325,21 +318,12 @@ export function WorkflowsTable(): JSX.Element {
                     <Link to={urls.workflow(id, 'metrics')}>
                         <AppMetricsSparkline
                             logicKey={id}
-                            // Lines, not stacked bars: Started counts a run that also lands in
-                            // Completed or Failed the same day, so a stacked total would double-count.
                             type="line"
                             metricLabels={{ triggered: 'Started', succeeded: 'Completed', failed: 'Failed' }}
-                            // Same colors as the workflow metrics tab: triggered is blue there too.
                             metricColors={{ triggered: 'blue', succeeded: 'success', failed: 'danger' }}
                             forceParams={{
-                                // The versioned mirror keys every run's metrics (including batch runs,
-                                // which the plain hog_flow source keys under the batch job id) as
-                                // `<flow id>/<version>`, so a prefix match covers all activity.
                                 appSource: 'hog_flow_version',
                                 appSourceIdPrefix: `${id}/`,
-                                // Run-level rows carry an empty instance_id; per-action succeeded/failed
-                                // rows carry the action id. Filter to run-level so Completed and Failed
-                                // count runs, not steps. triggered is run-level too, so Started is unaffected.
                                 instanceId: '',
                                 metricName: ['triggered', 'succeeded', 'failed'],
                                 breakdownBy: 'metric_name',
@@ -361,7 +345,6 @@ export function WorkflowsTable(): JSX.Element {
                         <LemonTag type={config.type}>{config.label}</LemonTag>
                         {isLiveOnSandboxSender(item) && (
                             <Tooltip title="Email steps on the PostHog test sender reach only verified members of your organization. To reach your users, set up your sending domain and switch those steps to it.">
-                                {/* Focusable so keyboard users can open the tooltip. */}
                                 <span tabIndex={0} className="inline-flex">
                                     <LemonTag type="warning" data-attr="workflow-list-sandbox-sender">
                                         Test sender

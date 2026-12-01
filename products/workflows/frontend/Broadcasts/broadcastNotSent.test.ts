@@ -46,7 +46,6 @@ describe('broadcastNotSent', () => {
     it.each([
         { status: 'failed', kind: 'failed' },
         { status: 'canceled', kind: 'canceled' },
-        // A paused send does not fail the run, so it comes back as a succeeded run that logged an error.
         { status: 'succeeded', kind: 'skipped' },
     ])('maps a $status run to $kind', ({ status, kind }) => {
         expect(notSentKind(status)).toBe(kind)
@@ -73,7 +72,6 @@ describe('broadcastNotSent', () => {
             },
         ])
         expect(queries.every((query) => query.includes("'run-1'"))).toBe(true)
-        // A batch run's logs are written under the run's id, so a log lookup by the workflow id finds nothing.
         const logQueries = queries.filter((query) => query.includes('log_entries'))
         expect(logQueries.length).toBeGreaterThan(0)
         expect(logQueries.every((query) => query.includes("log_source_id = 'run-1'"))).toBe(true)

@@ -42,8 +42,6 @@ function HealthItem({
     )
 }
 
-// A failed step does not fail the run when the step continues on error, so the run status filter would miss it.
-// Absolute bounds, because Invocations resolves a relative range from the current time rather than the start of the day.
 function loggedErrorsUrl(id: string, dateFrom: Dayjs, dateTo: Dayjs): string {
     const search = new URLSearchParams({
         inv_problems: '1',

@@ -22,9 +22,6 @@ const nameOrLinkToWorkflow = (id?: string | null, name?: string | null): string 
 
 type ArrayChangeItem = { id?: string; key?: string; name?: string; label?: string }
 
-// Activity-log values are only diffable per item when they really are arrays. `actions` is masked
-// server-side (the graph can carry secret function inputs), so those entries hold the string
-// 'masked' rather than a list. Returns null for anything undiffable, so callers can fall back.
 function asItemArray(value: unknown): ArrayChangeItem[] | null {
     if (value == null) {
         return []
@@ -43,7 +40,6 @@ function processArrayChanges<T extends ArrayChangeItem>(
     const afterMap = new Map(itemsAfter.map((item) => [getId(item), item]))
     const changes: JSX.Element[] = []
 
-    // Find added items
     for (const item of itemsAfter) {
         const id = getId(item)
         if (id && !beforeMap.has(id)) {
@@ -55,7 +51,6 @@ function processArrayChanges<T extends ArrayChangeItem>(
         }
     }
 
-    // Find removed items
     for (const item of itemsBefore) {
         const id = getId(item)
         if (id && !afterMap.has(id)) {
@@ -67,7 +62,6 @@ function processArrayChanges<T extends ArrayChangeItem>(
         }
     }
 
-    // Find modified items (same id but different content)
     for (const item of itemsAfter) {
         const id = getId(item)
         if (id) {

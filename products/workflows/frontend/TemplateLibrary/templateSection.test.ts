@@ -10,7 +10,6 @@ describe('templateSection', () => {
         ],
         ['/project/2/broadcasts/library', '/broadcasts/library/templates/t1', '/broadcasts/library'],
         ['/project/2/workflows/library', '/workflows/library/templates/t1', '/workflows/library'],
-        // A path that only shares the prefix is not the Transactional section.
         ['/project/2/transactionalish/library', '/workflows/library/templates/t1', '/workflows/library'],
     ])('opened from %s keeps links in its section', (pathname, expectedTemplateUrl, expectedLibraryUrl) => {
         const section = templateSectionFor(pathname)

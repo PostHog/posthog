@@ -8,20 +8,13 @@ import { isEmailStep } from './hogflows/steps/email/emailStepVariants'
 import { isFunctionAction, isTriggerFunction } from './hogflows/steps/types'
 import type { HogFlow } from './hogflows/types'
 
-// Each visible chip and the hidden payload items it stands for share a dismiss group, so closing
-// the chip actually detaches the payload instead of only hiding the chip.
 const SKILL_DISMISS_GROUP = 'workflow-scene-skill'
 const EDITOR_STATE_DISMISS_GROUP = 'workflow-scene-state'
-// Own dismiss group: a dismissal is global and never resets, so a chip closed on a workflow must not strip this page.
 const NEW_WORKFLOW_DISMISS_GROUP = 'new-workflow-composer'
 
 const BUILDING_WORKFLOWS_SKILL = 'building-workflows'
 const DESIGNING_EMAIL_TEMPLATES_SKILL = 'designing-email-templates'
 
-// All static strings below are our own build-time constants, which is what makes them safe to attach
-// as trusted `instructions` items. The skill bodies and tool schemas are not embedded: product skills
-// are installed in the agent's sandbox, and the exec MCP tool already exposes the workflows commands,
-// so naming them is enough to skip discovery.
 const TOOLING_CONTEXT_ITEM: AttachedContextItem = {
     type: 'instructions',
     hidden: true,
@@ -66,7 +59,6 @@ export const EMAIL_EDITOR_AGENT_HEADLINES: string[] = ['How should this email lo
 
 export const NEW_WORKFLOW_AGENT_HEADLINES: string[] = ['What workflow would you like to build today?']
 
-// The first is the data-driven ask. The rest mirror the global templates: common flows, marketing, then AI.
 export const NEW_WORKFLOW_SUGGESTIONS: AiFirstSuggestion[] = [
     {
         title: 'Improve my conversion',
@@ -110,7 +102,6 @@ export const NEW_WORKFLOW_SUGGESTIONS: AiFirstSuggestion[] = [
     },
 ]
 
-// The fastest useful outcome from nothing is a draft in the editor, refined with the agent alongside.
 const DRAFT_FIRST_CONTEXT_ITEM: AttachedContextItem = {
     type: 'instructions',
     hidden: true,
@@ -128,7 +119,6 @@ const DRAFT_FIRST_CONTEXT_ITEM: AttachedContextItem = {
         '5. Test the workflow and leave it disabled.',
 }
 
-/** Skill pointer plus the draft-first instruction, no editor state. Not dismissible: the page only advances once the draft exists. */
 export function buildNewWorkflowComposerContext(): AttachedContextItem[] {
     return [
         { ...TOOLING_CONTEXT_ITEM, dismissGroup: NEW_WORKFLOW_DISMISS_GROUP },
@@ -139,9 +129,6 @@ export function buildNewWorkflowComposerContext(): AttachedContextItem[] {
 
 const EMAIL_EDITING_DISMISS_GROUP = 'workflow-scene-email-editing'
 
-// Action IDs are arbitrary strings a workflow writer controls, and this one gets interpolated
-// into a trusted `instructions` context item; anything outside a generated-ID shape must not
-// reach trusted context, or a crafted ID becomes a prompt injection against the next reader.
 const SAFE_ACTION_ID = /^[A-Za-z0-9_-]{1,128}$/
 
 function findEmailAction(workflow: HogFlow | null, actionId: string | null): HogFlow['actions'][number] | null {
@@ -152,28 +139,16 @@ function findEmailAction(workflow: HogFlow | null, actionId: string | null): Hog
     return action && isEmailStep(action) ? action : null
 }
 
-/**
- * Whether the URL says the email takeover is open on an email action this workflow actually has.
- * The ?editor=email param can linger (the node/tab URL sync preserves foreign search params), so
- * the params alone must never flip the panel into email-editing framing.
- */
 export function isEditingEmailAction(workflow: HogFlow | null, searchParams: Record<string, any>): boolean {
     return searchParams.editor === 'email' && !!findEmailAction(workflow, (searchParams.node as string) ?? null)
 }
 
-// Attached while the email takeover is open on a saved workflow, so "this email" resolves to the
-// action the user is actually looking at instead of the agent guessing between email steps. The
-// caller gates on findEmailAction; every item here is static text.
 function buildEmailEditingContextItems(): AttachedContextItem[] {
     return [
         {
             type: 'instructions',
             hidden: true,
             dismissGroup: EMAIL_EDITING_DISMISS_GROUP,
-            // Deliberately static: instructions dedupe per task by exact text, so a varying id here
-            // would be pruned on a reopen (open A, open B, reopen A leaves B's pin as the newest
-            // surviving text). The pointer rides the editor-state item instead, whose value changes
-            // and therefore always re-sends - and no untrusted string enters trusted context at all.
             value:
                 `The user has the email editor open. The hog_flow_editor_state item's ` +
                 `editing_email_action_id field names the open action; the latest editor state wins over ` +
@@ -209,9 +184,6 @@ function redactInputsRecord(
     inputsSchema: CyclotronJobInputSchemaType[] | undefined
 ): Record<string, CyclotronJobInputType> {
     if (!inputsSchema) {
-        // Without a schema (templates still loading, fetch failed, or the template was deleted) there
-        // is no way to tell which inputs are secret, so fail closed and redact every value. The agent
-        // can still read the persisted state with workflows-get, where secrets are masked server-side.
         return Object.fromEntries(
             Object.entries(inputs).map(([key, entry]) => [
                 key,
@@ -220,7 +192,6 @@ function redactInputsRecord(
         )
     }
     const redacted = redactSecretHogFunctionInputs(inputs, inputsSchema)
-    // Compiled bytecode of a redacted entry can embed the literal value, so it must not survive either.
     return Object.fromEntries(
         Object.entries(redacted).map(([key, entry]) =>
             entry?.value === '[secret]' && inputs[key]?.value !== '[secret]'
@@ -230,12 +201,6 @@ function redactInputsRecord(
     )
 }
 
-/**
- * Strip secret input values from a workflow before it is serialized into agent context. Saved
- * secrets never reach the frontend, but a secret typed into the editor and not yet saved sits in
- * cleartext in the live form state - and function steps carry only a `template_id`, so the secret
- * fields are only identifiable through the loaded template schemas.
- */
 export function redactWorkflowSecretInputs(
     workflow: HogFlow,
     hogFunctionTemplatesById: Record<string, HogFunctionTemplateType>
@@ -281,20 +246,11 @@ function emailValueOf(action: HogFlow['actions'][number]): Record<string, unknow
     return value && typeof value === 'object' ? (value as Record<string, unknown>) : null
 }
 
-/** Serialized editor state beyond this budget gets its email designs elided (see `serializeWorkflowEditorState`). */
 export const EDITOR_STATE_MAX_CHARS = 64_000
 
 const DESIGN_ELIDED_MARKER =
     '[design elided for size: read it with workflows-get, or workflows-get-email-template for library templates]'
 
-/**
- * Serialize the live workflow for agent context, bounding the payload that rides along with every
- * message: secrets are redacted (failing closed while template schemas are unavailable), the
- * rendered email html is dropped from steps that carry a design (the server re-renders html from
- * the design on every save, so it is derived weight), and if the result still exceeds
- * `EDITOR_STATE_MAX_CHARS` the email designs themselves are swapped for a fetch hint. Elision keeps
- * the JSON parseable, which blind truncation would not.
- */
 export function serializeWorkflowEditorState(
     workflow: HogFlow,
     hogFunctionTemplatesById: Record<string, HogFunctionTemplateType>,
@@ -303,15 +259,11 @@ export function serializeWorkflowEditorState(
     const prepared = redactWorkflowSecretInputs(workflow, hogFunctionTemplatesById) as HogFlow & {
         editing_email_action_id?: string
     }
-    // The open-email pointer travels here rather than in the trusted instruction: this value
-    // changes across reopens so it is never deduplicated away, and the id (allowlisted upstream)
-    // stays out of trusted-instruction text.
     if (editingEmailActionId) {
         prepared.editing_email_action_id = editingEmailActionId
     }
     for (const action of prepared.actions ?? []) {
         const email = emailValueOf(action)
-        // Steps without a design keep their html, because it is the only body they have.
         if (email?.design && email.html) {
             delete email.html
         }
@@ -329,11 +281,6 @@ export function serializeWorkflowEditorState(
     return JSON.stringify(prepared)
 }
 
-/**
- * The default agent context for the workflow editor scene: a pointer to the building-workflows skill
- * and the workflows MCP tools, and the current workflow (a visible ref for saved workflows plus the
- * live editor state so unsaved edits are visible to the agent).
- */
 export function buildWorkflowAgentContext(
     workflow: HogFlow | null,
     id: string,

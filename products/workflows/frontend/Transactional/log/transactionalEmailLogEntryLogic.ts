@@ -191,7 +191,6 @@ export const transactionalEmailLogEntryLogic = kea<transactionalEmailLogEntryLog
         ],
     }),
     loaders(({ props, values }) => ({
-        // undefined until the first load answers, null when the project has no send with this ID.
         email: [
             undefined as TransactionalEmailLogDetailApi | null | undefined,
             {
@@ -210,7 +209,6 @@ export const transactionalEmailLogEntryLogic = kea<transactionalEmailLogEntryLog
                 },
             },
         ],
-        // undefined until the lookup answers, null when no person has the send's distinct ID.
         person: [
             undefined as ActivityPerson | null | undefined,
             {
@@ -265,7 +263,6 @@ export const transactionalEmailLogEntryLogic = kea<transactionalEmailLogEntryLog
                 { key: 'log', name: 'Log', path: urls.transactionalLog(), iconType: 'transactional' },
                 {
                     key: [Scene.TransactionalEmailLogEntry, messageId],
-                    // The page title comes from this name, and analytics record the page title.
                     name: 'Email',
                     iconType: 'transactional',
                 },

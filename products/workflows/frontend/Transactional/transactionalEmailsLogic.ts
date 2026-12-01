@@ -28,8 +28,6 @@ import {
 } from './transactionalEmailRows'
 import { transactionalTemplatesLogic } from './transactionalTemplatesLogic'
 
-// The search params actionToUrl writes below. A URL that carries none of them states no filters at all,
-// which is different from stating that every filter is off.
 const FILTER_URL_PARAMS = ['search', 'created_by', 'tags', 'managed_by']
 const MANAGED_BY_VALUES: ManagedBy[] = ['all', 'code', 'posthog']
 
@@ -152,9 +150,6 @@ export const transactionalEmailsLogic = kea<transactionalEmailsLogicType>([
     reducers(() => ({
         filters: [
             DEFAULT_FILTERS,
-            // The list unmounts when an email opens, so the filters are persisted to survive that and be
-            // restored when the user comes back to the list. The key carries the user and the team, so
-            // another account or another project never reads these filters.
             buildUserScopedPersistenceConfig('transactional_emails_list_filters__'),
             {
                 setFilters: (state, { filters }) => ({ ...state, ...filters }),
@@ -202,7 +197,6 @@ export const transactionalEmailsLogic = kea<transactionalEmailsLogicType>([
         ],
         isFiltered: [
             (s) => [s.filters],
-            // Filters persisted before a filter existed lack it, so they are read over the defaults.
             (filters: TransactionalEmailsFilters): boolean =>
                 !objectsEqual({ ...DEFAULT_FILTERS, ...filters }, DEFAULT_FILTERS),
         ],
@@ -212,9 +206,6 @@ export const transactionalEmailsLogic = kea<transactionalEmailsLogicType>([
             transactionalEmailsLogic.findMounted()?.actions.codeEmailChanged(codeEmail)
         }
 
-        // The editor builds each payload from the row's tags, so a second edit made while the first
-        // is in flight would be built from the stored list and drop the first one. Showing the new
-        // tags at once gives that second edit the right starting point.
         const showTagsAtOnce = (row: TransactionalEmailRow, tags: string[]): void => {
             if (row.source !== 'code') {
                 actions.setTemplateTags(row.id, tags)
@@ -251,7 +242,6 @@ export const transactionalEmailsLogic = kea<transactionalEmailsLogicType>([
             }
         }
 
-        // The row is showing tags that were never stored, so the stored ones are read back.
         const recoverCodeEmailTags = async (codeEmail: CodeEmailApi, isLatestEdit: () => boolean): Promise<void> => {
             if (!isLatestEdit()) {
                 return
@@ -317,9 +307,6 @@ export const transactionalEmailsLogic = kea<transactionalEmailsLogicType>([
     })),
     urlToAction(({ actions, values }) => ({
         [urls.transactional()]: (_, searchParams) => {
-            // An in-app link back to the list, such as the breadcrumb out of an email, carries no filter
-            // params. Parsing that URL would clear every filter, so the filters held in state are restored
-            // and written back into the URL instead.
             if (!FILTER_URL_PARAMS.some((param) => param in searchParams)) {
                 if (values.isFiltered) {
                     actions.setFilters(values.filters)
@@ -332,7 +319,6 @@ export const transactionalEmailsLogic = kea<transactionalEmailsLogicType>([
             const parsed: TransactionalEmailsFilters = {
                 search: searchParams['search'] ? String(searchParams['search']) : '',
                 createdBy: Number.isNaN(createdBy) ? null : createdBy,
-                // kea-router parses a JSON array in the URL back into an array.
                 tags: Array.isArray(rawTags)
                     ? rawTags.map(String)
                     : typeof rawTags === 'string' && rawTags
@@ -350,7 +336,6 @@ export const transactionalEmailsLogic = kea<transactionalEmailsLogicType>([
     }),
 ])
 
-// The newest tag edit made on each row, so a save can tell when a later edit has replaced its tags.
 const latestTagEdits = new Map<string, number>()
 
 function startTagEdit(rowId: string): () => boolean {
@@ -359,11 +344,8 @@ function startTagEdit(rowId: string): () => boolean {
     return () => latestTagEdits.get(rowId) === edit
 }
 
-// The last tags the server confirmed for each email sent from code with edits in progress. A row already shows
-// unsaved tags while a burst of edits waits, so it can't tell what to go back to when every save and read fails.
 const confirmedCodeEmails = new Map<string, CodeEmailApi>()
 
-// Writes on one row run one after another, so the server stores tags in the order the user made them.
 const tagWrites = new Map<string, Promise<void>>()
 
 function saveInOrder(rowId: string, save: () => Promise<void>): Promise<void> {
@@ -372,11 +354,8 @@ function saveInOrder(rowId: string, save: () => Promise<void>): Promise<void> {
     return write
 }
 
-// Tag writes waiting out their pause, keyed by row. They are held here rather than behind a
-// listener breakpoint, which would also cancel them when another row is edited or the list unmounts.
 const pendingTagSaves = new Map<string, () => void>()
 
-// One write per burst of clicks on a row, so two quick edits become a single save that keeps both tags.
 function saveTagsAfterPause(rowId: string, save: () => Promise<void>): Promise<void> {
     pendingTagSaves.get(rowId)?.()
     return new Promise<void>((resolve, reject) => {

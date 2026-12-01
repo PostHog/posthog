@@ -28,7 +28,6 @@ const flow = (actions: HogFlowAction[], edges: HogFlowEdge[]): Pick<HogFlow, 'ac
     edges,
 })
 
-// trigger -> split, whose branch path holds two steps and whose other path holds one, both joining at exit
 const splitWithLongAndShortPath = (splitType: HogFlowAction['type']): Pick<HogFlow, 'actions' | 'edges'> =>
     flow(
         [
@@ -49,7 +48,6 @@ const splitWithLongAndShortPath = (splitType: HogFlowAction['type']): Pick<HogFl
         ]
     )
 
-// The outer split's branch path holds an inner split with two paths of two steps each
 const nestedSplits = flow(
     [
         step('trigger', 'trigger'),

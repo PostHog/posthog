@@ -24,7 +24,6 @@ import { useEscapeToClose } from './useEscapeToClose'
 
 type Rating = 'Useful' | 'Needs improvement'
 
-/** Thumbs in the editor toolbar. A rating is saved on click, and the optional note opens next to it. */
 export function EmailEditorFeedback(): JSX.Element | null {
     const { isDismissed } = useValues(lemonBannerLogic({ dismissKey: DISMISS_KEY }))
     const { dismiss } = useActions(lemonBannerLogic({ dismissKey: DISMISS_KEY }))
@@ -47,7 +46,6 @@ export function EmailEditorFeedback(): JSX.Element | null {
     }
     useEscapeToClose(noteOpen, closeNote)
 
-    // A rating hides the thumbs for good once its note is sent or skipped.
     if (isDismissed && !rating) {
         return null
     }

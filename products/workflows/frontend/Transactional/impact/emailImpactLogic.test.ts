@@ -41,7 +41,6 @@ describe('emailImpactLogic', () => {
     let requestedParams: URLSearchParams[]
     let answer: [number, unknown] | Promise<[number, unknown]>
     let onRequest: () => void
-    // Running queries are shared across mounts by workflow, so each test gets its own workflow.
     let workflowId: string
     let heldAnswers: ((answer: [number, unknown]) => void)[]
 
@@ -354,7 +353,6 @@ describe('emailImpactLogic', () => {
     })
 
     it('asks for the last 24 hours, not one calendar day, the day after the clocks change', async () => {
-        // Jest gives each test file its own copy of process.env, so the time zone has to change on Node's process.
         const nodeProcess = runInThisContext('process') as NodeJS.Process
         const timezone = nodeProcess.env.TZ
         nodeProcess.env.TZ = 'Europe/Berlin'

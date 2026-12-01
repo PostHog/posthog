@@ -108,17 +108,11 @@ export function WorkflowScene(props: WorkflowSceneLogicProps): JSX.Element {
     const batchJobsLogic = batchWorkflowJobsLogic({ id: workflowSceneProps.id })
 
     const logic = workflowLogic(workflowProps)
-    // The save/auto-save indicators moved into the WorkflowStatusBar; the scene only needs the
-    // workflow itself (for the agent context) and the load state.
     const { workflow, workflowLoading, originalWorkflow, hogFunctionTemplatesById } = useValues(logic)
 
-    // Attach child logics to the scene logic so they persist across tab switches
     useAttachedLogic(batchJobsLogic, sceneLogic)
     useAttachedLogic(logic, sceneLogic)
 
-    // Debounced so per-keystroke edits don't re-serialize the whole graph into the agent context.
-    // The id is debounced with the workflow as one value so a navigation between workflows can never
-    // pair one workflow's ref with the other's editor state during the debounce window.
     const debouncedAgentSource = useDebouncedValue(
         useMemo(() => ({ workflow, id: workflowSceneProps.id ?? 'new' }), [workflow, workflowSceneProps.id]),
         500
@@ -127,17 +121,9 @@ export function WorkflowScene(props: WorkflowSceneLogicProps): JSX.Element {
     const isSavedWorkflow = !!props.id && props.id !== 'new'
     const { sceneIntegrationEnabled } = useValues(sceneAgentPanelLogic)
     const { aiComposerAvailable } = useValues(newWorkflowLogic)
-    // Deep links that carry a starting point, and the escape hatch, land in the editor instead (see `aiComposerAvailable`).
     const showAiComposer = workflowSceneProps.id === 'new' && aiComposerAvailable
-    // The email takeover reflects its state into the URL (?editor=email beside the step's ?node=);
-    // while it is open the panel's framing follows the email being edited, not the graph. Both
-    // swaps update the same provider registrations in place, so they keep their first-registered
-    // priority in the panel's first-writer-wins registries. Validated against the workflow's
-    // actions, since a lingering param must not flip the framing on a workflow without that email.
     const editingEmail = isEditingEmailAction(workflow, searchParams)
     const editingEmailActionId: string | null = editingEmail ? ((searchParams.node as string) ?? null) : null
-    // Serializing the whole graph is real work on large workflows, so skip building the context
-    // entirely for users the integration flag hasn't reached.
     const agentContextItems = useMemo(
         () =>
             showAiComposer
@@ -162,7 +148,6 @@ export function WorkflowScene(props: WorkflowSceneLogicProps): JSX.Element {
               : WORKFLOW_AGENT_HEADLINES,
         composer: showAiComposer ? AI_FIRST_COMPOSER_OVERRIDE : undefined,
         active: !!originalWorkflow || workflowSceneProps.id === 'new',
-        // The composer is the page while drafting; the panel opens itself once the draft exists.
         autoOpen: !showAiComposer,
     })
 
@@ -202,8 +187,6 @@ export function WorkflowScene(props: WorkflowSceneLogicProps): JSX.Element {
         },
 
         {
-            // Runtime view backed by hog_invocation_results, matching the hog function scene.
-            // Old /logs deep links (and batchWorkflowJobsLogic) redirect here via workflowSceneLogic.
             label: 'Invocations',
             key: 'invocations',
             content: <WorkflowInvocations id={workflowSceneProps.id!} />,
@@ -211,10 +194,6 @@ export function WorkflowScene(props: WorkflowSceneLogicProps): JSX.Element {
         {
             label: 'Metrics',
             key: 'metrics',
-            /**
-             * If we're rendering tabs, props.id is guaranteed to be
-             * defined and not "new" (see return statement below)
-             */
             content: <WorkflowMetrics id={workflowSceneProps.id!} />,
         },
         suggestionsAvailable
@@ -227,19 +206,11 @@ export function WorkflowScene(props: WorkflowSceneLogicProps): JSX.Element {
         {
             label: 'Assets',
             key: 'assets',
-            /**
-             * If we're rendering tabs, props.id is guaranteed to be
-             * defined and not "new" (see return statement below)
-             */
             content: <WorkflowAssets id={workflowSceneProps.id!} />,
         },
         {
             label: 'History',
             key: 'history',
-            /**
-             * If we're rendering tabs, props.id is guaranteed to be
-             * defined and not "new" (see return statement below)
-             */
             content: (
                 <div className="flex flex-col gap-6">
                     <WorkflowRevisions id={workflowSceneProps.id!} />
@@ -252,7 +223,6 @@ export function WorkflowScene(props: WorkflowSceneLogicProps): JSX.Element {
         },
     ]
 
-    // A deep link to a tab the flag hides would leave LemonTabs with no active tab and a blank page.
     const activeTab = tabs.some((tab) => tab?.key === currentTab) ? currentTab : 'workflow'
     const showsBuilder = !editTemplateId && (!isSavedWorkflow || activeTab === 'workflow')
 
@@ -269,7 +239,6 @@ export function WorkflowScene(props: WorkflowSceneLogicProps): JSX.Element {
                     {isSavedWorkflow && <WorkflowBroadcastMoveBanner id={props.id!} />}
                     {!isSavedWorkflow && <WorkflowAiEmailDraftStatus {...workflowProps} />}
                     {suggestionsAvailable && isSavedWorkflow && <WorkflowSuggestionsNotice id={props.id!} />}
-                    {/* Only show Logs and Metrics tabs if the workflow has already been created */}
                     {!props.id || props.id === 'new' ? (
                         <Workflow {...workflowProps} />
                     ) : (

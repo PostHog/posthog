@@ -5,7 +5,6 @@ import {
     BROADCASTS_FEEDBACK_TEXT_QUESTION_ID,
 } from './broadcastsFeedbackSurvey'
 
-/** Asked on a sent or scheduled broadcast that PostHog AI drafted. */
 export function ComposerDraftFeedback(): JSX.Element {
     return (
         <FeaturePreviewFeedbackBanner

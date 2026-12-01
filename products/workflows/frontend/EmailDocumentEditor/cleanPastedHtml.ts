@@ -25,7 +25,6 @@ function removeComments(doc: Document): void {
     comments.forEach((comment) => comment.parentNode?.removeChild(comment))
 }
 
-/** Word and Google Docs write formatting as inline styles on spans, which the editor wouldn't otherwise read. */
 function styleToTags(element: HTMLElement): void {
     const { fontWeight, fontStyle, textDecoration, textDecorationLine } = element.style
     const decoration = `${textDecoration} ${textDecorationLine}`
@@ -56,7 +55,6 @@ function wordListItem(paragraph: HTMLElement): { listId: string; level: number; 
     return { listId: match[1], level: Number(match[2]), ordered: ORDERED_MARKER.test(markerText) }
 }
 
-/** Word pastes a list as paragraphs with its bullet as literal text, so the real list has to be rebuilt. */
 function rebuildWordLists(body: HTMLElement): void {
     const paragraphs = Array.from(body.querySelectorAll<HTMLElement>('p, h1, h2, h3'))
     let stack: { level: number; list: HTMLElement }[] = []
@@ -89,7 +87,6 @@ function rebuildWordLists(body: HTMLElement): void {
             stack.push({ level: item.level, list })
         }
         stack[stack.length - 1].list.appendChild(li)
-        // Keeps the next paragraph contiguous: it now follows this placeholder rather than the list.
         const placeholder = paragraph.ownerDocument.createElement('span')
         placeholder.setAttribute('data-word-list-placeholder', '')
         paragraph.replaceWith(placeholder)
@@ -111,13 +108,7 @@ export interface CleanedPaste {
     droppedImages: number
 }
 
-/**
- * Reduces HTML from Word, Google Docs and web pages to its structure and basic formatting, so a paste takes on the
- * email's own styles rather than bringing in fonts, colors and layout that don't belong to it.
- */
 export function cleanPastedHtml(html: string): CleanedPaste {
-    // Copied from this editor, so it's already clean and its block styles should survive. Other ProseMirror apps
-    // also mark their copies with data-pm-slice, so the email's own attributes have to be there too.
     if (
         html.includes('data-pm-slice') &&
         /data-email-(style|button|spacer|html|columns?|section|variable)\b/.test(html)
@@ -129,14 +120,12 @@ export function cleanPastedHtml(html: string): CleanedPaste {
     const body = doc.body
     removeComments(doc)
     doc.querySelectorAll(REMOVED_ELEMENTS).forEach((element) => element.remove())
-    // <o:p> is Word's empty end of paragraph marker. DOMParser reads the tag name with its namespace prefix.
     Array.from(body.querySelectorAll('*'))
         .filter((element) => element.tagName.includes(':'))
         .forEach(unwrap)
 
     rebuildWordLists(body)
 
-    // Google Docs wraps the whole paste in a <b> that isn't bold.
     body.querySelectorAll<HTMLElement>('b[id^="docs-internal-guid"]').forEach(unwrap)
     body.querySelectorAll<HTMLElement>('b').forEach((element) => {
         if (element.style.fontWeight === 'normal') {
@@ -165,7 +154,6 @@ export function cleanPastedHtml(html: string): CleanedPaste {
     let droppedImages = 0
     body.querySelectorAll('img').forEach((image) => {
         const src = image.getAttribute('src') ?? ''
-        // Inline data and local files from Word can't be sent. Hosted images are kept.
         if (!/^https?:/i.test(src)) {
             droppedImages += 1
             image.remove()
@@ -182,19 +170,16 @@ export function cleanPastedHtml(html: string): CleanedPaste {
     })
 
     body.querySelectorAll('span, font').forEach(unwrap)
-    // A table on a web page is layout, and email tables are the editor's job. Its cells become plain blocks.
     body.querySelectorAll('td, th').forEach((cell) => {
         if (!cell.querySelector('p, div, h1, h2, h3, ul, ol, table, img')) {
             wrapChildrenIn(cell, 'p')
         }
     })
     body.querySelectorAll('table, thead, tbody, tfoot, tr, td, th, caption, colgroup').forEach(unwrap)
-    // Docs puts a line break between blocks for spacing, which a block's own padding replaces.
     Array.from(body.children)
         .filter((element) => element.tagName === 'BR')
         .forEach((element) => element.remove())
     body.querySelectorAll('a:not([href])').forEach(unwrap)
-    // A list item holds a paragraph in Docs. Word leaves blank paragraphs as spacing, which a block's own padding replaces.
     Array.from(body.querySelectorAll('p, div'))
         .filter(isBlankBlock)
         .forEach((element) => element.remove())

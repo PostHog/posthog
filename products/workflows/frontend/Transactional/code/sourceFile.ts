@@ -3,17 +3,13 @@ export type SourceFileHost = 'github' | 'gitlab' | 'other'
 export interface SourceFile {
     url: string
     host: SourceFileHost
-    /** Empty on another host, where the path carries the whole link. */
     repo: string
-    /** On a code host, a branch can contain "/" and end up in here, so only the file name at the end is certain. */
     path: string
 }
 
 const GITHUB_FILE = /^\/([^/]+\/[^/]+)\/blob\/([^/]+)\/(.+)$/
-// GitLab groups nest, so the repository is everything before the `/-/blob/` marker.
 const GITLAB_FILE = /^\/(.+?)\/-\/blob\/([^/]+)\/(.+)$/
 
-/** Reads the repository and path out of a GitHub or GitLab file link. */
 export function parseSourceFile(url: string): SourceFile {
     const parsed = safeUrl(url)
     const host = parsed?.hostname.replace(/^www\./, '')
@@ -39,7 +35,6 @@ export function repoUrl(file: SourceFile): string | null {
     return file.host === 'other' ? null : `https://${file.host}.com/${file.repo}`
 }
 
-// A stray `%` in a file name is not an escape, so text that fails to decode is shown as it was typed.
 function safeDecode(text: string): string {
     try {
         return decodeURIComponent(text)

@@ -10,7 +10,6 @@ import type { UtmTagValues } from './UtmTagFields'
 
 export interface UtmTeamDefaultControlsProps {
     value: UtmTagValues
-    /** Called after the values become the team default, so the email can mark them as following it. */
     onSavedAsTeamDefault: (saved: UtmTagValues) => void
 }
 
@@ -24,7 +23,6 @@ export function UtmTeamDefaultControls({ value, onSavedAsTeamDefault }: UtmTeamD
         </Link>
     )
 
-    // Callers show this only for emails with tags on, so an email matches the default only when the default is on.
     if (defaults.enabled && matchesTeamUtmDefaults(value, defaults)) {
         return <span className="text-xs text-secondary">Using your team's default values. {editDefaultsLink}</span>
     }
@@ -38,14 +36,11 @@ export function UtmTeamDefaultControls({ value, onSavedAsTeamDefault }: UtmTeamD
                 disabledReason={currentTeam?.workflows_config ? undefined : 'Loading your workflow settings'}
                 onClick={async () => {
                     await updateCurrentTeam({
-                        // The API updates only the fields sent. A copy of the cached config would overwrite newer settings.
                         workflows_config: {
                             email_utm_tags_enabled: true,
                             email_utm_params: value,
                         },
                     })
-                    // A failed save still resolves, so check what was saved. teamLogic shows the error, and the
-                    // email keeps its values as its own so a later bulk apply skips them.
                     const saved = getTeamUtmDefaults(teamLogic.values.currentTeam?.workflows_config)
                     if (saved.enabled && matchesTeamUtmDefaults(value, saved)) {
                         onSavedAsTeamDefault(value)

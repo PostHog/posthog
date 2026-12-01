@@ -61,7 +61,6 @@ function BatchRunHeader({ job, hogFlowId }: { job: HogFlowBatchJob; hogFlowId: s
             <div className="flex items-center gap-2 min-w-0">
                 <strong className="truncate">{job.id}</strong>
                 <LemonTag type={STATUS_TAG_TYPE[job.status] ?? 'default'}>
-                    {/* The stored enum value is 'cancelled'; display American spelling. */}
                     {job.status === 'cancelled' ? 'canceled' : job.status.replace('_', ' ')}
                 </LemonTag>
             </div>
@@ -73,11 +72,9 @@ function BatchRunHeader({ job, hogFlowId }: { job: HogFlowBatchJob; hogFlowId: s
                         status="danger"
                         loading={cancellingJobIds.includes(job.id)}
                         onClick={(e) => {
-                            // The header row toggles the collapse panel; stopping a run shouldn't.
                             e.stopPropagation()
                             LemonDialog.open({
                                 title: 'Stop this batch run?',
-                                // Two sentences of copy; the default dialog width spans the screen.
                                 maxWidth: '30rem',
                                 content:
                                     'No more of the audience will receive this workflow, and every run ' +
@@ -110,16 +107,9 @@ function BatchRunHeader({ job, hogFlowId }: { job: HogFlowBatchJob; hogFlowId: s
     )
 }
 
-/**
- * The table below lists one row per person the run reached. Anything the run itself recorded,
- * such as an audience cut short at the batch limit, belongs to the run and to no person, so it
- * has no row there. The run log above the table carries those entries.
- */
 function BatchRunInvocations({ job, hogFlowId }: { job: HogFlowBatchJob; hogFlowId: string }): JSX.Element {
     const { workflow } = useValues(workflowLogic)
 
-    // Broadcasts can be older than the flat list's 24h default, so anchor the window
-    // just before the job was created to keep this run's invocations in range.
     const defaultDateFrom = dayjs(job.created_at).subtract(1, 'day').format('YYYY-MM-DD')
 
     return (
@@ -199,12 +189,6 @@ function UpcomingOccurrences(): JSX.Element | null {
     )
 }
 
-/**
- * Batch-triggered workflows fan out one child invocation per person. The flat invocations
- * table can't tell which broadcast a run belongs to, so here we group runs by batch job —
- * each job expands to its own scoped invocations table — and preview the schedule's upcoming
- * occurrences. Mirrors the batch grouping the standalone Logs tab used to show.
- */
 export function WorkflowBatchInvocations({ id }: { id: string }): JSX.Element {
     const { jobs, batchWorkflowJobsLoading } = useValues(batchWorkflowJobsLogic({ id }))
     const { currentSchedule } = useValues(workflowLogic)

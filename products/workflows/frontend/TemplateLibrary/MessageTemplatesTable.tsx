@@ -61,7 +61,6 @@ export function MessageTemplatesTable(): JSX.Element {
     const { startNewTemplate } = useActions(newTemplateAgentLogic)
 
     const showProductIntroduction = !templatesLoading && templates.length === 0 && !hasActiveFilters
-    // Same check as the "New template" button in the header: the template API needs Editor access.
     const editTemplatesDisabledReason = getAccessControlDisabledReason(
         AccessControlResourceType.Workflow,
         AccessControlLevel.Editor
@@ -178,8 +177,6 @@ export function MessageTemplatesTable(): JSX.Element {
                                                     onClick: () =>
                                                         LemonDialog.openForm({
                                                             title: 'Edit tags',
-                                                            // A rejected save keeps the dialog open, so the
-                                                            // selection survives a validation error or a retry.
                                                             shouldAwaitSubmit: true,
                                                             initialValues: { tags: [...(template.tags ?? [])] },
                                                             content: (

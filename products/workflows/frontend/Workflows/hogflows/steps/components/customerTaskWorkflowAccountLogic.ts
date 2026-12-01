@@ -73,9 +73,6 @@ export const customerTaskWorkflowAccountLogic = kea<customerTaskWorkflowAccountL
                                 options.unshift({ key: selected.id, label: selected.name })
                             } catch (error) {
                                 breakpoint()
-                                // Only a 404 proves the saved account is really gone. Any other failure
-                                // leaves that unanswered, so report it as retryable instead of letting the
-                                // picker advise replacing an account that is probably still valid.
                                 if (!(error instanceof ApiError) || error.status !== 404) {
                                     return { options: [], failed: true }
                                 }

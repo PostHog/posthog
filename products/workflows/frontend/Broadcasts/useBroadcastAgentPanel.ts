@@ -19,8 +19,6 @@ import {
     broadcastWizardLogic,
 } from './broadcastWizardLogic'
 
-// The context builder redacts every input of a step whose template it cannot find. The broadcast's only
-// function step uses template-email, whose single input is the email itself and holds no secret.
 const BROADCAST_TEMPLATES: Record<string, HogFunctionTemplateType> = {
     'template-email': {
         id: 'template-email',
@@ -36,8 +34,6 @@ const BROADCAST_EDIT_TOOLS = [
     'workflows-discard-draft',
 ]
 
-// Static text, so it is safe as a trusted instruction. The wizard reads an edit made elsewhere back into its
-// recipients and email, but it rewrites the rest of the graph on save, and launching belongs to its Review step.
 const BROADCAST_CONTEXT_ITEM: AttachedContextItem = {
     type: 'instructions',
     hidden: true,
@@ -54,15 +50,10 @@ const BROADCAST_CONTEXT_ITEM: AttachedContextItem = {
         'from.integrationId is empty, ask the user to pick one in the From field on the Content step first.',
 }
 
-/**
- * Attaches the saved broadcast to PostHog AI on every wizard step, so a run that lands on review still
- * knows the email it is refining. The panel only opens itself on the content step.
- */
 export function useBroadcastAgentPanel(): void {
     const { broadcastAsWorkflow, broadcastId, currentStep } = useValues(broadcastWizardLogic)
     const { sceneIntegrationEnabled } = useValues(sceneAgentPanelLogic)
     const { loadExternalEdit } = useActions(broadcastWizardLogic)
-    // Debounced so each keystroke does not re-serialize the email into the agent context.
     const debouncedWorkflow = useDebouncedValue(broadcastAsWorkflow, 500)
     const agentContextItems = useMemo(
         () =>
@@ -72,7 +63,6 @@ export function useBroadcastAgentPanel(): void {
                           debouncedWorkflow as unknown as HogFlow,
                           broadcastId,
                           BROADCAST_TEMPLATES,
-                          // A workflow shaped like a broadcast keeps its own step ids.
                           debouncedWorkflow.actions?.find((action) => action.type === 'function_email')?.id ??
                               EMAIL_ACTION_ID
                       ),
@@ -88,9 +78,6 @@ export function useBroadcastAgentPanel(): void {
         active: !!broadcastId,
         autoOpen: currentStep === 'content',
     })
-    // The edited-elsewhere stream can miss the agent's write, so reload after each edit it makes here.
-    // A plain listener, not an apply-back: a composer run starts before this wizard mounts, and the
-    // reload is safe to repeat.
     useToolStreamListener({
         tools: BROADCAST_EDIT_TOOLS,
         onEvent: (event) => {

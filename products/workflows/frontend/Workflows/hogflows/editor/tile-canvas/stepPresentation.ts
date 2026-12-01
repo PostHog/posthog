@@ -62,7 +62,6 @@ export type StepPresentationKind = StepPresentation['kind']
 type BranchCondition = ActionOf<'conditional_branch'>['config']['conditions'][number]
 type BranchCohort = ActionOf<'random_cohort_branch'>['config']['cohorts'][number]
 
-/** A draft split can be saved before its paths are set up, so its list can be missing. */
 function branchConditions(action: ActionOf<'conditional_branch'>): BranchCondition[] {
     return action.config.conditions ?? []
 }
@@ -99,7 +98,6 @@ function conditionalSplit(action: ActionOf<'conditional_branch'>): StepPresentat
     }
 }
 
-/** The runner picks a group by its weight against the sum of all weights, so the weights read as shares of 100. */
 function randomSplit(action: ActionOf<'random_cohort_branch'>): StepPresentation {
     const cohorts = branchCohorts(action)
     const total = cohorts.reduce((sum, cohort) => sum + (cohort.percentage || 0), 0)
@@ -176,13 +174,10 @@ function hoursOf(time: string): number {
     return hours + (minutes || 0) / 60
 }
 
-// The step holds only the skill name; the workflow editor does not load scout configs to look up a display name.
 function scoutName(skillName: string | undefined): string | undefined {
     return skillName ? prettifyScoutSkillName(skillName) : undefined
 }
 
-/** The open hours of each weekday, Monday first. Matches the workflow runner: a window whose end is not after
- * its start runs past midnight, and that morning part belongs to the day the window started. */
 export function timeWindowSpans(config: TimeWindowConfig): TimeSpan[][] {
     return WEEKDAY_NAMES.map((_, weekday) => {
         const isOpenOn = (offset: number): boolean => isWindowDay(config.day, (weekday + 7 - offset) % 7)
@@ -219,7 +214,6 @@ function textInput(action: HogFlowAction, key: string): string | undefined {
     return asText(inputValue(action, key))
 }
 
-/** Slack stores a picked channel as `<id>|#<name>`; show the name when it is there. */
 function slackChannelName(value: unknown): string {
     const channel = asText(value) ?? ''
     return channel.includes('|') ? channel.split('|')[1] : channel || 'a channel'
@@ -285,7 +279,6 @@ function functionPresentation(action: HogFlowAction): StepPresentation {
     }
 }
 
-/** What a step does, read once from its config, so its caption, its facts and its preview tell the same story. */
 export function stepPresentation(action: HogFlowAction): StepPresentation {
     switch (action.type) {
         case 'conditional_branch':

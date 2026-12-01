@@ -96,10 +96,6 @@ describe('engagement events banner restricted area event', () => {
                     capture_workflows_engagement_events: captureOn,
                 },
             })
-            // The panel shows a spinner while the editor loads its templates, which remounts the banner. A
-            // person opens a step only after the editor has loaded, so the test lets every load finish first.
-            // Reading the templates starts the lazy load from a zero-delay timer. A second zero-delay timer
-            // runs after it, so the lazy load is running before the test waits for the listeners.
             const editor = app.workflowLogic({ id: 'new' })
             editor.mount()
             void editor.values.hogFunctionTemplatesById
@@ -123,7 +119,6 @@ describe('engagement events banner restricted area event', () => {
             await app.rtl.waitFor(() =>
                 expect(sentEvents.map((sent) => sent.event)).toContain('engagement banner test done')
             )
-            // Each event is its own request, so the marker can be parsed before an earlier event is.
             await Promise.all(receivedBodies)
             expect(
                 sentEvents.filter(

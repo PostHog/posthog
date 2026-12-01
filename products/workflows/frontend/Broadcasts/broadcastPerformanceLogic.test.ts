@@ -189,7 +189,6 @@ describe('broadcastPerformanceLogic', () => {
                 post: {
                     '/api/environments/:team_id/query/:kind/': strictHogQLFake({
                         app_metrics: [
-                            // An aborting step records `failed` at step and run level, so the run-level row must not count twice.
                             failedMetric(runId, 'step_1', 245),
                             failedMetric(runId, '', 245),
                             failedMetric('another-run', 'step_1', 7),

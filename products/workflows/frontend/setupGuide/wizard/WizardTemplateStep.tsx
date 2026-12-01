@@ -14,7 +14,6 @@ import { BLANK_START_ID } from './onboardingWizardSteps'
 import { WizardSuggestionsStep } from './WizardSuggestionsStep'
 import { workflowsOnboardingWizardLogic } from './workflowsOnboardingWizardLogic'
 
-/** A template picker that selects, rather than creates, so the wizard can show more steps before it creates. */
 export function WizardTemplateStep(): JSX.Element {
     const {
         templates,

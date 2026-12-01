@@ -7,7 +7,6 @@ import { SupabaseAuthEmailsCard } from './SupabaseAuthEmailsCard'
 import { supabaseAuthEmailsLogic } from './supabaseAuthEmailsLogic'
 import { SupabaseAuthEmailsModal } from './SupabaseAuthEmailsModal'
 
-/** Auth email providers that send through transactional templates. Supabase is the only one so far. */
 export function SupabaseAuthEmails(): JSX.Element {
     const { status, settingsLoadFailed } = useValues(supabaseAuthEmailsLogic)
 

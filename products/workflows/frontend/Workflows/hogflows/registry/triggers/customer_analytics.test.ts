@@ -293,8 +293,6 @@ describe('customer analytics triggers', () => {
         ])
     })
 
-    // The hash templates are evaluated as Hog against the trigger event at runtime — a typo'd
-    // property reference resolves to null for every event and masks all accounts as one.
     it.each([
         { options: accountCustomPropertyFrequencyOptions, field: 'event.properties.property_name' },
         { options: accountRelationshipFrequencyOptions, field: 'event.properties.relationship_name' },

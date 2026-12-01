@@ -65,7 +65,6 @@ export function toPersonActivity(activity: TransactionalEmailActivityApi): Perso
     }
 }
 
-/** Other emails the same recipient got in the activity window, newest last. */
 export async function fetchOtherEmails(
     projectId: number,
     recipient: string,
@@ -83,7 +82,6 @@ export async function fetchOtherEmails(
         date_to: (to.isAfter(now) ? now : to).toISOString(),
         limit: OTHER_EMAILS_LIMIT,
     })
-    // Search matches part of an address, so keep only this recipient's own sends.
     return response.results
         .filter((entry) => entry.message_id !== messageId && entry.recipient.toLowerCase() === recipient.toLowerCase())
         .sort((a, b) => dayjs(a.created_at).valueOf() - dayjs(b.created_at).valueOf())

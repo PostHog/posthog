@@ -144,7 +144,6 @@ export const workflowsSceneLogic = kea<workflowsSceneLogicType>([
     trackedActionToUrl(({ values }) => ({
         setCurrentTab: () => {
             const target = urls.workflows(values.currentTab)
-            // A tab set from the URL keeps that URL's params, such as a template search or the onboarding wizard's path and step.
             return removeProjectIdIfPresent(router.values.location.pathname) === target
                 ? [target, router.values.searchParams, router.values.hashParams]
                 : [target]
@@ -161,7 +160,6 @@ export const workflowsSceneLogic = kea<workflowsSceneLogicType>([
                 if (urls.workflows(tab as WorkflowsSceneTab) === urls.workflowsAdventCalendar()) {
                     return
                 }
-                // A shared link often drops the tab segment, so `/workflows/<id>` lands here with the id as the tab.
                 if (tab && isUUIDLike(tab)) {
                     router.actions.replace(urls.workflow(tab, 'workflow'), router.values.searchParams)
                     return
@@ -220,8 +218,6 @@ export function WorkflowsScene(props: WorkflowsSceneProps = {}): JSX.Element {
             product_type: ProductKey.WORKFLOWS,
             intent_context: ProductIntentContext.WORKFLOW_CREATED,
         })
-        // Open the template chooser on the type the list shows, so a person on the
-        // Messaging tab sees messaging templates first.
         setTypeFilter(currentTab === 'workflows' ? templateTypeForListType(filters.type) : 'all')
         startNewWorkflow()
     }

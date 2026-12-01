@@ -16,14 +16,9 @@ export function isLiveOnSandboxSender(workflow: Pick<HogFlow, 'status' | 'action
     return workflow.status === 'active' && (workflow.actions ?? []).some((action) => action.type === 'email_sandbox')
 }
 
-// The sender checks read the server's copy, because another tab, an agent or the API may have changed the
-// steps since this page loaded. Null when it can't be read: the page's own copy may be the stale one, so a
-// caller stops rather than check that.
 export async function fetchStoredWorkflow(id: string): Promise<HogFlow | null> {
     try {
         const stored = (await hogFlowsRetrieve(String(ApiConfig.getCurrentTeamId()), id)) as unknown as HogFlow
-        // A response without steps would read as "no test sender steps" and skip the warning, and one
-        // without a stamp would enable with no fence against an edit from another tab.
         const readable =
             Array.isArray(stored?.actions) &&
             stored.actions.every((action) => !!action && typeof action === 'object') &&
@@ -35,8 +30,6 @@ export async function fetchStoredWorkflow(id: string): Promise<HogFlow | null> {
     }
 }
 
-// For a publish preview from a worker that predates `moves_to_sandbox_sender`. The live steps and the status
-// can change elsewhere without the editor seeing it, so any test sender step in the draft counts.
 export function draftUsesSandboxSender(workflow: Pick<HogFlow, 'draft'>): boolean {
     return (workflow.draft?.actions ?? []).some((a) => a.type === 'email_sandbox')
 }

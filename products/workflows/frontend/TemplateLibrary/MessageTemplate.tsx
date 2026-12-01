@@ -118,7 +118,6 @@ export function MessageTemplate(props: MessageTemplateSceneLogicProps): JSX.Elem
     const showTransactional = transactionalEmailsEnabled && props.id !== 'new'
 
     const { setIsSaveTemplateModalOpen } = useActions(emailTemplaterLogic)
-    // The editor remounts when the template loads again, and stays the same email until the person leaves the page.
     const [visitId] = useState(() => uuid())
     const sensitiveSwitchId = useId()
     const clickTrackingSwitchId = useId()
@@ -127,11 +126,9 @@ export function MessageTemplate(props: MessageTemplateSceneLogicProps): JSX.Elem
     const { isModalOpen: isSendTestEmailModalOpen } = useValues(testSendLogic)
     const { setModalOpen: setSendTestEmailModalOpen } = useActions(testSendLogic)
 
-    // Attach template logic to scene logic so it persists across tab switches
     useAttachedLogic(logic, sceneLogic)
 
     const { aiComposerAvailable, agentContextItems } = useValues(newTemplateAgentLogic)
-    // A template started from a sent message, and the escape hatch, land in the editor instead (see `aiComposerAvailable`).
     const showAiComposer = props.id === 'new' && aiComposerAvailable
     useSceneAgentPanel({
         sceneKey: 'email-template',
@@ -139,7 +136,6 @@ export function MessageTemplate(props: MessageTemplateSceneLogicProps): JSX.Elem
         headlines: NEW_TEMPLATE_AGENT_HEADLINES,
         composer: AI_FIRST_COMPOSER_OVERRIDE,
         active: showAiComposer,
-        // The composer is the page while drafting; the panel opens itself once the template exists.
         autoOpen: false,
     })
 
@@ -152,7 +148,6 @@ export function MessageTemplate(props: MessageTemplateSceneLogicProps): JSX.Elem
     }
 
     const isLoaded = props.id === 'new' || originalTemplate.id === props.id
-    // Only the saved template tells its type, and the two types have different headers.
     if (!isLoaded && templateLoading && transactionalEmailsEnabled && section !== 'transactional') {
         return <SpinnerOverlay sceneLevel />
     }
@@ -170,7 +165,6 @@ export function MessageTemplate(props: MessageTemplateSceneLogicProps): JSX.Elem
         isDiscardingDraft
             ? 'Wait for the current save to finish'
             : undefined)
-    // Only the saved template tells its type, so until it loads the page takes the one its section mostly holds.
     const isLibraryTemplate = isLoaded ? !isTransactional : section !== 'transactional'
     const showMenuBar = sceneMenuBarEnabled && isLibraryTemplate
     const saveDisabledReason =
@@ -202,15 +196,12 @@ export function MessageTemplate(props: MessageTemplateSceneLogicProps): JSX.Elem
         editDisabledReason ?? (!template.content.email?.subject ? 'Add a subject first' : undefined)
 
     const isCreating = props.id === 'new' && savedTemplateLoading
-    // Tags look empty until the saved ones load, so editing them earlier would replace those.
     const canEditTags = !editDisabledReason && isLoaded && !isCreating
     const editor = (
         <div
             className="flex flex-col flex-1 gap-2 min-h-0 relative"
-            // Create leaves the page and a sync replaces the form, so an edit typed meanwhile would be lost.
             {...(isCreating || isSyncingExternalEdit ? { inert: '' } : {})}
         >
-            {/* The editor stays mounted through a sync: the templater pushes the new design into the open canvas. */}
             {(isSyncingExternalEdit || isCreating) && <SpinnerOverlay />}
             {(messageLoading || templateLoading) && !isSyncingExternalEdit ? (
                 <Spinner className="text-lg" />
@@ -248,12 +239,10 @@ export function MessageTemplate(props: MessageTemplateSceneLogicProps): JSX.Elem
             onChange={setTransactionalTab}
             className={cn(
                 'flex flex-col grow [&>div]:flex [&>div]:flex-col [&>div]:grow',
-                // The new editor scrolls on its own, so its tab fits the page. The other tabs scroll the page.
                 activeTab === 'design' &&
                     'has-[[data-attr=email-document-editor]]:basis-0 has-[[data-attr=email-document-editor]]:min-h-0 has-[[data-attr=email-document-editor]]:[&>div]:basis-0 has-[[data-attr=email-document-editor]]:[&>div]:min-h-0'
             )}
             tabs={[
-                // Unmounting the editor would drop a canvas edit it hasn't exported yet.
                 { key: 'design', label: 'Design', content: editor, keepMounted: true },
                 impact &&
                     !!transactionalHogFlowId &&
@@ -600,7 +589,6 @@ export function MessageTemplate(props: MessageTemplateSceneLogicProps): JSX.Elem
 
                 {!showMenuBar && (
                     <SceneTags
-                        // The row keeps its own copy of the tags while it is edited.
                         key={failedTagSaves}
                         tags={[...(template.tags ?? [])]}
                         onSave={saveTags}
@@ -642,7 +630,6 @@ export function MessageTemplate(props: MessageTemplateSceneLogicProps): JSX.Elem
                 {!showTransactional ? (
                     editor
                 ) : transactionalHogFlowId ? (
-                    // The reused workflow tabs read workflowLogic without props, so bind it to this email's workflow.
                     <BindLogic logic={workflowLogic} props={{ id: transactionalHogFlowId }}>
                         {tabs}
                     </BindLogic>

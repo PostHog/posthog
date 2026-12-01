@@ -15,17 +15,14 @@ import {
 import type { PushTokenImportApi } from 'products/workflows/frontend/generated/api.schemas'
 import { PushTokenImportStatusEnumApi } from 'products/workflows/frontend/generated/api.schemas'
 
-// The server refuses larger files, so checking here saves uploading one.
 export const MAX_FILE_BYTES = 20 * 1024 * 1024
 const POLL_INTERVAL_MS = 2000
-// A result this recent is shown again when the dialog reopens, so closing it during an import loses nothing.
 const RECENT_RESULT_MS = 24 * 60 * 60 * 1000
 
 function errorMessage(error: any, fallback: string): string {
     return error?.detail ?? error?.data?.detail ?? error?.message ?? fallback
 }
 
-/** A stopped import is still sending its last batch until the server sets `finished_at`. */
 function isActive(job: PushTokenImportApi): boolean {
     return job.status === PushTokenImportStatusEnumApi.Running || !job.finished_at
 }
@@ -254,9 +251,7 @@ export const pushTokenImportLogic = kea<pushTokenImportLogicType>([
                         actions.pollImport()
                     }
                 }
-            } catch {
-                // Without the last result the dialog still lets the user upload a file.
-            }
+            } catch {}
             actions.latestLoaded()
         },
         setFile: ({ file }) => {
@@ -276,7 +271,6 @@ export const pushTokenImportLogic = kea<pushTokenImportLogicType>([
                     integration_id: integration.id,
                     device_token_file: file,
                 })
-                // The dialog moved to another channel while the file uploaded.
                 if (values.integration?.id !== integration.id) {
                     return
                 }

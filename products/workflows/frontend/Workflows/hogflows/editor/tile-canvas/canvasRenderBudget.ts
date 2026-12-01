@@ -1,5 +1,3 @@
-// The canvas renders every email step as the page draws, so a crafted workflow could stall it one step after another.
-// Once rendering has taken this long within a second, later renders are skipped and their callers show plain text.
 const RENDER_BUDGET_MS = 300
 const budget = { windowStart: -Infinity, spent: 0 }
 

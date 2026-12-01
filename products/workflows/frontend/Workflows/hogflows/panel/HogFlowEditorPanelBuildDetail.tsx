@@ -80,8 +80,6 @@ export function HogFlowEditorPanelBuildDetail(): JSX.Element | null {
     }
 
     const action = selectedNode.data
-    // A real run of this step starts an agent and parks for minutes, so the panel offers the
-    // known result fields instead of a live test call.
     const isAiTaskAction = action.type === 'function' && action.config.template_id === 'template-posthog-create-task'
 
     const isBranchingStep = ['conditional_branch', 'wait_until_condition', 'random_cohort_branch'].includes(action.type)
@@ -90,9 +88,6 @@ export function HogFlowEditorPanelBuildDetail(): JSX.Element | null {
         (actionFilters.events?.length ?? 0) +
         (actionFilters.properties?.length ?? 0) +
         (actionFilters.actions?.length ?? 0)
-    // Branching steps don't surface the skip-conditions accordion by default — it was a source of
-    // confusion with their own branch conditions. We still show it if legacy filters are already
-    // set, so users have a UI surface to review or clear them.
     const hasLegacyBranchingFilters = isBranchingStep && numberOfActionFilters > 0
     const hideFiltersPanel = isBranchingStep && !hasLegacyBranchingFilters
 
@@ -102,9 +97,6 @@ export function HogFlowEditorPanelBuildDetail(): JSX.Element | null {
                 direction="vertical"
                 className="flex-1 min-h-0"
                 innerClassName="flex flex-col"
-                // The settings scroll with the step config, so an open section never runs past the
-                // panel. The config takes the height left over, which keeps short steps' settings at
-                // the bottom and lets an email step's preview grow.
                 contentClassName="flex flex-1 shrink-0 flex-col"
                 styledScrollbars
             >

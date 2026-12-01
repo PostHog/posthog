@@ -40,7 +40,6 @@ export function WorkflowTagsCell({ tags, canEdit, onChange, onTagClick }: Workfl
         <div className="flex items-center gap-1" data-attr="workflow-list-tags">
             {tags.length > 0 && <ObjectTags tags={tags} staticOnly onTagClick={onTagClick} maxVisibleTags={3} />}
             {canEdit && (
-                // Shown on row hover so a long list stays calm. Keyboard focus shows it too.
                 <LemonButton
                     size="xsmall"
                     icon={tags.length ? <IconPencil /> : <IconPlus />}

@@ -35,7 +35,6 @@ function sidesCss(sides: EmailBlockStyle['padding']): string | undefined {
     return sides ? `${sides.top}px ${sides.right}px ${sides.bottom}px ${sides.left}px` : undefined
 }
 
-/** The divider as the email draws it. A background rather than a border, so the padding around it can't collapse. */
 function dividerCanvasCss(style: EmailBlockStyle): string {
     const color = style.borderColor ?? '#dddddd'
     const length = Math.min(Math.max(style.width ?? 0, 0) || 100, 100)
@@ -50,9 +49,7 @@ function dividerCanvasCss(style: EmailBlockStyle): string {
     ].join(';')
 }
 
-/** How a block's style looks on the canvas. The email itself comes from `renderEmailHtml`. */
 export function blockStyleToCanvasCss(rawStyle: EmailBlockStyle | null | undefined, typeName: string): string {
-    // A section has padding of its own, even with every setting cleared.
     const style = safeEmailStyle(rawStyle ?? (typeName === 'emailSection' ? {} : null))
     if (!style) {
         return ''
@@ -113,7 +110,6 @@ function emailStyleAttribute(keepOnSplit: boolean): Record<string, any> {
 const emailVisibilityAttribute = {
     emailVisibility: {
         default: null,
-        // A new line typed after a conditional block is ordinary content until someone says otherwise.
         keepOnSplit: false,
         parseHTML: (element: HTMLElement) => {
             const raw = element.getAttribute('data-email-visibility')
@@ -133,7 +129,6 @@ export const EmailBlockStyleExtension = Extension.create({
     addGlobalAttributes() {
         return [
             { types: STYLED_BLOCKS, attributes: emailStyleAttribute(true) },
-            // Enter after a heading starts a normal paragraph, which shouldn't take on the heading's size or spacing.
             { types: ['heading'], attributes: emailStyleAttribute(false) },
             {
                 types: [...STYLED_BLOCKS.filter((type) => type !== 'emailColumn'), 'heading', 'emailSpacer'],
@@ -148,7 +143,6 @@ function styledAttributes(node: { attrs: Record<string, any>; type: { name: stri
     return css ? { style: css } : {}
 }
 
-/** Adds the block's style to its canvas element. Global attributes can't, because they don't see the node type. */
 function withCanvasStyle<T extends Node<any, any>>(extension: T): T {
     return extension.extend({
         renderHTML(this: any, props: any) {
@@ -229,7 +223,6 @@ export const EmailButton = Node.create({
                 if (!this.editor.isActive('emailButton')) {
                     return false
                 }
-                // A button label is one line, so Enter moves on to the next block instead of breaking the button.
                 const { $from } = this.editor.state.selection
                 return this.editor
                     .chain()
@@ -345,7 +338,6 @@ export const EmailColumn = Node.create({
     content: `(${COLUMN_BLOCKS})+`,
     isolating: true,
     defining: true,
-    // A click in a column's empty space should place the cursor, not select the column for Backspace to delete.
     selectable: false,
     addAttributes() {
         return {
@@ -389,7 +381,6 @@ export const EmailColumns = Node.create({
 
 export const EmailSection = Node.create({
     name: 'emailSection',
-    // In no group, so it only goes where it's named: a list or quote takes any block, and neither sends a section.
     content: `(${COLUMN_BLOCKS} | emailColumns)+`,
     isolating: true,
     defining: true,
@@ -402,8 +393,6 @@ export const EmailSection = Node.create({
     },
 })
 
-// Finds `{{ … }}`. `}` can't appear inside, which also keeps a typed `{% … %}` out of it. A tag with Liquid's
-// whitespace trimming (`{{- … -}}`) stays text, since a chip can't write the hyphens back.
 const VARIABLE_INPUT = /\{\{(?!-)([^{}]*[^{}-])\}\}$/
 const VARIABLE_PASTE = /\{\{(?!-)([^{}]*[^{}-])\}\}/g
 
@@ -443,7 +432,6 @@ export const EmailVariable = Node.create({
     addNodeView() {
         return ReactNodeViewRenderer(EmailVariableChip)
     },
-    // Written by hand because the stock node rules replace only the capture group, which would leave the braces behind.
     addInputRules() {
         return [
             new InputRule({
@@ -466,7 +454,6 @@ export const EmailVariable = Node.create({
     },
 })
 
-/** Liquid links like `{{ unsubscribe_url }}` aren't valid URLs, but they are what people put here. */
 export const EmailLink = LinkExtension.extend({
     inclusive: false,
     addAttributes() {
@@ -516,7 +503,6 @@ export const EmailTextStyle = TextStyle.extend({
             },
             fontWeight: {
                 default: null,
-                // Plain bold is the bold mark. Any other weight, such as 600, is kept here.
                 parseHTML: (element: HTMLElement) =>
                     /^[1-9]00$/.test(element.style.fontWeight) && element.style.fontWeight !== '700'
                         ? Number(element.style.fontWeight)
@@ -552,7 +538,6 @@ export const EmailTextStyle = TextStyle.extend({
     },
 })
 
-/** The schema without the editor's interactive parts, so a document can be built or validated outside of one. */
 export const emailSchemaExtensions = [
     EmailDocumentNode,
     withCanvasStyle(EmailButton),

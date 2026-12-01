@@ -4,7 +4,6 @@ import type { Point } from './tileCanvasModel'
 
 const VIEW_MARGIN = 12
 
-/** Shifts a card back inside the canvas. `bottomMargin` keeps it clear of what floats over the canvas bottom. */
 export function useKeepInView(ref: RefObject<HTMLElement>, active: boolean, bottomMargin: number = VIEW_MARGIN): Point {
     const [shift, setShift] = useState<Point>({ x: 0, y: 0 })
     useEffect(() => {
@@ -19,7 +18,6 @@ export function useKeepInView(ref: RefObject<HTMLElement>, active: boolean, bott
             if (!canvas || !card.offsetWidth) {
                 return
             }
-            // The canvas may be zoomed, so the card's screen size differs from its layout size.
             const scale = box.width / card.offsetWidth
             setShift((current) => {
                 const left = box.left - current.x * scale

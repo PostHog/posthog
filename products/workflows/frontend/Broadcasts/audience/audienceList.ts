@@ -5,7 +5,6 @@ import type { CohortApi } from 'products/cohorts/frontend/generated/api.schemas'
 import type { PeopleImportApi } from '../../generated/api.schemas'
 import type { AudienceCohort } from './broadcastAudienceCohortsLogic'
 
-/** Reads an uploaded list as UTF-8, so a file in another encoding fails before anything is imported. */
 export async function readCsvText(file: File): Promise<string> {
     const bytes = await file.arrayBuffer()
     try {
@@ -15,7 +14,6 @@ export async function readCsvText(file: File): Promise<string> {
     }
 }
 
-/** Dated, so lists uploaded for the same broadcast stay apart in the cohorts list. */
 export function defaultListCohortName(broadcastName: string, date: string): string {
     const name = broadcastName.trim()
     return `${name && name !== 'New broadcast' ? `${name} recipients` : 'Broadcast recipients'}, ${date}`
@@ -30,7 +28,6 @@ function isCohortExclusion(filter: AnyPropertyFilter): boolean {
     )
 }
 
-/** Whether a condition sends to a cohort's members, as opposed to excluding them. */
 export function isCohortInclusion(filter: AnyPropertyFilter): boolean {
     return filter.type === PropertyFilterType.Cohort && !isCohortExclusion(filter)
 }
@@ -54,7 +51,6 @@ export function toActorsQueryProperties(audienceProperties: AnyPropertyFilter[])
     })
 }
 
-/** The cohorts an audience filters on, once each. */
 export function audienceCohortIds(audienceProperties: AnyPropertyFilter[]): number[] {
     return [
         ...new Set(
@@ -80,11 +76,6 @@ export function toAudienceCohort(id: number, cohort: CohortApi): AudienceCohort 
     }
 }
 
-/**
- * Why a cohort in the audience stops a launch. A batch sends to the members a cohort has when it runs, so an
- * uploaded list that is still matching would reach only part of the list. A dynamic cohort keeps its members
- * while it recalculates, so it blocks only before its first calculation, when a send can find no one in it.
- */
 export function audienceCohortLaunchError(cohort: AudienceCohort): string | null {
     if (!cohort.isStatic) {
         return cohort.isCalculating && !cohort.calculatedBefore
@@ -105,10 +96,6 @@ export interface AudienceCohortLaunchError {
     message: string
 }
 
-/**
- * The launch errors that still stop a send. A realtime cohort the send waits for doesn't, because its run
- * starts on its own once the cohort finishes calculating.
- */
 export function blockingCohortLaunchErrors(
     errors: AudienceCohortLaunchError[],
     realtimeCohortId: number | null | undefined
@@ -116,7 +103,6 @@ export function blockingCohortLaunchErrors(
     return errors.filter((error) => error.cohortId !== realtimeCohortId).map((error) => error.message)
 }
 
-/** What an upload added, and which rows it skipped and why, so a short list is never a surprise. */
 export function peopleImportMessage(cohortName: string, summary: PeopleImportApi): string {
     const parts = [`Added "${cohortName}" to the audience.`]
     if (summary.new_people) {

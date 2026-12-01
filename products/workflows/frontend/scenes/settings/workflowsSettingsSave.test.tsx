@@ -17,7 +17,6 @@ import { WorkflowsEngagementEventsSettings } from './WorkflowsEngagementEventsSe
 import { WorkflowsFrequencyCapSettings } from './WorkflowsFrequencyCapSettings'
 
 const OTHER_TAB_CONFIG = { capture_workflows_engagement_events: true, email_tracking_consent_mode: 'opt_in' }
-// Engagement stays off here, so a save that drops the flag it turns on fails too.
 const OTHER_TAB_CONSENT_ONLY = { capture_workflows_engagement_events: false, email_tracking_consent_mode: 'opt_in' }
 
 function setNumber(dataAttr: string, value: string): void {
@@ -29,7 +28,6 @@ describe('workflows settings save', () => {
     let saves: number
 
     beforeEach(() => {
-        // Another tab saved both settings after this tab loaded the team.
         storedConfig = { ...OTHER_TAB_CONFIG }
         saves = 0
         useMocks({

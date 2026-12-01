@@ -12,8 +12,6 @@ export function EmailHtmlCodeField({
     const [draft, setDraft] = useState(html)
     const typed = useRef(html)
 
-    // Each edit applies at once, so nothing waits on a block position that a move or another selection can change.
-    // Only a change from elsewhere, such as undo or the larger editor, replaces what is typed here.
     useEffect(() => {
         if (html !== typed.current) {
             typed.current = html

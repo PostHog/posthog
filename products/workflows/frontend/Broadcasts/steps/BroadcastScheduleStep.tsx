@@ -39,7 +39,6 @@ function SkipFrequencyCap(): JSX.Element | null {
     const { currentTeam } = useValues(teamLogic)
     const config = currentTeam?.workflows_config
 
-    // Transactional email is never capped, and without a cap there is nothing to skip.
     if (
         channel !== 'email' ||
         emailSettings.messageCategoryType === 'transactional' ||

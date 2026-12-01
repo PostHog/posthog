@@ -5,7 +5,6 @@ import { AttachedContextItem } from '~/layout/ai/attachedContext'
 
 import type { ComposerOverride } from 'products/posthog_ai/frontend/api/logics'
 
-// Own dismiss group: a dismissal is global and never resets, so a chip closed elsewhere must not strip this page.
 const NEW_BROADCAST_DISMISS_GROUP = 'new-broadcast-composer'
 
 const BUILDING_WORKFLOWS_SKILL = 'building-workflows'
@@ -41,7 +40,6 @@ export const NEW_BROADCAST_SUGGESTIONS: AiFirstSuggestion[] = [
     },
 ]
 
-// Static text, so it is safe as a trusted instruction. Launching belongs to the wizard's review step.
 const DRAFT_FIRST_CONTEXT_ITEM: AttachedContextItem = {
     type: 'instructions',
     hidden: true,
@@ -60,7 +58,6 @@ const SKILL_CHIP_CONTEXT_ITEM: AttachedContextItem = {
     key: BUILDING_WORKFLOWS_SKILL,
     label: 'Building workflows skill',
     dismissGroup: NEW_BROADCAST_DISMISS_GROUP,
-    // Not dismissible: the page only advances once the broadcast exists.
     dismissible: false,
 }
 

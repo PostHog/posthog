@@ -44,7 +44,6 @@ const TriggerPopover = ({
         batchTriggerLogic({
             id: props.id,
             filters: workflow?.trigger?.type === 'batch' ? workflow?.trigger?.filters : undefined,
-            // Account audiences carry no person, so email dedup never applies to them.
             dedupeKey: isAccountAudience ? undefined : getAudienceDedupeKey(workflow),
             sendsEmail: hogFlowSendsEmail(workflow),
             recipientEmailProperties: isAccountAudience ? [] : recipientEmailProperties(workflow),
@@ -66,7 +65,6 @@ const TriggerPopover = ({
     }
 
     const realtimeCohort = workflow?.trigger?.type === 'batch' ? blastRadius?.realtime_cohort : undefined
-    // The cohort has no size to show until it finishes calculating.
     const getButtonText = (): string =>
         isRealtimeCohortCalculating(realtimeCohort) ? 'Run when calculated' : `Run workflow${blastRadiusSuffix()}`
 

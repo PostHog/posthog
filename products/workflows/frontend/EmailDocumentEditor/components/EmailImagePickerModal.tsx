@@ -28,7 +28,6 @@ export function EmailImagePickerModal({
 }: {
     isOpen: boolean
     onClose: () => void
-    /** The modal gives focus back to whatever opened it, so the editor can only take it after that. */
     onAfterClose: () => void
     onPick: (image: PickedEmailImage) => void
 }): JSX.Element {
@@ -40,7 +39,6 @@ export function EmailImagePickerModal({
     const [error, setError] = useState<string | null>(null)
     const [url, setUrl] = useState('')
     const inputRef = useRef<HTMLInputElement>(null)
-    // Bumped whenever the picker opens, closes or goes away, so an upload that finishes after that is ignored.
     const session = useRef(0)
 
     useEffect(() => {
@@ -97,7 +95,6 @@ export function EmailImagePickerModal({
     const urlIsValid = /^(https?:\/\/\S+|\{\{[\s\S]+\}\})$/i.test(url.trim())
     const addFromLink = (): void => {
         if (urlIsValid) {
-            // A replaced image's size belongs to the old picture, and the new one is measured once it loads.
             onPick({ src: url.trim(), alt: '', naturalWidth: null, naturalHeight: null })
         }
     }

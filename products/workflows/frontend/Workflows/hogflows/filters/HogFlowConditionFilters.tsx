@@ -27,7 +27,6 @@ export type HogFlowConditionFiltersProps = {
     setFilters: (filters: ConditionFilters) => void
 }
 
-/** The filters of one conditional branch condition, as AND/OR groups of property filters. */
 export function HogFlowConditionFilters({
     filtersKey,
     filters,
@@ -36,8 +35,6 @@ export function HogFlowConditionFilters({
     const filterGroupsEnabled = useFeatureFlag('WORKFLOWS_CONDITION_FILTER_GROUPS')
     const properties = filters?.properties as AnyPropertyFilter[] | ConditionFilterGroups | undefined
 
-    // A condition saved with groups keeps the group editor when the flag is off, because the flat
-    // editor cannot show a group and saving from it would lose the condition.
     if (!filterGroupsEnabled && !isConditionFilterGroups(properties)) {
         return (
             <HogFlowPropertyFilters

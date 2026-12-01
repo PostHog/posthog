@@ -52,7 +52,6 @@ describe('newTemplateAgentLogic', () => {
         logic?.unmount()
     })
 
-    // The flag-off path must stay byte-identical, and exposure is recorded only for a click the composer could answer.
     it.each([
         { name: 'flag on', flags: AI_FIRST_FLAGS, mode: { mode: 'ai' }, exposed: true },
         {
@@ -84,7 +83,6 @@ describe('newTemplateAgentLogic', () => {
         recordExposure.mockRestore()
     })
 
-    // A template started from a sent message has its starting point, and the escape hatch must land in the editor.
     it.each([
         { name: 'an AI entry', path: NEW_PATH, search: { mode: 'ai' }, available: true },
         { name: 'a plain new URL', path: NEW_PATH, search: {}, available: false },
@@ -126,7 +124,6 @@ describe('newTemplateAgentLogic', () => {
             attachedContextLogic.unmount()
         })
 
-        // A dismissal sticks for the group, so a second pick would otherwise never show its attachment.
         it('attaches the pick as context and lifts an earlier dismissal of the attachment', async () => {
             const key = attachedContextItemKey({ type: 'email_template', key: TEMPLATE.id })
             attachedContextLogic.actions.dismissContext(key, PICKED_TEMPLATE_DISMISS_GROUP)
@@ -139,7 +136,6 @@ describe('newTemplateAgentLogic', () => {
             expect(attachedContextLogic.values.dismissedGroups[PICKED_TEMPLATE_DISMISS_GROUP]).toBeUndefined()
         })
 
-        // Removing the attachment is the only way to un-pick, and leaving the page must not carry the pick to the next visit.
         it.each([
             {
                 name: 'the attachment is removed',

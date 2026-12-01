@@ -44,7 +44,6 @@ import { htmlSentAsWritten, lineHeightCss, safeEmailDoc, sentEmailHtml } from '.
 const PLACEHOLDER = 'Write something, type / for blocks or {{ for variables'
 const NARROW_WIDTH = 900
 
-// The little padding keeps the selected outline in view.
 const PAGE_FOR_HTML_AS_WRITTEN = resolvePageStyle({ bodyPadding: { top: 4, right: 0, bottom: 4, left: 0 } })
 
 type Mode = 'edit' | 'preview' | 'html'
@@ -53,7 +52,6 @@ function firstImageFile(files: FileList | null | undefined): File | null {
     return Array.from(files ?? []).find((file) => file.type.startsWith('image/')) ?? null
 }
 
-/** The page's background image on the canvas, as the email draws it. The url is already checked by `resolvePageStyle`. */
 function backgroundImageStyle(image: EmailBackgroundImage): React.CSSProperties {
     return {
         backgroundImage: `url("${image.url}")`,
@@ -63,7 +61,6 @@ function backgroundImageStyle(image: EmailBackgroundImage): React.CSSProperties 
     }
 }
 
-/** A saved document as the editor holds it, with every attribute filled in. Null when there is none it can hold. */
 function normalizedDoc(schema: Schema, doc: JSONContent | undefined): JSONContent | null {
     try {
         return doc ? schema.nodeFromJSON(safeEmailDoc(doc)).toJSON() : null
@@ -72,7 +69,6 @@ function normalizedDoc(schema: Schema, doc: JSONContent | undefined): JSONConten
     }
 }
 
-/** The new email editor, for hosts that use `emailTemplaterLogic`. */
 export function EmailDocumentEditor(): JSX.Element {
     const templaterLogic = useMountedLogic(emailTemplaterLogic)
     const {
@@ -88,7 +84,6 @@ export function EmailDocumentEditor(): JSX.Element {
     const { setEmailEditorRef, onEmailEditorReady, flushPendingDesignEdit } = useActions(emailTemplaterLogic)
     const { currentProjectId } = useValues(teamLogic)
     const [mode, setMode] = useState<Mode>('edit')
-    // Held here so the pick survives switching between editing and previewing.
     const [previewPerson, setPreviewPerson] = useState<PreviewPerson | null>(null)
     const [panelOpen, setPanelOpen] = useState(true)
     const [imagePicker, setImagePicker] = useState<((image: PickedEmailImage) => void) | null>(null)
@@ -209,22 +204,17 @@ export function EmailDocumentEditor(): JSX.Element {
                 },
             }),
         ],
-        // The extension list is fixed for the editor's life. Live values reach it through the refs above.
         // eslint-disable-next-line react-hooks/exhaustive-deps
         []
     )
 
-    // useEditor re-applies its options when any of them is a new object, which would mean a view update per render.
     const [initialDoc] = useState(documentEditorInitialDoc)
     const editorProps = useMemo<EditorOptions['editorProps']>(
         () => ({
             attributes: { 'data-attr': 'email-editor-canvas', 'aria-label': 'Email content', spellcheck: 'true' },
-            // The canvas scrolls on its own, so keep the line being typed clear of its edges.
             scrollThreshold: 48,
             scrollMargin: 48,
             handleDOMEvents: {
-                // Browsers empty the label's span when dictation, autocomplete or an IME replaces all of its text,
-                // and the editor then reads that back as a deletion.
                 beforeinput: (view, event) => {
                     const { data, inputType } = event as InputEvent
                     const { selection } = view.state
@@ -256,7 +246,6 @@ export function EmailDocumentEditor(): JSX.Element {
             handlePaste: (_view, event) => {
                 const hasHtml = !!event.clipboardData?.getData('text/html')
                 const file = firstImageFile(event.clipboardData?.files)
-                // Word and Docs also put a picture of the copied text on the clipboard, so html wins when both exist.
                 if (file && !hasHtml) {
                     void uploadRef.current(file)
                     return true
@@ -284,7 +273,6 @@ export function EmailDocumentEditor(): JSX.Element {
     })
     const editorRef = useRef(editor)
     editorRef.current = editor
-    // ProseMirror selects a leading image on load, which shouldn't look selected before anyone has touched the email.
     const [touched, setTouched] = useState(false)
     useEffect(() => {
         const onFocus = (): void => setTouched(true)
@@ -324,12 +312,10 @@ export function EmailDocumentEditor(): JSX.Element {
             editor.off('blur', onBlur)
             editor.off('update', onFirstEdit)
             adapter.destroy()
-            // When the old editor takes over, its ref is attached before this cleanup runs.
             if (templaterLogic.isMounted() && templaterLogic.values.emailEditorRef?.editor === adapter) {
                 setEmailEditorRef(null)
             }
         }
-        // The adapter belongs to this editor instance, which lives as long as the component.
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [editor])
 
@@ -343,7 +329,6 @@ export function EmailDocumentEditor(): JSX.Element {
         return () => observer.disconnect()
     }, [])
 
-    // Preview unmounts the canvas.
     useLayoutEffect(() => {
         if (canvas) {
             canvas.scrollTop = canvasScrollTop.current
@@ -377,12 +362,10 @@ export function EmailDocumentEditor(): JSX.Element {
             openLinkEditor: () => setLinkEditorRequest((request) => request + 1),
             sentAsWritten,
         }),
-        // pickImage only sets state, so it stays valid between renders.
         // eslint-disable-next-line react-hooks/exhaustive-deps
         [variableContext, variableOptions, sentAsWritten]
     )
 
-    // A modal that only saves on Save holds its edits in the canvas, so its stored html is behind what it would save.
     const commitsLive = logicProps.liveChanges || logicProps.layout === 'inline'
 
     return (
@@ -392,11 +375,9 @@ export function EmailDocumentEditor(): JSX.Element {
                 className="flex flex-col flex-1 min-h-0 min-w-0"
                 data-attr="email-document-editor"
                 onSubmit={(event) => {
-                    // The hosts wrap this in their own form, and nothing in here should submit it.
                     event.preventDefault()
                     event.stopPropagation()
                 }}
-                // Read before the editor handles the key, because closing the menu removes it from the page.
                 onKeyDownCapture={(event) => {
                     suggestionsOpenRef.current =
                         event.key === 'Escape' && !!document.querySelector('[data-attr=email-editor-suggestions]')
@@ -406,7 +387,6 @@ export function EmailDocumentEditor(): JSX.Element {
                     if (event.key === 'Enter' && target.tagName === 'INPUT') {
                         event.preventDefault()
                     }
-                    // The fullscreen editor closes on Escape at the window. An open menu or dialog takes it first.
                     if (
                         event.key === 'Escape' &&
                         (suggestionsOpenRef.current || target.closest?.('.ReactModal__Overlay, .Popover'))
@@ -455,7 +435,6 @@ export function EmailDocumentEditor(): JSX.Element {
                         <EmailOwnPlainTextNotice editor={editor} />
                     ) : null}
                     <EmailEditorSwitch.ConvertedNotice />
-                    {/* The editor stays mounted behind the Plain text tab, where the prompt would count as shown */}
                     {activeContentTab === 'visual' ? <EmailEditorFeedback /> : null}
                     <EmailEditorSwitch.UseOldButton />
                     {mode === 'edit' ? (
@@ -509,7 +488,6 @@ export function EmailDocumentEditor(): JSX.Element {
                             <div
                                 className="EmailDocumentEditor__body mx-auto"
                                 style={{
-                                    // Html sent as written lays out in the width it gets, so it takes the room there is.
                                     maxWidth: sentAsWritten ? undefined : page.bodyWidth,
                                     padding: page.padding || undefined,
                                     marginLeft: page.align === 'left' ? 0 : undefined,
@@ -544,7 +522,6 @@ export function EmailDocumentEditor(): JSX.Element {
                                     }
                                 >
                                     <style>{`.EmailDocumentCanvas .ProseMirror h1{font-size:${page.h1Size}px}.EmailDocumentCanvas .ProseMirror h2{font-size:${page.h2Size}px}.EmailDocumentCanvas .ProseMirror h3{font-size:${page.h3Size}px}`}</style>
-                                    {/* Only Google Fonts loads in the app page. The email itself can use any stylesheet. */}
                                     {emailFontUrls(doc)
                                         .filter((url) => url.startsWith('https://fonts.googleapis.com/'))
                                         .map((url) => (

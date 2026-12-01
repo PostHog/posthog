@@ -17,7 +17,6 @@ export const MESSAGING_NAV_TAB_KEYS = [
 ] as const
 export type MessagingNavTabKey = (typeof MESSAGING_NAV_TAB_KEYS)[number]
 
-/** The tabs that configure sending, grouped under one "Messaging" tab. */
 export const MESSAGING_SETUP_TAB_KEYS = ['channels', 'opt-outs', 'suppression', 'reputation', 'settings'] as const
 export type MessagingSetupTabKey = (typeof MESSAGING_SETUP_TAB_KEYS)[number]
 

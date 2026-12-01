@@ -7,7 +7,6 @@ export interface TeamUtmDefaults {
     params: UtmTagValues
 }
 
-/** Drops empty values and trims the rest, the same way the team API stores them. */
 export function cleanUtmParams(params: UtmTagValues | null | undefined): UtmTagValues {
     const cleaned: UtmTagValues = {}
     for (const key of UTM_TAG_KEYS) {
@@ -35,11 +34,6 @@ export function newEmailUtmConfig(defaults: TeamUtmDefaults): {
     }
 }
 
-/**
- * Which keys still follow the team default after an edit. A key someone changed stops following it,
- * so applying new team defaults later leaves that value alone. Steps from before team defaults have
- * no list, and all their keys count as following.
- */
 export function utmKeysFromDefaultAfterEdit(
     fromDefault: UtmTagKey[] | undefined,
     previous: UtmTagValues,
@@ -54,7 +48,6 @@ export function matchesTeamUtmDefaults(params: UtmTagValues, defaults: TeamUtmDe
     return UTM_TAG_KEYS.every((key) => (cleaned[key] ?? '') === (defaults.params[key] ?? ''))
 }
 
-/** Which keys follow the team default after "Save as team default": those still holding the saved value. */
 export function utmKeysFollowingSavedDefault(current: UtmTagValues, saved: UtmTagValues): UtmTagKey[] {
     const cleanedCurrent = cleanUtmParams(current)
     const cleanedSaved = cleanUtmParams(saved)

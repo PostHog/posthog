@@ -1,10 +1,7 @@
 import { dayjs } from 'lib/dayjs'
 
-// A rate under this many observations is noise. Mirrors MIN_EVIDENCE_SAMPLE in
-// products/workflows/backend/metrics.py.
 export const MIN_EVIDENCE_SAMPLE = 20
 
-// Mirrors EVIDENCE_UNITS in products/workflows/backend/presentation/views/hog_flow.py.
 export type EvidenceUnit = 'rate' | 'count'
 
 export const CONVERSION_METRIC = 'conversion_by_start'
@@ -30,8 +27,6 @@ export function readUnit(value: unknown): EvidenceUnit | null {
     return value === 'rate' || value === 'count' ? value : null
 }
 
-// The producer says what the number is. The unit is never guessed from the value's range, where
-// a count of 1 would read as 100%.
 export function formatValue(value: unknown, unit: EvidenceUnit | null): string | null {
     if (typeof value !== 'number') {
         return null
@@ -46,7 +41,6 @@ export interface MeasuredReading {
     below_minimum_sample: boolean
 }
 
-/** PostHog's own read of the step at `base_version`, stored by the server when the suggestion was filed. */
 export interface MeasuredEvidence {
     version: number
     window: string
@@ -80,7 +74,6 @@ export function describeWindow(window: string): string {
     return `the last ${match[1]} ${unit}${match[1] === '1' ? '' : 's'}`
 }
 
-// Half a point: the producer reads the same series moments earlier.
 const RATE_TOLERANCE = 0.005
 
 export function evidenceDisagrees(evidence: Record<string, unknown>, measured: MeasuredEvidence): boolean {

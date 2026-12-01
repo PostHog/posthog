@@ -24,7 +24,6 @@ import type {
     WorkflowEmailSendingRatesApi,
 } from 'products/workflows/frontend/generated/api.schemas'
 
-// The first line of every tier increase ticket. Support searches tickets on this exact text, so keep it stable.
 const SENDING_TIER_INCREASE_TICKET_MARKER = 'Email sending tier increase request'
 
 const SENDING_TIER_INCREASE_PROMPT = [
@@ -159,8 +158,6 @@ export const workflowsReputationLogic = kea<workflowsReputationLogicType>([
         actions: [supportLogic, ['openSupportForm']],
     })),
     actions({
-        // Declared here (as well as auto-created by the loader) so kea-typegen sees a payload-less
-        // action; without this, TS types the first loader arg as required and callers fail typecheck.
         loadReputation: true,
         setSearch: (search: string) => ({ search }),
         requestSendingTierIncrease: (allowance: EmailSendingAllowanceApi) => ({ allowance }),
@@ -186,15 +183,13 @@ export const workflowsReputationLogic = kea<workflowsReputationLogicType>([
                         String(values.currentProjectId),
                         search ? { search } : undefined
                     )
-                    breakpoint() // a newer load superseded this one; discard the stale response
+                    breakpoint()
                     return response
                 },
             },
         ],
     })),
     listeners(({ actions, values }) => ({
-        // Search filters server-side (the response is capped to the worst 50 workflows), so each
-        // keystroke needs a reload — debounced via the loader's own breakpoint on rapid typing.
         setSearch: async (_, breakpoint) => {
             await breakpoint(250)
             actions.loadReputation()
@@ -206,7 +201,6 @@ export const workflowsReputationLogic = kea<workflowsReputationLogicType>([
                 emails_sent_last_day: allowance.emails_sent_last_day,
                 emails_per_day: allowance.emails_per_day,
             })
-            // Without isEmailFormOpen the support side panel shows the ticket list and drops the draft
             actions.openSupportForm({
                 kind: 'support',
                 isEmailFormOpen: true,
@@ -216,7 +210,6 @@ export const workflowsReputationLogic = kea<workflowsReputationLogicType>([
         },
     })),
     selectors({
-        // A free plan past its first 3 months would not get a higher tier, so it is not invited to ask
         canRequestSendingTierIncrease: [
             (s) => [s.featureFlags, s.billing, s.isCurrentOrganizationNew],
             (featureFlags: FeatureFlagsSet, billing: BillingType | null, isCurrentOrganizationNew: boolean): boolean =>

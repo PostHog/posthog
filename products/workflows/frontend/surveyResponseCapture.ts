@@ -12,15 +12,12 @@ export interface SurveyAnswer {
 
 export interface SurveyResponseCapture {
     surveyId: string
-    /** The same id on two captures makes them one response in the survey results. */
     submissionId: string
     completed: boolean
     answers: SurveyAnswer[]
-    /** Distinguishes responses when several surfaces report to one survey. */
     surface: string
 }
 
-/** Records answers to an `api`-type survey, which has no SDK form to capture them. */
 export function captureSurveyResponse({
     surveyId,
     submissionId,

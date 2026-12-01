@@ -8,8 +8,6 @@ import { workflowProposalsLogic } from './workflowProposalsLogic'
 export function WorkflowSuggestionsTabLabel({ id }: { id: string }): JSX.Element {
     const { pendingProposals, optimizationEnabled } = useValues(workflowProposalsLogic({ id }))
     const { workflow } = useValues(workflowLogic({ id }))
-    // Archiving leaves the opt-in row enabled, and nothing is watched any more, so the row alone
-    // would keep saying "On" for a workflow that cannot produce a suggestion.
     const watching = optimizationEnabled && workflow?.status === 'active'
 
     return (

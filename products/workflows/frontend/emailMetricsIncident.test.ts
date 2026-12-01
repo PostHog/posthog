@@ -2,7 +2,6 @@ import { Dayjs, dayjs } from 'lib/dayjs'
 
 import { overlapsEmailMetricsIncident } from './emailMetricsIncident'
 
-// Asia/Kolkata is UTC+05:30, so the affected hourly buckets (10:00-12:00 UTC) are 15:30-17:30 local time.
 const local = (time: string): Dayjs => dayjs.tz(time, 'Asia/Kolkata')
 
 describe('overlapsEmailMetricsIncident', () => {

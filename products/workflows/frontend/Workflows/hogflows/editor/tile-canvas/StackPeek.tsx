@@ -12,7 +12,6 @@ import type { PathGroup } from './tileCanvasModel'
 import { reachedAfterTriggerText } from './timeFromTrigger'
 import { useKeepInView } from './useKeepInView'
 
-/** A closed peek renders no mini flow, so a stack of hidden steps costs nothing until someone looks inside. */
 function useHasOpened(open: boolean): boolean {
     const [hasOpened, setHasOpened] = useState(open)
     useEffect(() => {

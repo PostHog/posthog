@@ -121,9 +121,6 @@ describe('HogFlowActionSchema', () => {
         expect(result).toMatchObject(action)
     })
 
-    // A cleared HogFlowDuration input emits just the unit (e.g. "d") and clobbering that with a
-    // permissive schema lets users activate a wait step with no real timeout, so the workflow could
-    // wait indefinitely. These cases lock in that only real durations pass.
     const delayAction = (delay_duration: string): Record<string, unknown> => ({
         id: 'delay_node',
         name: 'Delay',
@@ -165,8 +162,6 @@ describe('HogFlowActionSchema', () => {
         expect(HogFlowActionSchema.safeParse(delayAction(duration)).success).toBe(valid)
     })
 
-    // The API takes exactly one of the two delay modes. A config the editor calls valid but the API
-    // rejects saves as a draft and then fails to activate, pointing at nothing visible on screen.
     const delayConfigAction = (config: Record<string, unknown>): Record<string, unknown> => ({
         id: 'delay_node',
         name: 'Delay',
@@ -206,9 +201,6 @@ describe('HogFlowActionSchema', () => {
         expect(HogFlowActionSchema.safeParse(waitAction(duration)).success).toBe(valid)
     })
 
-    // The message the user sees depends on which rule failed, and the order matters: an empty field must
-    // read "Please enter a duration", not the technical format/min messages. delay_duration and
-    // max_wait_duration share DURATION_STRING, so testing one covers both.
     it.each([
         ['', 'Please enter a duration'],
         ['m', 'Please enter a duration'],

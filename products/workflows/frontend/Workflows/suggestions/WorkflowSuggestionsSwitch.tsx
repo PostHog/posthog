@@ -23,13 +23,10 @@ export function WorkflowSuggestionsSwitch({ id }: { id: string }): JSX.Element {
             userAccessLevel={workflowUserAccessLevel ?? undefined}
         >
             {({ disabledReason }) => {
-                // A failed read leaves the switch showing a default, so acting on it would write from a state
-                // nobody read. The panel toggle refuses the same way.
                 const unreadableReason = optimizationUnreadable
                     ? 'Could not read whether suggestions are on for this workflow. Reload the page to try again.'
                     : undefined
                 const reason = disabledReason ?? turnOnDisabledReason ?? unreadableReason
-                // LemonSwitch's own tooltip covers only the knob, so the reason wraps the whole control.
                 return (
                     <Tooltip title={reason}>
                         <div className="flex items-center">

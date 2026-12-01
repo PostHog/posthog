@@ -144,7 +144,6 @@ function dayLabel(at: string): string {
     return dayjs(at).format('MMM D')
 }
 
-/** Flattens the groups into one list, with a date row wherever the list crosses into another day. */
 function buildRailItems(
     before: ActivityGroup[],
     after: ActivityGroup[],

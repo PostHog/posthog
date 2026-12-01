@@ -46,11 +46,6 @@ export type workflowNameLogicType = MakeLogicType<
     workflowNameLogicMeta
 >
 
-/**
- * Resolves one workflow by id, for places that need its current name without owning a list.
- * Keyed by id, so several rows citing the same workflow share a single request, and reading it
- * can't be perturbed by the filters or pagination of the workflows list scene.
- */
 export const workflowNameLogic = kea<workflowNameLogicType>([
     props({} as WorkflowNameLogicProps),
     key((props) => props.id),
@@ -63,7 +58,6 @@ export const workflowNameLogic = kea<workflowNameLogicType>([
                     try {
                         return await api.hogFlows.getHogFlow(props.id)
                     } catch {
-                        // Deleted, or not visible to this user. Callers fall back to a generic label.
                         return null
                     }
                 },

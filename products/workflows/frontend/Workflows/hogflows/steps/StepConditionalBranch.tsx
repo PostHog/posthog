@@ -27,7 +27,6 @@ function ConditionAudienceEstimate({
     filters: ConditionFilters
 }): JSX.Element | null {
     const properties = filters?.properties
-    // Counting persons, not sends, so this deliberately skips the email dedup the batch trigger applies.
     const { blastRadius, blastRadiusLoading, blastRadiusError } = useValues(
         batchTriggerLogic({
             id: `${actionId}-condition-${index}`,
@@ -39,7 +38,6 @@ function ConditionAudienceEstimate({
         return <Spinner className="text-xs" />
     }
 
-    // A failed estimate is not worth interrupting the person over: the condition itself is still valid.
     if (blastRadiusError || !blastRadius) {
         return null
     }
@@ -78,7 +76,6 @@ export function StepConditionalBranchConfiguration({
     const setConditions = (
         conditions: Extract<HogFlowAction, { type: 'conditional_branch' }>['config']['conditions']
     ): void => {
-        // For condition modifiers we need to setup the branches as well
         setWorkflowAction(action.id, {
             ...action,
             config: { ...action.config, conditions },
@@ -125,7 +122,6 @@ export function StepConditionalBranchConfiguration({
     const removeCondition = (index: number): void => {
         setSelectedBranch(null)
         setConditions(conditions.filter((_, i) => i !== index))
-        // Branch edges come first as they are sorted to show on the left
         setWorkflowActionEdges(action.id, [...removeBranchEdge(branchEdges, index), ...nonBranchEdges])
     }
 

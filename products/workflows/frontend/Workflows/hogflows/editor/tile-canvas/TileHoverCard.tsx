@@ -21,8 +21,6 @@ const MIN_WIDTH = 440
 const KIND_LABEL_ROOM = 72
 const NAME_ROW_HEIGHT = 26
 export const HOVER_CARD_CLOSE_MS = 200
-// The border snaps to whole device pixels but the card's edge can fall between them, so a clip on the
-// edge itself can shave the bottom border off. Clipping just outside the card keeps the whole border.
 const OPEN_CLIP = 'inset(-2px round 18px)'
 const PREVIEWS_THAT_SHOW_SETTINGS = new Set<StepPresentationKind>([
     'slack',
@@ -37,7 +35,6 @@ const PREVIEWS_THAT_SHOW_SETTINGS = new Set<StepPresentationKind>([
     'window',
 ])
 
-/** The card starts clipped to the tile's own box, so the icon and caption stay put as it opens around them. */
 export function TileHoverCard({
     open,
     action,
@@ -100,7 +97,6 @@ export function TileHoverCard({
                     transitionDelay: open ? '90ms' : '0ms',
                 }}
             >
-                {/* Each part returns null when it has nothing to show, so empty:hidden drops the section and its divider. */}
                 <div className="flex flex-col gap-2.5 border-t py-3 empty:hidden">
                     {showPreview && <StepPreview action={action} tile={tile} />}
                     {(!showPreview || !PREVIEWS_THAT_SHOW_SETTINGS.has(kind)) && <StepFieldList facts={tile.facts} />}

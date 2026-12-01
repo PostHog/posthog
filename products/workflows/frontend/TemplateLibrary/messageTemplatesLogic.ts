@@ -214,10 +214,8 @@ export type messageTemplatesLogicType = MakeLogicType<
 >
 
 export const TEMPLATES_PAGE_SIZE = 50
-// The list API rejects a longer search. Template names are no longer, so a pasted name still matches.
 export const TEMPLATE_SEARCH_MAX_LENGTH = 400
 
-// The server counts characters by code point, and a cut through an emoji would leave half a pair that cannot be encoded.
 export function cutTemplateSearch(search: string): string {
     return Array.from(search).slice(0, TEMPLATE_SEARCH_MAX_LENGTH).join('')
 }
@@ -278,7 +276,6 @@ export const messageTemplatesLogic = kea<messageTemplatesLogicType>([
                 loadTemplates: () => false,
             },
         ],
-        // The filters the shown list came from, so a filter change stops paging until its first page lands.
         loadedListParams: [
             null as MessagingTemplatesListParams | null,
             {
@@ -291,12 +288,10 @@ export const messageTemplatesLogic = kea<messageTemplatesLogicType>([
             false,
             { loadTemplates: () => false, loadTemplatesFailure: () => true, templatesPageLoaded: () => false },
         ],
-        // A failed count shows the guide's template step as not done, rather than hiding the whole guide.
         templateCount: [
             null as number | null,
             {
                 loadTemplateCountFailure: (state) => state ?? 0,
-                // An unfiltered page counts every template, so it stands in for a count that failed or has not landed.
                 templatesPageLoaded: (state, { listParams, count }) =>
                     !state && !isFiltered(listParams) ? (count ?? state) : state,
             },
@@ -317,12 +312,10 @@ export const messageTemplatesLogic = kea<messageTemplatesLogicType>([
                 loadTemplates: async (_: void, breakpoint) => {
                     const { listParams } = values
                     let page
-                    // Counted here because another loader's success clears the shared loading flag mid-request.
                     cache.firstPagesInFlight = (cache.firstPagesInFlight ?? 0) + 1
                     try {
                         page = await api.messaging.getTemplates(listParams)
                     } catch (error) {
-                        // A failure for outdated filters must not offer a retry over the current list.
                         breakpoint()
                         throw error
                     } finally {
@@ -330,7 +323,6 @@ export const messageTemplatesLogic = kea<messageTemplatesLogicType>([
                     }
                     breakpoint()
                     actions.templatesPageLoaded(listParams, !!page.next, page.count)
-                    // A page read before a delete landed still holds the deleted template.
                     const deleted: Set<string> = cache.deletedTemplateIds ?? new Set()
                     return page.results.filter((t: MessageTemplate) => !deleted.has(t.id))
                 },
@@ -430,7 +422,6 @@ export const messageTemplatesLogic = kea<messageTemplatesLogicType>([
             (s) => [s.listParams],
             (listParams: MessagingTemplatesListParams): boolean => isFiltered(listParams),
         ],
-        // Paging stays off after a failed reload, so the list offers a first-page retry instead.
         canRetryTemplates: [
             (s) => [s.templatesReloadFailed, s.templatesLoading],
             (templatesReloadFailed: boolean, templatesLoading: boolean): boolean =>
@@ -455,18 +446,14 @@ export const messageTemplatesLogic = kea<messageTemplatesLogicType>([
         setTagsFilter: () => actions.loadTemplates(),
         setTransactionalOnly: () => actions.loadTemplates(),
         templateTagsSaved: () => {
-            // A tag edit can move a template out of a tag or search filter, and only the server knows.
-            // A first page already in flight was read before the edit and would show the old tags.
             if (values.hasActiveFilters || cache.firstPagesInFlight > 0) {
                 actions.listInvalidated()
             }
         },
-        // Only the server knows whether a new template matches the filters and where it falls in the order.
         templatesAdded: () => {
             actions.loadTemplateCount()
             actions.listInvalidated()
         },
-        // A create's own success clears the loading flag before this reload lands, so paging waits on the reload.
         listInvalidated: () => actions.loadTemplates(),
         loadTemplates: () => {
             cache.loadMoreRequest = (cache.loadMoreRequest ?? 0) + 1
@@ -483,7 +470,6 @@ export const messageTemplatesLogic = kea<messageTemplatesLogicType>([
                 if (cache.loadMoreRequest !== request) {
                     return
                 }
-                // A reload or an edit that replaced the list leaves this page at the wrong offset.
                 if (templates === values.templates && listParams === values.listParams) {
                     actions.loadMoreTemplatesSuccess([...templates, ...page.results], !!page.next)
                 } else {
@@ -503,8 +489,6 @@ export const messageTemplatesLogic = kea<messageTemplatesLogicType>([
     }),
 ])
 
-// A plain function rather than a listener, because the caller awaits it to keep its editor open on
-// a rejection, and a kea listener that rethrows raises an unhandled rejection on the way out.
 export async function saveTemplateTags(template: MessageTemplate, tags: string[]): Promise<void> {
     const updated = await api.messaging.updateTemplate(template.id, { tags })
     messageTemplatesLogic.findMounted()?.actions.templateTagsSaved(updated)

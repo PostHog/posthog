@@ -29,7 +29,6 @@ export function SenderStep(): JSX.Element {
         }
     }
 
-    // A new sender swaps the empty state for the picker, so the setup sits outside both to stay open.
     return (
         <>
             <SenderStepContent onAddSender={() => setSenderSetupOpen(true)} />
@@ -46,7 +45,6 @@ function SenderStepContent({ onAddSender }: { onAddSender: () => void }): JSX.El
     const { integrations, integrationsLoading } = useValues(integrationsLogic)
     const { loadIntegrations } = useActions(integrationsLogic)
 
-    // A failed load clears the loading flag, and falls through to the retry below.
     if (integrations === null && integrationsLoading) {
         return <Spinner className="text-lg" />
     }
@@ -67,7 +65,6 @@ function SenderStepContent({ onAddSender }: { onAddSender: () => void }): JSX.El
                         >
                             Set up a sending domain
                         </LemonButton>
-                        {/* Verification can finish after the setup closes, so this picks up the sender then. */}
                         <LemonButton
                             type="secondary"
                             onClick={loadIntegrations}

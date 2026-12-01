@@ -461,7 +461,6 @@ describe('hogFlowEditorLogic', () => {
                 post: {
                     '/api/projects/:team_id/hog_flows/': async ({ request }) => {
                         const body = (await request.json()) as Partial<HogFlow>
-                        // The sandbox validator compiles a step without templating as Hog, which rejects Liquid tags.
                         const rejected = body.actions?.some((action) => {
                             const email = (action.config as any).inputs?.email
                             return (
@@ -529,10 +528,6 @@ describe('hogFlowEditorLogic', () => {
     })
 
     describe('graph identity across rebuilds', () => {
-        // Auto-save round-trips rebuild the graph from the workflow; without id-based
-        // reconciliation every node and edge object is recreated each time and every ReactFlow
-        // subtree re-renders, the detached-DOM churn this exists to prevent. Fixed timestamps so
-        // two calls produce deep-equal flows.
         const makeFlow = (branchName: string = 'Branch'): HogFlow => ({
             id: 'test-flow',
             team_id: 1,
@@ -578,16 +573,11 @@ describe('hogFlowEditorLogic', () => {
             created_at: '2026-01-01T00:00:00Z',
         })
 
-        // Each rebuild finishes by dispatching setNodesRaw from the async layout listener, and
-        // kea-test-utils consumes matched actions in order, so awaiting one setNodesRaw per
-        // rebuild is the deterministic "layout finished" signal.
         const applyFlow = async (flow: HogFlow): Promise<void> => {
             await expectLogic(logic, () => logic.actions.resetFlowFromHogFlow(flow)).toDispatchActions(['setNodesRaw'])
         }
 
         beforeEach(async () => {
-            // Let the mount-time subscription rebuild (from workflowLogic's template flow) land
-            // first so it can't clobber the flows the tests apply.
             await expectLogic(logic).toDispatchActions(['setNodesRaw'])
         })
 
@@ -597,11 +587,8 @@ describe('hogFlowEditorLogic', () => {
             const initialEdges = logic.values.edges
             expect(initialNodes.length).toBeGreaterThan(0)
 
-            // Freshly constructed but deep-equal, as an auto-save round-trip would deliver.
             await applyFlow(makeFlow())
 
-            // Array identity, not just item identity: ReactFlow diffs its nodes/edges props by
-            // reference, so a fresh array wrapper per rebuild re-syncs its store every render.
             expect(logic.values.nodes).toBe(initialNodes)
             expect(logic.values.edges).toBe(initialEdges)
         })

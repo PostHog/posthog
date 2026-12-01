@@ -53,7 +53,6 @@ const codeEmail = (id: string, key: string, tags: string[]): CodeEmailApi => ({
     user_access_level: 'editor',
 })
 
-// The code email endpoints are scoped by team, so the mocks below answer only under the team's id.
 const TEAM_ID = 42
 const PROJECT_ID = 7
 const CODE_EMAILS = `/api/projects/${TEAM_ID}/transactional_code_emails/`

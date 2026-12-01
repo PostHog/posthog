@@ -111,8 +111,6 @@ export const broadcastPreviewLogic = kea<broadcastPreviewLogicType>([
             (email: BroadcastEmailValue, previewPerson: PreviewPerson | null): string =>
                 renderEmailPreview(email.html, previewPerson),
         ],
-        // The worker renders liquid in every string of the email input, `text` included, so a
-        // text-only broadcast has to preview through the same renderer as the html one.
         previewText: [
             (s) => [s.email, s.previewPerson],
             (email: BroadcastEmailValue, previewPerson: PreviewPerson | null): string =>
@@ -135,8 +133,6 @@ export const broadcastPreviewLogic = kea<broadcastPreviewLogicType>([
         ],
     }),
 
-    // Reload on the value rather than on the edit action, so resuming a saved draft loads against
-    // the audience it hydrates with instead of the empty one the logic mounted on.
     subscriptions(({ actions }) => ({
         audienceProperties: (audienceProperties: AnyPropertyFilter[]) => {
             actions.setAudience(toActorsQueryProperties(audienceProperties))

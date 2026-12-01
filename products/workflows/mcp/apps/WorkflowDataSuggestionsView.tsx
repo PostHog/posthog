@@ -67,7 +67,6 @@ export function WorkflowDataSuggestionsView({
                 <SuggestionCard
                     key={suggestion.id}
                     suggestion={suggestion}
-                    // The top-ranked suggestion is the one primary action, like on the Workflows empty state.
                     primary={index === 0}
                     build={builds[suggestion.id]}
                     disabled={building && builds[suggestion.id]?.status !== 'building'}

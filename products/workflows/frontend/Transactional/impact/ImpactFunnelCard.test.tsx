@@ -22,7 +22,6 @@ import { ImpactFunnelCard } from './ImpactFunnelCard'
 
 const { ToastContainer } = jest.requireActual('react-toastify')
 
-// react-virtualized renders no rows without real DOM measurements.
 jest.mock('lib/components/AutoSizer', () => ({
     AutoSizer: ({ renderProp }: { renderProp: (size: { height: number; width: number }) => React.ReactNode }) =>
         renderProp({ height: 400, width: 400 }),

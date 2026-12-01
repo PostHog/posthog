@@ -14,8 +14,6 @@ export interface AdventFlowEdgesProps {
 
 const PILL_CLEARANCE = 10
 
-// A centred pill may use the run on both sides of its centre, so it never reaches the arrow into the next door.
-// On a vertical run, the pill sits beside its lane and needs no cap.
 function pillWidthOf(edge: AdventFlowEdge): number | undefined {
     const [from, to] = edge.points.slice(-2)
     if (!edge.labelAt || from.y !== to.y) {

@@ -37,7 +37,6 @@ function CohortMembers({ cohort }: { cohort: AudienceCohort }): JSX.Element {
     return <span className="text-secondary">{people}</span>
 }
 
-/** The cohorts in a broadcast's audience, each with its size and a link to the full cohort. */
 export function BroadcastAudienceCohorts(): JSX.Element | null {
     const { props } = useMountedLogic(broadcastWizardLogic)
     const { includedCohortIds, audienceCohorts } = useValues(broadcastAudienceCohortsLogic(props))

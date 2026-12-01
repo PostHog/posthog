@@ -11,8 +11,6 @@ import { CohortMembershipEventPicker } from './CohortMembershipEventPicker'
 import { HogFlowDuration, MAX_CONVERSION_WINDOW_FOR_DURATION_UNIT } from './HogFlowDuration'
 import { HogFlowEventEntriesFilters } from './HogFlowEventEntriesFilters'
 
-// Structural shape of a workflow conversion goal, compatible with both the frontend HogFlow
-// type and the generated HogFlowConversionApi type.
 export interface ConversionGoalValue {
     window?: string | null
     filters?: any
@@ -23,7 +21,6 @@ export interface ConversionGoalValue {
 export interface ConversionGoalEditorProps {
     conversion: ConversionGoalValue | null | undefined
     onChange: (conversion: ConversionGoalValue) => void
-    /** Unique key for the filter pickers, so multiple editors on one page don't share state. */
     pageKey: string
 }
 
@@ -101,8 +98,6 @@ export function ConversionGoalEditor({ conversion, onChange, pageKey }: Conversi
                 <HogFlowDuration
                     value={conversionWindow}
                     onChange={(next) => {
-                        // A cleared amount arrives as a bare unit such as "d", so omitting window
-                        // restores the default instead of failing the save.
                         const { window, ...rest } = conversion ?? {}
                         onChange(/\d/.test(next) ? { ...rest, window: next } : rest)
                     }}

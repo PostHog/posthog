@@ -17,7 +17,6 @@ function recordCrossSell(to: ProductKey, intentContext: ProductIntentContext): v
     )
 }
 
-// Spread onto a `Link` or a `LemonButton` with `to`. Its `onClick` skips Cmd/Ctrl-clicks and never sees a middle click.
 export function crossSellLinkProps(to: ProductKey, intentContext: ProductIntentContext): CrossSellLinkProps {
     return {
         onClickCapture: () => recordCrossSell(to, intentContext),

@@ -61,7 +61,6 @@ export const workflowImportNotesLogic = kea<workflowImportNotesLogicType>([
             null as WorkflowImportRecordApi | null,
             {
                 loadImportRecord: async () => {
-                    // The endpoint answers with no content for a workflow that was not imported.
                     const record = await workflowImportsForWorkflowRetrieve(String(ApiConfig.getCurrentTeamId()), {
                         hog_flow_id: props.id,
                     })

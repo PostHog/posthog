@@ -38,7 +38,6 @@ export type messageTemplateSceneLogicType = MakeLogicType<
 
 export const messageTemplateSceneLogic = kea<messageTemplateSceneLogicType>([
     props({} as MessageTemplateSceneLogicProps),
-    // Keyed like messageTemplateLogic, so the connection below follows the template on screen.
     key(({ id }) => id ?? 'new'),
     path((key) => ['products', 'workflows', 'frontend', 'messageTemplateSceneLogic', key]),
     connect((props: MessageTemplateSceneLogicProps) => ({
@@ -68,7 +67,6 @@ export const messageTemplateSceneLogic = kea<messageTemplateSceneLogicType>([
                                 },
                             ]
                           : []
-                // A transactional email is listed on the Transactional tab itself, so it skips the Templates crumb.
                 const libraryCrumb: Breadcrumb[] =
                     section === 'workflows'
                         ? isTransactional

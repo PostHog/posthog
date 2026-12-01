@@ -40,7 +40,6 @@ export function WorkflowTemplateChooser(props: WorkflowTemplateChooserProps): JS
     }
 
     const canDeleteTemplate = (template: HogFlowTemplate): boolean => {
-        // Global templates are managed in code and can't be deleted from the database
         return template.scope !== 'global'
     }
 

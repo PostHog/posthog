@@ -22,16 +22,12 @@ export interface WorkflowsDailyLimitsSettingsProps {
     perProjectField: LimitField
     defaultPerWorkflow: number
     defaultPerProject: number
-    /** What the limits count, in the plural, such as "tasks". */
     unit: string
-    /** Prefix for the inputs' ids and `data-attr`s. */
     attrPrefix: string
 }
 
-// Kept in step with the ceilings on TeamWorkflowsConfigSerializer, which reject anything higher.
 const SELF_SERVE_MULTIPLIER = 5
 
-// A cleared number input reports NaN, which must save as null to restore the default.
 function toInputValue(limit: number | null | undefined): number | null {
     return typeof limit === 'number' && Number.isFinite(limit) ? limit : null
 }
@@ -50,7 +46,6 @@ export function WorkflowsDailyLimitsSettings({
         sectionId: attrPrefix,
         message: `Leave without saving?\nThe ${unit} limits you entered will be discarded.`,
     })
-    // useActions alone does not mount a logic, and the guard arms on mount.
     useMountedLogic(unsavedGuard)
     const { setHasUnsavedChanges } = useActions(unsavedGuard)
     const restrictedReason = useRestrictedArea({
@@ -79,7 +74,6 @@ export function WorkflowsDailyLimitsSettings({
         if (limit < 0) {
             return 'A limit cannot be negative'
         }
-        // Support can set a value above the ceiling; leaving it untouched is not an error.
         if (limit > max && limit !== saved) {
             return `Contact support to go above ${max.toLocaleString()} ${unit} a day`
         }

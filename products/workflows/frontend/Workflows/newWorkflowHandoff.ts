@@ -7,10 +7,6 @@ import { hogFlowsList } from '../generated/api'
 // pinned: MCP tool name from products/workflows/mcp/tools.yaml
 const CREATE_WORKFLOW_TOOL = 'workflows-create'
 
-/**
- * Fallback for a completed create whose output carries no record: the draft is found by exact name, newest
- * `created_at` first. No name means no guess.
- */
 export async function findCreatedWorkflowId(name: unknown): Promise<string | null> {
     const search = typeof name === 'string' && name.trim() ? name.trim() : undefined
     if (!search) {
@@ -24,7 +20,6 @@ export async function findCreatedWorkflowId(name: unknown): Promise<string | nul
     return match?.id ?? null
 }
 
-/** A completed `workflows-create` opens the panel and routes to the draft. */
 export const NEW_WORKFLOW_HANDOFF: AiFirstHandoffLogicProps = {
     toolName: CREATE_WORKFLOW_TOOL,
     findCreatedId: (innerInput) => findCreatedWorkflowId(innerInput?.name),

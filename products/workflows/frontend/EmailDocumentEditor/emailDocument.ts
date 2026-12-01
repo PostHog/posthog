@@ -2,10 +2,6 @@ import type { JSONContent } from '@tiptap/core'
 
 export const EMAIL_DOCUMENT_VERSION = 1
 
-/**
- * Written only for a document with a section. An editor from before sections can't read one and would open an empty
- * email. It ignores this version and opens the stored html instead.
- */
 export const EMAIL_DOCUMENT_SECTION_VERSION = 2
 
 /** pinned: stored in saved designs, renaming orphans every document saved under the old key */
@@ -20,12 +16,10 @@ export interface EmailSides {
 
 export type EmailTextAlign = 'left' | 'center' | 'right'
 
-/** The per-block overrides. Anything left out falls back to the page style. */
 export interface EmailBlockStyle {
     color?: string
     backgroundColor?: string
     fontFamily?: string
-    /** The stylesheet a web font loads from. */
     fontUrl?: string
     fontSize?: number
     lineHeight?: number
@@ -36,7 +30,6 @@ export interface EmailBlockStyle {
     padding?: EmailSides
     borderRadius?: number
     borderWidth?: number
-    /** Button only: a border whose width differs by side, such as a thicker bottom edge. Replaces `borderWidth`. */
     borderSides?: EmailSides
     borderColor?: string
     width?: number
@@ -45,26 +38,15 @@ export interface EmailBlockStyle {
     linkUnderline?: boolean
     listIndent?: number
     listItemGap?: number
-    /** HTML blocks only: leave the text settings to the block's own markup. */
     inheritText?: boolean
-    /** Divider only: its thickness and length are styled separately from the block box. */
     lineWidth?: number
-    /** Button only: a percentage of the space it sits in. Left out, it fits its label. */
     buttonWidth?: number
-    /** Button only: the padding inside the button. */
     innerPaddingX?: number
     innerPaddingY?: number
-    /** Button only: its colors under the pointer, in email apps that show that. */
     hoverColor?: string
     hoverBackgroundColor?: string
-    /**
-     * Image only: the share of the space it fills, as a percentage, up to its width. Left out, a resized image keeps
-     * its share and one at full size fills the space.
-     */
     imageScale?: number
-    /** Columns only: they stay side by side on a phone instead of stacking. */
     noStack?: boolean
-    /** Settings that replace these on a phone, as the old editor's mobile settings do. */
     phone?: EmailPhoneStyle
 }
 
@@ -83,15 +65,12 @@ export type EmailPhoneStyle = Pick<
     | 'backgroundColor'
 >
 
-/** A Liquid condition around a block, as the old editor's display conditions write it. */
 export interface EmailCondition {
-    /** What people see on the block, such as "Paying customers". */
     label?: string
     before: string
     after: string
 }
 
-/** Who sees a block. Left out, everyone does. */
 export interface EmailVisibility {
     condition?: EmailCondition
     hideDesktop?: boolean
@@ -101,10 +80,8 @@ export interface EmailVisibility {
 export interface EmailBackgroundImage {
     url: string
     repeat?: boolean
-    /** `cover` fills the area, `contain` fits it, and anything else keeps the image's own size. */
     size?: 'cover' | 'contain' | 'auto'
     position?: string
-    /** Behind the whole page, rather than only behind the email's body. */
     fullWidth?: boolean
 }
 
@@ -119,15 +96,10 @@ export interface EmailPageStyle {
     bodyBorderWidth: number
     bodyBorderColor: string
     fontFamily: string
-    /** The stylesheet a web font loads from. */
     fontUrl: string
-    /** The hidden line that inboxes show after the subject. */
     previewText: string
-    /** A lone full HTML document normally goes out as written. This puts it in the email's body instead. */
     wrapFullHtml: boolean
-    /** A lone HTML block goes out as written even when it isn't a full document, as an email saved as raw html did. */
     htmlAsWritten: boolean
-    /** Set on converted emails: the old editor's page-wide styles, which custom HTML in the email may rely on. */
     oldEditorStyles: boolean
     textColor: string
     fontSize: number
@@ -145,7 +117,6 @@ export interface EmailPageStyle {
 
 const GOOGLE_FONTS = 'https://fonts.googleapis.com/css2?display=swap&family='
 
-/** Web fonts fall back to the listed sans-serif or serif in email apps that don't load them, such as Outlook and Gmail. */
 export const EMAIL_FONTS: { label: string; value: string; url?: string }[] = [
     { label: 'System', value: "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" },
     { label: 'Arial', value: 'Arial, Helvetica, sans-serif' },
@@ -173,7 +144,6 @@ export const EMAIL_FONTS: { label: string; value: string; url?: string }[] = [
     { label: 'Roboto', value: 'Roboto, Helvetica, Arial, sans-serif', url: `${GOOGLE_FONTS}Roboto:wght@400;500;700` },
     {
         label: 'Ubuntu',
-        // The value and url the old editor stores, so a converted email and a new pick share one option and one stylesheet.
         value: "'Ubuntu',Tahoma,Verdana,Segoe,sans-serif",
         url: 'https://fonts.googleapis.com/css?family=Ubuntu:300,400,500,700',
     },
@@ -184,15 +154,10 @@ function sameFont(a: string, b: string): boolean {
     return normalize(a) === normalize(b)
 }
 
-/** The stylesheet the font loads from, if it is a web font from the list. */
 export function fontUrlFor(value: string | null): string | undefined {
     return value ? EMAIL_FONTS.find((font) => sameFont(font.value, value))?.url : undefined
 }
 
-/**
- * The font list, plus the font this email already uses when it came from somewhere else.
- * A listed font the email writes differently keeps the email's own value, so it stays selected and isn't listed twice.
- */
 export function fontOptions(current: string | undefined): { label: string; value: string }[] {
     if (!current) {
         return EMAIL_FONTS
@@ -236,15 +201,12 @@ export const DEFAULT_EMAIL_PAGE_STYLE: EmailPageStyle = {
 
 export interface EmailDocument {
     version: number
-    /** A TipTap document whose `attrs.page` holds the partial page style, so a page change is undoable like any edit. */
     doc: JSONContent
-    /** The html it rendered when saved. Left out by documents saved before the design held the full old-editor email. */
     html?: string
 }
 
 const BACKGROUND_POSITION = /^[a-z0-9 .%-]+$/i
 
-/** A background image someone else may have written, with only what the email can safely use. */
 export function safeBackgroundImage(value: unknown): EmailBackgroundImage | null {
     if (!value || typeof value !== 'object') {
         return null
@@ -305,7 +267,6 @@ function pageValue(key: keyof EmailPageStyle, value: unknown): unknown {
     return value
 }
 
-/** The page style with defaults filled in. A saved value can come from any writer, and the canvas puts it into the app page. */
 export function resolvePageStyle(page: Partial<EmailPageStyle> | null | undefined): EmailPageStyle {
     const resolved = { ...DEFAULT_EMAIL_PAGE_STYLE } as Record<string, unknown>
     for (const key of Object.keys(DEFAULT_EMAIL_PAGE_STYLE) as (keyof EmailPageStyle)[]) {
@@ -320,7 +281,6 @@ export function emptyEmailDoc(): JSONContent {
     return { type: 'doc', attrs: { page: {} }, content: [{ type: 'paragraph' }] }
 }
 
-/** What a new template starts with, so people see a filled-in example like the old editor's. */
 export function starterEmailDoc(): JSONContent {
     return {
         type: 'doc',
@@ -340,7 +300,6 @@ function isEmptyParagraph(node: JSONContent): boolean {
     return node.type === 'paragraph' && !node.content?.length
 }
 
-/** True when there is nothing to send: a page style on its own is not content. */
 export function isEmailDocEmpty(doc: JSONContent): boolean {
     return (doc.content ?? []).every(isEmptyParagraph)
 }
@@ -349,7 +308,6 @@ export function hasSection(node: JSONContent): boolean {
     return node.type === 'emailSection' || (node.content ?? []).some(hasSection)
 }
 
-/** Every web font stylesheet the email needs, on the page or on a block. */
 export function emailFontUrls(doc: JSONContent): string[] {
     const urls = new Set<string>()
     const visit = (node: JSONContent): void => {
@@ -382,11 +340,6 @@ function wrappedHtmlOf(design: DesignLike): string | undefined {
     return typeof html === 'string' ? html : undefined
 }
 
-/**
- * The document a saved email can open with, or null when it has to stay on the old editor. The design also
- * carries the html the document rendered when it was saved, so anything that changed the email since then (the
- * old editor, the API, an agent) shows as a mismatch, and a stale document is never allowed to overwrite it.
- */
 export function emailDocumentFromValue(value: { html?: string | null; design?: DesignLike } | null | undefined): {
     document: EmailDocument | null
     stale: boolean
@@ -401,19 +354,16 @@ export function emailDocumentFromValue(value: { html?: string | null; design?: D
         return { document: null, stale: false }
     }
     const savedHtml = typeof candidate.html === 'string' ? candidate.html : wrappedHtmlOf(value?.design)
-    // Writing in the old editor's plain text tab clears the html. The document stays, as that editor's design does.
     if (value?.html && savedHtml !== value.html) {
         return { document: null, stale: true }
     }
     return { document: candidate as EmailDocument, stale: false }
 }
 
-/** Whether the document in a saved or exported design leaves the email's plain text as it is. */
 export function keepsOwnPlainText(design: DesignLike): boolean {
     return design?.[EMAIL_DOCUMENT_DESIGN_KEY]?.doc?.attrs?.ownPlainText === true
 }
 
-/** A brand new email has nothing the new editor could lose. */
 export function isBlankEmail(value: { html?: string | null; design?: DesignLike } | null | undefined): boolean {
     return !value?.html && !value?.design
 }

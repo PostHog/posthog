@@ -25,7 +25,6 @@ export function SendCalendarNewSendButton({ day }: { day: string }): JSX.Element
                 icon={<IconPlus />}
                 tooltip="Create a broadcast or workflow"
                 disabledReason={disabledReason}
-                // Hidden until the day is hovered, so the grid stays calm. Focus shows it for keyboard users.
                 className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
                 data-attr="send-calendar-new-send"
             />

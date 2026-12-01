@@ -4,7 +4,6 @@ import { LemonBadge } from '@posthog/lemon-ui'
 
 import { workflowsSetupGuideLogic } from './workflowsSetupGuideLogic'
 
-/** The "Messaging" tab label, with a dot while a person who chose messaging has setup steps open. */
 export function MessagingSetupTabLabel(): JSX.Element {
     const { showMessagingReminder } = useValues(workflowsSetupGuideLogic)
 

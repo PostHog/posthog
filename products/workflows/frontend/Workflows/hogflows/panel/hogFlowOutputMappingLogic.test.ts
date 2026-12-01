@@ -126,7 +126,6 @@ describe('hogFlowOutputMappingLogic', () => {
                 logic.actions.setTestError('some error')
                 logic.actions.setTestResultData({ some: 'data' })
 
-                // Set pendingPath by using 2+ mappings then selectPath
                 logic.actions.initMappings([
                     { key: 'a', result_path: 'x' },
                     { key: 'b', result_path: 'y' },
@@ -147,7 +146,6 @@ describe('hogFlowOutputMappingLogic', () => {
             it('initializes mappings from selectedNode when action has a single mapping', async () => {
                 const node = makeActionNode('action-1', { key: 'myVar', result_path: 'body.id' })
 
-                // Populate the editor's node list synchronously, then select the node
                 await expectLogic(editorLogic, () => {
                     editorLogic.actions.setNodesRaw([node])
                     editorLogic.actions.setSelectedNodeId('action-1')
@@ -216,9 +214,6 @@ describe('hogFlowOutputMappingLogic', () => {
         describe('persistMappings format (output_variable in workflow)', () => {
             const ACTION_ID = 'persist-format-action'
 
-            // persistMappings calls setWorkflowAction; we capture the output_variable from the
-            // dispatched action payload rather than reading from workflowLogic state, because
-            // setWorkflowAction only updates actions that already exist in the workflow actions list.
             it.each([
                 {
                     description: '0 mappings with keys → output_variable: null',
@@ -380,7 +375,6 @@ describe('hogFlowOutputMappingLogic', () => {
                     { key: 'a', result_path: 'old.path' },
                     { key: 'b', result_path: 'other.path' },
                 ])
-                // Trigger pendingPath via selectPath (2 mappings - won't call setMappings)
                 logic.actions.selectPath('event.properties.new')
                 expect(logic.values.pendingPath).toBe('event.properties.new')
 
@@ -492,7 +486,6 @@ describe('hogFlowOutputMappingLogic', () => {
         describe('setMappingVariable', () => {
             it('creates the workflow variable when the name is new, then maps and persists it', async () => {
                 const node = makeActionNode('action-new-var')
-                // Saving the new variable rebuilds the nodes from the workflow, so the step must be in it.
                 wfLogic.actions.setWorkflowInfo({ actions: [node.data] })
                 editorLogic.actions.setSelectedNodeId('action-new-var')
                 logic.actions.initMappings([{ key: '', result_path: 'output.verdict' }])
@@ -589,7 +582,6 @@ describe('hogFlowOutputMappingLogic', () => {
                 ['an empty name on a saved field', ''],
                 ['a name the task result reserves', 'ci_status'],
             ])('refuses %s and leaves every variable alone', async (_case, name) => {
-                // Field names differ from their variables, so the check has to compare field names.
                 const variables = [
                     { key: 'triage_summary', label: 'triage_summary', type: 'string', default: '' },
                     { key: 'risk_score', label: 'risk_score', type: 'number', default: '' },

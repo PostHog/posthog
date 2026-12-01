@@ -8,7 +8,6 @@ import type { TransactionalEmailStatsRowApi } from 'products/messaging/frontend/
 
 type Rate = 'delivered' | 'bounced' | 'complained' | 'opened' | 'clicked'
 
-// Bounces divide by what was sent, the rest by what arrived, since only a delivered email can be opened or reported.
 const RATE_BASE: Record<Rate, 'sent' | 'delivered'> = {
     delivered: 'sent',
     bounced: 'sent',
@@ -41,12 +40,10 @@ function RateCell({ row, rate }: { row: TransactionalEmailStatsRowApi; rate: Rat
 const PAGE_SIZE = 20
 
 export interface TransactionalEmailStatsTableProps {
-    // Keeps the page and sort order in the URL separate for each table on the tab.
     id: string
     rows: TransactionalEmailStatsRowApi[] | null
     loading: boolean
     groupTitle: string
-    // Where the group's name links to, when it has a page.
     linkFor?: (row: TransactionalEmailStatsRowApi) => string | null
     emptyState: string
     dataAttr: string

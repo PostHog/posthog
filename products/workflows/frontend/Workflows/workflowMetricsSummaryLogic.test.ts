@@ -118,9 +118,6 @@ describe('buildEmailMetricInvocationSearchParams', () => {
     const dateFrom = '2026-07-01T00:00:00.000Z'
     const dateTo = '2026-07-13T00:00:00.000Z'
 
-    // Each metric drills into the Invocations tab via the unified search box (`inv_search`), narrowed
-    // to the level that distinguishes it: bounced/marked-as-spam at WARN/ERROR, bounce prevented
-    // ("Skipping send") at INFO.
     it.each<[EmailMetricName, Record<string, string>]>([
         [
             'email_bounced',
@@ -181,7 +178,6 @@ describe('buildEmailMetricInvocationSearchParams', () => {
 })
 
 describe('detectMessagingChannels', () => {
-    // Only the `*_sent` series flip a channel on — this guards the exact metric names the tile keys off.
     it.each([
         { name: 'no trends', input: null, expected: { hasEmail: false, hasPush: false } },
         {
@@ -226,7 +222,7 @@ describe('buildEmailMetricRows', () => {
         const rows = buildEmailMetricRows([{ id: 'a1', name: 'Welcome email' }], {
             a1: {
                 email_sent: 100,
-                email_delivered: 85, // reported value wins over the derived sent - bounced (= 94)
+                email_delivered: 85,
                 email_opened: 40,
                 email_link_clicked: 12,
                 email_bounced: 6,
@@ -282,8 +278,6 @@ describe('buildEmailMetricRows', () => {
         ])
     })
 
-    // delivered falls back to sent - bounced (clamped at 0) when it wasn't collected. Spam
-    // complaints (email_blocked) are post-delivery reports, so they must not reduce delivered.
     it.each<{ totals: Partial<Record<EmailMetric, number>>; delivered: number }>([
         { totals: { email_sent: 10, email_bounced: 3, email_blocked: 2 }, delivered: 7 },
         { totals: { email_sent: 1, email_bounced: 5 }, delivered: 0 },
@@ -399,8 +393,6 @@ describe('workflowMetricsSummaryLogic', () => {
 
     type Fault = { status: number; retryAfter?: string; times: number }
 
-    // A stand-in for the app_metrics table: it applies the metric-name and run-level filters the
-    // query asks for, then groups by the requested breakdown columns.
     const useAppMetricsMocks = (
         rows: MetricRow[],
         failWhen?: string,
@@ -506,7 +498,6 @@ describe('workflowMetricsSummaryLogic', () => {
         expect(logic.values.emailLinkTotalsByActionId).toEqual({
             'email-1': [expect.objectContaining({ url: 'https://example.com/a', clicks: 5 })],
         })
-        // The per-step queries return one row per (step, metric), past the query's default row cap.
         expect(queries.filter((q) => q.includes("'push_sent'")).join()).toContain('LIMIT 10000')
         expect(queries.filter((q) => q.includes("'email_sent'")).join()).toContain('LIMIT 10000')
         expect(queries.filter((q) => q.includes('email_link_clicked_by_link')).join()).toContain('LIMIT 1000')
@@ -628,7 +619,6 @@ describe('workflowMetricsSummaryLogic', () => {
         useAppMetricsMocks([
             { instanceId: 'trigger_node', metricName: 'triggered', count: triggered },
             { instanceId: '', metricName: 'succeeded', count: finished },
-            // A step's own success is not a finished run.
             { instanceId: 'email-1', metricName: 'succeeded', count: 50 },
         ])
         const logic = await mountMetrics(makeWorkflow([]))

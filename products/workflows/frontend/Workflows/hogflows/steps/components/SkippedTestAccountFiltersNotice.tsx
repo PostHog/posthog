@@ -8,7 +8,6 @@ export interface SkippedTestAccountFiltersNoticeProps {
     blastRadius: BlastRadiusApi | null | undefined
 }
 
-/** Names the test account filters a batch audience leaves out, since they only apply to events. */
 export function SkippedTestAccountFiltersNotice({
     blastRadius,
 }: SkippedTestAccountFiltersNoticeProps): JSX.Element | null {

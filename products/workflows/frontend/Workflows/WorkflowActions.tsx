@@ -56,7 +56,6 @@ export function WorkflowActions(props: WorkflowSceneLogicProps): JSX.Element {
     const [isTransitioning, setIsTransitioning] = useState(false)
     const prevStatusRef = useRef(workflow?.status)
     useEffect(() => {
-        // Only transition if status actually changed (not on initial mount)
         if (workflow?.status !== displayStatus && prevStatusRef.current !== undefined) {
             setIsTransitioning(true)
             const timer = setTimeout(() => {
@@ -66,7 +65,6 @@ export function WorkflowActions(props: WorkflowSceneLogicProps): JSX.Element {
             prevStatusRef.current = workflow?.status
             return () => clearTimeout(timer)
         } else if (workflow?.status !== displayStatus) {
-            // On initial mount, just set it without transition
             setDisplayStatus(workflow?.status)
             prevStatusRef.current = workflow?.status
         }
@@ -74,7 +72,6 @@ export function WorkflowActions(props: WorkflowSceneLogicProps): JSX.Element {
 
     const [confirmStatusOpen, setConfirmStatusOpen] = useState(false)
     const [pendingStatus, setPendingStatus] = useState<WorkflowStatusChangeTarget>('active')
-    // Enabling resumes the stored live config, so the recap shows its trigger, not the staged draft's.
     const liveTrigger = originalWorkflow?.trigger ?? workflow?.trigger
     const confirmStatusChange = (status: WorkflowStatusChangeTarget): void => {
         trackStatusChangeConfirmed(workflow.id, 'editor', status)
@@ -82,7 +79,6 @@ export function WorkflowActions(props: WorkflowSceneLogicProps): JSX.Element {
     }
     const toggleStatus = (): void => {
         const status = workflow?.status === 'draft' ? 'active' : 'draft'
-        // An enable with step errors goes straight through, so saveWorkflowPartial can show which steps to fix.
         if (status === 'active' && workflowHasActionErrors) {
             saveWorkflowPartial({ status })
             return
@@ -115,9 +111,6 @@ export function WorkflowActions(props: WorkflowSceneLogicProps): JSX.Element {
                         {todayRailNav ? (
                             <Button
                                 variant={displayStatus === 'active' ? 'primary' : 'outline'}
-                                // Stays clickable when steps have errors: the attempt is what
-                                // reveals the per-field messages, and saveWorkflowPartial
-                                // guards the actual enable with a toast.
                                 onClick={toggleStatus}
                                 loading={checkingSandboxSender}
                                 disabledReason={statusToggleDisabledReason}
@@ -135,9 +128,6 @@ export function WorkflowActions(props: WorkflowSceneLogicProps): JSX.Element {
                         ) : (
                             <LemonButton
                                 type={displayStatus === 'active' ? 'primary' : 'secondary'}
-                                // Stays clickable when steps have errors: the attempt is what
-                                // reveals the per-field messages, and saveWorkflowPartial
-                                // guards the actual enable with a toast.
                                 onClick={toggleStatus}
                                 size="small"
                                 loading={checkingSandboxSender}
@@ -219,10 +209,6 @@ export function WorkflowActions(props: WorkflowSceneLogicProps): JSX.Element {
                             Update template
                         </LemonButton>
                     ) : (
-                        // Both buttons hold a fixed slot for the whole edit. Auto-save used to
-                        // swap this group between "Save draft" and "Publish" every few seconds,
-                        // which moved a different action under a pointer that had not left the
-                        // button.
                         <>
                             <AccessControlAction
                                 resourceType={AccessControlResourceType.Workflow}
@@ -269,8 +255,6 @@ export function WorkflowActions(props: WorkflowSceneLogicProps): JSX.Element {
                                         onClick={() => publishDraft()}
                                         loading={draftActionPending === 'publish'}
                                         disabledReason={publishDisabledReason}
-                                        // Discarding is rare and destructive, so it sits in the
-                                        // menu rather than next to the button a person aims for.
                                         sideAction={{
                                             'data-attr': 'workflow-draft-actions',
                                             'aria-label': 'More draft actions',

@@ -7,7 +7,6 @@ import { LemonButton } from '@posthog/lemon-ui'
 import { LemonDialog } from 'lib/lemon-ui/LemonDialog'
 import { emailTemplaterLogic } from 'scenes/hog-functions/email-templater/emailTemplaterLogic'
 
-/** Shown while an email keeps the plain text it came with, because edits to the email don't reach that text. */
 export function EmailOwnPlainTextNotice({ editor }: { editor: Editor }): JSX.Element {
     const { logicProps } = useValues(emailTemplaterLogic)
     return (
@@ -32,7 +31,6 @@ export function EmailOwnPlainTextNotice({ editor }: { editor: Editor }): JSX.Ele
                         onClick: () => {
                             // pinned: analytics event name and property, renaming breaks dashboards
                             posthog.capture('email editor plain text updated', { email_type: logicProps.type })
-                            // Undo can't bring the old text back, so it doesn't bring back keeping it either.
                             editor.view.dispatch(
                                 editor.state.tr.setDocAttribute('ownPlainText', false).setMeta('addToHistory', false)
                             )

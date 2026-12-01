@@ -52,20 +52,13 @@ export type HogFlowFiltersProps = {
     setFilters: (filters: HogFlowAction['filters']) => void
     typeKey?: string
     buttonCopy?: string
-    // Drop group-property filters from the taxonomy. The subscription matcher wakes parked
-    // wait_until_condition jobs from person- and event-keyed signals only; a group-property change
-    // has no such key, so a group-based wait could never be woken and would only ever time out.
-    // Used by wait conditions to keep them constrained to matcher-observable signals.
     excludeGroupProperties?: boolean
     includeCohorts?: boolean
-    // When filtering rows of a data warehouse table, pass the selected table's columns so they appear
-    // as suggestions and resolve their distinct values.
     schemaColumns?: DatabaseSchemaField[]
     dataWarehouseTableName?: string
     taxonomicGroupTypes?: TaxonomicFilterGroupType[]
     propertyAllowList?: AllowedProperties
     propertyDefinitionsOverride?: PropertyDefinition[]
-    /** Extra options to offer in the taxonomic filter, for events whose properties aren't stored. */
     taxonomicFilterOptionsFromProp?: Record<string, { name: string }[]>
     staticValueOptions?: (propertyKey: string) => PropValue[] | null
     inline?: boolean
@@ -77,9 +70,6 @@ export type HogFlowFiltersProps = {
     propertyGroupType?: FilterLogicalOperator
 }
 
-/**
- * Standard components wherever we do conditional matching to support whatever we know the hogflow engine supports
- */
 export function HogFlowEventFilters({
     filters,
     setFilters,
@@ -96,10 +86,6 @@ export function HogFlowEventFilters({
         actionsTaxonomicGroupTypes.push(TaxonomicFilterGroupType.InternalEvents)
     }
 
-    // WorkflowVariables comes first so its dedicated tab renders first in the category list.
-    // SeriesActionFilter does not pipe `taxonomicFilterOptionsFromProp`, so the All/Suggestions tab
-    // does not aggregate variables here — variable surfacing in All/Suggestions only kicks in
-    // for the property-level filter (HogFlowPropertyFilters below).
     const propertyTaxonomicGroupTypes = [
         TaxonomicFilterGroupType.WorkflowVariables,
         TaxonomicFilterGroupType.EventProperties,
@@ -164,8 +150,6 @@ export function HogFlowPropertyFilters({
     const { groupsTaxonomicTypes } = useValues(groupsModel)
     const { workflow } = useValues(workflowLogic)
     const cohortConditionsEnabled = useFeatureFlag('WORKFLOWS_COHORT_CONDITIONS')
-    // Surface workflow variables in the All/Suggestions tab so a user searching by variable key
-    // sees a match alongside event/person properties. The dedicated tab still works without this.
     const taxonomicFilterOptionsFromProp = {
         [TaxonomicFilterGroupType.WorkflowVariables]: (workflow?.variables ?? []).map((variable) => ({
             name: variable.key,
@@ -191,8 +175,6 @@ export function HogFlowPropertyFilters({
             orFiltering={!!propertyGroupType}
             taxonomicGroupTypes={
                 taxonomicGroupTypes ??
-                // Warehouse rows are row-scoped — only the synced row's columns make sense to filter on,
-                // so event/feature-flag/person/group properties don't apply here.
                 (isDataWarehouse
                     ? [TaxonomicFilterGroupType.DataWarehouseProperties, TaxonomicFilterGroupType.HogQLExpression]
                     : [

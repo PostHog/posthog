@@ -126,8 +126,6 @@ export const workflowRevisionsLogic = kea<workflowRevisionsLogicType>([
             if (values.restoringVersion !== null) {
                 return
             }
-            // The stamp of the draft this confirmation is about. The restore sends it as a fence, so
-            // a draft staged or edited after this dialog opened returns 409 instead of being clobbered.
             const expectedDraftUpdatedAt = values.originalWorkflow?.draft_updated_at ?? null
             LemonDialog.open({
                 title: `Restore version ${version} as draft?`,
@@ -149,8 +147,6 @@ export const workflowRevisionsLogic = kea<workflowRevisionsLogicType>([
             }
             actions.setRestoringVersion(version)
             try {
-                // overwrite only replaces the draft the confirm dialog warned about: the expected
-                // stamp fences the write, so a draft that changed since returns 409 below.
                 await hogFlowsRevisionsRestoreCreate(String(values.currentTeamIdStrict), props.id, version, {
                     overwrite: true,
                     expected_draft_updated_at: expectedDraftUpdatedAt,

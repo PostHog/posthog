@@ -11,8 +11,6 @@ const EMAIL_LINK_COLUMNS: LemonTableColumns<EmailLinkRow> = [
         render: (_: unknown, row: EmailLinkRow) => (
             <div className="flex items-center gap-2">
                 {row.truncated ? (
-                    // Navigating to a URL that was cut mid-path would land somewhere wrong,
-                    // so show it as text rather than something clickable.
                     <span className="break-all" title="This link was too long to store in full">
                         {row.url}…
                     </span>

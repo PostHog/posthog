@@ -46,7 +46,6 @@ describe('messageTemplateLogic', () => {
         let confirmSpy: jest.SpyInstance
 
         beforeEach(() => {
-            // window.confirm is the boundary kea-router calls to block in-app navigation.
             confirmSpy = jest.spyOn(window, 'confirm').mockReturnValue(true)
             logic = messageTemplateLogic({ id: 'new' })
             logic.mount()
@@ -172,11 +171,9 @@ describe('messageTemplateLogic', () => {
             logic = messageTemplateLogic({ id: 'existing-id' })
             logic.mount()
             await expectLogic(logic).toDispatchActions(['loadTemplateSuccess'])
-            // From here a reload shows as this name on the form.
             serverTemplate = { ...serverTemplate, name: 'Renamed by the agent', updated_at: LATER }
         })
 
-        // A clean form takes the server copy at once. Unsaved edits get the banner instead of a silent replacement.
         it.each([
             { description: 'reloads a clean form', dirty: false, reloads: true },
             { description: 'warns instead of replacing unsaved edits', dirty: true, reloads: false },
@@ -210,8 +207,6 @@ describe('messageTemplateLogic', () => {
             expect(logic.values.template.name).toBe('Existing')
         })
 
-        // The realtime echo of our own save can beat its HTTP response, while the loaded stamp is still the old one.
-        // An external edit that lands in the same window must survive that echo.
         it.each([
             { description: 'drops the own echo once the save lands', events: [LATER], name: 'Saved here' },
             {
@@ -273,7 +268,6 @@ describe('messageTemplateLogic', () => {
             }
         )
 
-        // A failed reload leaves the stale copy on the form, so the conflict must stay visible with its retry.
         it('shows the banner when the reload of a clean form fails', async () => {
             useMocks({
                 get: { '/api/environments/:team_id/messaging_templates/:id/': () => [500, { detail: 'nope' }] },
@@ -334,7 +328,6 @@ describe('messageTemplateLogic', () => {
                 props: { id: 'existing-id' },
                 expectedOpen: false,
             },
-            // The AI composer is its own starting point, so the modal would cover it.
             {
                 description: 'does not open while the AI composer is the page',
                 props: { id: 'new' },
@@ -360,7 +353,6 @@ describe('messageTemplateLogic', () => {
             await expectLogic(logic).toMatchValues({ templatePickerOpen: expectedOpen })
         })
 
-        // The escape hatch only swaps a search param, so nothing remounts, and the picker has to follow the URL.
         it('opens when the URL switches to editor mode on the mounted page', async () => {
             featureFlagLogic.actions.setFeatureFlags(
                 AI_FIRST_FLAGS,
@@ -396,7 +388,6 @@ describe('messageTemplateLogic', () => {
             const patch = async ({ request }: { request: Request }): Promise<[number, Record<string, unknown>]> => {
                 const body = (await request.json()) as Record<string, unknown>
                 bodies.push(body)
-                // Saving the content publishes it and the server clears the draft.
                 return [
                     200,
                     'content' in body
@@ -1003,7 +994,6 @@ describe('messageTemplateLogic', () => {
                         holdNextTag = false
                         await localTagGate
                     }
-                    // Tag-only PATCH updates tags without changing updated_at or click_tracking_enabled.
                     currentServer = { ...currentServer, tags: body.tags as string[] }
                     return [200, { ...currentServer }]
                 }
@@ -1031,14 +1021,12 @@ describe('messageTemplateLogic', () => {
             logic.mount()
             await expectLogic(logic).toFinishAllListeners()
 
-            // Another tab adds 'remote' before our setting PATCH runs: reconcile it cleanly.
             currentServer = { ...currentServer, tags: ['old', 'remote'] }
             logic.actions.setClickTrackingEnabled(true)
             await expectLogic(logic).toFinishAllListeners()
             expect(logic.values.template.tags).toEqual(['old', 'remote'])
             expect(logic.values.originalTemplate.tags).toEqual(['old', 'remote'])
 
-            // Local tag write still in flight when a setting PATCH completes: keep local tags.
             holdNextTag = true
             logic.actions.saveTags(['old', 'remote', 'local'])
             logic.actions.setClickTrackingEnabled(false)
@@ -1050,7 +1038,6 @@ describe('messageTemplateLogic', () => {
             expect(logic.values.template.tags).toEqual(['old', 'remote', 'local'])
             expect(currentServer.click_tracking_enabled).toBe(null)
 
-            // Delayed setting response captured before a local tag write finishes: do not revert tags.
             holdNextSetting = true
             logic.actions.setClickTrackingEnabled(true)
             await delayedSettingArrived
@@ -1282,12 +1269,10 @@ describe('messageTemplateLogic', () => {
             await jest.advanceTimersByTimeAsync(10)
             expect(logic.values.isSavingClickTracking).toBe(false)
             expect(logic.values.originalTemplate.click_tracking_enabled).toBe(true)
-            // Edit both the form and the canvas before the delayed publish response arrives.
             logic.actions.setTemplateValue('content.email.subject', 'Typed subject during publish')
             canvas.emitDesignUpdated()
 
             releasePublish()
-            // Advance past the 1500ms autosave debounce while exportHtml is still pending.
             await jest.advanceTimersByTimeAsync(2000)
             expect(logic.values.isReconcilingPublish).toBe(true)
             logic.actions.submitTemplate()
@@ -1402,7 +1387,6 @@ describe('messageTemplateLogic', () => {
                 const body = (await request.json()) as Record<string, unknown>
                 if ('click_tracking_enabled' in body) {
                     await publishArrived
-                    // Another tab restores the original name after publish committed at T1.
                     currentServer = {
                         ...currentServer,
                         ...body,
@@ -1704,7 +1688,6 @@ describe('messageTemplateLogic', () => {
         it('keeps every tag added before the first save answers', async () => {
             useMocks(tagMocks(200))
             await mountLoaded()
-            // The menu bar has no state of its own, so it adds to whatever tags the template shows.
             logic.actions.saveTags([...(logic.values.template.tags ?? []), 'a'])
             logic.actions.saveTags([...(logic.values.template.tags ?? []), 'b'])
             expect(logic.values.template.tags).toEqual(['old', 'a', 'b'])
@@ -1738,7 +1721,6 @@ describe('messageTemplateLogic', () => {
             expect(patches).toEqual([{ tags: ['old', 'a'] }])
 
             answers[0]()
-            // Coming back waits for both, so the page never shows tags from before them.
             logic = messageTemplateLogic({ id: 'existing-id' })
             logic.mount()
             await waitFor(() => expect(patches).toEqual([{ tags: ['old', 'a'] }, { tags: ['old', 'a', 'b'] }]))

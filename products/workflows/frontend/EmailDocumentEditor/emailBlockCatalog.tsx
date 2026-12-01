@@ -23,7 +23,6 @@ export interface EmailBlockOption {
     detail: string
     icon: JSX.Element
     keywords: string
-    /** Text blocks convert the current line. The rest are inserted as new blocks. */
     content?: JSONContent
     needsImage?: boolean
 }

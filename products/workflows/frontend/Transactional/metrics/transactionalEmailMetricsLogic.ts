@@ -240,7 +240,6 @@ export const transactionalEmailMetricsLogic = kea<transactionalEmailMetricsLogic
                     if (values.currentProjectId === null) {
                         return []
                     }
-                    // The API client turns an empty body into null.
                     return (await latest(listCodeEmails(String(values.currentProjectId)), breakpoint)) ?? []
                 },
             },
@@ -396,7 +395,6 @@ async function fetchStats(
     return [...response.results]
 }
 
-/** Checks the breakpoint whether the request succeeded or failed, so a superseded failure can't replace newer results. */
 async function latest<T>(request: Promise<T>, breakpoint: () => void): Promise<T> {
     try {
         return await request

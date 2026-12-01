@@ -8,7 +8,6 @@ import { PushTokenFailedRowsTable } from './PushTokenFailedRowsTable'
 import { pushTokenImportLogic } from './pushTokenImportLogic'
 import { PushTokenImportOutcomeBanner } from './PushTokenImportOutcomeBanner'
 
-/** Shows what a finished import stored and which lines it could not import. */
 export function PushTokenImportResult(): JSX.Element | null {
     const { currentImport, error } = useValues(pushTokenImportLogic)
     if (!currentImport) {

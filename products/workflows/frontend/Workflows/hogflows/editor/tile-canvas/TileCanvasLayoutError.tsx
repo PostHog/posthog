@@ -4,7 +4,6 @@ import { LemonButton } from '@posthog/lemon-ui'
 
 import { tileCanvasLogic } from './tileCanvasLogic'
 
-/** Laying out the same steps fails the same way again, so the way out is an earlier version. */
 export function TileCanvasLayoutError({ message }: { message: string }): JSX.Element {
     const { hasUnsavedChanges, isSavedWorkflow } = useValues(tileCanvasLogic)
     const { discardChanges, openPanel } = useActions(tileCanvasLogic)

@@ -216,7 +216,6 @@ export function EmailActionTestContent(): JSX.Element | null {
                         </div>
                     ) : null}
 
-                    {/* Select person dropdown at the top */}
                     <div className="mb-4">
                         <LemonLabel>Select person</LemonLabel>
                         <Popover
@@ -236,7 +235,6 @@ export function EmailActionTestContent(): JSX.Element | null {
                                         </div>
                                     ) : (
                                         <div className="max-h-64 overflow-y-auto">
-                                            {/* Show sample persons when not searching */}
                                             {!personSearchTerm.trim() && samplePersons.length > 0 ? (
                                                 <>
                                                     {samplePersons.map((person: PersonType) => (
@@ -264,7 +262,6 @@ export function EmailActionTestContent(): JSX.Element | null {
                                                     ))}
                                                 </>
                                             ) : null}
-                                            {/* Show search results */}
                                             {personSearchTerm.trim() && personSearchResults.length === 0 ? (
                                                 <div className="p-4 text-center text-muted text-sm">
                                                     No persons found
@@ -315,7 +312,6 @@ export function EmailActionTestContent(): JSX.Element | null {
                         </Popover>
                     </div>
 
-                    {/* Person details */}
                     {isLoading ? (
                         <div className="flex gap-2 items-center mb-4">
                             <Spinner />
@@ -347,7 +343,6 @@ export function EmailActionTestContent(): JSX.Element | null {
                         </div>
                     ) : null}
 
-                    {/* Person Properties */}
                     {sampleGlobals ? (
                         <>
                             <div className="text-sm mt-2">

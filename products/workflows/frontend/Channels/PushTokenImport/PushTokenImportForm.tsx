@@ -10,7 +10,6 @@ import { pushTokenImportLogic } from './pushTokenImportLogic'
 
 const EXAMPLE_CSV = 'distinct_id,device_token\nuser-123,9f2c1a…\nuser-456,dGVzdC1mY20…'
 
-/** Picks the CSV file of devices to upload. */
 export function PushTokenImportForm(): JSX.Element {
     const { file, error } = useValues(pushTokenImportLogic)
     const { setFile } = useActions(pushTokenImportLogic)

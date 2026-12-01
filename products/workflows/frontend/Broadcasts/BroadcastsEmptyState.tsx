@@ -13,7 +13,6 @@ import { ImportFromAnotherToolPrompt } from '../OptOuts/ImportFromAnotherToolPro
 import { onboardingWizardUrl } from '../setupGuide/wizard/onboardingWizardSteps'
 import { newBroadcastAgentLogic } from './newBroadcastAgentLogic'
 
-/** The Broadcasts tab before the first broadcast: set up a verified sender first, then write one. */
 export function BroadcastsEmptyState(): JSX.Element {
     const { integrations } = useValues(integrationsLogic)
     const { startNewBroadcast } = useActions(newBroadcastAgentLogic)
@@ -21,7 +20,6 @@ export function BroadcastsEmptyState(): JSX.Element {
         AccessControlResourceType.Workflow,
         AccessControlLevel.Editor
     )
-    // Until the integrations load, nothing says the sender is missing, so the setup prompt waits.
     const senderReady =
         integrations === null ||
         integrations.some((integration) => integration.kind === 'email' && integration.config?.verified === true)

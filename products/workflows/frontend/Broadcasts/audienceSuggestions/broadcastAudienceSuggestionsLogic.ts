@@ -33,14 +33,12 @@ import { urlForNewBroadcastWithAudience } from '../broadcastAudiencePrefill'
 const POLL_INTERVAL_MS = 1000
 const POLL_DEADLINE_MS = 5 * 60 * 1000
 const REQUEST_TIMEOUT_MS = 10_000
-// A snapshot older than this may hold people who no longer match the idea.
 const REUSABLE_COHORT_MAX_AGE_MS = 60 * 60 * 1000
 const CREATE_FAILED_MESSAGE = "We couldn't create this audience. Try again."
 // pinned: source value - the broadcast launch event reports it
 export const AUDIENCE_SUGGESTION_SOURCE = 'audience_suggestion'
 const NEGATABLE_FILTER_TYPES = new Set(['behavioral', 'cohort', 'person', 'person_metadata'])
 
-// Saving drops nulls, fills `negation` and compiles bytecode, so an unchanged snapshot only matches in this form.
 function canonicalCohortCriteria(node: unknown): unknown {
     if (Array.isArray(node)) {
         return node.map(canonicalCohortCriteria)
@@ -173,7 +171,6 @@ export const broadcastAudienceSuggestionsLogic = kea<broadcastAudienceSuggestion
         result: [
             null as AudienceSuggestionsResponseApi | null,
             {
-                // Returns the cached cards, or starts a background run and answers with status generating.
                 loadResult: async (): Promise<AudienceSuggestionsResponseApi | null> => {
                     try {
                         return await broadcastAudienceSuggestionsGenerate(
@@ -182,7 +179,6 @@ export const broadcastAudienceSuggestionsLogic = kea<broadcastAudienceSuggestion
                             { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) }
                         )
                     } catch {
-                        // Suggestions are optional, so a failed call shows nothing rather than an error.
                         return null
                     }
                 },
@@ -212,7 +208,6 @@ export const broadcastAudienceSuggestionsLogic = kea<broadcastAudienceSuggestion
     listeners(({ actions, values, cache }) => {
         const handleResult = (result: AudienceSuggestionsResponseApi | null): void => {
             cache.disposables.dispose('poll')
-            // Cards can show before their counts, and a click can leave the page before the run ends.
             if (result?.suggestions.length && !cache.shownCaptured) {
                 cache.shownCaptured = true
                 // pinned: analytics event name - renaming breaks dashboards
@@ -251,7 +246,6 @@ export const broadcastAudienceSuggestionsLogic = kea<broadcastAudienceSuggestion
                 })
                 try {
                     const projectId = String(values.currentProjectId)
-                    // A second click on the same idea reuses its fresh snapshot rather than adding a copy to the cohorts list.
                     const existing = (
                         await cohortsList(
                             projectId,
@@ -273,8 +267,6 @@ export const broadcastAudienceSuggestionsLogic = kea<broadcastAudienceSuggestion
                             )
                     )
                     breakpoint()
-                    // Broadcasts can't send to a dynamic cohort with event conditions, so the idea is saved as a
-                    // static snapshot that the server fills once from the same filters.
                     const cohort =
                         existing ??
                         (await cohortsCreate(

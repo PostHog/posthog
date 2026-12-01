@@ -1,6 +1,5 @@
 import { ComingSoonInterestSurvey } from './useComingSoonInterestSurvey'
 
-// The api-type survey "Workflows: SMTP sending interest" in PostHog's own project.
 export const SMTP_INTEREST_SURVEY: ComingSoonInterestSurvey = {
     surveyId: '01a1b1bc-e8e4-0000-653f-c9f58eae9f80',
     interestQuestionId: 'bdfa9649-3cbc-4f4f-b10e-8c4b93a085c8',

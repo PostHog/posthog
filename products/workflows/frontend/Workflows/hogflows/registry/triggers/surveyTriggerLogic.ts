@@ -10,10 +10,7 @@ import { Survey } from '~/types'
 const SURVEYS_PAGE_SIZE = 20
 const SEARCH_DEBOUNCE_MS = 300
 
-// Not named `surveyTriggerLogicProps`: kea-typegen reserves the `<logic>Props` name for the props
-// type it generates, and `typegen write --delete` removes any hand-written interface using it.
 export interface SurveyTriggerProps {
-    /** The survey the trigger is configured with, so it can be resolved even when it is outside the loaded pages. */
     selectedSurveyId?: string | null
 }
 
@@ -177,8 +174,6 @@ export const surveyTriggerLogic = kea<surveyTriggerLogicType>([
                 },
             },
         ],
-        // Search runs server-side: a project can hold hundreds of surveys, so filtering only the
-        // pages already loaded hides most of them from the picker.
         searchedSurveys: [
             [] as Survey[],
             {
@@ -198,9 +193,6 @@ export const surveyTriggerLogic = kea<surveyTriggerLogicType>([
                 },
             },
         ],
-        // A trigger can point at any survey, including one far outside the first page — fetch it by
-        // id so an already-configured trigger renders its survey instead of looking unset.
-        // A null entry means the fetch resolved but the survey is gone.
         selectedSurveys: [
             {} as Record<string, Survey | null>,
             {

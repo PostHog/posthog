@@ -7,7 +7,6 @@ import { safeEmailVisibility } from './renderEmailHtml'
 
 const LIQUID_TAG = /\{%[\s\S]*?%\}/g
 
-/** Liquid tags stay plain text, so they're marked up visually to show they aren't part of the copy. */
 export const EmailLiquidHighlight = Extension.create({
     name: 'emailLiquidHighlight',
     addProseMirrorPlugins() {
@@ -37,7 +36,6 @@ export const EmailLiquidHighlight = Extension.create({
     },
 })
 
-/** How a block's visibility reads on its badge, such as "Only if Paying customers · Hidden on phones". */
 export function visibilityLabel(raw: unknown): string {
     const visibility = safeEmailVisibility(raw)
     if (!visibility) {
@@ -53,7 +51,6 @@ export function visibilityLabel(raw: unknown): string {
         .join(' · ')
 }
 
-/** Blocks that not everyone sees get a badge, so the canvas doesn't pass them off as part of every email. */
 export const EmailVisibilityBadges = Extension.create({
     name: 'emailVisibilityBadges',
     addProseMirrorPlugins() {
@@ -95,10 +92,7 @@ export const EmailBlockKeymap = Extension.create({
             const block = blockAtPos(this.editor.state.doc, this.editor.state.selection.from)
             return block ? moveBlock(this.editor, block, direction) : false
         }
-        // The first press selects the text of the block being edited, as most editors do, so a delete right after it
-        // can't take the whole email. A second press selects everything.
         let firstPress: Selection | null = null
-        // Any edit or cursor move replaces the selection, so only an immediate second press matches it.
         const keepsSelection = (selection: Selection): boolean => {
             const isSecondPress = firstPress === selection
             firstPress = isSecondPress ? null : selection
@@ -115,7 +109,6 @@ export const EmailBlockKeymap = Extension.create({
             }
             const start = $from.start()
             const end = $from.end()
-            // An empty block has nothing to select, so the first press there keeps the cursor where it is.
             if (start === end) {
                 return keepsSelection(selection)
             }
@@ -133,10 +126,7 @@ export const EmailBlockKeymap = Extension.create({
             new Plugin({
                 key: new PluginKey('emailClickOutOfNode'),
                 props: {
-                    // A key pressed on a selected block would replace it with all it holds. An imported email is one whole block.
                     handleTextInput: (view) => isBlockOfContentSelected(view.state.selection),
-                    // Chrome leaves the native selection on a selected block inside a column when the click lands
-                    // elsewhere, so the block stayed selected and the next keystroke replaced it.
                     handleClick: (view, pos, event) => {
                         const { selection, doc } = view.state
                         if (!(selection instanceof NodeSelection) || (pos >= selection.from && pos <= selection.to)) {

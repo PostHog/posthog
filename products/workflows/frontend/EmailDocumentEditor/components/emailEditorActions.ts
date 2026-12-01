@@ -32,7 +32,6 @@ export function insertVariableAtCursor(editor: Editor, expression: string): void
         { type: 'text', text: ' ' },
     ]
     const { selection } = editor.state
-    // With a block selected, inserting would replace the block.
     if (selection instanceof NodeSelection && selection.node.isBlock) {
         insertBlock(editor, { type: 'paragraph', content: inline })
         return

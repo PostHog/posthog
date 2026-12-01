@@ -120,7 +120,6 @@ export type newTemplateAgentLogicType = MakeLogicType<
     newTemplateAgentLogicMeta
 >
 
-/** Entry, mode and picked starting point for the AI-first "New template" page. */
 export const newTemplateAgentLogic = kea<newTemplateAgentLogicType>([
     path(['products', 'workflows', 'frontend', 'library', 'newTemplateAgentLogic']),
     connect(() => ({
@@ -148,13 +147,11 @@ export const newTemplateAgentLogic = kea<newTemplateAgentLogicType>([
         ],
     }),
     selectors({
-        // Same gate as the scene integration. Only the `test` variant, or a plain boolean rollout, qualifies.
         aiFirstNewEnabled: [
             (s) => [s.featureFlags, s.sceneIntegrationEnabled],
             (featureFlags: FeatureFlagsSet, sceneIntegrationEnabled: boolean): boolean =>
                 sceneIntegrationEnabled && isAiFirstVariant(FEATURE_FLAGS.EMAIL_TEMPLATES_AI_FIRST_NEW, featureFlags),
         ],
-        // A template started from a sent message has its starting point already, so it stays on the editor.
         aiComposerAvailable: [
             (s) => [s.featureFlags, s.sceneIntegrationEnabled, s.searchParams, s.location],
             (
@@ -179,7 +176,6 @@ export const newTemplateAgentLogic = kea<newTemplateAgentLogicType>([
     }),
     listeners(({ actions, values }) => ({
         startNewTemplate: () => {
-            // Exposure is recorded at the click, and only when the composer could answer it.
             if (values.sceneIntegrationEnabled) {
                 posthog.getFeatureFlag(FEATURE_FLAGS.EMAIL_TEMPLATES_AI_FIRST_NEW)
             }
@@ -188,7 +184,6 @@ export const newTemplateAgentLogic = kea<newTemplateAgentLogicType>([
                 values.aiFirstNewEnabled ? { [EDITOR_MODE_PARAM]: AI_COMPOSER_MODE_VALUE } : {}
             )
         },
-        // The editor URL keeps the composer from rendering again, and the editor opens its picker for it.
         openEditorFromAiComposer: () => {
             router.actions.push(urls.workflowsLibraryTemplateNew(), { [EDITOR_MODE_PARAM]: EDITOR_MODE_VALUE })
         },
@@ -196,20 +191,17 @@ export const newTemplateAgentLogic = kea<newTemplateAgentLogicType>([
             if (!template) {
                 return
             }
-            // An attachment removed earlier in this session keeps its group dismissed, so a new pick lifts that first.
             actions.undismissContext(
                 attachedContextItemKey(pickedTemplateContextItem(template)),
                 PICKED_TEMPLATE_DISMISS_GROUP
             )
             posthog.capture('email template ai composer template picked', { template_id: template.id })
         },
-        // Removing the attachment is how the person un-picks; the context item is gone, so the state follows.
         dismissContext: ({ dismissGroup }) => {
             if (dismissGroup === PICKED_TEMPLATE_DISMISS_GROUP && values.pickedTemplate) {
                 actions.setPickedTemplate(null)
             }
         },
-        // The pick belongs to one visit of the page. The library keeps this logic mounted, so leaving has to clear it.
         locationChanged: ({ pathname }) => {
             if (values.pickedTemplate && !isNewTemplateRoute(pathname)) {
                 actions.setPickedTemplate(null)

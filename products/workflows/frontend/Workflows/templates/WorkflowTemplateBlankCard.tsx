@@ -4,7 +4,6 @@ import { newWorkflowLogic } from '../newWorkflowLogic'
 import { WorkflowTemplateBlankPreview } from './WorkflowTemplateBlankPreview'
 import { WorkflowTemplateCard } from './WorkflowTemplateCard'
 
-/** The "blank workflow" choice: opens a new workflow with no template. */
 export function WorkflowTemplateBlankCard({ 'data-attr': dataAttr }: { 'data-attr': string }): JSX.Element {
     const { createEmptyWorkflow } = useActions(newWorkflowLogic)
     return (

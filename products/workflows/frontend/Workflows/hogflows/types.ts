@@ -24,7 +24,6 @@ export const HogFlowSchema = z.object({
     description: z.string().optional(),
     status: z.enum(['active', 'draft', 'archived']),
     trigger: HogFlowTriggerSchema.optional(),
-    // Optional masking config for the trigger, allows HogFlows to be rate limited per distinct ID or other property
     trigger_masking: z
         .object({
             ttl: z.number().nullable(),
@@ -46,7 +45,7 @@ export const HogFlowSchema = z.object({
                     })
                 )
                 .optional(),
-            bytecode: z.array(z.union([z.string(), z.number()])).optional(), // Bytecode only present after save
+            bytecode: z.array(z.union([z.string(), z.number()])).optional(),
         })
         .optional(),
     exit_condition: z.enum([
@@ -55,7 +54,6 @@ export const HogFlowSchema = z.object({
         'exit_on_trigger_not_matched_or_conversion',
         'exit_only_at_end',
     ]),
-    // Optional email pacing: the email worker delays sends over the limit instead of dropping them
     email_sending_rate_limit: z
         .object({
             count: z.number(),
@@ -87,29 +85,17 @@ export const HogFlowBatchJobSchema = z.object({
     updated_at: z.string(),
 })
 
-// NOTE: these are purposefully exported as interfaces to support kea typegen
 export interface HogFlow extends z.infer<typeof HogFlowSchema> {
     created_by?: UserBasicType | null
-    // UX discriminator set by purpose-built surfaces; 'broadcast' rows are managed via the
-    // broadcasts UI and hidden from the ordinary workflows list.
-    // Product surface that owns this workflow (e.g. `loops` for Desktop loops). Null when built directly in the workflows UI.
     origin_product?: HogFlowOriginProductEnumApi | null
-    // Effective access level of the current user for this workflow (resource access control).
     user_access_level?: AccessControlLevel
-    // Staged content changes awaiting publish (active workflows only). A full snapshot of the
-    // content fields; null when nothing is staged. Read-only server state.
     draft?: Partial<HogFlow> | null
     draft_updated_at?: string | null
-    // Set when PostHog paused this workflow's email because its spam complaint or hard bounce rate
-    // crossed a threshold. Read-only server state: only the resume endpoint clears it.
     email_sending_paused_at?: string | null
     email_sending_paused_reason?: string
-    // "auto" (detector) or "staff"; a staff pause has no customer resume. Empty when not paused.
     email_sending_paused_by?: string
-    // True when only PostHog can lift the pause: staff placed it, or it re-tripped soon after a resume.
     email_sending_pause_requires_support?: boolean
     email_sending_resumed_at?: string | null
-    // Suggested changes waiting for a person. Only the list endpoint counts it.
     pending_suggestions?: number | null
     suggestions_enabled?: boolean | null
     tags?: string[]
@@ -121,13 +107,10 @@ export interface HogFlowActionEdge extends Edge<{ edge: HogFlowEdge }> {}
 export type HogFlowAction = z.infer<typeof HogFlowActionSchema> & Record<string, unknown>
 export interface HogFlowActionNode extends Node<HogFlowAction> {}
 
-// Dropzone nodes are ephemeral and on the client only, used in the editor to highlight where nodes can be added to a workflow
 export type DropzoneNode = Node<{ edge: HogFlowActionEdge; isBranchJoinDropzone?: boolean }>
 
 export type HogFlowActionValidationResult = CyclotronJobInputsValidationResult & {
     schema: z.ZodError | null
-    // Per-field messages for a `function_email` step, placed next to their inputs. Only populated
-    // once a save/enable has been attempted, so a freshly opened step stays clean.
     emailErrors?: EmailFieldErrors
 }
 

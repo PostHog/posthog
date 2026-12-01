@@ -15,7 +15,6 @@ export interface MessagingSetupProps {
     linkFor: (tab: MessagingNavTabKey) => string
 }
 
-/** The sending setup tabs behind one "Messaging" tab, with a side menu that keeps each tab's own URL. */
 export function MessagingSetup({ tab, linkFor }: MessagingSetupProps): JSX.Element {
     return (
         <>

@@ -4,20 +4,11 @@ import { LemonTag } from 'lib/lemon-ui/LemonTag'
 import { cn } from 'lib/utils/css-classes'
 import { inStorybook } from 'lib/utils/dom'
 
-/**
- * Example-data preview for the workflows empty state: a mini canvas and the
- * deliveries behind one of its branches. Clicking the condition node flips which
- * branch runs, and the stat card follows. One hidden checkbox drives it via
- * `:checked ~` styles - no timers or state, per the preview rules in the
- * `building-product-empty-states` skill. Branch pairs are stacked in `__swap`
- * grids, so nothing shifts.
- */
 export function WorkflowsPreview(): JSX.Element {
     const isStatic = inStorybook()
 
     return (
         <div className={cn('WorkflowsPreview', isStatic && 'WorkflowsPreview--static')}>
-            {/* Branch state, before both cards so `:checked ~` can style them. */}
             <input type="checkbox" id="workflows-preview-branch" className="WorkflowsPreview__checkbox" />
 
             <div className="WorkflowsPreview__canvas">

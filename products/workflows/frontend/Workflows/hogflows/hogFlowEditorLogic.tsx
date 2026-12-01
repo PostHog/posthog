@@ -76,13 +76,6 @@ export function computeInsertEdges(
     ]
 }
 
-/**
- * Helper to get branch label with custom name fallback
- */
-/**
- * Computes the new edges after moving a node to a new position in the graph.
- * Extracted into pure function to be easier to test.
- */
 export function computeMoveEdges(
     edges: HogFlow['edges'],
     movingNodeId: string,
@@ -97,14 +90,10 @@ export function computeMoveEdges(
         return null
     }
 
-    // Step 1: Bypass the node — incoming edges point to the node's outgoer, outgoing edge removed
     let newEdges = edges
         .map((e) => (e.to === movingNodeId ? { ...e, to: outgoingEdge.to } : e))
         .filter((e) => e.from !== movingNodeId)
 
-    // Step 2: Find the target edge(s) to insert into.
-    // We match by from/type/index (not the full edge ID) because step 1 may have
-    // changed the 'to' field of the target edge if the moving node was its target.
     let edgesToSplitIndexes: number[] = []
 
     if (isBranchJoinDropzone) {
@@ -127,7 +116,6 @@ export function computeMoveEdges(
         return null
     }
 
-    // Step 3: Split the target edge(s) — sources → movingNode → original target
     const edgesToSplit = edgesToSplitIndexes.map((i) => newEdges[i])
     const insertionTarget = edgesToSplit[0].to
 
@@ -153,7 +141,6 @@ const BRANCHING_STEP_TYPES: HogFlowAction['type'][] = [
     'wait_until_condition',
 ]
 
-/** A step moves on its own when it has one next step and no paths of its own to carry along. */
 export function canMoveStep(workflow: HogFlow, actionId: string): boolean {
     const action = workflow.actions.find((candidate) => candidate.id === actionId)
     if (!action || action.type === 'trigger' || action.type === 'exit' || BRANCHING_STEP_TYPES.includes(action.type)) {
@@ -172,7 +159,6 @@ export type HogFlowEditorActionMetrics = {
     filtered: number
 }
 
-/** Turns metric totals broken down by step and metric into one entry per step. */
 export function actionMetricsFromTotals(
     response: AppMetricsTotalsResponse
 ): Record<string, HogFlowEditorActionMetrics> {
@@ -185,7 +171,6 @@ export function actionMetricsFromTotals(
         }
 
         if (!instanceId) {
-            // TRICKY: Trigger and exit dont get their own metrics so we pull from the overall metrics
             if (['succeeded', 'failed'].includes(metricName)) {
                 instanceId = EXIT_NODE_ID
             } else if (['rate_limited', 'triggered'].includes(metricName)) {
@@ -2580,10 +2565,6 @@ export const hogFlowEditorLogic = kea<hogFlowEditorLogicType>([
                     const nodes: HogFlowActionNode[] = hogFlow.actions.map((action: HogFlowAction) => {
                         const step = getHogFlowStep(action, values.hogFunctionTemplatesById)
 
-                        // Migrate old function actions to the basic function action type without
-                        // writing back onto workflowLogic's action: an in-place mutation corrupts
-                        // the workflow subscription's previous-value snapshot, so legacy flows
-                        // would never compare deep-equal and would rebuild on every poll.
                         const migratedAction: HogFlowAction =
                             !step && action.type.startsWith('function_')
                                 ? ({ ...action, type: 'function' } as HogFlowAction)
@@ -2601,7 +2582,6 @@ export const hogFlowEditorLogic = kea<hogFlowEditorLogicType>([
                         }
                     })
 
-                    // Keep unchanged references so a save round trip doesn't re-render every step.
                     actions.setEdges(reconcileById(values.edges, edges, (edge) => edge.id))
                     actions.setNodesRaw(reconcileById(values.nodes, nodes, (node) => node.id))
                 } catch (error) {
@@ -2617,16 +2597,13 @@ export const hogFlowEditorLogic = kea<hogFlowEditorLogicType>([
 
                 const deletedNodeIds = deleted.map((node) => node.id)
 
-                // Find all edges connected to the deleted node then reconnect them to avoid orphaned nodes
                 const updatedEdges = values.workflow.edges
                     .map((hogFlowEdge) => {
                         if (deletedNodeIds.includes(hogFlowEdge.to)) {
-                            // Find the deleted node
                             const deletedNode = deleted.find((node) => node.id === hogFlowEdge.to)
                             if (deletedNode) {
                                 const outgoer = values.workflow.edges.find((edge) => edge.from === deletedNode.id)
                                 if (outgoer) {
-                                    // Change target to the first outgoer
                                     return {
                                         ...hogFlowEdge,
                                         to: outgoer.to,
@@ -2641,7 +2618,6 @@ export const hogFlowEditorLogic = kea<hogFlowEditorLogicType>([
                             !deletedNodeIds.includes(hogFlowEdge.from) && !deletedNodeIds.includes(hogFlowEdge.to)
                     )
 
-                // Update workflow actions to match the new flow
                 const updatedActions = values.workflow.actions.filter((action) => !deletedNodeIds.includes(action.id))
 
                 actions.setWorkflowInfo({ actions: updatedActions, edges: updatedEdges })
@@ -2656,11 +2632,9 @@ export const hogFlowEditorLogic = kea<hogFlowEditorLogicType>([
                 if (isMovingNode && movingNodeId) {
                     const incomingEdges = edges.filter((e) => e.target === movingNodeId)
                     const outgoingEdges = edges.filter((e) => e.source === movingNodeId)
-                    // A move drops the step's outgoing edge before it splits the target, so that edge can never take the step.
                     if (outgoingEdges.length === 1) {
                         skipEdgeIds.add(outgoingEdges[0].id)
                     }
-                    // With one incoming edge, placing the step there leaves it where it is.
                     if (incomingEdges.length === 1 && outgoingEdges.length === 1) {
                         skipEdgeIds.add(incomingEdges[0].id)
                     }
@@ -2685,19 +2659,13 @@ export const hogFlowEditorLogic = kea<hogFlowEditorLogicType>([
                             selectable: false,
                         })
 
-                        // If multiple edges share the same target, add a single dropzone near the target node
-                        // to allow branch convergence (fan-in). This covers both branch edges directly
-                        // from a conditional node and continue edges from downstream nodes in parallel paths.
                         const hasSiblingEdges = edges.filter((e) => e.data?.edge.to === edge.target).length > 1
                         if (hasSiblingEdges) {
-                            // Use an ID that we can consistently look up for the branch join point to avoid duplicate dropzones
                             const branchJoinDropzoneTargetId = `dropzone_target_${edge.target}_branch_join`
-                            // Avoid duplicating dropzones for multiple branch edges to the same target
                             if (dropzoneNodes.find((n) => n.id === branchJoinDropzoneTargetId)) {
                                 return
                             }
 
-                            // Add a dropzone near the target node to allow merging parallel branches
                             dropzoneNodes.push({
                                 id: branchJoinDropzoneTargetId,
                                 type: 'dropzone',
@@ -2738,7 +2706,6 @@ export const hogFlowEditorLogic = kea<hogFlowEditorLogicType>([
                           } as HogFlowActionEdge)
                         : dropzoneNode!.data.edge
 
-                    // Check if nodeToBeAdded is a HogFlowActionNode (has 'data' property) or CreateActionType
                     const isHogFlowActionNode = 'data' in values.nodeToBeAdded
                     const partialNewAction = isHogFlowActionNode
                         ? (values.nodeToBeAdded as HogFlowActionNode).data
@@ -2756,8 +2723,6 @@ export const hogFlowEditorLogic = kea<hogFlowEditorLogicType>([
                             config = { ...config, inputs: { ...config.inputs, ...dynamicInputs } } as typeof config
                         }
                     }
-                    // Seed the step's inputs with the template defaults at creation time. The input renderer
-                    // snapshots its values on mount, so applying defaults after mount leaves the fields blank.
                     if ('template_id' in config && config.template_id) {
                         const template = values.hogFunctionTemplatesById[config.template_id]
                         if (template) {
@@ -2769,8 +2734,6 @@ export const hogFlowEditorLogic = kea<hogFlowEditorLogicType>([
                         }
                     }
 
-                    // A copied email keeps its own UTM choice. Without the team loaded the UTM keys stay out, so
-                    // the API copies the team defaults on save.
                     if (
                         !isHogFlowActionNode &&
                         partialNewAction.type === 'function_email' &&
@@ -2784,9 +2747,6 @@ export const hogFlowEditorLogic = kea<hogFlowEditorLogicType>([
                     }
 
                     if (!isHogFlowActionNode && 'template_id' in config && config.template_id === 'template-email') {
-                        // The API sets templating from the template only on save, so a new step that moves to the
-                        // test sender first would lose it. A copy keeps its own, as a saved step without one runs as
-                        // Hog. The schema type says boolean, but this template names the engine.
                         const schemaTemplating: unknown = values.hogFunctionTemplatesById[
                             config.template_id
                         ]?.inputs_schema?.find((schema) => schema.key === 'email')?.templating
@@ -2885,7 +2845,6 @@ export const hogFlowEditorLogic = kea<hogFlowEditorLogicType>([
                         throw new Error('Edge to be replaced not found')
                     }
 
-                    // Auto-create workflow variables if the action has a default output_variable
                     let updatedVariables = values.workflow.variables
                     const outputVars = Array.isArray(newAction.output_variable)
                         ? newAction.output_variable
@@ -2899,7 +2858,6 @@ export const hogFlowEditorLogic = kea<hogFlowEditorLogicType>([
                         }
                         const prefix = outputVar.key
                         if (outputVar.spread) {
-                            // Create individual variables for each expected property
                             const spreadFields: [string, string][] = [
                                 ['status', 'Status'],
                                 ['priority', 'Priority'],
@@ -2955,7 +2913,6 @@ export const hogFlowEditorLogic = kea<hogFlowEditorLogicType>([
                     actions.setNodeToBeAdded(null)
                     actions.setSelectedNodeId(newAction.id)
                 }
-                // We can clear the dropzones now
                 actions.hideDropzones()
             },
             startCopyingNode: () => {
@@ -2966,7 +2923,6 @@ export const hogFlowEditorLogic = kea<hogFlowEditorLogicType>([
             },
             copyNodeToHighlightedDropzone: () => {
                 const dropzoneNode = values.dropzoneNodes.find((x) => x.id === values.highlightedDropzoneNodeId)
-                // Mirror onDrop's guard (both dropzone and node required) so the toast is reliable
                 if (!dropzoneNode || !values.nodeToBeAdded) {
                     lemonToast.error("Couldn't copy this step there. Try dropping it on a highlighted spot.")
                     actions.stopCopyingNode()
@@ -2976,7 +2932,6 @@ export const hogFlowEditorLogic = kea<hogFlowEditorLogicType>([
                 actions.stopCopyingNode()
             },
             selectTrigger: () => {
-                // Workflows created through the API or MCP can give the trigger any id, not only TRIGGER_NODE_ID.
                 const trigger = values.workflow.actions.find((action) => action.type === 'trigger')
                 actions.setSelectedNodeId(trigger?.id ?? null)
             },
@@ -2987,7 +2942,6 @@ export const hogFlowEditorLogic = kea<hogFlowEditorLogicType>([
                 actions.hideDropzones()
             },
             moveNodeToHighlightedDropzone: () => {
-                // Changes the edges in one setWorkflowInfo call, unlike copy, so the step keeps its identity.
                 const movingNodeId = values.movingNodeId!
                 const dropzoneNode = values.dropzoneNodes.find((x) => x.id === values.highlightedDropzoneNodeId)
                 if (!dropzoneNode) {
@@ -3009,8 +2963,6 @@ export const hogFlowEditorLogic = kea<hogFlowEditorLogicType>([
                 actions.stopMovingNode()
             },
             moveNodeToEdge: ({ movingNodeId, targetEdge, isBranchJoinDropzone, joinEdges }) => {
-                // Uses computeMoveEdges (pure function) to manipulate edges in a single
-                // setWorkflowInfo call. This preserves node identity while moving a step.
                 const newEdges = computeMoveEdges(
                     values.workflow.edges,
                     movingNodeId,
@@ -3028,7 +2980,6 @@ export const hogFlowEditorLogic = kea<hogFlowEditorLogicType>([
                 actions.setSelectedNodeId(movingNodeId)
             },
             markUtmSavedAsTeamDefault: ({ actionId, saved }) => {
-                // The save takes a round trip, so start from the step as it is now to keep edits made meanwhile.
                 const latest = values.workflow.actions.find((action) => action.id === actionId)
                 if (!latest || latest.type !== 'function_email') {
                     return
@@ -3055,8 +3006,6 @@ export const hogFlowEditorLogic = kea<hogFlowEditorLogicType>([
 
     subscriptions(({ actions }) => ({
         workflow: (hogFlow?: HogFlow, oldHogFlow?: HogFlow) => {
-            // Auto-save round-trips can emit a deep-equal workflow; skipping the rebuild avoids
-            // re-deriving every node and edge for no change.
             if (hogFlow && !objectsEqual(hogFlow, oldHogFlow)) {
                 actions.resetFlowFromHogFlow(hogFlow)
             }
@@ -3115,7 +3064,6 @@ export const hogFlowEditorLogic = kea<hogFlowEditorLogicType>([
 
             document.addEventListener('keydown', handleKeyDown)
 
-            // Store the handler so we can clean it up
             ;(actions as any)._keydownHandler = handleKeyDown
         },
         beforeUnmount: () => {

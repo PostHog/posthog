@@ -1,6 +1,5 @@
 import { MOCK_DEFAULT_TEAM } from 'lib/api.mock'
 
-// Registers the product trigger tiles, as StepTrigger does in the editor.
 import './hogflows/registry/triggers'
 
 import { expectLogic } from 'kea-test-utils'
@@ -84,7 +83,6 @@ const CATEGORY_TYPES: Record<string, string> = {
     [MARKETING_CATEGORY_ID]: 'marketing',
 }
 
-// Like the real endpoint, answers only for a category of the environment it is asked in.
 const categoriesIn = (environmentId: number): Record<string, (req: MockResolverInfo) => [number, object]> => ({
     '/api/projects/:team_id/messaging_categories/:id/': (req: MockResolverInfo) =>
         req.params.team_id === String(environmentId) && CATEGORY_TYPES[req.params.id as string]

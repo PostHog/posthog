@@ -67,7 +67,6 @@ export type newBroadcastAgentLogicType = MakeLogicType<
     newBroadcastAgentLogicMeta
 >
 
-/** Entry and mode for the AI-first "New broadcast" page. */
 export const newBroadcastAgentLogic = kea<newBroadcastAgentLogicType>([
     path(['products', 'workflows', 'frontend', 'Broadcasts', 'newBroadcastAgentLogic']),
     connect(() => ({
@@ -85,7 +84,6 @@ export const newBroadcastAgentLogic = kea<newBroadcastAgentLogicType>([
         openWizardFromAiComposer: true,
     }),
     selectors({
-        // Same gate as the scene integration. Only the `test` variant, or a plain boolean rollout, qualifies.
         aiFirstNewEnabled: [
             (s) => [s.featureFlags, s.sceneIntegrationEnabled],
             (featureFlags: FeatureFlagsSet, sceneIntegrationEnabled: boolean): boolean =>
@@ -110,7 +108,6 @@ export const newBroadcastAgentLogic = kea<newBroadcastAgentLogicType>([
     }),
     listeners(({ values }) => ({
         startNewBroadcast: () => {
-            // Exposure is recorded at the click, and only when the composer could answer it.
             if (values.sceneIntegrationEnabled) {
                 posthog.getFeatureFlag(FEATURE_FLAGS.BROADCASTS_AI_FIRST_NEW)
             }
@@ -119,7 +116,6 @@ export const newBroadcastAgentLogic = kea<newBroadcastAgentLogicType>([
                 values.aiFirstNewEnabled ? { [EDITOR_MODE_PARAM]: AI_COMPOSER_MODE_VALUE } : {}
             )
         },
-        // The editor URL keeps the composer from rendering again, so the wizard mounts in its place.
         openWizardFromAiComposer: () => {
             router.actions.push(urls.broadcastNew(), { [EDITOR_MODE_PARAM]: EDITOR_MODE_VALUE })
         },

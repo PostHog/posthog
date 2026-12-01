@@ -23,7 +23,6 @@ import { DnsRecord, EmailSetupModalLogicProps, emailSetupModalLogic } from './em
 export type EmailSetupModalProps = EmailSetupModalLogicProps & { entry?: EmailDomainSetupModalProps['entry'] }
 
 export const EmailSetupModal = ({ entry, ...props }: EmailSetupModalProps): JSX.Element => {
-    // A verified sender keeps the settings form, which edits what the wizard does not: reply-to and the bounce subdomain.
     const editsVerifiedSender = props.integration?.config?.verified === true
     if (!editsVerifiedSender) {
         return <EmailDomainSetupModal {...props} entry={entry ?? (props.integration ? 'configure' : 'channels')} />
@@ -45,7 +44,6 @@ const LegacyEmailSetupModal = (props: EmailSetupModalLogicProps): JSX.Element =>
                 <Form logic={emailSetupModalLogic} props={props} formKey="emailSender">
                     <div className="space-y-4">
                         <FlaggedFeature flag="messaging-ses">
-                            {/* NOTE: We probably dont want to actually give the options - this is just for our own testing */}
                             <LemonField name="provider" label="Provider">
                                 <LemonSelect
                                     options={[

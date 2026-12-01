@@ -15,7 +15,6 @@ import { workflowRevisionsLogic } from './workflowRevisionsLogic'
 
 export interface WorkflowRevisionsProps {
     id: string
-    /** Lists versions without the restore action, for pages that must not open a draft in the workflow editor. */
     readOnly?: boolean
 }
 
@@ -70,8 +69,6 @@ export function WorkflowRevisions({ id, readOnly = false }: WorkflowRevisionsPro
                         render: (_, revision) =>
                             revision.created_by ? (
                                 <span className="flex items-center gap-2">
-                                    {/* The generated hedgehog_config shape differs from the app type in
-                                        ways ProfilePicture never reads; the display fields match. */}
                                     <ProfilePicture user={revision.created_by as UserBasicType} size="md" showName />
                                 </span>
                             ) : (
@@ -88,8 +85,6 @@ export function WorkflowRevisions({ id, readOnly = false }: WorkflowRevisionsPro
                         width: 0,
                         isHidden: readOnly,
                         render: (_, revision) => (
-                            // The flex wrapper keeps the button at its intrinsic height instead of
-                            // stretching to the (avatar-driven) row height.
                             <div className="flex items-center">
                                 <AccessControlAction
                                     resourceType={AccessControlResourceType.Workflow}

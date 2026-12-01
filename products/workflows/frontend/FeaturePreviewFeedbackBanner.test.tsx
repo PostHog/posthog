@@ -44,8 +44,6 @@ describe('FeaturePreviewFeedbackBanner', () => {
     })
 
     it('records the rating against the survey as soon as a thumb is clicked', () => {
-        // Someone who rates and never writes a note still has to count, so the rating cannot wait
-        // for the written feedback.
         renderBanner()
         fireEvent.click(screen.getByTestId('test-banner-thumbs-up'))
 
@@ -59,7 +57,6 @@ describe('FeaturePreviewFeedbackBanner', () => {
     })
 
     it('sends the written feedback on the same submission as the rating', () => {
-        // A second submission id would split one person's rating and note into two responses.
         renderBanner()
         fireEvent.click(screen.getByTestId('test-banner-thumbs-up'))
         const ratingProps = captures().find(([name]) => name === 'survey sent')![1]
@@ -76,8 +73,6 @@ describe('FeaturePreviewFeedbackBanner', () => {
     })
 
     it('does not record an impression for a banner the person already dismissed', () => {
-        // LemonBanner renders nothing once dismissed, so capturing on mount would count an
-        // impression nobody saw and make the response rate read far lower than it is.
         const logic = lemonBannerLogic({ dismissKey: 'test-banner-dismissed' })
         logic.mount()
         logic.actions.dismiss()
@@ -88,7 +83,6 @@ describe('FeaturePreviewFeedbackBanner', () => {
     })
 
     it('ignores a second rating', () => {
-        // The buttons disable after the first click; without that a double click would file two responses.
         renderBanner()
         fireEvent.click(screen.getByTestId('test-banner-thumbs-up'))
         fireEvent.click(screen.getByTestId('test-banner-thumbs-down'))

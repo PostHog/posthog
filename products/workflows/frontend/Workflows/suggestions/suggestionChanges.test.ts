@@ -69,7 +69,6 @@ describe('suggestionChanges', () => {
             live
         )
 
-        // Approving reduces the patch the same way, so the table must not read as a four-field edit.
         expect(steps[0].fields.map((field) => field.path)).toEqual(['config.subject'])
     })
 

@@ -1,8 +1,6 @@
 import type { HogFlowEditorActionMetrics } from '../../hogFlowEditorLogic'
 import type { HogFlow, HogFlowAction, HogFlowEdge } from '../../types'
 
-// Invented companies, people, and content. Every step uses a real step type or template and its real inputs.
-
 type Config = Record<string, unknown>
 
 const step = (id: string, type: HogFlowAction['type'], name: string, config: Config): HogFlowAction =>

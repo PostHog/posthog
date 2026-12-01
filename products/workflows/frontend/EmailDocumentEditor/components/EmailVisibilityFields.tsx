@@ -10,11 +10,9 @@ import { EmailSectionTitle } from './fields/EmailSectionTitle'
 
 type Screens = 'all' | 'desktop' | 'mobile'
 
-// One space each side belongs to the tag. Any other is being typed.
 const SIMPLE_CONDITION = /^\{%-?\s*if\s([\s\S]*?)\s?-?%\}$/
 const END_IF = /^\{%-?\s*endif\s*-?%\}$/
 
-/** The expression of a plain `{% if … %}…{% endif %}`, or null when the condition is written some other way. */
 function simpleExpression(condition: EmailCondition): string | null {
     const match = SIMPLE_CONDITION.exec(condition.before.trim())
     return match && END_IF.test(condition.after.trim()) ? match[1] : null

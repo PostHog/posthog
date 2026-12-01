@@ -18,7 +18,6 @@ import type {
 import { emailReasonOptions } from './emailLogStatus'
 
 export const LOG_PAGE_SIZE = 50
-/** The log keeps sends for 30 days, so a wider range can't find more. */
 export const LOG_RETENTION_DAYS = 30
 
 // pinned: URL search params of the Log tab and of an email's Sends tab - renaming breaks shared links
@@ -45,7 +44,6 @@ export interface TransactionalEmailLogFilters {
     search: string
     status: EmailDeliveryStatusEnumApi | null
     reason: string | null
-    // The workflow behind the transactional email, which the log filters on.
     workflowId: string | null
     dateFrom: string
     dateTo: string | null
@@ -65,7 +63,6 @@ export const DEFAULT_LOG_FILTERS: TransactionalEmailLogFilters = {
 interface LogPage {
     results: TransactionalEmailLogEntryApi[]
     hasMore: boolean
-    // Every page of one listing reads the same window, so sends that arrive later don't shift the offsets.
     dateFrom: string
     dateTo: string
     filters: TransactionalEmailLogFilters
@@ -163,7 +160,6 @@ export const transactionalEmailLogLogic = kea<transactionalEmailLogLogicType>([
         filters: [
             { ...DEFAULT_LOG_FILTERS, workflowId: props.workflowId ?? null } as TransactionalEmailLogFilters,
             {
-                // Any other filter change starts the listing over from its first page.
                 setFilters: (state, { filters }) =>
                     inScope({ ...state, page: 1, ...('status' in filters ? { reason: null } : {}), ...filters }, props),
                 setFiltersFromUrl: (_, { filters }) => inScope(filters, props),
@@ -222,7 +218,6 @@ export const transactionalEmailLogLogic = kea<transactionalEmailLogLogicType>([
                     controlled: true,
                     pageSize: LOG_PAGE_SIZE,
                     currentPage: filters.page,
-                    // The log doesn't count every match, so while more pages exist the total reads as "N+".
                     entryCount: page?.hasMore ? seen + 1 : seen,
                     entryCountIsLowerBound: !!page?.hasMore,
                 }
@@ -235,7 +230,6 @@ export const transactionalEmailLogLogic = kea<transactionalEmailLogLogicType>([
         setPage: () => actions.loadEmails(),
         refresh: () => actions.loadEmails({ fresh: true }),
     })),
-    // A search can be a recipient's address, and pageviews record the URL, so the search stays out of it.
     actionToUrl(({ values, props }) => {
         const toUrl = (): [string, Record<string, any>, Record<string, any>, { replace: boolean }] => {
             const { workflowId, page } = values.filters
@@ -287,7 +281,6 @@ export const transactionalEmailLogLogic = kea<transactionalEmailLogLogicType>([
     }),
 ])
 
-/** The window a date filter covers, clamped to what the log keeps. */
 export function logWindow(filters: Pick<TransactionalEmailLogFilters, 'dateFrom' | 'dateTo'>): {
     dateFrom: string
     dateTo: string

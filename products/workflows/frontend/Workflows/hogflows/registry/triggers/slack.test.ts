@@ -22,8 +22,6 @@ describe('slack message trigger', () => {
             { name: 'specific people', mode: 'specific_people', ids: ['U01ABCDEF'] },
             { name: 'specific apps', mode: 'specific_apps', ids: ['A01ABCDEF'] },
         ])('survives a save and reload for $name', ({ mode, ids }) => {
-            // The editor reads its controls back out of the stored filters, so a mode that encodes
-            // to something decode can't recognize silently resets the control on reopen.
             const filters = {
                 channels: ['C0ALERTS'],
                 posterMode: mode,
@@ -49,8 +47,6 @@ describe('slack message trigger', () => {
         })
 
         it('reduces picker composites to channel ids', () => {
-            // The picker round-trips `C123|#name`; the event carries `C123`, so storing the
-            // composite compiles a filter that matches nothing.
             const encoded = encodeSlackFilters({
                 channels: ['C0ALERTS|#alerts', 'C0INCIDENTS|#incidents'],
                 posterMode: 'anyone',
@@ -62,8 +58,6 @@ describe('slack message trigger', () => {
         })
 
         it('separates top-level posts on thread_ts, not the boolean', () => {
-            // is_thread_reply is a real boolean on the event, and comparing it against a string
-            // would never match. Absence of thread_ts is what marks a top-level post.
             const encoded = encodeSlackFilters({
                 channels: [],
                 posterMode: 'anyone',
@@ -79,8 +73,6 @@ describe('slack message trigger', () => {
         it.each<SlackPosterMode>(['specific_people', 'specific_apps'])(
             'keeps %s selected before any id is typed',
             (mode) => {
-                // The control re-derives from the stored filters on every render, so a mode that
-                // encodes to nothing snaps straight back to "anyone" the moment you pick it.
                 const encoded = encodeSlackFilters({
                     channels: [],
                     posterMode: mode,
@@ -119,9 +111,6 @@ describe('slack message trigger', () => {
         })
 
         it('does not claim an internal-event config for a different event', () => {
-            // The tile is one of several that can own an `internal-event` config, so it identifies
-            // itself by its own value. Naming it after the config type made it match every internal
-            // event, and a non-Slack trigger rendered with the Slack icon and Slack config panel.
             expect(getTriggerType().value).not.toBe('internal-event')
             expect(
                 getTriggerType().matchConfig!({

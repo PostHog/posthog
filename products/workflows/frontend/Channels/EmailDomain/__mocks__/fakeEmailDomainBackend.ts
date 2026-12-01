@@ -16,7 +16,6 @@ import { EmailSenderConfig, EmailSetupMethod } from '../emailDomainSenderLogic'
 
 export type FakeDnsHost = 'cloudflare' | 'route53' | 'unknown'
 
-/** What SES knows about the domain's identity. */
 export type FakeSesState = 'none' | 'pending' | 'temporary_failure' | 'failed' | 'verified'
 
 export type FakeEndpoint =
@@ -47,10 +46,8 @@ export interface FakeRequest {
 
 type RecordKind = EmailDomainSetupRecordKindEnumApi
 
-/** A record the domain needs, before DNS or SES say anything about it. */
 export type FakeRecord = Omit<EmailDomainStatusRecordApi, 'status'>
 
-/** Which of a domain's records to touch: a list of kinds, or a predicate over the record and its position. */
 export type FakeRecordSelection = RecordKind[] | ((record: FakeRecord, index: number) => boolean)
 
 type RecordTemplate = FakeRecord
@@ -169,15 +166,9 @@ const createHold = (): Hold => {
     return { promise, release }
 }
 
-/**
- * The email sending domain backend as the wizard sees it over HTTP: senders, their SES identity and the DNS
- * records published for each domain. A test or story seeds it, registers `mocks()` with MSW and advances the
- * domain with `publishRecords` and `verifyDomain`. Every response is typed with the generated API types.
- */
 export class FakeEmailDomainBackend {
     readonly requests: FakeRequest[] = []
     eventHosts: [host: string, count: number][] = []
-    /** What the AI workflow suggestions answer. The real backend answers unavailable when it can make none. */
     dataSuggestions: Omit<DataSuggestionsResponseApi, 'email_sender_ready'> = { status: 'unavailable', suggestions: [] }
 
     private senders = new Map<number, IntegrationConfigApi>()
@@ -235,22 +226,18 @@ export class FakeEmailDomainBackend {
         return this.senders.get(id)?.config as EmailSenderConfig | undefined
     }
 
-    /** Which company answers for the domain's nameservers. Matches subdomains of the given domain too. */
     hostDnsAt(domain: string, host: FakeDnsHost): void {
         this.dnsHosts.set(domain, host)
     }
 
-    /** SES has no identity for the domain yet, so the status has no records to hand out. */
     withoutSesIdentity(domain: string): void {
         this.domainState(domain).ses = 'none'
     }
 
-    /** Records that existed at the DNS host before setup started, such as a DMARC policy. */
     preexistingRecords(domain: string, kinds: RecordKind[]): void {
         kinds.forEach((kind) => this.domainState(domain).preexisting.add(kind))
     }
 
-    /** The person (or Domain Connect) published records at the DNS host. All of them when nothing is selected. */
     publishRecords(domain: string, selection?: FakeRecordSelection): void {
         const state = this.domainState(domain)
         const selected =
@@ -262,14 +249,11 @@ export class FakeEmailDomainBackend {
             .forEach((record) => state.published.add(recordKey(record)))
     }
 
-    /** SES confirmed these parts of the identity, while the domain as a whole is not verified yet. */
     sesConfirms(domain: string, kinds: RecordKind[]): void {
         this.publishRecords(domain, kinds)
         kinds.forEach((kind) => this.domainState(domain).confirmed.add(kind))
     }
 
-    /** SES confirmed the records and marked every sender on the domain as able to send. */
-    /** SES verifies the domain, but a browser poll cannot record it, so it waits for email/verify. */
     verifyAtProviderOnly(domain: string): void {
         this.publishRecords(domain)
         const state = this.domainState(domain)
@@ -294,12 +278,10 @@ export class FakeEmailDomainBackend {
         })
     }
 
-    /** SES already uses another MAIL FROM subdomain, so the next verify adopts it on the domain's senders. */
     sesUsesMailFrom(domain: string, subdomain: string): void {
         this.domainState(domain).sesMailFromSubdomain = subdomain
     }
 
-    /** The sender health check found the domain's records gone: its senders keep `verified` but every send fails. */
     stopsSending(domain: string, { recordsRemoved = false }: { recordsRemoved?: boolean } = {}): void {
         this.verifyDomain(domain)
         const state = this.domainState(domain)
@@ -316,7 +298,6 @@ export class FakeEmailDomainBackend {
         })
     }
 
-    /** The AI wrote these workflow suggestions from the project's events. */
     suggestWorkflows(suggestions: DataSuggestionApi[]): void {
         this.dataSuggestions = { status: 'ready', suggestions }
     }
@@ -325,12 +306,10 @@ export class FakeEmailDomainBackend {
         this.domainState(domain).ses = state
     }
 
-    /** What the DNS host does once the person approves the Domain Connect template. */
     approveDomainConnect(domain: string): void {
         this.publishRecords(domain)
     }
 
-    /** Deletes the sender the way another tab or teammate would, so a page that already listed it holds a stale row. */
     removeSender(id: number): void {
         this.senders.delete(id)
     }
@@ -348,7 +327,6 @@ export class FakeEmailDomainBackend {
         this.oneOffFailures.delete(endpoint)
     }
 
-    /** Keeps every response from the endpoint pending until the returned function is called. */
     hold(endpoint: FakeEndpoint): () => void {
         const hold = createHold()
         this.holds.set(endpoint, hold)
@@ -446,7 +424,6 @@ export class FakeEmailDomainBackend {
             patch: {
                 '/api/environments/:team_id/integrations/:id/email/': this.serve('email_update', ({ params }, body) => {
                     const config = (body as { config: Partial<EmailSenderConfig> }).config
-                    // Like the server's serializer, an update must name the email and the provider.
                     if (!config.email || !config.provider) {
                         return [400, { detail: 'This field is required.' }]
                     }

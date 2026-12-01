@@ -25,7 +25,6 @@ function paletteKeyCommand(event: KeyboardEvent<HTMLElement>): PaletteKeyCommand
     }
 }
 
-/** A click on the trigger is left to the trigger, which toggles the palette. */
 function useCloseOnPointerOutside(
     rootRef: RefObject<HTMLElement>,
     trigger: RefObject<HTMLElement> | undefined,
@@ -104,7 +103,6 @@ export function StepPalette({
         }
     }
 
-    // The browser draws the drag image after dragstart, so the palette may hide only a frame later.
     const startDrag = (step: CreateActionType): void => {
         dragFrameRef.current = requestAnimationFrame(() => {
             dragFrameRef.current = null

@@ -48,7 +48,6 @@ export function EmailSidesField({
 }): JSX.Element {
     const shown = value ?? placeholder
     const uneven = shown.top !== shown.right || shown.top !== shown.bottom || shown.top !== shown.left
-    // Opened by a person, so sides that become equal while they are edited stay open.
     const [opened, setOpened] = useState(false)
     const mode = opened || uneven ? 'each' : 'same'
 
@@ -73,7 +72,6 @@ export function EmailSidesField({
                             data-attr={attr}
                         />
                     )}
-                    {/* LemonSegmentedButton shows which option is selected only visually. */}
                     <div role="group" aria-label={`${label}: ${MODE_TITLES[mode]}`}>
                         <LemonSegmentedButton
                             size="xsmall"

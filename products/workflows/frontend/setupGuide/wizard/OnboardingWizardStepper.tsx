@@ -11,7 +11,6 @@ interface OnboardingWizardStepperProps {
     onStepClick: (index: number) => void
 }
 
-/** The wizard progress. Earlier steps stay clickable, so a person can go back without losing their place. */
 export function OnboardingWizardStepper({
     steps,
     currentIndex,

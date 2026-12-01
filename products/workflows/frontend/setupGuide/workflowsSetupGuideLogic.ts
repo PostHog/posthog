@@ -174,7 +174,6 @@ export const workflowsSetupGuideLogic = kea<workflowsSetupGuideLogicType>([
         updateTeamState: (teamId: string, update: Partial<TeamSetupGuideState>) => ({ teamId, update }),
     }),
     reducers({
-        // Keyed by team ID, so the choice and the hidden guide in one project do not carry over to another.
         stateByTeam: [
             {} as Record<string, TeamSetupGuideState>,
             { persist: true },
@@ -242,7 +241,6 @@ export const workflowsSetupGuideLogic = kea<workflowsSetupGuideLogicType>([
                                   PUSH_CHANNELS.includes(integration.kind as ChannelType)
                               ).length,
                     reachChannels: chosenReachChannels,
-                    // The loaders start from an empty list, so "loading" is the only way to tell "not loaded yet".
                     optOutCategoryCount: categoriesLoading && categories.length === 0 ? null : categories.length,
                     emailTemplateCount: templateCount,
                     hasMessagingWorkflow,
@@ -267,7 +265,6 @@ export const workflowsSetupGuideLogic = kea<workflowsSetupGuideLogicType>([
             (isComplete: boolean | null, teamState: TeamSetupGuideState): boolean =>
                 isComplete === false && !teamState.guideHidden,
         ],
-        /** The list banner and the tab dot are for people who asked for messaging. Others find the guide in setup. */
         showMessagingReminder: [
             (s) => [s.showGuide, s.chosenPath],
             (showGuide: boolean, chosenPath: WorkflowsOnboardingPath | null): boolean =>
@@ -286,7 +283,6 @@ export const workflowsSetupGuideLogic = kea<workflowsSetupGuideLogicType>([
             }
             // pinned: analytics event name - renaming breaks dashboards
             posthog.capture('workflows onboarding path selected', { path })
-            // A broadcast only needs a verified sender, not the rest of the messaging setup.
             const canSendBroadcast = !!values.steps?.some((step) => step.key === 'domain' && step.done)
             if (path === 'broadcast') {
                 if (canSendBroadcast) {
@@ -295,7 +291,6 @@ export const workflowsSetupGuideLogic = kea<workflowsSetupGuideLogicType>([
                     router.actions.push(onboardingWizardUrl(path, { entry: 'path_choice' }))
                 }
             } else if (path === 'messaging' && values.isComplete) {
-                // A finished messaging setup has nothing left to guide, so it goes straight to the journeys.
                 actions.browseTemplates('messaging')
             } else {
                 router.actions.push(onboardingWizardUrl(path, { entry: 'path_choice' }))

@@ -178,7 +178,6 @@ export const broadcastAudienceListLogic = kea<broadcastAudienceListLogicType>([
                 )
                 return
             }
-            // The import has started, so a failed read must not let a retry start a second one.
             let cohort: CohortType
             try {
                 cohort = (await cohortsRetrieve(projectId, summary.cohort_id)) as unknown as CohortType

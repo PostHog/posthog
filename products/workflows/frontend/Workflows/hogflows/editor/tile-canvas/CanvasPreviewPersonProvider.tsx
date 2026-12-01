@@ -15,8 +15,6 @@ import type { HogFlow } from '../../types'
 import { CanvasPreviewPersonContext } from './CanvasPreviewPersonContext'
 import { asRecord, asText } from './stepValues'
 
-// Previews read the event that would have started the run, so the first trigger event or action, with the filters
-// it must pass, stands in for it. Saved filters carry compiled bytecode, which a query refuses.
 function previewTrigger(trigger: HogFlow['trigger']): PreviewTrigger | null {
     if (trigger?.type !== 'event') {
         return null
@@ -32,12 +30,10 @@ function previewTrigger(trigger: HogFlow['trigger']): PreviewTrigger | null {
         const { bytecode: _bytecode, conditionHash: _conditionHash, ...rest } = asRecord(filter)
         return rest as AnyPropertyFilter
     })
-    // An empty draft trigger starts nothing, but one with only property filters matches any event that passes them.
     if (!event && !action && properties.length === 0) {
         return null
     }
     return {
-        // "All events" carries a null id and a display name, so match on the id.
         event: event ? (asText(entity.id) ?? null) : null,
         actionId: action && !event ? Number(entity.id) : undefined,
         properties,
@@ -55,14 +51,12 @@ function PreviewPersonScope({ children }: { children: React.ReactNode }): JSX.El
 
     useEffect(() => {
         setTrigger(trigger)
-        // The key stands in for the trigger, which is a new object on every render.
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [setTrigger, triggerKey])
 
     return <CanvasPreviewPersonContext.Provider value={previewPerson}>{children}</CanvasPreviewPersonContext.Provider>
 }
 
-/** Renders the canvas's email steps as the workflow's preview person, while person previews are on. */
 export function CanvasPreviewPersonProvider({ children }: { children: React.ReactNode }): JSX.Element {
     const enabled = useFeatureFlag('WORKFLOWS_EMAIL_PERSON_PREVIEW')
     return enabled ? <PreviewPersonScope>{children}</PreviewPersonScope> : <>{children}</>

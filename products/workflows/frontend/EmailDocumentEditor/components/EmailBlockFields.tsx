@@ -51,7 +51,6 @@ export function EmailBlockFields({ editor }: { editor: Editor }): JSX.Element | 
     const page = resolvePageStyle(editor.state.doc.attrs.page)
     const columns = enclosingColumns(editor)
     const section = enclosingSection(editor)
-    // Columns and sections show their settings below those of the block in them.
     const ownFields = type !== 'emailColumns' && type !== 'emailSection'
     const sentAsWritten = type === 'emailHtml' && htmlSentAsWritten(editor.getJSON()) !== null
 
@@ -365,7 +364,6 @@ export function EmailBlockFields({ editor }: { editor: Editor }): JSX.Element | 
     }
 
     return (
-        // Keyed by block, so one block's unfinished number never shows in another's field.
         <div key={`${type}-${pos}`} className="flex flex-col gap-1">
             {ownFields ? (
                 <>

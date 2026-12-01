@@ -42,7 +42,6 @@ describe('broadcastUsage', () => {
 
     it('keeps a saved edit of the person counted when the agent then edits another field', () => {
         const agentDraft = snapshotBroadcast(flow({}))
-        // The person saved a new subject, then the agent rewrote the body. The copy the agent saved carries both.
         const base = snapshotBroadcast(flow({ subject: 'Last days of the sale' }))
         const latest = snapshotBroadcast(flow({ subject: 'Last days of the sale', html: '<p>Hi again</p>' }))
 

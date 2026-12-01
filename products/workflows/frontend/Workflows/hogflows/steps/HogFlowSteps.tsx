@@ -192,7 +192,6 @@ const HogFlowStepConfigs: Partial<{
         renderConfiguration: (node) => <StepWaitUntilTimeWindowConfiguration key={node.id} node={node} />,
     },
 
-    // We can remove these later
     function_email: {
         type: 'function_email',
         icon: () => <IconLetter />,
@@ -285,7 +284,6 @@ const HogFlowStepConfigs: Partial<{
     },
 } as const
 
-// Type-safe accessor that preserves the key type
 export function getHogFlowStep<T extends HogFlowAction['type']>(
     action: Extract<HogFlowAction, { type: T }>,
     hogFunctionTemplatesById: Record<string, HogFunctionTemplateType>,

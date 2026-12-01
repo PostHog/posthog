@@ -5,7 +5,6 @@ export interface ParsedLiquidOutput {
     fallback: string
 }
 
-/** Splits `name | default: 'x'` so a chip can show and edit its fallback. Other filters stay part of the expression. */
 export function parseLiquidOutput(inner: string): ParsedLiquidOutput {
     const match = inner.match(/^([\s\S]*?)\s*\|\s*default:\s*(['"])((?:\\.|(?!\2)[^\\])*)\2\s*$/)
     if (!match) {
@@ -14,7 +13,6 @@ export function parseLiquidOutput(inner: string): ParsedLiquidOutput {
     return { expression: match[1].trim(), fallback: match[3].replace(/\\(['"\\])/g, '$1') }
 }
 
-/** The path a Liquid expression reads, in dotted form: `person.properties['a b'] | upcase` becomes `person.properties.a b`. */
 export function variablePath(expression: string): string {
     return expression
         .split('|')[0]
@@ -30,7 +28,6 @@ export interface EmailVariableOption {
 
 export interface EmailVariableContext {
     transactional: boolean
-    /** Null until the definitions have loaded, so nothing is flagged while they're on their way. */
     personProperties: string[] | null
     extra: string[]
 }
@@ -38,7 +35,6 @@ export interface EmailVariableContext {
 const ALWAYS_KNOWN = new Set(['unsubscribe_url', 'unsubscribe_url_one_click'])
 const OPEN_ROOTS = ['event', 'groups', 'project', 'source', 'inputs', 'person']
 
-/** The reason a variable won't resolve when the email is sent, or null when it looks fine. */
 export function undefinedVariableReason(
     expression: string,
     fallback: string,
@@ -82,7 +78,6 @@ export function variableOptions(mergeTags: Record<string, any> | undefined | nul
               : 'Person properties'
         return [{ label: String(tag.name ?? expression), expression, group }]
     })
-    // Properties people set come before the many that SDKs add on their own, like $initial_utm_source.
     return [
         ...options.filter((option) => !option.label.startsWith('$')),
         ...options.filter((option) => option.label.startsWith('$')),

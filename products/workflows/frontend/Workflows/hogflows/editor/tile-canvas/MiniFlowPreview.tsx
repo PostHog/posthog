@@ -8,7 +8,6 @@ import { usePreviewPlacement } from './usePreviewPlacement'
 
 const BRIDGE_HEIGHT = 22
 
-/** The padding is an invisible bridge over the gap, so moving to the card keeps it open. */
 export function MiniFlowPreview({
     at,
     action,

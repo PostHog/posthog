@@ -29,7 +29,6 @@ export function WorkflowSuggestionsPanelToggle({ id }: { id: string }): JSX.Elem
                     className="px-2 py-1"
                     checked={optimizationEnabled}
                     onChange={(checked) => setOptimizationEnabled(checked)}
-                    // A failed read must not show "off" for a workflow that may be on.
                     disabled={
                         optimizationLoading || optimizationUnreadable || !!disabledReason || !!turnOnDisabledReason
                     }

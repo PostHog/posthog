@@ -258,7 +258,6 @@ export const workflowTemplateLogic = kea<workflowTemplateLogicType>([
                     return
                 }
 
-                // Otherwise, create a new template
                 let scope: 'team' | 'global' | 'organization' = formValues.scope ?? 'team'
                 if (scope === 'global' && !values.user?.is_staff) {
                     scope = 'team'
@@ -345,12 +344,11 @@ export const workflowTemplateLogic = kea<workflowTemplateLogicType>([
             const workflow = values.workflow
             if (workflow) {
                 if (props.editTemplateId) {
-                    // In edit mode, use workflow values for name/description, but load template for image_url, tags, and scope
                     try {
                         const template = await api.hogFlowTemplates.getHogFlowTemplate(props.editTemplateId)
                         actions.setTemplateFormValues({
                             name: workflow.name,
-                            description: workflow.description || '', // Use current workflow description
+                            description: workflow.description || '',
                             image_url: template.image_url || null,
                             tags: template.tags,
                             scope: template.scope || 'team',
@@ -373,7 +371,6 @@ export const workflowTemplateLogic = kea<workflowTemplateLogicType>([
             }
         },
         updateTemplate: async ({ workflowTemplate }) => {
-            // Remove any undefined fields
             Object.keys(workflowTemplate).forEach((key) => {
                 if (workflowTemplate[key as keyof typeof workflowTemplate] === undefined) {
                     delete workflowTemplate[key as keyof typeof workflowTemplate]
@@ -383,13 +380,11 @@ export const workflowTemplateLogic = kea<workflowTemplateLogicType>([
             await api.hogFlowTemplates.updateHogFlowTemplate(workflowTemplate.id, workflowTemplate)
             lemonToast.success('Template updated')
 
-            // Update the template list in workflowTemplatesLogic
             const templatesLogic = workflowTemplatesLogic.findMounted()
             if (templatesLogic) {
                 await templatesLogic.actions.loadWorkflowTemplates()
             }
 
-            // Reload the workflow to reflect the updated template
             const workflowLogicInstance = workflowLogic.findMounted({
                 id: props.id || 'new',
                 editTemplateId: props.editTemplateId,

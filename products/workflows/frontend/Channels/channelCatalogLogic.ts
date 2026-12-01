@@ -99,7 +99,6 @@ export const channelCatalogLogic = kea<channelCatalogLogicType>([
         ],
     }),
     selectors({
-        /** `null` until the integrations load, so the catalog never shows a channel as not set up by mistake. */
         channels: [
             (s) => [s.integrations, s.featureFlags],
             (integrations: IntegrationType[] | null, featureFlags: FeatureFlagsSet): ChannelSummary[] | null =>
@@ -125,7 +124,6 @@ export const channelCatalogLogic = kea<channelCatalogLogicType>([
                 status: values.channels?.find((channel) => channel.kind === kind)?.status,
             })
             if (kind === 'slack') {
-                // Slack connects through OAuth on slack.com, so `next` returns the person to the tab they left.
                 window.location.href = api.integrations.authorizeUrl({
                     kind: 'slack',
                     next: removeProjectIdIfPresent(router.values.location.pathname),

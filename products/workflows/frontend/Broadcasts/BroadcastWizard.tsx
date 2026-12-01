@@ -33,7 +33,6 @@ export function BroadcastWizard(): JSX.Element {
     const { setStep, prevStep, continueStep, launchBroadcast, archiveBroadcast, openInWorkflowEditor } =
         useActions(broadcastWizardLogic)
     const { broadcastId, broadcast, sourceRecord, aiEmailDraftLoading } = useValues(broadcastWizardLogic)
-    // Saving the first time opens the saved broadcast, which drops a draft that hasn't arrived yet.
     const draftBlockedReason = aiEmailDraftLoading ? 'AI is still writing the email' : null
     useBroadcastAgentPanel()
     const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
@@ -43,7 +42,6 @@ export function BroadcastWizard(): JSX.Element {
             <BroadcastSceneHeader
                 canEdit
                 actions={
-                    // A draft not saved yet has nothing to archive.
                     broadcastId ? (
                         todayRailNav ? (
                             <QuillBroadcastActionsMenu

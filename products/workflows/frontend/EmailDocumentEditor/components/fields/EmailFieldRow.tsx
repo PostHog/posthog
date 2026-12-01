@@ -1,4 +1,3 @@
-/** `group` is for a row of buttons. Inside a label, a click on the row's name would press the first one. */
 export function EmailFieldRow({
     label,
     group = false,

@@ -8,7 +8,6 @@ import { broadcastPreviewLogic } from './broadcastPreviewLogic'
 import { broadcastTestSendLogic } from './broadcastTestSendLogic'
 import { SendTestBroadcastModal } from './SendTestBroadcastModal'
 
-/** The notification as a lock screen shows it, with one audience member's values filled in. */
 export function BroadcastPushPreview({ showTestButton = true }: { showTestButton?: boolean }): JSX.Element {
     const { previewPerson, previewPushTitle, previewPushBody } = useValues(broadcastPreviewLogic)
     const { setModalOpen } = useActions(broadcastTestSendLogic)

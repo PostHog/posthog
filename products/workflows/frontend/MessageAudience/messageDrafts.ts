@@ -124,13 +124,10 @@ export function parseMessageDraftPrefill(raw: unknown): MessageDraft | null {
     return { subject: subject.trim(), paragraphs: paragraphs as string[] }
 }
 
-// Quotes stay as typed: the liquid renderer only decodes &lt;, &gt; and &amp; inside a tag,
-// so an escaped quote would break a merge tag someone adds while editing the draft.
 function escapeHtml(value: string): string {
     return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 }
 
-// The email is rendered as Liquid, so a name like "{{ person.properties.email }}" must print as typed.
 function literalLiquid(value: string): string {
     return value.replace(/\{[{%]/g, (delimiter) => `{{ '${delimiter}' }}`)
 }
@@ -139,10 +136,6 @@ function paragraphHtml(paragraph: string): string {
     return `<p style="line-height: 140%; margin: 0;">${escapeHtml(paragraph)}</p>`
 }
 
-/**
- * The draft as the email step stores it. Each paragraph is its own text block in the design, so
- * the visual editor opens with the draft in place and keeps the gap between paragraphs.
- */
 export function messageDraftEmail(untrusted: MessageDraft): MessageDraftEmail {
     const draft = { subject: literalLiquid(untrusted.subject), paragraphs: untrusted.paragraphs.map(literalLiquid) }
     const body = draft.paragraphs
@@ -153,7 +146,6 @@ export function messageDraftEmail(untrusted: MessageDraft): MessageDraftEmail {
         .join('')
     return {
         subject: draft.subject,
-        // The preheader is inserted into the sent HTML as is, so it must not carry markup.
         preheader: literalLiquid((untrusted.preheader ?? '').replace(/[<>]/g, '')),
         html: `<!DOCTYPE html><html><head><meta http-equiv="Content-Type" content="text/html; charset=UTF-8" /><meta name="viewport" content="width=device-width, initial-scale=1.0" /></head><body style="margin: 0; padding: 0; background-color: #F7F8F9; color: #000000;"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color: #F7F8F9;"><tr><td align="center"><table role="presentation" width="500" cellpadding="0" cellspacing="0" border="0" style="max-width: 500px; width: 100%;"><tr><td>${body}</td></tr></table></td></tr></table></body></html>`,
         text: draft.paragraphs.join('\n\n'),

@@ -8,7 +8,6 @@ import { NEW_BROADCAST_SUGGESTIONS } from './broadcastAgentContext'
 import { newBroadcastAgentLogic } from './newBroadcastAgentLogic'
 import { NEW_BROADCAST_HANDOFF } from './newBroadcastHandoff'
 
-/** The AI-first "New broadcast" screen: the composer first, with the step-by-step wizard behind the escape hatch. */
 export function NewBroadcastAgent(): JSX.Element {
     const { openWizardFromAiComposer } = useActions(newBroadcastAgentLogic)
 

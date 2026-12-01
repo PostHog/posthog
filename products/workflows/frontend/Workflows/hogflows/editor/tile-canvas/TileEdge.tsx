@@ -44,7 +44,6 @@ export function TileEdge({ data }: EdgeProps<TileEdgeType>): JSX.Element | null 
                 stroke={stroke}
                 strokeWidth={isDropTarget ? 2 : 1.5}
             />
-            {/* A wide invisible stroke lets the pointer find the arrow, which shows the button that adds a step on it. */}
             <path
                 d={roundedPath(routed.points)}
                 fill="none"

@@ -100,8 +100,6 @@ export function EmailImageBlockView({ node, selected, updateAttributes, editor, 
                         draggable={false}
                         onError={() => setFailed(src)}
                         onLoad={(event) => {
-                            // Links and older uploads don't record a size, and the email needs one for Outlook.
-                            // Recording it isn't an edit, so an email nobody touched isn't saved because of it.
                             const pos = typeof getPos === 'function' ? getPos() : undefined
                             if (!naturalWidth && typeof pos === 'number') {
                                 editor.view.dispatch(

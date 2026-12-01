@@ -32,7 +32,6 @@ describe('findCreatedBroadcastId', () => {
         initKeaTests()
     })
 
-    // A workflow can share the name, so the lookup must only consider broadcasts.
     it.each([
         { name: 'the newest exact match among broadcasts', input: NAME, expected: BROADCAST_ID, types: 'broadcasts' },
         { name: 'null for a blank name', input: '  ', expected: null, types: null },

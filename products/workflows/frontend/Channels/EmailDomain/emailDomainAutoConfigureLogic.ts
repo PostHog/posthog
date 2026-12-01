@@ -140,7 +140,6 @@ export type emailDomainAutoConfigureLogicType = MakeLogicType<
     emailDomainAutoConfigureLogicMeta
 >
 
-/** Finds who hosts the domain's DNS and, when that host supports Domain Connect, sends the person there to add the records in one click. */
 export const emailDomainAutoConfigureLogic = kea<emailDomainAutoConfigureLogicType>([
     path((key) => [
         'products',
@@ -257,7 +256,6 @@ export const emailDomainAutoConfigureLogic = kea<emailDomainAutoConfigureLogicTy
             }
             // pinned: analytics event name
             posthog.capture('email domain auto configure clicked', { provider: values.hostName })
-            // Opened before the request so the click's user activation still covers it; a later open is a popup.
             const tab = openBlankTab()
             actions.setAutoConfigureLoading(true)
             try {
@@ -268,7 +266,6 @@ export const emailDomainAutoConfigureLogic = kea<emailDomainAutoConfigureLogicTy
                     redirect_uri: domainConnectReturnUrl(pageUrl),
                 })
                 showInTab(tab, url)
-                // Without a tab, showInTab sends this page itself to the DNS host, so no page is left to wait.
                 if (tab) {
                     actions.autoConfigureTabOpened()
                 }

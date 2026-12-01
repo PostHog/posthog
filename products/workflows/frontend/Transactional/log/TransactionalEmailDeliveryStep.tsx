@@ -70,7 +70,6 @@ function StepWhen({ step }: { step: DeliveryStep }): JSX.Element | null {
     return null
 }
 
-/** One step of the delivery progress, and the line that leads to the next step. */
 export function TransactionalEmailDeliveryStep({
     step,
     next,

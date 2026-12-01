@@ -17,8 +17,6 @@ const templatesById = {
             { key: 'url', type: 'string' },
         ],
     } as unknown as HogFunctionTemplateType,
-    // Hidden built-in templates like template-email are returned on the authenticated mount, so the
-    // loaded map contains them in practice.
     'template-email': {
         id: 'template-email',
         inputs_schema: [{ key: 'email', type: 'email' }],
@@ -76,8 +74,6 @@ describe('workflowAgentContext', () => {
             expect(JSON.stringify(redacted)).not.toContain('sk-live-1234567890')
         })
 
-        // Templates load asynchronously (and the fetch can fail), so a secret typed into a field whose
-        // template schema isn't available yet must not leak: without the schema every value is redacted.
         it('redacts every input value when the template schema is unavailable (fail closed)', () => {
             const workflow = workflowWith({
                 actions: [
@@ -168,8 +164,6 @@ describe('workflowAgentContext', () => {
     })
 
     describe('serializeWorkflowEditorState', () => {
-        // The rendered html is re-derived server-side from the design on every save, so shipping it
-        // alongside the design would double (or worse) the payload attached to every message.
         it('drops the rendered html from email steps with a design, keeping it on html-only steps', () => {
             const withDesign = serializeWorkflowEditorState(
                 workflowWith({ actions: emailActions({ design: { rows: ['r1'] }, html: '<html>rendered</html>' }) }),
@@ -215,8 +209,6 @@ describe('workflowAgentContext', () => {
                     'e1'
                 )
 
-                // The pointer rides the editor-state item (never text-deduplicated); the instruction
-                // stays static and points at it.
                 const state = items.find((item) => item.type === 'hog_flow_editor_state')
                 expect(JSON.parse(state?.value as string).editing_email_action_id).toBe('e1')
                 const pinned = instructionValues(items).find((value) => value.includes('email editor open'))
@@ -224,7 +216,6 @@ describe('workflowAgentContext', () => {
                 expect(pinned).toContain('editing_email_action_id')
                 expect(pinned).toContain('workflows-patch-action-email')
                 expect(pinned).not.toContain('e1')
-                // The visible skill chip and the instruction that names the skill and template tools ride along.
                 expect(
                     items.some((item) => item.type === 'skill' && item.label === 'Designing email templates skill')
                 ).toBe(true)
@@ -239,8 +230,6 @@ describe('workflowAgentContext', () => {
         )
 
         it('reopening an email re-points the agent through a value that is never deduplicated (A, B, A)', () => {
-            // Instructions dedupe per task by exact text, so a varying id inside one would be pruned
-            // on the reopen and the agent would stay pointed at the previously opened action.
             const actions = [
                 ...emailActions({ subject: 'A' }),
                 { ...emailActions({ subject: 'B' })[0], id: 'e2' },
@@ -260,7 +249,6 @@ describe('workflowAgentContext', () => {
 
             const pinText = (items: ReturnType<typeof buildWorkflowAgentContext>): string | undefined =>
                 instructionValues(items).find((value) => value.includes('email editor open'))
-            // Identical static text across opens: dedup can prune repeats without losing the pointer.
             expect(pinText(openA)).toBe(pinText(openB))
             expect(pinText(openB)).toBe(pinText(reopenA))
         })
@@ -281,8 +269,6 @@ describe('workflowAgentContext', () => {
         it.each([
             ['no email editor is open', 'flow-1', null],
             ['the workflow is unsaved, so there is nothing to patch', 'new', 'e1'],
-            // A lingering ?editor=email param must not attach email framing to a workflow
-            // that has no such email action.
             ['the workflow has no email action with that id', 'flow-1', 'e1'],
         ])('attaches no email-editing context when %s', (_label, id, editingEmailActionId) => {
             const items = buildWorkflowAgentContext(workflowWith({}), id, templatesById, editingEmailActionId)
@@ -293,7 +279,6 @@ describe('workflowAgentContext', () => {
     })
 
     describe('buildNewWorkflowComposerContext', () => {
-        // A dismissal is global and never resets, so a chip closed on a workflow must not strip this page's instructions.
         it('cannot be dismissed from the workflow editor scene, or from its own chip', () => {
             const editorGroups = new Set(
                 buildWorkflowAgentContext(workflowWith({}), 'flow-1', templatesById)

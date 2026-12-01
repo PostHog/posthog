@@ -154,8 +154,6 @@ registerTriggerType({
     ConfigComponent: StepTriggerConfigurationAccountTagChanged,
 })
 
-// Account events carry no person (they use a synthetic distinct_id), so the generic person-keyed
-// frequency hashes would resolve empty and mask globally — key on the event's account instead.
 const ONCE_PER_ACCOUNT_PROPERTY_HASH = "{concat(event.properties.account_id, '-', event.properties.property_name)}"
 const ONCE_PER_ACCOUNT_PROPERTY_PER_DAY_HASH =
     "{concat(event.properties.account_id, '-', event.properties.property_name, '-', formatDateTime(now(), '%Y-%m-%d'))}"
@@ -186,14 +184,6 @@ function topLevelPropertyNames(config: EventTriggerConfig): string[] {
     return propertyValues(property)
 }
 
-/**
- * Each event filter is one OR branch. Its nested properties stay ANDed, giving us:
- * (property_name = Plan AND current_value = enterprise) OR
- * (property_name = Seats AND current_value > 5).
- *
- * Older/MCP configs use top-level properties. Distribute those filters across the selected
- * property names so the first UI edit upgrades the config without changing its meaning.
- */
 export function getAccountCustomPropertyChangedConditions(
     config: EventTriggerConfig
 ): AccountCustomPropertyChangedCondition[] {
@@ -274,8 +264,6 @@ export function accountCustomPropertyChangedFilters(
                       ])
                   )
                 : [accountCustomPropertyChangedEvent()],
-        // Conditions are nested under each event filter. Keeping them top-level would AND them
-        // with every OR branch and recreate the ambiguity this trigger-specific editor avoids.
         properties:
             selectedConditions.length > 0
                 ? []

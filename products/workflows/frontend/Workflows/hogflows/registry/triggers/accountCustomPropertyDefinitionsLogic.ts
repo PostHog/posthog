@@ -99,7 +99,6 @@ export const accountCustomPropertyDefinitionsLogic = kea<accountCustomPropertyDe
         loadDefinitionsFailure: ({ error }) => {
             posthog.captureException(error, { scope: 'accountCustomPropertyDefinitionsLogic.load' })
         },
-        // The logic can mount before the project resolves; retry the load once it does.
         loadCurrentProjectSuccess: () => {
             actions.loadDefinitions()
         },

@@ -147,7 +147,6 @@ const EMAIL_AUTOSAVE_RETRY_MS = 2000
 
 export const BROADCAST_WIZARD_STEPS: BroadcastWizardStep[] = ['recipients', 'goal', 'content', 'schedule', 'review']
 
-// Shown in the stepper, and named to PostHog AI so it points the user at the step they can see.
 export const BROADCAST_WIZARD_STEP_LABELS: Record<BroadcastWizardStep, string> = {
     recipients: 'Recipients',
     goal: 'Goal',
@@ -158,8 +157,6 @@ export const BROADCAST_WIZARD_STEP_LABELS: Record<BroadcastWizardStep, string> =
 
 export type BroadcastScheduleMode = 'now' | 'later' | 'recurring'
 
-// The value stored in the email action's `inputs.email.value`, mirroring the
-// `template-email` hog function template's default input shape.
 export interface BroadcastEmailValue {
     to: { email: string; name?: string }
     from: { integrationId?: number | null; integrationIds?: number[] }
@@ -186,19 +183,14 @@ export const DEFAULT_BROADCAST_EMAIL: BroadcastEmailValue = {
     design: null,
 }
 
-/** Settings on the email step that the email content itself does not carry. */
 export interface BroadcastEmailSettings {
-    /** The opt-out category. People who opted out of it are skipped. */
     messageCategoryId: string | null
     messageCategoryType: string | null
     trackingEnabled: boolean
-    /** Connects tracked clicks to the sessions they start, unless the project turned that off. */
     runLinkTagEnabled: boolean
     utmTagsEnabled: boolean
-    /** Sends a marketing email past the team's frequency cap, for time-sensitive email. */
     skipFrequencyCap: boolean
     utmParams: UtmTagValues
-    /** The utmParams keys that still follow the team default. Absent on broadcasts saved before team defaults. */
     utmParamsFromDefault?: UtmTagKey[]
 }
 
@@ -212,9 +204,7 @@ export const DEFAULT_BROADCAST_EMAIL_SETTINGS: BroadcastEmailSettings = {
     utmParams: {},
 }
 
-/** The push step's inputs the wizard edits, mirroring the `template-native-push` template. */
 export interface BroadcastPushValue {
-    /** Firebase and Apple push integrations to send through. */
     channels: number[]
     title: string
     body: string
@@ -226,20 +216,16 @@ export const PUSH_INTEGRATION_KINDS = ['firebase', 'apns']
 export const NO_PUSH_CHANNELS_REASON = "Your project doesn't have push set up yet"
 export const PUSH_CHANNELS_LOAD_FAILED_REASON = "Couldn't check your push setup"
 
-// A person with any registered device has a person property under this prefix.
 const PUSH_SUBSCRIBED_HOGQL =
     "arrayExists(k -> startsWith(k, '$device_push_subscription_'), JSONExtractKeys(properties))"
 
 export interface BroadcastChannelReach {
     channel: BroadcastChannel
-    /** People who match the audience. */
     total: number
-    /** People who match and can get the message: an email address, or a device registered for push. */
     reachable: number
 }
 
 interface BroadcastChannelReachCounts extends Omit<BroadcastChannelReach, 'total'> {
-    /** Null for push, whose total is the blast radius count. */
     total: number | null
 }
 
@@ -259,7 +245,6 @@ function readPush(broadcast: HogFlowApi): BroadcastPushValue | null {
     }
 }
 
-// A saved input without `templating` renders as Hog in the worker, so only a new input defaults to Liquid.
 function inputTemplating(existing: { templating?: string } | undefined): string {
     return existing ? (existing.templating ?? 'hog') : 'liquid'
 }
@@ -268,7 +253,6 @@ export type BroadcastTemplatingErrors = Partial<
     Record<'subject' | 'preheader' | 'body' | 'to' | 'title' | 'message', string>
 >
 
-// The worker parses the template for each recipient, so one that can't parse fails every send.
 export function getBroadcastTemplatingErrors(
     channel: BroadcastChannel,
     email: BroadcastEmailValue,
@@ -293,12 +277,9 @@ export function getBroadcastTemplatingErrors(
     }
 }
 
-// Inputs the wizard does not show, such as a custom recipient or extra data keys set in the workflow
-// editor, keep their saved values.
 export function pushInputs(push: BroadcastPushValue, existing: Record<string, any> = {}): Record<string, any> {
     return {
         ...existing,
-        // A batch run's person is the recipient, as in the template's default.
         distinctId: existing.distinctId ?? { value: '{event.distinct_id}' },
         channels: { value: push.channels },
         title: { value: push.title, templating: inputTemplating(existing.title) },
@@ -377,7 +358,6 @@ function readAudience(broadcast: HogFlowApi): AnyPropertyFilter[] | undefined {
     return findAction(broadcast, 'trigger')?.config?.filters?.properties as AnyPropertyFilter[] | undefined
 }
 
-// The wizard never edits this setting, but a broadcast created through the API can carry it, and the send applies it.
 export function readFilterTestAccounts(broadcast: HogFlowApi | null): boolean {
     return !!broadcast && findAction(broadcast, 'trigger')?.config?.filters?.filter_test_accounts === true
 }
@@ -389,29 +369,22 @@ function previewFilters(
     return readFilterTestAccounts(broadcast) ? { properties, filter_test_accounts: true } : { properties }
 }
 
-// Compares two server copies, so derived keys the server adds (such as bytecode) match on both sides.
-// A field the other edit changed must follow the saved copy, or the next save sends the stale value back
-// under a fresh base and overwrites that edit without a conflict. A field it did not change keeps the
-// local value, so an unsaved local edit (a rename, an audience change) is not lost.
 function changedElsewhere<T>(latest: HogFlowApi, base: HogFlowApi | null, read: (broadcast: HogFlowApi) => T): boolean {
     return !base || !objectsEqual(read(latest), read(base))
 }
 
 export type BroadcastSummaryTab = 'overview' | 'content' | 'runs' | 'history'
 
-/** About how long `remaining` emails take at `limit`. Empty when nothing is left or no limit applies. */
 export function remainingSendDuration(remaining: number | null, limit: HogFlowEmailSendingRateLimitApi | null): string {
     if (!limit || !remaining) {
         return ''
     }
-    // An estimate: the worker holds sends under the limit by rescheduling them, and it
-    // retries on a jittered delay, so the real send runs a little longer than this.
     const perSecond = limit.count / (limit.period === 'hour' ? 3600 : 60)
     return humanFriendlyDuration(Math.ceil(remaining / perSecond), { maxUnits: 2 })
 }
 
 export interface BroadcastWizardLogicProps {
-    id: string // 'new' for new broadcasts, or a UUID for editing/viewing
+    id: string
 }
 
 // Generated by kea-typegen. Update if you're an agent, ignore if you're human.
@@ -1094,7 +1067,6 @@ export const broadcastWizardLogic = kea<broadcastWizardLogicType>([
             {
                 loadChannelReach: async (_, breakpoint) => {
                     await breakpoint(500)
-                    // Never for an unfiltered audience, where both counts would scan every person in the project.
                     if (!values.currentProjectId || values.audienceProperties.length === 0) {
                         return null
                     }
@@ -1108,7 +1080,6 @@ export const broadcastWizardLogic = kea<broadcastWizardLogicType>([
                                   operator: PropertyOperator.IsSet,
                               }
                     const channel = values.channel
-                    // The push audience size is the blast radius count already, so only email asks for its total.
                     const countRequests =
                         channel === 'push'
                             ? [[...values.audienceProperties, reachableFilter]]
@@ -1126,7 +1097,6 @@ export const broadcastWizardLogic = kea<broadcastWizardLogicType>([
                         return { channel, reachable: reachable.affected, total: all?.affected ?? null }
                     } catch {
                         breakpoint()
-                        // Only an estimate, so a failed count drops the line rather than blocking anything.
                         return null
                     }
                 },
@@ -1139,8 +1109,6 @@ export const broadcastWizardLogic = kea<broadcastWizardLogicType>([
                     await breakpoint(300)
                     const key = values.recipientEmailProperty
                     cache.checkedRecipientEmailProperty = key
-                    // Checked only right before launch, and never for an unfiltered audience: its size is a
-                    // cached total, and this count would be a scan of every person in the project.
                     if (
                         !values.currentProjectId ||
                         !key ||
@@ -1163,7 +1131,6 @@ export const broadcastWizardLogic = kea<broadcastWizardLogicType>([
                         return missing.affected
                     } catch {
                         breakpoint()
-                        // A failed check must not block the send; it only drops the warning.
                         return null
                     }
                 },
@@ -1202,7 +1169,6 @@ export const broadcastWizardLogic = kea<broadcastWizardLogicType>([
 
     reducers(({ props }) => ({
         blastRadius: {
-            // A stale result would keep a realtime cohort's restrictions on an audience that no longer has one.
             loadBlastRadiusFailure: () => null,
         },
         blastRadiusError: [
@@ -1218,7 +1184,6 @@ export const broadcastWizardLogic = kea<broadcastWizardLogicType>([
             draftAutosaved: (_, { broadcast }) => broadcast,
             applyExternalEdit: (_, { broadcast }) => broadcast,
         },
-        // Null until the sender expands or collapses a run; until then the latest run shows open.
         summaryTab: [
             'overview' as BroadcastSummaryTab,
             {
@@ -1262,8 +1227,6 @@ export const broadcastWizardLogic = kea<broadcastWizardLogicType>([
                 applyAiEmailDraft: () => true,
             },
         ],
-        // Kept for the launch event, so a launch counts toward the product it started from.
-        // Set when a link's audience couldn't be used. While the audience is empty, sending to everyone needs an explicit choice.
         linkAudienceRejected: [
             false,
             {
@@ -1362,7 +1325,6 @@ export const broadcastWizardLogic = kea<broadcastWizardLogicType>([
             DEFAULT_BROADCAST_EMAIL_SETTINGS,
             {
                 setEmailSettings: (state, { settings }) => ({ ...state, ...settings }),
-                // Not setEmailSettings: that one autosaves, and opening /broadcasts/new must not create a draft.
                 seedTeamUtmDefaults: (state, { settings }) => ({ ...state, ...settings }),
                 hydrateFromBroadcast: (state, { broadcast }) => readEmailSettings(broadcast) ?? state,
                 applyExternalEdit: (state, { broadcast, base }) =>
@@ -1407,7 +1369,6 @@ export const broadcastWizardLogic = kea<broadcastWizardLogicType>([
             DEFAULT_BROADCAST_PUSH,
             {
                 setPush: (_, { push }) => push,
-                // Switching away drops the content, as the switch dialog says. The chosen apps stay.
                 setChannel: (state, { channel }) =>
                     channel === 'push' ? state : { ...DEFAULT_BROADCAST_PUSH, channels: state.channels },
                 hydrateFromBroadcast: (state, { broadcast }) => readPush(broadcast) ?? state,
@@ -1513,8 +1474,6 @@ export const broadcastWizardLogic = kea<broadcastWizardLogicType>([
                 duplicateBroadcastFinished: () => false,
             },
         ],
-        // Set once the initial load of an existing draft has hydrated the reducers, so the wizard can
-        // resume at the first incomplete step exactly once.
         hasHydrated: [
             props.id !== 'new' ? false : true,
             {
@@ -1524,7 +1483,6 @@ export const broadcastWizardLogic = kea<broadcastWizardLogicType>([
     })),
 
     selectors({
-        // Read from the saved email step: the API sets it, and those sends never connect clicks to sessions.
         emailStepSensitive: [
             (s) => [s.broadcast],
             (broadcast: HogFlowApi | null): boolean =>
@@ -1553,7 +1511,6 @@ export const broadcastWizardLogic = kea<broadcastWizardLogicType>([
                 return message ? { status: 'failed', message } : null
             },
         ],
-        // The saved broadcast overlaid with the editor's unsaved state, in the shape the AI assistant reads.
         broadcastAsWorkflow: [
             (s) => [
                 s.broadcast,
@@ -1592,7 +1549,6 @@ export const broadcastWizardLogic = kea<broadcastWizardLogicType>([
                               emailSettings,
                               channel,
                               push,
-                              // A workflow shaped like a broadcast keeps its own step ids in the agent's view.
                               broadcast,
                           }),
                           status: broadcast.status,
@@ -1603,7 +1559,6 @@ export const broadcastWizardLogic = kea<broadcastWizardLogicType>([
             (s, p) => [s.broadcast, p.id],
             (broadcast: HogFlowApi | null, id: string): string | null => broadcast?.id ?? (id !== 'new' ? id : null),
         ],
-        // The latest run is what a sender opens a sent broadcast to read, so it starts expanded.
         expandedRunIds: [
             (s) => [s.expandedRunOverride, s.batchJobs],
             (override: string[] | null, batchJobs: HogFlowBatchJobApi[]): string[] =>
@@ -1727,8 +1682,6 @@ export const broadcastWizardLogic = kea<broadcastWizardLogicType>([
                 rateLimitMessage: string | null,
                 emailRateLimit: HogFlowEmailSendingRateLimitApi | null
             ): { schedule: string | null; review: string | null } => ({
-                // A rate limit that is set and still can't reach everyone is the schedule step's to fix. With no
-                // rate limit at all the schedule step only suggests one, and launch is what waits for it.
                 schedule: emailRateLimit ? rateLimitMessage : null,
                 review: rateLimitMessage,
             }),
@@ -1806,7 +1759,6 @@ export const broadcastWizardLogic = kea<broadcastWizardLogicType>([
                     if (!email.from?.integrationId) {
                         errors.content.push('Choose an email sender')
                     } else if (integrations && getMissingSenderIds(email.from, integrations).length > 0) {
-                        // Shown on the content step, where the sender is picked, rather than first at launch.
                         errors.content.push(DELETED_SENDER_ERROR)
                     }
                     if (!email.subject) {
@@ -1841,7 +1793,6 @@ export const broadcastWizardLogic = kea<broadcastWizardLogicType>([
                 if (rateLimitErrors.review && !errors.review.includes(rateLimitErrors.review)) {
                     errors.review.push(rateLimitErrors.review)
                 }
-                // Only launch waits for a list to match. Editing the other steps can go on meanwhile.
                 errors.review.push(
                     ...blockingCohortLaunchErrors(audienceCohortLaunchErrors, blastRadius?.realtime_cohort?.id)
                 )
@@ -1930,7 +1881,6 @@ export const broadcastWizardLogic = kea<broadcastWizardLogicType>([
 
     listeners(({ actions, values, props, cache }) => ({
         loadBlastRadiusSuccess: ({ blastRadius }) => {
-            // A realtime cohort has to be the only condition, so picking one replaces the others.
             const mixed = blastRadius?.realtime_cohort_with_other_conditions
             const onlyCohort = mixed ? keepOnlyRealtimeCohort(values.audienceProperties, mixed.id) : null
             if (onlyCohort) {
@@ -1938,8 +1888,6 @@ export const broadcastWizardLogic = kea<broadcastWizardLogicType>([
             }
         },
         applyDefaultSender: () => {
-            // Only fills an empty sender on a broadcast that is still being written. It is not an
-            // edit, so it does not autosave; the next save or launch carries it.
             if (values.email.from?.integrationId || (values.broadcast && values.broadcast.status !== 'draft')) {
                 return
             }
@@ -1960,8 +1908,6 @@ export const broadcastWizardLogic = kea<broadcastWizardLogicType>([
             actions.landOnPrefilledStep()
         },
         [teamLogic.actionTypes.loadCurrentTeamSuccess]: ({ currentTeam }) => {
-            // A new broadcast that mounted before the team loaded still shows the built-in settings.
-            // Anything the user changed since replaced that object, so it is left alone.
             if (props.id === 'new' && currentTeam && values.emailSettings === DEFAULT_BROADCAST_EMAIL_SETTINGS) {
                 seedTeamUtmDefaults(actions, currentTeam)
             }
@@ -1969,18 +1915,13 @@ export const broadcastWizardLogic = kea<broadcastWizardLogicType>([
             actions.landOnPrefilledStep()
         },
         stayOnRecipients: () => {
-            // A person editing the audience keeps their place, so the landing never runs.
             cache.landOnPrefilledStep = false
             cache.landingAwaitsAiDraft = false
         },
         landOnPrefilledStep: () => {
-            // A link that filled the audience skips ahead to the first step that still needs input,
-            // or to Review when nothing does. It waits for the senders, because the default sender
-            // decides whether the email is complete, and it runs once.
             if (!cache.landOnPrefilledStep || values.integrations === null || values.integrationsLoading) {
                 return
             }
-            // A drafted email can complete the content step, so the landing waits for it.
             if (cache.landingAwaitsAiDraft) {
                 return
             }
@@ -2002,7 +1943,6 @@ export const broadcastWizardLogic = kea<broadcastWizardLogicType>([
             }
             let skipped: 'edited' | 'saved' | null = null
             if (aiEmailDraft.draft) {
-                // Once the person edits the email or a draft broadcast exists, their version wins.
                 if (
                     values.broadcastId ||
                     values.saving ||
@@ -2014,13 +1954,11 @@ export const broadcastWizardLogic = kea<broadcastWizardLogicType>([
                     skipped = 'edited'
                 } else {
                     if (values.name === (cache.prefilledName ?? DEFAULT_BROADCAST_NAME)) {
-                        // The name was written for the template, so it follows the new subject until someone renames it.
                         actions.setName(aiEmailDraft.draft.subject)
                     }
                     actions.applyAiEmailDraft(aiEmailDraft.draft)
                     cache.prefilledEmail = { ...DEFAULT_BROADCAST_EMAIL, ...messageDraftEmail(aiEmailDraft.draft) }
                     cache.prefilledEmailGeneratedBy = 'ai'
-                    // The draft arrives unstyled, so it takes the brand the template already had.
                     const branded = values.emailBrand ? applyEmailBrand(values.email, values.emailBrand) : null
                     if (branded) {
                         actions.brandApplied(branded)
@@ -2034,15 +1972,12 @@ export const broadcastWizardLogic = kea<broadcastWizardLogicType>([
             captureAiEmailDraft('broadcast', request, aiEmailDraft, skipped)
         },
         landOnStep: ({ step }) => {
-            // Unlike setStep, this doesn't create a draft on the content step: following a link must
-            // not leave one behind. Continue or launch saves it.
             if (step === 'review') {
                 actions.loadBlastRadius()
             }
             actions.reportReviewVisit()
         },
         loadEmailBrandSuccess: ({ emailBrand }) => {
-            // Only a draft nobody has touched yet takes the brand, so it never overwrites an edit.
             if (
                 !emailBrand ||
                 cache.brandClosed ||
@@ -2067,7 +2002,6 @@ export const broadcastWizardLogic = kea<broadcastWizardLogicType>([
             actions.setExpandedRunOverride(values.expandedRunIds.filter((id) => id !== runId))
         },
         setAudienceProperties: async (_, breakpoint) => {
-            // Debounce so each filter keystroke doesn't fire a preview query.
             await breakpoint(500)
             actions.loadBlastRadius()
         },
@@ -2115,7 +2049,6 @@ export const broadcastWizardLogic = kea<broadcastWizardLogicType>([
         setStep: ({ step }) => {
             cache.openEmailEditorOnDraftUrl = false
             if (step === 'review') {
-                // A fresh preview mints the confirm token launch needs and shows an up-to-date count.
                 actions.loadBlastRadius()
             }
             if (step === 'content') {
@@ -2125,7 +2058,6 @@ export const broadcastWizardLogic = kea<broadcastWizardLogicType>([
         },
         nextStep: () => {
             cache.openEmailEditorOnDraftUrl = false
-            // Listeners run after reducers, so this sees the step just navigated to.
             if (values.currentStep === 'review') {
                 actions.loadBlastRadius()
             }
@@ -2146,7 +2078,6 @@ export const broadcastWizardLogic = kea<broadcastWizardLogicType>([
             if (cache.reviewBlockReported) {
                 return
             }
-            // Senders load after the step renders, so let the blocking issues settle before reading them.
             await breakpoint(2000)
             const issues = values.stepValidationErrors.review
             if (values.currentStep !== 'review' || issues.length === 0 || values.integrationsLoading) {
@@ -2161,7 +2092,6 @@ export const broadcastWizardLogic = kea<broadcastWizardLogicType>([
             })
         },
         applyExternalEdit: ({ broadcast, base }) => {
-            // PostHog AI can change the recipients, so the audience size shown must follow.
             if (changedElsewhere(broadcast, base, readAudience)) {
                 actions.loadBlastRadius()
             }
@@ -2179,9 +2109,6 @@ export const broadcastWizardLogic = kea<broadcastWizardLogicType>([
             })
         },
         ensureDraft: async () => {
-            // The AI assistant edits the saved broadcast, so the content step needs one to exist even
-            // when the stepper skipped past the Continue that would have created it. A Continue or launch
-            // save still in flight creates the draft itself, so a create here would make a second one.
             const saves = getSaveQueue(cache, values)
             if (
                 values.broadcastId ||
@@ -2206,9 +2133,6 @@ export const broadcastWizardLogic = kea<broadcastWizardLogicType>([
             }
         },
         showSavedDraftUrl: () => {
-            // On /broadcasts/new a reload starts over and orphans the saved draft. The new URL remounts the
-            // wizard from the saved copy, so an unsaved email edit moves it only once its autosave lands.
-            // A launch holds this logic mounted after the person leaves, so check they are still on the page.
             if (
                 props.id === 'new' &&
                 router.values.location.pathname.endsWith(urls.broadcast('new')) &&
@@ -2231,7 +2155,6 @@ export const broadcastWizardLogic = kea<broadcastWizardLogicType>([
             }
         },
         setEmailSettings: () => {
-            // Tracking and category live on the email step, so they share its autosave and pending flag.
             actions.setEmail(values.email)
         },
         requestChannel: ({ channel }) => {
@@ -2258,21 +2181,13 @@ export const broadcastWizardLogic = kea<broadcastWizardLogicType>([
             })
         },
         setPush: () => {
-            // The push step saves through the same autosave as the email.
             actions.setEmail(values.email)
         },
         setChannel: () => {
-            // The audience limit and its count depend on the channel.
             actions.loadBlastRadius()
             actions.setEmail(values.email)
         },
         setEmail: async (_, breakpoint) => {
-            // Keeps the saved draft in step with the editor, so an AI edit starts from what the user
-            // sees rather than from the last Continue.
-            // The editor is live while the draft is still being created, so wait for it before the
-            // draft check. Otherwise edits made during the create never reach the saved draft.
-            // Overlapping autosaves share the pending flag, so only the latest edit may clear it. It is set
-            // before the wait, so a draft created meanwhile does not leave /broadcasts/new without this edit.
             const generation = (cache.emailEditGeneration = (cache.emailEditGeneration ?? 0) + 1)
             const clearPending = (): void => {
                 if (cache.emailEditGeneration === generation) {
@@ -2280,8 +2195,6 @@ export const broadcastWizardLogic = kea<broadcastWizardLogicType>([
                 }
             }
             cache.emailEditPending = true
-            // Read before the wait: a Continue in flight moves the step on, but its save may not carry this edit.
-            // The review step edits the subject and preheader in place, so its edits save the same way.
             const editedInPlace = values.currentStep === 'content' || values.currentStep === 'review'
             const saves = getSaveQueue(cache, values)
             await saves.whenIdle()
@@ -2296,14 +2209,11 @@ export const broadcastWizardLogic = kea<broadcastWizardLogicType>([
                 !values.currentProjectId ||
                 values.broadcast?.status !== 'draft'
             ) {
-                // Launch, or the save before the workflow editor opens, saves this edit instead.
                 clearPending()
                 return
             }
             const projectId = String(values.currentProjectId)
             try {
-                // Queued behind any save still in flight, and fenced on the copy that save wrote, so the
-                // assistant's edit between two keystrokes comes back as a conflict instead of being lost.
                 await saves.run(async () => {
                     actions.draftAutosaved(await saveWithoutClobbering(projectId, values.broadcastId!, values))
                     clearPending()
@@ -2317,8 +2227,6 @@ export const broadcastWizardLogic = kea<broadcastWizardLogicType>([
                     actions.applyExternalEdit(error.latest, values.broadcast)
                     lemonToast.info(EDITED_ELSEWHERE_MESSAGE)
                 } else if ((cache.emailAutosaveRetries ?? 0) < EMAIL_AUTOSAVE_RETRIES) {
-                    // The edit stays pending, which keeps a new draft on /broadcasts/new until it saves, so retry
-                    // a failed save rather than wait for Continue. Continue saves it and reports a lasting failure.
                     cache.emailAutosaveRetries = (cache.emailAutosaveRetries ?? 0) + 1
                     actions.replayDeferredEdit()
                     await breakpoint(EMAIL_AUTOSAVE_RETRY_MS)
@@ -2329,7 +2237,6 @@ export const broadcastWizardLogic = kea<broadcastWizardLogicType>([
             actions.replayDeferredEdit()
         },
         saveName: async () => {
-            // A new broadcast has no draft yet, and a live one is not renamed in place.
             if (
                 !values.name.trim() ||
                 !values.broadcastId ||
@@ -2353,7 +2260,6 @@ export const broadcastWizardLogic = kea<broadcastWizardLogicType>([
                 })
             } catch (error: any) {
                 if (error instanceof EditedElsewhereError) {
-                    // The rename stays local unless the other edit renamed it too, and the next save carries it.
                     const attempted = values.name
                     actions.applyExternalEdit(error.latest, values.broadcast)
                     if (values.name !== attempted) {
@@ -2402,12 +2308,10 @@ export const broadcastWizardLogic = kea<broadcastWizardLogicType>([
                 lemonToast.error("Couldn't load the latest version of the broadcast. Reload the page to see it.")
                 return
             }
-            // A save can land while the fetch runs. Do not replace that newer state with an older copy.
             if (values.broadcast && !dayjs(fresh.updated_at).isAfter(dayjs(values.broadcast.updated_at))) {
                 return
             }
             if (cache.emailEditPending) {
-                // The saved version wins, as in the workflow editor, but not without saying so.
                 cache.emailEditPending = false
                 lemonToast.info(EDITED_ELSEWHERE_MESSAGE)
             }
@@ -2418,7 +2322,6 @@ export const broadcastWizardLogic = kea<broadcastWizardLogicType>([
                 actions.setSendAt(null)
                 return
             }
-            // The picker returns browser-local time; reinterpret it in the schedule timezone.
             const wallClock = dayjs(pickerDate).startOf('minute').format('YYYY-MM-DDTHH:mm:ss')
             actions.setSendAt(dayjs.tz(wallClock, values.effectiveTimezone).toISOString())
         },
@@ -2431,7 +2334,6 @@ export const broadcastWizardLogic = kea<broadcastWizardLogicType>([
             actions.setRecurringStartsAt(dayjs.tz(wallClock, values.effectiveTimezone).toISOString())
         },
         setScheduleTimezone: ({ timezone, previousTimezone }) => {
-            // Keep the wall-clock time when the timezone changes, matching the workflow editor.
             const oldTz = previousTimezone ?? dayjs.tz.guess()
             if (values.sendAt) {
                 const wallClock = dayjs(values.sendAt).tz(oldTz).format('YYYY-MM-DDTHH:mm:ss')
@@ -2447,14 +2349,11 @@ export const broadcastWizardLogic = kea<broadcastWizardLogicType>([
                 actions.saveBroadcastFinished(null)
                 return
             }
-            // A draft create or autosave still in flight must land first: the create so this doesn't make
-            // a second draft, the autosave so a conflict it found stops this save.
             cache.autosaveConflict = false
             const saves = getSaveQueue(cache, values)
             await saves.whenIdle()
             breakpoint()
             if (cache.autosaveConflict) {
-                // That autosave loaded an edit made elsewhere and said so. Let the user review it first.
                 actions.saveBroadcastFinished(null)
                 return
             }
@@ -2466,7 +2365,6 @@ export const broadcastWizardLogic = kea<broadcastWizardLogicType>([
                     return await saveDraftAndSchedule(projectId, values, actions)
                 })
                 actions.saveBroadcastFinished(saved)
-                // This save carried the email edits made before it started. A later one keeps its own autosave.
                 if (cache.emailEditGeneration === savedEditGeneration) {
                     cache.emailEditPending = false
                 }
@@ -2485,12 +2383,9 @@ export const broadcastWizardLogic = kea<broadcastWizardLogicType>([
             }
         },
         launchBroadcast: async (_, breakpoint) => {
-            // Leaving the page while the launch runs unmounts this logic, and reading `values` from an
-            // unmounted logic throws. Hold a mount until the launch ends, so the send still finishes.
             const releaseMount = broadcastWizardLogic(props).mount()
             const launchedFrom = router.values.location.pathname
             try {
-                // Launch sends the email as saved, so a brand that arrives after this click must not change the preview.
                 cache.brandClosed = true
                 if (!values.currentProjectId) {
                     actions.launchBroadcastFinished()
@@ -2502,7 +2397,6 @@ export const broadcastWizardLogic = kea<broadcastWizardLogicType>([
                     return
                 }
                 const projectId = String(values.currentProjectId)
-                // The cohort cards poll, so a list can finish or fail between the last poll and this click.
                 const cohortErrors = await loadAudienceCohortLaunchErrors(projectId, values.audienceProperties)
                 breakpoint()
                 actions.setAudienceCohortLaunchErrors(cohortErrors)
@@ -2512,7 +2406,6 @@ export const broadcastWizardLogic = kea<broadcastWizardLogicType>([
                     actions.launchBroadcastFinished()
                     return
                 }
-                // Same ordering as Continue: a save that trails the content step must land first.
                 cache.autosaveConflict = false
                 const saves = getSaveQueue(cache, values)
                 await saves.whenIdle()
@@ -2525,7 +2418,6 @@ export const broadcastWizardLogic = kea<broadcastWizardLogicType>([
                 let broadcastId = values.broadcastId
                 let activated: HogFlowApi | null = null
                 try {
-                    // Save the latest edits (creating the draft if the user skipped ahead).
                     const saved = await saves.run(() =>
                         broadcastId
                             ? saveWithoutClobbering(projectId, broadcastId, values)
@@ -2534,7 +2426,6 @@ export const broadcastWizardLogic = kea<broadcastWizardLogicType>([
                     broadcastId = saved.id
                     actions.saveBroadcastFinished(saved)
 
-                    // A fresh audience preview mints the confirm token the batch dispatch expects.
                     const blastRadius = await hogFlowsUserBlastRadiusCreate(projectId, {
                         ...audiencePreviewRequest(
                             values.audienceProperties,
@@ -2545,9 +2436,6 @@ export const broadcastWizardLogic = kea<broadcastWizardLogicType>([
                         refresh: true,
                     })
 
-                    // The resolver silently caps the batch at this limit, so dispatching an audience over
-                    // it would confirm N recipients and deliver to the first slice. Stop at the step that
-                    // can fix it. Mirrors the guard on the workflow editor's manual trigger.
                     if (blastRadius.limit != null && blastRadius.affected > blastRadius.limit) {
                         const rateLimitNeeded =
                             values.channel === 'email'
@@ -2578,20 +2466,12 @@ export const broadcastWizardLogic = kea<broadcastWizardLogicType>([
                         return
                     }
 
-                    // The assistant can edit the draft during the audience request. Activate only the saved
-                    // version, so the send never goes out with an email the user did not see. Schedule
-                    // changes don't bump the flow's updated_at, so the base stays valid across the swap.
                     const toActivate = broadcastId
                     const activate = (): Promise<HogFlowApi> =>
                         saves.run(() =>
                             patchWithoutClobbering(projectId, toActivate, { status: 'active' }, saved.updated_at)
                         )
-                    // An old schedule would fire alongside the new one, and a paused one can't be resumed, so
-                    // launch replaces them. The flow stays a draft until the swap is done, and the scheduler
-                    // skips drafts, so a failure part way never leaves two live schedules or none.
                     const oldScheduleIds = (values.broadcast?.schedules ?? []).map((existing) => existing.id)
-                    // Stop before touching schedules if the assistant saved meanwhile. Otherwise the guarded
-                    // activation below would 409 after the old schedule is already gone.
                     const current = await hogFlowsRetrieve(projectId, toActivate)
                     if (current.updated_at !== saved.updated_at) {
                         throw new EditedElsewhereError(current)
@@ -2631,8 +2511,6 @@ export const broadcastWizardLogic = kea<broadcastWizardLogicType>([
                         return
                     }
                     if (activated && broadcastId) {
-                        // Activation landed but the send did not. An active broadcast with no job and no
-                        // schedule is read-only, so leaving it there would strand it with no way to retry.
                         try {
                             await hogFlowsPartialUpdate(projectId, broadcastId, { status: 'draft' })
                         } catch {
@@ -2646,15 +2524,9 @@ export const broadcastWizardLogic = kea<broadcastWizardLogicType>([
                     lemonToast.error(
                         `Couldn't launch the broadcast: ${error?.detail || error?.message || 'unknown error'}`
                     )
-                    // The launch saved the draft first, so a reload of /broadcasts/new would orphan it.
                     actions.showSavedDraftUrl()
                     return
                 }
-                // The send is out from here on. Moving the broadcast back to draft now would cancel every
-                // queued recipient run, so the steps below stay outside the rollback above.
-                // Resuming a draft launches from the broadcast's own URL, so the router push below is a
-                // no-op there. Store the activated broadcast so the scene swaps to the read-only summary
-                // instead of leaving a live send button on a broadcast that already went out.
                 actions.saveBroadcastFinished(activated)
                 const composerDraft = loadComposerDraft(broadcastId)
                 // pinned: analytics event name
@@ -2707,7 +2579,6 @@ export const broadcastWizardLogic = kea<broadcastWizardLogicType>([
             const projectId = String(values.currentProjectId)
             const broadcastId = values.broadcastId
             try {
-                // The scheduler skips a draft flow; the schedule stays so the wizard shows its timing.
                 const draft = await hogFlowsPartialUpdate(projectId, broadcastId, { status: 'draft' })
                 actions.setStep('review')
                 actions.saveBroadcastFinished(draft)
@@ -2719,7 +2590,6 @@ export const broadcastWizardLogic = kea<broadcastWizardLogicType>([
                 return
             }
             try {
-                // A run the scheduler started before the stop landed is still live, so stop it too.
                 const jobs = await hogFlowsBatchJobsList(projectId, broadcastId)
                 const started = jobs.filter((job) => ['waiting', 'queued', 'active'].includes(job.status ?? ''))
                 for (const job of started) {
@@ -2749,7 +2619,6 @@ export const broadcastWizardLogic = kea<broadcastWizardLogicType>([
                 actions.saveBroadcastFinished(null)
                 return
             }
-            // The editor loads the saved workflow, so the latest edits must land first, as on Continue.
             cache.autosaveConflict = false
             const saves = getSaveQueue(cache, values)
             await saves.whenIdle()
@@ -2761,12 +2630,10 @@ export const broadcastWizardLogic = kea<broadcastWizardLogicType>([
             const projectId = String(values.currentProjectId)
             let broadcastId = values.broadcastId
             try {
-                // The email stays editable while the save runs, so save again until a save carries the latest edit.
                 let savedEditGeneration: number | undefined
                 do {
                     const saved = await saves.run(() => {
                         savedEditGeneration = cache.emailEditGeneration
-                        // The stepper can reach Review before any Continue created the draft.
                         return broadcastId
                             ? saveWithoutClobbering(projectId, broadcastId, values)
                             : createDraft(projectId, values)
@@ -2793,7 +2660,6 @@ export const broadcastWizardLogic = kea<broadcastWizardLogicType>([
                 lemonToast.error(`Couldn't save the broadcast: ${error?.detail || error?.message || 'unknown error'}`)
                 return
             }
-            // An autosave still waiting would save again and move the page back to the broadcast.
             cache.handedOffToWorkflowEditor = true
             // pinned: analytics event name - renaming breaks dashboards
             posthog.capture('broadcast opened in workflow editor', {
@@ -2825,8 +2691,6 @@ export const broadcastWizardLogic = kea<broadcastWizardLogicType>([
                 return
             }
             try {
-                // A fresh broadcast with this one's audience and email, so sending again goes through
-                // the wizard's review and launch like any other send.
                 const copy = await hogFlowsCreate(
                     String(values.currentProjectId),
                     buildBroadcastPayload({ ...values, name: `${values.name} (copy)`, broadcast: null }) as any
@@ -2852,11 +2716,8 @@ export const broadcastWizardLogic = kea<broadcastWizardLogicType>([
                 return
             }
             actions.applyDefaultSender()
-            // A draft just saved from /broadcasts/new carries the step it was on, and a composer draft says so.
-            // Otherwise resume at the first incomplete step; complete drafts land on review.
             const { step, [COMPOSER_DRAFT_PARAM]: from, ...searchParams } = router.values.searchParams
             if (from === COMPOSER_DRAFT_VALUE && !loadComposerDraft(broadcast.id)) {
-                // What the agent drafted, so the launch can report which fields the person changed.
                 saveComposerDraft(broadcast.id, { agentDraft: snapshotBroadcast(broadcast), agentEdits: 0 })
             }
             const landingStep: BroadcastWizardStep = BROADCAST_WIZARD_STEPS.includes(step)
@@ -2864,8 +2725,6 @@ export const broadcastWizardLogic = kea<broadcastWizardLogicType>([
                 : (values.firstInvalidStep ?? 'review')
             actions.setStep(landingStep)
             if (landingStep !== 'review') {
-                // Only the review step previews the audience on its own, and the recipients size and the
-                // schedule step's rate limit check both need it.
                 actions.loadBlastRadius()
             }
             if (step !== undefined || from !== undefined) {
@@ -2873,7 +2732,6 @@ export const broadcastWizardLogic = kea<broadcastWizardLogicType>([
             }
         },
         loadBroadcastFailure: ({ errorObject }) => {
-            // The scene renders NotFound for a broadcast that never loaded, and a refresh cannot fix a 404
             if (errorObject?.status === 404 && !values.broadcast) {
                 return
             }
@@ -2882,7 +2740,6 @@ export const broadcastWizardLogic = kea<broadcastWizardLogicType>([
     })),
 
     listeners(({ actions, values, cache }) => ({
-        // Registered after the listener that applies the draft, so the landing sees the drafted email.
         loadAiEmailDraftSuccess: () => {
             if (cache.landingAwaitsAiDraft) {
                 cache.landingAwaitsAiDraft = false
@@ -2900,8 +2757,6 @@ export const broadcastWizardLogic = kea<broadcastWizardLogicType>([
             actions.loadChannelReach(null)
         },
         loadBlastRadiusSuccess: async ({ blastRadius }, breakpoint) => {
-            // The send button reads the realtime cohort's status from the audience size, and the cohort can
-            // finish or recover while the page stays open. Only the size is refreshed, not the recipient check.
             if (!values.currentProjectId || !isRealtimeCohortUnresolved(blastRadius?.realtime_cohort)) {
                 return
             }
@@ -2913,9 +2768,7 @@ export const broadcastWizardLogic = kea<broadcastWizardLogicType>([
                         String(values.currentProjectId),
                         audiencePreviewRequest(values.audienceProperties, values.channel, values.broadcast)
                     )
-                } catch {
-                    // A failed check tries again on the next interval.
-                }
+                } catch {}
                 breakpoint()
                 if (refreshed) {
                     actions.loadBlastRadiusSuccess(refreshed)
@@ -2935,8 +2788,6 @@ export const broadcastWizardLogic = kea<broadcastWizardLogicType>([
 
     afterMount(({ actions, props, values, cache }) => {
         if (props.id !== 'new') {
-            // A copied activity link only adds `?activity=`, and the summary tab isn't in the URL, so the
-            // entry it points at would sit on a hidden tab.
             if (router.values.searchParams.activity) {
                 actions.setSummaryTab('history')
             }
@@ -2974,7 +2825,6 @@ export const broadcastWizardLogic = kea<broadcastWizardLogicType>([
                 email: email ?? undefined,
                 attemptId: parseAttemptPrefill(attemptParam),
             }
-            // Not setAudienceProperties: opening /broadcasts/new must not create a draft.
             actions.prefillFromLink(prefill)
             cache.prefilledName = values.name
             if (email) {
@@ -2994,14 +2844,12 @@ export const broadcastWizardLogic = kea<broadcastWizardLogicType>([
         if (audience !== undefined && !properties) {
             actions.rejectLinkAudience()
         }
-        // The link stays in the URL until the draft exists, so a reload before Continue opens the same prefill.
         actions.loadBlastRadius()
         const draftSource = parseEmailDraftSource(draftSourceParam)
         if (draftSource) {
             cache.landingAwaitsAiDraft = !email
             actions.loadAiEmailDraft(draftSource)
             if (!email) {
-                // The lookup checks each brand against the draft's text, so it waits until the draft exists.
                 cache.brandAwaitsAiDraft = true
             }
         }
@@ -3017,7 +2865,6 @@ function wizardSchedule(values: broadcastWizardLogicType['values']): Partial<Hog
                 : ONE_TIME_RRULE,
         starts_at: (values.scheduleMode === 'recurring' ? values.recurringStartsAt : values.sendAt)!,
         timezone: values.effectiveTimezone,
-        // The wizard has no variables step, so keep any overrides the old schedule carried.
         ...(values.broadcast?.schedules?.[0]?.variables ? { variables: values.broadcast.schedules[0].variables } : {}),
     }
 }
@@ -3034,10 +2881,6 @@ async function saveDraftAndSchedule(
     return await saveDraftSchedule(projectId, draft, values)
 }
 
-/**
- * Stores the timing picked in the wizard on the draft, so the workflow editor and a reload open with it.
- * The scheduler skips drafts. Returns the draft with the schedules it now has.
- */
 async function saveDraftSchedule(
     projectId: string,
     broadcast: HogFlowApi,
@@ -3093,7 +2936,6 @@ async function loadAudienceCohortLaunchErrors(
 ): Promise<AudienceCohortLaunchError[]> {
     const ids = audienceCohortIds(audienceProperties)
     const results = await Promise.allSettled(ids.map((id) => cohortsRetrieve(projectId, id)))
-    // A cohort that fails to load doesn't block launch, so a lookup error can't stop every send.
     return results.flatMap((result, index) => {
         const message =
             result.status === 'fulfilled' ? audienceCohortLaunchError(toAudienceCohort(ids[index], result.value)) : null
@@ -3114,7 +2956,6 @@ function getSaveQueue(cache: Record<string, any>, values: broadcastWizardLogicTy
         resourceType: 'HogFlow',
         getResourceId: () => values.broadcast?.id,
         getLoadedStamp: () => values.broadcast?.updated_at,
-        // Continue and launch save outside an autosave, and their echo can arrive before they finish.
         isBusy: () => values.saving || values.launching,
     }))
 }
@@ -3127,8 +2968,6 @@ class EditedElsewhereError extends Error {
     }
 }
 
-// Saves with the updated_at last loaded, so an edit saved elsewhere since (e.g. by PostHog AI) comes
-// back as a conflict instead of being overwritten by an editor that has not shown it yet.
 async function saveWithoutClobbering(
     projectId: string,
     broadcastId: string,
@@ -3165,7 +3004,6 @@ export const SENDERS_LOAD_FAILED_ERROR = "Couldn't load your email senders. Relo
 export const DELETED_SENDER_ERROR = 'The chosen sender was deleted. Choose another sender.'
 export const DELETED_PUSH_CHANNEL_ERROR = 'A chosen push channel was deleted. Choose another channel.'
 
-/** The email channel counts each address once and is held to the email sending limit. Push is not. */
 function audiencePreviewRequest(
     audienceProperties: AnyPropertyFilter[],
     channel: BroadcastChannel,
@@ -3187,24 +3025,14 @@ export interface RateLimitNeeded {
     affected: number
     minPerHour: number
     maxPerHour: number
-    /** Days a send at maxPerHour takes to reach everyone. */
     days: number
 }
 
-/**
- * The hourly sending rate limits that let an audience over the normal limit go out, or null when the
- * audience fits already or is too large for any rate. A slower rate takes too many days to reach everyone,
- * and a faster one uses too much of the project's daily email allowance.
- */
 const RATE_LIMIT_PERIODS_PER_DAY: Record<HogFlowEmailSendingRateLimitApi['period'], number> = {
     minute: 24 * 60,
     hour: 24,
 }
 
-/**
- * The audience limit with this sending rate limit, mirroring resolve_batch_audience_limit on the server. Worked
- * out here so editing the rate doesn't recount the audience.
- */
 export function audienceLimitWithRateLimit(
     blastRadius: BlastRadiusApi,
     emailRateLimit: HogFlowEmailSendingRateLimitApi | null
@@ -3244,7 +3072,6 @@ export function rateLimitNeededForAudience(
     }
 }
 
-/** What a sending rate limit can do for an email audience that is too large even for it. */
 export function rateLimitedReachSentence(rateLimited: BlastRadiusApi['rate_limited']): string {
     return rateLimited
         ? ` With a sending rate limit, a broadcast can reach up to ${humanFriendlyNumber(rateLimited.limit)} people over ${rateLimited.max_days} days.`
@@ -3264,10 +3091,6 @@ export function rateLimitNeededMessage(
         : `To reach all ${humanFriendlyNumber(needed.affected)} people, limit the sending rate to ${range} emails per hour.`
 }
 
-/**
- * Why the chosen sender can't send yet, if it can't. A draft can be written with any sender, but a
- * launch whose sender is unverified, deleted, or not yet known would fail every email it sends.
- */
 export function getSenderLaunchError(
     from: BroadcastEmailValue['from'] | undefined,
     integrations: IntegrationType[] | null,
@@ -3321,7 +3144,6 @@ function messageAction(
                 : {
                       created_at: 0,
                       updated_at: 0,
-                      // Step-level settings such as conditions do not depend on the channel.
                       ...existing,
                       id: existing?.id ?? PUSH_ACTION_ID,
                       name: 'Send push',
@@ -3370,8 +3192,6 @@ function messageAction(
 
 const MESSAGE_ACTION_TYPES = Object.values(BROADCAST_MESSAGE_ACTION_TYPES)
 
-// Serializes the wizard state into the HogFlow the broadcast is stored as: a batch trigger
-// (the audience), one email or push action, and an exit node.
 export function buildBroadcastPayload(values: {
     name: string
     audienceProperties: AnyPropertyFilter[]
@@ -3382,20 +3202,13 @@ export function buildBroadcastPayload(values: {
     emailSettings?: BroadcastEmailSettings
     channel?: BroadcastChannel
     push?: BroadcastPushValue
-    // Left out of the payload when undefined: the API clears tags on an empty list, so only a
-    // caller that carries the wizard's tags state may write them.
     tags?: string[]
     broadcast?: HogFlowApi | null
 }): Record<string, any> {
     const existing = values.broadcast
     const channel = values.channel ?? 'email'
-    // The email sending limit means nothing to a push send.
     const emailRateLimit = channel === 'email' ? values.emailRateLimit : null
     if (existing) {
-        // A saved broadcast keeps its own steps: its ids, names and any setting the wizard does not manage
-        // survive, such as step conditions or a test-account exclusion on a workflow moved to broadcasts.
-        // origin_product and the exit condition stay as they were. A channel switch replaces the message
-        // step under the same id, so the edges still hold.
         return {
             name: values.name,
             ...(values.tags !== undefined ? { tags: values.tags } : {}),

@@ -28,7 +28,6 @@ export const scene: SceneExport<CodeEmailLogicProps> = {
 const ACTION_BREAKPOINTS = { 0: 'narrow', 760: 'wide' } as const
 
 export function CodeEmailScene(): JSX.Element {
-    // The scene binds the logic to the email ID in the URL.
     const { codeEmail, loadState, saving, editDisabledReason } = useValues(codeEmailLogic)
     const { loadCodeEmail, updateCodeEmail, setSourceFormOpen, copyAgentPrompt } = useActions(codeEmailLogic)
     const { ref: widthRef, size } = useResizeBreakpoints(ACTION_BREAKPOINTS, { initialSize: 'wide' })

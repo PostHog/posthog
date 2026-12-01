@@ -38,7 +38,6 @@ function NoEngagementEvents({ enabled }: { enabled: boolean }): JSX.Element {
     )
 }
 
-/** What the person did around one workflow email, on the same rail as transactional emails. */
 export function WorkflowEmailActivity(props: WorkflowEmailActivityLogicProps): JSX.Element {
     const logic = workflowEmailActivityLogic(props)
     const {
@@ -67,7 +66,6 @@ export function WorkflowEmailActivity(props: WorkflowEmailActivityLogicProps): J
     if (email === undefined || emailLoading) {
         return <ActivitySkeleton />
     }
-    // The run's logs show the send, but only an engagement event says who the person is.
     if (email === null || !email.distinct_id) {
         return <NoEngagementEvents enabled={!!currentTeam?.workflows_config?.capture_workflows_engagement_events} />
     }

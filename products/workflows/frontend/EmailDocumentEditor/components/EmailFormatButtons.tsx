@@ -44,7 +44,6 @@ const LISTS: typeof MARKS = [
     },
 ]
 
-/** Keeps the text selected while clicking, so a format applies to what was selected. */
 export const EmailFormatButton = forwardRef<
     HTMLButtonElement,
     { active?: boolean; label: string; attr?: string; onClick: () => void; children: JSX.Element }

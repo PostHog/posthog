@@ -9,7 +9,6 @@ export interface SetupGuideStep {
     done: boolean
 }
 
-/** What the guide reads to decide which steps are done. `null` means the value has not loaded yet. */
 export interface SetupGuideInputs {
     emailChannels: { verified: boolean }[] | null
     pushChannelCount: number | null
@@ -33,10 +32,6 @@ function emailInScope(
     return pushChannelCount === 0
 }
 
-/**
- * The messaging setup steps, in order. Returns `null` until every input has loaded, so the guide never
- * shows a step as open only because its data is still on the way.
- */
 export function deriveSetupGuideSteps(inputs: SetupGuideInputs): SetupGuideStep[] | null {
     const {
         emailChannels,
@@ -79,7 +74,6 @@ export const SETUP_GUIDE_STEP_LABELS: Record<SetupGuideStepKey, string> = {
     'first-journey': 'Start your first journey',
 }
 
-/** The setup tab a step opens. The first journey opens the workflow templates instead, so it has no tab. */
 export const SETUP_GUIDE_STEP_TABS: Record<SetupGuideStepKey, 'channels' | 'opt-outs' | 'library' | null> = {
     channel: 'channels',
     domain: 'channels',

@@ -3,7 +3,6 @@ import { IconBolt, IconClock, IconPeople } from '@posthog/icons'
 import type { HogFlowTemplate } from '../hogflows/types'
 import { getTemplateScopeLabel, getTemplateTrigger } from './workflowTemplateDisplay'
 
-/** The facts under a template's description: how it starts, and who it belongs to. */
 export function WorkflowTemplateMeta({ template }: { template: HogFlowTemplate }): JSX.Element | null {
     const trigger = getTemplateTrigger(template)
     const scopeLabel = getTemplateScopeLabel(template.scope)

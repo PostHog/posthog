@@ -161,7 +161,6 @@ export const customerioImportLogic = kea<customerioImportLogicType>([
                         dry_run: dryRun,
                     })
                     if (dryRun && values.parsed !== parsed) {
-                        // The files changed while the preview ran, so it describes files that are gone.
                         return null
                     }
                     return { ...response, dryRun }
@@ -181,7 +180,6 @@ export const customerioImportLogic = kea<customerioImportLogicType>([
             if (!values.resultsLoading) {
                 actions.resetResults()
             }
-            // Cleared while the files are read, so Preview can't send the previous selection.
             actions.setParsed(null, null)
             if (!files.length) {
                 return

@@ -20,7 +20,6 @@ import { workflowLogic } from './workflowLogic'
 
 function nextStepFor(integrations: IntegrationType[] | null): { nextStep: string | null; action?: LemonBannerAction } {
     const ownSender = hasDeliverableSender(integrations)
-    // Until the senders load, the banner can't tell setup from a switch, so it offers neither.
     if (ownSender === null) {
         return { nextStep: null }
     }

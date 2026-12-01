@@ -128,8 +128,6 @@ describe('comingSoonInterestLogic', () => {
     })
 
     it('keeps the note and the interest on one submission after a reload', () => {
-        // A fresh kea context reads the persisted id as a page load does, so a person who comes back
-        // cannot split their answers into two responses or be counted twice.
         logic.actions.registerInterest()
         mountFor('')
 

@@ -126,7 +126,6 @@ describe('unlayerToEmailDocument', () => {
             attrs: { expression: 'person.properties.name', fallback: 'you' },
             marks: [{ type: 'bold' }],
         })
-        // A chip can't write Liquid's whitespace-trimming hyphens back, so that tag stays as written.
         expect(JSON.stringify(document?.doc)).toContain('{{- event.name -}}')
     })
 
@@ -240,7 +239,6 @@ describe('unlayerToEmailDocument', () => {
             'buttons with a border on only some sides',
         ],
     ])('rebuilds an email with %s and no html, and says the border is dropped', (_name, block, reason) => {
-        // An email saved only in plain text has a design but no html, so there is nothing else to fall back on.
         const conversion = unlayerToEmailDocument(design([block]), '')
         expect(conversion.document?.doc.content?.[0].type).toBe('emailButton')
         expect(conversion.notKept).toEqual([reason])
@@ -328,7 +326,6 @@ describe('unlayerToEmailDocument', () => {
                 text: '<ul style="padding-left: 20px"><li style="margin-bottom: 8px">One</li><li style="margin-bottom: 8px">Two</li></ul>',
             }),
             exported: undefined,
-            // The last item's 8px merges into the list's 14px bottom margin, so the cell adds only the difference.
             sent: [/padding:24px 10px 16px 10px[^"]*"><ul[^>]*margin:0 0 0 20px/, '<li style="margin:0 0 8px 0">'],
         },
         {
@@ -402,7 +399,6 @@ describe('unlayerToEmailDocument', () => {
             exported: '#u_content_button_1 .v-button-colors:hover { color: #fff }',
             kept: '#222222',
         },
-        // Most exports leave hover colors out, so adding them would change how those emails behave.
         { name: 'its export has no hover rule', exported: '.v-button { color: #fff }', kept: undefined },
     ])("keeps a button's hover color only when $name", ({ exported, kept }) => {
         const button = content('button', {
@@ -448,7 +444,6 @@ describe('unlayerToEmailDocument', () => {
                 ],
                 { hideDesktop: true, displayCondition: { ...condition, label: 'Row rule' } }
             ),
-            // The old editor's export puts each condition around a row's markup, not between table rows.
             `<html><body>${condition.before}<div class="u-row-container hide-desktop"><div class="hide-mobile">${condition.before}<p>Thanks for paying</p>${condition.after}<p>Everyone</p></div></div>${condition.after}</body></html>`
         )
         const [section] = document?.doc.content as Record<string, any>[]
@@ -523,7 +518,6 @@ describe('unlayerToEmailDocument', () => {
             reason: 'videos',
         },
         {
-            // The html was changed after the design, for example through the API, so the design shows older words.
             name: 'the design no longer matches it',
             block: content('text', { text: '<p>Words from before</p>' }),
             body: '<div class="u-row-container"><p>Words since</p></div>',
@@ -638,7 +632,6 @@ describe('unlayerToEmailDocument', () => {
         const wide = design([content('text', { text: '<p>Hi</p>' })])
         wide.body.values.contentWidth = '100%'
 
-        // The old editor exports such a design's rows as 100px wide.
         const exported =
             '<html><head><style>@media (min-width: 120px) { .u-row { width: 100px !important; } }</style></head><body><div class="u-row-container"><p>Hi</p></div></body></html>'
 

@@ -127,7 +127,6 @@ describe('broadcastAudienceListLogic', () => {
             importedRows: [{ name: 'Ada' }],
         },
         {
-            // The two columns would collapse into one key, so the API could not see the repeat.
             outcome: 'rejects two email columns before sending anything',
             csv: '\nemail,email\nada@example.com,grace@example.com\n',
             response: [500, {}],

@@ -9,7 +9,6 @@ import { workflowLogic } from '../../../workflowLogic'
 import { aiTaskInstructionsCompareLogic, findAiTaskPrompt } from './aiTaskInstructionsCompareLogic'
 import { InstructionsDiff } from './InstructionsDiff'
 
-// Fills the h-64 result box under the one-line legend, so the editor is the only scroll area in the box.
 const DIFF_HEIGHT = 'calc(16rem - 1.25rem - 2px)'
 
 export function AiTaskInstructionsCompare({ actionId }: { actionId: string }): JSX.Element | null {
@@ -27,7 +26,6 @@ export function AiTaskInstructionsCompare({ actionId }: { actionId: string }): J
     } = useValues(logic)
     const { setOpen, selectVersion, loadRevision, loadRevisions } = useActions(logic)
 
-    // The default comparison is with the live version, and only an active workflow runs one.
     if (!originalWorkflow || originalWorkflow.status !== 'active') {
         return null
     }
@@ -43,7 +41,6 @@ export function AiTaskInstructionsCompare({ actionId }: { actionId: string }): J
                     type="secondary"
                     icon={<IconClock />}
                     className="ViewOnlyArea__reading-control"
-                    // Compared with live, unchanged instructions only say "No differences", so open on a past version.
                     onClick={() => setOpen(true, currentPrompt === livePrompt ? originalWorkflow.version : null)}
                     data-attr="workflow-ai-task-compare-open"
                 >
@@ -55,8 +52,6 @@ export function AiTaskInstructionsCompare({ actionId }: { actionId: string }): J
 
     const comparedPrompt = selectedVersion === null ? livePrompt : selectedRevisionPrompt
     const versionName = selectedVersion === null ? 'the live version' : `v${selectedVersion}`
-    // The editor's live copy can be older than the list, which loads on each open. A newer version is not
-    // past, and listing it would sit beside a stale "Live version" label.
     const pastVersionOptions = revisionOptions.filter((option) => option.value < originalWorkflow.version)
 
     return (
@@ -109,7 +104,6 @@ export function AiTaskInstructionsCompare({ actionId }: { actionId: string }): J
                     </LemonButton>
                 </div>
             )}
-            {/* A fixed height keeps the Instructions field below in place while the diff follows each keystroke. */}
             <div className="ph-no-capture h-64 overflow-auto">
                 {selectedVersion !== null && revisionLoadFailed ? (
                     <div className="flex flex-wrap items-center gap-2">
@@ -134,7 +128,6 @@ export function AiTaskInstructionsCompare({ actionId }: { actionId: string }): J
                         <span className="text-xs text-secondary">
                             {`Removed lines are from ${versionName}. Added lines are in this step now.`}
                         </span>
-                        {/* Keeps a failed editor load inside this box, so the rest of the step panel stays usable. */}
                         <ErrorBoundary>
                             <InstructionsDiff before={comparedPrompt} after={currentPrompt} height={DIFF_HEIGHT} />
                         </ErrorBoundary>

@@ -39,8 +39,6 @@ export function CustomerTaskWorkflowReferenceInput({
     const rawValue = input.value == null ? '' : String(input.value)
     const accountId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(rawValue) ? rawValue : null
     const memberId = /^[1-9]\d*$/.test(rawValue) && Number(rawValue) <= 2147483647 ? Number(rawValue) : null
-    // MemberSelect labels an id it cannot match with its defaultLabel, so a departed member or an
-    // id from another organization would read as unassigned while the step still carries it.
     const savedMember = memberId === null ? null : (meFirstMembers.find((m) => m.user.id === memberId)?.user ?? null)
 
     useEffect(() => {

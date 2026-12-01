@@ -40,8 +40,6 @@ type RunDetailsCache = { runDetails?: Record<string, ProviderImportRunApi>; runD
 const hasDetails = (run: ProviderImportRunApi, cache: RunDetailsCache): boolean =>
     cache.runDetails?.[run.id]?.status === run.status
 
-// The list leaves out each step's items, so the window gets the latest run of each tool in full. A finished run no
-// longer changes, so it's fetched once.
 async function withLatestRunDetails(
     teamId: string,
     runs: ProviderImportRunApi[],
@@ -334,7 +332,6 @@ export const providerImportLogic = kea<providerImportLogicType>([
                 loadImportRuns: async () => {
                     const teamId = String(values.currentTeamIdStrict)
                     const runs = await messagingProviderImportsList(teamId)
-                    // The list holds only recent runs, so a long import can drop out of it while it still runs.
                     const missing = values.trackedImportRunIds.filter((id) => !runs.some((run) => run.id === id))
                     const fetched = await Promise.all(
                         missing.map((id) =>
@@ -348,7 +345,6 @@ export const providerImportLogic = kea<providerImportLogicType>([
                     )
                     const listed = [...runs, ...fetched.filter((run): run is ProviderImportRunApi => run !== null)]
                     const loaded = await withLatestRunDetails(teamId, listed, cache)
-                    // A run started while this request was in flight isn't in its response, so keep it and its polling.
                     const startedMeanwhile = (values.importRuns ?? []).filter(
                         (run) =>
                             values.trackedImportRunIds.includes(run.id) &&
@@ -432,7 +428,6 @@ export const providerImportLogic = kea<providerImportLogicType>([
                 startImportSuccess: (runIds, { startedImportRun }) => [...runIds, startedImportRun.id],
             },
         ],
-        // The tool a start request was sent for, so its answer can't land in another tool's form.
         startingProviderKey: [
             null as string | null,
             {
@@ -454,7 +449,6 @@ export const providerImportLogic = kea<providerImportLogicType>([
                 api_key: '',
             } as ImportFormValues,
             submit: ({ api_key }) => {
-                // Enter in the key field submits the form even while Start is disabled.
                 if (values.startedImportRunLoading || values.cannotStartImportReason || !api_key.trim()) {
                     return
                 }
@@ -463,7 +457,6 @@ export const providerImportLogic = kea<providerImportLogicType>([
         },
     })),
     selectors({
-        // Customer.io automations come in through their own import, which is not one of the API's tools.
         showsAutomationImport: [
             (s) => [s.importProviders, s.entryPoint],
             (importProviders: ImportProviderOptionApi[] | null, entryPoint: ImportEntryPoint): boolean =>
@@ -479,7 +472,6 @@ export const providerImportLogic = kea<providerImportLogicType>([
                 if (!importProviders) {
                     return null
                 }
-                // With one thing to choose from, a picker would only add a click.
                 return importProviders.length === 1
                     ? importProviders[0]
                     : (importProviders.find((provider) => provider.key === chosenProviderKey) ?? null)
@@ -490,7 +482,6 @@ export const providerImportLogic = kea<providerImportLogicType>([
             (importProviders: ImportProviderOptionApi[] | null): ImportProviderOptionApi[] =>
                 sortProvidersByName(importProviders ?? []),
         ],
-        // Until the tools load, the generic label avoids a flash of one tool's name for teams with several.
         importButtonLabel: [
             (s) => [s.importProviders],
             (importProviders: ImportProviderOptionApi[] | null): string =>
@@ -555,7 +546,6 @@ export const providerImportLogic = kea<providerImportLogicType>([
             ): ImportSettingOptionApi | null =>
                 selectedProvider?.settings?.find((setting) => !importSettings[setting.key]) ?? null,
         ],
-        // The labels of the unticked steps each ticked step needs, by step key.
         unmetStepNeeds: [
             (s) => [s.importStepOptions, s.selectedImportSteps],
             (importStepOptions: ImportStepOptionApi[], selectedImportSteps: string[]): Record<string, string[]> => {
@@ -598,7 +588,6 @@ export const providerImportLogic = kea<providerImportLogicType>([
             actions.loadImportProviders()
         },
         selectProvider: ({ providerKey }) => {
-            // A key belongs to one tool, so it must not travel to the next one picked.
             actions.resetImportForm()
             if (providerKey) {
                 // pinned: analytics event name, shared with the backend stages of the same funnel
@@ -614,7 +603,6 @@ export const providerImportLogic = kea<providerImportLogicType>([
             actions.setStartingProviderKey(values.selectedProvider?.key ?? null)
         },
         startImportSuccess: ({ startedImportRun }) => {
-            // Show the new run at once, so a failed first refresh still shows progress and keeps polling.
             actions.loadImportRunsSuccess([
                 startedImportRun,
                 ...(values.importRuns ?? []).filter((run) => run.id !== startedImportRun.id),
@@ -625,7 +613,6 @@ export const providerImportLogic = kea<providerImportLogicType>([
             }
         },
         startImportFailure: ({ errorObject }) => {
-            // A 409 means an import is already running, so show its progress instead of only an error.
             if (errorObject?.status === 409) {
                 actions.loadImportRuns()
             }
@@ -633,14 +620,12 @@ export const providerImportLogic = kea<providerImportLogicType>([
             if (values.isImportModalOpen && values.selectedProvider?.key === values.startingProviderKey) {
                 actions.setImportError(error)
             } else {
-                // The error belongs to a window that's closed or showing another tool, so it would never be seen.
                 lemonToast.error(error)
             }
         },
         loadImportRunsSuccess: ({ importRuns }) => {
             const runs = importRuns ?? []
             const activeIds = runs.filter(isActive).map((run) => run.id)
-            // Each run reports its own end, so a run finishing beside a longer one isn't missed.
             for (const run of runs) {
                 if (values.trackedImportRunIds.includes(run.id) && !activeIds.includes(run.id)) {
                     const label = values.importProviders?.find((provider) => provider.key === run.provider)?.label
@@ -655,7 +640,6 @@ export const providerImportLogic = kea<providerImportLogicType>([
                 }
             }
             actions.setTrackedImportRunIds(activeIds)
-            // A finished run whose details failed to load would otherwise show no items, so retry a few times.
             const missingDetails = Object.values(values.latestImportRunByProvider).some(
                 (run) => !isActive(run) && !hasDetails(run, cache)
             )
@@ -673,7 +657,6 @@ export const providerImportLogic = kea<providerImportLogicType>([
             cache.disposables.dispose('importRunPoll')
         },
         loadImportRunsFailure: () => {
-            // Keep polling through a failed request while an import is running, so one network error doesn't freeze the progress.
             if (values.trackedImportRunIds.length > 0) {
                 cache.disposables.add(() => {
                     const timeout = setTimeout(() => actions.loadImportRuns(), IMPORT_RUN_POLL_INTERVAL_MS)
@@ -684,7 +667,6 @@ export const providerImportLogic = kea<providerImportLogicType>([
         closeImportModal: () => {
             actions.resetImportForm()
             actions.resetImport()
-            // A running import writes as each step finishes, so the page behind the window may be out of date.
             if (values.trackedImportRunIds.length > 0) {
                 actions.importedDataChanged()
             }

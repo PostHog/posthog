@@ -27,7 +27,6 @@ import { WorkflowLogicProps, workflowLogic } from '../../workflowLogic'
 import { HogFlowAction } from '../types'
 import { StepTriggerConfiguration } from './StepTrigger'
 
-// react-virtualized renders no rows without real DOM measurements.
 jest.mock('lib/components/AutoSizer', () => ({
     AutoSizer: ({ renderProp }: { renderProp: (size: { height: number; width: number }) => React.ReactNode }) =>
         renderProp({ height: 400, width: 400 }),
@@ -55,7 +54,6 @@ describe('StepTriggerConfiguration', () => {
                 '/api/environments/:team/query': { results: [] },
             },
         })
-        // Recent picks persist in localStorage. Without this, a pick in one case shows up in the next.
         localStorage.clear()
         initKeaTests()
         actionsModel.mount()

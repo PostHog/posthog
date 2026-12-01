@@ -212,8 +212,6 @@ export function SuppressionList(): JSX.Element {
                         onChange={setNewIdentifier}
                         autoFocus
                         onPressEnter={() => {
-                            // Guard against a second Enter mid-flight firing a duplicate POST — the
-                            // footer button already disables while loading; mirror that here.
                             if (newIdentifier.trim() && !addSuppressionLoading) {
                                 addSuppression(newIdentifier.trim())
                             }

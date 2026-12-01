@@ -8,7 +8,6 @@ import { CyclotronJobInputType } from '~/types'
 
 import { optOutCategoriesLogic } from 'products/workflows/frontend/OptOuts/optOutCategoriesLogic'
 
-// Matches ALL_MARKETING_CATEGORY_ID in the workflows backend, which the messaging product reads as all marketing.
 const ALL_MARKETING_CATEGORY_ID = '$all'
 
 export function OptOutOfMessagesConfiguration({
@@ -23,7 +22,6 @@ export function OptOutOfMessagesConfiguration({
     const { categories, categoriesLoading } = useValues(optOutCategoriesLogic())
     const value = typeof inputs.category_id?.value === 'string' ? inputs.category_id.value : null
 
-    // Transactional sends ignore opt-outs, so only marketing categories can take one.
     const marketingOptions = categories
         .filter((category) => category.category_type === 'marketing')
         .map((category) => ({ label: category.name, value: category.id }))

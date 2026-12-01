@@ -22,7 +22,6 @@ import { outgoingEdges, pathActions, PathGroup } from './tileCanvasModel'
 
 type Field = [label: string, value: string]
 
-/** The person email steps render as, or nothing to show their tags as plain words. */
 type PreviewPersonInput = EmailPreviewPerson | null | undefined
 
 export interface StepFacts {
@@ -45,7 +44,6 @@ function emailFacts(email: EmailContent, action: HogFlowAction, person: PreviewP
         action.config.message_category_type === 'transactional'
     const preheader = email.preheader && text(email.preheader)
     return {
-        // A subject whose logic no person has resolved reads as code, so the step's own name stands in.
         headline: subject.trim() && !subject.includes('{%') ? subject : action.name || 'Email',
         detail: preheader,
         fields: [
@@ -154,7 +152,6 @@ function randomSplitFacts({ paths }: PresentationOf<'branch'>): StepFacts {
     }
 }
 
-/** How long a wait lasts or what it waits for, in the words its caption, card and preview all use. */
 export function waitText(wait: WaitPresentation): string | undefined {
     switch (wait.kind) {
         case 'duration':
@@ -211,7 +208,6 @@ function windowFacts({ day, time, timezone }: TimeWindowPresentation): StepFacts
 
 function otherStepFacts(action: HogFlowAction, templateName: string | undefined): StepFacts {
     const runs = templateName ?? action.name
-    // A new step takes the template's name, so any other name is one the author chose.
     const renamed = !!templateName && action.name.trim().toLowerCase() !== templateName.toLowerCase()
     return {
         headline: renamed ? action.name : runs,
@@ -259,7 +255,6 @@ function presentationFacts(
 type TriggerConfig = ActionOf<'trigger'>['config']
 
 function eventTriggerFacts(filters: Extract<TriggerConfig, { type: 'event' }>['filters']): StepFacts {
-    // A saved draft can hold no filters at all.
     const { events: triggerEvents, actions, properties: triggerProperties } = asRecord(filters)
     const events = [...eventNames(triggerEvents), ...eventNames(actions)]
     const properties = Array.isArray(triggerProperties) ? triggerProperties : []
@@ -439,10 +434,6 @@ const stepViews = new WeakMap<HogFlowAction, CachedStepView>()
 const sameInputs = (a: unknown[], b: unknown[]): boolean =>
     a.length === b.length && a.every((value, i) => value === b[i])
 
-/**
- * What a tile shows for a step: read once per step object and kept until the step or the few workflow facts it
- * reads change, however many tiles, cards and previews show it.
- */
 export function stepView(
     workflow: Pick<HogFlow, 'edges' | 'exit_condition' | 'actions'>,
     action: HogFlowAction,
@@ -484,7 +475,6 @@ export function stepBadge(
 
 const SUMMARY_LENGTH = 3
 
-/** The steps after a split inside the path run on only some of its people, so the summary stops at the split. */
 function summarizedSteps(actions: HogFlowAction[]): HogFlowAction[] {
     const split = actions.findIndex(isBranchingAction)
     return actions.slice(0, split === -1 ? SUMMARY_LENGTH : Math.min(split + 1, SUMMARY_LENGTH))

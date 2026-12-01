@@ -7,7 +7,6 @@ import { initKeaTests } from '~/test/init'
 
 import { SendFromCodeSnippet } from './SendFromCodeSnippet'
 
-// The localStorage key lib/utils/oauthClient reads its OAuth session from.
 const OAUTH_SESSION_KEY = 'ph_oauth_session'
 
 describe('SendFromCodeSnippet', () => {

@@ -44,7 +44,6 @@ class DomainCandidates {
     }
 }
 
-/** Domains the project probably sends from: where its events come from, the login email and the project URLs. */
 export const inferDomains = (
     appUrls: string[],
     userEmail: string | null,

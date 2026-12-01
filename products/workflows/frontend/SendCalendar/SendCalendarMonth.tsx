@@ -20,7 +20,6 @@ export function SendCalendarMonth(): JSX.Element {
     const month = anchorDate.slice(0, 7)
 
     return (
-        // On a wide screen the weeks share the height under the toolbar, so the grid fills the screen.
         <div
             className="flex flex-col overflow-hidden rounded border bg-surface-primary @min-[60rem]:min-h-[calc(100vh-16rem)]"
             data-attr="send-calendar-month"
@@ -72,7 +71,6 @@ export function SendCalendarMonth(): JSX.Element {
 
 function MoreSends({ day, sends }: { day: string; sends: CalendarSend[] }): JSX.Element {
     const [open, setOpen] = useState(false)
-    // The first sends already show in the day cell, and each send can render as a draggable only once.
     const hiddenSends = sends.slice(MAX_VISIBLE_SENDS)
     return (
         <Popover

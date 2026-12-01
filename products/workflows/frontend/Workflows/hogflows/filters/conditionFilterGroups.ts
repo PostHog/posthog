@@ -2,7 +2,6 @@ import { AnyPropertyFilter, FilterLogicalOperator } from '~/types'
 
 export type ConditionFilterGroup = { type: FilterLogicalOperator; values: AnyPropertyFilter[] }
 
-/** A branch condition as the editor shows it and the API stores a grouped one: groups of filters joined by AND or OR. */
 export type ConditionFilterGroups = { type: FilterLogicalOperator; values: ConditionFilterGroup[] }
 
 export function isConditionFilterGroups(value: unknown): value is ConditionFilterGroups {
@@ -14,7 +13,6 @@ export function isConditionFilterGroups(value: unknown): value is ConditionFilte
     )
 }
 
-/** Reads a condition's stored `filters.properties`. A flat list, or no filters, is one AND group. */
 export function toConditionFilterGroups(
     properties: AnyPropertyFilter[] | ConditionFilterGroups | null | undefined
 ): ConditionFilterGroups {
@@ -24,7 +22,6 @@ export function toConditionFilterGroups(
     return { type: FilterLogicalOperator.And, values: [{ type: FilterLogicalOperator.And, values: properties ?? [] }] }
 }
 
-/** One AND group is stored as a flat list, the shape every condition had before groups existed. */
 export function fromConditionFilterGroups(groups: ConditionFilterGroups): AnyPropertyFilter[] | ConditionFilterGroups {
     if (groups.values.length === 1 && groups.values[0].type === FilterLogicalOperator.And) {
         return groups.values[0].values

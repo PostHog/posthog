@@ -10,7 +10,6 @@ const STATUS_TAGS: Record<SupabaseAuthEmailsStatus, { label: string; type: Lemon
     'not-set-up': { label: 'Not set up', type: 'muted' },
 }
 
-/** The Supabase entry in the auth email catalog. Same shape as a channel catalog card. */
 export function SupabaseAuthEmailsCard({ status }: { status: SupabaseAuthEmailsStatus }): JSX.Element {
     const { settings } = useValues(supabaseAuthEmailsLogic)
     const { openSetup } = useActions(supabaseAuthEmailsLogic)

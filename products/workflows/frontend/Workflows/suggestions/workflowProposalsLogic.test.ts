@@ -126,7 +126,6 @@ describe('workflowProposalsLogic', () => {
         }).toDispatchActions(['loadProposalsFailure'])
 
         expect(logic.values.pendingProposals.map((p) => p.id)).toEqual([PROPOSAL_ID])
-        // Without this the panel cannot tell a failed list from one nobody asked for, and spins forever.
         expect(logic.values.listsUnreadable).toBe(true)
 
         proposalsListStatus = 200
@@ -342,7 +341,6 @@ describe('workflowProposalsLogic', () => {
 
     it('rejecting moves the suggestion into the rejected list, most recently rejected first', async () => {
         await expectLogic(logic).toDispatchActions(['loadProposalsSuccess', 'loadRejectedSuccess'])
-        // Filed after the one about to be rejected, but rejected before it.
         rejectedList.push({
             ...proposal,
             id: 'rejected-earlier',

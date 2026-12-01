@@ -4,7 +4,6 @@ import { LemonButton } from '@posthog/lemon-ui'
 
 import { pushTokenImportLogic } from './pushTokenImportLogic'
 
-/** The buttons for the import dialog's current step: choosing a file, a running import, or a result. */
 export function PushTokenImportFooter(): JSX.Element | null {
     const { loadingLatest, currentImport, isRunning, submitting, isStopping, startDisabledReason } =
         useValues(pushTokenImportLogic)

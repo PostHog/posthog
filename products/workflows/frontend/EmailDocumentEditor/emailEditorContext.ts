@@ -15,7 +15,6 @@ export interface EmailEditorContextValue {
         }) => void
     ) => void
     openLinkEditor: () => void
-    /** The email is one HTML block that goes out as written, so the canvas shows it without the page around it. */
     sentAsWritten: boolean
 }
 

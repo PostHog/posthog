@@ -9,19 +9,16 @@ import { SurveyEventName, SurveyEventProperties } from '~/types'
 import { SurveyAnswer, captureSurveyResponse } from '../../surveyResponseCapture'
 
 export interface ComingSoonInterestLogicProps {
-    /** An `api`-type survey with a single-choice question then an open one. */
     surveyId: string
     interestQuestionId: string
     noteQuestionId: string
     surface: string
-    /** The signed-in person's uuid. Answers are stored per person, because they live in a shared browser. */
     accountId: string
 }
 
 // pinned: the survey's first choice, which the results and the customer call list read
 const INTERESTED_RESPONSE = 'Interested'
 
-// The second click of a double click lands on the modal overlay, which would close the modal it just opened.
 const DOUBLE_CLICK_MS = 500
 
 const PATH_PREFIX = ['products', 'workflows', 'frontend', 'Transactional', 'comingSoon', 'comingSoonInterestLogic']
@@ -32,7 +29,6 @@ interface SavedAnswers {
     noteSent: boolean
 }
 
-// Answers were once stored per survey, not per account. Only the account that wrote them may take them over.
 function takeLegacyAnswers({ surveyId, accountId }: ComingSoonInterestLogicProps): SavedAnswers | null {
     if (!accountId) {
         return null
@@ -173,12 +169,9 @@ export const comingSoonInterestLogic = kea<comingSoonInterestLogicType>([
         },
         registerInterest: () => {
             cache.noteOpenedAt = Date.now()
-            // The note event repeats the interest, so after a note there is nothing left to send.
             if (values.noteSent) {
                 return
             }
-            // Each click resends under the same id, so an event lost offline gets another chance and still counts once.
-            // The person's id keeps one response across tabs and browsers, which the persisted state cannot reach.
             const submissionId = values.submissionId ?? (props.accountId || uuid())
             actions.interestRecorded(submissionId)
             captureSurveyResponse({
@@ -198,8 +191,6 @@ export const comingSoonInterestLogic = kea<comingSoonInterestLogicType>([
                 surveyId: props.surveyId,
                 submissionId: values.submissionId,
                 completed: true,
-                // The survey results table reads a submission from its latest event, so the note
-                // event repeats the interest answer to keep it on the row.
                 answers: [interestAnswer(props), { questionIndex: 1, questionId: props.noteQuestionId, value: note }],
                 surface: props.surface,
             })

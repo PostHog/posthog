@@ -6,7 +6,6 @@ import { humanFriendlyNumber } from 'lib/utils/numbers'
 
 import { broadcastWizardLogic } from '../broadcastWizardLogic'
 
-/** Offers the sending rate limit that lets an email audience over the normal limit go out. */
 export function BroadcastRateLimitSuggestion(): JSX.Element | null {
     const { rateLimitNeeded, rateLimitMessage, emailRateLimit, blastRadius } = useValues(broadcastWizardLogic)
     const { applySuggestedRateLimit } = useActions(broadcastWizardLogic)

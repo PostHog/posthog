@@ -25,7 +25,6 @@ interface HandlePosition {
     pos: number
 }
 
-/** In a section's padding, between a block and its handle, where a step would otherwise move it to the section. */
 function isOnTheWayToHandle(block: HandlePosition, event: MouseEvent, container: HTMLElement): boolean {
     const parent = container.getBoundingClientRect()
     const x = event.clientX - parent.left + container.scrollLeft
@@ -38,7 +37,6 @@ function isOnTheWayToHandle(block: HandlePosition, event: MouseEvent, container:
     )
 }
 
-/** The hover handle beside each block: drag to reorder, or open its menu. Also reachable with Alt+Arrow keys. */
 export function EmailBlockHandle({
     editor,
     container,
@@ -78,7 +76,6 @@ export function EmailBlockHandle({
                 return
             }
             const editorRect = view.dom.getBoundingClientRect()
-            // The gutter beside the text counts as hovering that line, so the handle stays reachable.
             const x = Math.min(Math.max(event.clientX, editorRect.left + 2), editorRect.right - 2)
             const found = view.posAtCoords({ left: x, top: event.clientY })
             const block = found ? blockAtPos(editor.state.doc, found.inside >= 0 ? found.inside : found.pos) : null
@@ -89,7 +86,6 @@ export function EmailBlockHandle({
             }
             const rect = dom.getBoundingClientRect()
             const parent = container.getBoundingClientRect()
-            // Beside a block in a later column it would cover the column to its left, so it sits on top instead.
             const column = dom.parentElement?.closest('.email-canvas-column')
             setPosition({
                 top: rect.top - parent.top + container.scrollTop,
@@ -133,8 +129,6 @@ export function EmailBlockHandle({
             return
         }
         const { view, state } = editor
-        // Carried on the drag rather than selected, because selecting focuses the editor and that cancels a drag
-        // started before anyone has clicked into it.
         const node = NodeSelection.create(state.doc, block.pos)
         const slice = node.content()
         const { dom, text } = view.serializeForClipboard(slice)
@@ -147,7 +141,6 @@ export function EmailBlockHandle({
             const rect = blockDom.getBoundingClientRect()
             event.dataTransfer.setDragImage(blockDom, 0, Math.min(Math.max(event.clientY - rect.top, 0), rect.height))
         }
-        // The editor's drop reads `node`, though its type leaves it out.
         view.dragging = { slice, move: true, node } as typeof view.dragging
         trackDrag(editor, slice, block.pos)
     }
@@ -234,7 +227,6 @@ export function EmailBlockHandle({
                         data-attr="email-editor-block-menu"
                     />
                 </LemonMenu>
-                {/* Mouse only: the menu has the same moves for the keyboard, and so do Alt+Arrow keys. */}
                 <div
                     draggable
                     aria-hidden

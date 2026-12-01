@@ -59,8 +59,6 @@ function AssetsTable({ workflowId, parentRunId, actionId, invocationId }: Assets
     const { assets, assetsLoading, search, selectedAsset } = useValues(logic)
     const { setSearch, openAsset } = useActions(logic)
 
-    // Auto-open the asset when arriving via ?assetInvocation=<id>. Skip if one is
-    // already open (user dismissed it) or the search box has focus.
     useEffect(() => {
         if (invocationId && assets.length === 1 && !selectedAsset && !search) {
             openAsset(assets[0])

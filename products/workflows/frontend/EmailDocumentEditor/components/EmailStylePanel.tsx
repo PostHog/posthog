@@ -14,7 +14,6 @@ export function EmailStylePanel({ editor, onClose }: { editor: Editor; onClose?:
 
     useEffect(() => {
         const onSelection = (): void => {
-            // Loading the saved email moves the selection too. Only a person's own move opens the block's settings.
             if (editor.isFocused) {
                 setShowPage(false)
             }

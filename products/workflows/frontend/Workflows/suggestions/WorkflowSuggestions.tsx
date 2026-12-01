@@ -109,7 +109,6 @@ export function WorkflowSuggestions({ id }: { id: string }): JSX.Element {
     const { reloadLists } = useActions(workflowProposalsLogic({ id }))
 
     const measuredApplied = appliedProposals.filter((proposal) => outcomes[proposal.id]?.after)
-    // Each list answers separately; "nothing here" is unknown until all have.
     const listsUnknown =
         proposalsResponse === null || approvedResponse === null || appliedResponse === null || rejectedResponse === null
     const listsSettling =
@@ -127,7 +126,6 @@ export function WorkflowSuggestions({ id }: { id: string }): JSX.Element {
         return <SuggestionsUnreadableList onRetry={reloadLists} />
     }
 
-    // A rejected suggestion still counts as filed, so a mistaken rejection stays visible rather than vanishing.
     const nothingFiled =
         pendingProposals.length === 0 &&
         approvedProposals.length === 0 &&
@@ -141,7 +139,6 @@ export function WorkflowSuggestions({ id }: { id: string }): JSX.Element {
         ) : null
     const scoutNotice =
         pausedNotice ?? (optimizationEnabled && scoutStatus === 'dry_run' ? <SuggestionsDryRunNotice /> : null)
-    // A failed read leaves the setting unknown, so it cannot stand in for "off".
     const notice = optimizationUnreadable ? (
         <SuggestionsUnreadableNotice />
     ) : !optimizationEnabled ? (
@@ -151,8 +148,6 @@ export function WorkflowSuggestions({ id }: { id: string }): JSX.Element {
     )
 
     if (nothingFiled) {
-        // Off with nothing filed is the introduction; an unreadable setting keeps its own notice, since it
-        // is not "off". Either one with a queue still shows the queue, which the server keeps resolvable.
         if (optimizationUnreadable || !optimizationEnabled) {
             return optimizationUnreadable ? (
                 <SuggestionsUnreadableNotice />
@@ -177,7 +172,6 @@ export function WorkflowSuggestions({ id }: { id: string }): JSX.Element {
 
     return (
         <div className="flex flex-col gap-4">
-            {/* Off, or unreadable, still leaves what was already filed for someone to resolve. */}
             {notice}
             <div className="flex flex-col gap-2">
                 <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -193,7 +187,6 @@ export function WorkflowSuggestions({ id }: { id: string }): JSX.Element {
                     </div>
                 ) : (
                     <>
-                        {/* The queue renders whole rather than paging, so say when it did not fit. */}
                         {(proposalsResponse?.count ?? 0) > pendingProposals.length && (
                             <p className="mb-0 text-secondary">
                                 Showing the newest {pendingProposals.length} of {proposalsResponse?.count}. Resolve some

@@ -29,10 +29,8 @@ jest.mock('@posthog/lemon-ui', () => ({
     lemonToast: { success: jest.fn(), error: jest.fn() },
 }))
 
-// The send sits a few days from the real clock, so the move into the future holds on any day the test runs.
 const SEND_AT = dayjs.utc().add(3, 'day').startOf('day').add(10, 'hour')
 const MOVED_AT = SEND_AT.add(2, 'day')
-// The test team's week starts on Sunday.
 const WEEK_OF_SEND = SEND_AT.subtract(SEND_AT.day(), 'day').startOf('day')
 const NEXT_WEEK = WEEK_OF_SEND.add(7, 'day')
 
@@ -71,9 +69,6 @@ describe('sendCalendarLogic', () => {
     let logic: ReturnType<typeof sendCalendarLogic.build>
     let server: { schedule: HogFlowScheduleApi; runs: SendCalendarBatchJobApi[] }
 
-    // The server keeps what the last save wrote, so the check before a move or Undo sees the saved schedule.
-    // Like the real endpoint, the calendar endpoint returns the flow's open schedules whatever the range, but only
-    // the runs created in [start, end).
     const serveFromStore = (): void => {
         server = { schedule: SCHEDULE, runs: [] }
         jest.mocked(hogFlowsSendCalendarRetrieve).mockImplementation(async (_projectId, { start, end }) => [
@@ -184,7 +179,6 @@ describe('sendCalendarLogic', () => {
             run('run-next-week-first', NEXT_WEEK),
             run('run-next-week-last', NEXT_WEEK.add(7, 'day').subtract(1, 'hour')),
         ]
-        // From the first day of the week, any shift shorter than a week stays inside the same week.
         logic.actions.setAnchor(WEEK_OF_SEND.format('YYYY-MM-DD'))
 
         await expectLogic(logic, () => logic.actions.goForward()).toFinishAllListeners()

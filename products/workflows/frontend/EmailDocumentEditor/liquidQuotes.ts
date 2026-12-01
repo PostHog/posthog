@@ -1,4 +1,3 @@
-// Each stops at the next opening, so many unclosed tags take one pass.
 const LIQUID_TAG = /\{\{(?:(?!\{\{|\{%)[\s\S])*?\}\}|\{%(?:(?!\{\{|\{%)[\s\S])*?%\}/y
 const HTML_COMMENT_START = '<!--'
 const HTML_COMMENT_END = '-->'
@@ -8,7 +7,6 @@ function liquidAt(html: string, position: number): string | null {
     return LIQUID_TAG.exec(html)?.[0] ?? null
 }
 
-/** An HTML parser reads a `"` in Liquid as the end of a double-quoted attribute. A send decodes the entity. */
 export function encodeLiquidQuotes(html: string): string {
     const out: string[] = []
     let inTag = false

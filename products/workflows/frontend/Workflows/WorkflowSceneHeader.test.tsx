@@ -56,7 +56,6 @@ const ACTIVE_WITH_DRAFT: HogFlow = {
     user_access_level: AccessControlLevel.Editor,
 }
 
-// The label and order of the buttons a person points at, as rendered.
 const toolbar = (): string[] =>
     Array.from(document.querySelectorAll('[data-attr="workflow-publish"],[data-attr="workflow-save"]')).map(
         (el) => `${el.getAttribute('data-attr')}:${el.textContent ?? ''}`
@@ -99,7 +98,6 @@ describe('WorkflowSceneHeader', () => {
     it('keeps the same buttons in the same order when edits make the form dirty', () => {
         renderHeader()
 
-        // Auto-save has just landed: a draft is staged and the form is clean.
         const clean = toolbar()
         expect(clean).toEqual(['workflow-save:Save draft', 'workflow-publish:Publish'])
 
@@ -107,7 +105,6 @@ describe('WorkflowSceneHeader', () => {
             logic.actions.setWorkflowValue('name', 'Still typing')
         })
 
-        // The pointer has not moved, so neither has the button under it.
         expect(toolbar()).toEqual(clean)
     })
 

@@ -33,7 +33,6 @@ const STEP_DISPLAY: Record<SuggestionStepKind | 'trigger', { label: string; icon
     action: { label: 'Action', icon: <IconBolt /> },
 }
 
-// A plan can have up to 20 steps, so the card shows the first few and a count of the rest.
 const MAX_STEP_CHIPS = 6
 
 export function WorkflowSuggestionCard({

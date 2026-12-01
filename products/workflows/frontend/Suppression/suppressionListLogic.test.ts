@@ -34,16 +34,10 @@ describe('suppressionListLogic', () => {
     })
 
     describe('page-state failure isolation', () => {
-        // Guards against the "silent-swallow catch returns previous rows -> kea-loaders treats it as
-        // success -> currentPage still increments" bug. On a failed page fetch the counter must
-        // stay put; otherwise the UI shows the wrong page number over old data, then permanently
-        // skips the page it thought it advanced to.
         it('does not advance currentPage when loadNextPage fails', async () => {
             jest.spyOn(messagingApi, 'messagingSuppressionsSuppressionsRetrieve').mockRejectedValue(new Error('boom'))
             const logic = suppressionListLogic()
             logic.mount()
-            // Let the mount-time load fail first, so the assertion below can only match the
-            // pagination fetch's own failure.
             await expectLogic(logic).toFinishAllListeners()
 
             await expectLogic(logic, () => {

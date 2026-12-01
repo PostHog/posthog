@@ -27,8 +27,6 @@ function useSelectedStepBox(): MutableRefObject<(Point & Size) | undefined> {
     return box
 }
 
-/** Without this, the graph stays pinned to the left edge as the docked panel opens and closes, so it
- * slides out of view or off centre. */
 function useViewportFollowsResize(wrapperRef: RefObject<HTMLDivElement>): void {
     const reactFlow = useReactFlow()
     const selectedStepBox = useSelectedStepBox()
@@ -40,8 +38,6 @@ function useViewportFollowsResize(wrapperRef: RefObject<HTMLDivElement>): void {
         let previous = sizeOf(wrapper)
         const observer = new ResizeObserver(() => {
             const next = sizeOf(wrapper)
-            // A canvas that briefly collapses to no width shows nothing, so measuring from it would move the steps out
-            // of view for good. The next real size compares against the last real size instead.
             if (next.width === 0 || next.height === 0) {
                 return
             }
@@ -60,7 +56,6 @@ function useViewportFollowsResize(wrapperRef: RefObject<HTMLDivElement>): void {
     }, [reactFlow, wrapperRef, selectedStepBox])
 }
 
-/** A step picked off screen, such as one just added, has no position until the next layout, so it is shown once that lands. */
 function useSelectedStepInView(wrapperRef: RefObject<HTMLDivElement>): void {
     const reactFlow = useReactFlow()
     const { selectedNodeId } = useValues(tileCanvasLogic)
@@ -85,7 +80,6 @@ function useSelectedStepInView(wrapperRef: RefObject<HTMLDivElement>): void {
     }, [selectedNodeId, box?.x, box?.y, box?.width, box?.height])
 }
 
-/** Edits keep the viewport the person panned or zoomed to; only an explicit fit request moves it. */
 function useFitOnRequest(wrapperRef: RefObject<HTMLDivElement>): void {
     const reactFlow = useReactFlow()
     const { fitRequest, layout, measuredSizes, visibleGraph } = useValues(tileCanvasLogic)
@@ -117,8 +111,6 @@ function useFocusOnPath(wrapperRef: RefObject<HTMLDivElement>): void {
         const target = viewportFocus.anchor
             ? viewportAnchoredOn(viewportFocus.anchor, viewportFocus.place, viewport, canvas)
             : viewportToFit(viewportFocus.place, canvas, viewport.zoom)
-        // An anchored move runs while the path motion moves the nodes, and the canvas's own transition then moves the
-        // view in step with them. A second, animated move on top would let the path drift away from its anchor.
         void reactFlow.setViewport(target, { duration: reduceMotion || viewportFocus.anchor ? 0 : FOCUS_MS })
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [viewportFocus?.request])

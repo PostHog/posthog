@@ -105,10 +105,8 @@ function SelectedProvider({ provider }: { provider: ImportProviderOptionApi }): 
                     All tools
                 </LemonButton>
             )}
-            {/* Only Customer.io keeps its key after the import, so only it needs an admin. The API checks workflow access for the rest. */}
             {isCustomerIO && isAdminOrOwner === false ? (
                 <>
-                    {/* Draft workflows store no Customer.io key, so the automation import needs no admin. */}
                     {showsAutomationImport && <CustomerIOAutomationsImportItem />}
                     <AccessDenied object="Customer.io integration" inline />
                 </>

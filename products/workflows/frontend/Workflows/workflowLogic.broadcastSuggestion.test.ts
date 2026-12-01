@@ -151,7 +151,6 @@ describe('workflowLogic broadcast suggestion on create', () => {
                 jest.mocked(confirmCreateAsBroadcast).mock.calls.map(([offered]) => offered?.map((o) => o.id))
             ).toEqual(asked ? [others] : [])
             expect(convertedIds.sort()).toEqual(moved)
-            // Save stays disabled while the other workflows move, so a second click cannot create a duplicate.
             expect(submittingDuringMove).toEqual(moved.map(() => true))
             expect(createdBodies).toHaveLength(1)
             expect(createdBodies[0].origin_product).toBe(originProduct)

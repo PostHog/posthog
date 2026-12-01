@@ -139,14 +139,12 @@ describe('hogFlowEditorNotificationTestLogic', () => {
                 sampleGlobals: initialGlobals,
             })
 
-            // Test invalid JSON
             await expectLogic(logic, () => {
                 logic.actions.setSampleGlobals('invalid json {')
             }).toMatchValues({
                 sampleGlobals: initialGlobals,
             })
 
-            // Test null
             await expectLogic(logic, () => {
                 logic.actions.setSampleGlobals(null)
             }).toMatchValues({
@@ -184,10 +182,9 @@ describe('hogFlowEditorNotificationTestLogic', () => {
                 .toDispatchActions(['setSampleGlobals'])
                 .toMatchValues({
                     sampleGlobals: globals,
-                    emailAddressOverride: null, // Should not be automatically set
+                    emailAddressOverride: null,
                 })
 
-            // Verify that the form was updated with reordered globals
             const formValue = logic.values.testInvocation?.globals
             expect(formValue).toBeTruthy()
             if (formValue) {
@@ -243,7 +240,6 @@ describe('hogFlowEditorNotificationTestLogic', () => {
                 source: { name: 'Test', url: '' },
             }
 
-            // Test 1: No manual override - should remain null when switching persons
             await expectLogic(logic, () => {
                 logic.actions.loadSamplePersonByDistinctIdSuccess(person1Globals)
             }).toMatchValues({
@@ -256,7 +252,6 @@ describe('hogFlowEditorNotificationTestLogic', () => {
                 emailAddressOverride: null,
             })
 
-            // Test 2: Manual override - should be preserved when switching persons
             await expectLogic(logic, () => {
                 logic.actions.setEmailAddressOverride('manual-override@example.com')
             }).toMatchValues({
@@ -266,7 +261,7 @@ describe('hogFlowEditorNotificationTestLogic', () => {
             await expectLogic(logic, () => {
                 logic.actions.loadSamplePersonByDistinctIdSuccess(person1Globals)
             }).toMatchValues({
-                emailAddressOverride: 'manual-override@example.com', // Preserved
+                emailAddressOverride: 'manual-override@example.com',
             })
         })
     })

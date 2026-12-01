@@ -121,7 +121,6 @@ describe('pushDeviceCheckLogic', () => {
         }
         await expectLogic(logic).toDispatchActions(['loadRegisteredDeviceCountSuccess'])
 
-        // A registration event lands before its person row, which looks the same as a device that unsubscribed.
         const registrationEvents = 1
         let subscribedPersons = 0
         queryHogQL.mockImplementation((query) =>

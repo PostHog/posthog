@@ -54,7 +54,6 @@ export function HogFlowEditorPanel({ onClose, view }: HogFlowEditorPanelProps = 
         ),
         key: mode,
     }))
-    // The panel is too narrow for every tab, and Variables has its own button beside the canvas.
     const shownTabs = tabs.filter((tab) => tab.key !== 'variables')
     const title = view?.title ?? (shownTabs.some((tab) => tab.key === mode) ? null : capitalizeFirstLetter(mode))
 

@@ -29,7 +29,6 @@ const step = (id: string, type = 'delay', config: Record<string, unknown> = { de
     config,
 })
 
-// trigger -> split, whose two paths hold two steps each, both ending at exit
 const savedWorkflow = {
     id: WORKFLOW_ID,
     name: 'Onboarding',
@@ -266,7 +265,6 @@ describe('tileCanvasLogic', () => {
 
         it.each([
             { outcome: 'lands on a +', fromAddWindow: false, drop: true, dragEnds: true, stillOpen: false },
-            // The drop replaces the arrow of the + that opened the add window, so the window and its dragend go away.
             {
                 outcome: 'lands on the + that opened it',
                 fromAddWindow: true,
@@ -346,7 +344,6 @@ describe('tileCanvasLogic', () => {
         beforeEach(async () => {
             jest.mocked(loadAppMetricsTotals).mockResolvedValue({})
             logic = await mountSavedCanvas()
-            // The editor lays out its graph nodes after the load, and a move reads them.
             await expectLogic(hogFlowEditorLogic({ id: WORKFLOW_ID }))
                 .toFinishAllListeners()
                 .toMatchValues({ nodes: expect.arrayContaining([expect.objectContaining({ id: 'b2' })]) })
@@ -357,7 +354,6 @@ describe('tileCanvasLogic', () => {
 
             logic.actions.startDraggingStep('b2')
             logic.actions.dropAt(edge('split', 'b1') as HogFlowEdge, false)
-            // The moved tile can re-render before its dragend, so the drop itself must send the event.
             const atDrop = dragEndedCalls(capture)
             logic.actions.endDraggingStep('move')
 
@@ -552,7 +548,6 @@ describe('tileCanvasLogic', () => {
             jest.mocked(loadAppMetricsTotals).mockResolvedValue({})
             logic = await mountSavedCanvas()
             jest.useFakeTimers()
-            // The tests hand the canvas its layouts, so a real one must not land in between.
             layoutSpy = jest.spyOn(tileCanvasLayout, 'layoutTileCanvas').mockReturnValue(new Promise(() => {}))
         })
 

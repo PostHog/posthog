@@ -25,7 +25,6 @@ export function createDisabledReason(): string | undefined {
     return getAccessControlDisabledReason(AccessControlResourceType.Workflow, AccessControlLevel.Editor) ?? undefined
 }
 
-/** Archive, restore and delete need editor access to the broadcast, as they do for a workflow. */
 export function manageDisabledReason(userAccessLevel: string | null | undefined): string | undefined {
     return (
         getAccessControlDisabledReason(
@@ -38,10 +37,6 @@ export function manageDisabledReason(userAccessLevel: string | null | undefined)
 
 const RUNNING_BATCH_JOB_STATUSES = ['waiting', 'queued', 'active']
 
-/**
- * Archiving only cancels a running send's people as they come up, so a send in flight is stopped first.
- * Null means the runs haven't loaded, and a send could be running.
- */
 export function archiveDisabledReason(batchJobStatuses: (string | null | undefined)[] | null): string | undefined {
     if (batchJobStatuses === null) {
         return 'Checking whether a send is running'
@@ -123,7 +118,6 @@ export interface BroadcastSendErrorActions {
     resendAction: BroadcastSendErrorAction | undefined
 }
 
-/** A sent broadcast can't change, so a fix goes into a copy. A broadcast with sends still scheduled is edited in place. */
 export function sendErrorActions(
     input: Pick<
         BroadcastSummaryActionsInput,
@@ -169,7 +163,6 @@ export function confirmArchiveBroadcast(projectId: string, broadcast: ManagedBro
             'data-attr': 'broadcast-archive-confirm',
             onClick: async () => {
                 try {
-                    // A send can start between opening the menu and confirming, so the runs are checked again here.
                     const jobs = await hogFlowsBatchJobsList(projectId, broadcast.id)
                     const runningReason = archiveDisabledReason(jobs.map((job) => job.status))
                     if (runningReason) {
@@ -244,10 +237,6 @@ export function confirmOpenInWorkflowEditor(onConfirm: () => void): void {
 
 export type CreateAsBroadcastChoice = 'broadcast' | 'broadcast_and_move' | 'workflow'
 
-/**
- * Resolves to null when the user closes the dialog without a choice. `others` are the existing
- * workflows that could move to broadcasts too; the dialog names them and offers to move them.
- */
 export function confirmCreateAsBroadcast(
     others: readonly BroadcastConversionCandidateApi[] = []
 ): Promise<CreateAsBroadcastChoice | null> {
@@ -260,7 +249,6 @@ export function confirmCreateAsBroadcast(
     const hasOthers = others.length > 0
     return new Promise((resolve) => {
         LemonDialog.open({
-            // Three buttons do not fit on one row at the default width.
             width: hasOthers ? 600 : 500,
             title: 'Track this send as a broadcast?',
             description: hasOthers ? (
@@ -300,25 +288,21 @@ export function confirmCreateAsBroadcast(
                   }
                 : { ...keepAsWorkflow, onClick: () => resolve('workflow') },
             tertiaryButton: hasOthers ? { ...keepAsWorkflow, onClick: () => resolve('workflow') } : undefined,
-            // A button click resolves first, so this only takes effect when the dialog is dismissed.
             onAfterClose: () => resolve(null),
         })
     })
 }
 
-/** The existing workflows that could move to broadcasts. Empty when the list cannot load. */
 export async function loadBroadcastConversionCandidates(
     projectId: string
 ): Promise<readonly BroadcastConversionCandidateApi[]> {
     try {
         return (await hogFlowsBroadcastConversionCandidatesRetrieve(projectId)).results
     } catch {
-        // The offer to move other workflows is optional, so a failed lookup must not block the save.
         return []
     }
 }
 
-/** Moves each workflow to broadcasts and returns how many moved. */
 export async function moveWorkflowsToBroadcasts(projectId: string, workflowIds: string[]): Promise<number> {
     const results = await Promise.allSettled(workflowIds.map((id) => hogFlowsConvertToBroadcast(projectId, id)))
     return results.filter((result) => result.status === 'fulfilled').length

@@ -89,13 +89,8 @@ export const WORKFLOW_METRICS_INFO: Record<string, { name: string; description: 
 }
 
 export interface WorkflowMetricsProps extends WorkflowLogicProps {
-    /**
-     * Set on a page outside the workflow editor, which takes email metric clicks instead of the Invocations tab.
-     * The step picker is hidden because it opens the workflow.
-     */
     onEmailMetricClick?: (metric: EmailMetricName, range: { dateFrom: string; dateTo: string }) => void
     onShowInvocations?: (searchParams: Record<string, string>) => void
-    /** Shows email outcomes instead of run counts, since a transactional email is a single send. */
     transactional?: boolean
 }
 
@@ -103,7 +98,6 @@ function WorkflowRunMetrics(props: WorkflowMetricsProps): JSX.Element {
     const logicKey = `hog-flow-metrics-${props.id}`
     const { searchParams } = useValues(router)
     const { workflow, originalWorkflow, hogFunctionTemplatesById } = useValues(workflowLogic)
-    // A step a staged draft removes still has live metrics, and the overview links to it.
     const knownActions = useMemo(
         () => [
             ...workflow.actions,
@@ -112,11 +106,6 @@ function WorkflowRunMetrics(props: WorkflowMetricsProps): JSX.Element {
         [workflow.actions, originalWorkflow?.actions]
     )
 
-    // Seed the drilled-in step from ?action= so a refreshed or shared metrics link restores it, but
-    // only honor a value that points at a real step — a stale/deleted/mistyped id would otherwise
-    // select a nonexistent instance and get stuck in the generic step view. While the workflow is
-    // still loading (no actions yet) we honor it optimistically so a shared link doesn't flash the
-    // overview first. Later changes (clicks, back/forward) are synced by workflowSceneLogic's urlToAction.
     const requestedAction = (searchParams.action as string) || undefined
     const instanceId =
         requestedAction && (!knownActions.length || knownActions.some((action) => action.id === requestedAction))
@@ -163,7 +152,6 @@ function WorkflowRunMetrics(props: WorkflowMetricsProps): JSX.Element {
                 options: [{ label: 'Whole workflow', value: OVERVIEW_OPTION_VALUE }],
             },
             {
-                // A titled section makes it obvious you can drill into a single step's metrics.
                 title: 'Per step',
                 options: knownActions
                     .filter((action) => action.id !== 'trigger_node')
@@ -180,7 +168,6 @@ function WorkflowRunMetrics(props: WorkflowMetricsProps): JSX.Element {
         [knownActions, hogFunctionTemplatesById]
     )
 
-    // Drill an email metric into the invocations behind it over the current window.
     const drillIntoEmailMetric = (metricKey: EmailMetricName): void => {
         const { dateFrom, dateTo } = getDateRangeAbsolute()
         if (props.onEmailMetricClick) {
@@ -206,14 +193,11 @@ function WorkflowRunMetrics(props: WorkflowMetricsProps): JSX.Element {
     }
     const outsideEditor = !!props.onEmailMetricClick || !!props.onShowInvocations
 
-    // Reflect the selected step in the URL (?action=) so it survives refresh/share/back-forward. The
-    // actual params.instanceId update is applied by workflowSceneLogic's urlToAction watching this.
     const selectMetricsAction = (actionId?: string): void => {
         if (!props.id) {
             return
         }
         const { action: _prev, date_from: _from, date_to: _to, interval: _interval, ...rest } = searchParams
-        // A range in the URL came from a drill link; replace it with the range picked since, or urlToAction restores the old one.
         const hadRange = _from !== undefined || _to !== undefined || _interval !== undefined
         const next = { ...rest, ...(hadRange ? metricsRangeSearchParams(params) : {}) }
         router.actions.push(urls.workflow(props.id, 'metrics'), actionId ? { ...next, action: actionId } : next)
@@ -325,7 +309,6 @@ function BatchJobMetricsHeader({ job }: { job: HogFlowBatchJob }): JSX.Element {
 function BatchJobMetrics({ job, requestedAction }: { job: HogFlowBatchJob; requestedAction?: string }): JSX.Element {
     const logicKey = `hog-flow-metrics-batch-${job.id}`
     const { workflow, originalWorkflow, hogFunctionTemplatesById } = useValues(workflowLogic)
-    // A step a staged draft removes still has live metrics, and the overview links to it.
     const knownActions = [...workflow.actions, ...(originalWorkflow?.actions ?? [])]
 
     const jobStart = dayjs(job.created_at).subtract(1, 'hour')
@@ -375,7 +358,6 @@ function BatchJobMetrics({ job, requestedAction }: { job: HogFlowBatchJob; reque
                 options: [{ label: 'Whole workflow', value: OVERVIEW_OPTION_VALUE }],
             },
             {
-                // A titled section makes it obvious you can drill into a single step's metrics.
                 title: 'Per step',
                 options: workflow.actions
                     .filter((action) => action.id !== 'trigger_node')
@@ -447,7 +429,6 @@ function BatchJobMetrics({ job, requestedAction }: { job: HogFlowBatchJob; reque
 function WorkflowBatchMetrics(props: WorkflowLogicProps): JSX.Element {
     const { jobs, batchWorkflowJobsLoading } = useValues(batchWorkflowJobsLogic(props))
     const { searchParams } = useValues(router)
-    // The overview links to a step of one run with ?run= and ?action=, so open that run's panel on that step.
     const requestedRun = jobs.find((job) => job.id === searchParams.run)?.id
     const requestedAction = typeof searchParams.action === 'string' ? searchParams.action : undefined
 

@@ -9,7 +9,6 @@ import { AccessControlLevel, AccessControlResourceType } from '~/types'
 import { providerImportLogic } from './providerImportLogic'
 import { ImportEntryPoint } from './providerImportOrder'
 
-/** The empty-state line that opens the import window. The scene renders the window itself. */
 export function ImportFromAnotherToolPrompt({
     entryPoint,
     linkText,

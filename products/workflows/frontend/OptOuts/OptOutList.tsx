@@ -71,7 +71,6 @@ export function OptOutList({ category }: { category?: MessageCategory }): JSX.El
         setSelectedIdentifier(null)
     }
 
-    // Create ActorsQuery for the selected identifier
     const actorsQuery: DataTableNode | null = selectedIdentifier
         ? {
               kind: NodeKind.DataTableNode,
@@ -242,7 +241,7 @@ export function OptOutList({ category }: { category?: MessageCategory }): JSX.El
                     <div className="h-96">
                         <DataTable
                             query={actorsQuery}
-                            setQuery={() => {}} // Read-only
+                            setQuery={() => {}}
                             uniqueKey={`opt-out-persons-${selectedIdentifier}`}
                             readOnly
                         />
@@ -283,8 +282,6 @@ export function OptOutList({ category }: { category?: MessageCategory }): JSX.El
                         onChange={setNewOptOutIdentifier}
                         autoFocus
                         onPressEnter={() => {
-                            // Guard against a second Enter mid-flight firing a duplicate POST — the
-                            // footer button already disables while loading; mirror that here.
                             if (newOptOutIdentifier.trim() && !addOptOutLoading) {
                                 addOptOut(newOptOutIdentifier.trim())
                             }

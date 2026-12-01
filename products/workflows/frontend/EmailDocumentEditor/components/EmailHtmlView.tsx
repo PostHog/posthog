@@ -18,7 +18,6 @@ const VIEWER_OPTIONS: CodeEditorProps['options'] = {
     scrollBeyondLastLine: false,
 }
 
-/** The html a save stores, to read and copy. Nothing here changes the email. */
 export function EmailHtmlView(): JSX.Element {
     const { reading } = useValues(emailHtmlViewLogic)
     const { latestEditUnsaved, logicProps } = useValues(emailTemplaterLogic)

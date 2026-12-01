@@ -101,11 +101,6 @@ describe('stepDelayLogic', () => {
         })
     })
 
-    // A key the builder cannot read back leaves the picker blank on reload, so the user's choice looks
-    // lost and re-picking silently overwrites it. Property keys carry $, spaces and quotes in practice.
-    // An event property is `properties.x`, not `event.properties.x`: the expression is evaluated against
-    // the same globals as a filter, where `event` is the event's name. Getting this wrong resolves to
-    // nothing at run time and aborts the run instead of waiting.
     it.each([
         [{ source: 'person', key: 'expires_at' } as DelayProperty, 'person.properties.expires_at'],
         [{ source: 'event', key: 'scheduled_at' } as DelayProperty, 'properties.scheduled_at'],
@@ -117,8 +112,6 @@ describe('stepDelayLogic', () => {
         expect(parseDelayExpression(expression)).toEqual(property)
     })
 
-    // Shown as a hand-written expression rather than a picked property, which is what invites the user to
-    // re-pick it. Reading it back as a property would present an unrunnable step as configured.
     it.each([
         ['a composed expression', 'toDateTime(person.properties.a) + toIntervalDay(1)'],
         ['an event property written with the event prefix', 'event.properties.expires_at'],
@@ -126,8 +119,6 @@ describe('stepDelayLogic', () => {
         expect(parseDelayExpression(expression)).toBeNull()
     })
 
-    // The sign carries the direction. Losing it turns "a day before their trial ends" into a message
-    // sent a day late, which reads as working right up until someone checks the send times.
     it.each([
         [{ duration: '1d', direction: 'before' } as DelayOffset, '-1d'],
         [{ duration: '2h', direction: 'after' } as DelayOffset, '2h'],
@@ -138,7 +129,6 @@ describe('stepDelayLogic', () => {
         expect(parseDelayOffset(serialized)).toEqual(offset)
     })
 
-    // 'on' has to save nothing rather than '0d', and a cleared duration input emits just its unit.
     it.each([
         [{ duration: '1d', direction: 'on' } as DelayOffset],
         [{ duration: 'd', direction: 'before' } as DelayOffset],
@@ -151,14 +141,10 @@ describe('stepDelayLogic', () => {
         expect(parseDelayOffset(undefined).direction).toBe('on')
     })
 
-    // Agent-created actions can omit description entirely, and editing such a delay must not throw.
     it('treats an action with no description as auto-written', () => {
         expect(shouldAutoUpdateDescription(undefined)).toBe(true)
     })
 
-    // The API rejects a config carrying both modes, so a merge here would 400 every save. The value the
-    // author set has to come back on a switch across and back all the same, which is why '5h' is not the
-    // default: a default-valued fixture cannot tell a restored duration from a fresh one.
     it('drops the duration when switching to a date, and restores it when switching back', async () => {
         const delayAction = await setupInitialDelayAction(getDelayDescription({ delay_duration: '5h' }), {
             delay_duration: '5h',
@@ -181,7 +167,6 @@ describe('stepDelayLogic', () => {
         expect(configOf(delayAction.id)).toEqual({ delay_duration: '5h' })
     })
 
-    // A misclick on the mode select must not throw away the date, its offset and its timezone.
     it('restores a configured date when switching to a duration and back', async () => {
         const configured = {
             delay_until: {
@@ -219,9 +204,6 @@ describe('stepDelayLogic', () => {
         expect(descriptionOf(delayAction.id)).toBe('Wait until 1 day before expires_at.')
     })
 
-    // Clearing the amount emits a unit-only 'd', which serializes to no offset and reads back as
-    // direction 'on', unmounting the amount field mid-edit. Keep the last offset so the author can
-    // type a replacement; only picking 'on' actually drops it.
     it.each([
         ['keeps the last offset when the amount is cleared mid-edit', { duration: 'd', direction: 'before' }, '-2d'],
         ['drops the offset when the direction becomes on', { duration: '2d', direction: 'on' }, undefined],
@@ -252,7 +234,6 @@ describe('stepDelayLogic', () => {
     })
 
     it('should auto-update the description when the action has no description', async () => {
-        // Agent-created actions can arrive without a description key; editing one must not throw on .trim().
         const delayAction = {
             id: `delay_action_${uuid()}`,
             type: 'delay',

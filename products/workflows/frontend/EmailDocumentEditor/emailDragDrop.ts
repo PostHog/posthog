@@ -12,7 +12,6 @@ const DRAGGING_CLASS = 'EmailDocumentCanvas--dragging'
 const dragSourceKey = new PluginKey<number | null>('emailDragSource')
 let draggingNewBlock = false
 
-/** Dims the block being dragged. A decoration, because the editor rebuilds a block whose DOM is changed directly. */
 export const EmailDragSource = Extension.create({
     name: 'emailDragSource',
     addProseMirrorPlugins() {
@@ -28,7 +27,6 @@ export const EmailDragSource = Extension.create({
                     },
                 },
                 props: {
-                    // The editor's own drop treats this as a move, which would delete the selected block.
                     handleDrop: (view, event, slice) => {
                         const node = slice.content.firstChild
                         const mouse = view.posAtCoords({ left: event.clientX, top: event.clientY })
@@ -66,10 +64,6 @@ function canvasOf(editor: Editor): HTMLElement | null {
     return editor.view.dom.closest('.EmailDocumentCanvas')
 }
 
-/**
- * Shows the canvas as a drop target until the drag ends. Listens on the window, because the drag can start outside
- * the editor and its source can unmount before the drag ends.
- */
 export function trackDrag(
     editor: Editor,
     slice: Slice,
@@ -78,7 +72,6 @@ export function trackDrag(
 ): void {
     canvasOf(editor)?.classList.add(DRAGGING_CLASS)
     if (sourcePos !== null) {
-        // After the browser has taken its picture of the block, so the picture isn't dimmed too.
         window.setTimeout(() => setDragSource(editor, sourcePos))
     }
     const end = (event: DragEvent): void => {
@@ -87,10 +80,8 @@ export function trackDrag(
         canvasOf(editor)?.classList.remove(DRAGGING_CLASS)
         const dropped = event.type === 'drop' && editor.view.dom.contains(event.target as Node)
         if (!dropped) {
-            // A drag ended outside the email never tells the editor, which would keep showing the drop line.
             editor.view.dom.dispatchEvent(new DragEvent('dragleave'))
         }
-        // The editor reads the slice on drop, which runs after this capture listener.
         window.setTimeout(() => {
             if (editor.view.dragging?.slice === slice) {
                 editor.view.dragging = null

@@ -42,7 +42,6 @@ export function StepDelayConfiguration({
     const expression = config.delay_until?.expression ?? ''
     const property = parseDelayExpression(expression)
     const offset = parseDelayOffset(config.delay_until?.offset)
-    // An expression saved through the API can be any SQL, so it may not read back as a property pick.
     const customExpression = expression.trim() && !property ? expression : null
     const maxDelayText = getDurationText(config.max_delay_duration ?? '') ?? getDurationText(DEFAULT_MAX_DELAY_DURATION)
 
@@ -50,8 +49,6 @@ export function StepDelayConfiguration({
         <>
             <StepSchemaErrors />
 
-            {/* Owns its own vertical rhythm: the panel does not space these siblings apart, so without this
-                the sentence row and the inputs beneath it sit flush together. */}
             <div className="flex flex-col gap-2">
                 <div className="flex flex-wrap items-center gap-2">
                     <span>Wait for</span>
@@ -77,13 +74,10 @@ export function StepDelayConfiguration({
                     <>
                         <div className="flex flex-wrap items-center gap-2">
                             {offset.direction !== 'on' ? (
-                                // Narrower than the duration mode's own input: this one is part of a sentence
-                                // that has to fit next to the direction and the property.
                                 <div className="w-44">
                                     <HogFlowDuration
                                         value={offset.duration}
                                         onChange={(duration) => setDelayOffset(action.id, { ...offset, duration })}
-                                        // The offset can be any size; the wait itself is capped by max_delay_duration.
                                         allowUnbounded
                                     />
                                 </div>
@@ -101,8 +95,6 @@ export function StepDelayConfiguration({
                             />
                             <TaxonomicStringPopover
                                 size="small"
-                                // Reopen on the category the saved expression came from, so an event
-                                // property does not read back as, and get silently repointed to, a person one.
                                 groupType={
                                     property?.source === 'event'
                                         ? TaxonomicFilterGroupType.EventProperties
@@ -148,10 +140,6 @@ export function StepDelayConfiguration({
     )
 }
 
-/**
- * A date stored without a zone ('2026-03-01', or '2026-03-01T09:00:00') is read in the zone chosen here.
- * A date that carries its own offset already names an instant and ignores this.
- */
 function DelayTimezoneConfiguration({
     timezone,
     usePersonTimezone,

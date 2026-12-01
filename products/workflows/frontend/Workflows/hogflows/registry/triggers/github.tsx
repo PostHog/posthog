@@ -26,18 +26,13 @@ import {
     isGithubEventTriggerConfig,
 } from './githubTriggerFilters'
 
-// GitHub deliveries never reach ClickHouse, so the advanced list has no stored values to
-// autocomplete from and the properties have to be declared.
 const ADVANCED_PROPERTIES: { key: string; type: PropertyType }[] = [
     { key: 'action', type: PropertyType.String },
     { key: 'title', type: PropertyType.String },
     { key: 'body', type: PropertyType.String },
     { key: 'branch', type: PropertyType.String },
     { key: 'author_association', type: PropertyType.String },
-    // A string ('private'/'public'), not a boolean - GitHub deliveries never reach ClickHouse, so
-    // an exact-match filter has no stored property definition to coerce a raw boolean against.
     { key: 'repository_visibility', type: PropertyType.String },
-    // Only carried by a pull request review: approved, changes_requested or commented.
     { key: 'review_state', type: PropertyType.String },
 ]
 
@@ -220,8 +215,6 @@ function StepTriggerConfigurationGithubEvent({ node }: { node: any }): JSX.Eleme
 }
 
 registerTriggerType({
-    // The tile's own identity, not the stored config type: `internal-event` carries every internal
-    // event, so naming the tile after it would make the GitHub tile claim all of them.
     value: 'github-event',
     label: 'GitHub activity',
     icon: <IconGithub />,

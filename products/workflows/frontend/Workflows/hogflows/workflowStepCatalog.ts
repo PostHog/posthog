@@ -1,4 +1,3 @@
-// Registers the product-specific action nodes before any catalog reads them.
 import './registry'
 
 import { FEATURE_FLAGS } from 'lib/constants'
@@ -59,9 +58,6 @@ const AI_TASK_ACTION_NODE: CreateActionType = {
     description: 'Start an AI agent task with instructions from this workflow.',
     config: {
         template_id: 'template-posthog-create-task',
-        // Pinned rather than relying on the template default: the engine only reads
-        // action.config.inputs at execution time, and this value is what turns a 409
-        // "task limit reached" reply into a graceful skip instead of a failed step.
         inputs: { non_failure_status_codes: { value: [409] } },
     },
     output_variable: { key: 'task', result_path: null, label: 'Task' },
@@ -73,8 +69,6 @@ const RUN_SCOUT_ACTION_NODE: CreateActionType = {
     description: 'Start a Signals scout run. With a note, the scout handles what the note names first.',
     config: {
         template_id: 'template-posthog-run-scout',
-        // Same reason as the AI-task node above: 409 (run in flight, scout paused, cooldown,
-        // budget, or quota) is backpressure the step should skip on, not fail.
         inputs: { non_failure_status_codes: { value: [409] } },
     },
     output_variable: { key: 'scout_run', result_path: null, label: 'Scout run' },
@@ -196,7 +190,6 @@ const OPT_OUT_OF_MESSAGES_ACTION_NODE: CreateActionType = {
     name: 'Opt out of messages',
     description: 'Opt the recipient out of a message category, or of all marketing messages.',
     config: { template_id: 'template-posthog-opt-out-of-messages', inputs: {} },
-    // The executor only stops on an explicit abort. A failed opt-out must not continue to a message step.
     on_error: 'abort',
 }
 
@@ -212,9 +205,6 @@ export interface StepCatalogSection {
     steps: CreateActionType[]
 }
 
-/** Scouts and Replay Vision belong to the project's main environment, and the server refuses their steps
- * elsewhere. While the team is still loading, both sides of the id comparison are undefined, so the team must be
- * there first. */
 function isMainEnvironment(currentTeam: StepCatalogContext['currentTeam']): boolean {
     return !!currentTeam && currentTeam.id === currentTeam.project_id
 }
@@ -251,7 +241,6 @@ export function isBetaStep(step: CreateActionType): boolean {
     return !!templateId && BETA_TEMPLATE_IDS.has(templateId)
 }
 
-/** A warehouse-triggered workflow has no person, so it offers no step that needs one. */
 function forTrigger(steps: CreateActionType[], isRowScopedTrigger: boolean): CreateActionType[] {
     return isRowScopedTrigger ? steps.filter((step) => !PERSON_DEPENDENT_ACTION_TYPES.has(step.type)) : steps
 }
@@ -292,7 +281,6 @@ const ALL_CATALOG_STEPS: CreateActionType[] = [
     REPLAY_VISION_ACTION_NODE,
 ]
 
-/** Destinations already offered as their own step stay out of the destination list. */
 const TEMPLATE_IDS_AT_TOP_LEVEL = ALWAYS_LISTED_STEPS.flatMap((step) => templateIdOf(step) ?? [])
 
 export const isPickableDestination = destinationPickerFilter(TEMPLATE_IDS_AT_TOP_LEVEL)
@@ -306,7 +294,6 @@ export function destinationStep(template: HogFunctionTemplateType): CreateAction
     }
 }
 
-/** Destination templates that are not already a step of their own, as steps, by name. */
 export function destinationSteps(templates: HogFunctionTemplateType[]): CreateActionType[] {
     return templates
         .filter(isPickableDestination)
@@ -318,7 +305,6 @@ const kindKey = (type: string, templateId: string | undefined): string => `${typ
 
 const STEP_KIND_NAMES = new Map(ALL_CATALOG_STEPS.map((step) => [kindKey(step.type, templateIdOf(step)), step.name]))
 
-/** The name the step picker gives this kind of step, so one kind of step has one name everywhere. */
 export function stepKindName(action: HogFlowAction): string | undefined {
     if (action.type === 'email_sandbox') {
         return STEP_KIND_NAMES.get(kindKey('function_email', 'template-email'))
@@ -327,7 +313,6 @@ export function stepKindName(action: HogFlowAction): string | undefined {
     return STEP_KIND_NAMES.get(kindKey(action.type, templateId)) ?? STEP_KIND_NAMES.get(kindKey(action.type, undefined))
 }
 
-/** The step's own name, unless it is still the name the step picker gave it or reads the same as a text shown beside it. */
 export function customStepName(action: HogFlowAction, shownElsewhere: (string | undefined)[]): string | undefined {
     const name = action.name?.trim()
     return name && name !== stepKindName(action) && !shownElsewhere.includes(name) ? name : undefined

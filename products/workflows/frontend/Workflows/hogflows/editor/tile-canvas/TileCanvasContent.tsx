@@ -45,7 +45,6 @@ function tileKeyCommand(event: KeyboardEvent<HTMLElement>): TileKeyCommand | nul
     return event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10') ? 'menu' : null
 }
 
-/** React Flow focuses its own node wrapper, which carries the node id. */
 function focusedTileId(event: KeyboardEvent<HTMLElement>): string | undefined {
     const target = event.target as HTMLElement
     return target.classList.contains('react-flow__node-tile') ? target.dataset.id : undefined
@@ -185,7 +184,6 @@ export function TileCanvasContent(): JSX.Element {
                     <Panel position="top-left" className="!m-2 max-w-[calc(100%-1rem)]">
                         <PathTrail />
                     </Panel>
-                    {/* A narrow editor stacks the panel under the canvas, which leaves no room for the bar over it. */}
                     <Panel
                         position="bottom-center"
                         className={cn('!mb-5', isPanelOpen && '@max-[48rem]/workflow-editor:hidden')}

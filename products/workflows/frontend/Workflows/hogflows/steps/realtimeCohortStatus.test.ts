@@ -20,11 +20,9 @@ describe('keepOnlyRealtimeCohort', () => {
     })
 
     it.each([
-        // A stale preview can name a cohort the author already removed.
         ['the cohort no longer in the audience', [email, cohort(3)]],
         ['the cohort alone already', [cohort(2)]],
         ['an empty audience', []],
-        // Keeping only an exclusion would drop the other conditions and still fail to save.
         ['the cohort excluded', [email, cohort(2, PropertyOperator.NotIn)]],
         ['the cohort excluded by negation', [email, { ...cohort(2), negation: true } as AnyPropertyFilter]],
     ])('changes nothing, never emptying the audience, with %s', (_name, properties) => {

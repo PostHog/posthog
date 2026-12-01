@@ -26,7 +26,6 @@ import { QuillTransactionalEmailLogFilters } from './QuillTransactionalEmailLogF
 import { TransactionalEmailLogDateFilter } from './TransactionalEmailLogDateFilter'
 import { transactionalEmailLogLogic } from './transactionalEmailLogLogic'
 
-/** Lets a long address wrap before its domain instead of mid-word. */
 function EmailAddress({ address }: { address: string }): JSX.Element {
     if (!address) {
         return <span className="text-secondary">Unknown recipient</span>

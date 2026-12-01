@@ -28,7 +28,6 @@ export function SendCalendar(): JSX.Element {
         useValues(sendCalendarLogic)
     const { setView, setTypeFilter, goToToday, goForward, goBackward, moveSend } = useActions(sendCalendarLogic)
     const [draggedSend, setDraggedSend] = useState<CalendarSend | null>(null)
-    // A drag starts only after the pointer moves a few pixels, so a click on a send still opens its details.
     const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }))
 
     const onDragEnd = ({ active, over }: DragEndEvent): void => {
@@ -110,8 +109,6 @@ export function SendCalendar(): JSX.Element {
             ) : (
                 <DndContext
                     sensors={sensors}
-                    // The day under the pointer takes the drop, as in other calendars, even when the dragged
-                    // label overlaps the next day.
                     collisionDetection={pointerWithin}
                     onDragStart={({ active }) => setDraggedSend((active.data.current?.send as CalendarSend) ?? null)}
                     onDragEnd={onDragEnd}

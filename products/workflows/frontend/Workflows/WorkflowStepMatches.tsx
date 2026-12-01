@@ -16,7 +16,6 @@ export function WorkflowStepMatches({
     matches: WorkflowStepMatch[]
 }): JSX.Element {
     const hiddenCount = matches.length - MAX_VISIBLE_STEP_MATCHES
-    // An archived workflow has to be restored before it can be edited, so its name is not a link either.
     const canOpenStep = workflow.status !== 'archived'
     return (
         <div className="mt-1 max-w-sm text-xs text-secondary">

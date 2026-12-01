@@ -5,7 +5,6 @@ import { LemonButton } from '@posthog/lemon-ui'
 
 import { broadcastWizardLogic } from '../broadcastWizardLogic'
 
-/** A late change of channel on the Content step. The channel is picked first, on the Recipients step. */
 export function BroadcastChannelSwitch(): JSX.Element {
     const { channel, pushUnavailableReason } = useValues(broadcastWizardLogic)
     const { requestChannel } = useActions(broadcastWizardLogic)

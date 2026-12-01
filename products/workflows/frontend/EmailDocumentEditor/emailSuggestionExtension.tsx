@@ -57,7 +57,6 @@ const EmailSuggestionList = forwardRef<MenuRef, MenuProps>(function EmailSuggest
         },
     }))
 
-    // Once nothing matches, what's being typed is just text, so the menu shouldn't sit over it.
     return (
         <Popover
             visible={items.length > 0 || !!empty}
@@ -118,7 +117,6 @@ export function createEmailSuggestion(options: {
                     editor: this.editor,
                     char: options.char,
                     allowSpaces: true,
-                    // A slash only opens the menu at the start of a word, so `and/or` stays plain text.
                     allowedPrefixes: options.char === '/' ? [' '] : null,
                     items: ({ query, editor }) => options.items(query, editor),
                     command: ({ editor, range, props }) => props.run(editor, range),

@@ -10,7 +10,6 @@ import { workflowsOnboardingWizardLogic } from './workflowsOnboardingWizardLogic
 
 export function WizardDomainStep(): JSX.Element {
     const { stepDone } = useValues(workflowsOnboardingWizardLogic)
-    // A domain's "Configure" button opens this modal through integrationsLogic, so the step has to render it.
     const { setupModalOpen, setupModalType, selectedIntegration } = useValues(integrationsLogic)
     const { closeSetupModal } = useActions(integrationsLogic)
 

@@ -47,13 +47,11 @@ const TEMPLATE_LOOKS: Record<string, TemplateLook> = {
     'template-posthog-update-person-properties': { icon: <IconPerson />, color: ['#475569', '#94a3b8'] },
 }
 
-/** The start and end of a workflow are not steps anyone adds, so the step picker has no name for them. */
 const ENDPOINT_LABELS: Partial<Record<HogFlowAction['type'], string>> = {
     trigger: 'Trigger',
     exit: 'End',
 }
 
-/** Some step colors are dark in both themes, so dark mode lifts them to stay readable on a dark tile. */
 function readableStepColor(color: string | undefined, isDarkModeOn: boolean): string {
     if (!color) {
         return 'var(--color-text-secondary)'

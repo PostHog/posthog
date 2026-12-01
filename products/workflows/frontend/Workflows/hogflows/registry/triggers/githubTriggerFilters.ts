@@ -3,7 +3,6 @@ import { PropertyFilterType, PropertyOperator } from '~/types'
 /** pinned: analytics event name emitted by the GitHub trigger */
 const GITHUB_EVENT_RECEIVED_EVENT = '$github_event_received'
 
-/** The stored trigger config a GitHub workflow uses. */
 export type InternalEventGithubTriggerConfig = {
     type: 'internal-event'
     filters: {
@@ -13,8 +12,6 @@ export type InternalEventGithubTriggerConfig = {
     }
 }
 
-// Callers pass whatever trigger a workflow carries, including malformed shapes, so every level is
-// checked before it is read.
 export function isGithubEventTriggerConfig(config: unknown): config is InternalEventGithubTriggerConfig {
     if (!config || typeof config !== 'object') {
         return false
@@ -34,7 +31,6 @@ export function isGithubEventTriggerConfig(config: unknown): config is InternalE
     )
 }
 
-/** Who is allowed to start a run. Each mode compiles to exactly one property filter. */
 export type GithubActorMode = 'write_access' | 'anyone' | 'people' | 'specific_people'
 
 export const GITHUB_ACTOR_MODE_OPTIONS: { value: GithubActorMode; label: string; description: string }[] = [
@@ -60,10 +56,6 @@ export const GITHUB_ACTOR_MODE_OPTIONS: { value: GithubActorMode; label: string;
     },
 ]
 
-// Each option matches a whole GitHub webhook event, not a single action: "issues" also
-// covers labeled/assigned/etc, and "push" covers a branch or tag delete with no commits.
-// Labels stay broad so they don't promise a narrower set than the filter matches; the
-// "action" advanced filter narrows further.
 export const GITHUB_EVENT_TYPE_OPTIONS: { value: string; label: string }[] = [
     { value: 'issues', label: 'Issue activity' },
     { value: 'issue_comment', label: 'Comment on an issue or pull request' },
@@ -72,10 +64,6 @@ export const GITHUB_EVENT_TYPE_OPTIONS: { value: string; label: string }[] = [
     { value: 'push', label: 'Push activity' },
 ]
 
-/**
- * Property keys the native controls own. Anything else a person adds survives untouched in the
- * advanced list, so the two editors never fight over the same entry.
- */
 const OWNED_KEYS = new Set(['repository', 'event_type', 'actor_access', 'sender', 'bot_sender'])
 
 export interface GithubTriggerFilters {
@@ -116,8 +104,6 @@ export function decodeGithubFilters(properties: Record<string, any>[] | undefine
 
     let actorMode: GithubActorMode = 'anyone'
     let actorLogins: string[] = []
-    // Keyed on the entry existing, not on it having values: the mode is chosen before any login is
-    // typed, and reading the values would snap the control back while you fill it in.
     if (sender) {
         actorMode = 'specific_people'
         actorLogins = values(sender)
