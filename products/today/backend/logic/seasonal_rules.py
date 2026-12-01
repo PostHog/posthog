@@ -36,6 +36,12 @@ class InboxState:
     can_configure: bool
 
 
+@dataclass(frozen=True)
+class ViewedInsight:
+    id: int
+    short_id: str
+
+
 class Facts:
     def __init__(self, team: Team, user: User) -> None:
         self.team = team
@@ -53,7 +59,7 @@ class Facts:
         )
 
     @cached_property
-    def recent_trends_insight_ids(self) -> list[int]:
+    def recent_trends_insights(self) -> list[ViewedInsight]:
         since = timezone.now() - timedelta(days=INSIGHT_VIEW_DAYS)
         recent = [
             insight
@@ -65,15 +71,23 @@ class Facts:
         trends = viewable_insights_are_trends(
             team=self.team, user=self.user, short_ids=[insight.short_id for insight in recent]
         )
-        return [insight.id for insight in recent if trends.get(insight.short_id)]
+        return [
+            ViewedInsight(id=insight.id, short_id=insight.short_id)
+            for insight in recent
+            if trends.get(insight.short_id)
+        ]
 
     @property
     def viewed_trends_insight(self) -> bool:
-        return bool(self.recent_trends_insight_ids)
+        return bool(self.recent_trends_insights)
 
     @cached_property
     def has_insight_alert(self) -> bool:
-        return bool(insight_ids_with_enabled_alerts(team_id=self.team.id, insight_ids=self.recent_trends_insight_ids))
+        return bool(
+            insight_ids_with_enabled_alerts(
+                team_id=self.team.id, insight_ids=[insight.id for insight in self.recent_trends_insights]
+            )
+        )
 
     @cached_property
     def inbox(self) -> InboxState:

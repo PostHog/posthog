@@ -19,8 +19,14 @@ from products.access_control.backend.facade.testing import create_access_control
 from products.signals.backend.facade.inbox_status import InboxSetupState
 from products.today.backend.facade.contracts import SeasonalAction
 from products.today.backend.facade.enums import HogAccessory, SeasonalActionKind, SeasonalItemIcon, SeasonalItemRule
-from products.today.backend.logic.seasonal_campaigns import CAMPAIGNS, Campaign, CampaignItem, active_campaign
-from products.today.backend.logic.seasonal_rules import Facts, RuleResult, evaluate, select
+from products.today.backend.logic.seasonal_campaigns import (
+    CAMPAIGNS,
+    Campaign,
+    CampaignItem,
+    active_campaign,
+    resolve_action,
+)
+from products.today.backend.logic.seasonal_rules import Facts, RuleResult, ViewedInsight, evaluate, select
 
 CHECKLIST_MODULE = "products.today.backend.logic.seasonal_checklist"
 
@@ -168,7 +174,10 @@ class TestSeasonalChecklistAPI(APIBaseTest):
         visible = [True]
 
         with patch.object(
-            Facts, "recent_trends_insight_ids", new_callable=PropertyMock, side_effect=lambda: [1] if visible[0] else []
+            Facts,
+            "recent_trends_insights",
+            new_callable=PropertyMock,
+            side_effect=lambda: [ViewedInsight(id=1, short_id="abc123")] if visible[0] else [],
         ):
             before = self._get_items(self.team, {}, campaign_items)
             visible[0] = False
@@ -269,8 +278,23 @@ class TestActiveCampaign(SimpleTestCase):
         assert active_campaign(now, (campaign,)) == (campaign if active else None)
 
 
+def campaign_facts(*insights: ViewedInsight) -> Facts:
+    return cast(Facts, SimpleNamespace(user=SimpleNamespace(pk=2), recent_trends_insights=list(insights)))
+
+
+def campaign_action(key: str, viewer: Facts) -> SeasonalAction:
+    entry = next(entry for campaign in CAMPAIGNS for entry in campaign.items if entry.key == key)
+    return resolve_action(entry, viewer)
+
+
 class TestCampaigns(SimpleTestCase):
-    def test_every_campaign_can_be_served(self) -> None:
+    @parameterized.expand(
+        [
+            ("viewed a trends insight", (ViewedInsight(id=1, short_id="abc123"),)),
+            ("viewed no trends insight", ()),
+        ]
+    )
+    def test_every_campaign_can_be_served(self, _name: str, insights: tuple[ViewedInsight, ...]) -> None:
         keys = [campaign.key for campaign in CAMPAIGNS]
         assert len(keys) == len(set(keys))
         for campaign in CAMPAIGNS:
@@ -278,13 +302,30 @@ class TestCampaigns(SimpleTestCase):
             item_keys = [entry.key for entry in campaign.items]
             assert len(item_keys) == len(set(item_keys)), campaign.key
             for entry in campaign.items:
-                action = entry.action
+                action = resolve_action(entry, campaign_facts(*insights))
                 if action.kind == SeasonalActionKind.ASK_AI:
                     assert action.prompt and action.prompt.strip(), entry.key
                 else:
                     assert action.button_text, entry.key
                     assert action.path and action.path.startswith("/"), entry.key
                     assert not action.path.startswith("//") and "\\" not in action.path, entry.key
+
+    @parameterized.expand(
+        [
+            ("metric opens the last viewed insight's alerts", "metric", "/insights/abc123/alerts"),
+            (
+                "experiments shows the person's running ones",
+                "experiments",
+                "/experiments?status=running&created_by_id=%5B2%5D",
+            ),
+            ("flags shows the active ones", "flags", "/feature_flags?active=true"),
+        ]
+    )
+    def test_page_actions_open_a_filtered_view(self, _name: str, key: str, path: str) -> None:
+        action = campaign_action(
+            key, campaign_facts(ViewedInsight(id=1, short_id="abc123"), ViewedInsight(id=2, short_id="def456"))
+        )
+        assert (action.kind, action.path) == (SeasonalActionKind.OPEN_PAGE, path)
 
     def test_campaign_windows_do_not_overlap(self) -> None:
         ordered = sorted(CAMPAIGNS, key=lambda campaign: campaign.starts_at)

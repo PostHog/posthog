@@ -9,7 +9,7 @@ from products.authorization.backend.facade.enums import Action, ResourceType
 
 from ..facade.contracts import SeasonalChecklist, SeasonalChecklistItem
 from ..facade.enums import SeasonalItemRule
-from .seasonal_campaigns import active_campaign
+from .seasonal_campaigns import active_campaign, resolve_action
 from .seasonal_rules import RULES, Facts, Rule, RuleResult, evaluate, select
 
 
@@ -34,9 +34,13 @@ def _allowed(team: Team, user: User, scopes: frozenset[str] | None, project_owne
 
 
 def _rule_results(
-    team: Team, user: User, rules: set[SeasonalItemRule], scopes: frozenset[str] | None, project_owner_access: bool
+    team: Team,
+    user: User,
+    facts: Facts,
+    rules: set[SeasonalItemRule],
+    scopes: frozenset[str] | None,
+    project_owner_access: bool,
 ) -> dict[SeasonalItemRule, RuleResult]:
-    facts = Facts(team, user)
     return {
         rule: evaluate(rule, facts) for rule in rules if _allowed(team, user, scopes, project_owner_access, RULES[rule])
     }
@@ -48,7 +52,8 @@ def seasonal_checklist(
     campaign = active_campaign(now)
     if campaign is None:
         return None
-    results = _rule_results(team, user, {item.rule for item in campaign.items}, scopes, project_owner_access)
+    facts = Facts(team, user)
+    results = _rule_results(team, user, facts, {item.rule for item in campaign.items}, scopes, project_owner_access)
     candidates = [
         (
             SeasonalChecklistItem(
@@ -56,7 +61,7 @@ def seasonal_checklist(
                 title=item.title,
                 description=item.description,
                 icon=item.icon,
-                action=item.action,
+                action=resolve_action(item, facts),
                 done=result.done,
             ),
             result.done,

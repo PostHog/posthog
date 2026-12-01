@@ -1,9 +1,14 @@
+from collections.abc import Callable
 from datetime import UTC, datetime
+from urllib.parse import urlencode
 
 from posthog.dataclasses import frozen
 
 from ..facade.contracts import SeasonalAction
 from ..facade.enums import HogAccessory, SeasonalActionKind, SeasonalItemIcon, SeasonalItemRule
+from .seasonal_rules import Facts
+
+ActionFor = Callable[[Facts], SeasonalAction]
 
 
 @frozen
@@ -13,7 +18,7 @@ class CampaignItem:
     description: str
     icon: SeasonalItemIcon
     rule: SeasonalItemRule
-    action: SeasonalAction
+    action: SeasonalAction | ActionFor
 
 
 @frozen
@@ -40,6 +45,21 @@ def _ask_ai(prompt: str) -> SeasonalAction:
 
 def _open_page(path: str, button_text: str) -> SeasonalAction:
     return SeasonalAction(kind=SeasonalActionKind.OPEN_PAGE, path=path, button_text=button_text)
+
+
+def _latest_trends_insight_alerts(facts: Facts) -> SeasonalAction:
+    if not facts.recent_trends_insights:
+        return _ask_ai("Add an alert to my most viewed trends insight.")
+    return _open_page(f"/insights/{facts.recent_trends_insights[0].short_id}/alerts", "Add an alert")
+
+
+def _own_running_experiments(facts: Facts) -> SeasonalAction:
+    query = urlencode({"status": "running", "created_by_id": f"[{facts.user.pk}]"})
+    return _open_page(f"/experiments?{query}", "Review experiments")
+
+
+def resolve_action(item: "CampaignItem", facts: Facts) -> SeasonalAction:
+    return item.action if isinstance(item.action, SeasonalAction) else item.action(facts)
 
 
 CAMPAIGNS: tuple[Campaign, ...] = (
@@ -76,10 +96,10 @@ CAMPAIGNS: tuple[Campaign, ...] = (
             CampaignItem(
                 key="metric",
                 title="Get alerted when a key metric changes",
-                description="Add an alert to the trends insight you check most.",
+                description="Add an alert to the trends insight you viewed last.",
                 icon=SeasonalItemIcon.BELL,
                 rule=SeasonalItemRule.METRIC_ALERT,
-                action=_ask_ai("Add an alert to my most viewed trends insight."),
+                action=_latest_trends_insight_alerts,
             ),
             CampaignItem(
                 key="scout",
@@ -95,7 +115,7 @@ CAMPAIGNS: tuple[Campaign, ...] = (
                 description="Pause or schedule the flags you are still rolling out.",
                 icon=SeasonalItemIcon.TOGGLE,
                 rule=SeasonalItemRule.ACTIVE_FLAGS,
-                action=_open_page("/feature_flags", "Review flags"),
+                action=_open_page("/feature_flags?active=true", "Review active flags"),
             ),
             CampaignItem(
                 key="experiments",
@@ -103,7 +123,7 @@ CAMPAIGNS: tuple[Campaign, ...] = (
                 description="Ship, stop, or let your running experiments continue.",
                 icon=SeasonalItemIcon.ROCKET,
                 rule=SeasonalItemRule.RUNNING_EXPERIMENTS,
-                action=_open_page("/experiments", "Review experiments"),
+                action=_own_running_experiments,
             ),
         ),
     ),
