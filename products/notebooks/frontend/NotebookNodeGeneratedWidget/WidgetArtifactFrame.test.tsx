@@ -230,6 +230,9 @@ describe('WidgetArtifactFrame', () => {
             request = propose('next', 3)
         })
         expect(screen.getByText('3')).toBeInTheDocument()
+        fireEvent.click(screen.getByText('Apply to notebook'))
+        expect(save).not.toHaveBeenCalled()
+        act(() => jest.advanceTimersByTime(1_000))
         await act(async () => {
             fireEvent.click(screen.getByText('Apply to notebook'))
         })
@@ -242,6 +245,38 @@ describe('WidgetArtifactFrame', () => {
         })
         expect(port.postMessage).toHaveBeenCalledWith(expect.objectContaining({ id: 'next', ok: true }))
         expect(screen.getByTitle('Widget')).toBe(iframe)
+    })
+
+    it('shows invisible characters and the length of a proposed text value', async () => {
+        render(
+            <NotebookWidgetInputFrame
+                artifactUrl="https://example.com/chart.html"
+                allowedFrames={[]}
+                onReadFrame={jest.fn()}
+                inputs={[{ name: 'label', value: 'North', type: 'string' }]}
+                onSetInput={jest.fn()}
+            />
+        )
+        const port = new TestMessagePort()
+        sendNotebookPort(screen.getByTitle('Widget') as HTMLIFrameElement, port)
+        let request!: Promise<void>
+        await act(async () => {
+            request = port.addEventListener.mock.calls[0][1]({
+                data: {
+                    channel: 'posthog-canvas',
+                    type: 'data-request',
+                    method: 'stateSet',
+                    id: 'text',
+                    payload: { key: '__posthog_notebook_input__:label', value: 'North\u200dwest' },
+                },
+            })
+        })
+        expect(screen.getByText('"North\\u{200D}west"')).toBeInTheDocument()
+        expect(screen.getByText('10 characters')).toBeInTheDocument()
+        fireEvent.click(screen.getByText('Dismiss'))
+        await act(async () => {
+            await request
+        })
     })
 
     it('a late read cannot repin the updated frame to its previous run', async () => {

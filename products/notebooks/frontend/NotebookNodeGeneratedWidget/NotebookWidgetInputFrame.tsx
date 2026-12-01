@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 import { LemonButton } from '@posthog/lemon-ui'
 
@@ -14,9 +14,36 @@ type ProposedInput = {
     dismiss: () => void
 }
 
+function visibleInputValue(value: NotebookVariableValue): string {
+    return JSON.stringify(value).replace(
+        /[\p{Default_Ignorable_Code_Point}\p{Cf}\p{Cc}\p{Zl}\p{Zp}]/gu,
+        (char) => `\\u{${char.codePointAt(0)!.toString(16).toUpperCase()}}`
+    )
+}
+
+function inputLength(value: NotebookVariableValue): string | null {
+    if (typeof value !== 'string' && !Array.isArray(value)) {
+        return null
+    }
+    const length =
+        typeof value === 'string'
+            ? Array.from(value).length
+            : value.reduce((total, item) => total + Array.from(item).length, 0)
+    return `${length} ${length === 1 ? 'character' : 'characters'}`
+}
+
 export function NotebookWidgetInputFrame(props: WidgetArtifactFrameProps): JSX.Element {
     const [proposal, setProposal] = useState<ProposedInput | null>(null)
     const current = useRef<ProposedInput | null>(null)
+    const [readyToApply, setReadyToApply] = useState<ProposedInput | null>(null)
+    useEffect(() => {
+        if (!proposal) {
+            setReadyToApply(null)
+            return
+        }
+        const timer = window.setTimeout(() => setReadyToApply(proposal), 750)
+        return () => window.clearTimeout(timer)
+    }, [proposal])
     const [savingName, setSavingName] = useState<string | null>(null)
     const latest = useRef(props)
     latest.current = props
@@ -73,6 +100,7 @@ export function NotebookWidgetInputFrame(props: WidgetArtifactFrameProps): JSX.E
         }
     }
 
+    const proposedLength = proposal ? inputLength(proposal.value) : null
     return (
         <>
             <WidgetArtifactFrame
@@ -93,12 +121,14 @@ export function NotebookWidgetInputFrame(props: WidgetArtifactFrameProps): JSX.E
                 >
                     <strong>Change {proposal.name} for everyone with notebook access?</strong>
                     <pre className="my-2 max-h-24 overflow-auto whitespace-pre-wrap break-all">
-                        {JSON.stringify(proposal.value)}
+                        {visibleInputValue(proposal.value)}
                     </pre>
+                    {proposedLength && <div className="mb-2 text-xs text-muted">{proposedLength}</div>}
                     <div className="flex gap-2">
                         <LemonButton
                             type="primary"
                             size="small"
+                            disabledReason={readyToApply === proposal ? undefined : 'Review the proposed value first.'}
                             onMouseDown={(event) => event.preventDefault()}
                             onClick={proposal.apply}
                         >

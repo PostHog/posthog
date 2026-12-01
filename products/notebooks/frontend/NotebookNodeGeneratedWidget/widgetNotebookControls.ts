@@ -2,7 +2,11 @@ import { useValues } from 'kea'
 
 import { objectsEqual } from 'lib/utils/objects'
 import type { notebookLogic } from 'scenes/notebooks/Notebook/notebookLogic'
-import { type NotebookVariable, parseNotebookVariables } from 'scenes/notebooks/Notebook/notebookVariables'
+import {
+    type NotebookVariable,
+    getSavableNotebookVariables,
+    parseNotebookVariables,
+} from 'scenes/notebooks/Notebook/notebookVariables'
 
 import { acceptsNotebookInputValue } from '../notebookInputValue'
 import type { notebookNodeGeneratedWidgetLogic } from './notebookNodeGeneratedWidgetLogic'
@@ -17,7 +21,7 @@ export function widgetControlNames(raw: unknown): string[] {
 
 export function useWidgetControlVariables(notebook: Notebook, editable: boolean): NotebookVariable[] | null {
     const { variables, mode, isLocalOnly } = useValues(notebook)
-    return editable && !isLocalOnly && mode === 'notebook' ? variables : null
+    return editable && !isLocalOnly && mode === 'notebook' ? getSavableNotebookVariables(variables) : null
 }
 
 export function useLiveWidgetControls(
