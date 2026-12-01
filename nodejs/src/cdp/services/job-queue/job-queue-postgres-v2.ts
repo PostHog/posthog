@@ -184,6 +184,7 @@ export class CyclotronJobQueuePostgresV2 implements IdempotentJobQueue {
             pool: this.worker.dbPool,
             modeOf: (teamId) => (shadowsTeam(teamId) ? 'shadow' : 'off'),
             settleTimeoutMs: 2_000,
+            stopping: () => this.stopDeadline !== undefined,
         })
 
         await this.worker.connect(async (jobs) => {
@@ -229,10 +230,7 @@ export class CyclotronJobQueuePostgresV2 implements IdempotentJobQueue {
         this.stopDeadline = deadline
         const drained = await settleBefore(
             deadline,
-            worker
-                .stopConsuming()
-                .then(() => this.drainWrites())
-                .then(() => this.emailDelivery?.drain())
+            worker.stopConsuming().then(() => this.drainWrites())
         )
         if (!drained) {
             logger.warn('CyclotronV2 stop deadline passed with work still running; the janitor resets its jobs', {

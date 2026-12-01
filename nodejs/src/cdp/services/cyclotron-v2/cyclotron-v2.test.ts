@@ -5113,8 +5113,9 @@ describe('Cyclotron V2', () => {
                 client.query = ((config: { text?: string } | string, ...rest: unknown[]) => {
                     const text = typeof config === 'string' ? config : (config.text ?? '')
                     sweeping ||= text.includes('cyclotron_email_deliveries')
-                    if (sweeping && text === 'COMMIT' && typeof config !== 'string') {
-                        return query({ ...config, text: 'SET LOCAL statement_timeout = 0; SELECT pg_sleep(60)' })
+                    if (sweeping && text === 'COMMIT') {
+                        const stall = 'SET LOCAL statement_timeout = 0; SELECT pg_sleep(60)'
+                        return typeof config === 'string' ? query(stall, ...rest) : query({ ...config, text: stall })
                     }
                     return query(config, ...rest)
                 }) as typeof client.query
