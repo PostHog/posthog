@@ -1,5 +1,8 @@
+import io
 import logging
 import logging.config
+
+import pytest
 
 import structlog
 from opentelemetry import (
@@ -76,3 +79,30 @@ def test_hypercache_info_logs_route_to_stdout_with_warnings_on_stderr() -> None:
         "console_stdout_info",
         "console_stderr_warning",
     ]
+
+
+@pytest.mark.parametrize("formatter_name", ["json", "default"])
+@pytest.mark.parametrize("get_logger", [logging.getLogger, structlog.get_logger], ids=["stdlib", "structlog"])
+def test_formatters_scrub_credential_urls(formatter_name, get_logger) -> None:
+    url = "https://user:pw@example.com/a?api_key=abc"
+    stream = io.StringIO()
+    handler = logging.StreamHandler(stream)
+    configurator = logging.config.DictConfigurator(logs.LOGGING)
+    handler.setFormatter(configurator.configure_formatter(dict(logs.LOGGING["formatters"][formatter_name])))
+    name = f"test.scrub.{formatter_name}.{get_logger.__module__}"
+    stdlib_logger = logging.getLogger(name)
+    stdlib_logger.addHandler(handler)
+    stdlib_logger.setLevel(logging.INFO)
+    stdlib_logger.propagate = False
+    try:
+        try:
+            raise ValueError(f"404 for url: {url}")
+        except ValueError:
+            get_logger(name).exception("fetching %s", url)
+    finally:
+        stdlib_logger.removeHandler(handler)
+
+    output = stream.getvalue()
+    assert "fetching https://example.com/a?api_key=[REDACTED]" in output
+    assert "api_key=abc" not in output
+    assert "user:pw" not in output

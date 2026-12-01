@@ -43,6 +43,7 @@ from structlog._frames import _find_first_app_frame_and_name
 from structlog._log_levels import LEVEL_TO_NAME, NAME_TO_LEVEL
 from structlog.processors import EventRenamer
 
+from posthog.helpers.url_scrubbing import scrub_log_event, scrub_rendered_log
 from posthog.kafka_client.topics import KAFKA_LOG_ENTRIES
 from posthog.logging.exceptions import add_otel_exception_attributes
 
@@ -579,7 +580,7 @@ def configure_logger(
 
     # Before the renderers, so the mirror sees the structured event dict (message still under `event`).
     if otel_log_mirror is not None:
-        base_processors.append(otel_log_mirror)
+        base_processors += [scrub_log_event, otel_log_mirror]
 
     log_queue = queue if queue is not None else asyncio.Queue(maxsize=0)
     log_producer = None
@@ -595,6 +596,7 @@ def configure_logger(
         base_processors += [
             EventRenamer("msg"),
             structlog.dev.ConsoleRenderer(event_key="msg"),
+            scrub_rendered_log,
         ]
     else:
         try:
@@ -616,6 +618,7 @@ def configure_logger(
 
         base_processors += [
             add_otel_exception_attributes,
+            scrub_log_event,
             EventRenamer("msg"),
             LogMessagesRenderer(event_key="msg", log_sources=log_sources),
         ]

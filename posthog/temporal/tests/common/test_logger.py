@@ -292,6 +292,23 @@ async def test_logger_formats_positional_args(log_capture):
     assert error_dict["msg"] == "Hi! This is an error log with named positional arguments"
 
 
+async def test_logger_scrubs_credential_urls(log_capture):
+    logger = structlog.get_logger("test_logger_scrubs_credential_urls")
+    url = "https://user:pw@example.com/a?api_key=abc"
+
+    try:
+        raise ValueError(f"404 for url: {url}")
+    except ValueError:
+        logger.exception("Fetching %s", url, request={"url": url})
+
+    (entry,) = log_capture.write_entries
+    entry_dict = json.loads(entry)
+    scrubbed = "https://example.com/a?api_key=[REDACTED]"
+    assert entry_dict["msg"] == f"Fetching {scrubbed}"
+    assert entry_dict["request"] == {"url": scrubbed}
+    assert entry_dict["exception.message"] == f"404 for url: {scrubbed}"
+
+
 @dataclasses.dataclass
 class ActivityInfo:
     """Provide our own Activity Info for testing."""

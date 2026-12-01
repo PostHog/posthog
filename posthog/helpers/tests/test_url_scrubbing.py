@@ -1,8 +1,74 @@
+import re
+
 from django.test import SimpleTestCase
 
+from hypothesis import (
+    given,
+    settings as hypothesis_settings,
+    strategies as st,
+)
 from parameterized import parameterized
 
-from posthog.helpers.url_scrubbing import scrub_url_for_logs
+from posthog.helpers.url_scrubbing import scrub_log_text, scrub_url_for_logs
+
+SAFE_WORDS = [
+    "Function",
+    "completed",
+    "in",
+    "12ms.",
+    "Event:",
+    "token",
+    "tokens",
+    "key",
+    "secret",
+    "Bearer header",
+    "Bearer authentication-required",
+    "risk-assessment-weekly",
+    "ghost_user",
+    "phase_2",
+    "phc_fakePublicKey123",
+    "someone@example.com",
+    '{"status":200,"ok":true}',
+    "0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b",
+    "2026-12-01T12:00:00.000Z",
+    "/app/posthog/api/utils.py:12",
+    "KeyError:",
+    "'url'",
+    "café",
+    "日本語",
+    "🦔",
+    "a=1&b=2",
+    "%20",
+    "user:name",
+    "\\n",
+    '"quoted"',
+]
+SAFE_PARAM_NAMES = ["page", "event", "utm_source", "q", "limit", "id", "distinct_id", "tokenize", "keys"]
+ALNUM = st.text(alphabet="abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", min_size=1, max_size=8)
+SAFE_URL = st.builds(
+    lambda scheme, host, port, path, params: (
+        f"{scheme}://{host}.example.com{port}{''.join('/' + p for p in path)}"
+        + (f"?{'&'.join(f'{name}={value}' for name, value in params)}" if params else "")
+    ),
+    st.sampled_from(["http", "https", "ws", "wss", "postgres", "redis"]),
+    ALNUM,
+    st.one_of(st.just(""), st.integers(min_value=0, max_value=65535).map(lambda port: f":{port}")),
+    st.lists(ALNUM, max_size=3),
+    st.lists(st.tuples(st.sampled_from(SAFE_PARAM_NAMES), ALNUM), max_size=3),
+)
+SAFE_TEXT = st.builds(
+    lambda parts, separator: separator.join(parts),
+    st.lists(st.one_of(st.sampled_from(SAFE_WORDS), SAFE_URL), min_size=1, max_size=12),
+    st.sampled_from([" ", ", ", "\n", "'", " | "]),
+)
+CREDENTIAL_URLS = [
+    "https://user:hunter2@example.com/a",
+    "https://example.com/cb?code=fake&state=s",
+    "https://example.com/?personal_api_key=phx_fakeSecret123&event=signup",
+    "redis://:fake@example.com:6379/0",
+]
+CHAOS_ALPHABET = "abcdefxyzABCDEXYZ0123456789 :/?&=#@%._-+'\"[]{}()<>\n\t"
+UNSAFE_NOISE = re.compile(r"(?i):[/\\]{2}|ph[sxarhe]_|gh[pousr]_|github_pat_|sk-|xox[bpa]-|bearer[\s+%]")
 
 LONG_UNICODE_URL = "https://example.com/" + "日本語-ünïcödé/" * 200 + "?q=caf%C3%A9&lang=日本"
 
@@ -21,6 +87,11 @@ class TestScrubUrlForLogs(SimpleTestCase):
             ("slash_in_password", "postgres://u:ab/cd@example.com/db", "postgres://example.com/db"),
             ("question_mark_in_password", "redis://:pa?ss@example.com", "redis://example.com"),
             ("hash_in_password", "redis://:pa#ss@example.com/0", "redis://example.com/0"),
+            (
+                "tab_in_port_kept",
+                "https://example.com:8\t0/p?email=person@example.org&token=demo",
+                "https://example.com:8\t0/p?email=person@example.org&token=[REDACTED]",
+            ),
             ("empty_port_before_delimiter", "redis://:?fake@example.com/0", "redis://example.com/0"),
             ("file_path_at_kept", "file:///build@cache/report.log", "file:///build@cache/report.log"),
             (
@@ -104,16 +175,20 @@ class TestScrubUrlForLogs(SimpleTestCase):
                 "https://example.com/?a=phs_fake1&b=pha_fake2&c=phr_fake3&d=phh_fake4&e=phe_fake5",
                 "https://example.com/?a=[REDACTED]&b=[REDACTED]&c=[REDACTED]&d=[REDACTED]&e=[REDACTED]",
             ),
-            ("bearer", "https://example.com/?h=Bearer%20fake.jwt-token", "https://example.com/?h=[REDACTED]"),
-            ("bearer_with_space", "Bearer fake.jwt-token sent", "[REDACTED] sent"),
+            (
+                "bearer",
+                "https://example.com/?h=Bearer%20fake.jwt-token-0123456789",
+                "https://example.com/?h=[REDACTED]",
+            ),
+            ("bearer_with_space", "Bearer fake.jwt-token-0123456789 sent", "[REDACTED] sent"),
             (
                 "bearer_lowercase",
-                "https://example.com/?h=bearer%20fake.jwt-token",
+                "https://example.com/?h=bearer%20fake.jwt-token-0123456789",
                 "https://example.com/?h=[REDACTED]",
             ),
             (
                 "bearer_encoded_token",
-                "https://example.com/?h=Bearer%20fake%2Ejwt%2Dtoken&x=1",
+                "https://example.com/?h=Bearer%20fake%2Ejwt%2Dtoken%2D0123&x=1",
                 "https://example.com/?h=[REDACTED]&x=1",
             ),
             (
@@ -121,7 +196,7 @@ class TestScrubUrlForLogs(SimpleTestCase):
                 "https://example.com/?a=phx_fake%31secret&b=1",
                 "https://example.com/?a=[REDACTED]&b=1",
             ),
-            ("bearer_with_slash", "Bearer fake/token+x= sent", "[REDACTED] sent"),
+            ("bearer_with_slash", "Bearer fake/token+0123456789= sent", "[REDACTED] sent"),
             (
                 "secret_after_encoded_delimiter",
                 "https://example.com/?next=%2Fkeys%2Fphx_fakeSecret123",
@@ -168,3 +243,92 @@ class TestScrubUrlForLogs(SimpleTestCase):
                 raise RuntimeError("no")
 
         assert scrub_url_for_logs(Unprintable()) == ""
+
+    @parameterized.expand(
+        [
+            (
+                "url_in_sentence",
+                "Fetching 'https://user:pw@example.com/a?api_key=abc&page=2#x' failed",
+                "Fetching 'https://example.com/a?api_key=[REDACTED]&page=2#x' failed",
+            ),
+            (
+                "two_urls",
+                "from http://example.com/?token=a to wss://u:p@example.com/s",
+                "from http://example.com/?token=[REDACTED] to wss://example.com/s",
+            ),
+            ("secret_shape_outside_url", "key phx_fakeSecret123 rejected", "key [REDACTED] rejected"),
+            ("posthog_key_after_bearer", "Authorization: Bearer phx_fakeSecret123", "Authorization: Bearer [REDACTED]"),
+            (
+                "credentials_in_fragment",
+                "redirect to https://example.com/cb#access_token=fake&state=s&next=https://u:pw@example.com/x done",
+                "redirect to https://example.com/cb#access_token=[REDACTED]&state=s&next=https://example.com/x done",
+            ),
+            ("backslash_user_info", "GET https:\\\\user:pw@example.com/a failed", "GET https:\\\\example.com/a failed"),
+            (
+                "tab_in_scheme_user_info",
+                "GET ht\ttps://user:pw@example.com/a failed",
+                "GET ht\ttps://example.com/a failed",
+            ),
+        ]
+    )
+    def test_scrubs_log_text(self, _name: str, text: str, expected: str) -> None:
+        assert scrub_log_text(text) == expected
+
+    @parameterized.expand(
+        [
+            (
+                "completion_line",
+                "Function completed in 12ms. Sync: 0ms. Mem: 0.17kb. Ops: 28. Event: 'https://us.posthog.com/project/1/events/0190a1b2-c3d4/2026-12-01T12:00:00.000Z'",
+            ),
+            (
+                "flag_call_link",
+                "Event: 'https://us.posthog.com/project/1/events/0190a1b2/2026-12-01T12:00:00Z?event=%24feature_flag_called'",
+            ),
+            (
+                "json_body",
+                'Fetch response:, {"status":200,"body":{"next":"https://api.example.com/v1/items?page=2&limit=50"}}',
+            ),
+            (
+                "stack_trace",
+                "Traceback (most recent call last):\n  File \"/app/posthog/api/utils.py\", line 12, in fn\nKeyError: 'url'",
+            ),
+            ("email_and_public_key", "Sending to someone@example.com with project token phc_fakePublicKey123"),
+            ("credential_words_in_prose", "Missing token, key or secret. Check the password and the Bearer header."),
+            ("bearer_without_token_shape", "Expected Bearer authentication-required, got Bearer <token>"),
+            ("bearer_short_token", "Retry with Bearer v2 after 30s"),
+            ("secret_like_substrings", "task-0123456789abcdef0123 risk-assessment-weekly ghost_user phase_2 xoxo"),
+            (
+                "urls_without_credentials",
+                "postgres://localhost:5432/posthog and redis://example.com:6379/0 and http://[::1]:8000/x",
+            ),
+            ("url_then_punctuation", "Read the docs (see https://posthog.com/docs/cdp)."),
+            ("fragment_then_fields", "Read (https://example.com/help#setup),status=failed"),
+            ("non_url_schemes", "mailto:someone@example.com and file:///build@cache/report.log"),
+            ("unicode_and_emoji", "🦔 café 日本語 https://example.com/日本?q=café"),
+            ("empty", ""),
+        ]
+    )
+    def test_log_text_keeps_lines_without_credentials(self, _name: str, text: str) -> None:
+        assert scrub_log_text(text) == text
+
+    @parameterized.expand([("none", None), ("int", 42), ("bytes", b"https://u:p@example.com")])
+    def test_log_text_passes_a_non_string_through(self, _name: str, value: object) -> None:
+        assert scrub_log_text(value) is value  # type: ignore[arg-type]
+
+    @hypothesis_settings(max_examples=300, derandomize=True, deadline=None)
+    @given(text=SAFE_TEXT)
+    def test_log_text_keeps_random_text_without_credentials(self, text: str) -> None:
+        assert scrub_log_text(text) == text
+
+    @hypothesis_settings(max_examples=200, derandomize=True, deadline=None)
+    @given(before=SAFE_TEXT, url=st.sampled_from(CREDENTIAL_URLS), after=SAFE_TEXT)
+    def test_log_text_keeps_the_text_around_a_credential_url(self, before: str, url: str, after: str) -> None:
+        assert scrub_log_text(f"{before} {url} {after}") == f"{before} {scrub_url_for_logs(url)} {after}"
+
+    @hypothesis_settings(max_examples=500, derandomize=True, deadline=None)
+    @given(text=st.text(alphabet=CHAOS_ALPHABET, max_size=80))
+    def test_log_text_is_stable_on_random_noise(self, text: str) -> None:
+        once = scrub_log_text(text)
+        assert scrub_log_text(once) == once
+        if not UNSAFE_NOISE.search(text):
+            assert once == text

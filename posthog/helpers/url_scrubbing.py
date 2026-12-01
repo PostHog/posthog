@@ -1,4 +1,6 @@
 import re
+from collections.abc import MutableMapping
+from typing import Any
 from urllib.parse import unquote_plus
 
 REDACTED = "[REDACTED]"
@@ -57,21 +59,74 @@ def _body(chars: str) -> str:
 
 
 _SECRET_SHAPES = re.compile(
-    rf"{_START}ph[sxarhe]{_UNDERSCORE}{_body('A-Za-z0-9')}+"
-    rf"|{_START}(?i:bearer)(?:\s+|%20|\+){_body('A-Za-z0-9._~+/=-')}+"
-    rf"|{_START}gh[pousr]{_UNDERSCORE}{_body('A-Za-z0-9')}+"
-    rf"|{_START}github{_UNDERSCORE}pat{_UNDERSCORE}{_body('A-Za-z0-9_')}+"
-    rf"|{_START}sk{_HYPHEN}ant{_HYPHEN}{_body('A-Za-z0-9_-')}+"
-    rf"|{_START}sk{_HYPHEN}{_body('A-Za-z0-9_-')}{{16,}}"
-    rf"|{_START}xox[bpa]{_HYPHEN}{_body('A-Za-z0-9-')}+"
+    rf"(?=[pgsx]){_START}(?:"
+    rf"ph[sxarhe]{_UNDERSCORE}{_body('A-Za-z0-9')}+"
+    rf"|gh[pousr]{_UNDERSCORE}{_body('A-Za-z0-9')}+"
+    rf"|github{_UNDERSCORE}pat{_UNDERSCORE}{_body('A-Za-z0-9_')}+"
+    rf"|sk{_HYPHEN}ant{_HYPHEN}{_body('A-Za-z0-9_-')}+"
+    rf"|sk{_HYPHEN}{_body('A-Za-z0-9_-')}{{16,}}"
+    rf"|xox[bpa]{_HYPHEN}{_body('A-Za-z0-9-')}+"
+    r")"
 )
+_BEARER_TOKEN = re.compile(rf"(?=[Bb]){_START}(?i:bearer)(?:\s+|%20|\+)({_body('A-Za-z0-9._~+/=-')}+)")
+_DIGIT = re.compile(r"[0-9]")
+_NESTED_USER_INFO = re.compile(r"([/\\]{2})[^/\\?#@]*@")
+_URL_IN_TEXT = re.compile(r"\b[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2}[^\s'\"<>`]+")
 
 
 def scrub_url_for_logs(value: object) -> str:
-    text = _strip_user_info(_as_text(value))
-    without_fragment = text.split("#", 1)[0]
-    head, separator, query = without_fragment.partition("?")
-    return _SECRET_SHAPES.sub(REDACTED, head + separator + _redact_credential_params(query))
+    return _scrub_url(_as_text(value), keep_fragment=False)
+
+
+def scrub_log_text(text: str) -> str:
+    if not isinstance(text, str):
+        return text  # type: ignore[unreachable]
+    if ":/" in text or ":\\" in text:
+        text = _URL_IN_TEXT.sub(lambda url: _scrub_url(url[0], keep_fragment=True), text)
+    return _redact_secret_shapes(text)
+
+
+def scrub_log_event(
+    _logger: object, _method_name: str, event_dict: MutableMapping[str, Any]
+) -> MutableMapping[str, Any]:
+    for key, value in event_dict.items():
+        event_dict[key] = _scrub_log_value(value, depth=2)
+    return event_dict
+
+
+def scrub_rendered_log(_logger: object, _method_name: str, rendered: Any) -> Any:
+    return scrub_log_text(rendered)
+
+
+def _scrub_log_value(value: object, depth: int) -> object:
+    if isinstance(value, str):
+        return scrub_log_text(value)
+    if depth > 0 and type(value) is dict:
+        return {key: _scrub_log_value(item, depth - 1) for key, item in value.items()}
+    if depth > 0 and type(value) is list:
+        return [_scrub_log_value(item, depth - 1) for item in value]
+    if depth > 0 and type(value) is tuple:
+        return tuple(_scrub_log_value(item, depth - 1) for item in value)
+    return value
+
+
+def _scrub_url(text: str, keep_fragment: bool) -> str:
+    before_fragment, hash_sign, fragment = _strip_user_info(text).partition("#")
+    head, separator, query = before_fragment.partition("?")
+    scrubbed = head + separator + _redact_credential_params(query)
+    if keep_fragment and hash_sign:
+        scrubbed += hash_sign + _redact_credential_params(_NESTED_USER_INFO.sub(r"\1", fragment))
+    return _redact_secret_shapes(scrubbed)
+
+
+def _redact_secret_shapes(text: str) -> str:
+    text = _SECRET_SHAPES.sub(REDACTED, text)
+    return _BEARER_TOKEN.sub(_redact_bearer, text) if "bearer" in text.lower() else text
+
+
+def _redact_bearer(match: re.Match[str]) -> str:
+    token = match[1]
+    return REDACTED if len(token) >= 16 and _DIGIT.search(token) else match[0]
 
 
 def _as_text(value: object) -> str:
@@ -102,6 +157,7 @@ def _delimiter_after(text: str, start: int, special: bool) -> int:
 
 
 def _has_invalid_port(authority: str) -> bool:
+    authority = authority.translate(_DROPPED_BY_PARSERS)
     if ":" not in authority:
         return False
     if authority.startswith("["):
