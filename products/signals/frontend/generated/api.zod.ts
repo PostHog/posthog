@@ -5075,8 +5075,6 @@ export const signalsSlackChannelScoutsCreateBodySteerMax = 4000
 
 export const signalsSlackChannelScoutsCreateBodyRunCronScheduleMax = 100
 
-export const signalsSlackChannelScoutsCreateBodyEmitDefault = true
-
 export const SignalsSlackChannelScoutsCreateBody = /* @__PURE__ */ zod.object({
     display_name: zod
         .string()
@@ -5102,10 +5100,6 @@ export const SignalsSlackChannelScoutsCreateBody = /* @__PURE__ */ zod.object({
         .describe(
             "Optional five-field cron expression evaluated in the project timezone, e.g. '0 9 \* \* 1-5'. Occurrences must be at least 30 minutes apart. Omit for the daily default."
         ),
-    emit: zod
-        .boolean()
-        .default(signalsSlackChannelScoutsCreateBodyEmitDefault)
-        .describe('Whether the scout files reports in the inbox. False is a dry run: it runs and logs only.'),
 })
 
 export const SignalsSourceConfigsCreateBody = /* @__PURE__ */ zod.object({
