@@ -330,7 +330,6 @@ def _recover_dmarc_rewritten_sender(
     logger.info(
         "email_inbound_dmarc_rewrite_detected",
         team_id=config.team_id,
-        from_header=request.POST.get("from", ""),
     )
 
     # 1. Try X-Original-From (set by Google Groups/Workspace)
@@ -352,7 +351,6 @@ def _recover_dmarc_rewritten_sender(
     logger.warning(
         "email_inbound_dmarc_rewrite_unrecoverable",
         team_id=config.team_id,
-        from_header=request.POST.get("from", ""),
     )
     sender_name = _VIA_SUFFIX_RE.sub("", sender_name).strip("'\"").strip()
 
