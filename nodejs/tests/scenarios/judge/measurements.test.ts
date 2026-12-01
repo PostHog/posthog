@@ -363,14 +363,11 @@ describe('measurements', () => {
         ...record(seq, unitId, atMs, 429),
         detail: { errorType: 'TooManyRequestsException' },
     })
-    const THROTTLE_MEASURES = [
-        { name: 'ses_throttled_requests', params: {} },
-        { name: 'ses_throttle_delay_ms', params: {} },
-    ]
+    const THROTTLED_REQUESTS = [{ name: 'ses_throttled_requests', params: {} }]
 
-    it.each<[string, JournalEntry[], TruthRecord[], Partial<MeasureEvidence>, Omit<Measurement, 'name' | 'unit'>[]]>([
+    it.each<[string, JournalEntry[], TruthRecord[], Partial<MeasureEvidence>, Omit<Measurement, 'name'>[]]>([
         [
-            'counts each throttle of an accepted delivery and times it from the first throttle to the accepted send',
+            'counts each throttle of an accepted delivery, and none of a refused one',
             [
                 offered('run-a-1', 0),
                 offered('run-a-2', 0),
@@ -389,70 +386,20 @@ describe('measurements', () => {
             ],
             {},
             [
-                { key: 'total', value: 3 },
-                { key: 'deliveries', value: 2 },
-                { key: 'max_per_delivery', value: 2 },
-                { key: 'p50', value: 1000 },
-                { key: 'p95', value: 3000 },
-                { key: 'max', value: 3000 },
+                { key: 'total', value: 3, unit: 'requests' },
+                { key: 'deliveries', value: 2, unit: 'requests' },
+                { key: 'max_per_delivery', value: 2, unit: 'requests' },
             ],
         ],
         [
-            'times a delivery that is never sent up to the truth record with the last seq, not the horizon or a later clock, and censors the delay',
-            [offered('run-a-1', 0), offered('run-a-2', 0)],
-            [
-                throttledAt(1, 'run-a-1', 0),
-                throttledAt(2, 'run-a-1', 2000),
-                throttledAt(3, 'run-a-2', 1000),
-                record(4, 'run-a-2', 1200),
-            ],
-            { horizonAt: FROM + 5000 },
-            [
-                { key: 'total', value: 3 },
-                { key: 'deliveries', value: 2 },
-                { key: 'max_per_delivery', value: 2 },
-                { key: 'p50', value: 200, censored: true },
-                { key: 'p95', value: 1200, censored: true },
-                { key: 'max', value: 1200, censored: true },
-            ],
-        ],
-        [
-            'times no negative wait when the record with the last seq carries an earlier clock than the first throttle',
-            [offered('run-a-1', 0), offered('run-a-2', 0)],
-            [throttledAt(1, 'run-a-1', 2000), record(2, 'run-a-2', 1200)],
-            {},
-            [
-                { key: 'total', value: 1 },
-                { key: 'deliveries', value: 1 },
-                { key: 'max_per_delivery', value: 1 },
-                { key: 'p50', value: 0, censored: true },
-                { key: 'p95', value: 0, censored: true },
-                { key: 'max', value: 0, censored: true },
-            ],
-        ],
-        [
-            'censors a wait whose accepted send carries an earlier clock than its first throttle',
-            [offered('run-a-1', 0)],
-            [throttledAt(1, 'run-a-1', 2000), record(2, 'run-a-1', 1200)],
-            {},
-            [
-                { key: 'total', value: 1 },
-                { key: 'deliveries', value: 1 },
-                { key: 'max_per_delivery', value: 1 },
-                { key: 'p50', value: 0, censored: true },
-                { key: 'p95', value: 0, censored: true },
-                { key: 'max', value: 0, censored: true },
-            ],
-        ],
-        [
-            'counts a throttle after SES accepted the delivery, but times no wait for it',
+            'counts a throttle after SES accepted the delivery',
             [offered('run-a-1', 0)],
             [record(1, 'run-a-1', 0), throttledAt(2, 'run-a-1', 500)],
             {},
             [
-                { key: 'total', value: 1 },
-                { key: 'deliveries', value: 1 },
-                { key: 'max_per_delivery', value: 1 },
+                { key: 'total', value: 1, unit: 'requests' },
+                { key: 'deliveries', value: 1, unit: 'requests' },
+                { key: 'max_per_delivery', value: 1, unit: 'requests' },
             ],
         ],
         [
@@ -461,12 +408,9 @@ describe('measurements', () => {
             [throttledAt(1, 'run-a-1', 0), record(2, 'run-a-1', 100)],
             { converged: false },
             [
-                { key: 'total', value: 1, incomplete: true },
-                { key: 'deliveries', value: 1, incomplete: true },
-                { key: 'max_per_delivery', value: 1, incomplete: true },
-                { key: 'p50', value: 100, incomplete: true },
-                { key: 'p95', value: 100, incomplete: true },
-                { key: 'max', value: 100, incomplete: true },
+                { key: 'total', value: 1, unit: 'requests', incomplete: true },
+                { key: 'deliveries', value: 1, unit: 'requests', incomplete: true },
+                { key: 'max_per_delivery', value: 1, unit: 'requests', incomplete: true },
             ],
         ],
         [
@@ -475,38 +419,39 @@ describe('measurements', () => {
             [throttledAt(1, 'run-a-1', 0), record(2, 'run-a-1', 100)],
             { unsettled: 'a send arrived during the last truth read' },
             [
-                { key: 'total', value: 1, incomplete: true },
-                { key: 'deliveries', value: 1, incomplete: true },
-                { key: 'max_per_delivery', value: 1, incomplete: true },
-                { key: 'p50', value: 100, incomplete: true },
-                { key: 'p95', value: 100, incomplete: true },
-                { key: 'max', value: 100, incomplete: true },
+                { key: 'total', value: 1, unit: 'requests', incomplete: true },
+                { key: 'deliveries', value: 1, unit: 'requests', incomplete: true },
+                { key: 'max_per_delivery', value: 1, unit: 'requests', incomplete: true },
             ],
         ],
         [
-            'reports no throttled requests and no delay when SES throttled nothing',
+            'reports no throttled requests when SES throttled nothing',
             [offered('run-a-1', 0)],
             [record(1, 'run-a-1', 100)],
             {},
             [
-                { key: 'total', value: 0 },
-                { key: 'deliveries', value: 0 },
-                { key: 'max_per_delivery', value: 0 },
+                { key: 'total', value: 0, unit: 'requests' },
+                { key: 'deliveries', value: 0, unit: 'requests' },
+                { key: 'max_per_delivery', value: 0, unit: 'requests' },
             ],
         ],
         [
-            'leaves both unmeasured when the truth could not be read',
+            'leaves it unmeasured when the truth could not be read',
             [offered('run-a-1', 0)],
             [throttledAt(1, 'run-a-1', 0)],
             { unread: 'the edge did not answer' },
             [
-                { value: null, censored: true, unmeasured: 'the truth could not be read (the edge did not answer)' },
-                { value: null, censored: true, unmeasured: 'the truth could not be read (the edge did not answer)' },
+                {
+                    value: null,
+                    unit: 'requests',
+                    censored: true,
+                    unmeasured: 'the truth could not be read (the edge did not answer)',
+                },
             ],
         ],
-    ])('ses throttle measures: %s', (_, journal, truth, partial, expected) => {
+    ])('ses_throttled_requests %s', (_, journal, truth, partial, expected) => {
         expect(
-            measure(THROTTLE_MEASURES, evidence({ journal, truth, ...partial })).map(({ name, unit, ...rest }) => rest)
+            measure(THROTTLED_REQUESTS, evidence({ journal, truth, ...partial })).map(({ name, ...rest }) => rest)
         ).toEqual(expected)
     })
 

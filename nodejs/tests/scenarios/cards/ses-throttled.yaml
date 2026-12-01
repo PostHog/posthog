@@ -30,5 +30,4 @@ measure:
     - name: role_rss_max_bytes
     - name: delivery_latency_ms
     - name: ses_throttled_requests
-    - name: ses_throttle_delay_ms
 unpaired: it judges no no_loss, so --pair would end both runs unjudged
