@@ -472,14 +472,19 @@ class TestEventDefinitionAPI(APIBaseTest):
         assert response.status_code == status.HTTP_200_OK, response.json()
         assert [row["name"] for row in response.json()["results"]] == expected
 
-    def test_excluded_properties_ignore_nul_bytes(self) -> None:
-        response = self.client.get(
-            "/api/projects/@current/event_definitions/", data={"excluded_properties": '["purch\\u0000ase"]'}
-        )
+    @parameterized.expand(
+        [
+            ("nul_byte", '["purch\\u0000ase"]', False),
+            ("scalar", "5", True),
+            ("not_json", "purchase", True),
+        ]
+    )
+    def test_excluded_properties_input(self, _name: str, excluded: str, keeps_purchase: bool) -> None:
+        response = self.client.get("/api/projects/@current/event_definitions/", data={"excluded_properties": excluded})
 
         assert response.status_code == status.HTTP_200_OK, response.json()
         names = [row["name"] for row in response.json()["results"]]
-        assert names and "purchase" not in names
+        assert names and ("purchase" in names) is keeps_purchase
 
     def test_uncapped_count_reports_the_flag_as_false(self):
         cache.clear()

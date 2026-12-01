@@ -128,12 +128,12 @@ class EventDefinitionsTimedOut(DefinitionListTimedOut):
     default_detail = "Loading events took too long. Try a narrower search, or try again in a moment."
 
 
-@functools.cache
 def _without_nul(value: str) -> str:
     # Postgres refuses a NUL byte in a text parameter, and no event, property or tag name holds one.
     return value.replace("\x00", "")
 
 
+@functools.cache
 def event_definition_model(is_enterprise: bool) -> type[EventDefinition]:
     """The model the list query runs through, which the enterprise extension replaces."""
     if is_enterprise:
@@ -651,12 +651,8 @@ class EventDefinitionViewSet(
                 )
                 params["core_events"] = CORE_EVENTS
 
-        excluded_properties = self.request.GET.get("excluded_properties")
-
-        if excluded_properties:
-            excluded_list = list(
-                {_without_nul(name) for name in orjson.loads(excluded_properties) if isinstance(name, str)}
-            )
+        excluded_list = self._excluded_names_from_request()
+        if excluded_list:
             filter_query += " AND NOT name = ANY(%(excluded_list)s)"
             params["excluded_list"] = excluded_list
 
@@ -748,6 +744,18 @@ class EventDefinitionViewSet(
             order_expressions=order_expressions,
         )
         return event_definition_object_manager.raw(sql, params=params)
+
+    def _excluded_names_from_request(self) -> list[str]:
+        excluded = self.request.GET.get("excluded_properties")
+        if not excluded:
+            return []
+        try:
+            decoded = orjson.loads(excluded)
+        except orjson.JSONDecodeError:
+            return []
+        if not isinstance(decoded, list):
+            return []
+        return list({_without_nul(name) for name in decoded if isinstance(name, str)})
 
     def _tags_filter_from_request(self) -> list[str]:
         tags = self.request.GET.get("tags")
