@@ -28,6 +28,8 @@ import type {
     EmailSendingSuspensionStatusApi,
     EventWorkflowsBuildRequestApi,
     EventWorkflowsBuildResponseApi,
+    HogFlowABTestApi,
+    HogFlowABTestCreateApi,
     HogFlowApi,
     HogFlowBatchJobApi,
     HogFlowBatchJobCancelResponseApi,
@@ -416,6 +418,27 @@ export const hogFlowsDestroy = async (projectId: string, id: string, options?: R
     return apiMutator<void>(getHogFlowsDestroyUrl(projectId, id), {
         ...options,
         method: 'DELETE',
+    })
+}
+
+export const getHogFlowsAbTestsCreateUrl = (projectId: string, id: string) => {
+    return `/api/projects/${projectId}/hog_flows/${id}/ab_tests/`
+}
+
+/**
+ * Create a draft A/B test for one ab_test step of this workflow.
+ */
+export const hogFlowsAbTestsCreate = async (
+    projectId: string,
+    id: string,
+    hogFlowABTestCreateApi: HogFlowABTestCreateApi,
+    options?: RequestInit
+): Promise<HogFlowABTestApi> => {
+    return apiMutator<HogFlowABTestApi>(getHogFlowsAbTestsCreateUrl(projectId, id), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(hogFlowABTestCreateApi),
     })
 }
 

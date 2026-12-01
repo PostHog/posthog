@@ -121,6 +121,7 @@ async function loadSnapshotTools(): Promise<Tool<ZodObjectAny>[]> {
         'marketing-analytics-conversion-setup-ai': true,
         'marketing-analytics-recommendations': true,
         'workflows-sending-tier-requests': true,
+        'workflows-ab-tests': true,
         'insight-data-checks': true,
         'workflows-transactional-email-api': true,
         'workflows-email-from-code': true,

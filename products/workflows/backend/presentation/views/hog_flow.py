@@ -164,6 +164,7 @@ from products.tasks.backend.facade.workflow_tasks import (
 from products.workflows.backend.facade.ab_tests import (
     AB_TEST_ACTION_TYPE,
     ab_tests_enabled,
+    create_ab_test,
     refuse_ab_test_start,
     validate_ab_test_flow,
     validate_ab_test_step,
@@ -418,6 +419,10 @@ from products.workflows.backend.facade.writes import (
 )
 from products.workflows.backend.presentation.views.graph_operations import apply_graph_operations
 from products.workflows.backend.presentation.views.graph_validation import validate_graph
+from products.workflows.backend.presentation.views.hog_flow_ab_tests import (
+    HogFlowABTestCreateSerializer,
+    HogFlowABTestSerializer,
+)
 from products.workflows.backend.presentation.views.hog_flow_batch_job import (
     BATCH_RUN_STATUS_HELP_TEXT,
     HogFlowBatchJobCancelResponseSerializer,
@@ -6119,6 +6124,7 @@ class HogFlowViewSet(
         "action_email",
         "publish",
         "discard_draft",
+        "ab_tests",
         "restore_revision",
         "resume_email_sending",
         "convert_to_broadcast",
@@ -7245,6 +7251,20 @@ class HogFlowViewSet(
             context=self.get_serializer_context(),
         )
         return Response(published.data)
+
+    @extend_schema(request=HogFlowABTestCreateSerializer, responses={201: HogFlowABTestSerializer})
+    @action(detail=True, methods=["POST"], url_path="ab_tests")
+    def ab_tests(self, request: Request, *args, **kwargs):
+        """Create a draft A/B test for one ab_test step of this workflow."""
+        workflow_ref = self._workflow_ref()
+        if not ab_tests_enabled(self.team):
+            raise exceptions.PermissionDenied("A/B tests aren't available for this project.")
+        serializer = HogFlowABTestCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        test = create_ab_test(
+            team=self.team, user_id=self._actor_id(), hog_flow_id=str(workflow_ref.id), **serializer.validated_data
+        )
+        return Response(HogFlowABTestSerializer(test).data, status=status.HTTP_201_CREATED)
 
     @extend_schema(request=None, responses={200: HogFlowSerializer})
     @action(detail=True, methods=["POST"])

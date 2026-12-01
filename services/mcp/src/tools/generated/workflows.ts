@@ -89,6 +89,36 @@ const broadcastsCreate = (): ToolBase<ReturnType<typeof BroadcastsCreateSchema>,
     },
 })
 
+const WorkflowsAbTestCreateSchema = () => {
+    const HogFlowsAbTestsCreateBody = orvalSchemas.HogFlowsAbTestsCreateBody()
+    const HogFlowsAbTestsCreateParams = orvalSchemas.HogFlowsAbTestsCreateParams()
+    return HogFlowsAbTestsCreateParams.omit({ project_id: true }).extend(HogFlowsAbTestsCreateBody.shape)
+}
+
+const workflowsAbTestCreate = (): ToolBase<ReturnType<typeof WorkflowsAbTestCreateSchema>, Schemas.HogFlowABTest> => ({
+    name: 'workflows-ab-test-create',
+    schema: WorkflowsAbTestCreateSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof WorkflowsAbTestCreateSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const body: Record<string, unknown> = {}
+        if (params.action_id !== undefined) {
+            body['action_id'] = params.action_id
+        }
+        if (params.arms !== undefined) {
+            body['arms'] = params.arms
+        }
+        if (params.metric !== undefined) {
+            body['metric'] = params.metric
+        }
+        const result = await context.api.request<Schemas.HogFlowABTest>({
+            method: 'POST',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/hog_flows/${encodeURIComponent(String(params.id))}/ab_tests/`,
+            body,
+        })
+        return result
+    },
+})
+
 const WorkflowsConvertToBroadcastSchema = () => {
     const HogFlowsConvertToBroadcastParams = orvalSchemas.HogFlowsConvertToBroadcastParams()
     return HogFlowsConvertToBroadcastParams.omit({ project_id: true })
@@ -1263,6 +1293,7 @@ const workflowsVersionStats = (): ToolBase<
 
 export const GENERATED_TOOLS: Record<string, () => ToolBase<ZodObjectAny>> = {
     'broadcasts-create': broadcastsCreate,
+    'workflows-ab-test-create': workflowsAbTestCreate,
     'workflows-convert-to-broadcast': workflowsConvertToBroadcast,
     'workflows-create': workflowsCreate,
     'workflows-data-suggestions-create': workflowsDataSuggestionsCreate,

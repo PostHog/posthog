@@ -19333,6 +19333,22 @@
         },
         "feature_flag": "engineering-analytics"
     },
+    "workflows-ab-test-create": {
+        "description": "Create a draft A/B test for one ab_test step of a saved workflow. Give the step's id (the step can be added before or after the test), exactly two arms in branch edge order - control first, then one challenger - with weights in percent that sum to 100, and the metric that picks the winner: 'conversion' (the workflow's conversion goal) or 'link_clicks'. A challenger with holdout true sends nothing and its edge goes straight to an exit; it needs metric 'conversion'. Then set the returned id as the step's config.test_id with workflows-patch-graph, and wire one 'branch' edge per arm: index 0 to control's path, index 1 to the challenger's. The test starts when the user confirms the workflow's publish or enable; each person then keeps their arm. The workflow needs an event, cohort or persons batch trigger.",
+        "category": "Workflows",
+        "feature": "workflows",
+        "summary": "Create workflow A/B test",
+        "title": "Create workflow A/B test",
+        "required_scopes": ["hog_flow:write"],
+        "api_operations": ["POST /api/projects/{project_id}/hog_flows/{id}/ab_tests/"],
+        "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": false,
+            "openWorldHint": true,
+            "readOnlyHint": false
+        },
+        "feature_flag": "workflows-ab-tests"
+    },
     "workflows-convert-to-broadcast": {
         "description": "Move a workflow that sends one email to a batch audience over to broadcasts. It keeps its id, runs and metrics, leaves the workflows list and opens in the broadcast editor, which shows delivery, open and click numbers per send. It can no longer take more steps, and this cannot be undone, so ask the user first. The workflow must be exactly a batch trigger, one email and an exit, joined in that order, with exit_condition 'exit_only_at_end' (set it with workflows-update first). It fails with a validation error for any other shape, an archived workflow, a workflow with a staged draft, or one that is already a broadcast. Returns the id and origin_product, plus _posthogUrl, the broadcast link.",
         "category": "Workflows",

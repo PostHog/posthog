@@ -4,12 +4,15 @@ import pytest
 from posthog.test.base import APIBaseTest
 from unittest.mock import patch
 
+from django.test import SimpleTestCase
+
 from parameterized import parameterized
 from rest_framework import serializers
 
 from products.workflows.backend.facade.ab_tests import AB_TESTS_FLAG, refuse_ab_test_start
 from products.workflows.backend.models import HogFlowABTest, TeamWorkflowsConfig
 from products.workflows.backend.models.hog_flow.hog_flow import HogFlow
+from products.workflows.backend.presentation.views.hog_flow_ab_tests import HogFlowABTestCreateSerializer
 
 STEP_ID = "ab_1"
 _ARMS = [{"key": "control", "weight": 50}, {"key": "shorter", "weight": 50}]
@@ -191,3 +194,36 @@ class TestABTestSteps(APIBaseTest):
             refuse_ab_test_start(graph["actions"], graph["edges"], {"filters": [{"key": "plan"}]}, self.team)
 
         assert message in str(error.value.detail)
+
+    @parameterized.expand([("flag_on", True, 201), ("flag_off", False, 403)])
+    def test_creating_a_test_needs_the_flag(self, _name: str, enabled: bool, expected: int) -> None:
+        flow = self._flow()
+
+        with _flag(enabled):
+            response = self.client.post(
+                f"{self._url(str(flow.id))}/ab_tests",
+                {"action_id": STEP_ID, "arms": _ARMS, "metric": "link_clicks"},
+                format="json",
+            )
+
+        assert response.status_code == expected, response.json()
+        if enabled:
+            test = HogFlowABTest.objects.unscoped().get(id=response.json()["id"])
+            assert (test.hog_flow_id, test.action_id, test.status) == (flow.id, STEP_ID, "draft")
+
+
+class TestABTestCreateSerializer(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("one_arm", [_ARMS[0]], "link_clicks", "exactly two arms"),
+            ("control_not_first", list(reversed(_ARMS)), "link_clicks", "first arm's key is 'control'"),
+            ("weights_off_100", [_ARMS[0], {"key": "b", "weight": 60}], "link_clicks", "sum to 100"),
+            ("holdout_control", [{**_ARMS[0], "holdout": True}, _ARMS[1]], "conversion", "Only the challenger"),
+            ("holdout_on_clicks", [_ARMS[0], {**_ARMS[1], "holdout": True}], "link_clicks", "conversion goal"),
+        ]
+    )
+    def test_refuses_an_unjudgeable_test(self, _name: str, arms: list, metric: str, message: str) -> None:
+        serializer = HogFlowABTestCreateSerializer(data={"action_id": STEP_ID, "arms": arms, "metric": metric})
+
+        assert not serializer.is_valid()
+        assert message in str(serializer.errors)
