@@ -1170,7 +1170,7 @@ jobs:
               run: nohup bin/ci-wait-for-docker launch --background --down db redis7 clickhouse </dev/null >"${RUNNER_TEMP:-/tmp}/compose-launch.log" 2>&1
             - name: Set up Python
               if: steps.schema-cache.outputs.cache-matched-key == ''
-              uses: ./.depot/actions/setup-python-cached
+              uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
               with:
                   python-version: 3.14.10
                   token: ${{ secrets.POSTHOG_BOT_PAT }}
@@ -1331,7 +1331,7 @@ jobs:
               with:
                   token: ${{ steps.setup-gh-token.outputs.token || github.token }}
             - name: Set up Python
-              uses: ./.depot/actions/setup-python-cached
+              uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
               with:
                   python-version: 3.14.10
                   token: ${{ steps.setup-gh-token.outputs.token || github.token }}
@@ -1854,7 +1854,7 @@ jobs:
                   private-key: ${{ secrets.GH_APP_POSTHOG_DEVEX_GENERAL_PRIVATE_KEY }}
                   skip-token-revoke: true
             - name: Set up Python
-              uses: ./.depot/actions/setup-python-cached
+              uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
               with:
                   python-version: 3.14.10
                   token: ${{ steps.setup-gh-token.outputs.token || github.token }}
@@ -2125,7 +2125,7 @@ jobs:
                   owner: ${{ github.repository_owner }}
                   repositories: ${{ github.event.repository.name }}
             - name: Set up Python
-              uses: ./.depot/actions/setup-python-cached
+              uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
               with:
                   python-version: 3.14.10
                   token: ${{ steps.app-token.outputs.token || github.token }}
@@ -3173,7 +3173,7 @@ jobs:
                   echo "needed=$needed" >> "$GITHUB_OUTPUT"
             - name: Set up Python
               if: steps.detect.outputs.needed == 'true'
-              uses: ./.depot/actions/setup-python-cached
+              uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
               with:
                   python-version: 3.14.10
             - name: Install Rust
@@ -3684,26 +3684,11 @@ jobs:
                   client-id: ${{ vars.GH_APP_POSTHOG_DEVEX_GENERAL_APP_ID }}
                   private-key: ${{ secrets.GH_APP_POSTHOG_DEVEX_GENERAL_PRIVATE_KEY }}
                   skip-token-revoke: true
-            # Restore before setup-python so the tool cache is warm when it starts.
-            - name: Restore Python tool cache
-              id: python-toolcache
-              timeout-minutes: 2
-              continue-on-error: true
-              uses: actions/cache/restore@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
-              with:
-                  path: ${{ runner.tool_cache }}/Python/${{ matrix.python-version }}
-                  key: python-toolcache-${{ runner.os }}-${{ runner.arch }}-${{ matrix.python-version }}
             - name: Set up Python
               uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
               with:
                   python-version: ${{ matrix.python-version }}
                   token: ${{ steps.setup-gh-token.outputs.token || github.token }}
-            - name: Save Python tool cache
-              if: env.IS_MASTER == 'true' && steps.python-toolcache.outputs.cache-hit != 'true'
-              uses: actions/cache/save@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
-              with:
-                  path: ${{ runner.tool_cache }}/Python/${{ matrix.python-version }}
-                  key: python-toolcache-${{ runner.os }}-${{ runner.arch }}-${{ matrix.python-version }}
             # Direct install: Tests run the explicit PR head, which may predate the local action.
             - name: Install uv
               id: setup-uv-tests

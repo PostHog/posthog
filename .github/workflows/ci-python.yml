@@ -294,7 +294,6 @@ jobs:
                         - hoglint.exceptions.toml
                         - 'tools/hoglint/**'
                         - .github/workflows/ci-python.yml
-                        - .github/actions/setup-python-cached/**
                         - .github/actions/setup-uv/**
                         - tools/warehouse_sources_vendor_selection.py
                         - tools/test_warehouse_sources_vendor_selection.py
@@ -815,7 +814,7 @@ jobs:
                   persist-credentials: false
 
             - name: Set up Python
-              uses: ./.github/actions/setup-python-cached
+              uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
               with:
                   python-version: 3.14.10
 
