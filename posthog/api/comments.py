@@ -31,7 +31,7 @@ from posthog.event_usage import groups, report_user_action
 from posthog.exceptions import Conflict
 from posthog.helpers.slack_thread_mirror import post_comment_to_slack_thread, slack_author_from_user
 from posthog.integrations import IntegrationManager, IntegrationNotFound, IntegrationRecord
-from posthog.models import Team, User
+from posthog.models import OrganizationMembership, Team, User
 from posthog.models.activity_logging.activity_log import Change, Detail, log_activity
 from posthog.models.activity_logging.model_activity import get_was_impersonated
 from posthog.models.comment import Comment, CommentSlackThread
@@ -131,6 +131,17 @@ def _canonical_observation_id(item_id: Any) -> Any:
 # A reservation with no posted root older than this is a crashed send — safe to retry.
 STALE_SLACK_RESERVATION_GRACE = timedelta(minutes=2)
 
+# An import that is still pending this long after the link never ran (the queue refused its task, or its
+# worker died), so it reads as failed, and the discussion stops saying its replies are on their way.
+SLACK_IMPORT_GIVE_UP_AFTER = timedelta(minutes=30)
+
+
+def _linked_from_slack(comment: Comment) -> bool:
+    """Whether this discussion's opening comment was copied from an existing Slack thread, not sent to one."""
+    context = comment.item_context if isinstance(comment.item_context, dict) else {}
+    return comment.source_comment_id is None and context.get("from_slack") is True
+
+
 # item_context keys the Slack mirror sync stamps server-side. Stripped from client input so a
 # caller can't forge sync state (suppress mirroring of a reply, block ingestion of a real Slack
 # message by squatting on its ts, or spoof a Slack author identity in the discussion UI).
@@ -184,6 +195,10 @@ class CommentSlackThreadRefSerializer(serializers.Serializer):
         "Empty for private channels and when unknown; may lag behind a rename in Slack.",
     )
     url = serializers.CharField(help_text="Deep link that opens the mirrored Slack thread.")
+    can_unlink = serializers.BooleanField(
+        help_text="Whether the requesting user can unlink this thread: it was linked from an existing Slack thread, "
+        "and they linked it or are an organization admin."
+    )
 
 
 def _capture_task_comment_action(comment: Comment, mentions: list[int], team: Team) -> None:
@@ -390,10 +405,12 @@ class CommentSerializer(serializers.ModelSerializer):
         # keeps offering "send to Slack" rather than a dead "Open in Slack" link.
         if thread is None or not thread.slack_thread_ts:
             return None
+        can_unlink = self.context.get("can_unlink_slack_thread")
         return {
             "channel_id": thread.slack_channel_id,
             "channel_name": thread.slack_channel_name,
             "url": _slack_thread_url(thread),
+            "can_unlink": bool(can_unlink and _linked_from_slack(comment) and can_unlink(thread)),
         }
 
     class Meta:
@@ -416,6 +433,11 @@ class CommentSerializer(serializers.ModelSerializer):
         # Coerce legacy null is_task rows to False so the contract stays non-null.
         if data.get("is_task") is None:
             data["is_task"] = False
+        item_context = data.get("item_context")
+        if isinstance(item_context, dict) and item_context.get(SLACK_IMPORT_STATE_KEY) == "pending":
+            thread = (self.context.get("slack_thread_by_comment") or {}).get(str(instance.id))
+            if thread is not None and thread.created_at < timezone.now() - SLACK_IMPORT_GIVE_UP_AFTER:
+                data["item_context"] = {**item_context, SLACK_IMPORT_STATE_KEY: "failed"}
         return data
 
     def has_empty_paragraph(self, doc):
@@ -981,6 +1003,7 @@ class CommentViewSet(TeamAndOrgViewSetMixin, ForbidDestroyModel, viewsets.ModelV
     def get_serializer_context(self) -> dict[str, Any]:
         context = super().get_serializer_context()
         context["get_user_access_control"] = lambda: self.user_access_control
+        context["can_unlink_slack_thread"] = self._can_unlink
         # Prefetch the discussion's Slack mirrors once (keyed by thread-root comment, 1:1) so the
         # serializer's slack_thread field doesn't do a query per comment. Skipped entirely while
         # the feature flag is off, so unflagged teams don't pay the lookup on a hot endpoint.
@@ -1508,8 +1531,9 @@ class CommentViewSet(TeamAndOrgViewSetMixin, ForbidDestroyModel, viewsets.ModelV
             raise exceptions.ValidationError("Slack integration not found")
 
         user = cast(User, request.user)
-        # The timeout keeps a slow Slack workspace from pinning the request worker.
-        slack = SlackIntegration(integration, source=LINK_SLACK_THREAD_SOURCE, timeout_seconds=10)
+        # Linking makes up to five Slack calls in turn, so the timeout keeps a slow Slack workspace from
+        # pinning the request worker for more than about 25 seconds.
+        slack = SlackIntegration(integration, source=LINK_SLACK_THREAD_SOURCE, timeout_seconds=5)
         client = slack.client
         # Spent before the first Slack call, so a refused request still counts against the workspace's quota.
         take_slack_channels_info_budget(integration.id)
@@ -1524,7 +1548,10 @@ class CommentViewSet(TeamAndOrgViewSetMixin, ForbidDestroyModel, viewsets.ModelV
         # with the customer. Linking that thread too would post internal discussion replies to the
         # customer, and copy each customer reply into the discussion as well.
         if slack_thread_is_ticket_thread(
-            organization_id=str(team.organization_id), slack_channel_id=link.channel_id, slack_thread_ts=thread_ts
+            organization_id=str(team.organization_id),
+            slack_workspace_id=integration.integration_id or "",
+            slack_channel_id=link.channel_id,
+            slack_thread_ts=thread_ts,
         ):
             raise exceptions.ValidationError(
                 "That thread is a support ticket's conversation with the customer, so it can't also be a "
@@ -1611,7 +1638,8 @@ class CommentViewSet(TeamAndOrgViewSetMixin, ForbidDestroyModel, viewsets.ModelV
             "Undo link_slack_thread on a discussion's opening comment: stop syncing the Slack thread and "
             "remove the discussion it created, opening comment and replies. The thread stays in Slack and "
             "can be linked again. 400 for a discussion that wasn't linked from an existing thread. 403 for "
-            "anyone but the person who linked it. 404 when the feature is not enabled for the team."
+            "anyone but the person who linked it or an organization admin. 404 when the feature is not enabled "
+            "for the team."
         ),
     )
     @action(methods=["POST"], detail=True)
@@ -1625,15 +1653,15 @@ class CommentViewSet(TeamAndOrgViewSetMixin, ForbidDestroyModel, viewsets.ModelV
             _require_ticket_editor_access(
                 team_id=self.team_id, item_id=root.item_id, user_access_control=self.user_access_control
             )
-        context = root.item_context if isinstance(root.item_context, dict) else {}
         mirror = CommentSlackThread.objects.for_team(self.team_id).filter(source_comment=root).first()
         # Only a linked discussion came from Slack; one sent there was written here and isn't a copy.
-        if root.source_comment_id is not None or mirror is None or context.get("from_slack") is not True:
+        if mirror is None or not _linked_from_slack(root):
             raise exceptions.ValidationError("Only a discussion linked from an existing Slack thread can be unlinked")
         user = cast(User, request.user)
-        # Unlinking removes everyone's replies, so it is the linker's call, as sending to Slack is the author's.
-        if mirror.created_by_id != user.id:
-            raise exceptions.PermissionDenied("Only the person who linked this Slack thread can unlink it.")
+        if not self._can_unlink(mirror):
+            raise exceptions.PermissionDenied(
+                "Only the person who linked this Slack thread, or an organization admin, can unlink it."
+            )
         with transaction.atomic():
             # Root before mirror, the order a Slack reply is saved in, so the two can't deadlock.
             list(Comment.objects.filter(team_id=self.team_id, id=root.id).select_for_update().values_list("id"))
@@ -1650,6 +1678,17 @@ class CommentViewSet(TeamAndOrgViewSetMixin, ForbidDestroyModel, viewsets.ModelV
             request=request,
         )
         return Response(status=status.HTTP_204_NO_CONTENT)
+
+    def _can_unlink(self, mirror: CommentSlackThread) -> bool:
+        """Unlinking removes everyone's replies, so it is the linker's call, as sending to Slack is the author's.
+
+        An organization admin can unlink too, as they can remove an integration someone else connected, so a
+        link doesn't outlast the person who made it.
+        """
+        if mirror.created_by_id is not None and mirror.created_by_id == self.request.user.id:
+            return True
+        level = self.user_permissions.current_team.effective_membership_level
+        return level is not None and level >= OrganizationMembership.Level.ADMIN
 
     @staticmethod
     def _require_full_slack_member(slack: SlackIntegration, user: User) -> None:

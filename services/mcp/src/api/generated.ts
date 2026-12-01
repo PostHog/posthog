@@ -31500,6 +31500,8 @@ export namespace Schemas {
       channel_name: string;
       /** Deep link that opens the mirrored Slack thread. */
       url: string;
+      /** Whether the requesting user can unlink this thread: it was linked from an existing Slack thread, and they linked it or are an organization admin. */
+      can_unlink: boolean;
     }
 
     export interface Comment {
