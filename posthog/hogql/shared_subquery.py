@@ -8,6 +8,7 @@ from posthog.hogql.base_scan_fusion import (
     _conjuncts,
     _has_bounded_result,
     _only_checks_never_null_columns,
+    _Shape,
     _shape,
     fused_group,
 )
@@ -62,6 +63,12 @@ class _FieldChains(TraversingVisitor):
         return None
 
     def visit_select_set_query(self, node: ast.SelectSetQuery) -> None:
+        return None
+
+
+class _LocalShape(_Shape):
+    def visit_select_query(self, node: ast.SelectQuery) -> None:
+        # Aggregates in scalar subqueries do not aggregate this SELECT's rows.
         return None
 
 
@@ -144,11 +151,18 @@ class SharedSubqueryRule:
                 reason = "the subquery needs a distinct name on every column"
                 continue
             # A subquery that returns raw rows can be far larger than what any one query keeps in memory.
-            if not shared.group_by and not any(_shape(expr).aggregates for expr in shared.select):
+            local_shape = _LocalShape()
+            for expr in shared.select:
+                local_shape.visit(expr)
+            if not shared.group_by and not local_shape.aggregates:
                 reason = "only a subquery that aggregates its rows is kept in memory for sharing"
                 continue
             assert consumer.select_from is not None
             alias = consumer.select_from.alias
+            # ARRAY JOIN introduces bindings in the consumer's scope, unavailable inside the CTE.
+            if consumer.where is not None and consumer.array_join_list:
+                reason = "filters alongside ARRAY JOIN run separately"
+                continue
             own_aliases = {expr.alias for expr in consumer.select if isinstance(expr, ast.Alias)}
             if not all(
                 cls._reads_only_the_subquery(chain, outputs, alias, own_aliases)

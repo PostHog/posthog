@@ -52,6 +52,18 @@ class TestSharedSubqueryRule(SimpleTestCase):
                 f"SELECT distinct_id FROM ({RAW_ROWS}) LIMIT 100",
                 False,
             ),
+            (
+                "scalar_aggregate_over_raw_rows",
+                "SELECT event FROM (SELECT event, (SELECT count() FROM events) AS n FROM events) LIMIT 100",
+                "SELECT event FROM (SELECT event, (SELECT count() FROM events) AS n FROM events) LIMIT 100",
+                False,
+            ),
+            (
+                "array_join_alias_filter",
+                f"SELECT day FROM ({SUMMARY}) ARRAY JOIN ['aa', 'b'] AS day WHERE length(day) > 1 LIMIT 100",
+                f"SELECT day FROM ({SUMMARY}) ARRAY JOIN ['aa', 'b'] AS day WHERE length(day) > 1 LIMIT 100",
+                False,
+            ),
             ("joined_subquery", JOINED, JOINED, False),
             (
                 "random_subquery",
