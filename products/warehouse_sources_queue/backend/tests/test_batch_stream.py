@@ -15,15 +15,15 @@ from psycopg.pq import TransactionStatus
 
 from posthog.redis import get_client
 
-from products.warehouse_sources_queue.backend.core import batch_events
-from products.warehouse_sources_queue.backend.core.batch_events import (
-    BATCH_EVENTS_TOTAL,
+from products.warehouse_sources_queue.backend.core import batch_stream
+from products.warehouse_sources_queue.backend.core.batch_stream import (
+    BATCH_STREAM_ENTRIES_TOTAL,
     REDIS_CONNECT_TIMEOUT_SECONDS,
     REDIS_SOCKET_TIMEOUT_SECONDS,
-    BatchEvent,
-    BatchEventPublisher,
+    BatchStreamEntry,
+    BatchStreamPublisher,
     error_class_from_response,
-    publish_batch_events,
+    publish_to_batch_stream,
 )
 
 STREAM_FIELDS = {
@@ -43,7 +43,7 @@ STREAM_FIELDS = {
 }
 
 
-def _event(**overrides: Any) -> BatchEvent:
+def _entry(**overrides: Any) -> BatchStreamEntry:
     params: dict[str, Any] = {
         "batch_id": "6f1c2a0e-0000-4000-8000-000000000001",
         "created_at": datetime(2026, 12, 1, 10, 0, 0, 123456, tzinfo=UTC),
@@ -59,7 +59,7 @@ def _event(**overrides: Any) -> BatchEvent:
         "error_class": None,
         **overrides,
     }
-    return BatchEvent(**params)
+    return BatchStreamEntry(**params)
 
 
 def _conn(status: TransactionStatus = TransactionStatus.IDLE) -> Any:
@@ -68,42 +68,42 @@ def _conn(status: TransactionStatus = TransactionStatus.IDLE) -> Any:
 
 def _real_client() -> Any:
     return get_client(
-        settings.WAREHOUSE_SOURCES_QUEUE_EVENTS_REDIS_URL,
+        settings.WAREHOUSE_SOURCES_QUEUE_STREAM_REDIS_URL,
         socket_timeout=REDIS_SOCKET_TIMEOUT_SECONDS,
         socket_connect_timeout=REDIS_CONNECT_TIMEOUT_SECONDS,
     )
 
 
 def _outcome_count(outcome: str) -> float:
-    return BATCH_EVENTS_TOTAL.labels(outcome=outcome)._value.get()
+    return BATCH_STREAM_ENTRIES_TOTAL.labels(outcome=outcome)._value.get()
 
 
 @pytest.fixture
 def stream() -> Iterator[Any]:
     client = _real_client()
-    client.delete(settings.WAREHOUSE_SOURCES_QUEUE_EVENTS_STREAM)
+    client.delete(settings.WAREHOUSE_SOURCES_QUEUE_STREAM_NAME)
     yield client
-    client.delete(settings.WAREHOUSE_SOURCES_QUEUE_EVENTS_STREAM)
+    client.delete(settings.WAREHOUSE_SOURCES_QUEUE_STREAM_NAME)
 
 
 @pytest.fixture
-def publisher() -> Iterator[BatchEventPublisher]:
-    fresh = BatchEventPublisher(error_backoff_initial_seconds=0.0)
-    with patch.object(batch_events, "_publisher", fresh):
+def publisher() -> Iterator[BatchStreamPublisher]:
+    fresh = BatchStreamPublisher(error_backoff_initial_seconds=0.0)
+    with patch.object(batch_stream, "_publisher", fresh):
         yield fresh
 
 
 @pytest.fixture
 def flag_on() -> Iterator[Any]:
-    with patch.object(batch_events, "feature_enabled_or_false", return_value=True) as flag:
+    with patch.object(batch_stream, "feature_enabled_or_false", return_value=True) as flag:
         yield flag
 
 
-def _entries(publisher: BatchEventPublisher, client: Any) -> list[dict[str, str]]:
+def _entries(publisher: BatchStreamPublisher, client: Any) -> list[dict[str, str]]:
     assert publisher.flush(5)
     return [
         {key.decode(): value.decode() for key, value in fields.items()}
-        for _, fields in client.xrange(settings.WAREHOUSE_SOURCES_QUEUE_EVENTS_STREAM)
+        for _, fields in client.xrange(settings.WAREHOUSE_SOURCES_QUEUE_STREAM_NAME)
     ]
 
 
@@ -168,7 +168,7 @@ def test_error_class_from_response_publishes_only_short_class_names(
 
 
 def test_published_entry_has_exactly_the_documented_fields(publisher, flag_on, stream) -> None:
-    publish_batch_events(_conn(), lambda: [_event(error_class="ReadTimeoutError")])
+    publish_to_batch_stream(_conn(), lambda: [_entry(error_class="ReadTimeoutError")])
 
     [entry] = _entries(publisher, stream)
 
@@ -190,8 +190,8 @@ def test_published_entry_has_exactly_the_documented_fields(publisher, flag_on, s
     }
 
 
-def test_bulk_transition_publishes_every_event_in_order(publisher, flag_on, stream) -> None:
-    publish_batch_events(_conn(), lambda: [_event(batch_id=f"batch-{n}", state="failed") for n in range(1200)])
+def test_bulk_transition_publishes_every_entry_in_order(publisher, flag_on, stream) -> None:
+    publish_to_batch_stream(_conn(), lambda: [_entry(batch_id=f"batch-{n}", state="failed") for n in range(1200)])
 
     entries = _entries(publisher, stream)
 
@@ -207,20 +207,20 @@ def test_bulk_transition_publishes_every_event_in_order(publisher, flag_on, stre
         (True, ""),
     ],
 )
-def test_disabled_publisher_publishes_nothing_and_builds_no_events(
+def test_disabled_publisher_publishes_nothing_and_builds_no_entries(
     publisher, stream, flag_value: bool | None, redis_url: str
 ) -> None:
     built: list[int] = []
 
-    def build() -> list[BatchEvent]:
+    def build() -> list[BatchStreamEntry]:
         built.append(1)
-        return [_event()]
+        return [_entry()]
 
     with (
-        override_settings(WAREHOUSE_SOURCES_QUEUE_EVENTS_REDIS_URL=redis_url),
-        patch.object(batch_events, "feature_enabled_or_false", return_value=flag_value),
+        override_settings(WAREHOUSE_SOURCES_QUEUE_STREAM_REDIS_URL=redis_url),
+        patch.object(batch_stream, "feature_enabled_or_false", return_value=flag_value),
     ):
-        publish_batch_events(_conn(), build)
+        publish_to_batch_stream(_conn(), build)
 
     assert built == []
     assert _entries(publisher, stream) == []
@@ -228,16 +228,16 @@ def test_disabled_publisher_publishes_nothing_and_builds_no_events(
 
 @pytest.mark.parametrize("status", [TransactionStatus.INTRANS, TransactionStatus.INERROR, TransactionStatus.ACTIVE])
 def test_write_without_a_commit_publishes_nothing(publisher, flag_on, stream, status: TransactionStatus) -> None:
-    publish_batch_events(_conn(status), lambda: [_event()])
+    publish_to_batch_stream(_conn(status), lambda: [_entry()])
 
     assert _entries(publisher, stream) == []
 
 
 def test_flag_is_evaluated_once_per_cache_window() -> None:
     now = [0.0]
-    publisher = BatchEventPublisher(flag_cache_ttl_seconds=30.0, clock=lambda: now[0])
+    publisher = BatchStreamPublisher(flag_cache_ttl_seconds=30.0, clock=lambda: now[0])
 
-    with patch.object(batch_events, "feature_enabled_or_false", return_value=True) as flag:
+    with patch.object(batch_stream, "feature_enabled_or_false", return_value=True) as flag:
         results = [publisher.is_enabled() for _ in range(1000)]
         assert flag.call_count == 1
         flag.return_value = False
@@ -251,9 +251,9 @@ def test_flag_is_evaluated_once_per_cache_window() -> None:
 
 
 def test_flag_evaluation_error_reads_as_off() -> None:
-    publisher = BatchEventPublisher()
+    publisher = BatchStreamPublisher()
 
-    with patch.object(batch_events, "feature_enabled_or_false", side_effect=RuntimeError("flags down")):
+    with patch.object(batch_stream, "feature_enabled_or_false", side_effect=RuntimeError("flags down")):
         assert publisher.is_enabled() is False
 
 
@@ -265,40 +265,40 @@ def test_flag_evaluation_error_reads_as_off() -> None:
         redis.exceptions.ResponseError("OOM command not allowed"),
     ],
 )
-def test_redis_error_drops_the_events_and_the_sender_recovers(publisher, flag_on, stream, error: Exception) -> None:
+def test_redis_error_drops_the_entries_and_the_sender_recovers(publisher, flag_on, stream, error: Exception) -> None:
     dropped_before = _outcome_count("dropped_redis_error")
 
-    with patch.object(batch_events, "get_client", return_value=_FailingClient(error)):
-        publish_batch_events(_conn(), lambda: [_event(batch_id="lost-1"), _event(batch_id="lost-2")])
+    with patch.object(batch_stream, "get_client", return_value=_FailingClient(error)):
+        publish_to_batch_stream(_conn(), lambda: [_entry(batch_id="lost-1"), _entry(batch_id="lost-2")])
         assert publisher.flush(5)
 
-    publish_batch_events(_conn(), lambda: [_event(batch_id="after-recovery")])
+    publish_to_batch_stream(_conn(), lambda: [_entry(batch_id="after-recovery")])
 
     assert _outcome_count("dropped_redis_error") - dropped_before == 2
     assert [entry["batch_id"] for entry in _entries(publisher, stream)] == ["after-recovery"]
 
 
-def test_failing_event_builder_does_not_raise(publisher, flag_on, stream) -> None:
-    def build() -> list[BatchEvent]:
+def test_failing_entry_builder_does_not_raise(publisher, flag_on, stream) -> None:
+    def build() -> list[BatchStreamEntry]:
         raise ValueError("bad row")
 
-    publish_batch_events(_conn(), build)
+    publish_to_batch_stream(_conn(), build)
 
     assert _entries(publisher, stream) == []
 
 
-def test_full_buffer_drops_new_events_without_blocking(flag_on, stream) -> None:
-    publisher = BatchEventPublisher(buffer_max_events=2)
+def test_full_buffer_drops_new_entries_without_blocking(flag_on, stream) -> None:
+    publisher = BatchStreamPublisher(buffer_max_entries=2)
     gated = _GatedClient(_real_client())
     dropped_before = _outcome_count("dropped_buffer_full")
 
     with (
-        patch.object(batch_events, "_publisher", publisher),
-        patch.object(batch_events, "get_client", return_value=gated),
+        patch.object(batch_stream, "_publisher", publisher),
+        patch.object(batch_stream, "get_client", return_value=gated),
     ):
-        publish_batch_events(_conn(), lambda: [_event(batch_id="in-flight")])
+        publish_to_batch_stream(_conn(), lambda: [_entry(batch_id="in-flight")])
         assert gated.entered.wait(5)
-        publish_batch_events(_conn(), lambda: [_event(batch_id=f"queued-{n}") for n in range(5)])
+        publish_to_batch_stream(_conn(), lambda: [_entry(batch_id=f"queued-{n}") for n in range(5)])
         gated.release.set()
         entries = _entries(publisher, stream)
 

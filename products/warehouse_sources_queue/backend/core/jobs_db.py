@@ -30,16 +30,16 @@ from psycopg.rows import dict_row
 
 from posthog.dataclasses import frozen
 
-from products.warehouse_sources_queue.backend.core.batch_events import (
+from products.warehouse_sources_queue.backend.core.batch_stream import (
     ERROR_CLASS_JOB_FAILED,
     ERROR_CLASS_RUN_FAILED,
     ERROR_CLASS_SHUTDOWN,
     ERROR_CLASS_SUPERSEDED,
-    EVENT_RETURNING_COLUMNS,
-    BatchEvent,
+    STREAM_RETURNING_COLUMNS,
+    BatchStreamEntry,
+    entries_from_rows,
     error_class_from_response,
-    events_from_rows,
-    publish_batch_events,
+    publish_to_batch_stream,
 )
 
 BATCH_TABLE = "sourcebatch"
@@ -48,7 +48,7 @@ LEASE_TABLE = "sourcegrouplease"
 
 # Append to an `INSERT INTO {BATCH_TABLE} AS b ...` so that the writer can pass the cursor
 # to BatchQueue.publish_inserted_batches.
-INSERTED_BATCH_RETURNING_SQL = f"RETURNING {EVENT_RETURNING_COLUMNS}"
+INSERTED_BATCH_RETURNING_SQL = f"RETURNING {STREAM_RETURNING_COLUMNS}"
 
 # Lock order for `sourcegrouplease`: a statement that locks more than one lease row
 # must take those locks in ascending (team_id, schema_id).
@@ -273,7 +273,7 @@ def build_status_dual_write_sql(*, with_batch_created_at: bool) -> str:
     ``state_changed_at`` check makes cross-connection races converge to the status
     row with the greatest ``created_at`` — the same answer the latest-status
     lateral gives. It returns the updated batch row, so a heartbeat re-insert
-    returns nothing and publishes no batch event.
+    returns nothing and publishes no stream entry.
     """
     created_at_predicate = (
         "b.created_at = %(batch_created_at)s"
@@ -296,7 +296,7 @@ def build_status_dual_write_sql(*, with_batch_created_at: bool) -> str:
           AND ((b.latest_state, b.latest_attempt) IS DISTINCT FROM (ins.job_state, ins.attempt)
                OR b.state_changed_at IS NULL)
           AND (b.state_changed_at IS NULL OR b.state_changed_at <= ins.created_at)
-        RETURNING {EVENT_RETURNING_COLUMNS}
+        RETURNING {STREAM_RETURNING_COLUMNS}
     """
 
 
@@ -311,7 +311,7 @@ def build_status_dual_write_unless_failed_sql(
     count (0 = refused), then the updated batch columns, NULL when the column UPDATE
     changed nothing. The UPDATE is a designed no-op for heartbeat re-inserts, so its
     rowcount can't be the refusal signal, but it is the state-change signal for the
-    batch event.
+    stream entry.
 
     ``with_expected_state_changed_at`` arms a compare-and-swap on the caller's
     observed ``state_changed_at`` — the recovery sweep's fence against a live owner
@@ -360,7 +360,7 @@ def build_status_dual_write_unless_failed_sql(
               AND ((b.latest_state, b.latest_attempt) IS DISTINCT FROM (ins.job_state, ins.attempt)
                    OR b.state_changed_at IS NULL)
               AND (b.state_changed_at IS NULL OR b.state_changed_at <= ins.created_at)
-            RETURNING {EVENT_RETURNING_COLUMNS}
+            RETURNING {STREAM_RETURNING_COLUMNS}
         )
         SELECT (SELECT count(*) FROM ins) AS inserted, upd.*
         FROM (SELECT 1) AS one
@@ -399,7 +399,7 @@ def _bulk_fail_dual_write_sql(where_sql: str) -> str:
         WHERE b.id = t.id
           AND b.created_at = t.created_at
           AND (b.state_changed_at IS NULL OR b.state_changed_at <= ins.created_at)
-        RETURNING {EVENT_RETURNING_COLUMNS}
+        RETURNING {STREAM_RETURNING_COLUMNS}
     """
 
 
@@ -1306,8 +1306,8 @@ class PendingBatch:
         }
 
 
-def _claimed_event(batch: PendingBatch) -> BatchEvent:
-    return BatchEvent(
+def _claimed_entry(batch: PendingBatch) -> BatchStreamEntry:
+    return BatchStreamEntry(
         batch_id=str(batch.id),
         created_at=batch.created_at,
         team_id=batch.team_id,
@@ -1716,17 +1716,17 @@ class BatchQueue:
             },
         )
         rows = await cursor.fetchall()
-        publish_batch_events(conn, lambda: events_from_rows(rows, error_class=None))
+        publish_to_batch_stream(conn, lambda: entries_from_rows(rows, error_class=None))
         batch_id: str = str(rows[0][0])
         return batch_id
 
     @staticmethod
     def publish_inserted_batches(conn: psycopg.Connection[Any], cursor: psycopg.Cursor[Any]) -> None:
-        """Publish 'pending' events for the rows of an INSERT that ends with ``INSERTED_BATCH_RETURNING_SQL``.
+        """Publish 'pending' stream entries for the rows of an INSERT that ends with ``INSERTED_BATCH_RETURNING_SQL``.
 
         The cursor is read only when publishing is on, so a disabled publisher adds no work to the insert.
         """
-        publish_batch_events(conn, lambda: events_from_rows(cursor.fetchall(), error_class=None))
+        publish_to_batch_stream(conn, lambda: entries_from_rows(cursor.fetchall(), error_class=None))
 
     # -- reads (consumer side) -------------------------------------------------
 
@@ -1928,7 +1928,7 @@ class BatchQueue:
             wrapped = row.pop("window_wrapped")
         batches = [PendingBatch(**row) for row in rows if row["id"] is not None]
         if batches:
-            publish_batch_events(conn, lambda: [_claimed_event(batch) for batch in batches])
+            publish_to_batch_stream(conn, lambda: [_claimed_entry(batch) for batch in batches])
         return _ClaimedWindow(
             batches=batches,
             next_team_cursor=next_team_cursor,
@@ -1981,8 +1981,8 @@ class BatchQueue:
         )
         changed = await cursor.fetchall()
         if changed:
-            publish_batch_events(
-                conn, lambda: events_from_rows(changed, error_class=error_class_from_response(error_response))
+            publish_to_batch_stream(
+                conn, lambda: entries_from_rows(changed, error_class=error_class_from_response(error_response))
             )
 
     @staticmethod
@@ -2026,8 +2026,8 @@ class BatchQueue:
         row = await cursor.fetchone()
         if row is not None and row[1] is not None:
             changed = row[1:]
-            publish_batch_events(
-                conn, lambda: events_from_rows([changed], error_class=error_class_from_response(error_response))
+            publish_to_batch_stream(
+                conn, lambda: entries_from_rows([changed], error_class=error_class_from_response(error_response))
             )
         return bool(row and row[0])
 
@@ -2416,7 +2416,7 @@ class BatchQueue:
         )
         marked = await cursor.fetchall()
         if marked:
-            publish_batch_events(conn, lambda: events_from_rows(marked, error_class=ERROR_CLASS_SHUTDOWN))
+            publish_to_batch_stream(conn, lambda: entries_from_rows(marked, error_class=ERROR_CLASS_SHUTDOWN))
         return len(marked)
 
     @staticmethod
@@ -2454,7 +2454,7 @@ class BatchQueue:
         )
         failed = await cursor.fetchall()
         if failed:
-            publish_batch_events(conn, lambda: events_from_rows(failed, error_class=ERROR_CLASS_RUN_FAILED))
+            publish_to_batch_stream(conn, lambda: entries_from_rows(failed, error_class=ERROR_CLASS_RUN_FAILED))
         return len(failed)
 
     @staticmethod
@@ -2474,7 +2474,7 @@ class BatchQueue:
         )
         failed = cursor.fetchall()
         if failed:
-            publish_batch_events(conn, lambda: events_from_rows(failed, error_class=ERROR_CLASS_RUN_FAILED))
+            publish_to_batch_stream(conn, lambda: entries_from_rows(failed, error_class=ERROR_CLASS_RUN_FAILED))
         return len(failed)
 
     @staticmethod
@@ -2499,7 +2499,7 @@ class BatchQueue:
         )
         failed = cursor.fetchall()
         if failed:
-            publish_batch_events(conn, lambda: events_from_rows(failed, error_class=ERROR_CLASS_JOB_FAILED))
+            publish_to_batch_stream(conn, lambda: entries_from_rows(failed, error_class=ERROR_CLASS_JOB_FAILED))
         return len(failed)
 
     @staticmethod
@@ -2566,7 +2566,7 @@ class BatchQueue:
         )
         superseded = cursor.fetchall()
         if superseded:
-            publish_batch_events(conn, lambda: events_from_rows(superseded, error_class=ERROR_CLASS_SUPERSEDED))
+            publish_to_batch_stream(conn, lambda: entries_from_rows(superseded, error_class=ERROR_CLASS_SUPERSEDED))
         return len(superseded)
 
     @staticmethod

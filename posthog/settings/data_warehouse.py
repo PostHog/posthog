@@ -268,21 +268,21 @@ DATA_WAREHOUSE_REDIS_HOST: str | None = os.getenv(
 DATA_WAREHOUSE_REDIS_PORT: str | None = os.getenv("DATA_WAREHOUSE_REDIS_PORT", os.getenv("POSTHOG_REDIS_PORT", "6379"))
 
 # The Redis Stream of queue batch state changes that the warehouse sources admin app reads
-# (products/warehouse_sources_queue/backend/core/batch_events.py). It reads only an explicit
+# (products/warehouse_sources_queue/backend/core/batch_stream.py). It reads only an explicit
 # DATA_WAREHOUSE_REDIS_HOST, without the POSTHOG_REDIS_HOST fallback above, because a pod that
 # has no warehouse Redis must publish nothing, not publish into the shared Redis. Empty disables it.
 _explicit_data_warehouse_redis_host = os.getenv("DATA_WAREHOUSE_REDIS_HOST")
-WAREHOUSE_SOURCES_QUEUE_EVENTS_REDIS_URL: str = os.getenv("WAREHOUSE_SOURCES_QUEUE_EVENTS_REDIS_URL") or (
+WAREHOUSE_SOURCES_QUEUE_STREAM_REDIS_URL: str = os.getenv("WAREHOUSE_SOURCES_QUEUE_STREAM_REDIS_URL") or (
     f"redis://{_explicit_data_warehouse_redis_host}:{os.getenv('DATA_WAREHOUSE_REDIS_PORT', '6379')}/"
     if _explicit_data_warehouse_redis_host
     else ("redis://localhost:6379/" if DEBUG or TEST else "")
 )
-WAREHOUSE_SOURCES_QUEUE_EVENTS_STREAM: str = os.getenv(
-    "WAREHOUSE_SOURCES_QUEUE_EVENTS_STREAM", "warehouse_sources_queue:batch_events"
+WAREHOUSE_SOURCES_QUEUE_STREAM_NAME: str = os.getenv(
+    "WAREHOUSE_SOURCES_QUEUE_STREAM_NAME", "warehouse_sources_queue:batch_stream"
 )
 # Approximate cap (XADD MAXLEN ~) on stream entries, which bounds the stream's memory in Redis.
-WAREHOUSE_SOURCES_QUEUE_EVENTS_MAXLEN: int = get_from_env(
-    "WAREHOUSE_SOURCES_QUEUE_EVENTS_MAXLEN", 100_000, type_cast=int
+WAREHOUSE_SOURCES_QUEUE_STREAM_MAXLEN: int = get_from_env(
+    "WAREHOUSE_SOURCES_QUEUE_STREAM_MAXLEN", 100_000, type_cast=int
 )
 
 CLICKHOUSE_HOGQL_RDSPROXY_READ_HOST: str | None = os.getenv("CLICKHOUSE_HOGQL_RDSPROXY_READ_HOST")

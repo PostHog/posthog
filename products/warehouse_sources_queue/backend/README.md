@@ -176,14 +176,14 @@ For ad-hoc inspection (state summaries, active runs, leases, force-release), use
 
 ## Batch state stream
 
-`core/batch_events.py` publishes one entry per batch state change to a Redis Stream, so a live view can show batches that start and finish between two database polls.
-The feature flag `warehouse-sources-queue-batch-events` turns it on. The flag is evaluated locally and cached for 30 seconds, so a write never waits for the flags service.
+`core/batch_stream.py` publishes one entry per batch state change to a Redis Stream, so a live view can show batches that start and finish between two database polls.
+The feature flag `warehouse-sources-queue-batch-stream` turns it on. The flag is evaluated locally and cached for 30 seconds, so a write never waits for the flags service.
 
-- Redis: the warehouse Redis that `DATA_WAREHOUSE_REDIS_HOST` names, or `WAREHOUSE_SOURCES_QUEUE_EVENTS_REDIS_URL`. A pod without either publishes nothing.
-- Stream: `WAREHOUSE_SOURCES_QUEUE_EVENTS_STREAM`, default `warehouse_sources_queue:batch_events`, trimmed with `MAXLEN ~ WAREHOUSE_SOURCES_QUEUE_EVENTS_MAXLEN` (default 100000).
+- Redis: the warehouse Redis that `DATA_WAREHOUSE_REDIS_HOST` names, or `WAREHOUSE_SOURCES_QUEUE_STREAM_REDIS_URL`. A pod without either publishes nothing.
+- Stream: `WAREHOUSE_SOURCES_QUEUE_STREAM_NAME`, default `warehouse_sources_queue:batch_stream`, trimmed with `MAXLEN ~ WAREHOUSE_SOURCES_QUEUE_STREAM_MAXLEN` (default 100000).
 - Transitions: insert (`pending`), claim (`claimed`), status writes that change `latest_state` or `latest_attempt`, the bulk fail paths (`failed`), and shutdown markers (`executing` with `error_class` `shutdown`). Heartbeats publish nothing.
 - Entries leave the process only after the write commits. A write inside a caller's transaction publishes nothing.
-- The stream is lossy by design. A full in-process buffer, a Redis error, or a process exit drops entries, and `warehouse_pg_queue_batch_events_total{outcome}` counts them. Read counts from the database, not from the stream.
+- The stream is lossy by design. A full in-process buffer, a Redis error, or a process exit drops entries, and `warehouse_pg_queue_batch_stream_entries_total{outcome}` counts them. Read counts from the database, not from the stream.
 - `error_class` is a short class name. The raw `error_response` never leaves the process, because it can hold customer data.
 
 ## Things to look out for
