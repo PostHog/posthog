@@ -1,5 +1,6 @@
 import { MOCK_DEFAULT_ORGANIZATION, MOCK_DEFAULT_USER } from 'lib/api.mock'
 
+import { waitFor } from '@testing-library/react'
 import { expectLogic } from 'kea-test-utils'
 import posthog from 'posthog-js'
 
@@ -203,13 +204,12 @@ describe('agentTranscriptSceneLogic', () => {
 
             logic = agentTranscriptSceneLogic()
             logic.mount()
-            await expectLogic(logic).toFinishAllListeners()
+            expect(logic.values.submission).toBeNull()
 
             releaseOrganization()
-            await expectLogic(organizationLogic).toDispatchActions(['loadCurrentOrganizationSuccess'])
-            await expectLogic(logic).toFinishAllListeners()
 
-            expect(logic.values).toMatchObject({ submission: NOT_STARTED, submissionLoadFailed: false })
+            await waitFor(() => expect(logic.values.submission).toEqual(NOT_STARTED))
+            expect(logic.values.submissionLoadFailed).toBe(false)
         } finally {
             window.POSTHOG_APP_CONTEXT = appContext
         }
