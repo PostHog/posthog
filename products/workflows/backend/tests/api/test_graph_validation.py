@@ -105,6 +105,14 @@ class TestValidateGraph(TestCase):
         assert validate_graph(actions, edges) == []
         assert "out of range [0, 1)" in _graph_errors(actions, [_edge("t", "w"), _edge("w", "x", "branch", index=1)])
 
+    def test_ab_test_needs_one_branch_edge_per_arm(self):
+        ab = {"id": "ab", "name": "ab", "type": "ab_test", "config": {"test_id": None}}
+        actions = [TRIGGER, ab, EXIT]
+        both_arms = [_edge("t", "ab"), _edge("ab", "x", "branch", index=0), _edge("ab", "x", "branch", index=1)]
+        assert validate_graph(actions, both_arms) == []
+        assert "add index 1" in _graph_errors(actions, both_arms[:2])
+        assert "out of range [0, 2)" in _graph_errors(actions, [*both_arms, _edge("ab", "x", "branch", index=2)])
+
     def test_unreachable_node_returns_warning_not_error(self):
         actions = [TRIGGER, _fn("a"), _fn("orphan"), EXIT]
         edges = [_edge("t", "a"), _edge("a", "x")]

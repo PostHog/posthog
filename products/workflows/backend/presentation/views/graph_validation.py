@@ -3,12 +3,14 @@ from typing import Optional
 
 from rest_framework import serializers
 
+from products.workflows.backend.facade.ab_tests import AB_TEST_ACTION_TYPE, AB_TEST_ARM_COUNT
+
 # Action types that fan out via `branch` edges, and the config array each branch `index` points into.
 # A branch edge's `index` must fall in [0, branch_count). Types not listed support no branch edges.
 # Mirrors the frontend branch-edge model (getBranchLabel / StepConditionalBranch / StepRandomCohortBranch
 # in products/workflows/frontend/Workflows/hogflows): conditional_branch has one branch per condition,
-# random_cohort_branch one per cohort, wait_until_condition exactly one (the condition-met path, index 0),
-# each alongside a single `continue` fall-through/timeout edge.
+# random_cohort_branch one per cohort, ab_test one per arm, wait_until_condition exactly one (the condition-met
+# path, index 0), each alongside a single `continue` fall-through/timeout edge.
 
 
 def _branch_slot_count(action: dict) -> int:
@@ -20,6 +22,8 @@ def _branch_slot_count(action: dict) -> int:
         return len(config.get("cohorts") or [])
     if action_type == "wait_until_condition":
         return 1
+    if action_type == AB_TEST_ACTION_TYPE:
+        return AB_TEST_ARM_COUNT
     return 0
 
 
@@ -85,6 +89,14 @@ def validate_graph(actions: list[dict], edges: list[dict], abort_action: Optiona
                 f"with index 0 (taken when the condition matches or an events entry fires). Without it the wait "
                 f"only ever advances on the max_wait_duration timeout, never on resolution."
             )
+
+    for action in actions:
+        if action.get("type") == AB_TEST_ACTION_TYPE:
+            missing = [index for index in range(AB_TEST_ARM_COUNT) if (action.get("id"), index) not in seen_branch_keys]
+            if missing:
+                errors.append(
+                    f"ab_test '{action.get('id')}' needs one 'branch' edge per arm: add index {', '.join(map(str, missing))}."
+                )
 
     if errors:
         raise serializers.ValidationError({"graph": errors})

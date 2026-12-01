@@ -64,6 +64,26 @@ tools:
             exclude:
                 - actions.*.config.inputs
                 - draft.actions.*.config.inputs
+    workflows-ab-test-create:
+        operation: hog_flows_ab_tests_create
+        enabled: true
+        scopes:
+            - hog_flow:write
+        annotations:
+            readOnly: false
+            destructive: false
+            idempotent: false
+        feature_flag: workflows-ab-tests
+        title: Create workflow A/B test
+        description: >
+            Create a draft A/B test for one ab_test step of a saved workflow. Give the step's id (the step can be added
+            before or after the test), exactly two arms in branch edge order - control first, then one challenger - with
+            weights in percent that sum to 100, and the metric that picks the winner: 'conversion' (the workflow's
+            conversion goal) or 'link_clicks'. A challenger with holdout true sends nothing and its edge goes straight
+            to an exit; it needs metric 'conversion'. Then set the returned id as the step's config.test_id with
+            workflows-patch-graph, and wire one 'branch' edge per arm: index 0 to control's path, index 1 to the
+            challenger's. The test starts when the user confirms the workflow's publish or enable; each person then
+            keeps their arm. The workflow needs an event, cohort or persons batch trigger.
     workflows-convert-to-broadcast:
         operation: hog_flows_convert_to_broadcast
         enabled: true
@@ -592,8 +612,9 @@ tools:
             nothing reaches real people until workflows-publish. The updated workflow is returned without step inputs,
             so you can confirm every step's id and type without re-fetching; read a step's inputs back with
             workflows-get. When adding or editing a conditional_branch, each condition needs a 'filters' wrapper:
-            {filters:{properties:[...]}}, not {properties:[...]} on the condition. Re-test the changed path with
-            workflows-test-run after patching.
+            {filters:{properties:[...]}}, not {properties:[...]} on the condition. An ab_test step takes config
+            {test_id} from workflows-ab-test-create and exactly two 'branch' edges, index 0 for control and index 1 for
+            the challenger. Re-test the changed path with workflows-test-run after patching.
         response:
             exclude:
                 - actions.*.config.inputs

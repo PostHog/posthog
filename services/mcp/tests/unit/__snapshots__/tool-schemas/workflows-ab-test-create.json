@@ -1,0 +1,47 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+        "action_id": {
+            "description": "Id of the ab_test step that runs this test. The step can be added before or after the test.",
+            "maxLength": 200,
+            "type": "string"
+        },
+        "arms": {
+            "description": "Exactly two arms in branch edge order: [{key: 'control', weight}, {key, weight, holdout?}].",
+            "items": {
+                "properties": {
+                    "holdout": {
+                        "default": false,
+                        "description": "Challenger only. A holdout arm sends nothing: its branch edge goes straight to an exit step. Needs metric 'conversion'.",
+                        "type": "boolean"
+                    },
+                    "key": {
+                        "description": "The arm's key: lowercase letters, digits, - and _. The first arm is always 'control'.",
+                        "pattern": "^[a-z0-9_-]{1,64}$",
+                        "type": "string"
+                    },
+                    "weight": {
+                        "description": "Percent of people this arm gets. The two weights sum to 100.",
+                        "maximum": 99,
+                        "minimum": 1,
+                        "type": "number"
+                    }
+                },
+                "required": ["key", "weight"],
+                "type": "object"
+            },
+            "type": "array"
+        },
+        "id": {
+            "description": "A UUID string identifying this hog flow.",
+            "type": "string"
+        },
+        "metric": {
+            "description": "What picks the winner: 'conversion' (the workflow's conversion goal) or 'link_clicks' (clicks on links in the arm's emails).\n\n* `conversion` - Conversion\n* `link_clicks` - Link clicks",
+            "enum": ["conversion", "link_clicks"],
+            "type": "string"
+        }
+    },
+    "required": ["id", "action_id", "arms", "metric"],
+    "type": "object"
+}

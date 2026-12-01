@@ -161,6 +161,14 @@ from products.tasks.backend.facade.workflow_tasks import (
     resolve_connectors,
     validate_skill_names,
 )
+from products.workflows.backend.facade.ab_tests import (
+    AB_TEST_ACTION_TYPE,
+    ab_test_trigger_has_person,
+    ab_tests_enabled,
+    create_ab_test,
+    refuse_ab_test_start,
+    validate_ab_test_step,
+)
 from products.workflows.backend.facade.activity import (
     bulk_delete_archived_workflows,
     log_workflow_activity,
@@ -411,6 +419,10 @@ from products.workflows.backend.facade.writes import (
 )
 from products.workflows.backend.presentation.views.graph_operations import apply_graph_operations
 from products.workflows.backend.presentation.views.graph_validation import validate_graph
+from products.workflows.backend.presentation.views.hog_flow_ab_tests import (
+    HogFlowABTestCreateSerializer,
+    HogFlowABTestSerializer,
+)
 from products.workflows.backend.presentation.views.hog_flow_batch_job import (
     BATCH_RUN_STATUS_HELP_TEXT,
     HogFlowBatchJobCancelResponseSerializer,
@@ -1964,6 +1976,11 @@ class HogFlowActionSerializer(serializers.Serializer):
             "must target at least one event or action. On resolution (a condition match or any events "
             "entry firing) it advances via the 'branch' edge with index:0; the max_wait_duration timeout "
             "falls through the 'continue' edge. "
+            "ab_test: {test_id}. Splits people between the two arms of an A/B test, and each person keeps "
+            "their arm. Create the test first with workflows-ab-test-create, naming this workflow and this "
+            "step's id, then set test_id. A new workflow, a copy included, starts with test_id null. Wire one "
+            "'branch' edge per arm: index 0 is control, index 1 the challenger. Needs an event, cohort or "
+            "persons batch trigger. "
             "exit: {reason}."
         ),
     )
@@ -2384,6 +2401,16 @@ class HogFlowActionSerializer(serializers.Serializer):
 
         if data.get("type") == SANDBOX_EMAIL_ACTION_TYPE:
             return self._validate_sandbox_email(data, strict=strict)
+
+        if data.get("type") == AB_TEST_ACTION_TYPE:
+            get_team = self.context.get("get_team")
+            validate_ab_test_step(
+                data,
+                team=get_team() if get_team is not None else None,
+                hog_flow_id=self.context.get("ab_test_hog_flow_id"),
+                live_test_id=(self.context.get("live_ab_test_ids") or {}).get(data.get("id")),
+            )
+            return data
 
         trigger_is_function = False
         if data.get("type") == "trigger":
@@ -4214,6 +4241,14 @@ class HogFlowSerializer(HogFlowMinimalSerializer):
             if isinstance(action, dict) and action.get("id") and action.get("type") == SANDBOX_EMAIL_ACTION_TYPE
         }
 
+        self.context["ab_test_hog_flow_id"] = str(instance.id) if instance else None
+        # A live step keeps its test when the flag is dialled down, so its workflow stays editable.
+        self.context["live_ab_test_ids"] = {
+            action["id"]: (action.get("config") or {}).get("test_id")
+            for action in ((instance.actions if instance and instance.status == HogFlowState.ACTIVE else None) or [])
+            if isinstance(action, dict) and action.get("id") and action.get("type") == AB_TEST_ACTION_TYPE
+        }
+
         self.context["stored_static_cohort_ids"] = static_cohort_ids(instance.actions if instance else None)
         self.context["stored_opt_out_category_ids"] = opt_out_category_ids(instance.actions if instance else None)
 
@@ -4501,13 +4536,15 @@ class HogFlowSerializer(HogFlowMinimalSerializer):
             # encrypted_inputs rather than persisting recovered secrets to the live actions blob.
             data["actions"] = actions
 
+        goes_live = False
         if status == HogFlowState.ACTIVE and not is_draft and get_team is not None:
             live_flow = instance or self.context.get("instance")
             activating = live_flow is None or live_flow.status != HogFlowState.ACTIVE
             # Internal rewrites (UTM apply, refresh command) must not fail on a sender that broke after going live,
             # and an MCP edit that stages a draft gets this check when it's published.
             user_save = getattr(self.context.get("view"), "action", None) in WORKFLOW_SAVE_ACTIONS
-            if activating or ("actions" in data and user_save and not self.context.get("stages_draft")):
+            goes_live = activating or ("actions" in data and user_save and not self.context.get("stages_draft"))
+            if goes_live:
                 _refuse_unusable_email_senders(actions, team_id=get_team().id)
 
         # The trigger is derived from the actions. We can trust the action level validation and pull it out
@@ -4517,6 +4554,25 @@ class HogFlowSerializer(HogFlowMinimalSerializer):
             raise serializers.ValidationError({"actions": "Exactly one trigger action is required"})
 
         data["trigger"] = trigger_actions[0]["config"]
+
+        if any(action.get("type") == AB_TEST_ACTION_TYPE for action in actions):
+            if _should_validate_strictly(self.context, is_draft) and not ab_test_trigger_has_person(data["trigger"]):
+                raise serializers.ValidationError(
+                    {
+                        "actions": (
+                            "An A/B test step needs a trigger whose runs always have a person: an event, a cohort, "
+                            "or a batch of persons."
+                        )
+                    }
+                )
+            if goes_live and get_team is not None:
+                live_flow = instance or self.context.get("instance")
+                refuse_ab_test_start(
+                    actions,
+                    data.get("edges", live_flow.edges if live_flow else []),
+                    data.get("conversion", live_flow.conversion if live_flow else None),
+                    get_team(),
+                )
 
         # Store the exit condition that actually runs rather than reject one that never fires. The builder
         # shows the exit options only for event triggers, so a value kept from before a trigger change has
@@ -6067,6 +6123,7 @@ class HogFlowViewSet(
         "action_email",
         "publish",
         "discard_draft",
+        "ab_tests",
         "restore_revision",
         "resume_email_sending",
         "convert_to_broadcast",
@@ -7193,6 +7250,20 @@ class HogFlowViewSet(
             context=self.get_serializer_context(),
         )
         return Response(published.data)
+
+    @extend_schema(request=HogFlowABTestCreateSerializer, responses={201: HogFlowABTestSerializer})
+    @action(detail=True, methods=["POST"], url_path="ab_tests")
+    def ab_tests(self, request: Request, *args, **kwargs):
+        """Create a draft A/B test for one ab_test step of this workflow."""
+        workflow_ref = self._workflow_ref()
+        if not ab_tests_enabled(self.team):
+            raise exceptions.PermissionDenied("A/B tests aren't available for this project.")
+        serializer = HogFlowABTestCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        test = create_ab_test(
+            team=self.team, user_id=self._actor_id(), hog_flow_id=str(workflow_ref.id), **serializer.validated_data
+        )
+        return Response(HogFlowABTestSerializer(test).data, status=status.HTTP_201_CREATED)
 
     @extend_schema(request=None, responses={200: HogFlowSerializer})
     @action(detail=True, methods=["POST"])
