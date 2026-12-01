@@ -2074,8 +2074,8 @@ tools:
             any scout that reads Slack channel tables. It checks that you may view the Slack source and its tables,
             records the source as the scout's owner, lists the channel tables in the scout text, and adds a pre-check
             that skips a scheduled run when no channel has a new message. Pass drafted `instructions` to set what the
-            scout looks for and when it files a report; omit them for the default focus on problems and requests.
-            The scout text always keeps the rule against copying Slack user ids, names, or emails into a report.
+            scout looks for and when it files a report; omit them for the default focus on problems and requests. The
+            scout text always keeps the rule against copying Slack user ids, names, or emails into a report.
         feature_flag: inbox-slack-channel-scouts
     scout-trial-archive:
         operation: signals_scout_config_trial_comparison_archive
