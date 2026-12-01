@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import base64
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any
@@ -53,6 +54,7 @@ class _FakeSandbox:
         self.command: str | None = None
         self.timeout_seconds: int | None = None
         self.written_files: dict[str, bytes] = {}
+        self.staged_script = bytearray()
 
     def execute(self, command: str, timeout_seconds: int | None = None) -> _FakeExecutionResult:
         self.command = command
@@ -68,6 +70,9 @@ class _FakeSandbox:
 
     def execute_bounded(self, command: str, *, timeout_seconds: int, max_output_bytes: int) -> _FakeExecutionResult:
         assert len(command.encode()) < 128 * 1024
+        if max_output_bytes == 0:
+            self.staged_script.extend(base64.b64decode(command.splitlines()[1], validate=True))
+            return _FakeExecutionResult(stdout="")
         return self.execute(command, timeout_seconds)
 
     def write_file(self, path: str, content: bytes, timeout_seconds: int | None = None) -> _FakeExecutionResult:
@@ -374,9 +379,8 @@ class TestKernelRuntimeService(BaseTest):
         assert execution_result.variables == {"answer": {"status": "ok", "type": "int"}}
         assert handle.execution_count == 3
         if private:
-            [(path, script)] = sandbox.written_files.items()
-            assert sandbox.command and path in sandbox.command
-            assert len(script) > 200_000
+            assert len(sandbox.staged_script) > 200_000
+            assert not sandbox.written_files
 
     def test_execute_in_sandbox_handles_notebook_bridge_messages(self) -> None:
         service = KernelRuntimeService(execution_timeout=5)

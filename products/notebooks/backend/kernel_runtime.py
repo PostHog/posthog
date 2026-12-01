@@ -8,6 +8,8 @@ import signal
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from math import ceil
+from time import monotonic
 from typing import Any
 from uuid import uuid4
 
@@ -28,6 +30,7 @@ from products.notebooks.backend.compute_pricing import get_default_compute_prese
 from products.notebooks.backend.kernel_sandbox_usage import record_sandbox_ended, record_sandbox_started
 from products.notebooks.backend.models import KernelRuntime, Notebook
 from products.tasks.backend.facade.sandbox import (
+    ExecutionResult,
     SandboxBase,
     SandboxClass,
     SandboxConfig,
@@ -50,6 +53,32 @@ NOTEBOOK_KERNEL_MAX_RUNNING_PER_TEAM = 20
 APP_VIEWER_KERNEL_PREFIX = "_"
 APP_VIEWER_MAX_OUTPUT_BYTES = 512 * 1024
 MAX_INLINE_KERNEL_COMMAND_BYTES = 64 * 1024
+
+
+def _execute_private_kernel_command(sandbox: SandboxBase, command: str, timeout_seconds: int) -> ExecutionResult:
+    deadline = monotonic() + timeout_seconds
+
+    def remaining_seconds() -> int:
+        remaining = ceil(deadline - monotonic())
+        if remaining <= 0:
+            raise TimeoutError("The calculation timed out.")
+        return remaining
+
+    script = command.encode()
+    if len(script) > MAX_INLINE_KERNEL_COMMAND_BYTES:
+        path = f"/tmp/notebook-app-command-{uuid4().hex}.sh"
+        chunk_size = MAX_INLINE_KERNEL_COMMAND_BYTES // 2
+        for offset in range(0, len(script), chunk_size):
+            chunk = base64.b64encode(script[offset : offset + chunk_size]).decode("ascii")
+            upload = f"umask 077 && base64 -d >> {path} <<'NOTEBOOK_CHUNK'\n{chunk}\nNOTEBOOK_CHUNK"
+            result = sandbox.execute_bounded(upload, timeout_seconds=remaining_seconds(), max_output_bytes=0)
+            if result.exit_code != 0:
+                raise RuntimeError("Could not send the calculation to the sandbox.")
+        command = f"exec 3<{path} && unlink {path} && exec bash <&3"
+    # A streamed cell emits both the display events and their JSON-escaped result envelope.
+    return sandbox.execute_bounded(
+        command, timeout_seconds=remaining_seconds(), max_output_bytes=8 * APP_VIEWER_MAX_OUTPUT_BYTES
+    )
 
 
 class KernelSandboxLimitExceeded(RuntimeError):
@@ -1375,16 +1404,7 @@ class KernelRuntimeService:
         started_at = timezone.now()
         payload_out: dict[str, Any] | None = None
         if private:
-            # A streamed cell emits both the display events and their JSON-escaped result envelope.
-            if len(command.encode()) > MAX_INLINE_KERNEL_COMMAND_BYTES:
-                path = f"/tmp/notebook-app-command-{uuid4().hex}.sh"
-                uploaded = sandbox.write_file(path, command.encode(), timeout_seconds=timeout_seconds)
-                if uploaded.exit_code != 0:
-                    raise RuntimeError("Could not send the calculation to the sandbox.")
-                command = f"exec 3<{path} && unlink {path} && exec bash <&3"
-            result = sandbox.execute_bounded(
-                command, timeout_seconds=timeout_seconds, max_output_bytes=8 * APP_VIEWER_MAX_OUTPUT_BYTES
-            )
+            result = _execute_private_kernel_command(sandbox, command, timeout_seconds)
         else:
             stream = sandbox.execute_stream(command, timeout_seconds=timeout_seconds)
             marker = self._notebook_bridge_marker(handle)
