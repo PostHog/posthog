@@ -189,10 +189,9 @@ def change_window(
 ) -> ChangeWindow:
     """The range one check reads.
 
-    It starts where the previous reading check's window ended, a settle margin before that check's due
-    time. A check that runs late reads everything since then, so a missed tick loses no change. Two
-    kinds of earlier check read nothing, so the window reaches back over them: a failed one, counted
-    by the configuration's failures, and one in quiet hours, which the platform does not schedule.
+    It starts a settle margin before the previous reading check's due time. Failed reads widen the
+    window through the configuration's failure count. Checks still run during quiet hours but consume
+    no changes, so the first unmuted check must also read those intervals, within MAX_WINDOW.
     """
     # On the minute, as every scheduled due time is: an edit moves it to an arbitrary second.
     due = (check.next_check_at or now).replace(second=0, microsecond=0)
@@ -211,8 +210,8 @@ def _evaluate(team: Team, check: PlatformAlertCheckInput, *, now: datetime, dead
     """The check's decision, or None when it must keep its due time so a later tick reads its window again."""
     quiet_hours = _quiet_hours(check)
     window = change_window(check, now, tz_name=team.timezone, quiet_hours=quiet_hours)
-    # The platform schedules no check in quiet hours, so one here came from an edit. It reads nothing,
-    # and the first check after them reads its changes.
+    # Quiet-hours checks consume no changes. The first unmuted check reads back over them so those
+    # notifications are not lost.
     muted = bool(quiet_hours) and is_utc_datetime_blocked(now, team.timezone, quiet_hours)
     try:
         config = ErrorTrackingPlatformAlertConfig.model_validate(check.source_config)
