@@ -629,6 +629,62 @@ const STEP_EXPECTATIONS: StepExpectation[] = [
         },
         runs,
     })),
+    // The merge queue stays cold, so nothing a pull request influences can change what lands.
+    ...[
+        { name: 'ready product-only PR', legacy: false, github: pullRequest(), runs: true },
+        { name: 'draft product-only PR', legacy: false, github: pullRequest({ draft: true }), runs: true },
+        { name: 'ready legacy PR', legacy: true, github: pullRequest(), runs: false },
+        { name: 'merge queue product-only PR', legacy: false, github: mergeQueue(), runs: false },
+        { name: 'hourly schedule', legacy: false, github: schedule(), runs: false },
+        { name: 'manual dispatch', legacy: false, github: workflowDispatch(), runs: false },
+    ].map(({ name, legacy, github, runs }) => ({
+        file: DEPOT_BACKEND,
+        job: 'turbo-discover',
+        step: 'hoglint-facts',
+        scenario: { name, github, steps: { changes: { filter: pathsFilter({ backend: true, legacy }) } } },
+        runs,
+    })),
+    ...[
+        { name: 'ready PR', github: pullRequest(), runs: true },
+        { name: 'draft PR', github: pullRequest({ draft: true }), runs: true },
+        { name: 'merge queue', github: mergeQueue(), runs: false },
+        { name: 'master push', github: push(), runs: false },
+        { name: 'manual dispatch on master', github: workflowDispatch(), runs: false },
+    ].map(({ name, github, runs }) => ({
+        file: DEPOT_BACKEND,
+        job: 'repo-checks',
+        step: 'hoglint-facts',
+        scenario: { name, github, steps: allFiltersChanged(workflow(DEPOT_BACKEND)) },
+        runs,
+    })),
+    ...[
+        { name: 'master push', github: push(), stubs: {}, runs: true },
+        {
+            name: 'master push, check failed',
+            github: push(),
+            stubs: { hoglint: { outcome: 'failure' as const } },
+            runs: false,
+        },
+        {
+            name: 'master push, staging failed',
+            github: push(),
+            stubs: { 'hoglint-facts-stage': { outcome: 'failure' as const } },
+            runs: false,
+        },
+        { name: 'ready PR', github: pullRequest(), stubs: {}, runs: false },
+        { name: 'merge queue', github: mergeQueue(), stubs: {}, runs: false },
+        { name: 'manual dispatch on master', github: workflowDispatch(), stubs: {}, runs: false },
+    ].map(({ name, github, stubs, runs }) => ({
+        file: DEPOT_BACKEND,
+        job: 'repo-checks',
+        step: 'hoglint-facts-upload',
+        scenario: {
+            name,
+            github,
+            steps: { ...allFiltersChanged(workflow(DEPOT_BACKEND)), 'repo-checks': stubs },
+        },
+        runs,
+    })),
     ...[
         { name: 'exact schema hit', matched: 'posthog-schema-mig-v2-exact', runs: false },
         { name: 'schema cache miss', matched: '', runs: false },
