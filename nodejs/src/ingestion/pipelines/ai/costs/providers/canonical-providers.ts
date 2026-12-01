@@ -1,5 +1,5 @@
 // Auto-generated from OpenRouter API - Do not edit manually
-// Generated at: 2026-12-01 10:05:22 UTC
+// Generated at: 2026-12-01 20:03:09 UTC
 
 export type CanonicalProvider =
     | 'default'
@@ -23,7 +23,6 @@ export type CanonicalProvider =
     | 'antdigital-fp8'
     | 'anthropic'
     | 'anthropic-fast'
-    | 'atlas-cloud-fp8'
     | 'azure'
     | 'azure-global'
     | 'azure-us'
@@ -137,7 +136,6 @@ export type CanonicalProvider =
     | 'mistral-eu'
     | 'mistral-fp8'
     | 'mistral-nvfp4-eu'
-    | 'mistral-us'
     | 'mistral-zdr'
     | 'modal'
     | 'modal-fp4'
@@ -167,7 +165,7 @@ export type CanonicalProvider =
     | 'nvidia'
     | 'nvidia-bf16'
     | 'nvidia-nvfp4'
-    | 'open-inference-fp4'
+    | 'open-inference-bf16'
     | 'openai'
     | 'openai-default'
     | 'openai-fast'
@@ -181,7 +179,6 @@ export type CanonicalProvider =
     | 'parasail-fp4'
     | 'parasail-fp8'
     | 'parasail-int4'
-    | 'pareto-alpha-us'
     | 'pareto-inference-fp8'
     | 'pareto-inference-mxfp4'
     | 'pareto-inference-nvfp4'
@@ -226,6 +223,7 @@ export type CanonicalProvider =
     | 'streamlake-fp8'
     | 'tencent-fp4'
     | 'tencent-fp8'
+    | 'tenstorrent-fast'
     | 'tenstorrent-fp8'
     | 'together'
     | 'together-fast'
