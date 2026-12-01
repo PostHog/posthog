@@ -1514,8 +1514,8 @@ class NativeAlertLifecycle:
     # Each cadence a create may choose, with the calendar unit it repeats on, since a month is not a fixed
     # number of minutes. None for a kind with one fixed cadence.
     check_intervals: Mapping[int, str | None] | None = None
-    # The most alerts of the kind a team can have, or None for no cap.
-    max_per_team: int | None = None
+    # The most alerts of the kind a team can have, a callable from the team id to that number, or None for no cap.
+    max_per_team: int | Callable[[int], int] | None = None
     # Removes the HogFunction destinations of any deleted alert the platform owns. Required when
     # `platform_destinations` is False. A kind with rows needs none: its rows go with the configuration,
     # and the platform retires the HogFunctions they link to.
