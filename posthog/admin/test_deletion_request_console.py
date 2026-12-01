@@ -103,7 +103,7 @@ class TestDeletionRequestConsole(BaseTest):
             "Duplicate as a new draft",
         ):
             assert title in content
-        assert f"/admin/console/teams/{self.team.pk}/" in content
+        assert f"/admin/console/projects/{self.team.pk}/" in content
         assert f"By {self.user.email}" in content
         assert "Show all" in content
         for panel in console.panels_for("deletion-request"):

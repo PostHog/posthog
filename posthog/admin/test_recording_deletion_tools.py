@@ -194,7 +194,7 @@ class TestRecordingDeletionTools(BaseTest):
     ) -> None:
         sync_connect.return_value.start_workflow = AsyncMock()
         store_chunks.return_value = ("deletion-inputs/run/", 1)
-        url = f"/admin/console/teams/{self.team.pk}/recordings/{operation_key}/"
+        url = f"/admin/console/projects/{self.team.pk}/recordings/{operation_key}/"
         form: dict[str, object] = {
             key: value.format(team_id=self.team.pk) for key, value in {**data, "reason": "GDPR request"}.items()
         }
@@ -213,7 +213,7 @@ class TestRecordingDeletionTools(BaseTest):
 
         assert started.status_code == 302
         assert started["Location"].startswith(
-            f"/admin/console/teams/{self.team.pk}/tools/recording-deletions/?started="
+            f"/admin/console/projects/{self.team.pk}/tools/recording-deletions/?started="
         )
         workflow, workflow_input = sync_connect.return_value.start_workflow.call_args.args
         assert workflow == expected_workflow
@@ -230,7 +230,7 @@ class TestRecordingDeletionTools(BaseTest):
     @patch("posthog.temporal.session_replay.delete_recordings.staff.sync_connect")
     def test_a_real_run_after_a_dry_run_from_the_same_form_is_its_own_workflow(self, sync_connect: MagicMock) -> None:
         start_workflow = sync_connect.return_value.start_workflow = AsyncMock()
-        url = f"/admin/console/teams/{self.team.pk}/recordings/delete-by-person/"
+        url = f"/admin/console/projects/{self.team.pk}/recordings/delete-by-person/"
         nonce = "0b6c3c5e-6f5a-4a4e-9a51-3c3b2f1c9d10"
 
         def run(data: dict[str, str]) -> Any:
@@ -260,7 +260,7 @@ class TestRecordingDeletionTools(BaseTest):
             side_effect=WorkflowAlreadyStartedError("delete-recordings", "delete-recordings-with-session-ids")
         )
         store_chunks.return_value = ("deletion-inputs/attempt/", 1)
-        url = f"/admin/console/teams/{self.team.pk}/recordings/delete-by-session-ids/"
+        url = f"/admin/console/projects/{self.team.pk}/recordings/delete-by-session-ids/"
         form = {
             "dry_run": "on",
             "reason": "GDPR request",
@@ -276,7 +276,7 @@ class TestRecordingDeletionTools(BaseTest):
     @patch("posthog.temporal.session_replay.delete_recordings.staff.sync_connect")
     def test_a_confirm_whose_cached_upload_expired_starts_nothing(self, sync_connect: MagicMock) -> None:
         sync_connect.return_value.start_workflow = AsyncMock()
-        url = f"/admin/console/teams/{self.team.pk}/recordings/delete-by-session-ids/"
+        url = f"/admin/console/projects/{self.team.pk}/recordings/delete-by-session-ids/"
         preview = self.client.post(
             url,
             {
@@ -308,7 +308,7 @@ class TestRecordingDeletionTools(BaseTest):
 
         with time_machine.travel(now, tick=False):
             live = self.client.get(
-                f"/admin/console/teams/{self.team.pk}/tools/recording-deletions/live/runs/",
+                f"/admin/console/projects/{self.team.pk}/tools/recording-deletions/live/runs/",
                 {
                     "started": workflow_id,
                     "started_at": str(int(now.timestamp()) - seconds_ago),
@@ -351,7 +351,7 @@ class TestRecordingDeletionTools(BaseTest):
             },
             None,
         )
-        tool_url = f"/admin/console/teams/{self.team.pk}/tools/recording-deletions/"
+        tool_url = f"/admin/console/projects/{self.team.pk}/tools/recording-deletions/"
         html_url = f"{tool_url}download/certificate-html/?certificate={workflow_id}"
         json_url = f"{tool_url}download/certificate/?certificate={workflow_id}"
 
