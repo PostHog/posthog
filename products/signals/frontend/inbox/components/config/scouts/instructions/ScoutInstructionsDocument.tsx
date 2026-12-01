@@ -7,7 +7,6 @@ import { InstructionsHeading } from './scoutInstructionsOutline'
 import { ScoutInstructionsRail } from './ScoutInstructionsRail'
 import { useActiveHeadingSlug } from './useActiveHeadingSlug'
 
-/** One file of the skill in the reader, with the rail that navigates it. The rail sits above the reader in a narrow pane. */
 export function ScoutInstructionsDocument({
     files,
     selectedPath,

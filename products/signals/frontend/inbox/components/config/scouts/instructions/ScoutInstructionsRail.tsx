@@ -9,7 +9,6 @@ import { InstructionsHeading } from './scoutInstructionsOutline'
 
 const INDENT_BY_DEPTH = ['', 'pl-3', 'pl-6', 'pl-9']
 
-/** The wide-pane rail beside the reader: the selected file's headings, then every file of the skill. */
 export function ScoutInstructionsRail({
     files,
     selectedPath,

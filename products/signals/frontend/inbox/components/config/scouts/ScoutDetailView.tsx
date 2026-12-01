@@ -1,10 +1,11 @@
 import { useActions, useValues } from 'kea'
-import { useEffect, useRef } from 'react'
+import { Suspense, useEffect, useRef } from 'react'
 
 import { IconArrowLeft } from '@posthog/icons'
 import { LemonButton, LemonSkeleton, LemonTabs } from '@posthog/lemon-ui'
 
 import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
+import { lazyWithRetry } from 'lib/utils/retryImport'
 import { teamLogic } from 'scenes/teamLogic'
 import { urls } from 'scenes/urls'
 
@@ -18,7 +19,6 @@ import { scoutFleetLogic } from '../../../logics/scoutFleetLogic'
 import { scoutNotesLogic } from '../../../logics/scoutNotesLogic'
 import { entriesForSkill, scratchpadLogic } from '../../../logics/scratchpadLogic'
 import { scoutDisplayName } from '../../../utils/scoutRunsWindow'
-import { ScoutInstructionsPanel } from './instructions/ScoutInstructionsPanel'
 import { QuillScoutDetailSummary } from './QuillScoutDetailSummary'
 import { ScoutAskAiComposer } from './ScoutAskAiComposer'
 import { ScoutAttentionBanner, ScoutDetailHeader } from './ScoutDetailHeader'
@@ -30,6 +30,11 @@ import { ScoutNotesPanel } from './ScoutNotesPanel'
 import { ScoutReportCard } from './ScoutReportCard'
 import { ScoutRunFilterPills, ScoutRunHistorySection } from './ScoutRunHistorySection'
 import { ScoutTrials } from './trials/ScoutTrials'
+
+// The reader brings the skill logics and renderers with it, so it loads only when someone opens the tab.
+const ScoutInstructionsPanel = lazyWithRetry(() =>
+    import('./instructions/ScoutInstructionsPanel').then((module) => ({ default: module.ScoutInstructionsPanel }))
+)
 
 /**
  * One scout's page, at `/inbox/scouts/:skillName`. The header says whether the scout is worth
@@ -239,7 +244,9 @@ export function ScoutDetailView({ skillName }: { skillName: string }): JSX.Eleme
                 ) : tab === 'signals' ? (
                     <ScoutSignalsPanel skillName={skillName} />
                 ) : tab === 'instructions' ? (
-                    <ScoutInstructionsPanel config={config} />
+                    <Suspense fallback={<LemonSkeleton className="h-64 w-full rounded" />}>
+                        <ScoutInstructionsPanel config={config} />
+                    </Suspense>
                 ) : tab === 'told' ? (
                     <ScoutNotesPanel skillName={skillName} />
                 ) : tab === 'learned' ? (

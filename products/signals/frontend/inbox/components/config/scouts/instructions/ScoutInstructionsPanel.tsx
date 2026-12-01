@@ -16,10 +16,7 @@ import { ScoutInstructionsFile } from './ScoutInstructionsFile'
 import { headingsFromOutline, instructionsFileKind, sortedSkillFiles } from './scoutInstructionsOutline'
 import { ScoutInstructionsVersionLine } from './ScoutInstructionsVersionLine'
 
-/**
- * The Instructions tab: a read-only reader for the skill the scout runs on, so a person can check why
- * it reported something without leaving the scout. The skill store stays the place to edit it.
- */
+/** Read-only on purpose: the skill store stays the one place to edit a scout's skill. */
 export function ScoutInstructionsPanel({ config }: { config: SignalScoutConfig }): JSX.Element {
     const { currentProjectId } = useValues(teamLogic)
     const { scoutInstructionsFile, scoutInstructionsVersion } = useValues(inboxSceneLogic)

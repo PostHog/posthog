@@ -13,7 +13,6 @@ import type { LLMSkillApi, LLMSkillVersionSummaryApi } from 'products/skills/fro
 
 import { scoutDetailActionsLogic } from '../../../../logics/scoutDetailActionsLogic'
 
-/** Which version of the skill the reader shows, who published it and when, and the ways out to the skill store. */
 export function ScoutInstructionsVersionLine({
     config,
     skill,

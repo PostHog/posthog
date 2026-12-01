@@ -5,7 +5,6 @@ import { isMarkdownFile } from 'products/skills/frontend/skillFileRendering'
 
 export interface InstructionsHeading {
     level: number
-    /** The heading as a reader sees it, without markdown syntax. */
     label: string
     /** The id `LemonMarkdown` gives the rendered heading with `generateHeadingIds`. */
     slug: string
@@ -46,7 +45,6 @@ export function headingsFromMarkdown(markdown: string): InstructionsHeading[] {
     return headings
 }
 
-/** SKILL.md leads the Files list, so the bundled files that follow it are sorted by path. */
 export function sortedSkillFiles(files: readonly LLMSkillFileManifestApi[]): LLMSkillFileManifestApi[] {
     return [...files].sort((a, b) => a.path.localeCompare(b.path))
 }

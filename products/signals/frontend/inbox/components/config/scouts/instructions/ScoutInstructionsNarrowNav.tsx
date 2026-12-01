@@ -10,7 +10,6 @@ import { InstructionsHeading } from './scoutInstructionsOutline'
 // A bundled file always has a path, so the empty string is free to stand for SKILL.md in the select.
 const SKILL_MD_VALUE = ''
 
-/** The narrow-pane stand-in for the rail: above the reader, the files are a select and the contents a menu. */
 export function ScoutInstructionsNarrowNav({
     files,
     selectedPath,

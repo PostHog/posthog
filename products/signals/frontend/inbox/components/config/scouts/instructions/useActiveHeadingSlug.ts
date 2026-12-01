@@ -15,11 +15,7 @@ function scrollParentTop(element: HTMLElement): number {
     return 0
 }
 
-/**
- * The slug of the last heading in `containerRef` that has scrolled to the top of its scroll area, so a
- * contents list can mark where the reader is. The scout page scrolls an inner pane, not the window,
- * so scroll events are listened for on the document in the capture phase, where every scroll reaches.
- */
+/** The scout page scrolls an inner pane, not the window, so this listens on the document in the capture phase. */
 export function useActiveHeadingSlug(containerRef: RefObject<HTMLElement | null>, slugs: string[]): string | null {
     const [activeSlug, setActiveSlug] = useState<string | null>(null)
 

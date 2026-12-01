@@ -11,7 +11,6 @@ import { isMarkdownFile, splitBundledFrontmatter } from 'products/skills/fronten
 import { ScoutInstructionsDocument } from './ScoutInstructionsDocument'
 import { headingsFromMarkdown } from './scoutInstructionsOutline'
 
-/** A bundled file in the reader. Its content loads when it opens, one file at a time. */
 export function ScoutInstructionsFile({
     skillName,
     teamId,
