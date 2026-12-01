@@ -47,7 +47,7 @@ export async function fetchSelfDrivingSetupNotStarted(
     return status.success ? status.data.setup_state === SETUP_NOT_STARTED : undefined
 }
 
-// Mirrors EVAL_INTERACTION_ORIGIN in products/tasks/backend/constants.py. The eval harness runs the agent as a sandboxed task, so its token and headers fail the customer-caller checks below. Any caller can send this consumer header, so it counts only together with a sandbox task token, because token introspection reports `sandbox_task_id` only for a token that the server minted for a task run.
+// Mirrors EVAL_INTERACTION_ORIGIN in products/tasks/backend/constants.py. The eval harness runs the agent as a sandboxed task, so its token and headers fail the customer-caller checks below. Any caller can send this consumer header, so it counts only together with a sandbox task token, because token introspection reports `sandbox_task_id` only for a token that the server minted for a task run. Any task run, including one a customer starts, holds such a token, so the exception applies only where the server runs in development or test, where the eval harness runs.
 const EVAL_HARNESS_CONSUMER = 'eval'
 
 // The resolver checks the caller before it builds `ResolvedState`, so this holds only the fields that the check reads.
@@ -66,7 +66,11 @@ export interface SelfDrivingGuidanceCaller extends Pick<
 > {}
 
 function isEvalHarnessRun(caller: SelfDrivingGuidanceCaller): boolean {
-    return caller.clientProfile.consumer === EVAL_HARNESS_CONSUMER && Boolean(caller.sandboxTaskId)
+    return (
+        (process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test') &&
+        caller.clientProfile.consumer === EVAL_HARNESS_CONSUMER &&
+        Boolean(caller.sandboxTaskId)
+    )
 }
 
 function isCustomerCaller(caller: SelfDrivingGuidanceCaller): boolean {
@@ -228,9 +232,6 @@ export async function selfDrivingActivationGuidance(
     productState: GuidanceProductState,
     firstSessionCall: boolean
 ): Promise<GuidanceNotice | undefined> {
-    if (process.env.NODE_ENV !== 'development' && process.env.NODE_ENV !== 'test') {
-        return undefined
-    }
     if (!isEligibleCall(state, call)) {
         return undefined
     }

@@ -25,7 +25,7 @@ MODULE = "products.warehouse_sources.sources.depot.depot"
 REPOSITORY = "example-org/example-repo"
 API_TOKEN = "depot-test-token"
 IN_FLIGHT = ["queued", "running"]
-NOW = dt.datetime.now(dt.UTC)
+NOW = dt.datetime(2026, 3, 16, 12, tzinfo=dt.UTC)
 
 
 def _iso(value: dt.datetime) -> str:
@@ -283,7 +283,7 @@ class TestDepotReconciliation:
         )
         runs = [
             _run("recent", dt.timedelta(days=2)),
-            _run("old", dt.timedelta(days=14)),
+            _run("old", dt.timedelta(days=2, hours=1)),
             _run("outside", dt.timedelta(days=40)),
         ]
         workflows = {run["runId"]: [_single_attempt_workflow(run)] for run in runs}

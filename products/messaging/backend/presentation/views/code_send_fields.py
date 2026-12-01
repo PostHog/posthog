@@ -48,7 +48,7 @@ FILE_NAME_PARAMETERS = frozenset({"name", "filename"})
 CONTROL_CHARACTERS = re.compile(r"[\x00-\x1f\x7f]")
 
 ADDRESS_FIELDS = ("cc", "bcc")
-CODE_SEND_EXTRA_FIELDS = (*ADDRESS_FIELDS, "attachments", "headers")
+CODE_SEND_EXTRA_FIELDS = (*ADDRESS_FIELDS, "attachments", "headers", "tags")
 # SES sends at most 15 headers, and PostHog adds up to 7 of its own.
 MAX_CUSTOM_HEADERS = 8
 # SES takes at most 870 characters per header value, and a non-ASCII value goes out RFC 2047 encoded at about
@@ -59,6 +59,11 @@ CUSTOM_HEADER_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,76}")
 LIST_HEADERS = frozenset({"in-reply-to", "references", "list-unsubscribe", "list-unsubscribe-post", "list-id"})
 # PostHog reads these to attribute delivery, so a caller must not set them. The CDP API checks the same rules.
 RESERVED_HEADER_PREFIXES = ("x-posthog-", "x-ses-")
+MAX_TAGS = 10
+# SES tag names and values take these characters only, and PostHog prefixes each name.
+# A name starts with a letter or digit, so a JSON parser never reads it as a special key like `__proto__`.
+TAG_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
+TAG_VALUE = re.compile(r"[A-Za-z0-9_-]{1,256}")
 
 
 def validate_pipeline_address(address: str) -> None:
@@ -273,17 +278,17 @@ class _NamedStringsField(serializers.Field):
     max_items: int
     noun: str
     code: str
+    names_ignore_case = False
 
     def entry_allowed(self, name: str, value: str) -> bool:
         raise NotImplementedError
 
+    def _names(self, data: Mapping[Any, Any]) -> set[str]:
+        return {str(name).lower() for name in data} if self.names_ignore_case else {str(name) for name in data}
+
     def to_internal_value(self, data: Any) -> dict[str, str]:
         # A form field holds a string, not an object, so it is refused instead of read as no entries.
-        if (
-            not isinstance(data, Mapping)
-            or len(data) > self.max_items
-            or len({str(name).lower() for name in data}) < len(data)
-        ):
+        if not isinstance(data, Mapping) or len(data) > self.max_items or len(self._names(data)) < len(data):
             raise serializers.ValidationError(f"PostHog can't send these {self.noun}s.", code=self.code)
         for name, value in data.items():
             if not isinstance(value, str) or not _encodes_as_utf8(value) or not self.entry_allowed(name, value):
@@ -309,6 +314,7 @@ class _NamedStringsField(serializers.Field):
 )
 class CustomHeadersField(_NamedStringsField):
     max_items, noun, code = MAX_CUSTOM_HEADERS, "header", "invalid_header"
+    names_ignore_case = True
 
     def entry_allowed(self, name: str, value: str) -> bool:
         lowered = name.lower()
@@ -324,6 +330,14 @@ class CustomHeadersField(_NamedStringsField):
             )
             and not CONTROL_CHARACTERS.search(value)
         )
+
+
+@extend_schema_field({"type": "object", "additionalProperties": {"type": "string"}, "maxProperties": MAX_TAGS})
+class EmailTagsField(_NamedStringsField):
+    max_items, noun, code = MAX_TAGS, "tag", "invalid_tag"
+
+    def entry_allowed(self, name: str, value: str) -> bool:
+        return TAG_NAME.fullmatch(name) is not None and TAG_VALUE.fullmatch(value) is not None
 
 
 @frozen
@@ -407,6 +421,10 @@ _REASONS_BY_CODE = {
         f"string value of 1 to {MAX_HEADER_VALUE_LENGTH} characters with no line breaks. Only an `X-` header takes "
         f"non-ASCII text, up to {MAX_NON_ASCII_HEADER_VALUE_BYTES} UTF-8 bytes. Send them in a JSON body.",
     ),
+    "invalid_tag": Reason(
+        why="PostHog sends each tag to its email provider, which takes only letters, numbers, `_` and `-`.",
+        fix=f"Send at most {MAX_TAGS} tags, each a name of 1 to 64 that starts with a letter or digit, and a value of 1 to 256.",
+    ),
     "template_key_only": Reason(
         why="A send with `template_id` takes its recipients and content from the template.",
         fix="Send the email's content with `template_key`, or leave this field out.",
@@ -450,7 +468,11 @@ def template_send_refusal(field: str) -> serializers.ValidationError:
     )
 
 
-_REASONS_BY_FIELD = {"attachments": _ATTACHMENT_REASON, "headers": _REASONS_BY_CODE["invalid_header"]}
+_REASONS_BY_FIELD = {
+    "attachments": _ATTACHMENT_REASON,
+    "headers": _REASONS_BY_CODE["invalid_header"],
+    "tags": _REASONS_BY_CODE["invalid_tag"],
+}
 
 # An SDK tells these refusals apart by their code. Any other refusal of these fields answers `invalid_request`.
 _OWN_CODES = frozenset(
@@ -462,6 +484,7 @@ _OWN_CODES = frozenset(
         "unsafe_content_id",
         "field_not_accepted",
         "invalid_header",
+        "invalid_tag",
     }
 )
 
