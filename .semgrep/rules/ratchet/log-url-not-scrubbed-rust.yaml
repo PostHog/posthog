@@ -28,7 +28,7 @@ rules:
           `// nosemgrep: log-url-not-scrubbed-rust` on the line before it with the reason.
 
           Existing findings are listed per file in
-          `.semgrep/rules/ratchet/log-url-not-scrubbed-rust.baseline.txt`. A pull request
+          `.semgrep/rules/ratchet/baselines/log-url-not-scrubbed-rust.txt`. A pull request
           that adds a finding fails CI, and one that removes a finding lowers that file's line.
       severity: INFO
       languages: [rust]
