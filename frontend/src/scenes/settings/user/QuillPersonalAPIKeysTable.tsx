@@ -28,6 +28,7 @@ import { PersonalAPIKeyType } from '~/types'
 
 import { openDeleteKeyDialog } from '../shared/apiKeyTableUtils'
 import { QuillAPIKeyActionsMenu } from '../shared/QuillAPIKeyActionsMenu'
+import { QuillOptionalTime } from '../shared/QuillOptionalTime'
 import { isExpired, personalAPIKeysLogic } from './personalAPIKeysLogic'
 import {
     DELETE_KEY_DESCRIPTION,
@@ -62,16 +63,6 @@ function TooltipBadge({
             <TooltipTrigger render={<Badge variant={variant} />}>{children}</TooltipTrigger>
             <TooltipContent className="max-w-80">{tooltip}</TooltipContent>
         </Tooltip>
-    )
-}
-
-function OptionalTime({ time }: { time: string | null }): JSX.Element {
-    return time ? (
-        <TZLabel time={time} />
-    ) : (
-        <Text size="xs" variant="muted" render={<span />}>
-            Never
-        </Text>
     )
 }
 
@@ -259,7 +250,7 @@ export function QuillPersonalAPIKeysTable(): JSX.Element {
                 id: 'last_used_at',
                 header: 'Last used',
                 accessorFn: (key) => (key.last_used_at ? new Date(key.last_used_at).getTime() : 0),
-                cell: ({ row }) => <OptionalTime time={row.original.last_used_at} />,
+                cell: ({ row }) => <QuillOptionalTime time={row.original.last_used_at} />,
             },
             {
                 id: 'created_at',
@@ -271,7 +262,7 @@ export function QuillPersonalAPIKeysTable(): JSX.Element {
                 id: 'last_rolled_at',
                 header: 'Last rolled',
                 enableSorting: false,
-                cell: ({ row }) => <OptionalTime time={row.original.last_rolled_at} />,
+                cell: ({ row }) => <QuillOptionalTime time={row.original.last_rolled_at} />,
             },
             {
                 id: 'actions',

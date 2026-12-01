@@ -1,11 +1,17 @@
 import { useActions, useValues } from 'kea'
 
 import { IconPlus } from '@posthog/icons'
-import { LemonBanner, LemonButton, LemonSkeleton, LemonTable, LemonTag } from '@posthog/lemon-ui'
+import { LemonBanner, LemonButton, LemonSkeleton, LemonTable, LemonTag, Tooltip } from '@posthog/lemon-ui'
 
 import { TZLabel } from 'lib/components/TZLabel'
+import { dayjs } from 'lib/dayjs'
 import { IconKey } from 'lib/lemon-ui/icons'
+import { Link } from 'lib/lemon-ui/Link'
+import { detailedTime, humanFriendlyDetailedTime } from 'lib/utils/datetime'
 import { organizationLogic } from 'scenes/organizationLogic'
+import { isExpired } from 'scenes/settings/user/personalAPIKeysLogic'
+import { EXPIRY_DATE_FORMAT, EXPIRY_TIME_FORMAT } from 'scenes/settings/user/personalAPIKeysUtils'
+import { ScopeGroupSummary } from 'scenes/settings/user/scopes/ScopeGroupSummary'
 import { TagList } from 'scenes/settings/user/TagList'
 import { urls } from 'scenes/urls'
 
@@ -28,7 +34,7 @@ export function ServiceAccountPage(props: ServiceAccountLogicProps): JSX.Element
         keysLoadFailed,
         createKeyDisabledReason,
     } = useValues(logic)
-    const { loadAccount, loadApiKeys, startKeyCreation } = useActions(logic)
+    const { loadAccount, loadApiKeys, startKeyCreation, startKeyEdit } = useActions(logic)
     const { currentOrganization } = useValues(organizationLogic)
     return (
         <SceneContent className="pb-8">
@@ -85,69 +91,148 @@ export function ServiceAccountPage(props: ServiceAccountLogicProps): JSX.Element
                                 dataSource={apiKeys}
                                 loading={apiKeysLoading}
                                 rowKey="id"
+                                rowClassName={(key) =>
+                                    !account.is_active || isExpired(key.expires_at) ? 'opacity-50' : ''
+                                }
                                 pagination={{ pageSize: 20 }}
+                                nouns={['API key', 'API keys']}
                                 emptyState="This service account has no API keys."
                                 columns={[
                                     {
-                                        title: 'Key',
+                                        title: 'Label',
                                         key: 'label',
                                         render: (_, key) => (
-                                            <div className="flex flex-col gap-1">
-                                                <strong className="break-words">{key.label}</strong>
-                                                <code>{key.mask_value}</code>
-                                                <span className="text-muted text-xs">
-                                                    Created <TZLabel time={key.created_at} />
-                                                </span>
-                                                <span className="text-muted text-xs">
-                                                    {key.expires_at ? (
-                                                        <>
-                                                            Expires <TZLabel time={key.expires_at} />
-                                                        </>
-                                                    ) : (
-                                                        'Never expires'
-                                                    )}
-                                                </span>
+                                            <div className="flex flex-col">
+                                                <Link
+                                                    subtle
+                                                    className="text-left font-semibold truncate"
+                                                    data-attr="service-account-key-edit"
+                                                    onClick={() => startKeyEdit(key)}
+                                                >
+                                                    {key.label}
+                                                </Link>
+                                                {key.description && (
+                                                    <Tooltip title={key.description}>
+                                                        <span className="text-muted text-xs truncate max-w-60">
+                                                            {key.description}
+                                                        </span>
+                                                    </Tooltip>
+                                                )}
                                             </div>
                                         ),
                                     },
                                     {
+                                        title: 'Status',
+                                        key: 'status',
+                                        render: (_, key) =>
+                                            isExpired(key.expires_at) ? (
+                                                <LemonTag type="danger">Expired</LemonTag>
+                                            ) : !account.is_active ? (
+                                                <LemonTag type="default">Disabled</LemonTag>
+                                            ) : (
+                                                <LemonTag type="success">Active</LemonTag>
+                                            ),
+                                    },
+                                    {
+                                        title: 'Secret key',
+                                        key: 'mask_value',
+                                        render: (_, key) =>
+                                            key.mask_value ? (
+                                                <span className="font-mono ph-no-capture">{key.mask_value}</span>
+                                            ) : (
+                                                <span>No preview</span>
+                                            ),
+                                    },
+                                    {
                                         title: 'Scopes',
                                         key: 'scopes',
-                                        render: (_, key) => (
-                                            <TagList
-                                                tags={[...key.scopes].sort(
-                                                    (a, b) =>
-                                                        Number(b.endsWith(':write')) - Number(a.endsWith(':write'))
-                                                )}
-                                            />
-                                        ),
+                                        render: (_, key) =>
+                                            key.scopes[0] === '*' ? (
+                                                <LemonTag type="warning">All access</LemonTag>
+                                            ) : (
+                                                <TagList
+                                                    tags={[...key.scopes].sort(
+                                                        (a, b) =>
+                                                            Number(b.endsWith(':write')) - Number(a.endsWith(':write'))
+                                                    )}
+                                                    tooltip={<ScopeGroupSummary scopes={key.scopes} />}
+                                                    onMoreClick={() => startKeyEdit(key)}
+                                                />
+                                            ),
                                     },
                                     {
                                         title: 'Project access',
                                         key: 'project_access',
                                         render: (_, key) =>
                                             key.scoped_organizations?.length &&
-                                            !key.scoped_organizations.includes(props.organizationId)
-                                                ? 'No access to this organization'
-                                                : key.scoped_teams?.length
-                                                  ? key.scoped_teams
-                                                        .map(
-                                                            (id) =>
-                                                                currentOrganization?.teams.find(
-                                                                    (team) => team.id === id
-                                                                )?.name ?? `Project ${id}`
-                                                        )
-                                                        .join(', ')
-                                                  : 'No project restrictions',
+                                            !key.scoped_organizations.includes(props.organizationId) ? (
+                                                <LemonTag type="danger">No access</LemonTag>
+                                            ) : key.scoped_teams?.length ? (
+                                                <TagList
+                                                    tags={key.scoped_teams.map(
+                                                        (id) =>
+                                                            currentOrganization?.teams.find((team) => team.id === id)
+                                                                ?.name ?? `Project ${id}`
+                                                    )}
+                                                    onMoreClick={() => startKeyEdit(key)}
+                                                />
+                                            ) : (
+                                                <LemonTag type="warning">All projects</LemonTag>
+                                            ),
+                                    },
+                                    {
+                                        title: 'Expires',
+                                        key: 'expires_at',
+                                        sorter: (a, b) => {
+                                            if (!a.expires_at || !b.expires_at) {
+                                                return Number(!a.expires_at) - Number(!b.expires_at)
+                                            }
+                                            return dayjs(a.expires_at).valueOf() - dayjs(b.expires_at).valueOf()
+                                        },
+                                        render: (_, key) =>
+                                            key.expires_at ? (
+                                                <TZLabel
+                                                    time={key.expires_at}
+                                                    formatDate={EXPIRY_DATE_FORMAT}
+                                                    formatTime={EXPIRY_TIME_FORMAT}
+                                                />
+                                            ) : (
+                                                <span className="text-secondary">Never</span>
+                                            ),
                                     },
                                     {
                                         title: 'Last used',
                                         key: 'last_used_at',
-                                        render: (_, key) =>
-                                            key.last_used_at ? <TZLabel time={key.last_used_at} /> : 'Never',
+                                        sorter: (a, b) =>
+                                            (a.last_used_at ? dayjs(a.last_used_at).valueOf() : 0) -
+                                            (b.last_used_at ? dayjs(b.last_used_at).valueOf() : 0),
+                                        render: (_, key) => (
+                                            <Tooltip title={detailedTime(key.last_used_at)}>
+                                                {humanFriendlyDetailedTime(key.last_used_at, 'MMMM DD, YYYY', 'h A')}
+                                            </Tooltip>
+                                        ),
+                                    },
+                                    {
+                                        title: 'Created',
+                                        key: 'created_at',
+                                        render: (_, key) => (
+                                            <Tooltip title={detailedTime(key.created_at)}>
+                                                {humanFriendlyDetailedTime(key.created_at)}
+                                            </Tooltip>
+                                        ),
+                                    },
+                                    {
+                                        title: 'Last rolled',
+                                        key: 'last_rolled_at',
+                                        render: (_, key) => (
+                                            <Tooltip title={detailedTime(key.last_rolled_at)}>
+                                                {humanFriendlyDetailedTime(key.last_rolled_at, 'MMMM DD, YYYY', 'h A')}
+                                            </Tooltip>
+                                        ),
                                     },
                                     {
                                         key: 'actions',
+                                        align: 'right',
                                         width: 0,
                                         render: (_, key) => <ServiceAccountKeyActions {...props} apiKey={key} />,
                                     },
