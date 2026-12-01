@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Collection
 from datetime import date, datetime, time, timedelta
 from typing import Literal, TypedDict
 from uuid import UUID
@@ -28,9 +28,6 @@ from products.warehouse_sources.backend.facade.types import (
     ExternalDataSchemaStatus,
     ExternalDataSourceAccessMethod,
 )
-
-# Resolves which of the given schemas the caller may view, through each schema's table or source.
-ReadableSchemaIds = Callable[[list[ExternalDataSchema]], set[UUID]]
 
 ReadinessState = Literal[
     "not_configured",
@@ -336,19 +333,18 @@ def _pending_since(
 
 
 def _visible_schemas(
-    team_id: int, *, readable_schema_ids: ReadableSchemaIds, source_id: str | None = None
+    team_id: int, *, readable_schema_ids: Collection[UUID], source_id: str | None = None
 ) -> list[ExternalDataSchema]:
     queryset = ExternalDataSchema.objects.filter(
         team_id=team_id,
         deleted=False,
         source__deleted=False,
         source__access_method=ExternalDataSourceAccessMethod.WAREHOUSE,
-    ).select_related("source", "table")
+        id__in=readable_schema_ids,
+    ).select_related("source")
     if source_id is not None:
         queryset = queryset.filter(source_id=source_id)
-    schemas = list(queryset)
-    readable = readable_schema_ids(schemas)
-    return [schema for schema in schemas if schema.id in readable]
+    return list(queryset)
 
 
 def _latest_sync_rows(team_id: int, schema_ids: list[UUID]) -> dict[UUID, int | None]:
@@ -388,7 +384,7 @@ def _latest_data_sync_finishes(team_id: int, schema_ids: list[UUID]) -> dict[UUI
 
 
 def _schema_table_statuses(
-    team_id: int, *, readable_schema_ids: ReadableSchemaIds, source_id: str | None = None
+    team_id: int, *, readable_schema_ids: Collection[UUID], source_id: str | None = None
 ) -> list[SourceTableStatus]:
     """Per-schema readiness, optionally scoped to one source.
 
@@ -461,7 +457,7 @@ def _schema_table_statuses(
 
 
 def get_source_schema_statuses(
-    team_id: int, source_id: str, *, readable_schema_ids: ReadableSchemaIds
+    team_id: int, source_id: str, *, readable_schema_ids: Collection[UUID]
 ) -> list[SourceTableStatus]:
     """Per-schema detail for one imported source — backs the Overview tab's drill-down modal."""
     return sort_source_tables(
@@ -574,7 +570,7 @@ def sort_source_tables(tables: list[SourceTableStatus]) -> list[SourceTableStatu
     )
 
 
-def _sources_status(team_id: int, *, readable_schema_ids: ReadableSchemaIds) -> SourcesStatus:
+def _sources_status(team_id: int, *, readable_schema_ids: Collection[UUID]) -> SourcesStatus:
     tables = _schema_table_statuses(team_id, readable_schema_ids=readable_schema_ids)
     if not tables:
         return {
@@ -604,7 +600,7 @@ def _roll_up_state(states: list[ReadinessState]) -> ReadinessState:
 
 
 def get_managed_warehouse_data_status(
-    team_id: int, *, readable_schema_ids: ReadableSchemaIds
+    team_id: int, *, readable_schema_ids: Collection[UUID]
 ) -> ManagedWarehouseDataStatus:
     # A status read degrades to None (reported not_configured) when the control plane
     # can't answer; it must never 500.
@@ -644,7 +640,7 @@ def _project_timezone(timezone_name: str | None) -> ZoneInfo:
 
 
 def get_managed_warehouse_landing_history(
-    team_id: int, *, days: int, timezone_name: str | None, readable_schema_ids: ReadableSchemaIds
+    team_id: int, *, days: int, timezone_name: str | None, readable_schema_ids: Collection[UUID]
 ) -> LandingHistory:
     """Per-day counts of finished warehouse source attempts and backfill partitions, oldest day first."""
     tz = _project_timezone(timezone_name)

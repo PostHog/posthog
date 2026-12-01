@@ -12,7 +12,6 @@ from posthog.models import Organization, Team
 from products.data_warehouse.backend.facade.contracts import LandingHistory, LandingHistoryBucket
 from products.data_warehouse.backend.logic.managed_warehouse_data_status import (
     LandingState,
-    ReadableSchemaIds,
     ReadinessState,
     SourceTableStatus,
     _rollup_sources,
@@ -43,16 +42,17 @@ Granularity = ManagedWarehouseBackfillPartition.Granularity
 LifecycleState = ManagedWarehouseBackfillPartition.LifecycleState
 
 
-def ALLOW_ALL_SCHEMAS(schemas: list[ExternalDataSchema]) -> set[UUID]:
-    return {schema.id for schema in schemas}
+def _all_schema_ids() -> set[UUID]:
+    return set(ExternalDataSchema.objects.values_list("id", flat=True))
 
 
-def _deny_objects(*denied_ids: UUID) -> ReadableSchemaIds:
+def _schema_ids_without(*denied_ids: UUID) -> set[UUID]:
     # Mirrors the view's resolver: a schema resolves through its table, or through its source before the first sync.
-    def readable(schemas: list[ExternalDataSchema]) -> set[UUID]:
-        return {schema.id for schema in schemas if (schema.table or schema.source).id not in denied_ids}
-
-    return readable
+    return {
+        schema.id
+        for schema in ExternalDataSchema.objects.select_related("source", "table")
+        if (schema.table or schema.source).id not in denied_ids
+    }
 
 
 class TestSourceTableReadiness(SimpleTestCase):
@@ -665,7 +665,7 @@ class TestGetSourceSchemaStatuses(TestCase):
         )
         schema = ExternalDataSchema.objects.create(team=team, name="charges", source=source)
 
-        [result] = get_source_schema_statuses(team.id, str(source.id), readable_schema_ids=ALLOW_ALL_SCHEMAS)
+        [result] = get_source_schema_statuses(team.id, str(source.id), readable_schema_ids=_all_schema_ids())
 
         assert result["schema_id"] == str(schema.id)
         assert result["readiness_state"] == "waiting"
@@ -686,7 +686,7 @@ class TestGetSourceSchemaStatuses(TestCase):
         _record_source_workflow(team=team, schema=schema_a)
         _record_source_workflow(team=team, schema=schema_b)
 
-        result = get_source_schema_statuses(team.id, str(source_a.id), readable_schema_ids=ALLOW_ALL_SCHEMAS)
+        result = get_source_schema_statuses(team.id, str(source_a.id), readable_schema_ids=_all_schema_ids())
 
         assert [row["schema_id"] for row in result] == [str(schema_a.id)]
 
@@ -700,7 +700,7 @@ class TestGetSourceSchemaStatuses(TestCase):
         paused_schema = ExternalDataSchema.objects.create(team=team, name="charges", source=source, should_sync=False)
         _record_source_workflow(team=team, schema=paused_schema)
 
-        [result] = get_source_schema_statuses(team.id, str(source.id), readable_schema_ids=ALLOW_ALL_SCHEMAS)
+        [result] = get_source_schema_statuses(team.id, str(source.id), readable_schema_ids=_all_schema_ids())
 
         assert result["readiness_state"] == "sync_paused"
         assert result["applied"] is True
@@ -713,7 +713,7 @@ class TestGetSourceSchemaStatuses(TestCase):
         deleted_schema = ExternalDataSchema.objects.create(team=team, name="charges", source=source, deleted=True)
         _record_source_workflow(team=team, schema=deleted_schema)
 
-        result = get_source_schema_statuses(team.id, str(source.id), readable_schema_ids=ALLOW_ALL_SCHEMAS)
+        result = get_source_schema_statuses(team.id, str(source.id), readable_schema_ids=_all_schema_ids())
 
         assert result == []
 
@@ -730,7 +730,7 @@ class TestGetSourceSchemaStatuses(TestCase):
             started_at=datetime(2026, 7, 14, 11, 59, tzinfo=UTC),
         )
 
-        [result] = get_source_schema_statuses(team.id, str(source.id), readable_schema_ids=ALLOW_ALL_SCHEMAS)
+        [result] = get_source_schema_statuses(team.id, str(source.id), readable_schema_ids=_all_schema_ids())
 
         assert result["readiness_state"] == "up_to_date"
         assert result["last_applied_at"] == applied_at
@@ -751,7 +751,7 @@ class TestGetSourceSchemaStatuses(TestCase):
             started_at=applied_at + timedelta(minutes=1),
         )
 
-        [result] = get_source_schema_statuses(team.id, str(source.id), readable_schema_ids=ALLOW_ALL_SCHEMAS)
+        [result] = get_source_schema_statuses(team.id, str(source.id), readable_schema_ids=_all_schema_ids())
 
         assert result["readiness_state"] == "needs_attention"
         assert result["workflow_status"] == ManagedWarehouseSourceJobStatus.FAILED
@@ -767,7 +767,7 @@ class TestSchemaLandingFacts(TestCase):
         )
 
     def _schema_status(self, schema: ExternalDataSchema) -> SourceTableStatus:
-        [result] = get_source_schema_statuses(self.team.id, str(self.source.id), readable_schema_ids=ALLOW_ALL_SCHEMAS)
+        [result] = get_source_schema_statuses(self.team.id, str(self.source.id), readable_schema_ids=_all_schema_ids())
         assert result["schema_id"] == str(schema.id)
         return result
 
@@ -933,7 +933,7 @@ class TestSchemaLandingFacts(TestCase):
             latest_error="login failed with not-a-real-secret at postgresql://svc:other-fake-secret@db.example.com/app",
         )
 
-        [result] = get_source_schema_statuses(self.team.id, str(source.id), readable_schema_ids=ALLOW_ALL_SCHEMAS)
+        [result] = get_source_schema_statuses(self.team.id, str(source.id), readable_schema_ids=_all_schema_ids())
 
         assert result["sync_error"] is not None
         assert "not-a-real-secret" not in result["sync_error"]
@@ -948,7 +948,7 @@ class TestSchemaLandingFacts(TestCase):
         ExternalDataSchema.objects.filter(id=denied.id).update(table=denied_table)
 
         result = get_source_schema_statuses(
-            self.team.id, str(self.source.id), readable_schema_ids=_deny_objects(denied_table.id)
+            self.team.id, str(self.source.id), readable_schema_ids=_schema_ids_without(denied_table.id)
         )
 
         assert [row["schema_id"] for row in result] == [str(readable.id)]
@@ -974,12 +974,12 @@ class TestLandingHistory(TestCase):
             team=self.team, source_id="a", connection_id="ca", source_type="Stripe", status="Running"
         )
 
-    def _history(self, days: int = 7, readable: ReadableSchemaIds = ALLOW_ALL_SCHEMAS) -> LandingHistory:
+    def _history(self, days: int = 7, readable: set[UUID] | None = None) -> LandingHistory:
         return get_managed_warehouse_landing_history(
             self.team.id,
             days=days,
             timezone_name=self.team.timezone,
-            readable_schema_ids=readable,
+            readable_schema_ids=readable if readable is not None else _all_schema_ids(),
         )
 
     def _finish_attempt(
@@ -1057,6 +1057,6 @@ class TestLandingHistory(TestCase):
         ExternalDataSchema.objects.filter(id=denied_table_schema.id).update(table=denied_table)
         self._finish_attempt(denied_table_schema, finished, ManagedWarehouseSourceJobStatus.COMPLETED)
 
-        history = self._history(readable=_deny_objects(hidden_source.id, denied_table.id))
+        history = self._history(readable=_schema_ids_without(hidden_source.id, denied_table.id))
 
         assert sum(bucket.source_succeeded for bucket in history.buckets) == 1

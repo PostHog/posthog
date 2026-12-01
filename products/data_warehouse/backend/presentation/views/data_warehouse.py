@@ -1723,7 +1723,9 @@ class DataWarehouseViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         """Get events, persons, and imported source readiness for the managed warehouse."""
         if (disabled := self._managed_warehouse_disabled_response()) is not None:
             return disabled
-        return Response(get_managed_warehouse_data_status(self.team_id, readable_schema_ids=self._readable_schema_ids))
+        return Response(
+            get_managed_warehouse_data_status(self.team_id, readable_schema_ids=self._readable_team_schema_ids())
+        )
 
     @validated_request(
         query_serializer=ManagedWarehouseSourceSchemasQuerySerializer,
@@ -1743,13 +1745,10 @@ class DataWarehouseViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         if (disabled := self._managed_warehouse_disabled_response()) is not None:
             return disabled
         source_id = str(request.validated_query_data["source_id"])
-        return Response(
-            {
-                "schemas": get_source_schema_statuses(
-                    self.team_id, source_id, readable_schema_ids=self._readable_schema_ids
-                )
-            }
+        schemas = get_source_schema_statuses(
+            self.team_id, source_id, readable_schema_ids=self._readable_team_schema_ids()
         )
+        return Response(ManagedWarehouseSourceSchemasResponseSerializer({"schemas": schemas}).data)
 
     @validated_request(
         query_serializer=ManagedWarehouseLandingHistoryQuerySerializer,
@@ -1772,7 +1771,7 @@ class DataWarehouseViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
             self.team_id,
             days=int(request.validated_query_data["days"]),
             timezone_name=self.team.timezone,
-            readable_schema_ids=self._readable_schema_ids,
+            readable_schema_ids=self._readable_team_schema_ids(),
         )
         return Response(ManagedWarehouseLandingHistoryResponseSerializer(history).data)
 

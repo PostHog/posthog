@@ -87,9 +87,9 @@ export interface warehouseQueriesLogicValues {
     expandedRowIds: number[]
     hasMoreHistory: boolean
     history: QueryHistoryResponseApi | null
+    historyExtended: boolean
     historyFailed: boolean
     historyFilterKey: string
-    historyExtended: boolean
     historyFrom: string
     historyLoading: boolean
     historyRows: QueryHistoryRowApi[]
