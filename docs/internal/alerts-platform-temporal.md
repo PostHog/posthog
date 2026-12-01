@@ -57,7 +57,7 @@ Disabling the flag stops new change-log writes; re-enabling it does not backfill
 Ingestion-reopen notifications require the lifecycle workflow to record `previous_status`; manual reactivations do not depend on that producer.
 Error tracking settings includes an **Alerts** tab behind `platform-alerts-source-error-tracking`.
 It manages platform alerts separately from the existing **Alerting** setup, which keeps its HogFunction notifications.
-The Alerts tab supports created, reopened, and assigned issue changes; spiking alerts and incident-manager destinations are not supported.
+New alerts default to all three supported triggers: issue created, reopened, and assigned. Spiking alerts and incident-manager destinations are not supported.
 The error tracking flag also opens this source's configuration and destination APIs without requiring the global `platform-alerts` flag.
 Email destinations accept up to 20 arbitrary addresses, including addresses outside the organization, in `email_addresses`.
 In-app destinations name up to 20 project members in `in_app_user_ids`; recipients must have Error tracking access when added and when delivery runs.

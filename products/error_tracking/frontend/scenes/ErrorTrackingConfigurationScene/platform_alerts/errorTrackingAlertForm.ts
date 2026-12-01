@@ -70,7 +70,7 @@ export function alertFormDefaults(alert: PlatformAlertConfigurationApi | null): 
     return {
         name: alert?.name ?? '',
         enabled: alert?.enabled ?? true,
-        triggers: alert ? alertTriggers(alert) : [ErrorTrackingPlatformAlertTriggerApi.IssueCreated],
+        triggers: alert ? alertTriggers(alert) : [...ALERT_TRIGGERS],
         properties: (filters?.properties ?? []).map((filter) =>
             ISSUE_FILTER_KEYS.includes(filter.key)
                 ? { ...filter, type: PropertyFilterType.ErrorTrackingIssue }

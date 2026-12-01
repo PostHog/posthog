@@ -78,7 +78,8 @@ describe('Error tracking alert creation', () => {
                 cooldownMinutes: 10,
                 properties: [issueFilter, ...properties],
             })
-            editor.actions.setTrigger('issue_assigned', true)
+            expect(editor.values.alertForm.triggers).toEqual(['issue_created', 'issue_reopened', 'issue_assigned'])
+            editor.actions.setTrigger('issue_reopened', false)
 
             destinations.actions.addPendingDestination({
                 type: 'webhook',
