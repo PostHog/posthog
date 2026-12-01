@@ -1317,7 +1317,7 @@ describe('EmailTrackingService', () => {
                 transactional = false,
                 snsMessageId = new UUIDT().toString(),
             }: {
-                eventType: 'Send' | 'Delivery'
+                eventType: 'Send' | 'Delivery' | 'Bounce'
                 messageTag: string
                 sesMessageId: string
                 teamId?: number
@@ -1359,6 +1359,15 @@ describe('EmailTrackingService', () => {
                                   },
                               }
                             : {}),
+                        ...(eventType === 'Bounce'
+                            ? {
+                                  bounce: {
+                                      bounceType: 'Transient',
+                                      bouncedRecipients: [{ emailAddress: 'user@example.com' }],
+                                      timestamp: '2024-01-01T00:00:01.000Z',
+                                  },
+                              }
+                            : {}),
                     }),
                 })
                 expect(response.status).toBe(200)
@@ -1371,14 +1380,15 @@ describe('EmailTrackingService', () => {
                 }
 
                 it.each([
-                    ['from an allowed SNS topic', sesTopicArn, 2],
+                    ['from an allowed SNS topic', sesTopicArn, 3],
                     ['nothing when no SNS topic is allowed', '', 0],
                 ])(
-                    'counts a second provider message of a step or a transactional send once, and only within its team, %s',
+                    'counts a second provider message of a step or a transactional send once, from its Send, Delivery or Bounce, and only within its team, %s',
                     async (_desc, allowedTopics, repeats) => {
                         startWithAllowedTopics(allowedTopics)
                         const messageTag = new UUIDT().toString()
                         const transactionalTag = new UUIDT().toString()
+                        const bouncedTag = new UUIDT().toString()
                         const destinationTag = new UUIDT().toString()
                         const before = await repeatSendsAt('repeat')
                         const transactionalSend = {
@@ -1405,6 +1415,11 @@ describe('EmailTrackingService', () => {
                         await postProviderEvent({ ...destinationSend, sesMessageId: new UUIDT().toString() })
                         await postProviderEvent({ ...destinationSend, sesMessageId: new UUIDT().toString() })
                         await postProviderEvent({ ...transactionalSend, sesMessageId: new UUIDT().toString() })
+                        await postProviderEvent({
+                            eventType: 'Send',
+                            messageTag: bouncedTag,
+                            sesMessageId: new UUIDT().toString(),
+                        })
                         await consumer.processBatch(queuedSesNotifications())
                         expect(await repeatSendsAt('repeat')).toBe(before)
 
@@ -1424,7 +1439,16 @@ describe('EmailTrackingService', () => {
                             snsMessageId: secondSendNotification,
                         })
                         await postProviderEvent({ eventType: 'Delivery', messageTag, sesMessageId: secondSend })
-                        await postProviderEvent({ ...transactionalSend, sesMessageId: new UUIDT().toString() })
+                        await postProviderEvent({
+                            ...transactionalSend,
+                            eventType: 'Delivery',
+                            sesMessageId: new UUIDT().toString(),
+                        })
+                        await postProviderEvent({
+                            eventType: 'Bounce',
+                            messageTag: bouncedTag,
+                            sesMessageId: new UUIDT().toString(),
+                        })
                         await consumer.processBatch(queuedSesNotifications())
                         expect(await repeatSendsAt('repeat')).toBe(before + repeats)
                     }
