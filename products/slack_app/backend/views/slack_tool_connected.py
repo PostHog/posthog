@@ -29,8 +29,9 @@ def slack_tool_connect(request: HttpRequest) -> HttpResponse:
 @require_GET
 @login_required
 def slack_tool_connected(request: HttpRequest) -> HttpResponse:
-    """The MCP install's OAuth flow returns here, so the Slack request that waits for the tool starts its task.
-    The signed state names the waiting workflow and the Slack thread to send the person back to."""
+    """The MCP install's OAuth flow returns here and sends the person back to the Slack thread. A mention workflow
+    from before the no-wait patch still waits for the tool, so the signal starts its task. The signed state names
+    the workflow and the Slack thread."""
     state = read_connected_state(request.GET.get("state", ""))
     if state is None:
         return HttpResponseRedirect("/")

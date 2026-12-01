@@ -33,7 +33,7 @@ export function TraceHeaderHost({
     const reviewLogic = traceReviewLogic({ traceId })
     const { reviewStatus, reviewStatusFailed } = useValues(reviewLogic)
     const { loadReviewStatus } = useActions(reviewLogic)
-    const { distributedTraceId } = useValues(traceDistributedTraceLogic({ traceId, timestampHint }))
+    const { traceLink } = useValues(traceDistributedTraceLogic({ traceId, timestampHint }))
     const openTraceDialog = useOpenTraceDialog()
 
     if (!overview) {
@@ -65,13 +65,14 @@ export function TraceHeaderHost({
                 ) : null}
             </>
         ) : null
-    const distributedTraceAction = distributedTraceId
+    const distributedTraceAction = traceLink
         ? {
-              traceId: distributedTraceId,
+              traceId: traceLink.traceId,
+              'data-attr': 'trace-view-open-distributed-trace',
               // No time hint: an AI event carries its end time and a span its start, so a window around
               // one can miss the other. The trace id alone finds the spans.
               onOpen: (event: MouseEvent) =>
-                  openTraceDialog(event, { traceId: distributedTraceId }, { entryPoint: 'ai_trace' }),
+                  openTraceDialog(event, { traceId: traceLink.traceId }, { entryPoint: 'ai_trace' }),
           }
         : undefined
     return (

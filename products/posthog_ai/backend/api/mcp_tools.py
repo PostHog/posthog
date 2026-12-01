@@ -34,7 +34,6 @@ from posthog.renderers import SafeJSONRenderer
 
 from ee.hogai.mcp_tool import MCPToolResult, mcp_tool_registry
 from ee.hogai.tool_errors import MaxToolError, MaxToolErrorType
-from ee.hogai.tools.docs_search_shadow import fetch_inkeep_with_shadow
 from ee.hogai.tools.search import docs_library_response, format_inkeep_docs_response
 
 logger = get_logger(__name__)
@@ -250,20 +249,15 @@ async def _fetch_inkeep_payload(client: AsyncOpenAI, query: str) -> dict | None:
 
 
 async def _run_docs_search(query: str, team: Team) -> str:
-    library_response = await docs_library_response(team, query, include_system_reminder=False)
+    library_response = await docs_library_response(team, query, surface="mcp", include_system_reminder=False)
     if library_response is not None:
         return library_response
     if not settings.INKEEP_API_KEY:
         raise _DocsSearchUnavailable()
     client = AsyncOpenAI(base_url="https://api.inkeep.com/v1/", api_key=settings.INKEEP_API_KEY)
-    return await _run_inkeep_docs_search(client, query, team)
+    return await _run_inkeep_docs_search(client, query)
 
 
-async def _run_inkeep_docs_search(client: AsyncOpenAI, query: str, team: Team) -> str:
-    payload = await fetch_inkeep_with_shadow(
-        team=team,
-        query=query,
-        fetch_inkeep=lambda: _fetch_inkeep_payload(client, query),
-        surface="mcp",
-    )
+async def _run_inkeep_docs_search(client: AsyncOpenAI, query: str) -> str:
+    payload = await _fetch_inkeep_payload(client, query)
     return format_inkeep_docs_response(payload, include_system_reminder=False)

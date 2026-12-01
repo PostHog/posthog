@@ -1,5 +1,5 @@
 // Auto-generated from OpenRouter API - Do not edit manually
-// Generated at: 2026-11-30 20:02:20 UTC
+// Generated at: 2026-12-01 10:05:22 UTC
 
 export type CanonicalProvider =
     | 'default'
@@ -23,6 +23,7 @@ export type CanonicalProvider =
     | 'antdigital-fp8'
     | 'anthropic'
     | 'anthropic-fast'
+    | 'atlas-cloud-fp8'
     | 'azure'
     | 'azure-global'
     | 'azure-us'
@@ -180,12 +181,14 @@ export type CanonicalProvider =
     | 'parasail-fp4'
     | 'parasail-fp8'
     | 'parasail-int4'
+    | 'pareto-alpha-us'
     | 'pareto-inference-fp8'
     | 'pareto-inference-mxfp4'
     | 'pareto-inference-nvfp4'
     | 'particle-ai-nvfp4'
     | 'particle-ai-us'
     | 'particle-ai-us-flex'
+    | 'pearl-research-fp4'
     | 'pearl-research-fp8'
     | 'perceptron'
     | 'perplexity'
@@ -204,7 +207,6 @@ export type CanonicalProvider =
     | 'reka'
     | 'reka-fp8'
     | 'relace-bf16'
-    | 'relace-fast'
     | 'relace-fp4'
     | 'relace-fp8'
     | 'respan'
@@ -238,7 +240,6 @@ export type CanonicalProvider =
     | 'venice-fp4'
     | 'venice-fp8'
     | 'venice-int4'
-    | 'venice-ultrafast'
     | 'voyageai'
     | 'wafer'
     | 'wafer-fast'
