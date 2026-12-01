@@ -3,6 +3,8 @@ import { MOCK_DEFAULT_TEAM } from 'lib/api.mock'
 import { router } from 'kea-router'
 import { expectLogic } from 'kea-test-utils'
 
+import api from 'lib/api'
+import { dayjs } from 'lib/dayjs'
 import { urls } from 'scenes/urls'
 
 import { initKeaTests } from '~/test/init'
@@ -10,6 +12,7 @@ import { AnyPropertyFilter, PropertyFilterType, PropertyOperator } from '~/types
 
 import { MCP_ANALYTICS_FILTER_ROUTES, mcpAnalyticsFiltersLogic } from './mcpAnalyticsFiltersLogic'
 import { mcpToolQualityUrlWithDates, mcpToolReportUrl } from './mcpAnalyticsToolQualityLogic'
+import { mcpFacetsLogic } from './mcpFacetsLogic'
 
 const EVENT_FILTER: AnyPropertyFilter = {
     key: '$mcp_tool_name',
@@ -21,6 +24,33 @@ const EVENT_FILTER: AnyPropertyFilter = {
 describe('mcpAnalyticsFiltersLogic', () => {
     beforeEach(() => {
         initKeaTests()
+    })
+
+    afterEach(() => {
+        jest.restoreAllMocks()
+    })
+
+    // The 90-day lists must stay off the page load, and turning on their filter must still load what it filters by.
+    it.each([
+        ['isNew', 'first_seen', [['new_tool', dayjs().toISOString()]], { key: '$mcp_tool_name', value: ['new_tool'] }],
+        ['gaveFeedback', '$mcp_missing_capability', [['session-1']], { key: '$session_id', value: ['session-1'] }],
+    ] as const)('loads the %s list only once its filter is on', async (flag, queryMarker, rows, expectedFilter) => {
+        const query = jest
+            .spyOn(api, 'query')
+            .mockImplementation(async (node: any) => ({ results: node.query.includes(queryMarker) ? rows : [] }) as any)
+        const listQueries = (): number =>
+            query.mock.calls.filter(([node]: any[]) => node.query.includes(queryMarker)).length
+        router.actions.push(urls.mcpAnalyticsDashboard())
+        const logic = mcpAnalyticsFiltersLogic()
+        logic.mount()
+        await expectLogic(mcpFacetsLogic).toFinishAllListeners()
+        expect(listQueries()).toBe(0)
+
+        logic.actions.setFacetFilters({ [flag]: true })
+        await expectLogic(mcpFacetsLogic).toFinishAllListeners()
+
+        expect(listQueries()).toBe(1)
+        expect(logic.values.queryFilters.properties).toContainEqual(expect.objectContaining(expectedFilter))
     })
 
     it('syncs property filters to the URL and clears the param when emptied', async () => {
