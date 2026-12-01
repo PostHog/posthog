@@ -20,3 +20,24 @@ class TestBackgroundReads(SimpleTestCase):
             read = reads.start(lambda: (threading.current_thread() is not caller, get_query_tags().team_id))
 
             assert read.result() == (True, 42)
+
+    def test_a_read_runs_in_the_caller_while_every_worker_is_busy_and_on_a_worker_once_one_is_free(self) -> None:
+        caller = threading.current_thread()
+        release = threading.Event()
+
+        def on_worker() -> bool:
+            return threading.current_thread() is not caller
+
+        with (
+            patch("products.signals.backend.anomaly_scores.background.TEST", False),
+            patch("products.signals.backend.anomaly_scores.background._SLOTS", threading.BoundedSemaphore(1)),
+        ):
+            with BackgroundReads() as reads:
+                busy = reads.start(lambda: release.wait(timeout=10) and on_worker())
+                crowded = reads.start(on_worker)
+                release.set()
+
+            with BackgroundReads() as reads:
+                freed = reads.start(on_worker)
+
+        assert (busy.result(), crowded.result(), freed.result()) == (True, False, True)

@@ -215,22 +215,16 @@ class TestAnomalyRanking(SimpleTestCase):
         self, _name: str, recent_first: bool
     ) -> None:
         rng = random.Random(0)
-        flag_times = {
-            IntervalType.HOUR: [_day(21) + datetime.timedelta(hours=23), _day(22) + datetime.timedelta(hours=23)],
-            IntervalType.DAY: [_day(21), _day(22)],
-            IntervalType.WEEK: [_day(15)],
-        }
+        late = datetime.timedelta(hours=23)
+        flag_times = {IntervalType.HOUR: [_day(21) + late, _day(22) + late], IntervalType.DAY: [_day(21), _day(22)]}
+        flag_times[IntervalType.WEEK] = [_day(15)]
         for _ in range(300):
             series = []
             for index in range(rng.randint(2, 8)):
-                interval = rng.choice(list(flag_times))
-                flagged = rng.choice([0, 1, 3])
+                interval, flagged = rng.choice(list(flag_times)), rng.choice([0, 1, 3])
+                last_flagged = rng.choice(flag_times[interval]) if flagged else None
                 summary = _summary(
-                    f"s{index}",
-                    scored=20,
-                    flagged=flagged,
-                    last_flagged=rng.choice(flag_times[interval]) if flagged else None,
-                    interval=interval,
+                    f"s{index}", scored=20, flagged=flagged, last_flagged=last_flagged, interval=interval
                 )
                 series.append(dataclasses.replace(summary, insight_id=rng.choice([1, 2])))
             shares = {
@@ -241,18 +235,12 @@ class TestAnomalyRanking(SimpleTestCase):
                 if summary.flagged_buckets
             }
             importance = {1: SeriesImportance(on_dashboard=rng.random() < 0.5, viewers=rng.randint(0, 2))}
+            keys = chart_share_series(series, recent_first=recent_first)
+            needed = {key: share for key, share in shares.items() if key in keys}
 
-            needed = chart_share_series(series, recent_first=recent_first)
-            ranked = rank_series(
-                series,
-                chart_shares={key: share for key, share in shares.items() if key in needed},
-                importance=importance,
-                recent_first=recent_first,
-            )
+            ranked = rank_series(series, chart_shares=needed, importance=importance, recent_first=recent_first)
 
-            assert ranked == rank_series(
-                series, chart_shares=shares, importance=importance, recent_first=recent_first
-            ), series
+            assert ranked == rank_series(series, chart_shares=shares, importance=importance, recent_first=recent_first)
 
     def test_rollup_sums_buckets_instead_of_averaging_rates(self) -> None:
         insight = rollup(
@@ -683,6 +671,16 @@ class TestAnomalySearchAPI(ClickhouseTestMixin, APIBaseTest):
             expected_capped,
             expected_capped,
         )
+
+    def test_search_reads_chart_shares_only_for_series_of_insights_the_user_can_read(self) -> None:
+        self._score(_day(22), score=0.99, flag=1)
+        missing = Insight(id=2_000_000_000, team=self.team)
+        self._score(_day(22), score=0.99, flag=1, series_key="forged", insight=missing)
+
+        with patch("products.signals.backend.anomaly_scores.search.chart_shares", wraps=chart_shares) as shares:
+            self._get("search", date_from="2026-10-19")
+
+        assert list(shares.call_args.kwargs["series"]) == [(self.insight.id, "signups")]
 
     def test_chart_shares_count_each_requested_series_in_the_window_of_its_requested_interval(self) -> None:
         # The insight was hourly before it turned daily, and its series kept the same key.

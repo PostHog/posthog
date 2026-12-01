@@ -498,17 +498,17 @@ def _search(
         for summary in requested_series
         if summary.scored_buckets and (filters.interval is None or summary.interval == filters.interval)
     ]
-    recent_first = filters.order == AnomalyOrder.RECENT
-    # The shares are read before access is checked, so the read runs alongside the lookups below. A share of a series
-    # the user cannot read is never used.
-    shares = reads.start(
-        lambda: chart_shares(
-            team, date_to=filters.date_to, series=chart_share_series(scored_series, recent_first=recent_first)
-        )
-    )
     unchecked = {summary.insight_id for summary in requested_series} - watched
     insights.update((insight.id, insight) for insight in viewable_insights(team=team, user=user, insight_ids=unchecked))
     in_range = [summary for summary in scored_series if summary.insight_id in insights]
+    recent_first = filters.order == AnomalyOrder.RECENT
+    # Anyone with the project token can capture a score row for an insight that does not exist, with a series key of
+    # any length. The shares read writes each key into its query, so it reads only series that passed the access check.
+    shares = reads.start(
+        lambda: chart_shares(
+            team, date_to=filters.date_to, series=chart_share_series(in_range, recent_first=recent_first)
+        )
+    )
     importance = _importance(team, {summary.insight_id for summary in in_range}, now)
     ranked = rank_series(in_range, chart_shares=shares.result(), importance=importance, recent_first=recent_first)
     scored_in_range = len({summary.insight_id for summary in in_range})
