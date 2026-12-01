@@ -1,4 +1,5 @@
 import os
+import json
 import time
 import uuid
 from collections.abc import Callable
@@ -12,6 +13,7 @@ from unittest.mock import patch
 from django.db import OperationalError, connection
 from django.utils import timezone
 
+import responses
 from asgiref.sync import async_to_sync
 from modal.exception import NotFoundError
 from pytest_mock import MockerFixture
@@ -280,17 +282,13 @@ def test_cleanup_sandbox_revokes_gateway_tokens_only_for_an_ended_run(
         "products.tasks.backend.stale_runs.posthoganalytics.get_feature_flag_payload",
         return_value={test_task_run.task.profile or "none": "enforce"},
     )
-    gateway = mocker.patch(
-        "products.tasks.backend.temporal.process_task.ai_gateway_token.requests.post",
-        return_value=mocker.Mock(status_code=200),
-    )
 
-    cleanup_sandbox_now(CleanupSandboxInput(sandbox_id="sandbox-123", run_id=str(test_task_run.id)))
+    with responses.RequestsMock(assert_all_requests_are_fired=False) as gateway:
+        gateway.post("https://ai-gateway.example.com/v1/tokens/revoke", json={"revoked": True})
+        cleanup_sandbox_now(CleanupSandboxInput(sandbox_id="sandbox-123", run_id=str(test_task_run.id)))
+        revoke_requests = [json.loads(call.request.body) for call in gateway.calls]
 
     test_task_run.refresh_from_db()
-    revoke_requests = [
-        call.kwargs["json"] for call in gateway.call_args_list if call.args[0].endswith("/v1/tokens/revoke")
-    ]
     assert revoke_requests == ([{"token_hashes": [token_hash]}] if revoked else [])
     assert ("gateway_token_hashes" in test_task_run.state) is not revoked
 
