@@ -106,9 +106,7 @@ export const personEmailsLogic = kea<personEmailsLogicType>([
     })),
     listeners(({ actions, values }) => ({
         openEmail: async ({ asset }, breakpoint) => {
-            const sendPages =
-                !!values.featureFlags[FEATURE_FLAGS.WORKFLOWS_EMAIL_SEND_TIMELINE] &&
-                !!values.featureFlags[FEATURE_FLAGS.WORKFLOWS_TRANSACTIONAL_EMAIL_API]
+            const sendPages = !!values.featureFlags[FEATURE_FLAGS.WORKFLOWS_EMAIL_SEND_TIMELINE]
             const url = sendPages ? transactionalSendPageUrl(asset) : null
             if (!url || values.currentProjectId === null) {
                 actions.previewEmail(asset)

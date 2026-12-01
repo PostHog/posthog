@@ -13,7 +13,7 @@ import { MessageAsset } from 'products/workflows/frontend/Workflows/messageAsset
 
 import { personEmailsLogic } from './personEmailsLogic'
 
-const SEND_FLAGS = [FEATURE_FLAGS.WORKFLOWS_EMAIL_SEND_TIMELINE, FEATURE_FLAGS.WORKFLOWS_TRANSACTIONAL_EMAIL_API]
+const SEND_FLAGS = [FEATURE_FLAGS.WORKFLOWS_EMAIL_SEND_TIMELINE]
 const KEPT = '0195f3a8-1c2d-7e4f-8a9b-0c1d2e3f4a5b'
 const SECOND_KEPT = '0195f3a8-1c2d-7e4f-8a9b-0c1d2e3f4a5c'
 const EXPIRED = '0195f3a8-1c2d-7e4f-8a9b-0c1d2e3f4a5d'

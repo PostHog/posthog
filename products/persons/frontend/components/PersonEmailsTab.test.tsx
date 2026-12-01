@@ -10,7 +10,7 @@ import { initKeaTests } from '~/test/init'
 
 import { PersonEmailsTab } from './PersonEmailsTab'
 
-const SEND_FLAGS = [FEATURE_FLAGS.WORKFLOWS_EMAIL_SEND_TIMELINE, FEATURE_FLAGS.WORKFLOWS_TRANSACTIONAL_EMAIL_API]
+const SEND_FLAGS = [FEATURE_FLAGS.WORKFLOWS_EMAIL_SEND_TIMELINE]
 
 describe('PersonEmailsTab', () => {
     let releaseLookup = (): void => {}
