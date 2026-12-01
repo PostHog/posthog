@@ -566,6 +566,13 @@ describe('hogFlowEditorNotificationTestLogic', () => {
     })
 
     describe('own sender step test', () => {
+        const ownSenderStep = (value: Record<string, unknown>): HogFlowAction =>
+            ({
+                ...SANDBOX_STEP,
+                type: 'function_email',
+                config: { template_id: 'template-email', inputs: { email: { templating: 'liquid', value } } },
+            }) as unknown as HogFlowAction
+
         it('sends only to the confirmed recipient even when overrides fill variable-backed delivery fields', async () => {
             const submitted: { configuration: HogFlow }[] = []
             useMocks({
@@ -576,23 +583,12 @@ describe('hogFlowEditorNotificationTestLogic', () => {
                     },
                 },
             })
-            const ownStep = {
-                ...SANDBOX_STEP,
-                type: 'function_email',
-                config: {
-                    inputs: {
-                        email: {
-                            templating: 'liquid',
-                            value: {
-                                to: { email: '{{ variables.recipient }}' },
-                                cc: '{{ variables.audit_copy }}',
-                                bcc: '{{ variables.audit_copy }}',
-                                subject: 'Hello',
-                            },
-                        },
-                    },
-                },
-            } as HogFlowAction
+            const ownStep = ownSenderStep({
+                to: { email: '{{ variables.recipient }}' },
+                cc: '{{ variables.audit_copy }}',
+                bcc: '{{ variables.audit_copy }}',
+                subject: 'Hello',
+            })
             await expectLogic(workflowLogicInstance).toDispatchActions(['loadWorkflowSuccess'])
             workflowLogicInstance.actions.setWorkflowValues({ actions: [ownStep] })
             logic.actions.setTestInvocationValues({
@@ -612,6 +608,35 @@ describe('hogFlowEditorNotificationTestLogic', () => {
                 bcc: '',
                 subject: 'Hello',
             })
+        })
+
+        it.each([
+            ['a real test without a recipient sends nothing', false, 0],
+            ['a mocked test without a recipient still runs', true, 1],
+        ])('%s', async (_, mocked, expectedRequests) => {
+            let requests = 0
+            useMocks({
+                post: {
+                    '/api/environments/:team_id/hog_flows/:id/invocations': () => {
+                        requests += 1
+                        return [200, { status: 'success', logs: [], nextActionId: null }]
+                    },
+                },
+            })
+            const ownStep = ownSenderStep({ to: { email: '{{ variables.recipient }}' }, subject: 'Hello' })
+            await expectLogic(workflowLogicInstance).toDispatchActions(['loadWorkflowSuccess'])
+            workflowLogicInstance.actions.setWorkflowValues({ actions: [ownStep] })
+            logic.actions.setTestInvocationValues({
+                globals: '{"person": {"properties": {}}}',
+                variables: '{"recipient":"other@example.com"}',
+                mock_async_functions: mocked,
+            })
+            logic.actions.setSelectedNodeId('email')
+
+            logic.actions.submitTestInvocation()
+            await expectLogic(logic).toFinishAllListeners()
+
+            expect(requests).toBe(expectedRequests)
         })
     })
 

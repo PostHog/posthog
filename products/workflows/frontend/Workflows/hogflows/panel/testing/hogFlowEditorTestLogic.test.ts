@@ -851,6 +851,45 @@ describe('hogFlowEditorTestLogic', () => {
             expect(workflow.values.workflow.variables?.[0].default).toBe(1)
         })
 
+        it('stops carrying a test override into later tests once it is cleared from the field', async () => {
+            const sentVariables: Record<string, any>[] = []
+            useMocks({
+                post: {
+                    '/api/environments/:team_id/hog_flows/:id/invocations': async ({ request }) => {
+                        const variables = ((await request.json()) as any).globals.variables
+                        sentVariables.push(variables)
+                        return [200, { status: 'success', logs: [], variables }]
+                    },
+                },
+            })
+            logic = hogFlowEditorTestLogic({ id: 'test-workflow' })
+            logic.mount()
+            logic.actions.setTestInvocationValues({
+                globals: '{}',
+                variables: '{"task_output":{"summary":"A sample result"}}',
+            })
+            await expectLogic(logic, () => logic.actions.submitTestInvocation()).toDispatchActions([
+                'submitTestInvocationSuccess',
+            ])
+            logic.actions.setTestInvocationValue('variables', '')
+            await expectLogic(logic, () => logic.actions.submitTestInvocation()).toDispatchActions([
+                'submitTestInvocationSuccess',
+            ])
+
+            expect(sentVariables[0]).toHaveProperty('task_output')
+            expect(sentVariables[1]).not.toHaveProperty('task_output')
+        })
+
+        it.each(['null', '[]', '1'])('rejects globals %s that are not a JSON object', async (globals) => {
+            logic = hogFlowEditorTestLogic({ id: 'test-workflow' })
+            logic.mount()
+            logic.actions.setTestInvocationValues({ globals, variables: '{}' })
+            await expectLogic(logic, () => logic.actions.submitTestInvocation()).toDispatchActions([
+                'submitTestInvocationFailure',
+            ])
+            expect(logic.values.testInvocationErrors.globals).toContain('JSON object')
+        })
+
         it.each(['{', 'null', '[]', 'false'])('rejects invalid variable overrides %s', async (variables) => {
             logic = hogFlowEditorTestLogic({ id: 'test-workflow' })
             logic.mount()

@@ -32,7 +32,7 @@ import { createExampleEvent } from '../../testEventFactory'
 import type { HogFlow, HogFlowAction } from '../../types'
 import { createGlobalsFromResponse, hogFlowEditorTestLogic } from './hogFlowEditorTestLogic'
 import type { HogflowTestInvocation } from './hogFlowEditorTestLogic'
-import { parseTestVariables, testVariablesError } from './testVariables'
+import { parseTestVariables, testGlobalsError, testVariablesError, withoutUnchangedOverrides } from './testVariables'
 
 // Time range constants for event search
 const STANDARD_SEARCH_RANGE = `-7d`
@@ -558,10 +558,9 @@ export const hogFlowEditorNotificationTestLogic = kea<hogFlowEditorNotificationT
                 if (variablesError) {
                     errors.variables = variablesError
                 }
-                try {
-                    JSON.parse(data.globals)
-                } catch {
-                    errors.globals = 'Invalid JSON'
+                const globalsError = testGlobalsError(data.globals)
+                if (globalsError) {
+                    errors.globals = globalsError
                 }
                 return errors
             },
@@ -575,6 +574,13 @@ export const hogFlowEditorNotificationTestLogic = kea<hogFlowEditorNotificationT
                 }
                 if (values.sandboxTestMembers && !testRecipient) {
                     throw new Error('A test from the PostHog test sender needs a verified member as its recipient')
+                }
+                if (
+                    action?.type === 'function_email' &&
+                    !testInvocation.mock_async_functions &&
+                    !isEmail(testRecipient ?? '')
+                ) {
+                    throw new Error('A test from your own sender needs a valid recipient email address')
                 }
                 try {
                     posthog.capture('workflow step test started', properties)
@@ -602,7 +608,7 @@ export const hogFlowEditorNotificationTestLogic = kea<hogFlowEditorNotificationT
                     })
 
                     const result: HogflowTestResult = {
-                        ...apiResponse,
+                        ...withoutUnchangedOverrides(apiResponse, parseTestVariables(testInvocation.variables)),
                         mocked: testInvocation.mock_async_functions,
                         logs: apiResponse.logs?.map((log) => ({
                             ...log,

@@ -60,7 +60,7 @@ import { isSlackMessageTriggerConfig } from '../../registry/triggers/slackTrigge
 import { HogflowTestResult } from '../../steps/types'
 import { createExampleEvent, createExampleEventForTrigger } from '../../testEventFactory'
 import type { HogFlow } from '../../types'
-import { parseTestVariables, testVariablesError } from './testVariables'
+import { parseTestVariables, testGlobalsError, testVariablesError, withoutUnchangedOverrides } from './testVariables'
 
 // Time range constants for event search
 const STANDARD_SEARCH_DAYS = 7
@@ -1513,10 +1513,9 @@ export const hogFlowEditorTestLogic = kea<hogFlowEditorTestLogicType>([
                 if (variablesError) {
                     errors.variables = variablesError
                 }
-                try {
-                    JSON.parse(data.globals)
-                } catch {
-                    errors.globals = 'Invalid JSON'
+                const globalsError = testGlobalsError(data.globals)
+                if (globalsError) {
+                    errors.globals = globalsError
                 }
                 return errors
             },
@@ -1561,7 +1560,9 @@ export const hogFlowEditorTestLogic = kea<hogFlowEditorTestLogicType>([
                         })),
                     }
 
-                    actions.setTestResult(result)
+                    actions.setTestResult(
+                        withoutUnchangedOverrides(result, parseTestVariables(testInvocation.variables))
+                    )
                     posthog.capture('workflow step tested', { ...properties, status: result.status })
                     actions.setNextActionId(
                         result.nextActionId && result.nextActionId !== values.selectedNodeId
