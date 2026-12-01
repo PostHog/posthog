@@ -3,7 +3,18 @@ import './ContentTile.css'
 import clsx from 'clsx'
 import { type CSSProperties, useEffect, useMemo, useState } from 'react'
 
-import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '@posthog/quill'
+import { IconWarning } from '@posthog/icons'
+import {
+    Card,
+    CardContent,
+    CardDescription,
+    CardFooter,
+    CardHeader,
+    CardTitle,
+    Popover,
+    PopoverContent,
+    PopoverTrigger,
+} from '@posthog/quill'
 
 import { ActionContextMenu, hasMenuActions } from '../../menu/ActionContextMenu'
 import type { MenuAction } from '../../menu/menuAction'
@@ -13,6 +24,7 @@ import { type SavedPanel, shownDescription } from '../../panels/core/panelSchema
 import { type TileCustomization, findPanel } from '../../panels/core/panelSpec'
 import { PanelView } from '../../panels/core/PanelView'
 import { TileBackgroundContext } from '../../panels/core/tileBackground'
+import { type TileWarning, TileWarningContext } from '../../panels/core/tileWarning'
 import { DESCRIPTION_IMAGE_ONLY_CLASS, DescriptionIcon } from './DescriptionIcon'
 import { TileActions } from './TileActions'
 import { showsBorder, tileBackgroundColor, tileBackgroundStyle } from './tileAppearance'
@@ -46,6 +58,36 @@ function heightAnimates(): boolean {
  * One panel in its card: header, body and footer. It reads no dashboard, so a page can render a single panel on
  * its own. Inside a dashboard, `DashboardContentTile` passes both kinds of actions.
  */
+// A popover rather than a tooltip, so each problem gets its own line and the text can be selected and copied.
+function WarningIcon({ warning }: { warning: TileWarning }): JSX.Element {
+    return (
+        <Popover>
+            <PopoverTrigger
+                openOnHover
+                render={
+                    <button type="button" className="inline-flex shrink-0 text-danger" aria-label={warning.title} />
+                }
+            >
+                <IconWarning />
+            </PopoverTrigger>
+            <PopoverContent
+                align="start"
+                className="flex max-h-[min(24rem,var(--available-height))] w-80 flex-col gap-2 overflow-y-auto p-3 text-xs"
+            >
+                <span className="font-medium">{warning.title}</span>
+                <ul className="m-0 flex list-none flex-col gap-1.5 p-0">
+                    {warning.items.map(({ label, detail }) => (
+                        <li key={label}>
+                            <span className="font-medium">{label}</span>
+                            <span className="text-muted-foreground">{`: ${detail}`}</span>
+                        </li>
+                    ))}
+                </ul>
+            </PopoverContent>
+        </Popover>
+    )
+}
+
 export function ContentTile({
     panel,
     panels,
@@ -85,6 +127,7 @@ export function ContentTile({
     }, [showHeader, headerMounted])
     const showFooter = isPartShown(panel, 'footer', slots)
     const [backgroundFromPanel, setBackgroundFromPanel] = useState<string | null>(null)
+    const [warning, setWarning] = useState<TileWarning | null>(null)
     const look = cardLook(panel, definition?.allowedCustomizations ?? [], backgroundFromPanel)
     const { mode: descriptionMode, text: description } = shownDescription(panel)
     const HeaderExtra = definition?.HeaderExtra
@@ -127,6 +170,7 @@ export function ContentTile({
                         <CardTitle className="flex items-center gap-1 min-w-0">
                             <span className="TileGrid__text truncate">{panel.title}</span>
                             {description && descriptionMode === 'icon' && <DescriptionIcon description={description} />}
+                            {warning && <WarningIcon warning={warning} />}
                         </CardTitle>
                         {description && (
                             <CardDescription
@@ -153,7 +197,10 @@ export function ContentTile({
                 {!showHeader && hasMenu && <TileActions menu className="dash-ContentTile__float-toolbar" />}
                 <CardContent className="flex flex-col flex-1 min-h-0 overflow-hidden">
                     <TileBackgroundContext.Provider value={setBackgroundFromPanel}>
-                        <PanelView panel={panel} definition={definition} setConfig={setConfig} />
+                        {/* A tile without a title bar has nowhere to put the icon, so its panel shows the warning. */}
+                        <TileWarningContext.Provider value={showHeader ? setWarning : null}>
+                            <PanelView panel={panel} definition={definition} setConfig={setConfig} />
+                        </TileWarningContext.Provider>
                     </TileBackgroundContext.Provider>
                 </CardContent>
                 {showFooter && (

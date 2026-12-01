@@ -52,7 +52,7 @@ def create_experiment(
     exposure_criteria: dict[str, Any] | None = None,
     excluded_variants: list[str] | None = None,
     archived: bool = False,
-    deleted: bool | None = False,
+    deleted: bool = False,
     updated_at: datetime | None = None,
     feature_flag_rule_id: str | None = None,
 ) -> int:

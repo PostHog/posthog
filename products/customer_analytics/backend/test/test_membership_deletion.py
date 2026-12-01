@@ -11,16 +11,25 @@ from unittest.mock import MagicMock, patch
 
 from django.test import override_settings
 
+from clickhouse_connect.driver.exceptions import DatabaseError as HttpClientDatabaseError
 from clickhouse_driver import Client
 from clickhouse_driver.errors import ServerException, SocketTimeoutError
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from parameterized import parameterized
 from redis.exceptions import LockNotOwnedError
 
 from posthog.clickhouse.client import sync_execute
 from posthog.clickhouse.cluster import ConnectionInfo
 from posthog.clickhouse.workload import Workload
+from posthog.errors import InternalCHQueryError
 
-from products.customer_analytics.backend.logic.membership import MembershipKey, get_membership_cleanup_lease
+from products.customer_analytics.backend.logic.membership import (
+    MembershipKey,
+    get_membership_cleanup_lease,
+    get_membership_existence,
+)
 from products.customer_analytics.backend.logic.membership_deletion import (
     SOCKET_TIMEOUT_SECONDS,
     MembershipDeletionCounts,
@@ -483,7 +492,14 @@ def test_deletion_applies_team_limits_to_every_query(config: bool, team_timeout:
 
 
 @pytest.mark.parametrize(
-    "stage", ["read_erasure_targets", "delete_membership", "verify_membership_erasure", "verify_team_empty"]
+    "stage",
+    [
+        "read_erasure_targets",
+        "delete_membership",
+        "verify_membership_erasure",
+        "verify_config_erasure",
+        "verify_team_empty",
+    ],
 )
 def test_query_failures_do_not_expose_membership_identifiers(stage: str, caplog: pytest.LogCaptureFixture) -> None:
     identifier = "private-membership-identifier"
@@ -507,19 +523,135 @@ def test_query_failures_do_not_expose_membership_identifiers(stage: str, caplog:
 
     placement.cluster.map_one_host_per_shard.side_effect = dispatch
     store = MembershipDeletionStore()
+    verification_client = MagicMock()
+    verification_client.last_query = None
+    verification_client.execute.side_effect = error
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
     with (
         patch("products.customer_analytics.backend.logic.membership_deletion._get_cleanup_cluster"),
         patch("products.customer_analytics.backend.logic.membership_deletion.placement_for", return_value=placement),
-        patch("products.customer_analytics.backend.logic.membership_deletion.sync_execute", side_effect=error),
+        patch("posthog.test.base.flush_persons_and_events"),
+        patch("posthog.clickhouse.client.execute.get_client_from_pool") as pool,
+        patch("posthog.clickhouse.client.tracing.trace.get_tracer", return_value=provider.get_tracer(__name__)),
         pytest.raises(RuntimeError) as raised,
     ):
+        pool.return_value.__enter__.return_value = verification_client
         if stage == "verify_team_empty":
             store.has_membership(1)
+        elif stage == "verify_config_erasure":
+            store.delete_config(1)
         else:
             store.delete_keys(1, [MembershipKey(group_type_index=0, group_key=identifier, distinct_id=identifier)])
     assert identifier not in "".join(traceback.format_exception(raised.value))
     assert identifier not in caplog.text
     assert store.timings.failed_step == stage
+    spans = exporter.get_finished_spans()
+    if stage.startswith("verify_"):
+        assert spans
+        assert any(span.events for span in spans)
+    assert all(identifier not in span.to_json() for span in spans)
+    provider.shutdown()
+
+
+def test_http_verification_error_preserves_error_code_and_hides_identifiers() -> None:
+    identifier = "private-membership-identifier"
+    error = HttpClientDatabaseError(
+        "Received ClickHouse exception, code: 62, server response: "
+        f"Code: 62. DB::Exception: Query size exceeded near {identifier} (SYNTAX_ERROR) "
+        "(for url https://clickhouse.example.com:8443)"
+    )
+    placement = MagicMock()
+    placement.cluster.shards = [1]
+    store = MembershipDeletionStore()
+    verification_client = MagicMock()
+    verification_client.last_query = None
+    verification_client.execute.side_effect = error
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    try:
+        with (
+            patch("products.customer_analytics.backend.logic.membership_deletion._get_cleanup_cluster"),
+            patch(
+                "products.customer_analytics.backend.logic.membership_deletion.placement_for", return_value=placement
+            ),
+            patch("products.customer_analytics.backend.logic.membership_deletion.logger") as mock_logger,
+            patch("posthog.test.base.flush_persons_and_events"),
+            patch("posthog.clickhouse.client.execute.get_client_from_pool") as pool,
+            patch("posthog.clickhouse.client.tracing.trace.get_tracer", return_value=provider.get_tracer(__name__)),
+            pytest.raises(RuntimeError) as raised,
+        ):
+            pool.return_value.__enter__.return_value = verification_client
+            store.delete_keys(1, [MembershipKey(group_type_index=0, group_key=identifier, distinct_id=identifier)])
+    finally:
+        spans = exporter.get_finished_spans()
+        provider.shutdown()
+
+    mock_logger.warning.assert_called_once_with(
+        "membership_deletion_query_failed",
+        team_id=1,
+        stage="verify_membership_erasure",
+        error_code=62,
+    )
+    assert identifier not in "".join(traceback.format_exception(raised.value))
+    assert spans
+    assert any(span.events for span in spans)
+    assert all(identifier not in span.to_json() for span in spans)
+
+
+@pytest.mark.parametrize(
+    "stage",
+    [
+        "read_person_mappings",
+        "read_persons",
+        "read_groups",
+        "list_keys",
+        "get_existing_keys",
+    ],
+)
+def test_existence_and_discovery_failures_do_not_expose_membership_identifiers(
+    stage: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    identifier = "private-membership-identifier"
+    key = MembershipKey(group_type_index=0, group_key=identifier, distinct_id=identifier)
+    error = ServerException(f"Missing columns near {identifier}", code=47)
+    client = MagicMock()
+    client.last_query = None
+    if stage == "read_persons":
+        client.execute.side_effect = [[(identifier, ("person-uuid", 0))], error]
+    elif stage == "read_groups":
+        client.execute.side_effect = [[(identifier, ("person-uuid", 0))], [("person-uuid",)], error]
+    else:
+        client.execute.side_effect = error
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    try:
+        with (
+            patch("posthog.test.base.flush_persons_and_events"),
+            patch("posthog.clickhouse.client.execute.get_client_from_pool") as pool,
+            patch("posthog.clickhouse.client.tracing.trace.get_tracer", return_value=provider.get_tracer(__name__)),
+            pytest.raises(InternalCHQueryError) as raised,
+        ):
+            pool.return_value.__enter__.return_value = client
+            if stage in ("read_person_mappings", "read_persons", "read_groups"):
+                get_membership_existence(1, [key])
+            elif stage == "list_keys":
+                MembershipDiscoveryStore().list_keys(1, [0, identifier, identifier])
+            else:
+                MembershipDiscoveryStore().get_existing_keys(1, {key})
+    finally:
+        spans = exporter.get_finished_spans()
+        provider.shutdown()
+
+    assert raised.value.code == 47
+    assert identifier not in "".join(traceback.format_exception(raised.value))
+    assert identifier not in caplog.text
+    assert spans
+    assert any(span.events for span in spans)
+    assert all(identifier not in span.to_json() for span in spans)
 
 
 @override_settings(CLICKHOUSE_CLUSTER="posthog", CLICKHOUSE_AUX_CLUSTER="auxiliary")

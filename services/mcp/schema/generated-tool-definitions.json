@@ -3688,6 +3688,38 @@
         },
         "feature_flag": "stamphog"
     },
+    "code-review-approvals-project-settings-get": {
+        "description": "Get the auto-approval settings that apply to every repository of the project. `broadcast_enabled` and `broadcast_slack_channel_id` decide where pull requests go for people to review, through `@posthog stamp --allow-broadcast`, review requests with `allow_broadcast`, and pull request links posted in the channel. A repository follows them while its own `broadcast_enabled` is null, uses its own channel when it is true, and stays out when it is false.",
+        "category": "PostHog Review",
+        "feature": "code_review",
+        "summary": "Get auto-approval project settings",
+        "title": "Get auto-approval project settings",
+        "required_scopes": ["code_review_approval:read"],
+        "api_operations": ["GET /api/projects/{project_id}/code_review/approvals/project_settings/"],
+        "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true
+        },
+        "feature_flag": "stamphog"
+    },
+    "code-review-approvals-project-settings-update": {
+        "description": "Change the auto-approval settings that apply to every repository of the project. Send only the fields to change. Needs the Manager level on code review auto-approval. Turning `broadcast_enabled` on needs `broadcast_slack_channel_id`, in the same request or set earlier. To keep one repository out, set its `broadcast_enabled` to false with `code-review-approvals-repositories-update`.",
+        "category": "PostHog Review",
+        "feature": "code_review",
+        "summary": "Update auto-approval project settings",
+        "title": "Update auto-approval project settings",
+        "required_scopes": ["code_review_approval:write"],
+        "api_operations": ["PATCH /api/projects/{project_id}/code_review/approvals/project_settings/"],
+        "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": false
+        },
+        "feature_flag": "stamphog"
+    },
     "code-review-approvals-pull-requests-get": {
         "description": "Get one pull request record from PostHog Review auto-approval (approve-first pull request review) by its internal UUID — the `id` returned by `code-review-approvals-pull-requests-list`, not the GitHub PR number. Returns the repository, title, author, head branch, and merge details. To look a PR up by its GitHub number, use `code-review-approvals-pull-requests-list` with `pr_number`. `routing_mode` is the repository's reviewer routing mode now, and `routing` is the latest routing record (phase, head, trigger, timestamps), null when routing never wrote one. For CI status or merge-timing analytics on a PR, use the engineering analytics `pull-requests` or `pr-lifecycle` tools instead.",
         "category": "PostHog Review",
@@ -3769,7 +3801,7 @@
         "feature_flag": "stamphog"
     },
     "code-review-approvals-repositories-update": {
-        "description": "Change the settings of one repo config by id. Send only the fields to change. Turning reviews on (`enabled: true`) and `digest_enabled` need the Editor level on code review auto-approval. Turning reviews off (`enabled: false`), `review_mode`, `trigger_label`, `routing_mode`, `routing_fork_labels`, `review_on_clean_external_review`, `broadcast_enabled`, `broadcast_slack_channel_id` and `broadcast_slack_channel_name` need the Manager level, and a request without it is refused. Turning `broadcast_enabled` on needs `broadcast_slack_channel_id`, in the same request or set earlier. `review_on_clean_external_review` works only with `review_mode: label`: the API refuses it with `all`, and setting `review_mode` to `all` turns it off. Turn it on only in a repository where PostHog Review runs automatic reviews when a pull request opens or is marked ready. To have reviewers requested only when auto-approval does not approve, turn `review_on_clean_external_review` on first, then set `routing_mode` to `fallback`. `routing_fork_labels` replaces the whole map. `provider` and `repository` cannot change on an existing config.",
+        "description": "Change the settings of one repo config by id. Send only the fields to change. Turning reviews on (`enabled: true`) and `digest_enabled` need the Editor level on code review auto-approval. Turning reviews off (`enabled: false`), `review_mode`, `trigger_label`, `routing_mode`, `routing_fork_labels`, `review_on_clean_external_review`, `broadcast_enabled`, `broadcast_slack_channel_id` and `broadcast_slack_channel_name` need the Manager level, and a request without it is refused. `broadcast_enabled` null, the default, follows the project's Broadcast channel (`code-review-approvals-project-settings-get`). False keeps the repository out. True uses the repository's own `broadcast_slack_channel_id`, in the same request or set earlier. `review_on_clean_external_review` works only with `review_mode: label`: the API refuses it with `all`, and setting `review_mode` to `all` turns it off. Turn it on only in a repository where PostHog Review runs automatic reviews when a pull request opens or is marked ready. To have reviewers requested only when auto-approval does not approve, turn `review_on_clean_external_review` on first, then set `routing_mode` to `fallback`. `routing_fork_labels` replaces the whole map. `provider` and `repository` cannot change on an existing config.",
         "category": "PostHog Review",
         "feature": "code_review",
         "summary": "Update an auto-approval repository",
@@ -6355,6 +6387,36 @@
         },
         "system_prompt_hint": "Error tracking setup recommendations and how to act on each (error-tracking category)"
     },
+    "error-tracking-releases-list": {
+        "description": "List error tracking releases for the current PostHog project, newest first. Filter by exact release name (`project`), exact `version`, or both. Multiple releases can share the same name and version. Each release includes its stored metadata except for the Git remote URL.",
+        "category": "Error tracking",
+        "feature": "error_tracking",
+        "summary": "List error tracking releases",
+        "title": "List error tracking releases",
+        "required_scopes": ["error_tracking:read"],
+        "api_operations": ["GET /api/projects/{project_id}/error_tracking/releases/"],
+        "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true
+        }
+    },
+    "error-tracking-releases-retrieve": {
+        "description": "Get an error tracking release by UUID, including its stored metadata except for the Git remote URL. Use `metadata.git` to find the commit and branch a release was built from, when available.",
+        "category": "Error tracking",
+        "feature": "error_tracking",
+        "summary": "Get error tracking release",
+        "title": "Get error tracking release",
+        "required_scopes": ["error_tracking:read"],
+        "api_operations": ["GET /api/projects/{project_id}/error_tracking/releases/{id}/"],
+        "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true
+        }
+    },
     "error-tracking-settings-get": {
         "description": "Get the error tracking ingestion settings for the current project. Returns `ingestion_enabled`, which is false when ingestion drops every exception the project sends, and the project-wide and per-issue exception rate limits, where each `*_rate_limit_value` is the maximum events ingested per bucket and each `*_rate_limit_bucket_size_minutes` is the bucket window. A null `*_rate_limit_value` means no limit is set. Also returns `ai_issue_summaries_enabled`, which is true when the project has turned on AI issue summaries. Read these before updating so you can preserve the fields you don't intend to change.",
         "category": "Error tracking",
@@ -6491,7 +6553,7 @@
         }
     },
     "error-tracking-symbol-sets-list": {
-        "description": "List source map symbol sets for the current project. Supports pagination plus filtering by exact `ref` or upload `status` (`valid`, `invalid`, or `all`) and sorting with `order_by`. Each result includes `has_uploaded_file` so you can tell whether the download tool will work.",
+        "description": "List source map symbol sets for the current project. Supports pagination plus filtering by exact `ref` or upload `status` (`valid`, `invalid`, or `all`) and sorting with `order_by`. Each result includes `has_uploaded_file` so you can tell whether the download tool will work. If linked to a release, use `release.id` with `error-tracking-releases-retrieve` for release details.",
         "category": "Error tracking",
         "feature": "error_tracking",
         "summary": "List error tracking symbol sets",
@@ -6506,7 +6568,7 @@
         }
     },
     "error-tracking-symbol-sets-retrieve": {
-        "description": "Get a source map symbol set by ID. If you only have a symbol set reference, call `error-tracking-symbol-sets-list` with the exact `ref` first.",
+        "description": "Get a source map symbol set by ID. If you only have a symbol set reference, call `error-tracking-symbol-sets-list` with the exact `ref` first. If linked to a release, use `release.id` with `error-tracking-releases-retrieve` for release details.",
         "category": "Error tracking",
         "feature": "error_tracking",
         "summary": "Get error tracking symbol set",

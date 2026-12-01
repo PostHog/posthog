@@ -15,6 +15,7 @@ from products.replay_vision.backend.models.replay_observation import Observation
 from products.replay_vision.backend.models.replay_scanner import ScannerModel, ScannerProvider, ScannerType
 from products.replay_vision.backend.models.replay_scanner_sweep_state import SWEEP_STATE_FIELDS, ReplayScannerSweepState
 from products.replay_vision.backend.queries.filter_errors import record_filter_error
+from products.replay_vision.backend.sweep_state_parity import sweep_state_drift
 from products.replay_vision.backend.tests.helpers import (
     make_observation,
     make_scanner,
@@ -312,14 +313,30 @@ class TestSweepStateMirror(BaseTest):
         assert moved == 0
         assert self._state(scanner).last_swept_at == scanner.last_swept_at
 
-    def test_a_full_save_restores_a_missing_sweep_state_row(self) -> None:
-        # A save racing a delete re-inserts the scanner after the cascade removed its row.
+    def test_a_save_updates_the_sweep_state_row_already_loaded_on_the_scanner(self) -> None:
+        # Readers go through `scanner.sweep_state`, so a row loaded before the save must not keep the old estimate.
+        scanner = make_scanner(self.team)
+        ReplayScanner.objects.filter(pk=scanner.pk).update(estimated_at=timezone.now())
+        loaded = ReplayScanner.objects.select_related("sweep_state").get(pk=scanner.pk)
+        assert loaded.sweep_state.estimated_at is not None
+
+        loaded.sampling_rate = 0.5
+        loaded.save()
+
+        assert loaded.sweep_state.estimated_at is None
+
+    @parameterized.expand([("loaded_without_the_join", False), ("loaded_with_the_join", True)])
+    def test_a_full_save_restores_a_missing_sweep_state_row(self, _name: str, joined: bool) -> None:
+        # A save racing a delete re-inserts the scanner after the cascade removed its row. The join caches the miss.
         scanner = make_scanner(self.team)
         ReplayScannerSweepState.objects.for_team(self.team.id).filter(pk=scanner.pk).delete()
+        scanners = ReplayScanner.objects.select_related("sweep_state") if joined else ReplayScanner.objects
+        loaded = scanners.get(pk=scanner.pk)
 
-        scanner.save()
+        loaded.save()
 
         assert self._state(scanner).last_swept_at == scanner.last_swept_at
+        assert loaded.sweep_state.last_swept_at == scanner.last_swept_at
 
     def test_a_child_environments_sweep_state_is_found_through_its_own_team(self) -> None:
         # The row is stored under the project's main environment, so a lookup by the scanner's own team must resolve to it.
@@ -329,6 +346,21 @@ class TestSweepStateMirror(BaseTest):
         state = ReplayScannerSweepState.objects.for_team(child.id).get(pk=scanner.pk)
 
         assert state.team_id == self.team.id
+
+    def test_the_parity_check_reports_missing_and_differing_rows(self) -> None:
+        # The check decides when readers may switch tables, so it must not call a drifted table in sync.
+        in_sync = make_scanner(self.team, name="in sync")
+        missing = make_scanner(self.team, name="missing")
+        differing = make_scanner(self.team, name="differing")
+        states = ReplayScannerSweepState.objects.for_team(self.team.id)
+        states.filter(pk=missing.pk).delete()
+        states.filter(pk=differing.pk).update(sweep_throttle_factor=9, filter_error="stale")
+
+        assert sweep_state_drift() == {"missing": 1, "sweep_throttle_factor": 1, "filter_error": 1}
+
+        states.filter(pk=differing.pk).update(sweep_throttle_factor=in_sync.sweep_throttle_factor, filter_error=None)
+        missing.save()
+        assert sweep_state_drift() == {}
 
     def test_deleting_a_scanner_deletes_its_sweep_state(self) -> None:
         scanner = make_scanner(self.team)
