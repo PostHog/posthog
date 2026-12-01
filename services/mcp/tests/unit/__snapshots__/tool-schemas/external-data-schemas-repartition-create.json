@@ -56,10 +56,12 @@
             "description": "Width of each numerical bucket. Required for `numerical` mode."
         },
         "partitioning_keys": {
-            "description": "Columns to compute the partition key from. Omit to keep the current keys. `datetime` and `numerical` take exactly one column, and need it when the mode changes.",
+            "description": "Columns to compute the partition key from. Omit to keep the current keys. Each column at most once, up to 32 columns. `datetime` and `numerical` take exactly one column, and need it when the mode changes.",
             "items": {
+                "maxLength": 1024,
                 "type": "string"
             },
+            "maxItems": 32,
             "type": "array"
         }
     },
