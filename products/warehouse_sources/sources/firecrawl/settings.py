@@ -7,6 +7,7 @@ FIRECRAWL_BASE_URL = "https://api.firecrawl.dev"
 
 PaginationMode = Literal["cursor", "offset", "next_url", "none"]
 PartitionFormat = Literal["month", "week", "day", "hour"]
+SortMode = Literal["asc", "desc"]
 
 
 @dataclass(frozen=False)
@@ -21,6 +22,8 @@ class FirecrawlEndpointConfig:
     # so partitions don't rewrite on every sync. None for endpoints without a stable timestamp.
     partition_key: Optional[str] = None
     partition_format: PartitionFormat = "week"
+    # None when the API returns rows in no ascending order.
+    sort_mode: Optional[SortMode] = "asc"
     should_sync_default: bool = True
     # monitor_checks fans out one offset-paginated request per monitor listed by /v2/monitor.
     # When True, `path` is a template with a `{monitor_id}` placeholder.
@@ -75,7 +78,8 @@ FIRECRAWL_ENDPOINTS: dict[str, FirecrawlEndpointConfig] = {
         partition_key="createdAt",
     ),
     # Agent run history, newest first in fixed pages of 20. The body carries an absolute `next` URL
-    # (a `before` timestamp); there is no lower-bound filter, so full refresh only.
+    # (a `before` timestamp); there is no lower-bound filter, so every sync re-reads the whole history.
+    # Off by default so teams opt in to that request cost.
     "agent_runs": FirecrawlEndpointConfig(
         name="agent_runs",
         path="/v2/agent",
@@ -83,6 +87,8 @@ FIRECRAWL_ENDPOINTS: dict[str, FirecrawlEndpointConfig] = {
         pagination="next_url",
         primary_keys=["id"],
         partition_key="createdAt",
+        sort_mode=None,
+        should_sync_default=False,
     ),
     # Per-monitor change-detection runs. Fans out one offset-paginated request per monitor, so it's
     # off by default to avoid the extra API cost on teams that don't need it.

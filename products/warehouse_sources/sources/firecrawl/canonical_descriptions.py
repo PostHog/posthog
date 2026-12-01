@@ -48,8 +48,8 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
         "docs_url": "https://docs.firecrawl.dev/api-reference/endpoint/agent-list",
         "columns": {
             "id": "The unique identifier of the agent run.",
-            "createdAt": "When the agent run was created.",
-            "targetHint": "Short hint describing the run's target (the first URL or the prompt).",
+            "created_at": "When the agent run was created.",
+            "target_hint": "Short hint describing the run's target (the first URL or the prompt).",
             "origin": "Origin of the run, for example api.",
             "integration": "Integration identifier, if the run was started with one.",
             "settings": "Run settings from the dashboard (hidden, starred, label).",

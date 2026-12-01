@@ -85,7 +85,7 @@ def firecrawl_source(
         name=endpoint,
         items=lambda: resource,
         primary_keys=cfg.primary_keys,
-        sort_mode="asc",
+        sort_mode=cfg.sort_mode,
         partition_count=1,
         partition_size=1,
         partition_mode="datetime" if cfg.partition_key else None,

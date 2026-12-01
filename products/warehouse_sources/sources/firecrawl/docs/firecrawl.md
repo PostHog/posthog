@@ -41,6 +41,8 @@ One table is worth calling out: `team_activity` is a rolling log that Firecrawl 
 
 The `monitor_checks` table is disabled by default because it fans out one request per monitor - enable it in the table picker if you use Firecrawl monitors and want their individual check runs.
 
+The `agent_runs` table is also disabled by default. Firecrawl returns agent runs 20 at a time with no "since" filter, so each sync reads your full run history again. Enable it in the table picker if you want your agent run history in the warehouse.
+
 ## Troubleshooting
 
 - **Invalid API key:** if the connection fails to validate, confirm the key is active in your [Firecrawl dashboard](https://www.firecrawl.dev/app/api-keys) and that you pasted the full `fc-...` value.

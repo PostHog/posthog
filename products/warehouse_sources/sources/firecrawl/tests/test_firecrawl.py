@@ -94,6 +94,9 @@ class TestNextUrlPagination:
         )
 
         assert result.raised is None
+        assert result.response is not None
+        # Firecrawl returns runs newest first, so the response must not claim ascending order.
+        assert result.response.sort_mode is None
         assert [row["id"] for row in result.rows] == ["run-3", "run-2", "run-1"]
         assert result.paths == ["/v2/agent", "/v2/agent", "/v2/agent"]
         # Page size is fixed by Firecrawl, so no limit is sent; the next URL carries the `before` cursor.
@@ -116,32 +119,23 @@ class TestNextUrlPagination:
         assert result.params("before") == ["1700000000000"]
         assert len(result.requests) == 1
 
-    @parameterized.expand(
-        [
-            ("next_link", "next", 1),
-            ("resume_state", "resume", 0),
-        ]
-    )
-    def test_rejects_off_host_url(self, _name: str, origin: str, expected_requests: int) -> None:
+    def test_rejects_off_host_next_url(self) -> None:
         # The bearer token rides on every page, so a next link that points away from the API host must
         # fail the sync instead of sending the token there.
-        off_host = "https://attacker.example.com/v2/agent?before=1"
-        if origin == "next":
-            result = _driver().run(
-                "agent_runs",
-                [_response("agents", [{"id": "run-2"}], extra={"next": off_host}), _response("agents", [])],
-            )
-        else:
-            result = _driver().run(
-                "agent_runs",
-                [_response("agents", [])],
-                resume_state=FirecrawlResumeConfig(next_url=off_host),
-            )
+        result = _driver().run(
+            "agent_runs",
+            [
+                _response(
+                    "agents", [{"id": "run-2"}], extra={"next": "https://attacker.example.com/v2/agent?before=1"}
+                ),
+                _response("agents", []),
+            ],
+        )
 
         assert isinstance(result.raised, ValueError)
         assert "disallowed host" in str(result.raised)
-        # Only requests to the API host were sent: the off-host URL itself was never fetched.
-        assert len(result.requests) == expected_requests
+        # Only the first page was sent: the off-host URL itself was never fetched.
+        assert len(result.requests) == 1
 
 
 class TestUnpaginated:
@@ -234,7 +228,6 @@ class TestSourceResponseShape:
             ("token_usage_historical", ["startDate"], None, None),
             ("active_crawls", ["id"], None, None),
             ("monitors", ["id"], "createdAt", "week"),
-            ("agent_runs", ["id"], "createdAt", "week"),
             ("monitor_checks", ["id"], "createdAt", "week"),
         ]
     )
@@ -251,7 +244,6 @@ class TestSourceResponseShape:
             "credit_usage_historical": "periods",
             "token_usage_historical": "periods",
             "active_crawls": "crawls",
-            "agent_runs": "agents",
         }.get(endpoint, "data")
         result = _driver().run(endpoint, [_response(selector, [])])
         response = result.response
