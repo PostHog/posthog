@@ -5,10 +5,10 @@ import { LemonButton, lemonToast } from '@posthog/lemon-ui'
 
 import { dayjs } from 'lib/dayjs'
 import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
-import { experimentLogic, previousRefreshAnalytics } from 'scenes/experiments/experimentLogic'
 
 import { Experiment } from '~/types'
 
+import { experimentLogic, previousRefreshAnalytics } from 'products/experiments/frontend/experimentLogic'
 import { experimentMetricsLogic } from 'products/experiments/frontend/experimentMetricsLogic'
 
 import { ExperimentLastRefreshText } from './ExperimentLastRefreshText'

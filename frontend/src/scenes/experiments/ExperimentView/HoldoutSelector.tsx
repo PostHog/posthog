@@ -3,7 +3,7 @@ import { useActions, useValues } from 'kea'
 import { IconInfo } from '@posthog/icons'
 import { LemonSelect, Tooltip } from '@posthog/lemon-ui'
 
-import { experimentLogic } from '../experimentLogic'
+import { experimentLogic } from 'products/experiments/frontend/experimentLogic'
 
 export function HoldoutSelector(): JSX.Element {
     const { experiment, holdouts, isExperimentRunning } = useValues(experimentLogic)

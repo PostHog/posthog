@@ -8,7 +8,6 @@ import { LemonButton, LemonTable, LemonTableColumns, LemonTabs } from '@posthog/
 import { CodeSnippet, Language } from 'lib/components/CodeSnippet'
 import { FEATURE_FLAGS } from 'lib/constants'
 import { humanFriendlyNumber } from 'lib/utils/numbers'
-import { experimentLogic } from 'scenes/experiments/experimentLogic'
 import { VariantTag } from 'scenes/experiments/ExperimentView/VariantTag'
 import { teamLogic } from 'scenes/teamLogic'
 
@@ -37,6 +36,7 @@ import {
     isBayesianResult,
     isFrequentistResult,
 } from 'products/experiments/frontend/components/MetricsView/shared/utils'
+import { experimentLogic } from 'products/experiments/frontend/experimentLogic'
 import { viewRecordingsLinkabilityLogic } from 'products/experiments/frontend/viewRecordingsLinkabilityLogic'
 
 import { type ExperimentResultsSurface, VariantRecordingsButton } from './VariantRecordingsButton'

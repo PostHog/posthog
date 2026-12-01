@@ -8,7 +8,6 @@ import { CopyToClipboardInline } from 'lib/components/CopyToClipboard'
 import { IconOpenInNew } from 'lib/lemon-ui/icons'
 import { Label } from 'lib/ui/Label/Label'
 import { cn } from 'lib/utils/css-classes'
-import { experimentLogic } from 'scenes/experiments/experimentLogic'
 import { urls } from 'scenes/urls'
 
 import { SceneContent } from '~/layout/scenes/components/SceneContent'
@@ -16,6 +15,7 @@ import { ExperimentStatsMethod } from '~/types'
 
 import { StatusTag } from 'products/experiments/frontend/components/StatusTag'
 import { CONCLUSION_DISPLAY_CONFIG } from 'products/experiments/frontend/constants'
+import { experimentLogic } from 'products/experiments/frontend/experimentLogic'
 import { getExperimentStatus, isExperimentPaused } from 'products/experiments/frontend/experimentStatus'
 import { isSingleVariantShipped, getShippedVariantKey } from 'products/experiments/frontend/scenes/experimentsLogic'
 

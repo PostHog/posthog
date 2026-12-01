@@ -30,7 +30,7 @@ from products.experiments.backend.models.experiment import Experiment
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 
 # The flag documents and cases of the `experimentWarning` test in
-# frontend/src/scenes/experiments/experimentLogic.test.ts, so that both sides answer alike. A running
+# products/experiments/frontend/experimentLogic.test.ts, so that both sides answer alike. A running
 # experiment with a deleted flag is one exception: only the server reports it. An ended experiment is another:
 # only the server reads the flag's calls and the other experiments on the flag. A draft whose flag a running
 # experiment uses is a third, for the same reason.

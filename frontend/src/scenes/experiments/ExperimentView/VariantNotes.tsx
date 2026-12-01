@@ -3,7 +3,7 @@ import { useState } from 'react'
 
 import { IconCheck, IconPencil } from '@posthog/icons'
 
-import { experimentLogic } from '../experimentLogic'
+import { experimentLogic } from 'products/experiments/frontend/experimentLogic'
 
 // Shared box model so the display div and the edit textarea have identical
 // dimensions — switching between them causes no layout shift.

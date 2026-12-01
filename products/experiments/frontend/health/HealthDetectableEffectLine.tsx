@@ -1,7 +1,6 @@
 import { useValues } from 'kea'
 
-import { experimentLogic } from 'scenes/experiments/experimentLogic'
-
+import { experimentLogic } from 'products/experiments/frontend/experimentLogic'
 import { getExperimentVariants, getVariantColor } from 'products/experiments/frontend/utils'
 
 import type { HealthDetectableEffect } from './healthCheckRows'

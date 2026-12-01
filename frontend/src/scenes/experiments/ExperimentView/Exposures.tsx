@@ -18,6 +18,7 @@ import { teamLogic } from 'scenes/teamLogic'
 import { ExperimentExposureQueryResponse } from '~/queries/schema/schema-general'
 
 import { EXPERIMENT_VARIANT_MULTIPLE } from 'products/experiments/frontend/constants'
+import { experimentLogic } from 'products/experiments/frontend/experimentLogic'
 import {
     getTotalExposures,
     reportsMismatch,
@@ -27,7 +28,6 @@ import {
 import { useHealthFindingReporting } from 'products/experiments/frontend/health/useHealthFindingReporting'
 import { filterLowMultipleVariant, resolveMultipleVariantHandling } from 'products/experiments/frontend/utils'
 
-import { experimentLogic } from '../experimentLogic'
 import { exposureCriteriaModalLogic } from './exposureCriteriaModalLogic'
 import { buildExposureSeries, getExposureCriteriaLabel } from './exposuresTransforms'
 import { VariantTag } from './VariantTag'

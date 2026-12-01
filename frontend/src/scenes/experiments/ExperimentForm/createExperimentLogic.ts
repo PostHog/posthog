@@ -22,6 +22,7 @@ import {
 import type { Experiment, FeatureFlagFilters, MultivariateFlagVariant } from '~/types'
 
 import { NEW_EXPERIMENT } from 'products/experiments/frontend/constants'
+import { FORM_MODES, experimentLogic } from 'products/experiments/frontend/experimentLogic'
 import { experimentsCreate } from 'products/experiments/frontend/generated/api'
 import type {
     ExperimentApi,
@@ -44,7 +45,6 @@ import { experimentScannerParams } from 'products/replay_vision/frontend/replay_
 
 import type { ProductCrossSellProperties, ProductIntentProperties } from '../../../lib/utils/product-intents'
 import type { FeatureFlagType } from '../../../types'
-import { FORM_MODES, experimentLogic } from '../experimentLogic'
 import { experimentSceneLogic } from '../experimentSceneLogic'
 import { validateExperimentSubmission } from './experimentSubmissionValidation'
 import type { FeatureFlagKeyValidation } from './variantsPanelLogic'

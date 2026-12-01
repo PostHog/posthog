@@ -2,7 +2,7 @@ import { useAsyncActions, useValues } from 'kea'
 
 import { LemonButton, LemonButtonPropsBase } from '@posthog/lemon-ui'
 
-import { experimentLogic } from 'scenes/experiments/experimentLogic'
+import { experimentLogic } from 'products/experiments/frontend/experimentLogic'
 
 import { canFreezeExposure, confirmFreezeExposure } from '../experimentActions'
 import { getTotalExposures } from './exposureHealth'

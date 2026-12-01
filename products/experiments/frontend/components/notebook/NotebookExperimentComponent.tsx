@@ -9,9 +9,9 @@ import { humanFriendlyDiff } from 'lib/utils/durations'
 import { humanFriendlyNumber } from 'lib/utils/numbers'
 
 import { ExperimentExposureQueryResponse } from '~/queries/schema/schema-general'
-import { experimentLogic } from '~/scenes/experiments/experimentLogic'
 import { MicroChart } from '~/scenes/experiments/ExperimentView/Exposures'
 
+import { experimentLogic } from 'products/experiments/frontend/experimentLogic'
 import { isLegacyExperiment, isSavedExperiment } from 'products/experiments/frontend/utils'
 
 import { ExperimentStatItem } from './ExperimentStatItem'

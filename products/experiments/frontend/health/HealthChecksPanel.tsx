@@ -5,10 +5,11 @@ import { IconChevronLeft } from '@posthog/icons'
 import { LemonButton, LemonTag } from '@posthog/lemon-ui'
 
 import { cn } from 'lib/utils/css-classes'
-import { experimentLogic } from 'scenes/experiments/experimentLogic'
 
 import { groupsModel } from '~/models/groupsModel'
 import type { ExperimentExposureQueryResponse } from '~/queries/schema/schema-general'
+
+import { experimentLogic } from 'products/experiments/frontend/experimentLogic'
 
 import type { ExperimentHealthSetupApi } from '../generated/api.schemas'
 import { HealthCheckDetail } from './HealthCheckDetail'

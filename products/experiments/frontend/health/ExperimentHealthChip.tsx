@@ -5,8 +5,9 @@ import { IconWarning } from '@posthog/icons'
 import { LemonButton } from '@posthog/lemon-ui'
 
 import { pluralize } from 'lib/utils/strings'
-import { experimentLogic } from 'scenes/experiments/experimentLogic'
 import { experimentSceneLogic } from 'scenes/experiments/experimentSceneLogic'
+
+import { experimentLogic } from 'products/experiments/frontend/experimentLogic'
 
 import { healthChipState } from './healthPanelChecks'
 import { healthIssues } from './healthPanelFindings'

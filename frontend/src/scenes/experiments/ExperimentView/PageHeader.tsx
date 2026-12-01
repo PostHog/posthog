@@ -20,9 +20,9 @@ import { AccessControlLevel, AccessControlResourceType } from '~/types'
 
 import { CopyExperimentToProjectModal } from 'products/experiments/frontend/components/CopyExperimentToProjectModal'
 import { DuplicateExperimentModal } from 'products/experiments/frontend/components/DuplicateExperimentModal'
+import { experimentLogic } from 'products/experiments/frontend/experimentLogic'
 import { modalsLogic } from 'products/experiments/frontend/modalsLogic'
 
-import { experimentLogic } from '../experimentLogic'
 import { ExperimentActionsMenu } from './ExperimentActionsMenu'
 import { FinishExperimentModal, PauseExperimentModal, ResumeExperimentModal } from './ExperimentModals'
 import { ExperimentSceneMenuBar } from './ExperimentSceneMenuBar'

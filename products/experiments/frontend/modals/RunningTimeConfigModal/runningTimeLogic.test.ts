@@ -4,12 +4,12 @@ import { expectLogic } from 'kea-test-utils'
 import posthog from 'posthog-js'
 
 import { lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
-import { experimentLogic } from 'scenes/experiments/experimentLogic'
 
 import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
 import { Experiment } from '~/types'
 
+import { experimentLogic } from 'products/experiments/frontend/experimentLogic'
 import { experimentMetricsLogic } from 'products/experiments/frontend/experimentMetricsLogic'
 import { modalsLogic } from 'products/experiments/frontend/modalsLogic'
 

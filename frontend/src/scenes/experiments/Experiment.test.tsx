@@ -13,10 +13,10 @@ import { initKeaTests } from '~/test/init'
 import { ExperimentStatus, type Experiment as ExperimentType } from '~/types'
 
 import { NEW_EXPERIMENT } from 'products/experiments/frontend/constants'
+import { FORM_MODES } from 'products/experiments/frontend/experimentLogic'
 
 import { experimentsLogic } from '../../../../products/experiments/frontend/scenes/experimentsLogic'
 import { Experiment } from './Experiment'
-import { FORM_MODES } from './experimentLogic'
 import { experimentSceneLogic } from './experimentSceneLogic'
 
 jest.mock('./ExperimentWizard/ExperimentWizard', () => ({

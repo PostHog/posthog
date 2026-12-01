@@ -10,10 +10,9 @@ import { teamLogic } from 'scenes/teamLogic'
 import { deleteFromTree, refreshTreeItem } from '~/layout/panel-layout/ProjectTree/projectTreeLogic'
 import { Experiment, FeatureFlagBasicType, FeatureFlagType } from '~/types'
 
+import { experimentLogic } from 'products/experiments/frontend/experimentLogic'
+import type { ExperimentTriggeredBy } from 'products/experiments/frontend/experimentLogic'
 import { featureFlagsActivityRetrieve, featureFlagsRetrieve } from 'products/feature_flags/frontend/generated/api'
-
-import { experimentLogic } from '../experimentLogic'
-import type { ExperimentTriggeredBy } from '../experimentLogic'
 
 export interface DeletedFlagBannerLogicProps {
     experimentId: Experiment['id']

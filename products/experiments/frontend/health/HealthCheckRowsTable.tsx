@@ -3,9 +3,9 @@ import { useValues } from 'kea'
 import { LemonTable } from '@posthog/lemon-ui'
 
 import { TZLabel } from 'lib/components/TZLabel'
-import { experimentLogic } from 'scenes/experiments/experimentLogic'
 import { VariantTag } from 'scenes/experiments/ExperimentView/VariantTag'
 
+import { experimentLogic } from 'products/experiments/frontend/experimentLogic'
 import { FeatureFlagReleaseConditionsChange } from 'products/feature_flags/frontend/FeatureFlagReleaseConditionsChange'
 
 import type { HealthRowCell, HealthRowsRow, HealthRowsTable } from './healthCheckRows'

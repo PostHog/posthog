@@ -5,9 +5,9 @@ import { LemonTable } from '@posthog/lemon-ui'
 import { LemonProgress } from 'lib/lemon-ui/LemonProgress'
 import { humanFriendlyNumber } from 'lib/utils/numbers'
 import { capitalizeFirstLetter } from 'lib/utils/strings'
-import { experimentLogic } from 'scenes/experiments/experimentLogic'
 import { VariantTag } from 'scenes/experiments/ExperimentView/VariantTag'
 
+import { experimentLogic } from 'products/experiments/frontend/experimentLogic'
 import { getExperimentVariants, getVariantColor } from 'products/experiments/frontend/utils'
 
 import { type HealthSplitRow, formatHealthPercentage } from './healthCheckValues'

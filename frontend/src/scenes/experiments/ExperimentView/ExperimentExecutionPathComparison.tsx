@@ -29,10 +29,9 @@ import {
     formatMetricValue,
     getDefaultMetricTitle,
 } from 'products/experiments/frontend/components/MetricsView/shared/utils'
+import { experimentLogic } from 'products/experiments/frontend/experimentLogic'
 import { getExperimentRefreshMode } from 'products/experiments/frontend/metricQueryUtils'
 import { type ExperimentSavedMetric, sharedMetricsToExperimentMetrics } from 'products/experiments/frontend/utils'
-
-import { experimentLogic } from '../experimentLogic'
 
 const COMPARISON_CONCURRENCY_LIMIT = 10
 

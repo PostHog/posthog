@@ -2,8 +2,9 @@ import { useAsyncActions, useValues } from 'kea'
 
 import { LemonButton, LemonButtonPropsBase } from '@posthog/lemon-ui'
 
-import { experimentLogic } from 'scenes/experiments/experimentLogic'
 import { teamLogic } from 'scenes/teamLogic'
+
+import { experimentLogic } from 'products/experiments/frontend/experimentLogic'
 
 import { confirmMoveStartDate } from '../experimentActions'
 import type { HealthPanelFinding } from './healthPanelFindings'

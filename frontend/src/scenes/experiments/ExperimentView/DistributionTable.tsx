@@ -22,9 +22,9 @@ import {
     useVariantDistributionValidation,
     VariantDistributionEditor,
 } from '~/scenes/experiments/ExperimentForm/VariantDistributionEditor'
-import { experimentLogic } from '~/scenes/experiments/experimentLogic'
 import { MultivariateFlagVariant } from '~/types'
 
+import { experimentLogic } from 'products/experiments/frontend/experimentLogic'
 import { modalsLogic } from 'products/experiments/frontend/modalsLogic'
 import { getBaselineVariantKey, getExperimentVariants } from 'products/experiments/frontend/utils'
 

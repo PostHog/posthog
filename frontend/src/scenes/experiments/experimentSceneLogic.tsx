@@ -30,17 +30,17 @@ import type { ExperimentIdType } from '~/types'
 
 import { EXPERIMENT_RECORDINGS_DEEP_LINK_PARAMS } from 'products/experiments/frontend/components/ExperimentView/experimentRecordingsDeepLink'
 import { NEW_EXPERIMENT } from 'products/experiments/frontend/constants'
-import { isLaunched } from 'products/experiments/frontend/experimentStatus'
-import { modalsLogic } from 'products/experiments/frontend/modalsLogic'
-import { isLegacyExperiment } from 'products/experiments/frontend/utils'
-
 import {
     type ExperimentLogicProps,
     type experimentLogicType,
     FORM_MODES,
     type FormModes,
     experimentLogic,
-} from './experimentLogic'
+} from 'products/experiments/frontend/experimentLogic'
+import { isLaunched } from 'products/experiments/frontend/experimentStatus'
+import { modalsLogic } from 'products/experiments/frontend/modalsLogic'
+import { isLegacyExperiment } from 'products/experiments/frontend/utils'
+
 import { stepStorageKey } from './ExperimentWizard/experimentWizardLogic'
 
 function reportExperimentTabViewed(experimentId: ExperimentIdType, tab: string): void {

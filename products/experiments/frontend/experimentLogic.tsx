@@ -58,6 +58,7 @@ import {
     NodeKind,
     TrendsQuery,
 } from '~/queries/schema/schema-general'
+import type { ExperimentMetricUnion } from '~/queries/schema/schema-general'
 import {
     BreakdownAttributionType,
     BreakdownType,
@@ -70,6 +71,7 @@ import {
     MultivariateFlagVariant,
     UserType,
 } from '~/types'
+import type { ExperimentHoldoutType, ExperimentIdType } from '~/types'
 
 import { getDefaultMetricTitle } from 'products/experiments/frontend/components/MetricsView/shared/utils'
 import { EXPERIMENT_MIN_EXPOSURES_FOR_RESULTS, NEW_EXPERIMENT } from 'products/experiments/frontend/constants'
@@ -142,9 +144,6 @@ import {
     alignMetricsWithExposure,
     getWarehouseNativeExposure,
 } from 'products/experiments/frontend/warehouseNative/warehouseNativeSources'
-
-import type { ExperimentMetricUnion } from '../../queries/schema/schema-general'
-import type { ExperimentHoldoutType, ExperimentIdType } from '../../types'
 
 export const FORM_MODES = {
     create: 'create',

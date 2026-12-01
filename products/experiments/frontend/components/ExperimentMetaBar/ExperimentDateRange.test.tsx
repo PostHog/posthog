@@ -6,7 +6,6 @@ import { expectLogic } from 'kea-test-utils'
 import posthog from 'posthog-js'
 
 import { lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
-import { experimentLogic } from 'scenes/experiments/experimentLogic'
 
 import { useMocks } from '~/mocks/jest'
 import { getByDataAttr } from '~/test/byDataAttr'
@@ -14,6 +13,7 @@ import { initKeaTests } from '~/test/init'
 import { Experiment } from '~/types'
 
 import { NEW_EXPERIMENT } from 'products/experiments/frontend/constants'
+import { experimentLogic } from 'products/experiments/frontend/experimentLogic'
 
 import { ExperimentDateRange } from './ExperimentDateRange'
 

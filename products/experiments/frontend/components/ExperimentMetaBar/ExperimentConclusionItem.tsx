@@ -3,9 +3,9 @@ import { useValues } from 'kea'
 import { Tooltip } from '@posthog/lemon-ui'
 
 import { cn } from 'lib/utils/css-classes'
-import { experimentLogic } from 'scenes/experiments/experimentLogic'
 
 import { CONCLUSION_DISPLAY_CONFIG } from 'products/experiments/frontend/constants'
+import { experimentLogic } from 'products/experiments/frontend/experimentLogic'
 
 export function ExperimentConclusionItem(): JSX.Element | null {
     const { experiment } = useValues(experimentLogic)

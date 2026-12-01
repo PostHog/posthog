@@ -392,7 +392,7 @@ Do not advise disabling the flag or starting the draft then (E15 in `mid-run-cha
 Say so before the user restores a split.
 
 <!-- Source for maintainers (may rot): ExperimentWarningBanners.tsx in frontend/src/scenes/experiments/ExperimentView,
-experimentWarning in experimentLogic.tsx, isSingleVariantShipped in products/experiments/frontend/scenes/experimentsLogic.ts. -->
+experimentWarning in products/experiments/frontend/experimentLogic.tsx, isSingleVariantShipped in products/experiments/frontend/scenes/experimentsLogic.ts. -->
 
 What the banners do not cover:
 
