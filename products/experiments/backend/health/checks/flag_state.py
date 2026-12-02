@@ -146,7 +146,11 @@ def flag_state(ctx: HealthContext) -> CheckOutcome:
             traffic = ctx.condition_set_traffic
             if traffic is not None and traffic.people_assigned_outside >= _MIN_PEOPLE_ASSIGNED_OUTSIDE:
                 return _assigned_outside(traffic)
-            return _no_rollout(observed=traffic is not None and not outside_assignment_unsettled(ctx, traffic))
+            return _no_rollout(
+                observed=traffic is not None
+                and not outside_assignment_unsettled(ctx, traffic)
+                and _exposures_are_flag_calls(ctx)
+            )
         if single_variant_shipped:
             variant_key = shipped_variant_key(flag)
             shipped = f'Variant "{variant_key}" is' if variant_key else "One variant is"
@@ -257,7 +261,8 @@ def _flag_disabled(pause: PauseHistory | None, *, running_others: int) -> Experi
 
 def _no_rollout(*, observed: bool) -> ExperimentHealthFinding:
     """`observed` says whether the flag's calls were read over a window long enough to show users assigned outside
-    the flag service. Without that, the finding says only what the rollout shows."""
+    the flag service, and whether those calls are the exposures. Without that, the finding says only what the rollout
+    shows."""
     if observed:
         return _finding(
             code=ExperimentHealthFindingCode.FLAG_OFF_WHILE_RUNNING,
@@ -280,6 +285,14 @@ def _no_rollout(*, observed: bool) -> ExperimentHealthFinding:
             "increase the rollout percentage to expose users."
         ),
     )
+
+
+def _exposures_are_flag_calls(ctx: HealthContext) -> bool:
+    """Whether the results count the flag's calls as exposures. A custom exposure event or an action reads the variant
+    from `$feature/<flag key>`, which code can set without a call of the flag, so the calls can't show that nobody is
+    exposed."""
+    exposure_events = ctx.exposure_events
+    return exposure_events is not None and exposure_events.custom_event is None and exposure_events.action is None
 
 
 def _live_after_end(ctx: HealthContext, ended_at: datetime) -> ExperimentHealthFinding | CheckSkip:
