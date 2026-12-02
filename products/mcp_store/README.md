@@ -155,7 +155,7 @@ MCP Store requires a token endpoint when starting OAuth and saves it for the att
 
 MCP Store enforces issuer (`iss`) validation by default. The callback rejects a mismatched or duplicate issuer, and rejects a missing issuer when the provider advertises RFC 9207 support. Providers that do not advertise support can still omit `iss`.
 
-For a temporary compatibility rollback, set `MCP_STORE_ENFORCE_OAUTH_RESPONSE_ISSUER=false` to log issuer failures as `mcp_oauth_response_issuer_invalid` without rejecting the callback. Token endpoint pinning still applies.
+For a temporary compatibility rollback, set `MCP_STORE_ENFORCE_OAUTH_RESPONSE_ISSUER=false` to log issuer failures as `mcp_oauth_response_issuer_invalid` without rejecting the callback. Blank or unrecognized values leave enforcement on. Token endpoint pinning still applies.
 
 When an OAuth token refresh returns `invalid_grant` or `invalid_client`, or there is no refresh token to send, the installation is marked `needs_reauth`.
 It drops out of agent runs, and the UI asks the user to reconnect.
