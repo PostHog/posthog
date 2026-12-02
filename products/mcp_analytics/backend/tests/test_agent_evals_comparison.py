@@ -1,0 +1,245 @@
+import json
+import tempfile
+from io import StringIO
+from pathlib import Path
+
+from django.core.management import call_command
+from django.core.management.base import CommandError
+from django.test import SimpleTestCase
+
+from parameterized import parameterized
+
+from products.mcp_analytics.backend.agent_evals.comparison import (
+    Comparison,
+    GraderComparison,
+    MismatchedScenarios,
+    compare_reports,
+    format_comparison,
+)
+from products.mcp_analytics.backend.agent_evals.grading import GradedReport, TrialGrade, Verdict
+
+type Results = dict[str, tuple[bool | None, ...]]
+
+
+def _report(
+    results: Results, grader: str = "tool_errors", model: str = "model-a", effort: str | None = "low"
+) -> GradedReport:
+    """One trial per entry, so `{"a": (True, False)}` is scenario `a` with a passing and a failing trial."""
+    grades = tuple(
+        TrialGrade(
+            scenario_id=scenario_id,
+            trial=trial,
+            outcome="answered",
+            verdicts=(Verdict(grader=grader, passed=passed, score=None, rationale=""),),
+        )
+        for scenario_id, passes in results.items()
+        for trial, passed in enumerate(passes, start=1)
+    )
+    return GradedReport(
+        server_origin="http://baseline.invalid",
+        model=model,
+        effort=effort,
+        started_at="2000-01-01T00:00:00+00:00",
+        grader_models={grader: "deterministic"},
+        grades=grades,
+    )
+
+
+def _only(comparison: Comparison) -> GraderComparison:
+    [grader] = comparison.graders
+    return grader
+
+
+class TestCompareReports(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("identical_arms", {"a": (True, False), "b": (True,), "c": (False,)}, {"a": (True, False), "b": (True,), "c": (False,)}, 0.0, "no detectable difference"),
+            ("every_scenario_improves_by_the_same_amount", {"a": (False,), "b": (False,), "c": (False,)}, {"a": (True,), "b": (True,), "c": (True,)}, 1.0, "better"),
+            ("the_mirror_is_worse", {"a": (True,), "b": (True,), "c": (True,)}, {"a": (False,), "b": (False,), "c": (False,)}, -1.0, "worse"),
+        ]
+    )  # fmt: skip
+    def test_a_uniform_change_has_a_degenerate_interval(
+        self, _name: str, baseline: Results, candidate: Results, difference: float, verdict: str
+    ) -> None:
+        result = _only(compare_reports(_report(baseline), _report(candidate)))
+
+        assert result.difference == difference
+        assert result.interval == (difference, difference)
+        assert result.verdict == verdict
+
+    def test_mixed_results_give_an_interval_that_straddles_zero(self) -> None:
+        baseline = {"a": (False,), "b": (False,), "c": (False,), "d": (True,), "e": (True,), "f": (True,)}
+        candidate = {"a": (True,), "b": (True,), "c": (True,), "d": (False,), "e": (False,), "f": (False,)}
+
+        result = _only(compare_reports(_report(baseline), _report(candidate)))
+
+        low, high = result.interval
+        assert low < 0 < high
+        assert result.verdict == "no detectable difference"
+        assert (result.improved, result.regressed) == (("a", "b", "c"), ("d", "e", "f"))
+
+    def test_a_scenario_counts_once_however_many_trials_it_has(self) -> None:
+        baseline = {"big": (False,) * 20, "x": (True,), "y": (True,), "z": (True,)}
+        candidate = {"big": (True,) * 20, "x": (False,), "y": (False,), "z": (False,)}
+
+        result = _only(compare_reports(_report(baseline), _report(candidate)))
+
+        assert (result.baseline_rate, result.candidate_rate, result.difference) == (0.75, 0.25, -0.5)
+        assert (result.improved, result.regressed) == (("big",), ("x", "y", "z"))
+
+    @parameterized.expand(
+        [
+            ("ungraded_trials_stay_out_of_the_share", {"a": (True, None)}, {"a": (False, False)}, 1, 0, 1.0),
+            ("a_scenario_ungraded_in_one_arm_is_left_out_and_counted", {"a": (True,), "b": (None,)}, {"a": (False,), "b": (True,)}, 1, 1, 1.0),
+        ]
+    )  # fmt: skip
+    def test_verdicts_without_a_pass_are_not_graded(
+        self, _name: str, baseline: Results, candidate: Results, scenarios: int, ungraded: int, baseline_rate: float
+    ) -> None:
+        result = _only(compare_reports(_report(baseline), _report(candidate)))
+
+        assert (result.scenarios, result.ungraded_scenarios, result.baseline_rate) == (
+            scenarios,
+            ungraded,
+            baseline_rate,
+        )
+
+    @parameterized.expand(
+        [
+            ("only_in_the_baseline", {"a": (True,), "b": (True,)}, {"a": (True,)}, "Only in baseline: b. Only in candidate: none."),
+            ("only_in_the_candidate", {"a": (True,)}, {"a": (True,), "c": (True,)}, "Only in baseline: none. Only in candidate: c."),
+            ("in_both_directions", {"a": (True,), "b": (True,)}, {"a": (True,), "c": (True,)}, "Only in baseline: b. Only in candidate: c."),
+        ]
+    )  # fmt: skip
+    def test_reports_over_different_scenarios_are_refused(
+        self, _name: str, baseline: Results, candidate: Results, message: str
+    ) -> None:
+        with self.assertRaisesMessage(MismatchedScenarios, message):
+            compare_reports(_report(baseline), _report(candidate))
+
+    def test_a_grader_in_one_report_is_noted_and_the_shared_ones_are_compared(self) -> None:
+        results = {"a": (True,)}
+        baseline = _report(results, grader="tool_errors")
+        candidate = _report(results, grader="judge")
+
+        comparison = compare_reports(baseline, candidate)
+
+        assert comparison.graders == ()
+        assert comparison.notes == (
+            "grader judge is only in the candidate report, so it is not compared",
+            "grader tool_errors is only in the baseline report, so it is not compared",
+        )
+
+    def test_a_grader_that_graded_no_scenario_in_both_reports_is_noted(self) -> None:
+        comparison = compare_reports(_report({"a": (True,), "b": (None,)}), _report({"a": (None,), "b": (True,)}))
+
+        assert comparison.graders == ()
+        assert comparison.notes == ("grader tool_errors graded no scenario in both reports, so it is not compared",)
+
+    @parameterized.expand(
+        [
+            ("model", "model-b", "low", "agent model differs: baseline model-a, candidate model-b"),
+            ("effort", "model-a", None, "agent effort differs: baseline low, candidate None"),
+        ]
+    )
+    def test_a_different_agent_model_or_effort_is_a_note_not_an_error(
+        self, _name: str, model: str, effort: str | None, note: str
+    ) -> None:
+        results = {"a": (True,)}
+
+        comparison = compare_reports(_report(results), _report(results, model=model, effort=effort))
+
+        assert comparison.notes == (note,)
+
+    def test_the_seed_fixes_the_interval(self) -> None:
+        baseline = _report(dict.fromkeys("abcdefg", (False,)))
+        candidate = _report({s: (s in "abc",) for s in "abcdefg"})
+
+        def interval(seed: int) -> tuple[float, float]:
+            return _only(compare_reports(baseline, candidate, resamples=50, seed=seed)).interval
+
+        assert interval(1) == interval(1)
+        assert interval(1) != interval(2)
+
+
+class TestFormatComparison(SimpleTestCase):
+    def test_one_block_per_grader_in_percentages_and_points(self) -> None:
+        comparison = Comparison(
+            graders=(
+                GraderComparison(
+                    grader="tool_errors", scenarios=40, ungraded_scenarios=2, baseline_rate=0.617, candidate_rate=0.742,
+                    difference=0.125, interval=(0.031, 0.219), verdict="better", improved=("a", "b"), regressed=(),
+                ),
+                GraderComparison(
+                    grader="judge", scenarios=40, ungraded_scenarios=0, baseline_rate=0.5, candidate_rate=0.4,
+                    difference=-0.1, interval=(-0.25, 0.0), verdict="no detectable difference", improved=(), regressed=("x",),
+                ),
+            ),
+            notes=("agent model differs: baseline m1, candidate m2",),
+        )  # fmt: skip
+
+        assert format_comparison(comparison) == (
+            "tool_errors: 61.7% -> 74.2% (+12.5 points, 95% interval +3.1 to +21.9) over 40 scenarios: better\n"
+            "  improved (2): a, b\n"
+            "  regressed (0): none\n"
+            "  left out, ungraded in at least one report: 2 scenarios\n"
+            "judge: 50.0% -> 40.0% (-10.0 points, 95% interval -25.0 to +0.0) over 40 scenarios: no detectable difference\n"
+            "  improved (0): none\n"
+            "  regressed (1): x\n"
+            "note: agent model differs: baseline m1, candidate m2"
+        )
+
+
+class TestCompareCommand(SimpleTestCase):
+    def setUp(self) -> None:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.directory = Path(directory.name)
+
+    def _write(self, name: str, report: GradedReport) -> Path:
+        path = self.directory / name
+        path.write_text(json.dumps(report.to_dict()))
+        return path
+
+    def _run(self, baseline: Path, candidate: Path, out: Path | None = None) -> str:
+        stdout = StringIO()
+        call_command("compare_mcp_evals", baseline=baseline, candidate=candidate, out=out, stdout=stdout)
+        return stdout.getvalue()
+
+    def test_compares_two_graded_reports_from_disk_and_writes_json(self) -> None:
+        baseline = self._write("base.json", _report({"a": (False,), "b": (False,), "c": (False,)}))
+        candidate = self._write("cand.json", _report({"a": (True,), "b": (True,), "c": (True,)}))
+        out = self.directory / "nested" / "comparison.json"
+
+        printed = self._run(baseline, candidate, out)
+
+        assert printed.splitlines()[0] == (
+            "tool_errors: 0.0% -> 100.0% (+100.0 points, 95% interval +100.0 to +100.0) over 3 scenarios: better"
+        )
+        written = json.loads(out.read_text())
+        assert [(g["grader"], g["verdict"], g["improved"]) for g in written["graders"]] == [
+            ("tool_errors", "better", ["a", "b", "c"])
+        ]
+
+    @parameterized.expand(
+        [
+            ("different_scenarios", _report({"a": (True,), "b": (True,)}), "Only in candidate: b"),
+            ("not_a_graded_report", None, "is not a grade_mcp_evals report"),
+        ]
+    )
+    def test_bad_input_fails_with_a_message(self, _name: str, candidate: GradedReport | None, message: str) -> None:
+        baseline = self._write("base.json", _report({"a": (True,)}))
+        if candidate:
+            candidate_path = self._write("cand.json", candidate)
+        else:
+            candidate_path = self.directory / "run.json"
+            candidate_path.write_text('{"trials": []}')
+
+        with self.assertRaisesMessage(CommandError, message):
+            self._run(baseline, candidate_path)
+
+    def test_out_may_not_overwrite_a_report_being_compared(self) -> None:
+        baseline = self._write("base.json", _report({"a": (True,)}))
+
+        with self.assertRaisesMessage(CommandError, "--out would overwrite a report being compared"):
+            self._run(baseline, self._write("cand.json", _report({"a": (True,)})), out=baseline)
