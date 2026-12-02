@@ -25,6 +25,7 @@ const CREDENTIAL_TYPE_LABELS: Record<ActivityLogCredentialTypeEnumApi, string> =
     internal_api_secret: 'PostHog service',
     cross_region_signature: 'PostHog service',
     billing_service: 'PostHog billing',
+    agent_registration: 'Unclaimed agent project',
     unattributed: 'Unknown',
 }
 

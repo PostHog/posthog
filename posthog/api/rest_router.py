@@ -12,6 +12,7 @@ from posthog.api import (
     user_integration,
     user_push_token,
 )
+from posthog.api.agent_registration import AgentRegistrationViewSet
 from posthog.api.csp_reporting import CSPReportingViewSet
 from posthog.api.js_snippet import JsSnippetViewSet
 from posthog.api.product_enablement import ProductEnablementViewSet
@@ -427,6 +428,7 @@ router.register(r"personal_api_keys", personal_api_key.PersonalAPIKeyViewSet, "p
 # nosemgrep: api-path-underscore -- shipped public API path, a rename breaks clients
 router.register(r"cli-auth", cli_auth.CLIAuthViewSet, "cli_auth")
 router.register(r"oauth_device", OAuthDeviceViewSet, "oauth_device")
+router.register(r"agent_registration", AgentRegistrationViewSet, "agent_registration")
 router.register(r"instance_status", instance_status.InstanceStatusViewSet, "instance_status")
 router.register(r"dead_letter_queue", dead_letter_queue.DeadLetterQueueViewSet, "dead_letter_queue")
 router.register(r"instance_settings", instance_settings.InstanceSettingsViewset, "instance_settings")

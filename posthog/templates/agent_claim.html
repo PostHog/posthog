@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="en">
+    <head>
+        <meta charset="UTF-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+        <title>Claim your project - PostHog</title>
+        <style>
+            body {
+                font-family: -apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', 'Roboto', 'Helvetica Neue', helvetica, arial, sans-serif;
+                display: flex;
+                justify-content: center;
+                margin: 0;
+                padding: 48px 16px;
+                background: #fafaf9;
+                color: #1d1f27;
+            }
+
+            main {
+                max-width: 480px;
+            }
+
+            .error {
+                color: #b91c1c;
+            }
+
+            @media (prefers-color-scheme: dark) {
+                body {
+                    background: #1d1f27;
+                    color: #fff;
+                }
+
+                .error {
+                    color: #fca5a5;
+                }
+            }
+        </style>
+    </head>
+    <body>
+        <main>
+            {% if claimed %}
+                <h1>You own this project now</h1>
+                <p>You're the owner of the organization {{ organization_name }}. The agent can keep working in the project.</p>
+                <p><a href="{{ project_url }}">Open the project</a></p>
+                <p>To keep the project in an organization you already belong to, <a href="{{ move_url }}">move the project</a>. The agent keeps its access to the project after a move.</p>
+            {% elif registration %}
+                <h1>Claim your project</h1>
+                <p>An agent created the project {{ project_name }} in PostHog. Claim it to keep the project and its data.</p>
+                <p>If nobody claims it, PostHog deletes it on {{ expires_at|date:"N j, Y, P e" }}.</p>
+                <p>When you claim it, you become the owner of the organization {{ organization_name }}. The agent keeps working in this project as you. It can't change the project's settings, set up destinations, webhooks, workflows or batch exports, or reach your account or your other projects.</p>
+                {% if error %}
+                    <p class="error">{{ error }}</p>
+                {% endif %}
+                <form method="post">
+                    {% csrf_token %}
+                    <input type="hidden"
+                           name="claim_attempt_token"
+                           value="{{ claim_attempt_token }}">
+                    <p>
+                        <label for="user_code">Code from the agent</label>
+                        <input id="user_code"
+                               name="user_code"
+                               inputmode="numeric"
+                               autocomplete="one-time-code"
+                               required>
+                    </p>
+                    <p>
+                        <input id="terms_accepted" name="terms_accepted" type="checkbox" required>
+                        <label for="terms_accepted">I accept the <a href="{{ terms_of_service_url }}">terms of service</a> and the <a href="{{ privacy_policy_url }}">privacy policy</a>.</label>
+                    </p>
+                    <button type="submit">Claim project</button>
+                </form>
+            {% else %}
+                <h1>This claim link is no longer valid</h1>
+                <p>{{ error|default:"Ask the agent for a new claim link." }}</p>
+            {% endif %}
+        </main>
+    </body>
+</html>

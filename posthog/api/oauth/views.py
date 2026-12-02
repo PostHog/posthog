@@ -2522,7 +2522,7 @@ class OAuthTokenView(TokenView):
             headers={"Cache-Control": "no-store", "Pragma": "no-cache"},
         )
 
-    def post(self, request, *args, **kwargs):
+    def post(self, request: HttpRequest, *args: Any, **kwargs: Any) -> HttpResponse:
         if request.content_type == "application/json" and request.body:
             try:
                 json_data = json.loads(request.body)
@@ -2542,7 +2542,7 @@ class OAuthTokenView(TokenView):
             # Everything downstream (oauthlib, our own logging) treats these as form
             # parameters, so anything that isn't a scalar is rejected here rather than
             # left to blow up as a string operation on a dict or a list.
-            request.POST = request.POST.copy()
+            post = request.POST.copy()
             for key, value in json_data.items():
                 if value is None:
                     continue
@@ -2554,9 +2554,17 @@ class OAuthTokenView(TokenView):
                         },
                         status=400,
                     )
-                request.POST[str(key)] = str(value)
+                post[str(key)] = str(value)
+            request.POST = post  # type: ignore[assignment]  # ty: ignore[invalid-assignment]
 
         grant_type = request.POST.get("grant_type", "unknown")
+
+        # Settings name this module as the OAuth validator, so nearly every module reaches it. A module-level import
+        # would put agent registration and its claim page in all of those import chains.
+        from posthog.api import agent_registration as agent_registration_api
+
+        if (agent_response := agent_registration_api.token_endpoint_response(request, self)) is not None:
+            return agent_response
 
         if grant_type == id_jag.JWT_BEARER_GRANT_TYPE:
             return self._handle_jwt_bearer_grant(request)

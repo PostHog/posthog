@@ -2,6 +2,7 @@
 
 from . import (
     activity_log,
+    agent_registration,
     calculate_cohort,
     comment_slack_sync,
     data_deletion_stats,
@@ -33,6 +34,7 @@ from . import (
 
 __all__ = [
     "activity_log",
+    "agent_registration",
     "calculate_cohort",
     "comment_slack_sync",
     "data_deletion_stats",

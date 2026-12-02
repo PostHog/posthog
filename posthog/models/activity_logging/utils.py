@@ -60,6 +60,7 @@ DeclaredCredentialType = Literal[
     "export_renderer",
     "webhook",
     "cross_region_signature",
+    "agent_registration",
 ]
 # `log_activity` writes `unattributed` for a row in a request where no authentication class recorded
 # a credential, so no class may declare it. `team_secret_token` is retired (#63111): nothing records

@@ -8,6 +8,7 @@ from ..session_recordings.models.session_recording_playlist_item import SessionR
 from ._deprecated_prompts import Prompt, PromptSequence, UserPromptState
 from .activity_logging.activity_log import ActivityLog
 from .activity_logging.notification_viewed import NotificationViewed
+from .agent_registration import AgentRegistration
 from .async_deletion import AsyncDeletion, DeletionType
 from .workload_trust_policy import WorkloadTrustPolicy, WorkloadTrustPolicyRequest
 from .column_configuration import ColumnConfiguration
@@ -93,6 +94,7 @@ from .oauth import (
 from .oauth_provisioning_review import CIMDProvisioningReview
 
 __all__ = [
+    "AgentRegistration",
     "OrganizationEntitlementAppliedState",
     "ActivityLog",
     "AsyncDeletion",

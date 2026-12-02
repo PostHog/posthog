@@ -1064,6 +1064,7 @@ export interface WelcomeResponseApi {
  * * `export_renderer` - export_renderer
  * * `webhook` - webhook
  * * `cross_region_signature` - cross_region_signature
+ * * `agent_registration` - agent_registration
  * * `unattributed` - unattributed
  * * `team_secret_token` - team_secret_token
  */
@@ -1091,6 +1092,7 @@ export const ActivityLogCredentialTypeEnumApi = {
     ExportRenderer: 'export_renderer',
     Webhook: 'webhook',
     CrossRegionSignature: 'cross_region_signature',
+    AgentRegistration: 'agent_registration',
     Unattributed: 'unattributed',
     TeamSecretToken: 'team_secret_token',
 } as const
@@ -1141,6 +1143,7 @@ export interface ActivityLogApi {
      * * `export_renderer` - export_renderer
      * * `webhook` - webhook
      * * `cross_region_signature` - cross_region_signature
+     * * `agent_registration` - agent_registration
      * * `unattributed` - unattributed
      * * `team_secret_token` - team_secret_token */
     readonly credential_type: ActivityLogCredentialTypeEnumApi | null

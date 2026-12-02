@@ -6482,23 +6482,35 @@ class TestOAuthAuthorizationServerMetadata(APIBaseTest):
         metadata = response.json()
         self.assertNotIn("posthog_region", metadata)
 
-    def test_metadata_advertises_agent_auth_identity_assertion(self):
-        response = self.client.get("/.well-known/oauth-authorization-server")
-        agent_auth = response.json()["agent_auth"]
+    @parameterized.expand(
+        [
+            ("anonymous_registration_off", False, ["identity_assertion"]),
+            ("anonymous_registration_on", True, ["identity_assertion", "anonymous"]),
+        ]
+    )
+    def test_metadata_advertises_agent_auth_identity_types(
+        self, _name: str, anonymous_enabled: bool, identity_types: list[str]
+    ) -> None:
+        with override_settings(AGENT_ANONYMOUS_REGISTRATION_ENABLED=anonymous_enabled):
+            metadata = self.client.get("/.well-known/oauth-authorization-server").json()
+        agent_auth = metadata["agent_auth"]
 
         self.assertEqual(agent_auth["skill"], "https://posthog.com/auth.md")
         self.assertTrue(agent_auth["identity_endpoint"].endswith("/oauth/token/"))
-        self.assertEqual(agent_auth["identity_types_supported"], ["identity_assertion"])
+        self.assertEqual(agent_auth["identity_types_supported"], identity_types)
         self.assertEqual(
             agent_auth["identity_assertion"]["assertion_types_supported"],
             ["urn:ietf:params:oauth:token-type:id-jag"],
         )
+        self.assertEqual("claim_endpoint" in agent_auth, anonymous_enabled)
+        self.assertEqual(
+            "urn:workos:agent-auth:grant-type:claim" in metadata["grant_types_supported"], anonymous_enabled
+        )
 
-    def test_metadata_does_not_advertise_unbuilt_agent_flows(self):
+    def test_metadata_does_not_advertise_unbuilt_agent_flows(self) -> None:
         response = self.client.get("/.well-known/oauth-authorization-server")
         metadata = response.json()
 
-        # The device-claim and revocation-receiver endpoints do not exist yet.
         self.assertNotIn("claim_endpoint", metadata["agent_auth"])
         self.assertNotIn("events_endpoint", metadata["agent_auth"])
 
