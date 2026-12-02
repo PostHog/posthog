@@ -488,6 +488,7 @@ async def test_copy_rejects_inline_aws_keys(field_name: str):
 async def test_copy_keeps_aws_keys_out_of_traces(redshift_config, setup_postgres_test_db):
     key_id = "AKIAFAKEKEYID"
     secret = "fake-secret-access-key-for-trace-test"
+    session_token = "fake-session-token-for-trace-test"
     exporter = InMemorySpanExporter()
     provider = TracerProvider()
     provider.add_span_processor(SimpleSpanProcessor(exporter))
@@ -520,7 +521,9 @@ async def test_copy_keeps_aws_keys_out_of_traces(redshift_config, setup_postgres
                     schema_name=redshift_config["schema"],
                     s3_bucket="bucket",
                     manifest_key="manifest.json",
-                    authorization=AWSCredentials(aws_access_key_id=key_id, aws_secret_access_key=secret),
+                    authorization=AWSCredentials(
+                        aws_access_key_id=key_id, aws_secret_access_key=secret, aws_session_token=session_token
+                    ),
                 )
     finally:
         instrumentor.uninstrument()
@@ -533,3 +536,4 @@ async def test_copy_keeps_aws_keys_out_of_traces(redshift_config, setup_postgres
         exported = f"{span.attributes} {span.status.description} {[event.attributes for event in span.events]}"
         assert secret not in exported
         assert key_id not in exported
+        assert session_token not in exported
