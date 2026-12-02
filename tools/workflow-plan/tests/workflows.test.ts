@@ -2,7 +2,7 @@
 // job condition in a workflow file changed what runs; the planner itself is covered by plan.test.ts.
 import { load } from 'js-yaml'
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -1738,6 +1738,88 @@ describe('CI workflow run plans', () => {
         const step = depot.jobs.build_django_matrix?.steps?.find((step) => step.id === 'build')
         const functions = planFunctions({ dependenciesSucceeded: true, dependenciesFailed: false, cancelled: false })
         expect(evaluateValue(step?.env?.RUN_LEGACY_MODE_LEG, { github }, functions)).toBe(runs)
+    })
+
+    // A branch that has not merged master checks out a turbo-discover.js older than the pytest legs.
+    it.each([
+        [
+            'flat matrix entry',
+            { group: 'a', filters: '--filter=@posthog/products-a', pytest_args: '-- --splits 2 --group 1' },
+        ],
+        [
+            'legs without argv',
+            { group: 'a', legs: [{ filters: '--filter=@posthog/products-a', pytest_args: '-- --splits 2 --group 1' }] },
+        ],
+    ] as const)('product tests run a %s through turbo', (_name, matrix) => {
+        const depot = workflow(DEPOT_BACKEND)
+        const steps = depot.jobs['turbo-tests']!.steps!
+        const installTurbo = steps.find((step) => step.name === 'Install turbo')
+        const runTests = steps.find((step) => step.id === 'run-product-tests')!
+        const functions = planFunctions({ dependenciesSucceeded: true, dependenciesFailed: false, cancelled: false })
+        const context = {
+            github: mergeQueue(),
+            matrix,
+            env: { IS_MASTER: 'false' },
+            needs: {
+                changes: { outputs: { tasks_temporal: 'false' } },
+                'detect-snapshot-mode': { outputs: { mode: 'normal' } },
+            },
+            secrets: {},
+        }
+        const env = Object.fromEntries(
+            Object.entries(runTests.env ?? {}).map(([name, value]) => [
+                name,
+                evaluateTemplate(value, context, functions),
+            ])
+        )
+        const dir = mkdtempSync(path.join(tmpdir(), 'product-legs-'))
+        try {
+            const bin = path.join(dir, 'bin')
+            mkdirSync(bin)
+            writeFileSync(path.join(bin, 'turbo'), '#!/bin/sh\nprintf "%s\\n" "$@" > "$TURBO_ARGV"\n', { mode: 0o755 })
+            writeFileSync(path.join(bin, 'pytest'), '#!/bin/sh\nexit 99\n', { mode: 0o755 })
+            // Drops the options and the duration of coreutils timeout, so that the step runs on a host without it.
+            writeFileSync(
+                path.join(bin, 'timeout'),
+                '#!/bin/sh\nwhile [ "${1#-}" != "$1" ]; do shift; done\nshift\nexec "$@"\n',
+                { mode: 0o755 }
+            )
+            const turboArgv = path.join(dir, 'turbo-argv')
+            const result = spawnSync('bash', ['--noprofile', '--norc', '-c', String(runTests.run)], {
+                cwd: dir,
+                env: {
+                    PATH: `${bin}:${process.env.PATH}`,
+                    ...env,
+                    TEST_RUN_TIMEOUT: String(depot.env?.TEST_RUN_TIMEOUT),
+                    GITHUB_OUTPUT: path.join(dir, 'output'),
+                    TURBO_ARGV: turboArgv,
+                },
+                encoding: 'utf8',
+            })
+            expect(result.status, result.stderr || result.stdout).toBe(0)
+            expect({
+                installsTurbo: evaluateCondition(installTurbo?.if, context, functions),
+                turboArgv: readFileSync(turboArgv, 'utf8').trim().split('\n'),
+            }).toEqual({
+                installsTurbo: true,
+                turboArgv: [
+                    'run',
+                    'backend:test',
+                    '--filter=@posthog/products-a',
+                    '--concurrency=1',
+                    '--output-logs=full',
+                    '--force',
+                    '--log-order=stream',
+                    '--',
+                    '--splits',
+                    '2',
+                    '--group',
+                    '1',
+                ],
+            })
+        } finally {
+            rmSync(dir, { recursive: true, force: true })
+        }
     })
 
     it.each([

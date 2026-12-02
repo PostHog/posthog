@@ -1521,6 +1521,8 @@ jobs:
               # none, so a quarantined failure in another leg would otherwise turn the shard green.
               env:
                   PRODUCT_LEGS: ${{ toJSON(matrix.legs) }}
+                  LEGACY_FILTERS: ${{ matrix.filters }}
+                  LEGACY_PYTEST_ARGS: ${{ matrix.pytest_args }}
                   CLICKHOUSE_HOGQL_USE_NEW_EVENTS_SCHEMA: ${{ matrix.new-events-schema && 'true' || 'false' }}
                   BATCH_EXPORTS_NEW_EVENTS_TABLE_ROLLOUT_PERCENTAGE: ${{ matrix.new-events-schema && '100' || '0' }}
                   # Person-on-events v2 reads are the production default for every project
@@ -1571,6 +1573,12 @@ jobs:
                       echo "::notice::Checked-out revision predates the person-on-events default, running product tests in legacy mode"
                       export PERSON_ON_EVENTS_V2_ENABLED=false
                   fi
+                  # A turbo-discover.js older than the legs puts {filters, pytest_args} on the matrix entry
+                  # itself. Turn that entry into one turbo leg, so that the turbo path below runs it.
+                  if { [ -z "$PRODUCT_LEGS" ] || [ "$PRODUCT_LEGS" = "null" ]; } && [ -n "$LEGACY_FILTERS" ]; then
+                      PRODUCT_LEGS=$(jq -cn --arg f "$LEGACY_FILTERS" --arg a "$LEGACY_PYTEST_ARGS" '[{filters: $f, pytest_args: $a}]')
+                      echo "The matrix entry carries no legs, so its filters run as one turbo leg"
+                  fi
                   leg_count=$(jq 'length' <<< "$PRODUCT_LEGS")
                   # No legs means the job would pass having run no tests, and the rollup gate
                   # only reads this step's outcome. Fail loudly instead.
@@ -1582,7 +1590,8 @@ jobs:
                   # A workflow edit reaches an open pull request before its branch merges master, so the
                   # checked-out turbo-discover.js can predate the pytest legs. Its legs carry turbo
                   # {filters, pytest_args} instead of argv, and only turbo can run them. Remove this path,
-                  # the "Install turbo" step and the turbo rerun once open branches have merged master.
+                  # the flat-entry conversion above, the "Install turbo" step and the turbo rerun once open
+                  # branches have merged master.
                   if [ "$(jq -r '.[0].argv == null' <<< "$PRODUCT_LEGS")" = "true" ]; then
                       echo "::notice::The checked-out turbo-discover.js predates the pytest legs, so the product tests run through turbo. Merge master into the branch to run them with pytest."
                       for ((leg_index = 0; leg_index < leg_count; leg_index++)); do
@@ -1762,14 +1771,18 @@ jobs:
                   jq -Rn '[inputs | {key: ., value: true}] | from_entries' "$rerun_dir/failed.txt" > "$cache_dir/v/cache/lastfailed"
                   rerun_failed=0
                   rerun_reports=()
-                  # Legs from a checkout that predates the pytest legs carry no argv and run through turbo, as in the test step.
+                  # A checkout that predates the pytest legs runs through turbo, as in the test step. Its matrix
+                  # entry has legs without argv, or no legs at all (PRODUCT_LEGS is "null"), and jq reads both as true.
                   legacy_legs=$(jq -r '.[0].argv == null' <<< "$PRODUCT_LEGS")
                   for product_dir in "${product_dirs[@]}"; do
-                      # Never the shard flags: the failed ids already narrow the run, and they may sit in any shard's files.
-                      mapfile -t argv < <(jq -r --arg cwd "$product_dir" 'first(.[] | select(.cwd == $cwd)) | .argv // [] | .[]' <<< "$PRODUCT_LEGS")
-                      if [ "$legacy_legs" != "true" ] && [ "${#argv[@]}" -eq 0 ]; then
-                          echo "::error::$product_dir/junit-product.xml lists failed tests, but no leg of this job runs from $product_dir with an argv."
-                          exit 1
+                      argv=()
+                      if [ "$legacy_legs" != "true" ]; then
+                          # Never the shard flags: the failed ids already narrow the run, and they may sit in any shard's files.
+                          mapfile -t argv < <(jq -r --arg cwd "$product_dir" 'first(.[] | select(.cwd == $cwd)) | .argv // [] | .[]' <<< "$PRODUCT_LEGS")
+                          if [ "${#argv[@]}" -eq 0 ]; then
+                              echo "::error::$product_dir/junit-product.xml lists failed tests, but no leg of this job runs from $product_dir with an argv."
+                              exit 1
+                          fi
                       fi
                       rerun_report="$rerun_dir/junit-$(basename "$product_dir").xml"
                       rerun_reports+=("$rerun_report")
