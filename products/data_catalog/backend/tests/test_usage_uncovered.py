@@ -49,6 +49,7 @@ from products.data_catalog.backend.logic.usage_uncovered import (
     merge_candidates,
     parse_draft_reply,
 )
+from products.data_catalog.backend.models.metric import validate_metric_name
 
 SIGNUPS = "SELECT count() FROM events WHERE event = 'signup'"
 REVENUE = "SELECT sum(properties.amount) FROM events WHERE event = 'purchase' AND properties.paid = true"
@@ -245,18 +246,27 @@ class TestCamelCaseName(SimpleTestCase):
             ("camel_case_stays", "weeklyActiveUsers", "weeklyActiveUsers"),
             ("pascal_case", "WeeklyActiveUsers", "weeklyActiveUsers"),
             ("capitals_only", "MRR", "mrr"),
-            ("leading_digits_drop", "30_day_retention", "dayRetention"),
+            ("a_leading_number_moves_behind_with_its_unit", "30_day_retention", "retention30Day"),
+            ("another_leading_number_gives_another_name", "7_day_retention", "retention7Day"),
+            ("the_same_name_with_the_number_behind", "retention_30_day", "retention30Day"),
+            ("a_leading_number_before_one_word", "2024_revenue", "revenue2024"),
+            ("a_leading_word_that_starts_with_a_number", "1st_purchase_revenue", "purchaseRevenue1st"),
+            ("two_numbers_in_a_row_stay_apart", "30_60_day_retention", "retention30_60Day"),
+            ("no_letters", "_42_", ""),
         ]
     )
     def test_camel_case_name(self, _name: str, name: str, expected: str) -> None:
-        assert camel_case_name(name) == expected
+        camel = camel_case_name(name)
+
+        assert camel == expected
+        if camel:
+            validate_metric_name(camel)
 
 
 class TestProposalDrafts(SimpleTestCase):
     @parameterized.expand(
         [
             ("noise", '{"keep": false}', None),
-            ("kept_without_a_name", '{"keep": true, "name": ""}', None),
             (
                 "kept",
                 '{"keep": true, "name": "revenue", "description": "d", "definition": "SELECT 1", "merge_key": "Total Revenue"}',
@@ -267,7 +277,6 @@ class TestProposalDrafts(SimpleTestCase):
                 '{"keep": true, "name": "paid_revenue", "description": "d", "definition": "SELECT 1", "merge_key": "r"}',
                 ProposalDraft(name="paidRevenue", description="d", definition="SELECT 1", merge_key="r"),
             ),
-            ("kept_with_a_name_of_no_letters", '{"keep": true, "name": "_42_"}', None),
             (
                 "kept_with_a_definition_that_does_not_parse",
                 '{"keep": true, "name": "revenue", "description": "d", "definition": "SELECT sum(", "merge_key": "r"}',
@@ -292,6 +301,14 @@ class TestProposalDrafts(SimpleTestCase):
                 2,
             ),
             ("not_json_twice", [_reply("Keep it.")] * 2, None, 2),
+            ("kept_without_a_name_twice", [_reply('{"keep": true, "name": ""}')] * 2, None, 2),
+            ("kept_with_a_name_of_no_letters_twice", [_reply('{"keep": true, "name": "30"}')] * 2, None, 2),
+            (
+                "kept_with_a_name_above_the_limit_twice",
+                [_reply(json.dumps({"keep": True, "name": "a" * 129}))] * 2,
+                None,
+                2,
+            ),
             ("cut_off_twice", [_reply('{"keep": true, "name": "revenue", "definition": "SELECT')] * 2, None, 2),
             ("stopped_at_the_token_limit", [_reply('{"keep": true, "name": "rev', stop_reason="max_tokens")], None, 1),
             ("refused", [_reply("I can't help with that.", stop_reason="refusal")], None, 1),
