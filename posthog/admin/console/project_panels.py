@@ -8,6 +8,7 @@ from django.db.models import Model
 from django.http import HttpRequest, HttpResponse
 from django.utils import timezone
 
+from posthog.admin.authorization import DELETION_AUTHORIZED_GROUP
 from posthog.admin.console.organization_sign_in_panels import PLATFORM_FEATURES
 from posthog.admin.console.panels import Fact, Gate, Operation, Panel, ReasonForm, Tone
 from posthog.admin.console.registry import console
@@ -166,7 +167,7 @@ def _other_environments(team: Team) -> str:
 
 
 # Staff access alone must not start an irreversible deletion, so the Platform Features team decides who may.
-DELETION_GATE = Gate.group(cast(str, PLATFORM_FEATURES.staff_group))
+DELETION_GATE = Gate.group(DELETION_AUTHORIZED_GROUP)
 
 
 @console.register_panel

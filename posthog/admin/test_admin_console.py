@@ -1564,9 +1564,9 @@ class TestAdminConsoleViews(BaseTest):
         report_deleted: MagicMock,
     ) -> None:
         if in_group:
-            Group.objects.get_or_create(name="Platform Features Team")[0].user_set.add(self.user)
-        elif _name == "clickhouse_staff":
             Group.objects.get_or_create(name=DELETION_AUTHORIZED_GROUP)[0].user_set.add(self.user)
+        elif _name == "clickhouse_staff":
+            Group.objects.get_or_create(name="ClickHouse Team")[0].user_set.add(self.user)
         start.side_effect = start_error
         report_deleted.side_effect = report_error
         url = f"/admin/console/organizations/{self.organization.pk}/deletion/delete/"
@@ -2095,7 +2095,7 @@ class TestAdminConsoleProjectDeletion(BaseTest):
         super().setUp()
         self.user.is_staff = True
         self.user.save()
-        self.user.groups.add(Group.objects.get_or_create(name="Platform Features Team")[0])
+        self.user.groups.add(Group.objects.get_or_create(name=DELETION_AUTHORIZED_GROUP)[0])
         self.client.force_login(self.user)
         start_patcher = patch("posthog.temporal.delete_teams.dispatch.start_delete_project_data_workflow")
         self.start = start_patcher.start()
@@ -2159,7 +2159,7 @@ class TestAdminConsoleProjectDeletion(BaseTest):
         if state == "other_staff":
             self.user.groups.clear()
         elif state == "clickhouse_staff":
-            self.user.groups.set([Group.objects.get_or_create(name=DELETION_AUTHORIZED_GROUP)[0]])
+            self.user.groups.set([Group.objects.get_or_create(name="ClickHouse Team")[0]])
         elif state == "already_pending":
             self._mark_pending(hours=48)
 
@@ -2219,7 +2219,7 @@ class TestAdminConsoleProjectDeletion(BaseTest):
         if state == "other_staff":
             self.user.groups.clear()
         elif state == "clickhouse_staff":
-            self.user.groups.set([Group.objects.get_or_create(name=DELETION_AUTHORIZED_GROUP)[0]])
+            self.user.groups.set([Group.objects.get_or_create(name="ClickHouse Team")[0]])
 
         with override_settings(DISABLE_BULK_DELETES=state == "bulk_deletes_disabled"):
             response = self._post("delete-now", start_side_effect)

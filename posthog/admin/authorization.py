@@ -5,7 +5,7 @@ from django.http import HttpRequest
 # is_staff, so every active staff user passes has_delete_permission(). Gate destructive
 # deletions behind explicit membership in this group instead — the same mechanism the
 # data-deletion-request admin uses for its destructive actions.
-DELETION_AUTHORIZED_GROUP = "ClickHouse Team"
+DELETION_AUTHORIZED_GROUP = "Platform Features Team"
 
 
 def can_trigger_admin_deletion(request: HttpRequest) -> bool:
