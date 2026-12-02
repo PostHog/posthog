@@ -44,7 +44,7 @@ const handleRequest = async (
         })
     }
 
-    // MCP Server Card for pre-connection discovery. Public, so it sits before the auth gate.
+    // Public discovery metadata, so it sits before the auth gate.
     if (url.pathname === SERVER_CARD_PATH) {
         return serverCardResponse(request)
     }

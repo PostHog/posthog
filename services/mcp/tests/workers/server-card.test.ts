@@ -2,46 +2,46 @@ import { SELF } from 'cloudflare:test'
 import { describe, expect, it } from 'vitest'
 
 import { MCP_SERVER_VERSION } from '@/lib/constants'
-import { SERVER_CARD } from '@/lib/server-card'
 import { MODERN_PROTOCOL_VERSIONS } from '@/lib/stateless-protocol'
 
+const CARD_URL = 'https://mcp.posthog.com/mcp/server-card'
+
 describe('MCP Server Card', () => {
-    it('serves the card without auth', async () => {
-        const response = await SELF.fetch('https://mcp.posthog.com/mcp/server-card', {
-            headers: { Accept: 'application/mcp-server-card+json' },
-        })
+    it('serves a card that matches what the server reports at runtime, without auth', async () => {
+        const response = await SELF.fetch(CARD_URL, { headers: { Accept: 'application/mcp-server-card+json' } })
 
         expect(response.status).toBe(200)
         expect(response.headers.get('content-type')).toBe('application/mcp-server-card+json')
         expect(response.headers.get('access-control-allow-origin')).toBe('*')
         expect(response.headers.get('cache-control')).toBe('public, max-age=3600')
-        expect(await response.json()).toEqual(SERVER_CARD)
-    })
 
-    it('answers CORS preflight', async () => {
-        const response = await SELF.fetch('https://mcp.posthog.com/mcp/server-card', { method: 'OPTIONS' })
-
-        expect(response.status).toBe(204)
-        expect(response.headers.get('access-control-allow-methods')).toBe('GET')
-    })
-
-    it('rejects writes', async () => {
-        const response = await SELF.fetch('https://mcp.posthog.com/mcp/server-card', { method: 'POST' })
-
-        expect(response.status).toBe(405)
-    })
-
-    it('matches what the server reports at runtime', () => {
-        expect(SERVER_CARD.$schema).toBe('https://static.modelcontextprotocol.io/schemas/v1/server-card.schema.json')
-        expect(SERVER_CARD.name).toMatch(/^[a-zA-Z0-9.-]+\/[a-zA-Z0-9._-]+$/)
-        expect(SERVER_CARD.description.length).toBeLessThanOrEqual(100)
-        expect(SERVER_CARD.version).toBe(MCP_SERVER_VERSION)
-        expect(SERVER_CARD.remotes).toEqual([
+        const card = (await response.json()) as Record<string, any>
+        expect(card.$schema).toBe('https://static.modelcontextprotocol.io/schemas/v1/server-card.schema.json')
+        expect(card.name).toBe('com.posthog/mcp')
+        expect(card.description.length).toBeLessThanOrEqual(100)
+        expect(card.version).toBe(MCP_SERVER_VERSION)
+        expect(card.remotes).toEqual([
             {
                 type: 'streamable-http',
                 url: 'https://mcp.posthog.com/mcp',
                 supportedProtocolVersions: [...MODERN_PROTOCOL_VERSIONS],
             },
         ])
+    })
+
+    it('advertises the host it was requested on', async () => {
+        const response = await SELF.fetch('https://mcp-eu.posthog.com/mcp/server-card')
+
+        const card = (await response.json()) as Record<string, any>
+        expect(card.remotes[0].url).toBe('https://mcp-eu.posthog.com/mcp')
+    })
+
+    it('answers CORS preflight and rejects writes', async () => {
+        const preflight = await SELF.fetch(CARD_URL, { method: 'OPTIONS' })
+        expect(preflight.status).toBe(204)
+        expect(preflight.headers.get('access-control-allow-methods')).toBe('GET')
+
+        const write = await SELF.fetch(CARD_URL, { method: 'POST' })
+        expect(write.status).toBe(405)
     })
 })
