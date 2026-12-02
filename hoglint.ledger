@@ -4124,7 +4124,7 @@ reverse-accessor	posthog.models.team.team.Team	products.pulse.backend.models.Bri
 reverse-accessor	posthog.models.team.team.Team	products.pulse.backend.models.Opportunity	team	opportunity_set	1
 reverse-accessor	posthog.models.team.team.Team	products.pulse.backend.models.ProductBrief	team	productbrief_set	1
 reverse-accessor	posthog.models.team.team.Team	products.pulse.backend.models.ResourceLink	team	resourcelink_set	1
-reverse-accessor	posthog.models.team.team.Team	products.replay.backend.models.exported_recording.ExportedRecording	team	exported_recordings	1
+reverse-accessor	posthog.models.team.team.Team	products.session_replay.backend.models.exported_recording.ExportedRecording	team	exported_recordings	1
 reverse-accessor	posthog.models.team.team.Team	products.signals.backend.models.SignalProjectProfile	team	signal_project_profiles	1
 reverse-accessor	posthog.models.team.team.Team	products.signals.backend.models.SignalRepositoryAreaActivity	team	signal_repo_area_activities	1
 reverse-accessor	posthog.models.team.team.Team	products.signals.backend.models.SignalScoutConfig	team	signal_scout_configs	1
@@ -4223,7 +4223,7 @@ reverse-accessor	posthog.models.user.User	products.pulse.backend.models.Opportun
 reverse-accessor	posthog.models.user.User	products.pulse.backend.models.ProductBrief	created_by	productbrief_set	1
 reverse-accessor	posthog.models.user.User	products.pulse.backend.models.ResourceLink	created_by	resourcelink_set	1
 reverse-accessor	posthog.models.user.User	products.reminders.backend.models.reminder.Reminder	created_by	reminder_set	1
-reverse-accessor	posthog.models.user.User	products.replay.backend.models.exported_recording.ExportedRecording	created_by	exported_recordings	1
+reverse-accessor	posthog.models.user.User	products.session_replay.backend.models.exported_recording.ExportedRecording	created_by	exported_recordings	1
 reverse-accessor	posthog.models.user.User	products.signals.backend.models.SignalUserAutonomyConfig	user	signal_autonomy_config	1
 reverse-accessor	posthog.models.user.User	products.slack_app.backend.models.SlackChannel	approved_by	approved_slack_channels	1
 reverse-accessor	posthog.models.user.User	products.surveys.backend.models.Survey	created_by	surveys	1

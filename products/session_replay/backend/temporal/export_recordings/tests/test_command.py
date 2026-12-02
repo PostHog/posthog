@@ -12,14 +12,14 @@ from temporalio.client import WorkflowExecutionStatus
 from posthog.models import Organization, OrganizationMembership, User
 from posthog.models.activity_logging.activity_log import ActivityLog
 
-from products.replay.backend.management.commands.export_recordings_to_s3 import (
+from products.session_replay.backend.management.commands.export_recordings_to_s3 import (
     _shard_list,
     check_approver,
     check_shard_rerun,
     record_export,
 )
-from products.replay.backend.temporal.export_recordings.quote import SelectionError, check_shard_selection
-from products.replay.backend.temporal.export_recordings.types import ExportDestination, ExportRecordingsInput
+from products.session_replay.backend.temporal.export_recordings.quote import SelectionError, check_shard_selection
+from products.session_replay.backend.temporal.export_recordings.types import ExportDestination, ExportRecordingsInput
 
 
 @pytest.mark.parametrize(

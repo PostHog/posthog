@@ -41,16 +41,16 @@ from posthog.models.integration.aws import is_unique_aws_role_by_organization_id
 from posthog.temporal.common.client import async_connect
 from posthog.temporal.common.errors import describe_failure
 
-from products.replay.backend.temporal.export_recordings.activities import destination_error
-from products.replay.backend.temporal.export_recordings.quote import (
+from products.session_replay.backend.temporal.export_recordings.activities import destination_error
+from products.session_replay.backend.temporal.export_recordings.quote import (
     Quote,
     SelectionError,
     create_quote,
     load_quote,
     playlist_session_ids,
 )
-from products.replay.backend.temporal.export_recordings.types import ExportDestination, ExportRecordingsInput
-from products.replay.backend.temporal.export_recordings.workflow import shard_name
+from products.session_replay.backend.temporal.export_recordings.types import ExportDestination, ExportRecordingsInput
+from products.session_replay.backend.temporal.export_recordings.workflow import shard_name
 
 
 class Command(BaseCommand):

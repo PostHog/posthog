@@ -10,10 +10,10 @@ from temporalio.exceptions import ApplicationError
 from temporalio.testing import WorkflowEnvironment
 from temporalio.worker import Worker
 
-from products.replay.backend.management.commands.export_recordings_to_s3 import failure_message
-from products.replay.backend.temporal.export_recordings import workflow
-from products.replay.backend.temporal.export_recordings.quote import QuoteUsage, price
-from products.replay.backend.temporal.export_recordings.types import (
+from products.session_replay.backend.management.commands.export_recordings_to_s3 import failure_message
+from products.session_replay.backend.temporal.export_recordings import workflow
+from products.session_replay.backend.temporal.export_recordings.quote import QuoteUsage, price
+from products.session_replay.backend.temporal.export_recordings.types import (
     CheckDestinationInput,
     DayViewportsInput,
     ExportDestination,

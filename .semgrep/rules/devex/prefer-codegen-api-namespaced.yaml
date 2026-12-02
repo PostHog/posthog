@@ -1012,7 +1012,7 @@ rules:
       message: >-
           Manual `api.<namespace>.<method>(...)` call on a replay namespace. The namespace
           builds its URL in `frontend/src/lib/api.ts`, and this product's generated client
-          already covers that URL. Use `products/replay/frontend/generated/api.ts`.
+          already covers that URL. Use `products/session_replay/frontend/generated/api.ts`.
 
           Informational while the backlog is worked down, but a call this pull request adds
           fails the job. `hogli product:maturity --codegen replay` lists the call sites.
@@ -1031,7 +1031,7 @@ rules:
           - pattern: api.recordings.$MEMBER.$METHOD(...)
       paths:
           include:
-              - '/products/replay/frontend/'
+              - '/products/session_replay/frontend/'
               - '/frontend/src/'
           exclude:
               - '/frontend/src/lib/api.ts'

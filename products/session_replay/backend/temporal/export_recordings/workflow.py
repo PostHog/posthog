@@ -8,7 +8,7 @@ from temporalio.exceptions import ActivityError, ApplicationError
 
 from posthog.temporal.common.base import PostHogWorkflow
 
-from products.replay.backend.temporal.export_recordings.activities import (
+from products.session_replay.backend.temporal.export_recordings.activities import (
     EXPORT_POOL_WAIT_SECONDS,
     check_destination,
     export_shard,
@@ -16,7 +16,7 @@ from products.replay.backend.temporal.export_recordings.activities import (
     wait_for_export_pool,
     write_summary,
 )
-from products.replay.backend.temporal.export_recordings.types import (
+from products.session_replay.backend.temporal.export_recordings.types import (
     CheckDestinationInput,
     DayViewportsInput,
     ExportPoolInput,

@@ -26,8 +26,8 @@ from posthog.session_recordings.recordings.errors import BlockFetchError, BlockN
 from posthog.storage import object_storage
 from posthog.test.persons import create_person
 
-from products.replay.backend.temporal.export_recordings import activities
-from products.replay.backend.temporal.export_recordings.activities import (
+from products.session_replay.backend.temporal.export_recordings import activities
+from products.session_replay.backend.temporal.export_recordings.activities import (
     Block,
     ByteBudget,
     CustomerBucket,
@@ -45,14 +45,14 @@ from products.replay.backend.temporal.export_recordings.activities import (
     quote_storage_key,
     write_summary,
 )
-from products.replay.backend.temporal.export_recordings.quote import (
+from products.session_replay.backend.temporal.export_recordings.quote import (
     Quote,
     SelectionError,
     create_quote,
     playlist_session_ids,
     select_sessions,
 )
-from products.replay.backend.temporal.export_recordings.types import (
+from products.session_replay.backend.temporal.export_recordings.types import (
     CheckDestinationInput,
     DayViewportsInput,
     ExportDestination,
@@ -67,7 +67,7 @@ def _list(input: ExportShardInput) -> list[SessionRow]:
     return list_shard_sessions(input, load_shard_session_ids(input.session_ids_prefix, input.day, input.shard))
 
 
-ACTIVITIES = "products.replay.backend.temporal.export_recordings.activities"
+ACTIVITIES = "products.session_replay.backend.temporal.export_recordings.activities"
 ROLE_ARN = "arn:aws:iam::123456789012:role/replay-export"
 OUR_ROLE_ARN = "arn:aws:iam::210987654321:role/posthog-external-recording-exports"
 EXPECTED_BLOCKS = b"\x00\x00\x00\x0abb:100-149" + b"\x00\x00\x00\x06aa:0-9"
@@ -407,7 +407,7 @@ class TestExportRecordings(ClickhouseTestMixin, APIBaseTest):
                 },
             },
         )
-        with patch("products.replay.backend.temporal.export_recordings.quote.PLAYLIST_PAGE_SIZE", 1):
+        with patch("products.session_replay.backend.temporal.export_recordings.quote.PLAYLIST_PAGE_SIZE", 1):
             session_ids = playlist_session_ids(
                 self.team,
                 playlist.short_id,
@@ -419,7 +419,7 @@ class TestExportRecordings(ClickhouseTestMixin, APIBaseTest):
 
         assert self._listed_by_day(quote) == [["s5", "s7"], ["s6"]]
         with (
-            patch("products.replay.backend.temporal.export_recordings.quote.MAX_LISTED_SESSIONS", 1),
+            patch("products.session_replay.backend.temporal.export_recordings.quote.MAX_LISTED_SESSIONS", 1),
             pytest.raises(SelectionError),
         ):
             playlist_session_ids(self.team, playlist.short_id, quote.date_from, quote.date_to)

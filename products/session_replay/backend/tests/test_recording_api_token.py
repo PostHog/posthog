@@ -26,7 +26,7 @@ class TestRecordingApiTokenCommand(BaseTest):
             'app.kubernetes.io/name="posthog-toolbox-django"\ntoolbox-claimed="staff_at_example.com"\n'
         )
         labels_path = patch(
-            "products.replay.backend.management.commands.recording_api_token.POD_LABELS_PATH", self.labels
+            "products.session_replay.backend.management.commands.recording_api_token.POD_LABELS_PATH", self.labels
         )
         labels_path.start()
         self.addCleanup(labels_path.stop)

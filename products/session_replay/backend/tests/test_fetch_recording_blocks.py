@@ -64,7 +64,9 @@ class TestFetchRecordingBlocksCommand(BaseTest):
         self.out = Path(scratch.name) / "out"
         labels = Path(scratch.name) / "labels"
         labels.write_text('toolbox-claimed="staff_at_example.com"\n')
-        labels_path = patch("products.replay.backend.management.commands.recording_api_token.POD_LABELS_PATH", labels)
+        labels_path = patch(
+            "products.session_replay.backend.management.commands.recording_api_token.POD_LABELS_PATH", labels
+        )
         labels_path.start()
         self.addCleanup(labels_path.stop)
         # A dead proxy, so the test fails if the command sends its requests through HTTP_PROXY.

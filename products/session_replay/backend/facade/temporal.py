@@ -1,6 +1,9 @@
 from posthog.temporal.common.registration import QueueBinding, TemporalRegistration
 
-from products.replay.backend.temporal.export_recordings import EXPORT_RECORDINGS_ACTIVITIES, EXPORT_RECORDINGS_WORKFLOWS
+from products.session_replay.backend.temporal.export_recordings import (
+    EXPORT_RECORDINGS_ACTIVITIES,
+    EXPORT_RECORDINGS_WORKFLOWS,
+)
 
 TEMPORAL = TemporalRegistration(
     queues=(

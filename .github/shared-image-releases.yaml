@@ -1816,7 +1816,7 @@ filters:
         - 'products/web_analytics/backend/temporal/health_checks/**'
         - products/web_analytics/backend/models/health_rollups.py
         - products/web_analytics/backend/rollups/host_proxy.py
-        - products/replay/backend/prompts.py
+        - products/session_replay/backend/prompts.py
         - products/signals/backend/facade/api.py
         - products/signals/backend/facade/source_configs.py
         - products/signals/backend/facade/trial.py
@@ -1923,8 +1923,8 @@ filters:
     sessionReplayWorker:
         - *sharedWorkerBase
         - 'posthog/temporal/session_replay/**'
-        - 'products/replay/backend/temporal/**'
-        - '!products/replay/backend/temporal/**/tests/**'
+        - 'products/session_replay/backend/temporal/**'
+        - '!products/session_replay/backend/temporal/**/tests/**'
         - 'posthog/session_recordings/queries/**'
         - '!posthog/session_recordings/queries/test/**'
         - posthog/session_recordings/data_retention.py

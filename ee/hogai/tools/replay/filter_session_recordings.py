@@ -28,7 +28,7 @@ from posthog.session_recordings.queries.utils import SessionRecordingQueryResult
 from posthog.sync import database_sync_to_async
 from posthog.temporal.session_replay.count_playlist_items import convert_filters_to_recordings_query
 
-from products.replay.backend.prompts import (
+from products.session_replay.backend.prompts import (
     DATE_FIELDS_PROMPT,
     EVENT_NEGATION_SUPPORTED_PROMPT,
     EVENT_NEGATION_UNSUPPORTED_PROMPT,

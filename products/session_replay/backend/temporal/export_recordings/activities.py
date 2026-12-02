@@ -53,7 +53,7 @@ from products.batch_exports.backend.facade.destinations.s3 import (
     get_credentials_using_user_aws_role,
     s3_client,
 )
-from products.replay.backend.temporal.export_recordings.types import (
+from products.session_replay.backend.temporal.export_recordings.types import (
     CheckDestinationInput,
     DayViewportsInput,
     ExportDestination,

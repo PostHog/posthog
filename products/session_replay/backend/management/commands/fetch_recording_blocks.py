@@ -16,7 +16,7 @@ import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
-from products.replay.backend.management.commands.recording_api_token import mint_for_this_pod
+from products.session_replay.backend.management.commands.recording_api_token import mint_for_this_pod
 
 REQUEST_TIMEOUT_SECONDS = 60
 # A fresh token replaces one this close to expiry, so a long recording outlives the 15-minute token.

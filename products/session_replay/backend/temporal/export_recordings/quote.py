@@ -17,12 +17,12 @@ from posthog.session_recordings.playlist_filters import convert_playlist_to_reco
 from posthog.session_recordings.queries.session_recording_list_from_query import SessionRecordingListFromQuery
 from posthog.storage import object_storage
 
-from products.replay.backend.temporal.export_recordings.activities import (
+from products.session_replay.backend.temporal.export_recordings.activities import (
     SESSION_EXPIRY_TIME_SQL,
     quote_storage_key,
     session_ids_shard_key,
 )
-from products.replay.backend.temporal.export_recordings.types import day_range
+from products.session_replay.backend.temporal.export_recordings.types import day_range
 
 # AWS list prices for the replay bucket's storage classes.
 STANDARD_GET_USD_PER_1K = 0.0004

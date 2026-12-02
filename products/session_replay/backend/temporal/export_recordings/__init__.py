@@ -1,13 +1,13 @@
 from collections.abc import Callable
 
-from products.replay.backend.temporal.export_recordings.activities import (
+from products.session_replay.backend.temporal.export_recordings.activities import (
     check_destination,
     export_shard,
     load_day_viewports,
     wait_for_export_pool,
     write_summary,
 )
-from products.replay.backend.temporal.export_recordings.workflow import ExportRecordingsWorkflow
+from products.session_replay.backend.temporal.export_recordings.workflow import ExportRecordingsWorkflow
 
 EXPORT_RECORDINGS_WORKFLOWS = [ExportRecordingsWorkflow]
 
