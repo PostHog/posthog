@@ -256,7 +256,7 @@ tools:
             declined an alert in this conversation, do not offer again. If alert-create is unavailable, say nothing
             about alerts. Wait for the user to accept before creating an alert. After substantial visual changes, call
             `screenshot` once on the final saved insight (`type: insight`) to check how it looks. Skip it for small
-            edits.
+            edits, or when `screenshot` is not available.
         exclude_params:
             - query
         include_params:
@@ -359,7 +359,7 @@ tools:
             settings you want to retain. Copy them unchanged from insight-get, including keys this schema does not list,
             such as SQL conditional formatting rules with their `bytecode`. After substantial visual changes, call
             `screenshot` once on the final saved insight (`type: insight`) to check how it looks. Skip it for small
-            edits.
+            edits, or when `screenshot` is not available.
         agent_note:
             If this update added the insight to a dashboard through the `dashboards` field, consider offering the user a
             recurring delivery of that dashboard as a next step. `dashboards` is a full replacement, so only offer when

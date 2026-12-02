@@ -10,7 +10,7 @@ import type { Context, ToolBase, ToolResultImage } from '@/tools/types'
 // exporter render at device scale 1 instead of 2.
 export const RENDER_WIDTH = 1568
 export const BAND_HEIGHT = 1500
-// The exporter caps the image height at 5000 px.
+export const RENDER_MAX_HEIGHT = 5000
 export const MAX_BANDS = 4
 // A last band shorter than this joins the bands above it, so the model is not sent a sliver.
 export const BAND_SLACK = 300
@@ -156,12 +156,14 @@ const screenshot = (): ToolBase<typeof schema, Result> => ({
         )
         const images = [first, ...rest].map(toImage)
 
-        const covered = BAND_HEIGHT + restCount * restHeight
         const layout =
             images.length === 1
                 ? 'as 1 image'
                 : `as ${images.length} images that run from top to bottom and overlap by ${BAND_OVERLAP} px`
-        const truncated = covered < height ? ` Only the top ${covered} px are included.` : ''
+        const truncated =
+            height >= RENDER_MAX_HEIGHT
+                ? ` The render stops at ${RENDER_MAX_HEIGHT} px, so anything below that is not shown.`
+                : ''
         const summary = `Rendered ${target.label} at ${width} x ${height} px, ${layout}.${truncated}`
         return withImages(await withPostHogUrl(context, { summary }, target.appPath), images)
     },
