@@ -241,6 +241,7 @@ def openalex_source(
             page_size_param="per_page",
             resume_hook=save_fanout_checkpoint,
             initial_paginator_state=resume_config.fanout_state if resume_config else None,
+            resume_parent_pagination=True,
         )
         return _source_response(endpoint_config, lambda: child)
 

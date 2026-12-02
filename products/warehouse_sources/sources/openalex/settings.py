@@ -114,6 +114,9 @@ OPENALEX_ENDPOINTS: dict[str, OpenAlexEndpointConfig] = {
             parent_field_renames={"id": "collection_id"},
             parent_params={"cursor": "*"},
             child_params={"cursor": "*"},
+            # A collection deleted or made private after the parent page listed it answers 404
+            # (`collection_not_found`). Skip it instead of failing the whole table.
+            child_response_actions=[{"status_code": 404, "action": "ignore"}],
         ),
     ),
 }

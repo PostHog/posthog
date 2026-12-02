@@ -314,22 +314,50 @@ class TestCollectionMembers:
             {"id": "W2", "added_at": "2026-01-02T00:00:00", "collection_id": f"{COLLECTION_URL}col_A"},
             {"id": "W1", "added_at": "2026-01-03T00:00:00", "collection_id": f"{COLLECTION_URL}col_B"},
         ]
+        assert result.response is not None
+        # A key without the collection would collapse the two W1 rows into one.
+        assert result.response.primary_keys == ["collection_id", "id"]
+        assert result.response.partition_keys == ["added_at"]
+        assert result.response.sort_mode is None
+
+    def test_a_collection_deleted_after_listing_is_skipped(self) -> None:
+        def network(request: Any) -> ScriptedResponse:
+            if request.path == "/collections/col_A/members":
+                return ScriptedResponse(status=404, json={"code": "collection_not_found"})
+            return _collection_members_network(request)
+
+        result = SourceDriver(OpenalexSource(), OpenalexSourceConfig(api_key="key")).run("collection_members", network)
+
+        assert result.raised is None
+        assert result.rows == [
+            {"id": "W1", "added_at": "2026-01-03T00:00:00", "collection_id": f"{COLLECTION_URL}col_B"},
+        ]
 
     @pytest.mark.parametrize(
-        "fanout_state,expected_member_requests",
+        "fanout_state,expected_requests",
         [
             (
                 {"completed": ["/collections/col_A/members"], "current": None, "child_state": None},
-                [("/collections/col_B/members", "*")],
+                [("/collections", "*"), ("/collections", "p2"), ("/collections/col_B/members", "*")],
             ),
             (
                 {"completed": [], "current": "/collections/col_A/members", "child_state": {"cursor": "m2"}},
-                [("/collections/col_A/members", "m2"), ("/collections/col_B/members", "*")],
+                [
+                    ("/collections", "*"),
+                    ("/collections/col_A/members", "m2"),
+                    ("/collections", "p2"),
+                    ("/collections/col_B/members", "*"),
+                ],
+            ),
+            # A saved parent position starts the collections listing at that page, not at `cursor=*`.
+            (
+                {"completed": [], "current": None, "child_state": None, "parent": {"cursor": "p2"}},
+                [("/collections", "p2"), ("/collections/col_B/members", "*")],
             ),
         ],
     )
     def test_resume_skips_finished_collections_and_continues_the_current_one(
-        self, fanout_state: dict[str, Any], expected_member_requests: list[tuple[str, str]]
+        self, fanout_state: dict[str, Any], expected_requests: list[tuple[str, str]]
     ) -> None:
         result = SourceDriver(OpenalexSource(), OpenalexSourceConfig(api_key="key")).run(
             "collection_members",
@@ -338,9 +366,7 @@ class TestCollectionMembers:
         )
 
         assert result.raised is None
-        assert [
-            (r.path, r.param("cursor")) for r in result.requests if r.path != "/collections"
-        ] == expected_member_requests
+        assert [(r.path, r.param("cursor")) for r in result.requests] == expected_requests
 
 
 class TestSourceResponseMetadata:
