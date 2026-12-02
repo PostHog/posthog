@@ -663,6 +663,98 @@ const pathsFilterJobs = workflowFiles.flatMap((file) =>
     )
 )
 
+const LABEL_REMOVAL_EXPECTATIONS: StepExpectation[] = [
+    ...[
+        { file: DEPOT_BACKEND, label: 'run-ci-backend', step: 'full-run-label-token' },
+        { file: 'ci-frontend.yml', label: 'run-ci-frontend', step: 'full-run-label' },
+    ].flatMap(({ file, label, step }) =>
+        [
+            { name: `ready PR labeled ${label}`, github: pullRequest({ labels: [label] }), runs: true },
+            { name: `draft PR labeled ${label}`, github: pullRequest({ draft: true, labels: [label] }), runs: true },
+            { name: 'unlabeled ready PR', github: pullRequest(), runs: false },
+            {
+                name: `re-run of a PR labeled ${label}`,
+                github: { ...pullRequest({ labels: [label] }), run_attempt: '2' },
+                runs: false,
+            },
+            { name: `merge queue labeled ${label}`, github: mergeQueue({ labels: [label] }), runs: false },
+            { name: `fork PR labeled ${label}`, github: pullRequest({ fork: true, labels: [label] }), runs: false },
+            { name: 'master push', github: push(), runs: false },
+            { name: 'hourly schedule', github: schedule(), runs: false },
+        ].map(
+            ({ name, github, runs }): StepExpectation => ({
+                file,
+                job: 'changes',
+                step,
+                scenario: { name, github, steps: allFiltersChanged(workflow(file)) },
+                runs,
+            })
+        )
+    ),
+    ...(
+        [
+            {
+                name: 'backend-only push labeled run-ci-frontend',
+                filter: { outputs: { frontend_code: 'false' } },
+                exclude: { outputs: { outside_node_product_workspaces: 'true' } },
+                runs: false,
+            },
+            {
+                name: 'Node-workspace-only push labeled run-ci-frontend',
+                filter: { outputs: { frontend_code: 'true' } },
+                exclude: { outputs: { outside_node_product_workspaces: 'false' } },
+                runs: false,
+            },
+            {
+                name: 'failed filter step on a PR labeled run-ci-frontend',
+                filter: { outcome: 'failure' },
+                exclude: {},
+                runs: true,
+            },
+        ] as { name: string; filter: StepStub; exclude: StepStub; runs: boolean }[]
+    ).map(({ name, filter, exclude, runs }): StepExpectation => {
+        const filters = allFiltersChanged(workflow('ci-frontend.yml'))
+        return {
+            file: 'ci-frontend.yml',
+            job: 'changes',
+            step: 'full-run-label',
+            scenario: {
+                name,
+                github: pullRequest({ labels: ['run-ci-frontend'] }),
+                steps: { ...filters, changes: { ...filters.changes, filter, exclude } },
+            },
+            runs,
+        }
+    }),
+    ...(
+        [
+            {
+                name: 'App token minted on a PR labeled run-ci-backend',
+                token: { outputs: { token: 'app-token' } },
+                runs: true,
+            },
+            {
+                name: 'App token mint failed on a PR labeled run-ci-backend',
+                token: { outcome: 'failure' },
+                runs: false,
+            },
+        ] as { name: string; token: StepStub; runs: boolean }[]
+    ).map(({ name, token, runs }): StepExpectation => {
+        const filters = allFiltersChanged(workflow(DEPOT_BACKEND))
+        return {
+            file: DEPOT_BACKEND,
+            job: 'changes',
+            step: 'full-run-label',
+            scenario: {
+                name,
+                github: pullRequest({ labels: ['run-ci-backend'] }),
+                steps: { ...filters, changes: { ...filters.changes, 'full-run-label-token': token } },
+            },
+            runs,
+        }
+    }),
+]
+
 const STEP_EXPECTATIONS: StepExpectation[] = [
     ...[
         { name: 'plan-only PR', mode: 'plan', matrix: [{}], fork: false, failed: false, runs: false },
@@ -887,89 +979,7 @@ const STEP_EXPECTATIONS: StepExpectation[] = [
             runs,
         }))
     ),
-    ...[
-        { file: DEPOT_BACKEND, label: 'run-ci-backend', step: 'full-run-label-token' },
-        { file: 'ci-frontend.yml', label: 'run-ci-frontend', step: 'full-run-label' },
-    ].flatMap(({ file, label, step }) =>
-        [
-            { name: `ready PR labeled ${label}`, github: pullRequest({ labels: [label] }), runs: true },
-            { name: `draft PR labeled ${label}`, github: pullRequest({ draft: true, labels: [label] }), runs: true },
-            { name: 'unlabeled ready PR', github: pullRequest(), runs: false },
-            {
-                name: `re-run of a PR labeled ${label}`,
-                github: { ...pullRequest({ labels: [label] }), run_attempt: '2' },
-                runs: false,
-            },
-            { name: `merge queue labeled ${label}`, github: mergeQueue({ labels: [label] }), runs: false },
-            { name: `fork PR labeled ${label}`, github: pullRequest({ fork: true, labels: [label] }), runs: false },
-            { name: 'master push', github: push(), runs: false },
-            { name: 'hourly schedule', github: schedule(), runs: false },
-        ].map(({ name, github, runs }) => ({
-            file,
-            job: 'changes',
-            step,
-            scenario: { name, github, steps: allFiltersChanged(workflow(file)) },
-            runs,
-        }))
-    ),
-    ...[
-        {
-            name: 'backend-only push labeled run-ci-frontend',
-            filter: { outputs: { frontend_code: 'false' } },
-            exclude: { outputs: { outside_node_product_workspaces: 'true' } },
-            runs: false,
-        },
-        {
-            name: 'Node-workspace-only push labeled run-ci-frontend',
-            filter: { outputs: { frontend_code: 'true' } },
-            exclude: { outputs: { outside_node_product_workspaces: 'false' } },
-            runs: false,
-        },
-        {
-            name: 'failed filter step on a PR labeled run-ci-frontend',
-            filter: { outcome: 'failure' as const },
-            exclude: {},
-            runs: true,
-        },
-    ].map(({ name, filter, exclude, runs }) => {
-        const filters = allFiltersChanged(workflow('ci-frontend.yml'))
-        return {
-            file: 'ci-frontend.yml',
-            job: 'changes',
-            step: 'full-run-label',
-            scenario: {
-                name,
-                github: pullRequest({ labels: ['run-ci-frontend'] }),
-                steps: { ...filters, changes: { ...filters.changes, filter, exclude } },
-            },
-            runs,
-        }
-    }),
-    ...[
-        {
-            name: 'App token minted on a PR labeled run-ci-backend',
-            token: { outputs: { token: 'app-token' } },
-            runs: true,
-        },
-        {
-            name: 'App token mint failed on a PR labeled run-ci-backend',
-            token: { outcome: 'failure' as const },
-            runs: false,
-        },
-    ].map(({ name, token, runs }) => {
-        const filters = allFiltersChanged(workflow(DEPOT_BACKEND))
-        return {
-            file: DEPOT_BACKEND,
-            job: 'changes',
-            step: 'full-run-label',
-            scenario: {
-                name,
-                github: pullRequest({ labels: ['run-ci-backend'] }),
-                steps: { ...filters, changes: { ...filters.changes, 'full-run-label-token': token } },
-            },
-            runs,
-        }
-    }),
+    ...LABEL_REMOVAL_EXPECTATIONS,
     ...(
         [
             {
