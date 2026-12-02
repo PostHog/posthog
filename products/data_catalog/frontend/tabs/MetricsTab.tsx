@@ -434,6 +434,7 @@ export function MetricsTab(): JSX.Element {
                     <div className="flex items-center gap-2">
                         <span>Created by:</span>
                         <MemberSelect
+                            includeServiceAccounts
                             value={filters.createdBy}
                             onChange={(user) => setFilters({ createdBy: user?.uuid || null })}
                         />

@@ -10,6 +10,7 @@ import { MemberSelectMultipleOptions } from './MemberSelectMultipleOptions'
 import { useMemberFilterClearAction } from './useMemberFilterClearAction'
 
 export type MemberSelectMultiplePopoverProps = {
+    includeServiceAccounts?: boolean
     /** Currently selected member user ids. */
     value: number[]
     onChange: (value: number[]) => void
@@ -27,13 +28,14 @@ export type MemberSelectMultiplePopoverProps = {
  * use `MemberSelectMultiple`.
  */
 export function MemberSelectMultiplePopover({
+    includeServiceAccounts = false,
     value,
     onChange,
     label = 'Created by',
     borderless = false,
 }: MemberSelectMultiplePopoverProps): JSX.Element {
-    const { me } = useValues(membersLogic)
-    const { ensureAllMembersLoaded, setSearch } = useActions(membersLogic)
+    const { me } = useValues(membersLogic({ includeServiceAccounts }))
+    const { ensureAllMembersLoaded, setSearch } = useActions(membersLogic({ includeServiceAccounts }))
 
     const hasSelection = value.length > 0
     const isFilteredToCurrentUser = hasSelection && value.length === 1 && value[0] === me?.user.id
@@ -52,7 +54,13 @@ export function MemberSelectMultiplePopover({
                     setSearch('')
                 }
             }}
-            overlay={<MemberSelectMultipleOptions value={value} onChange={onChange} />}
+            overlay={
+                <MemberSelectMultipleOptions
+                    includeServiceAccounts={includeServiceAccounts}
+                    value={value}
+                    onChange={onChange}
+                />
+            }
         >
             <LemonButton
                 ref={triggerRef}

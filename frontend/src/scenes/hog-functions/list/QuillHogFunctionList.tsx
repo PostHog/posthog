@@ -336,6 +336,7 @@ export function QuillHogFunctionList({
                             Created by:
                         </Text>
                         <MemberSelect
+                            includeServiceAccounts
                             value={filters.createdBy || null}
                             onChange={(user) => setFilters({ createdBy: user?.uuid || null })}
                         />

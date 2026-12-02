@@ -27,8 +27,8 @@ interface QuillActivityMemberFilterProps {
 }
 
 export function QuillActivityMemberFilter({ value, onChange }: QuillActivityMemberFilterProps): JSX.Element {
-    const { meFirstMembers, membersLoading } = useValues(membersLogic)
-    const { ensureAllMembersLoaded } = useActions(membersLogic)
+    const { meFirstMembers, membersLoading } = useValues(membersLogic({ includeServiceAccounts: true }))
+    const { ensureAllMembersLoaded } = useActions(membersLogic({ includeServiceAccounts: true }))
     const [open, setOpen] = useState(false)
     const triggerRef = useRef<HTMLButtonElement>(null)
 

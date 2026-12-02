@@ -152,6 +152,7 @@ export function SessionRecordingCollections(): JSX.Element {
                         size="small"
                     />
                     <MemberSelect
+                        includeServiceAccounts
                         defaultLabel="Any creator"
                         value={filters.createdBy === 'All users' ? null : filters.createdBy}
                         onChange={(user) => setSavedPlaylistsFilters({ createdBy: user?.id || 'All users' })}

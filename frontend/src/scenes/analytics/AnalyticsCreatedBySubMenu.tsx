@@ -21,8 +21,8 @@ export function AnalyticsCreatedBySubMenu({
     dataAttr: string
     optionDataAttr: string
 }): JSX.Element {
-    const { meFirstMembers, membersLoading } = useValues(membersLogic)
-    const { ensureAllMembersLoaded } = useActions(membersLogic)
+    const { meFirstMembers, membersLoading } = useValues(membersLogic({ includeServiceAccounts: true }))
+    const { ensureAllMembersLoaded } = useActions(membersLogic({ includeServiceAccounts: true }))
     const { user } = useValues(userLogic)
 
     return (

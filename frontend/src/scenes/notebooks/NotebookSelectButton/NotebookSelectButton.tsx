@@ -188,7 +188,11 @@ export function NotebookSelectList(props: NotebookSelectProps): JSX.Element {
                 />
                 <div className="flex items-center gap-2 px-2">
                     <Label intent="menu">Filter by:</Label>
-                    <MemberSelect value={createdBy} onChange={(user) => setCreatedBy(user?.uuid ?? null)} />
+                    <MemberSelect
+                        includeServiceAccounts
+                        value={createdBy}
+                        onChange={(user) => setCreatedBy(user?.uuid ?? null)}
+                    />
                 </div>
                 <div className="flex flex-col gap-px">
                     <AccessControlAction

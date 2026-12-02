@@ -13,7 +13,7 @@ interface AccountNotesViewSummaryProps {
 }
 
 export function AccountNotesViewSummary({ state, scope }: AccountNotesViewSummaryProps): JSX.Element {
-    const { meFirstMembers } = useValues(membersLogic)
+    const { meFirstMembers } = useValues(membersLogic({ includeServiceAccounts: true }))
     const { applied, teamTabOnly } = describeAccountNotesView(
         state,
         (userId) => {

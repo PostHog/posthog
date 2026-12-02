@@ -12,7 +12,7 @@ import { actionsLogic } from '../logics/actionsLogic'
 export function QuillActionsFilterMenu(): JSX.Element {
     const { filters } = useValues(actionsLogic)
     const { setFilters } = useActions(actionsLogic)
-    const { ensureAllMembersLoaded } = useActions(membersLogic)
+    const { ensureAllMembersLoaded } = useActions(membersLogic({ includeServiceAccounts: true }))
 
     const active = filters.createdBy.length > 0 || filters.tags.length > 0
 
