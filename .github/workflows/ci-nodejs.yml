@@ -1,6 +1,11 @@
 name: Node.js CI
 on:
     pull_request:
+        # A draft PR labeled `no-ci` skips this workflow entirely (prototypes), and
+        # ready_for_review is what gives it a run once it is ready. No labeled/unlabeled
+        # triggers: GitHub cannot filter a label trigger by name, so every unrelated label
+        # would re-run the suite. A label takes effect from the next push.
+        types: [opened, synchronize, reopened, ready_for_review]
     push:
         branches:
             - master
@@ -42,7 +47,9 @@ jobs:
             github.repository == 'PostHog/posthog' &&
             github.event.pull_request.head.repo.full_name == github.repository &&
             github.actor != 'dependabot[bot]' &&
-            !startsWith(github.head_ref, 'trunk-merge/')
+            !startsWith(github.head_ref, 'trunk-merge/') &&
+            (github.event.pull_request.draft != true ||
+            !contains(github.event.pull_request.labels.*.name, 'no-ci'))
         runs-on: ubuntu-24.04
         timeout-minutes: 5
         permissions: {}
@@ -56,8 +63,18 @@ jobs:
     # Job to decide if we should run nodejs services ci
     # See .github/actions/paths-filter/README.md for filter semantics
     changes:
+        # A draft PR labeled `no-ci` skips this workflow entirely (prototypes):
+        # every other job needs this one, and the gate treats skipped as success.
+        # The merge queue's trunk-merge/** run is the gate, so skipping a draft
+        # never weakens what protects master.
         # Push and schedule runs only belong in this repo. Mirrors run CI on their own PRs only.
-        if: github.repository == 'PostHog/posthog' || (github.event_name != 'push' && github.event_name != 'schedule')
+        if: >-
+            (github.repository == 'PostHog/posthog' || (github.event_name != 'push' && github.event_name != 'schedule')) && (
+            github.event_name != 'pull_request'
+            || github.event.pull_request.draft != true
+            || startsWith(github.head_ref, 'trunk-merge/')
+            || !contains(github.event.pull_request.labels.*.name, 'no-ci')
+            )
         runs-on: ubuntu-24.04
         timeout-minutes: 10
         name: Determine need to run Node.js checks
@@ -66,6 +83,8 @@ jobs:
             pull-requests: read
         outputs:
             nodejs: ${{ steps.nodejs-changes.outputs.nodejs || 'true' }}
+            # `nodejs`, minus a PR whose Node changes all sit in the CDP code the e2e never loads.
+            nodejs_e2e: ${{ steps.nodejs-changes.outputs.nodejs_e2e || 'true' }}
             # The e2e job alone, for a personhog crate change that touches no Node source.
             personhog_e2e: ${{ steps.nodejs-changes.outputs.personhog_e2e || 'false' }}
             # Jest selection for the tests job. `mode` is 'selective' only when the diff is
@@ -176,6 +195,42 @@ jobs:
                         # The compose stack mounts this ClickHouse config; the Kafka engine settings
                         # in it set how long every ClickHouse-backed Jest test waits for a row.
                         - 'docker/clickhouse/**'
+                      # CDP code outside the import graph of the Rust ingestion consumer e2e:
+                      # its test files and the ingestion-api worker it spawns. A PR whose
+                      # `nodejs` files all match here skips that e2e. The trees left out
+                      # (hog-transformations, legacy-plugins, utils, managers, messaging,
+                      # hogflows, the push template) are imported by the worker.
+                      cdp_outside_e2e:
+                        - 'nodejs/src/cdp/**/*.test.ts'
+                        - 'nodejs/src/cdp/**/__snapshots__/**'
+                        - 'nodejs/src/cdp/_tests/**'
+                        - 'nodejs/src/cdp/async-functions/**'
+                        - 'nodejs/src/cdp/async-function-registry.ts'
+                        - 'nodejs/src/cdp/cdp-api.ts'
+                        - 'nodejs/src/cdp/cdp-services.ts'
+                        - 'nodejs/src/cdp/consumers/**'
+                        - 'nodejs/src/cdp/dev/**'
+                        - 'nodejs/src/cdp/intake/**'
+                        - 'nodejs/src/cdp/legacy-webhooks/**'
+                        - 'nodejs/src/cdp/managed-alert-events.ts'
+                        - 'nodejs/src/cdp/rerun/**'
+                        - 'nodejs/src/cdp/segment/**'
+                        - 'nodejs/src/cdp/services/captured-events/**'
+                        - 'nodejs/src/cdp/services/cohort-membership/**'
+                        - 'nodejs/src/cdp/services/cohorts/**'
+                        - 'nodejs/src/cdp/services/conversion-watchers/**'
+                        - 'nodejs/src/cdp/services/dead-letter/**'
+                        - 'nodejs/src/cdp/services/hogflow-schedule/**'
+                        - 'nodejs/src/cdp/services/job-queue/**'
+                        - 'nodejs/src/cdp/services/poison-batch/**'
+                        - 'nodejs/src/cdp/services/rate-limiter/**'
+                        - 'nodejs/src/cdp/services/usage/**'
+                        - 'nodejs/src/cdp/services/warehouse/**'
+                        - 'nodejs/src/cdp/templates/_destinations/!(push)/**'
+                        - 'nodejs/src/cdp/templates/_sources/**'
+                        - 'nodejs/src/cdp/templates/_transformations/**'
+                        - 'nodejs/src/cdp/templates/_transformations_log/**'
+                        - 'nodejs/src/cdp/templates/test/**'
                       rust:
                         - 'rust/**'
                         - 'proto/**'
@@ -276,6 +331,11 @@ jobs:
                   RUST_CHANGED: ${{ steps.filter.outputs.rust }}
                   RUST_REBUILD_ALL: ${{ steps.rust-affected.outputs.rebuild-all }}
                   RUST_AFFECTED_CRATES: ${{ steps.rust-affected.outputs.crates }}
+                  NODEJS_FILES: ${{ steps.filter.outputs.nodejs_files }}
+                  CDP_OUTSIDE_E2E_FILES: ${{ steps.filter.outputs.cdp_outside_e2e_files }}
+                  CHANGED_FILE_COUNT: ${{ github.event.pull_request.changed_files }}
+                  # Through env, not inline: a branch name is author-controlled.
+                  HEAD_REF: ${{ github.head_ref }}
                   RUST_NODE_E2E_CRATES: '["ingestion-consumer"]'
                   # The Kafka parity e2e spawns identity, the publisher and the parity monitor through the harness.
                   RUST_PERSONHOG_E2E_CRATES: '["personhog-identity", "personhog-test-harness", "personhog-parity-monitor"]'
@@ -285,22 +345,45 @@ jobs:
                   # nodejs=false and report green having run no tests at all.
                   if [ "${{ github.event_name }}" = "push" ] || [ "${{ github.event_name }}" = "schedule" ]; then
                     echo "nodejs=true" >> "$GITHUB_OUTPUT"
+                    echo "nodejs_e2e=true" >> "$GITHUB_OUTPUT"
                     exit 0
                   fi
 
                   if [ "$NODEJS_CHANGED" = "true" ]; then
                     echo "nodejs=true" >> "$GITHUB_OUTPUT"
+                    # The e2e skips only when every Node change is CDP code it never loads.
+                    # Everything else keeps it: the merge queue's run, which gates master;
+                    # a Rust change, since affected-crate detection is skipped once Node
+                    # changes; and a file list the API may have truncated.
+                    e2e=true
+                    case "$HEAD_REF" in
+                      trunk-merge/*) ;;
+                      *)
+                        if [ "$RUST_CHANGED" != "true" ] && [ -n "$CHANGED_FILE_COUNT" ] && [ "$CHANGED_FILE_COUNT" -lt 3000 ] && [ -n "${NODEJS_FILES// /}" ]; then
+                          # `list-files: escape` gives one space-separated list per filter.
+                          # shellcheck disable=SC2086
+                          outside=$(comm -23 <(printf '%s\n' $NODEJS_FILES | sort -u) <(printf '%s\n' $CDP_OUTSIDE_E2E_FILES | sort -u) | grep -c . || true)
+                          if [ "$outside" = "0" ]; then
+                            echo "::notice::Every Node.js change is CDP code the Rust ingestion consumer e2e does not load; skipping it"
+                            e2e=false
+                          fi
+                        fi
+                        ;;
+                    esac
+                    echo "nodejs_e2e=$e2e" >> "$GITHUB_OUTPUT"
                     exit 0
                   fi
 
                   if [ "$RUST_CHANGED" = "true" ]; then
                     if [ "$RUST_REBUILD_ALL" = "true" ]; then
                       echo "nodejs=true" >> "$GITHUB_OUTPUT"
+                      echo "nodejs_e2e=true" >> "$GITHUB_OUTPUT"
                       exit 0
                     fi
 
                     if echo "${RUST_AFFECTED_CRATES:-[]}" | jq -e --argjson e2e_crates "$RUST_NODE_E2E_CRATES" '. as $affected | any($e2e_crates[]; . as $crate | $affected | index($crate) != null)' >/dev/null; then
                       echo "nodejs=true" >> "$GITHUB_OUTPUT"
+                      echo "nodejs_e2e=true" >> "$GITHUB_OUTPUT"
                       exit 0
                     fi
 
@@ -311,6 +394,7 @@ jobs:
                   fi
 
                   echo "nodejs=false" >> "$GITHUB_OUTPUT"
+                  echo "nodejs_e2e=false" >> "$GITHUB_OUTPUT"
 
             # Narrow the jest run to the tests reachable from the changed Node sources.
             # Verified locally that jest applies --findRelatedTests before --shard, so the
@@ -861,7 +945,7 @@ jobs:
             # Same schema fast path as `tests`; without this the artifact download 403s.
             actions: read
         # Not on master push — master coverage comes from the hourly run (see `schedule`).
-        if: (needs.changes.outputs.nodejs == 'true' || needs.changes.outputs.personhog_e2e == 'true') && github.event_name != 'push'
+        if: (needs.changes.outputs.nodejs_e2e == 'true' || needs.changes.outputs.personhog_e2e == 'true') && github.event_name != 'push'
         name: Rust ingestion consumer Node API e2e (depot-ubuntu-24.04-4)
         needs: changes
         runs-on: depot-ubuntu-24.04-4

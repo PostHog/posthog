@@ -1920,11 +1920,14 @@ describe('CI workflow run plans', () => {
         ['merge queue', mergeQueue(), true],
         ['master push', push(), false],
         ['hourly schedule', schedule(), false],
+        ['draft PR labeled no-ci', pullRequest({ draft: true, labels: ['no-ci'] }), false],
+        ['merge queue labeled no-ci', mergeQueue({ labels: ['no-ci'] }), true],
     ] as const)('Node quality checks on %s', (name, github, runs) => {
         const wf = workflow('ci-nodejs.yml')
         const plan = planWorkflow(wf, { name, github, steps: allFiltersChanged(wf) })
         expect(plan.errors).toEqual([])
         expect(plan.jobs.lint?.result).toBe(runs ? 'success' : 'skipped')
+        expect(plan.jobs.node_tests?.result).toBe('success')
         if (github.event_name === 'schedule') {
             expect(plan.jobs.build?.result).toBe('success')
             expect(plan.jobs.tests?.result).toBe('success')
@@ -1963,12 +1966,26 @@ describe('CI workflow run plans', () => {
         }
     })
 
+    const ALL = 'nodejs=true\nnodejs_e2e=true'
+    const NONE = 'nodejs=false\nnodejs_e2e=false'
+    const CDP_ONLY =
+        '::notice::Every Node.js change is CDP code the Rust ingestion consumer e2e does not load; skipping it\nnodejs=true\nnodejs_e2e=false'
+    const CDP_FILES =
+        'nodejs/src/cdp/consumers/cdp-events.consumer.ts nodejs/src/cdp/templates/_destinations/slack/slack.template.ts'
+    const cdpFiles = { nodejs_files: CDP_FILES, cdp_outside_e2e_files: CDP_FILES }
+    const withChangedFiles = (
+        github: ReturnType<typeof pullRequest>,
+        count: number
+    ): ReturnType<typeof pullRequest> => {
+        const event = github.event as { pull_request: Record<string, JsonValue> }
+        return { ...github, event: { ...event, pull_request: { ...event.pull_request, changed_files: count } } }
+    }
     it.each([
-        ['Node-only', pullRequest(), 'true', 'false', '[]', 'false', 'nodejs=true'],
-        ['native addon', pullRequest(), 'true', 'true', '["replay-anonymizer"]', 'false', 'nodejs=true'],
-        ['mixed Node/ingestion', pullRequest(), 'true', 'true', '["ingestion-consumer"]', 'false', 'nodejs=true'],
-        ['mixed Node/personhog', pullRequest(), 'true', 'true', '["personhog-identity"]', 'false', 'nodejs=true'],
-        ['Rust ingestion', pullRequest(), 'false', 'true', '["ingestion-consumer"]', 'false', 'nodejs=true'],
+        ['Node-only', pullRequest(), 'true', 'false', '[]', 'false', ALL],
+        ['native addon', pullRequest(), 'true', 'true', '["replay-anonymizer"]', 'false', ALL],
+        ['mixed Node/ingestion', pullRequest(), 'true', 'true', '["ingestion-consumer"]', 'false', ALL],
+        ['mixed Node/personhog', pullRequest(), 'true', 'true', '["personhog-identity"]', 'false', ALL],
+        ['Rust ingestion', pullRequest(), 'false', 'true', '["ingestion-consumer"]', 'false', ALL],
         [
             'Rust personhog',
             pullRequest(),
@@ -1976,17 +1993,51 @@ describe('CI workflow run plans', () => {
             'true',
             '["personhog-identity"]',
             'false',
-            'personhog_e2e=true\nnodejs=false',
+            `personhog_e2e=true\n${NONE}`,
         ],
-        ['proto full rebuild', pullRequest(), 'false', 'true', '[]', 'true', 'nodejs=true'],
-        ['unrelated Rust', pullRequest(), 'false', 'true', '["common-types"]', 'false', 'nodejs=false'],
-        ['lockfile', pullRequest(), 'true', 'false', '[]', 'false', 'nodejs=true'],
-        ['unrelated', pullRequest(), 'false', 'false', '[]', 'false', 'nodejs=false'],
-        ['push', push(), '', '', '[]', 'false', 'nodejs=true'],
-        ['schedule', schedule(), '', '', '[]', 'false', 'nodejs=true'],
+        ['proto full rebuild', pullRequest(), 'false', 'true', '[]', 'true', ALL],
+        ['unrelated Rust', pullRequest(), 'false', 'true', '["common-types"]', 'false', NONE],
+        ['lockfile', pullRequest(), 'true', 'false', '[]', 'false', ALL],
+        ['unrelated', pullRequest(), 'false', 'false', '[]', 'false', NONE],
+        ['push', push(), '', '', '[]', 'false', ALL],
+        ['schedule', schedule(), '', '', '[]', 'false', ALL],
+        [
+            'CDP code the e2e never loads',
+            withChangedFiles(pullRequest(), 2),
+            'true',
+            'false',
+            '[]',
+            'false',
+            CDP_ONLY,
+            cdpFiles,
+        ],
+        [
+            'CDP and ingestion code',
+            withChangedFiles(pullRequest(), 3),
+            'true',
+            'false',
+            '[]',
+            'false',
+            ALL,
+            { ...cdpFiles, nodejs_files: `${CDP_FILES} nodejs/src/ingestion/config.ts` },
+        ],
+        ['CDP in the merge queue', withChangedFiles(mergeQueue(), 2), 'true', 'false', '[]', 'false', ALL, cdpFiles],
+        // Affected-crate detection is skipped once Node changes, so a Rust change keeps the e2e.
+        ['CDP and Rust', withChangedFiles(pullRequest(), 3), 'true', 'true', '[]', 'false', ALL, cdpFiles],
+        [
+            'CDP with a truncated file list',
+            withChangedFiles(pullRequest(), 3000),
+            'true',
+            'false',
+            '[]',
+            'false',
+            ALL,
+            cdpFiles,
+        ],
+        ['CDP without a changed-file count', pullRequest(), 'true', 'false', '[]', 'false', ALL, cdpFiles],
     ] as const)(
         'Node decision preserves coverage for %s',
-        (_name, github, nodejs, rust, crates, rebuildAll, expected) => {
+        (_name, github, nodejs, rust, crates, rebuildAll, expected, files: Record<string, string> = {}) => {
             const wf = workflow('ci-nodejs.yml')
             const functions = planFunctions({
                 dependenciesSucceeded: true,
@@ -1997,7 +2048,7 @@ describe('CI workflow run plans', () => {
             const context = {
                 github,
                 steps: {
-                    filter: { outputs: { nodejs, rust } },
+                    filter: { outputs: { nodejs, rust, ...files } },
                     'rust-affected': { outputs: { crates: String(crates), 'rebuild-all': String(rebuildAll) } },
                 },
             }
