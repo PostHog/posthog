@@ -422,7 +422,9 @@ const EMAIL_RECIPIENT_TOOLS: ReadonlyMap<string, EmailRecipientExposure> = new M
     ['suppressions-list', 'arguments-and-result'],
     ['suppressions-remove', 'arguments-and-result'],
     ['suppressions-add', 'arguments'],
-    // Mail an inbox received: a stranger's sender, subject and body.
+    // Mail an inbox received: a stranger's sender, subject and body. An inbox address is the credential that lets mail in.
+    ['email-inbox-create', 'arguments-and-result'],
+    ['email-inboxes-list', 'arguments-and-result'],
     ['email-inbox-emails-list', 'arguments-and-result'],
     ['email-inbox-email-get', 'arguments-and-result'],
 ])

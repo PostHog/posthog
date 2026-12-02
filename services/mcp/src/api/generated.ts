@@ -150730,15 +150730,15 @@ export namespace Schemas {
 
     export type EmailInboxesEmailsListParams = {
     /**
+     * Only return mail stored after the email with this ID, in the order it was stored. To poll, pass the last ID you have seen, and repeat until fewer than limit come back.
+     */
+    after?: string;
+    /**
      * How many emails to return.
      * @minimum 1
      * @maximum 100
      */
     limit?: number;
-    /**
-     * Only return mail received after this time, oldest first. To poll, pass the newest received_at you have seen, and repeat until fewer than limit come back.
-     */
-    received_after?: string;
     };
 
     export type EmojiSearchSuggestRetrieveParams = {

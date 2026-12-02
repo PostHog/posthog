@@ -145,8 +145,8 @@ const emailInboxEmailsList = (): ToolBase<ReturnType<typeof EmailInboxEmailsList
             method: 'GET',
             path: `/api/projects/${encodeURIComponent(String(projectId))}/email_inboxes/${encodeURIComponent(String(params.inbox_id))}/emails/`,
             query: {
+                after: params.after,
                 limit: params.limit,
-                received_after: params.received_after,
             },
         })
         return result

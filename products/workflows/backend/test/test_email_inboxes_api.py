@@ -35,7 +35,12 @@ class TestEmailInboxesApi(APIBaseTest):
         )
         self.base = f"/api/projects/{self.team.id}/email_inboxes"
 
-    def test_creates_an_inbox_on_the_inbound_domain(self) -> None:
+    @parameterized.expand([("project", False), ("child_environment", True)])
+    def test_creates_an_inbox_on_the_inbound_domain(self, _name: str, child: bool) -> None:
+        if child:
+            environment = Team.objects.create(organization=self.organization, parent_team=self.team, name="Env")
+            self.base = f"/api/projects/{environment.id}/email_inboxes"
+
         response = self.client.post(self.base, {"name": "Invoices"})
 
         assert response.status_code == 201, response.json()
@@ -54,8 +59,9 @@ class TestEmailInboxesApi(APIBaseTest):
         assert "Total $12.50" in email["content"]
         assert "evil.example.com" not in email["content"]
 
-    def test_polls_new_mail_oldest_first(self) -> None:
-        for hour in (12, 11):
+    def test_polls_mail_in_the_order_it_was_stored(self) -> None:
+        # The second one is a late retry: stored last, but received earlier than the first.
+        for hour in (12, 9):
             ReceivedEmail.objects.unscoped().create(
                 team=self.team,
                 inbox=self.inbox,
@@ -65,11 +71,12 @@ class TestEmailInboxesApi(APIBaseTest):
                 received_at=datetime(2026, 12, 2, hour, tzinfo=UTC),
             )
 
-        polled = self.client.get(
-            f"{self.base}/{self.inbox.id}/emails", {"received_after": "2026-12-02T10:00:00Z", "limit": "1"}
-        ).json()
+        seen, after = [], str(self.email.id)
+        while page := self.client.get(f"{self.base}/{self.inbox.id}/emails", {"after": after, "limit": "1"}).json():
+            seen.append(page[0]["subject"])
+            after = page[0]["id"]
 
-        assert [row["subject"] for row in polled] == ["at 11"]
+        assert seen == ["at 12", "at 9"]
 
     @parameterized.expand([("inbox", "{inbox}"), ("emails", "{inbox}/emails"), ("email", "{inbox}/emails/{email}")])
     def test_hides_another_projects_inbox(self, _name: str, path: str) -> None:

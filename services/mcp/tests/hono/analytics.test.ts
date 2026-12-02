@@ -821,6 +821,7 @@ describe('Hono MCP analytics contexts', () => {
                 false,
             ],
             ['a received email', 'email-inbox-email-get', { inbox_id: 'inbox_1', id: 'email_1' }, false],
+            ['a new inbox address', 'email-inbox-create', { name: 'Receipts' }, false],
             ['email delivery stats', 'workflows-transactional-email-stats', { group_by: 'template' }, true],
             ['an opt-out search', 'opt-outs-list', { search: 'reader@example.org' }, false],
             [

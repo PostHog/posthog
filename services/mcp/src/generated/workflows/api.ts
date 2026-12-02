@@ -56,18 +56,18 @@ export const emailInboxesEmailsListQueryLimitDefault = 50
 export const emailInboxesEmailsListQueryLimitMax = 100
 
 export const EmailInboxesEmailsListQueryParams = () => zod.object({
+    after: zod
+        .string()
+        .optional()
+        .describe(
+            'Only return mail stored after the email with this ID, in the order it was stored. To poll, pass the last ID you have seen, and repeat until fewer than limit come back.'
+        ),
     limit: zod
         .number()
         .min(1)
         .max(emailInboxesEmailsListQueryLimitMax)
         .default(emailInboxesEmailsListQueryLimitDefault)
         .describe('How many emails to return.'),
-    received_after: zod.iso
-        .datetime({ offset: true })
-        .optional()
-        .describe(
-            'Only return mail received after this time, oldest first. To poll, pass the newest received_at you have seen, and repeat until fewer than limit come back.'
-        ),
 })
 
 /**

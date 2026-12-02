@@ -51,11 +51,11 @@ class ReceivedEmailDetailSerializer(ReceivedEmailSerializer):
 
 
 class ReceivedEmailListQuerySerializer(serializers.Serializer):
-    received_after = serializers.DateTimeField(
+    after = serializers.UUIDField(
         required=False,
         help_text=(
-            "Only return mail received after this time, oldest first. "
-            "To poll, pass the newest received_at you have seen, and repeat until fewer than limit come back."
+            "Only return mail stored after the email with this ID, in the order it was stored. "
+            "To poll, pass the last ID you have seen, and repeat until fewer than limit come back."
         ),
     )
     limit = serializers.IntegerField(
@@ -119,7 +119,7 @@ class ReceivedEmailViewSet(_InboxesEnabledMixin, viewsets.ViewSet):
             emails = email_inboxes.list_emails(
                 team_id=self.team_id,
                 inbox_id=_uuid(self.parents_query_dict["inbox_id"]),
-                received_after=request.validated_query_data.get("received_after"),
+                after=request.validated_query_data.get("after"),
                 limit=request.validated_query_data["limit"],
             )
         except EmailInboxNotFound:
