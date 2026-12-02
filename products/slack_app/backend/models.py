@@ -54,6 +54,9 @@ class SlackThreadTaskMapping(UUIDModel):
     # tracked; UNKNOWN when Slack could not tell us. Only PUBLIC_CHANNEL makes the task readable
     # team-wide (see `facade.constants`); every other value, NULL included, keeps it with its creator.
     conversation_type = models.CharField(max_length=16, choices=ConversationType, null=True, blank=True)
+    # Set once, when someone other than the thread's creator is first let into the thread. It never clears,
+    # so the plan owner's ChatGPT apps stay off for the rest of the thread under `ChatGPTAppsMode.UNTIL_JOIN`.
+    others_joined_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -139,6 +142,17 @@ class UntaggedFollowupMode(models.TextChoices):
     AUTO = "auto", "Always pick it up"
     ASK = "ask", "Ask before picking it up"
     NEVER = "never", "Never pick it up"
+
+
+class ChatGPTAppsMode(models.TextChoices):
+    """Whether Slack runs on a user's ChatGPT plan may use the apps connected to that plan.
+
+    Read from the plan owner's settings row. An unset row resolves to ``OFF``.
+    """
+
+    OFF = "off", "Off"
+    UNTIL_JOIN = "until_join", "On until someone else joins"
+    ALWAYS = "always", "Always on"
 
 
 class ThreadJoinMode(models.TextChoices):
@@ -243,10 +257,12 @@ class SlackSettings(UUIDModel):
         help_text="Let PostHog pick the model for each new task this user starts from Slack.",
     )
     # Only read on a personal row. NULL means the user never picked, which resolves to off.
-    chatgpt_apps_enabled = models.BooleanField(
+    chatgpt_apps_mode = models.CharField(
+        max_length=16,
         null=True,
         blank=True,
-        help_text="Let Slack tasks that run on this user's ChatGPT plan use the apps connected to that plan.",
+        choices=ChatGPTAppsMode.choices,
+        help_text="Whether Slack tasks that run on this user's ChatGPT plan use the apps connected to that plan.",
     )
     # Only read on a personal row. NULL means feature tips never evaluated this user.
     # The shape is ``FeatureTipsState`` in ``logic/feature_tips/state.py``.
@@ -421,8 +437,8 @@ class SlackChannel(UUIDModel):
 
 
 class SlackChannelSettings(UUIDModel):
-    """Settings that one PostHog organization sets for one Slack channel: the default project, repository and
-    untagged question mode.
+    """Settings that one PostHog organization sets for one Slack channel: the default project, repository,
+    untagged question mode and task instructions.
 
     A Slack workspace can connect to projects in several organizations, so each organization keeps its own row
     and reads and writes only that row. Routing uses a row only for a project the author can open, and the
@@ -450,13 +466,18 @@ class SlackChannelSettings(UUIDModel):
         blank=True,
         help_text="The repository, as owner/name, that tasks started in this channel use.",
     )
-    # Only ``ask`` or ``never``: a channel makes untagged pickups stricter and never opts a person in.
+    # ``ask`` and ``never`` make each author's mode stricter. ``auto`` applies only to authors who never picked a mode.
     untagged_question_mode = models.CharField(
         max_length=16,
         null=True,
         blank=True,
         choices=UntaggedFollowupMode.choices,
         help_text="What PostHog does with top-level questions in this channel that do not tag the app.",
+    )
+    task_instructions = models.TextField(
+        null=True,
+        blank=True,
+        help_text="Instructions that the agent gets with every task started in this channel.",
     )
     # db_constraint=False: a foreign key constraint to posthog_user locks that hot table when the table is created.
     updated_by = models.ForeignKey(
@@ -470,6 +491,9 @@ class SlackChannelSettings(UUIDModel):
     )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
+
+    # Add every new setting here, or a row that holds only that setting is deleted as empty.
+    SETTING_FIELDS = ("default_integration_id", "default_repository", "untagged_question_mode", "task_instructions")
 
     class Meta:
         constraints = [

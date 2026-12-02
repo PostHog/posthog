@@ -372,6 +372,10 @@ class TestObservationMediaSerialization(BaseTest):
     def test_only_rendered_media_is_served(self) -> None:
         ready = self._add_media(rendered=True, position=0)
         self._add_media(rendered=False, position=1)
+        expired = self._add_media(rendered=True, position=2)
+        ExportedAsset.objects_including_ttl_deleted.filter(pk=expired.asset_id).update(
+            expires_after=timezone.now() - timedelta(seconds=1)
+        )
 
         observation = hydrate_for_serialization(ReplayObservation.objects.filter(pk=self.observation.pk)).get()
         media = ReplayObservationSerializer(observation).data["media"]
@@ -386,6 +390,7 @@ class TestObservationMediaSerialization(BaseTest):
     [
         (0, None, 100.0, 3.0),
         (500, None, 100.0, 97.0),
+        pytest.param(10**400, None, 100.0, 97.0, id="pick_beyond_float_range"),
         (None, {"summary_segments": [{"kind": "chip", "timestamp_ms": 0}]}, 100.0, 3.0),
         (1, None, 4.0, 2.0),
     ],

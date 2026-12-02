@@ -7,7 +7,7 @@ from collections.abc import Iterator, Sequence
 from typing import Any
 
 import requests
-from botocore.auth import SigV4Auth
+import structlog
 from botocore.awsrequest import AWSRequest
 from botocore.credentials import Credentials
 from botocore.serialize import create_serializer
@@ -28,10 +28,15 @@ from products.warehouse_sources.sources.sdk import (
     BoundedRetry,
     ResumableSourceManager,
     SourceResponse,
+    aws_redact_values,
     flatten_nested,
+    from_epoch,
     frozen,
     make_tracked_session,
+    sign_aws_request,
 )
+
+logger = structlog.get_logger(__name__)
 
 TRANSPORT_RETRY = BoundedRetry(
     total=3,
@@ -58,6 +63,7 @@ PLACEHOLDER_PARENTS: dict[str, dict[str, Any]] = {
     "managed_instances": {"InstanceId": _PLACEHOLDER_INSTANCE_ID},
     "associations": {"AssociationId": _PLACEHOLDER_UUID},
     "association_executions": {"AssociationId": _PLACEHOLDER_UUID, "ExecutionId": _PLACEHOLDER_UUID},
+    "automation_executions": {"AutomationExecutionId": _PLACEHOLDER_UUID},
 }
 
 
@@ -101,7 +107,7 @@ def error_for_response(response: requests.Response) -> SystemsManagerError:
 
 
 class SystemsManagerClient:
-    def __init__(self, config: AwsSystemsManagerSourceConfig, api_version: str) -> None:
+    def __init__(self, config: AwsSystemsManagerSourceConfig, credentials: Credentials, api_version: str) -> None:
         if api_version != API_VERSION:
             raise ValueError(f"Unsupported AWS Systems Manager API version: {api_version}")
         if not re.fullmatch(r"[a-z]{2}(?:-[a-z]+)+-\d+", config.aws_region):
@@ -114,18 +120,10 @@ class SystemsManagerClient:
             raise ValueError("AWS Systems Manager is unavailable in this region. Select another region.")
         self.url = f"https://{endpoint['hostname']}/"
         self.region = config.aws_region
-        self._signer = SigV4Auth(
-            Credentials(config.aws_access_key_id, config.aws_secret_access_key, config.aws_session_token or None),
-            "ssm",
-            self.region,
-        )
+        self._credentials = credentials
         self._session = make_tracked_session(
             retry=TRANSPORT_RETRY,
-            redact_values=tuple(
-                value
-                for value in (config.aws_access_key_id, config.aws_secret_access_key, config.aws_session_token)
-                if value
-            ),
+            redact_values=aws_redact_values(credentials),
         )
 
     def close(self) -> None:
@@ -140,7 +138,7 @@ class SystemsManagerClient:
     def request(self, operation: str, payload: dict[str, Any]) -> dict[str, Any]:
         serialized = self._serializer.serialize_to_request(payload, self._model.operation_model(operation))
         request = AWSRequest(method="POST", url=self.url, data=serialized["body"], headers=serialized["headers"])
-        self._signer.add_auth(request)
+        sign_aws_request(request, self._credentials, "ssm", self.region)
         response = self._session.post(
             self.url, data=serialized["body"], headers=dict(request.headers), timeout=60, allow_redirects=False
         )
@@ -157,6 +155,9 @@ def request_payload(endpoint: SystemsManagerEndpoint, *, probe: bool = False) ->
     payload: dict[str, Any] = {"MaxResults": endpoint.probe_size if probe else endpoint.page_size}
     if endpoint.operation == "GetInventory":
         payload["ResultAttributes"] = [{"TypeName": "AWS:InstanceInformation"}]
+    if endpoint.operation == "ListCommandInvocations":
+        # Plugin details carry the per-node start and end times, response code, and output.
+        payload["Details"] = True
     return payload
 
 
@@ -207,6 +208,8 @@ def child_payloads(
         return [{"InstanceIds": [parent["InstanceId"]]}]
     if endpoint.operation == "DescribeInstancePatches":
         return [{"InstanceId": parent["InstanceId"]}]
+    if endpoint.operation == "DescribeAutomationStepExecutions":
+        return [{"AutomationExecutionId": parent["AutomationExecutionId"]}]
     raise ValueError(f"AWS Systems Manager table has no parent mapping: {endpoint.operation}")
 
 
@@ -223,13 +226,32 @@ def page_child_payloads(
     ]
 
 
+def _is_epoch(value: Any) -> bool:
+    return isinstance(value, int | float) and not isinstance(value, bool)
+
+
+def _iso_timestamps(value: Any, names: tuple[str, ...]) -> Any:
+    # List items stay JSON, so store ISO strings rather than datetime objects.
+    if not isinstance(value, dict):
+        return value
+    converted = dict(value)
+    for name in names:
+        if _is_epoch(value.get(name)):
+            converted[name] = from_epoch(value[name]).isoformat()
+    return converted
+
+
 def normalize_row(item: dict[str, Any], endpoint: SystemsManagerEndpoint, region: str) -> dict[str, Any]:
-    row = flatten_nested({key: json.dumps(value) if key in _JSON_COLUMNS else value for key, value in item.items()})
+    json_columns = _JSON_COLUMNS.union(endpoint.json_columns)
+    for list_key, names in endpoint.list_item_timestamps:
+        values = item.get(list_key)
+        if isinstance(values, list):
+            item = {**item, list_key: [_iso_timestamps(value, names) for value in values]}
+    row = flatten_nested({key: json.dumps(value) if key in json_columns else value for key, value in item.items()})
     row["region"] = region
     for name in endpoint.timestamps:
-        value = row.get(name)
-        if isinstance(value, int | float) and not isinstance(value, bool):
-            row[name] = dt.datetime.fromtimestamp(value, tz=dt.UTC)
+        if _is_epoch(row.get(name)):
+            row[name] = from_epoch(row[name])
     return row
 
 
@@ -240,6 +262,11 @@ def page_rows(
     if endpoint.operation == "DescribeInstancePatches":
         # Patches do not name the node they belong to.
         return [{**normalize_row(item, endpoint, region), "instance_id": payload["InstanceId"]} for item in items]
+    if endpoint.operation == "DescribeAutomationStepExecutions":
+        return [
+            {**normalize_row(item, endpoint, region), "automation_execution_id": payload["AutomationExecutionId"]}
+            for item in items
+        ]
     if endpoint.operation != "ListInventoryEntries":
         return [normalize_row(item, endpoint, region) for item in items]
     capture_time = body.get("CaptureTime")
@@ -354,10 +381,20 @@ class SystemsManagerWalk:
         if level == len(self._chain) - 1:
             token = state.next_token if state else None
             resumed = token is not None
+            pages = 0
             while True:
                 body, token = self._fetch(endpoint, payload, token, resumed=resumed, child=level > 0)
                 resumed = False
                 next_token = _next_token(body, token)
+                pages += 1
+                if next_token is not None and endpoint.max_pages_per_parent and pages >= endpoint.max_pages_per_parent:
+                    logger.warning(
+                        "aws_systems_manager_page_cap_reached",
+                        operation=endpoint.operation,
+                        page_cap=endpoint.max_pages_per_parent,
+                        parent={name: value for name, value in payload.items() if name != "MaxResults"},
+                    )
+                    next_token = None
                 rows = page_rows(endpoint, body, payload, self._client.region)
                 yield (
                     rows,
@@ -401,6 +438,7 @@ class SystemsManagerWalk:
 
 def get_rows(
     config: AwsSystemsManagerSourceConfig,
+    credentials: Credentials,
     endpoint: SystemsManagerEndpoint,
     api_version: str,
     manager: ResumableSourceManager[SystemsManagerResumeConfig],
@@ -408,7 +446,7 @@ def get_rows(
     state = manager.load_state() if manager.can_resume() else None
     if state and state.completed and not state.parents:
         return
-    client = SystemsManagerClient(config, api_version)
+    client = SystemsManagerClient(config, credentials, api_version)
     try:
         for rows, next_state in SystemsManagerWalk(client, endpoint_chain(endpoint), manager).pages(state):
             manager.save_state(next_state)
@@ -431,15 +469,13 @@ def probe_payload(child: SystemsManagerEndpoint, parent_body: dict[str, Any]) ->
 
 
 def validate_credentials(
-    config: AwsSystemsManagerSourceConfig, api_version: str, schema_name: str | None = None
+    config: AwsSystemsManagerSourceConfig, credentials: Credentials, api_version: str, schema_name: str | None = None
 ) -> tuple[bool, str | None]:
-    if not config.aws_access_key_id or not config.aws_secret_access_key:
-        return False, "Enter both an AWS access key ID and a secret access key."
     endpoint = ENDPOINTS.get(schema_name or "managed_instances")
     if endpoint is None:
         return False, f"Unknown AWS Systems Manager table: {schema_name}"
     try:
-        client = SystemsManagerClient(config, api_version)
+        client = SystemsManagerClient(config, credentials, api_version)
     except ValueError as error:
         return False, str(error)
     chain = endpoint_chain(endpoint)
@@ -474,6 +510,7 @@ def validate_credentials(
 
 def aws_systems_manager_source(
     config: AwsSystemsManagerSourceConfig,
+    credentials: Credentials,
     schema_name: str,
     api_version: str,
     manager: ResumableSourceManager[SystemsManagerResumeConfig],
@@ -483,7 +520,7 @@ def aws_systems_manager_source(
         raise ValueError(f"Unknown AWS Systems Manager table: {schema_name}")
     return SourceResponse(
         name=schema_name,
-        items=lambda: get_rows(config, endpoint, api_version, manager),
+        items=lambda: get_rows(config, credentials, endpoint, api_version, manager),
         primary_keys=list(endpoint.primary_key),
         sort_mode=None,
         on_complete=manager.clear_state,

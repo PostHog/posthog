@@ -27,7 +27,7 @@ import { FetchResponse, fetch, internalFetch } from '~/common/utils/request'
 import { createTestTeamFixture, uniqueTestId } from '~/tests/helpers/sql'
 
 import { Hub, Team } from '../../../types'
-import { CyclotronJobInvocationHogFlow, CyclotronJobInvocationResult } from '../../types'
+import { CyclotronJobInvocationHogFlow, CyclotronJobInvocationResult, isEmailQueue } from '../../types'
 import { HOG_FILTERS_EXAMPLES } from '../../_tests/examples'
 import { createExampleHogFlowInvocation } from '../../_tests/fixtures-hogflows'
 import { CohortMembershipRepository } from '../cohorts/cohort-membership-repository'
@@ -47,6 +47,7 @@ import { EmailSuppressionService, emailSuppressionConfigFromEnv } from '../messa
 import { EmailValidationService } from '../messaging/email-validation.service'
 import { EmailService } from '../messaging/email.service'
 import { EmailTrackingCodeSigner } from '../messaging/helpers/tracking-code'
+import { Admission, InFlightRegistry, admittedFiles, filesOf } from '../messaging/in-flight-registry'
 import { PushNotificationFetchUtils, PushNotificationService } from '../messaging/push-notification.service'
 import { RecipientPreferencesService } from '../messaging/recipient-preferences.service'
 import { RecipientTokensService } from '../messaging/recipient-tokens.service'
@@ -101,7 +102,6 @@ class SesV2Fake {
             region: 'us-east-1',
             endpoint: this.endpoint,
             credentials: { accessKeyId: 'AKIDEXAMPLE', secretAccessKey: 'example-secret' },
-            maxAttempts: 1,
         })
     }
 
@@ -172,13 +172,13 @@ class AttachmentStoreFake implements AttachmentStore {
         return Promise.reject(new Error('Sends in these tests reference files that are already stored'))
     }
 
-    load(teamId: number, files: EmailAttachmentMetadata[]): Promise<LoadedAttachment[]> {
+    load(teamId: number, admission: Admission): Promise<LoadedAttachment[]> {
         if (this.loadsBeforeOutage-- <= 0) {
             return Promise.reject(new AttachmentStoreUnavailableError(new Error('The bucket did not answer')))
         }
         try {
             return Promise.resolve(
-                files.map((file) => {
+                admittedFiles(admission).map((file) => {
                     const bytes = this.files.get(`${teamId}/${file.sha256}`)
                     if (!bytes) {
                         throw new AttachmentMissingError(file.sha256)
@@ -251,6 +251,7 @@ describe('Hogflow Executor', () => {
                 sesEndpoint: ses?.endpoint ?? hub.SES_ENDPOINT,
                 sesTrackedConfigurationSet: hub.SES_TRACKED_CONFIGURATION_SET,
                 sesUntrackedConfigurationSet: hub.SES_UNTRACKED_CONFIGURATION_SET,
+                sesOneAttemptTeams: '*',
                 ...(teamDailyCap ? { teamEmailCapMode: 'enforce', teamEmailTierDailyCaps: [teamDailyCap] } : {}),
             },
             hub.integrationManager,
@@ -876,6 +877,27 @@ describe('Hogflow Executor', () => {
                   "Workflow completed",
                 ]
             `)
+        })
+
+        it('pauses a workflow until the Retry-After of a rate-limited fetch passes', async () => {
+            mockFetch.mockResolvedValueOnce({
+                status: 429,
+                headers: { 'retry-after': '60' },
+                text: () => Promise.resolve(''),
+                dump: () => Promise.resolve(),
+            } as any)
+            const random = jest.spyOn(Math, 'random').mockReturnValue(0.5)
+            const invocation = createExampleHogFlowInvocation(hogFlow, {
+                event: { ...createHogExecutionGlobals().event, properties: { name: 'John Doe' } },
+            })
+
+            const result = await executor.execute(invocation).finally(() => random.mockRestore())
+
+            expect(result.finished).toEqual(false)
+            expect(result.invocation.queueScheduledAt?.toISO()).toBe('2025-01-01T00:01:00.500Z')
+            expect(result.logs.map((log) => log.message)).toContain(
+                'Workflow will pause until 2025-01-01T00:01:00.500Z'
+            )
         })
 
         describe('action filtering', () => {
@@ -4095,7 +4117,7 @@ if (not res.success) { throw Error(res.error) }`,
                 await ses.close()
             })
 
-            const twoEmailFlow = (nextRecipient: string): HogFlow =>
+            const twoEmailFlow = (nextRecipient: string, delayBetween?: string): HogFlow =>
                 new FixtureHogFlowBuilder()
                     .withTeamId(team.id)
                     .withExitCondition('exit_only_at_end')
@@ -4106,26 +4128,49 @@ if (not res.success) { throw Error(res.error) }`,
                                 config: { type: 'event', filters: HOG_FILTERS_EXAMPLES.no_filters.filters ?? {} },
                             },
                             email_1: emailAction('Delayed Email'),
+                            ...(delayBetween
+                                ? { delay: { type: 'delay', config: { delay_duration: delayBetween } } as const }
+                                : {}),
                             email_2: emailAction('Next Email', nextRecipient),
                         },
                         edges: [
                             { from: 'trigger', to: 'email_1', type: 'continue' },
-                            { from: 'email_1', to: 'email_2', type: 'continue' },
+                            ...(delayBetween
+                                ? [
+                                      { from: 'email_1', to: 'delay', type: 'continue' as const },
+                                      { from: 'delay', to: 'email_2', type: 'continue' as const },
+                                  ]
+                                : [{ from: 'email_1', to: 'email_2', type: 'continue' as const }]),
                             { from: 'email_2', to: 'exit', type: 'continue' },
                         ],
                     })
                     .build()
 
+            const executeAsTheEmailWorker = async (
+                runner: HogFlowExecutorService,
+                invocation: CyclotronJobInvocationHogFlow
+            ): Promise<CyclotronJobInvocationResult<CyclotronJobInvocationHogFlow>> => {
+                const files = filesOf(invocation)
+                if (!files) {
+                    return await runner.execute(invocation)
+                }
+                const roomForAnySend = { budgetBytes: 2 ** 40, heapLimitBytes: 2 ** 40, maxInFlight: 1 }
+                const admission = new InFlightRegistry(roomForAnySend, () => 0).tryStart(files, () =>
+                    runner.execute(invocation)
+                )
+                return await (admission as Extract<typeof admission, { started: unknown }>).started
+            }
+
             const runUntilHeld = async (
                 runner: HogFlowExecutorService,
                 invocation: CyclotronJobInvocationHogFlow
             ): Promise<CyclotronJobInvocationResult<CyclotronJobInvocationHogFlow>> => {
-                let result = await runner.execute(invocation)
+                let result = await executeAsTheEmailWorker(runner, invocation)
                 for (let step = 0; step < 10 && !result.finished; step++) {
                     if ((result.invocation.queueScheduledAt?.toMillis() ?? 0) > Date.now()) {
                         return result
                     }
-                    result = await runner.execute(result.invocation)
+                    result = await executeAsTheEmailWorker(runner, result.invocation)
                 }
                 return result
             }
@@ -4156,6 +4201,56 @@ if (not res.success) { throw Error(res.error) }`,
                 }
                 throw new Error('the team budget did not run out')
             }
+
+            it('sends an email step that follows an email in the next dequeue, with no pause in the run log', async () => {
+                const { executor: runner } = createExecutor(createEmailService({ ses }))
+                const routed = await runner.execute(flowInvocation(twoEmailFlow('next@example.com')))
+
+                const firstDequeue = await runner.execute(routed.invocation)
+
+                expect({
+                    finished: firstDequeue.finished,
+                    queue: firstDequeue.invocation.queue,
+                    sent: ses.delivered.map((email) => email.subject),
+                    savedStep: firstDequeue.invocation.state.currentAction?.hogFunctionState,
+                    pauses: firstDequeue.logs.filter((log) => log.message.includes('pause')),
+                }).toEqual({
+                    finished: false,
+                    queue: 'email',
+                    sent: ['Delayed Email'],
+                    savedStep: undefined,
+                    pauses: [],
+                })
+
+                const secondDequeue = await runner.execute(firstDequeue.invocation)
+
+                expect(secondDequeue.finished).toBe(true)
+                expect(ses.delivered.map((email) => email.subject)).toEqual(['Delayed Email', 'Next Email'])
+            })
+
+            it.each([
+                ['two emails in a row', undefined],
+                ['an email, a delay and an email', '1h'],
+            ])('spends one email-queue dequeue, so one SES pacing token, on each email of %s', async (_name, delay) => {
+                const { executor: runner } = createExecutor(createEmailService({ ses }))
+                let result = await runner.execute(flowInvocation(twoEmailFlow('next@example.com', delay)))
+                let emailQueueDequeues = 0
+
+                for (let dequeue = 0; dequeue < 6 && !result.finished; dequeue++) {
+                    const currentAction = result.invocation.state.currentAction
+                    if (currentAction && (result.invocation.queueScheduledAt?.toMillis() ?? 0) > Date.now()) {
+                        currentAction.startedAtTimestamp = DateTime.utc().minus({ hours: 2 }).toMillis()
+                    }
+                    emailQueueDequeues += isEmailQueue(result.invocation.queue) ? 1 : 0
+                    result = await runner.execute(result.invocation)
+                }
+
+                expect({
+                    finished: result.finished,
+                    sent: ses.delivered.map((email) => email.subject),
+                    emailQueueDequeues,
+                }).toEqual({ finished: true, sent: ['Delayed Email', 'Next Email'], emailQueueDequeues: 2 })
+            })
 
             it('charges the team budget for the next email, though the delayed one had paid already', async () => {
                 await hub.postgres.query(
@@ -4340,6 +4435,13 @@ if (not res.success) { throw Error(res.error) }`,
             {
                 name: 'a step whose own email input sets a reply thread without it, because only an accepted send threads',
                 step: () => ({ ...storedStep(), thread: { inReplyTo: '<step@x>', references: [] } }),
+                stepConfig: {},
+                send: (): QueuedSend | undefined => undefined,
+                expected: () => ({ type: 'email', ...storedStep(), template: {} }),
+            },
+            {
+                name: 'a step whose own email input sets headers and tags without them, because only an accepted send sets them',
+                step: () => ({ ...storedStep(), headers: { Sender: 'someone@x' }, tags: { plan: 'pro' } }),
                 stepConfig: {},
                 send: (): QueuedSend | undefined => undefined,
                 expected: () => ({ type: 'email', ...storedStep(), template: {} }),

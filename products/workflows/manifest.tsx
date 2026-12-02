@@ -1,4 +1,3 @@
-import { FEATURE_FLAGS } from 'lib/constants'
 import { urls } from 'scenes/urls'
 
 import { ProductItemCategory, ProductKey } from '~/queries/schema/schema-general'
@@ -75,17 +74,10 @@ export const manifest: ProductManifest = {
             iconType: 'workflows',
             projectBased: true,
         },
-        WorkflowsAdventCalendar: {
-            import: () => import('./frontend/AdventCalendar/AdventCalendarScene'),
-            name: 'Advent calendar',
-            iconType: 'workflows',
-            projectBased: true,
-        },
     },
     routes: {
         // URL: [Scene, SceneKey]
         '/workflows': ['Workflows', 'workflows'],
-        '/workflows/advent': ['WorkflowsAdventCalendar', 'workflowsAdventCalendar'],
         '/workflows/:tab': ['Workflows', 'workflows'],
         '/workflows/channels/email/:id': ['WorkflowsEmailDomain', 'workflowsEmailDomain'],
         '/workflows/:id/:tab': ['Workflow', 'workflowTab'],
@@ -143,7 +135,6 @@ export const manifest: ProductManifest = {
         workflow: (id: string, tab: string): string => `/workflows/${id}/${tab}`,
         workflowNew: (): string => '/workflows/new/workflow',
         workflowsEmailDomain: (id: string | number): string => `/workflows/channels/email/${id}`,
-        workflowsAdventCalendar: (): string => '/workflows/advent',
         workflowsLibraryMessage: (id: string): string => `/workflows/library/messages/${id}`,
         workflowsLibraryTemplate: (id?: string): string => `/workflows/library/templates/${id}`,
         workflowsLibraryTemplateNew: (): string => '/workflows/library/templates/new',
@@ -218,7 +209,6 @@ export const manifest: ProductManifest = {
             iconType: 'transactional',
             iconColor: ['var(--color-product-workflows-light)', 'var(--color-product-workflows-dark)'],
             sceneKey: 'Transactional',
-            flag: FEATURE_FLAGS.WORKFLOWS_TRANSACTIONAL_EMAIL_API,
         },
     ],
 }

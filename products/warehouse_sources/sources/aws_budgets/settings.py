@@ -58,6 +58,8 @@ class AwsBudgetsEndpointConfig:
     page_size: int
     # Per-budget operations are fanned out over the budgets DescribeBudgets returns.
     per_budget: bool = False
+    # Per-action operations are fanned out over the actions DescribeBudgetActionsForAccount returns.
+    per_action: bool = False
     # Only the history operation takes a server-side `TimePeriod`, which is what makes it the
     # single genuinely incremental table here.
     supports_time_period: bool = False
@@ -89,11 +91,25 @@ AWS_BUDGETS_ENDPOINTS: dict[str, AwsBudgetsEndpointConfig] = {
         page_size=100,
         per_budget=True,
     ),
+    "budget_action_histories": AwsBudgetsEndpointConfig(
+        name="budget_action_histories",
+        operation="DescribeBudgetActionHistories",
+        # A history entry has no id of its own; one action can log several events at the same
+        # second, so the event type and status are part of the key.
+        primary_key=["budget_name", "action_id", "timestamp", "event_type", "status"],
+        page_size=100,
+        per_action=True,
+        partition_key="timestamp",
+    ),
 }
+
+LIST_ACTIONS_OPERATION = "DescribeBudgetActionsForAccount"
+LIST_ACTIONS_PAGE_SIZE = 100
 
 ENDPOINTS = tuple(AWS_BUDGETS_ENDPOINTS.keys())
 
-# `budgets` and `notifications` have no server-side time filter at all, so they stay full refresh.
+# `budgets`, `notifications` and `budget_action_histories` stay full refresh. The action history
+# operation takes a `TimePeriod`, but AWS does not document that it filters on the event timestamp.
 # `period_start` is the boundary the history operation itself filters on.
 INCREMENTAL_FIELDS: dict[str, list[IncrementalField]] = {
     "budget_performance_history": [incremental_field("period_start")],
@@ -103,4 +119,15 @@ ENDPOINT_DESCRIPTIONS: dict[str, str] = {
     "budgets": "Budgets configured on the account, with their limit, actual spend, and forecasted spend.",
     "budget_performance_history": "Budgeted versus actual amounts for each period a budget has covered.",
     "notifications": "Alert thresholds attached to each budget, and whether they are currently in alarm.",
+    "budget_action_histories": "Events in the life of each budget action, such as runs, approvals, reversals, and failures.",
 }
+
+
+# The IAM actions this source calls. A role session can use only these.
+# The Budgets API authorizes its budget Describe calls with budgets:ViewBudget. Budget actions
+# have their own IAM actions.
+AWS_SESSION_ACTIONS = (
+    "budgets:ViewBudget",
+    "budgets:DescribeBudgetActionsForAccount",
+    "budgets:DescribeBudgetActionHistories",
+)

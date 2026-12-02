@@ -38,7 +38,7 @@ async def _make_node(team, dag, name):
     return node, saved_query
 
 
-async def _run(team, dag, skipped_nodes, run_started_at=None):
+async def _run(team, dag, skipped_nodes, run_started_at=None, manually_triggered_by_id=None):
     env = ActivityEnvironment()
     env.info = dataclasses.replace(env.info, workflow_id=WORKFLOW_ID, workflow_run_id="run-1")
     await env.run(
@@ -49,6 +49,7 @@ async def _run(team, dag, skipped_nodes, run_started_at=None):
             engine=DataModelingJobEngine.CLICKHOUSE,
             skipped_nodes=skipped_nodes,
             run_started_at=run_started_at,
+            manually_triggered_by_id=manually_triggered_by_id,
         ),
     )
 
@@ -87,6 +88,7 @@ class TestRecordSkippedDataModelingJobs:
                     failed_upstream_total=2,
                 )
             ],
+            manually_triggered_by_id=42,
         )
 
         job = await database_sync_to_async(
@@ -96,6 +98,7 @@ class TestRecordSkippedDataModelingJobs:
         assert job.status == DataModelingJobStatus.SKIPPED
         assert job.rows_materialized == 0
         assert job.parent_workflow_id == WORKFLOW_ID
+        assert job.manually_triggered_by_id == 42
         assert job.error == expected_error
 
     async def test_counts_the_upstreams_it_cannot_name(self, ateam, adag_local):

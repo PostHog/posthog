@@ -60,8 +60,9 @@ Each dequeued job exposes an ack interface:
 
 Every release write (`ack`, `fail`, `reschedule`, `defer`, `cancel`) matches the row on `lock_id`, so a write from a worker that lost its claim changes nothing.
 With `CDP_CYCLOTRON_RELEASE_WRITE_RETRY` on, a release write that loses its Postgres connection runs once more on a fresh connection, within what is left of the heartbeat limit.
+For the teams in `CDP_CYCLOTRON_RELEASE_WRITE_RETRY_UNTIL_LIMIT_TEAMS` (comma-separated team ids, or `*`; an entry that is not a whole team id matches no team), it keeps retrying with backoff until the heartbeat limit while each write loses its connection or reaches a writer that is now read-only. No wait takes more than half of what is left, so a writer that recovers late still gets a try. A write then survives a writer failover that takes several seconds.
 Without the retry, a write whose connection drops before it commits leaves the job claimed until the janitor's stall reset, which then runs it a second time.
-`cdp_cyclotron_v2_release_write_retries_total` counts each retry by outcome.
+`cdp_cyclotron_v2_release_write_retries_total` counts each retried release write once, by its final outcome, however many connections it tried.
 
 A worker holds every job in its batch until the whole batch finishes.
 A wake the hogflow subscription matcher sees in that time cannot reach a parked row, so the matcher records it in `pending_wake`, keyed by the wait step.

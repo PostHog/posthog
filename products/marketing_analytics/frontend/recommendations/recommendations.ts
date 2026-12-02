@@ -362,20 +362,76 @@ const DATA_GAP_TABLES: Omit<RecommendationDataGap, 'sourceId' | 'sourceName'>[] 
     },
 ]
 
-// Tables a Google Ads source could turn on to get more or better recommendations. A table that is on but has
+interface SearchConsoleDataGapTable extends Omit<RecommendationDataGap, 'sourceId' | 'sourceName'> {
+    // A table that carries the same data, so this one is not missing while that one syncs.
+    coveredBy?: string
+}
+
+const SEARCH_CONSOLE_DATA_GAP_TABLES: SearchConsoleDataGapTable[] = [
+    {
+        table: 'search_analytics_by_query',
+        coveredBy: 'search_analytics_by_query_page',
+        purpose: 'compare the searches you pay for with your organic rankings.',
+        rules: ['brand_leak', 'brand_overlap', 'content_gap', 'keyword_gap', 'striking_distance'],
+    },
+    {
+        table: 'search_analytics_by_query_page',
+        purpose: 'name the page that ranks for each organic search.',
+        rules: ['content_gap', 'keyword_gap', 'striking_distance'],
+    },
+    {
+        table: 'sites',
+        purpose: 'recognize searches for your brand from your site address.',
+        rules: ['brand_leak', 'brand_overlap'],
+    },
+]
+
+function hasAdsSource(sources: ExternalDataSource[]): boolean {
+    return sources.some((source) => source.source_type === 'GoogleAds' && !!recommendationsSource(source))
+}
+
+function dataGapTables(source: ExternalDataSource): SearchConsoleDataGapTable[] {
+    if (source.source_type === 'GoogleAds') {
+        return recommendationsSource(source) ? DATA_GAP_TABLES : []
+    }
+    return source.source_type === 'GoogleSearchConsole' ? SEARCH_CONSOLE_DATA_GAP_TABLES : []
+}
+
+function syncs(source: ExternalDataSource, table: string | undefined): boolean {
+    return !!source.schemas.find((schema) => schema.name === table)?.should_sync
+}
+
+// Tables the selected sources could turn on to get more or better recommendations. A table that is on but has
 // not synced yet, or that the source does not list, gives the person nothing to do, so it is left out.
-export function recommendationDataGaps(source: ExternalDataSource): RecommendationDataGap[] {
-    if (source.source_type !== 'GoogleAds' || !recommendationsSource(source)) {
+// Every rule starts from an ad account, so without one no table adds a recommendation.
+export function recommendationDataGaps(sources: ExternalDataSource[]): RecommendationDataGap[] {
+    if (!hasAdsSource(sources)) {
         return []
     }
-    return DATA_GAP_TABLES.filter((gap) => {
-        const schema = source.schemas.find((schema) => schema.name === gap.table)
-        return !!schema && !schema.should_sync
-    }).map((gap) => ({
-        ...gap,
-        sourceId: source.id,
-        sourceName: marketingSourceName(source),
-    }))
+    return sources.flatMap((source) =>
+        dataGapTables(source)
+            .filter(
+                (gap) =>
+                    source.schemas.some((schema) => schema.name === gap.table) &&
+                    !syncs(source, gap.table) &&
+                    !syncs(source, gap.coveredBy)
+            )
+            .map(({ table, purpose, rules }) => ({
+                table,
+                purpose,
+                rules,
+                sourceId: source.id,
+                sourceName: marketingSourceName(source),
+            }))
+    )
+}
+
+export const SEARCH_CONSOLE_MISSING_MESSAGE =
+    'Connect Google Search Console to compare the searches you pay for with your organic rankings.'
+
+// A connected source the person filtered out is their choice.
+export function searchConsoleMissing(sources: ExternalDataSource[], connectedSourceTypes: string[]): boolean {
+    return hasAdsSource(sources) && !connectedSourceTypes.includes('GoogleSearchConsole')
 }
 
 export type DataGapNavigation = 'edit_conversion_goals' | 'open_utm_audit'

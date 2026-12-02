@@ -29,6 +29,7 @@ import { PosthogJwtAudience } from '~/cdp/utils/jwt-utils'
 import { ScopedServiceJwt } from '~/cdp/utils/scoped-service-jwt'
 import { setupExpressApp } from '~/common/api/router'
 import { KAFKA_EMAIL_STATUS } from '~/common/config/kafka-topics'
+import { buildIntegerMatcher } from '~/common/config/matchers'
 import { KafkaProducerWrapper } from '~/common/kafka/producer'
 import { APP_METRICS_OUTPUT } from '~/common/outputs'
 import { PersonReadRepository } from '~/common/persons/repositories/person-repository'
@@ -111,7 +112,7 @@ import {
 import { BASE_REDIS_KEY, HogWatcherState } from './services/monitoring/hog-watcher.service'
 import { template as emailTemplate } from './templates/_destinations/email/email.template'
 import { compileHog } from './templates/compiler'
-import { HogFunctionInvocationGlobals, HogFunctionType } from './types'
+import { CYCLOTRON_QUEUE_ROLES, HogFunctionInvocationGlobals, HogFunctionType } from './types'
 import { EMAIL_BODY_TAG_LIMIT, LIQUID_RENDER_LIMIT_MS } from './utils/liquid'
 
 // Email MX validation runs on every email send, so without a mock the test-panel
@@ -2609,6 +2610,97 @@ describe('CDP API', () => {
         })
     })
 
+    describe('liquid validation', () => {
+        const mintLiquidToken = (
+            teamId: number,
+            {
+                secret = 'local-dev-cdp-liquid-validate-jwt',
+                audience = 'posthog:cdp:liquid_validate',
+                expiresIn = '2m' as jwt.SignOptions['expiresIn'] | null,
+            } = {}
+        ) => jwt.sign({ team_id: teamId }, secret, expiresIn === null ? { audience } : { audience, expiresIn })
+        const values = { body: { nested: { name: '{% invalid %}' } }, url: '{{ event.event }}' }
+
+        it('answers a Django-minted token with the error of each broken input', async () => {
+            const res = await supertest(app)
+                .post(`/api/projects/${team.id}/liquid/validate`)
+                .set({ Authorization: `Bearer ${mintLiquidToken(team.id)}` })
+                .send({ values })
+
+            expect(res.status).toEqual(200)
+            expect(res.body).toEqual({
+                errors: { body: expect.stringContaining('Liquid template error at "nested.name"') },
+            })
+        })
+
+        it('reports an input named __proto__ like any other', async () => {
+            const res = await supertest(app)
+                .post(`/api/projects/${team.id}/liquid/validate`)
+                .set({ Authorization: `Bearer ${mintLiquidToken(team.id)}`, 'Content-Type': 'application/json' })
+                .send('{"values": {"__proto__": "{% if %}"}}')
+
+            expect(res.status).toEqual(200)
+            expect(Object.keys(res.body.errors)).toEqual(['__proto__'])
+        })
+
+        it('refuses a request over the parse budget', async () => {
+            const res = await supertest(app)
+                .post(`/api/projects/${team.id}/liquid/validate`)
+                .set({ Authorization: `Bearer ${mintLiquidToken(team.id)}` })
+                .send({ values: { list: Array(100_001).fill('a') } })
+
+            expect(res.status).toEqual(413)
+        })
+
+        it.each([
+            ['no token', () => ({})],
+            [
+                'a token signed with the wrong key',
+                () => ({ Authorization: `Bearer ${mintLiquidToken(team.id, { secret: 'wrong-key' })}` }),
+            ],
+            [
+                "another route's token",
+                () => ({
+                    Authorization: `Bearer ${mintLiquidToken(team.id, { audience: 'posthog:workflows:cancel_invocations' })}`,
+                }),
+            ],
+            ["another team's token", () => ({ Authorization: `Bearer ${mintLiquidToken(team.id + 1)}` })],
+            [
+                'a token without an exp claim',
+                () => ({ Authorization: `Bearer ${mintLiquidToken(team.id, { expiresIn: null })}` }),
+            ],
+        ])('rejects a request with %s', async (_desc, headers) => {
+            const res = await supertest(app)
+                .post(`/api/projects/${team.id}/liquid/validate`)
+                .set(headers())
+                .send({ values })
+
+            expect(res.status).toEqual(401)
+        })
+
+        it('fails closed when the key is not provisioned', async () => {
+            const unkeyedApi = new CdpApi(
+                { ...hub, CDP_LIQUID_VALIDATE_JWT_SECRET: '' },
+                { ...cdpDeps, emailAttachmentsValkey: null },
+                { hogQueue: createMockJobQueue(), hogflowQueue: createMockJobQueue() }
+            )
+            const unkeyedApp = setupExpressApp()
+            unkeyedApp.use('/', unkeyedApi.router())
+            const unkeyedServer = unkeyedApp.listen(0, () => {})
+            try {
+                const res = await supertest(unkeyedApp)
+                    .post(`/api/projects/${team.id}/liquid/validate`)
+                    .set({ Authorization: `Bearer ${mintLiquidToken(team.id)}` })
+                    .send({ values })
+
+                expect(res.status).toEqual(503)
+            } finally {
+                unkeyedServer.close()
+                await unkeyedApi.stop()
+            }
+        })
+    })
+
     describe('workflow step resume', () => {
         let mockResumeParkedSteps: jest.Mock
         const jobId = new UUIDT().toString().toLowerCase()
@@ -2819,6 +2911,7 @@ describe('CDP API', () => {
             manager = new CyclotronV2Manager({
                 pool: { dbUrl: hub.CYCLOTRON_NODE_DATABASE_URL! },
                 depthLimit: 1_000_000,
+                ...CYCLOTRON_QUEUE_ROLES,
             })
             await manager.connect()
             cyclotron = new Pool({ connectionString: hub.CYCLOTRON_NODE_DATABASE_URL })
@@ -2844,6 +2937,7 @@ describe('CDP API', () => {
             const worker = new CyclotronV2Worker({
                 pool: { dbUrl: hub.CYCLOTRON_NODE_DATABASE_URL! },
                 queueName: 'email',
+                fairDequeueQueues: CYCLOTRON_QUEUE_ROLES.fairDequeueQueues,
                 batchMaxSize: 100,
                 pollDelayMs: 10,
                 includeEmptyBatches: true,
@@ -3647,6 +3741,12 @@ describe('CDP API', () => {
                     'a marketing category and bcc',
                     { ...codeSend, category: { id: 'news', type: 'marketing' }, bcc: ['hidden@example.com'] },
                 ],
+                ['a header PostHog sets itself', { ...codeSend, headers: { 'X-PostHog-Tracking-Code': 'forged' } }],
+                ['a header outside the list', { ...codeSend, headers: { Sender: 'someone@example.com' } }],
+                ['a header too long for SES once encoded', { ...codeSend, headers: { 'X-Note': 'é'.repeat(101) } }],
+                ['a tag SES would refuse', { ...codeSend, tags: { plan: 'pro plan' } }],
+                ['a List-Id with non-ASCII text', { ...codeSend, headers: { 'List-Id': 'Café <news.example.com>' } }],
+                ['a header value with a line break', { ...codeSend, headers: { 'X-Note': 'a\r\nBcc: b@example.com' } }],
             ])('refuses a code send with %s', async (_desc, acceptedSend) => {
                 const invalidBefore = await outcomeCount('invalid_request')
 
@@ -3655,6 +3755,33 @@ describe('CDP API', () => {
                 expect(res.status).toEqual(400)
                 expect(await outcomeCount('invalid_request')).toEqual(invalidBefore + 1)
                 expect(await queuedSends(hogFlow.id)).toEqual([])
+            })
+
+            it.each([
+                ['headers', 'off the caller fields allowlist', '', 400, []],
+                ['headers', 'on the caller fields allowlist', '*', 202, [{ 'X-Entity-Ref-ID': 'order-1' }]],
+                ['tags', 'off the caller fields allowlist', '', 400, []],
+                ['tags', 'on the caller fields allowlist', '*', 202, [{ plan: 'pro' }]],
+            ])('answers a code send with %s from a team %s', async (field, _desc, teams, status, queued) => {
+                const allowlist = api['callerEmailFieldsTeams']
+                api['callerEmailFieldsTeams'] = buildIntegerMatcher(teams, true)
+                try {
+                    const value = field === 'headers' ? { 'X-Entity-Ref-ID': 'order-1' } : { plan: 'pro' }
+                    const send = { ...codeSend, [field]: value }
+
+                    const res = await sendAccepted(hogFlow.id, { ...body, send })
+
+                    expect(res.status).toEqual(status)
+                    if (status === 400) {
+                        expect(parseJSON(res.body.error)).toEqual([
+                            { code: 'unrecognized_keys', path: ['send'], keys: [field] },
+                        ])
+                    }
+                    const sends = (await queuedSends(hogFlow.id)) as Record<string, unknown>[]
+                    expect(sends.map((queuedSend) => queuedSend[field])).toEqual(queued)
+                } finally {
+                    api['callerEmailFieldsTeams'] = allowlist
+                }
             })
 
             it('refuses a send in an archived category that is no retry of an accepted send', async () => {

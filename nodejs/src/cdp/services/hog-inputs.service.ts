@@ -16,6 +16,7 @@ import { throwIfDeadlinePassed } from '../utils/deadline'
 import { EncryptedFields } from '../utils/encryption-utils'
 import {
     HogConfigurationError,
+    hogVMErrorKindOf,
     isHogLimitError,
     isHogVMErrorKind,
     withBytecodeContract,
@@ -97,8 +98,12 @@ export class HogInputsService {
 
         // Build a lookup of schema types for rendering and post-render coercion
         const schemaTypes: Record<string, string> = {}
+        const secretKeys = new Set<string>()
         for (const schema of hogFunction.inputs_schema ?? []) {
             schemaTypes[schema.key] = schema.type
+            if (schema.secret) {
+                secretKeys.add(schema.key)
+            }
         }
 
         const _formatInput = async (input: CyclotronInputType, key: string): Promise<any> => {
@@ -125,7 +130,10 @@ export class HogInputsService {
                     return rendered
                 } catch (error) {
                     throwIfDeadlinePassed(signal)
-                    throw error
+                    const isSecret =
+                        secretKeys.has(key) ||
+                        (!!hogFunction.encrypted_inputs && Object.hasOwn(hogFunction.encrypted_inputs, key))
+                    throw isSecret ? redactSecretLiquidError(error, key) : error
                 }
             }
             if (templating === 'hog' && input?.bytecode) {
@@ -585,11 +593,21 @@ for (const reason of [...LIQUID_LIMIT_REASONS.map(([, reason]) => reason), 'data
 }
 
 const liquidFailureReason = (message: string, kind: HogVMErrorKind): string =>
-    LIQUID_LIMIT_REASONS.find(([text]) => message.includes(text))?.[1] ?? kind
+    kind === 'limit' ? (LIQUID_LIMIT_REASONS.find(([text]) => message.includes(text))?.[1] ?? kind) : kind
+
+const REDACTED_SECRET_LIMIT_TIMEOUT = new WeakMap<Error, boolean>()
 
 // Only the time limit can pass on another attempt. The other limits fail the same way every time.
-export const isLiquidRenderTimeout = (error: unknown): boolean =>
-    error instanceof Error && isHogLimitError(error) && liquidFailureReason(error.message, 'limit') === 'time'
+export const isLiquidRenderTimeout = (error: unknown): boolean => {
+    if (!(error instanceof Error)) {
+        return false
+    }
+    const redactedTimeout = REDACTED_SECRET_LIMIT_TIMEOUT.get(error)
+    if (redactedTimeout !== undefined) {
+        return redactedTimeout
+    }
+    return isHogLimitError(error) && liquidFailureReason(error.message, 'limit') === 'time'
+}
 
 /**
  * A parse error or a refused filter fails the template on every event. Any other render error is
@@ -597,6 +615,9 @@ export const isLiquidRenderTimeout = (error: unknown): boolean =>
  */
 const liquidErrorKind = (error: unknown): HogVMErrorKind => {
     const { name, message } = error instanceof Error ? error : { name: '', message: String(error) }
+    if (name === 'ParseError' || name === 'TokenizationError') {
+        return 'contract'
+    }
     if (message.includes('limit exceeded')) {
         return 'limit'
     }
@@ -617,6 +638,24 @@ const isPlainTextKey = (key: string | undefined, plainTextKeys: ReadonlySet<stri
         current = dot === -1 ? undefined : current.slice(0, dot)
     }
     return false
+}
+
+const redactSecretLiquidError = (error: unknown, key: string): unknown => {
+    const kind = hogVMErrorKindOf(error)
+    if (!kind) {
+        return error
+    }
+    const timedOut = isLiquidRenderTimeout(error)
+    const detail = timedOut ? ' (template render limit exceeded)' : ''
+    const message = `Liquid template in secret input ${key} could not be rendered${detail}`
+    const cause = new HogVMException(message, kind)
+    const redacted =
+        error instanceof HogConfigurationError
+            ? new HogConfigurationError(message, { cause })
+            : new Error(message, { cause })
+    REDACTED_SECRET_LIMIT_TIMEOUT.set(redacted, timedOut)
+    REDACTED_SECRET_LIMIT_TIMEOUT.set(cause, timedOut)
+    return redacted
 }
 
 export const formatLiquidInput = (
@@ -641,7 +680,11 @@ export const formatLiquidInput = (
             const message = error instanceof Error ? error.message : String(error)
             const kind = liquidErrorKind(error)
             liquidRenderFailures.inc({ reason: liquidFailureReason(message, kind) })
-            throw new Error(message, { cause: new HogVMException(message, kind) })
+            const cause = new HogVMException(message, kind)
+            if (kind === 'contract') {
+                throw new HogConfigurationError(message, { cause })
+            }
+            throw new Error(message, { cause })
         }
     }
 

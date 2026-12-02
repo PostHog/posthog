@@ -10,7 +10,7 @@ import { SidebarSectionResizer } from './types'
 // The heading is a small button: it shows a hover and keyboard highlight like the rows, in the section label's type.
 const TRIGGER_CLASS_NAME =
     'min-w-0 flex-1 text-xxs font-semibold uppercase tracking-[0.075em] text-muted-foreground hover:text-foreground ' +
-    'data-highlighted:text-foreground data-highlighted:border-transparent data-highlighted:ring-0 [&>span]:gap-1 ' +
+    'data-highlighted:text-foreground data-highlighted:border-transparent data-highlighted:ring-0 [&>span]:w-full [&>span]:gap-1 ' +
     // An open section is the usual state, so it does not take the expanded fill of a menu trigger.
     '[&[aria-expanded=true]:not(:hover,[data-highlighted])]:bg-transparent [&[aria-expanded=true]:not(:hover,[data-highlighted])]:text-muted-foreground'
 
@@ -19,13 +19,13 @@ export interface SidebarSectionProps {
     /** Shows before the label, for a section whose source matters, such as the PostHog mark. */
     icon?: JSX.Element | null
     open: boolean
-    count: number
-    /** Whether the row count shows next to a collapsed label. */
-    showCount?: boolean
+    /** Shows next to the label while the section is collapsed. */
+    count?: number
     onToggle: () => void
     actions?: JSX.Element | null
     /** Replaces the label while set, for example with a search field. */
     heading?: JSX.Element | null
+    /** Sets the section apart from what is above it with space. */
     divider?: boolean
     dataAttr: string
     height?: number
@@ -41,7 +41,6 @@ export function SidebarSection({
     icon,
     open,
     count,
-    showCount = true,
     onToggle,
     actions,
     heading,
@@ -72,14 +71,14 @@ export function SidebarSection({
             )}
             <span>{label}</span>
             <IconChevronRight className={cn('size-3 shrink-0 opacity-60', open && 'rotate-90')} />
-            {!open && showCount && count > 0 && (
-                <span className="ml-0.5 font-normal text-muted-foreground tabular-nums">{count}</span>
+            {!open && !!count && (
+                <span className="ml-auto font-normal text-muted-foreground tabular-nums">{count}</span>
             )}
         </>
     )
     return (
         <section aria-label={label} className="flex shrink-0 flex-col">
-            <div className={cn('relative flex h-7 shrink-0 items-center gap-1', divider && 'border-t border-border')}>
+            <div className={cn('relative flex h-7 shrink-0 items-center gap-1', divider && 'mt-1')}>
                 {resizer && <SidebarSectionResizeHandle label={label} active={resizing} resizer={resizer} />}
                 {heading ?? (
                     // The heading is a list option, so the arrow keys reach it with the rows.
