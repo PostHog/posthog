@@ -5396,6 +5396,7 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
             ("create", "create", True, 400),
             ("add_group", "add_group", True, 400),
             ("edit_cohort_group", "edit_cohort_group", True, 400),
+            ("edit_cohort_group_rollout", "edit_cohort_group_rollout", True, 400),
             ("restore", "restore", True, 400),
             ("restore_resending_filters", "restore_resending_filters", True, 400),
             ("rename", "rename", True, 200),
@@ -5461,6 +5462,9 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
             response = self.client.patch(flag_url, {"filters": filters}, format="json")
         elif save == "edit_cohort_group":
             filters = {"groups": [{**cohort_group, "properties": [cohort_condition]}, other_group]}
+            response = self.client.patch(flag_url, {"filters": filters}, format="json")
+        elif save == "edit_cohort_group_rollout":
+            filters = {"groups": [{**cohort_group, "rollout_percentage": 50}, other_group]}
             response = self.client.patch(flag_url, {"filters": filters}, format="json")
         elif save in ("restore", "restore_archived"):
             response = self.client.patch(flag_url, {"deleted": False}, format="json")
@@ -5535,7 +5539,7 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST, response.content)
         self.assertEqual(
             response.json()["detail"],
-            f"Cohort with id {hidden.pk} has an event-based condition on '$pageview' (performed_event_first_time) and cannot be used in feature flags.",
+            f"Cohort with id {hidden.pk} has an event-based condition and cannot be used in feature flags.",
         )
 
     def test_system_write_targets_a_cohort_without_a_view_check(self) -> None:

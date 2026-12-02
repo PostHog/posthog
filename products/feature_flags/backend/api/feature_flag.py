@@ -560,9 +560,10 @@ def _validate_behavioral_cohort_for_feature_flag(
     """
     if allow_realtime_backfilled and cohort.is_flag_compatible:
         return
-    condition_description = _describe_behavioral_properties(behavioral_props)
+    viewable = bool(_viewable_cohort_ids([cohort], request))
+    condition_description = _describe_behavioral_properties(behavioral_props) if viewable else None
     condition_clause = f" on {condition_description}" if condition_description else ""
-    label = f"'{cohort.name}'" if _viewable_cohort_ids([cohort], request) else f"with id {cohort.pk}"
+    label = f"'{cohort.name}'" if viewable else f"with id {cohort.pk}"
 
     if allow_realtime_backfilled:
         if cohort.cohort_type != CohortType.REALTIME:
@@ -1350,7 +1351,7 @@ def _without_labels(value: Any, label_keys: frozenset[str]) -> Any:
 
 
 def _condition_group_key(group: Any) -> str:
-    """Return a key that is equal for two condition groups that match the same people."""
+    """Return a key that is equal for two condition groups that differ only in label keys and null values."""
     group = _without_labels(group, _LABEL_GROUP_KEYS)
     if isinstance(group, dict) and isinstance(group.get("properties"), list):
         properties = [_without_labels(prop, _LABEL_PROPERTY_KEYS) for prop in group["properties"]]
@@ -1370,7 +1371,8 @@ def _load_condition_cohort_objects(values: Iterable[Any], project_id: int) -> di
 def _viewable_cohort_ids(cohorts: Iterable[Cohort], request: Any) -> set[int]:
     """Return the ids of the cohorts that the request's user can view.
 
-    A system write has no acting user, so it can view every cohort.
+    A request without a user, such as a facade system write or a restore check that names no user,
+    can view every cohort.
     """
     cohorts = list(cohorts)
     if not cohorts or getattr(request, "user", None) is None:
@@ -1880,6 +1882,7 @@ class FeatureFlagSerializer(
         if not (enabling or returning or restoring):
             return
 
+        stays_archived = not (enabling or returning)
         try:
             if attrs.get("active", self.instance.active):
                 self._validate_dependency_formats(self.instance.filters or {}, traverse=True)
@@ -1887,7 +1890,7 @@ class FeatureFlagSerializer(
                 self.instance,
                 self.context.get("request"),
                 require_view=restoring,
-                allow_deleted=not (enabling or returning),
+                allow_deleted=stays_archived,
             )
         except serializers.ValidationError as exc:
             raise serializers.ValidationError({"filters": exc.detail}) from exc
@@ -2735,7 +2738,11 @@ class FeatureFlagSerializer(
         if self.instance is None or not self.instance.deleted or not isinstance(self.initial_data, Mapping):
             return False
         deleted = self.initial_data.get("deleted")
-        return deleted is not None and deleted in serializers.BooleanField.FALSE_VALUES
+        try:
+            return deleted is not None and deleted in serializers.BooleanField.FALSE_VALUES
+        except TypeError:
+            # An unhashable value is a field error that DRF reports separately.
+            return False
 
     def _stored_condition_group_keys(self, stored_filters: Mapping[str, Any]) -> set[str]:
         # Incoming filters reach the comparison normalized. A flag saved before a normalization rule
