@@ -383,6 +383,7 @@ def test_lent_secrets_leave_disk_and_backups_without_a_mint(
     sandbox: Sandbox, monkeypatch: pytest.MonkeyPatch, names: str, removed: tuple[str, ...]
 ) -> None:
     sandbox.write(".env", _CONFIGURED)
+    sandbox.write(".env.bak-tasks-setup-20261101", _CONFIGURED)
     lent = {
         "DEVBOX_SECRETS_LENT": "1",
         "DEVBOX_SECRETS_NAMES": names,
