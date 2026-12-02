@@ -167,6 +167,7 @@ class TestTaskDone(TestCase):
             ("user_task_both_merged", USER.key, [(PR_ONE, "merged"), (PR_TWO, "merged")], "idle", "turn_closed"),
             ("user_task_both_closed", USER.key, [(PR_ONE, "closed"), (PR_TWO, "closed")], "idle", "turn_closed"),
             ("task_with_no_profile", None, [(PR_ONE, "merged"), (PR_TWO, "merged")], "idle", "turn_closed"),
+            ("unregistered_profile", "renamed.profile", [(PR_ONE, "merged"), (PR_TWO, "merged")], "done", "finished"),
         ]
     )
     def test_pull_request_outcomes_finish_the_task_once_every_pr_is_done(

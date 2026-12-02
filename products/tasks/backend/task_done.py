@@ -71,7 +71,7 @@ def _canonical(url: str) -> str:
 
 def _done_when_pull_requests_close(profile_key: str | None) -> bool:
     profile = find_task_profile(profile_key)
-    return profile is not None and profile.done_when_pull_requests_close
+    return profile is None or profile.done_when_pull_requests_close
 
 
 def record_pull_request_outcome(
