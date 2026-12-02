@@ -221,14 +221,6 @@ def _defer_failing_schema(schema: ExternalDataSchema | None, inputs: AcquireV3Lo
         return False
 
 
-def take_over_v3_pipeline_lock_if_holder_finished(
-    team_id: int, schema_id: uuid.UUID, token: str, ttl_seconds: int = LOCK_TTL_SECONDS
-) -> bool:
-    inputs = AcquireV3LockActivityInputs(team_id=team_id, schema_id=schema_id)
-    logger = structlog.get_logger(__name__).bind(team_id=team_id)
-    return _take_over_lock_if_holder_finished(inputs, token, logger, close_connections=False, ttl_seconds=ttl_seconds)
-
-
 def _take_over_lock_if_holder_finished(
     inputs: AcquireV3LockActivityInputs,
     token: str,
@@ -342,6 +334,14 @@ def _take_over_lock_if_holder_finished(
 
     # Step 4: workflow terminal but job still RUNNING - consult queue DB
     return _take_over_stale_running_job(inputs, holder, token, description.job, logger, ttl_seconds)
+
+
+def take_over_v3_pipeline_lock_if_holder_finished(
+    team_id: int, schema_id: uuid.UUID, token: str, ttl_seconds: int = LOCK_TTL_SECONDS
+) -> bool:
+    inputs = AcquireV3LockActivityInputs(team_id=team_id, schema_id=schema_id)
+    logger = structlog.get_logger(__name__).bind(team_id=team_id)
+    return _take_over_lock_if_holder_finished(inputs, token, logger, close_connections=False, ttl_seconds=ttl_seconds)
 
 
 def _holder_token_age_seconds(token: str) -> float | None:

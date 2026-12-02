@@ -70,6 +70,7 @@ _LAZY = {
     "ClickHouseSource": "sources.clickhouse.source",
     "AnySource": "sources.common.base",
     "HistoryBackfillCoverage": "sources.common.base",
+    "error_message_matches": "sources.common.base",
     "SOURCE_CURSOR_KEY": "sources.common.cursor",
     "ExternalWebhookInfo": "sources.common.base",
     "FieldType": "sources.common.base",

@@ -265,7 +265,7 @@ class HistoryCoverageRow:
     backfilled_rows: int
 
 
-def history_coverage_query(source_expression: str, group_column: str, date_column: str, marker_column: str) -> str:
+def history_coverage_query(source_expression: str, *, group_column: str, date_column: str, marker_column: str) -> str:
     group = escape_clickhouse_identifier(group_column)
     day = escape_clickhouse_identifier(date_column)
     marker = escape_clickhouse_identifier(marker_column)
@@ -970,26 +970,34 @@ class DataWarehouseTable(CreatedMetaFields, UpdatedMetaFields, UUIDTModel, Delet
 
         return columns
 
-    def get_history_coverage(self, group_column: str, date_column: str, marker_column: str) -> list[HistoryCoverageRow]:
-        placeholder_context = HogQLContext(team_id=self.team.pk)
+    def _s3_table_function(self, context: HogQLContext, query_name: str) -> str:
         s3_table_func = build_function_call(
             url=self.url_pattern,
             queryable_folder=self.queryable_folder,
             format=self.format,
             **self._s3_credentials(),
-            context=placeholder_context,
+            context=context,
             table_size_mib=self.size_in_s3_mib,
         )
         tag_queries(
             team_id=self.team.pk,
             table_id=self.id,
             warehouse_query=True,
-            name="get_history_coverage",
+            name=query_name,
             product=Product.WAREHOUSE,
             feature=Feature.QUERY,
         )
+        return s3_table_func
+
+    def get_history_coverage(
+        self, *, group_column: str, date_column: str, marker_column: str
+    ) -> list[HistoryCoverageRow]:
+        placeholder_context = HogQLContext(team_id=self.team.pk)
+        s3_table_func = self._s3_table_function(placeholder_context, "get_history_coverage")
         rows = sync_execute(
-            history_coverage_query(s3_table_func, group_column, date_column, marker_column),
+            history_coverage_query(
+                s3_table_func, group_column=group_column, date_column=date_column, marker_column=marker_column
+            ),
             args=placeholder_context.values,
             settings={**DISABLE_HIVE_PARTITIONING_SETTINGS, "max_execution_time": HISTORY_COVERAGE_TIMEOUT_SECONDS},
             workload=Workload.ONLINE,
@@ -1007,23 +1015,7 @@ class DataWarehouseTable(CreatedMetaFields, UpdatedMetaFields, UUIDTModel, Delet
     def get_max_value_for_column(self, column: str) -> Any | None:
         try:
             placeholder_context = HogQLContext(team_id=self.team.pk)
-            s3_table_func = build_function_call(
-                url=self.url_pattern,
-                queryable_folder=self.queryable_folder,
-                format=self.format,
-                **self._s3_credentials(),
-                context=placeholder_context,
-                table_size_mib=self.size_in_s3_mib,
-            )
-
-            tag_queries(
-                team_id=self.team.pk,
-                table_id=self.id,
-                warehouse_query=True,
-                name="get_max_value_for_column",
-                product=Product.WAREHOUSE,
-                feature=Feature.QUERY,
-            )
+            s3_table_func = self._s3_table_function(placeholder_context, "get_max_value_for_column")
             result = sync_execute(
                 f"SELECT max({escape_clickhouse_identifier(column)}) FROM {s3_table_func}",
                 args=placeholder_context.values,
@@ -1085,7 +1077,7 @@ class DataWarehouseTable(CreatedMetaFields, UpdatedMetaFields, UUIDTModel, Delet
         # row that is not there.
         return int(rows[0][0]) if rows else None
 
-    def get_count(self, safe_expose_ch_error=True) -> int:
+    def get_count(self, safe_expose_ch_error: bool = True) -> int:
         chdb_compression = self._chdb_compression(self.format)
         # chdb hangs in CI during tests
         if (
@@ -1099,24 +1091,9 @@ class DataWarehouseTable(CreatedMetaFields, UpdatedMetaFields, UUIDTModel, Delet
                 return chdb_count
 
         placeholder_context = HogQLContext(team_id=self.team.pk)
-        s3_table_func = build_function_call(
-            url=self.url_pattern,
-            queryable_folder=self.queryable_folder,
-            format=self.format,
-            **self._s3_credentials(),
-            context=placeholder_context,
-            # The real size, so a table too large for one node is counted across the cluster
-            # instead of on the node chdb already could not finish on.
-            table_size_mib=self.size_in_s3_mib,
-        )
-        tag_queries(
-            team_id=self.team.pk,
-            table_id=self.id,
-            warehouse_query=True,
-            name="get_count",
-            product=Product.WAREHOUSE,
-            feature=Feature.QUERY,
-        )
+        # The real size, so a table too large for one node is counted across the cluster
+        # instead of on the node chdb already could not finish on.
+        s3_table_func = self._s3_table_function(placeholder_context, "get_count")
 
         # The cluster is a little broken right now, and so this can intermittently fail.
         # See https://posthog.slack.com/archives/C076R4753Q8/p1756901693184169 for context

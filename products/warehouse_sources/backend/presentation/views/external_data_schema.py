@@ -113,6 +113,7 @@ from products.warehouse_sources.backend.facade.source_management import (
     check_access_rules_copy,
     collision_alias_masked_columns,
     drop_history_table,
+    error_message_matches,
     filter_dwh_columns_by_enabled_columns as _filter_dwh_columns_by_enabled_columns,
     fold_column_name,
     get_cdc_adapter,
@@ -720,7 +721,7 @@ def history_backfill_boundaries(coverage: list[HistoryCoverageRow]) -> dict[str,
 
 
 def _establish_history_backfill_plan(
-    instance: ExternalDataSchema, source: AnySource, coverage: HistoryBackfillCoverage
+    instance: ExternalDataSchema, source: AnySource, coverage: HistoryBackfillCoverage, lock_token: str
 ) -> str | None:
     instance.refresh_from_db(fields=["sync_type_config"])
     if source.history_backfill_pending(instance.sync_type_config):
@@ -731,7 +732,9 @@ def _establish_history_backfill_plan(
             []
             if table is None
             else table.get_history_coverage(
-                coverage.group_column, coverage.date_column, coverage.backfilled_marker_column
+                group_column=coverage.group_column,
+                date_column=coverage.date_column,
+                marker_column=coverage.backfilled_marker_column,
             )
         )
     except Exception as e:
@@ -745,6 +748,11 @@ def _establish_history_backfill_plan(
     plan_cursor = source.history_backfill_cursor(instance.name, str(uuid7()), boundaries)
     if plan_cursor is None:
         return HISTORY_BACKFILL_UNAVAILABLE_ERROR
+    source_refusal = _source_history_backfill_refusal(instance, source)
+    if source_refusal is not None:
+        return source_refusal
+    if get_v3_pipeline_lock_holder(instance.team_id, str(instance.id)) != lock_token:
+        return HISTORY_BACKFILL_RETRY_ERROR
 
     recent_job_ids = (
         ExternalDataJob.objects.filter(team_id=instance.team_id, schema_id=instance.id)
@@ -762,13 +770,33 @@ def _establish_history_backfill_plan(
     return None
 
 
-def _source_history_backfill_refusal(instance: ExternalDataSchema) -> str | None:
-    source = instance.source
-    source_inputs = SourceInputsStore.load(source)
-    if not source_inputs:
-        raise ValueError("The source has no stored config")
-    source_impl = SourceRegistry.get_source(known_source_key(source.source_type))
-    return source_impl.history_backfill_refusal(source_impl.parse_config(source_inputs), instance.name)
+def _source_history_backfill_refusal(instance: ExternalDataSchema, source: AnySource) -> str | None:
+    try:
+        source_inputs = SourceInputsStore.load(instance.source)
+        if not source_inputs:
+            raise ValueError("The source has no stored config")
+        return source.history_backfill_refusal(source.parse_config(source_inputs), instance.name)
+    except Exception as e:
+        known_error = _non_retryable_source_error(instance.source.source_type, str(e))
+        if known_error is not None:
+            return known_error
+        capture_exception(e)
+        return HISTORY_BACKFILL_RETRY_ERROR
+
+
+def _non_retryable_source_error(source_type: str, error: str) -> str | None:
+    for pattern, user_message in SourceRegistry.get_source(source_type).get_non_retryable_errors().items():
+        if error_message_matches(error, [pattern]):
+            return user_message or error
+    return None
+
+
+def _acquire_history_backfill_lock(instance: ExternalDataSchema, lock_token: str) -> bool:
+    return acquire_v3_pipeline_lock(
+        instance.team_id, str(instance.id), lock_token, HISTORY_BACKFILL_LOCK_TTL_SECONDS
+    ) or take_over_v3_pipeline_lock_if_holder_finished(
+        instance.team_id, instance.id, lock_token, HISTORY_BACKFILL_LOCK_TTL_SECONDS
+    )
 
 
 def backfill_schema_history(instance: ExternalDataSchema) -> Response:
@@ -783,27 +811,17 @@ def backfill_schema_history(instance: ExternalDataSchema) -> Response:
             status=status.HTTP_400_BAD_REQUEST, data={"detail": refusal or HISTORY_BACKFILL_UNAVAILABLE_ERROR}
         )
 
-    try:
-        source_refusal = _source_history_backfill_refusal(instance)
-    except Exception as e:
-        capture_exception(e)
-        return Response(status=status.HTTP_400_BAD_REQUEST, data={"detail": HISTORY_BACKFILL_RETRY_ERROR})
-    if source_refusal is not None:
-        return Response(status=status.HTTP_400_BAD_REQUEST, data={"detail": source_refusal})
+    source = SourceRegistry.get_source(known_source_key(instance.source.source_type))
+    if source.history_backfill_pending(instance.sync_type_config):
+        return Response(status=status.HTTP_400_BAD_REQUEST, data={"detail": HISTORY_BACKFILL_PENDING_ERROR})
 
     lock_token = str(uuid7())
-    if not acquire_v3_pipeline_lock(
-        instance.team_id, str(instance.id), lock_token, HISTORY_BACKFILL_LOCK_TTL_SECONDS
-    ) and not take_over_v3_pipeline_lock_if_holder_finished(
-        instance.team_id, instance.id, lock_token, HISTORY_BACKFILL_LOCK_TTL_SECONDS
-    ):
+    if not _acquire_history_backfill_lock(instance, lock_token):
         if get_v3_pipeline_lock_holder(instance.team_id, str(instance.id)) is not None:
             return Response(status=status.HTTP_400_BAD_REQUEST, data={"detail": HISTORY_BACKFILL_RUNNING_ERROR})
         return Response(status=status.HTTP_400_BAD_REQUEST, data={"detail": HISTORY_BACKFILL_RETRY_ERROR})
     try:
-        plan_refusal = _establish_history_backfill_plan(
-            instance, SourceRegistry.get_source(instance.source.source_type), coverage
-        )
+        plan_refusal = _establish_history_backfill_plan(instance, source, coverage, lock_token)
     finally:
         released = release_v3_pipeline_lock(instance.team_id, str(instance.id), lock_token)
     if plan_refusal is not None:

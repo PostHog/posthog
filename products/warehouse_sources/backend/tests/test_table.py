@@ -816,7 +816,9 @@ class TestStructureAgainstTheEngine(ClickhouseTestMixin, BaseTest):
             f"{escape_param_clickhouse(data)})"
         )
 
-        result = sync_execute(history_coverage_query(source, "app_id", "date", "_line"))
+        result = sync_execute(
+            history_coverage_query(source, group_column="app_id", date_column="date", marker_column="_line")
+        )
 
         assert result == [("A1", datetime.date(2024, 1, 1), 1), ("A2", datetime.date(2026, 5, 1), 0)]
 

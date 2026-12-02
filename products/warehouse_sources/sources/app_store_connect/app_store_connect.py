@@ -1681,6 +1681,115 @@ class _WalkInstance:
     snapshot_cutoff: date | None = None
 
 
+def _pending_history_plan(
+    history_cursor: SourceCursorManager[AppStoreConnectHistoryCursor] | None,
+) -> AppStoreConnectHistoryCursor | None:
+    stored = history_cursor.load() if history_cursor is not None else None
+    return stored if stored is not None and stored.pending else None
+
+
+def _add_snapshot_walks(
+    instances_by_date: dict[date, list[_WalkInstance]],
+    app_id: str,
+    snapshot_instances: list[tuple[str, date]],
+    snapshot_cutoff: date | None,
+    floor: date | None,
+) -> None:
+    for instance_id, processing_date in snapshot_instances:
+        if floor is not None and processing_date < floor:
+            continue
+        instances_by_date.setdefault(processing_date, []).append(
+            _WalkInstance(app_id=app_id, instance_id=instance_id, is_snapshot=True, snapshot_cutoff=snapshot_cutoff)
+        )
+
+
+def _add_pinned_snapshot_walks(
+    instances_by_date: dict[date, list[_WalkInstance]],
+    found_pins: set[str],
+    app_id: str,
+    snapshot_plan: _SnapshotPlan,
+    pinned_plan: AppStoreConnectHistoryCursor,
+    history_boundaries: dict[str, date],
+    resumed_date: date | None,
+) -> None:
+    pinned_instance_id = pinned_plan.snapshot_instances.get(app_id)
+    snapshot_instances = [instance for instance in snapshot_plan.instances if instance[0] == pinned_instance_id]
+    if snapshot_instances:
+        found_pins.add(app_id)
+    _add_snapshot_walks(instances_by_date, app_id, snapshot_instances, history_boundaries.get(app_id), resumed_date)
+
+
+def _snapshot_cutoff(
+    ongoing_instances: list[tuple[str, date]], stored_floor: date | None, watermark: date | None
+) -> date | None:
+    ongoing_floor = min((processing_date for _, processing_date in ongoing_instances), default=None)
+    if ongoing_floor is not None and watermark is not None:
+        # A backfill of a loaded table walks no ongoing instance below the watermark, so the ongoing
+        # report adds no date before it.
+        ongoing_floor = max(ongoing_floor, watermark)
+    return min((floor for floor in (ongoing_floor, stored_floor) if floor is not None), default=None)
+
+
+def _choose_pin(
+    history_plan: AppStoreConnectHistoryCursor | None,
+    pins: dict[str, str],
+    pin_cutoffs: dict[str, str],
+    app_id: str,
+    snapshot_instances: list[tuple[str, date]],
+    snapshot_cutoff: date | None,
+) -> None:
+    if history_plan is None or not snapshot_instances:
+        return
+    pinned_instance_id, pinned_processing_date = snapshot_instances[-1]
+    pins[app_id] = pinned_instance_id
+    pin_cutoffs[app_id] = (snapshot_cutoff or pinned_processing_date).isoformat()
+
+
+def _completed_history_plan(
+    pinned_plan: AppStoreConnectHistoryCursor | None, found_pins: set[str], include_snapshot: bool
+) -> AppStoreConnectHistoryCursor | None:
+    if pinned_plan is None:
+        return None
+    if not set(pinned_plan.snapshot_instances) <= found_pins:
+        raise AppStoreConnectHistoryBackfillError(APP_STORE_CONNECT_PINNED_SNAPSHOT_GONE_ERROR)
+    return dataclasses.replace(pinned_plan, completed=True) if include_snapshot else None
+
+
+def _stage_history_pin(
+    history_cursor: SourceCursorManager[AppStoreConnectHistoryCursor],
+    history_plan: AppStoreConnectHistoryCursor,
+    pins: dict[str, str],
+    pin_cutoffs: dict[str, str],
+    snapshot_states: dict[str, str],
+    config: AppStoreConnectEndpointConfig,
+    logger: FilteringBoundLogger,
+) -> None:
+    unpinned_apps = sorted(
+        app_id for app_id in history_plan.boundaries if app_id not in pins and snapshot_states.get(app_id) != "absent"
+    )
+    if unpinned_apps:
+        logger.warning(
+            f"App Store Connect: the history backfill waits for apps whose historical snapshot this sync "
+            f"can't reach. endpoint={config.name}, app_ids={unpinned_apps}"
+        )
+        return
+    history_cursor.stage(
+        dataclasses.replace(history_plan, pinned=True, snapshot_instances=pins, boundaries=pin_cutoffs)
+    )
+    logger.info(
+        f"App Store Connect: chose the historical snapshot for the history backfill; the next sync loads it. "
+        f"endpoint={config.name}"
+    )
+
+
+def _stage_completed_history(
+    history_cursor: SourceCursorManager[AppStoreConnectHistoryCursor] | None,
+    completed_plan: AppStoreConnectHistoryCursor | None,
+) -> None:
+    if history_cursor is not None and completed_plan is not None:
+        history_cursor.stage(completed_plan)
+
+
 def _get_analytics_report(
     session: requests.Session,
     segments_session: requests.Session,
@@ -1702,8 +1811,7 @@ def _get_analytics_report(
     snapshot_decision = _load_resume(snapshot_decision_manager)
     resumed_date = _to_date(resume.processing_date) if resume is not None else None
     watermark = _to_date(db_incremental_field_last_value) if should_use_incremental_field else None
-    stored_history = history_cursor.load() if history_cursor is not None else None
-    history_plan = stored_history if stored_history is not None and stored_history.pending else None
+    history_plan = _pending_history_plan(history_cursor)
     history_boundaries = history_plan.boundary_dates() if history_plan is not None else {}
 
     lower_bound: date | None = None
@@ -1732,12 +1840,11 @@ def _get_analytics_report(
     # the watermark has to carry cross-run progress by itself.
     instances_by_date: dict[date, list[_WalkInstance]] = {}
     hold_for_snapshot = False
-    snapshot_ceiling: date | None = None
     pinned_plan = history_plan if history_plan is not None and history_plan.pinned else None
     pins: dict[str, str] = {}
     pin_cutoffs: dict[str, str] = {}
     found_pins: set[str] = set()
-    absent_snapshots: set[str] = set()
+    snapshot_states: dict[str, str] = {}
     for app_id in app_ids:
         report_requests = _list_report_requests(session, token_provider, logger, app_id)
         request_id, created_now = _ensure_report_request(session, token_provider, logger, app_id, report_requests)
@@ -1778,28 +1885,11 @@ def _get_analytics_report(
 
         if snapshot_plan is None:
             continue
-        if snapshot_plan.state == "absent":
-            absent_snapshots.add(app_id)
+        snapshot_states[app_id] = snapshot_plan.state
         if pinned_plan is not None:
-            pinned_instance_id = pinned_plan.snapshot_instances.get(app_id)
-            snapshot_instances = [
-                (instance_id, processing_date)
-                for instance_id, processing_date in snapshot_plan.instances
-                if instance_id == pinned_instance_id
-            ]
-            if snapshot_instances:
-                found_pins.add(app_id)
-            snapshot_cutoff = history_boundaries.get(app_id)
-            for instance_id, processing_date in snapshot_instances:
-                if resumed_date is not None and processing_date < resumed_date:
-                    continue
-                instances_by_date.setdefault(processing_date, []).append(
-                    _WalkInstance(
-                        app_id=app_id, instance_id=instance_id, is_snapshot=True, snapshot_cutoff=snapshot_cutoff
-                    )
-                )
-                if snapshot_ceiling is None or processing_date > snapshot_ceiling:
-                    snapshot_ceiling = processing_date
+            _add_pinned_snapshot_walks(
+                instances_by_date, found_pins, app_id, snapshot_plan, pinned_plan, history_boundaries, resumed_date
+            )
             continue
         if snapshot_plan.state == "pending" and report_id is not None:
             # A live ongoing report is the only in-module evidence that the app is entitled to
@@ -1809,21 +1899,11 @@ def _get_analytics_report(
             # app's emission can ratchet the shared watermark past it and leave that app's
             # history to a resync.
             hold_for_snapshot = True
-        ongoing_floor = min((processing_date for _, processing_date in ongoing_instances), default=None)
-        stored_floor = history_boundaries.get(app_id)
-        snapshot_cutoff = min((floor for floor in (ongoing_floor, stored_floor) if floor is not None), default=None)
-        if history_plan is not None and snapshot_plan.instances:
-            pinned_instance_id, pinned_processing_date = snapshot_plan.instances[-1]
-            pins[app_id] = pinned_instance_id
-            pin_cutoffs[app_id] = (snapshot_cutoff or pinned_processing_date).isoformat()
-        for instance_id, processing_date in snapshot_plan.instances:
-            if lower_bound is not None and processing_date < lower_bound:
-                continue
-            instances_by_date.setdefault(processing_date, []).append(
-                _WalkInstance(app_id=app_id, instance_id=instance_id, is_snapshot=True, snapshot_cutoff=snapshot_cutoff)
-            )
-            if snapshot_ceiling is None or processing_date > snapshot_ceiling:
-                snapshot_ceiling = processing_date
+        snapshot_cutoff = _snapshot_cutoff(
+            ongoing_instances, history_boundaries.get(app_id), watermark if history_plan is not None else None
+        )
+        _choose_pin(history_plan, pins, pin_cutoffs, app_id, snapshot_plan.instances, snapshot_cutoff)
+        _add_snapshot_walks(instances_by_date, app_id, snapshot_plan.instances, snapshot_cutoff, lower_bound)
 
     if hold_for_snapshot and should_use_incremental_field:
         # An incremental table's first emission ratchets the watermark past the snapshot's
@@ -1837,29 +1917,18 @@ def _get_analytics_report(
         )
         return
 
-    if pinned_plan is not None and not set(pinned_plan.snapshot_instances) <= found_pins:
-        raise AppStoreConnectHistoryBackfillError(APP_STORE_CONNECT_PINNED_SNAPSHOT_GONE_ERROR)
-    completed_plan = (
-        dataclasses.replace(pinned_plan, completed=True) if pinned_plan is not None and include_snapshot else None
-    )
+    completed_plan = _completed_history_plan(pinned_plan, found_pins, include_snapshot)
 
     if history_cursor is not None and history_plan is not None and pinned_plan is None:
-        unpinned_apps = sorted(set(history_plan.boundaries) - set(pins) - absent_snapshots)
-        if unpinned_apps:
-            logger.warning(
-                f"App Store Connect: the history backfill waits for apps whose historical snapshot this sync "
-                f"can't reach. endpoint={config.name}, app_ids={unpinned_apps}"
-            )
-            return
-        history_cursor.stage(
-            dataclasses.replace(history_plan, pinned=True, snapshot_instances=pins, boundaries=pin_cutoffs)
-        )
-        logger.info(
-            f"App Store Connect: chose the historical snapshot for the history backfill; the next sync loads it. "
-            f"endpoint={config.name}"
-        )
+        _stage_history_pin(history_cursor, history_plan, pins, pin_cutoffs, snapshot_states, config, logger)
         return
 
+    snapshot_dates = [
+        processing_date
+        for processing_date, walk_instances in instances_by_date.items()
+        if any(walk_instance.is_snapshot for walk_instance in walk_instances)
+    ]
+    snapshot_ceiling = max(snapshot_dates, default=None)
     remaining_snapshot_instances = sum(
         walk_instance.is_snapshot for walk_instances in instances_by_date.values() for walk_instance in walk_instances
     )
@@ -1957,10 +2026,9 @@ def _get_analytics_report(
                 yield batch
 
             instances_fetched += 1
-            if walk_instance.is_snapshot:
-                remaining_snapshot_instances -= 1
-                if remaining_snapshot_instances == 0 and completed_plan is not None and history_cursor is not None:
-                    history_cursor.stage(completed_plan)
+            remaining_snapshot_instances -= walk_instance.is_snapshot
+            if walk_instance.is_snapshot and remaining_snapshot_instances == 0:
+                _stage_completed_history(history_cursor, completed_plan)
 
         # The date is complete for every app, so a retried attempt of this job can start at
         # the next one. Saved AFTER the date's rows are yielded, so a crash re-reads the
@@ -1972,8 +2040,7 @@ def _get_analytics_report(
             )
         )
 
-    if completed_plan is not None and history_cursor is not None:
-        history_cursor.stage(completed_plan)
+    _stage_completed_history(history_cursor, completed_plan)
 
 
 def check_credentials(issuer_id: str, key_id: str, private_key: str) -> tuple[int | None, str | None]:

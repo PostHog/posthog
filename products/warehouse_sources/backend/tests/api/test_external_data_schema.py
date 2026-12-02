@@ -75,6 +75,7 @@ from products.warehouse_sources.backend.models.external_data_schema import (
 from products.warehouse_sources.backend.presentation.views.external_data_schema import (
     HISTORY_BACKFILL_DONE_ERROR,
     HISTORY_BACKFILL_PENDING_ERROR,
+    HISTORY_BACKFILL_RETRY_ERROR,
     HISTORY_BACKFILL_RUNNING_ERROR,
     HISTORY_BACKFILL_TOO_LARGE_ERROR,
     HISTORY_BACKFILL_UNAVAILABLE_ERROR,
@@ -128,6 +129,7 @@ from products.warehouse_sources.backend.tests.api.utils import (
 from products.warehouse_sources.sources.amazon_s3.source import AmazonS3Source
 from products.warehouse_sources.sources.app_store_connect.app_store_connect import (
     APP_STORE_CONNECT_HISTORY_SNAPSHOT_FORBIDDEN_ERROR,
+    APP_STORE_CONNECT_NO_MATCHING_APPS_ERROR,
 )
 from products.warehouse_sources.sources.app_store_connect.history_cursor import AppStoreConnectHistoryCursor
 from products.warehouse_sources.sources.app_store_connect.source import AppStoreConnectSource
@@ -5074,10 +5076,7 @@ class TestTriggerFailureDoesNotPaintRunning(APIBaseTest):
 class TestBackfillSchemaHistory(APIBaseTest):
     def setUp(self) -> None:
         super().setUp()
-        access_patch = mock.patch(
-            "products.warehouse_sources.sources.app_store_connect.source.check_history_snapshot_access",
-            return_value=None,
-        )
+        access_patch = mock.patch.object(AppStoreConnectSource, "history_backfill_refusal", return_value=None)
         self.mock_snapshot_access = access_patch.start()
         self.addCleanup(access_patch.stop)
 
@@ -5257,7 +5256,17 @@ class TestBackfillSchemaHistory(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("a_starting_run_holds_the_pipeline_lock", True, None, None, [], None, HISTORY_BACKFILL_RUNNING_ERROR),
+            (
+                "a_starting_run_holds_the_pipeline_lock",
+                True,
+                None,
+                None,
+                [],
+                None,
+                HISTORY_BACKFILL_RUNNING_ERROR,
+                False,
+                False,
+            ),
             (
                 "the_key_cannot_obtain_the_history",
                 False,
@@ -5266,6 +5275,41 @@ class TestBackfillSchemaHistory(APIBaseTest):
                 [],
                 None,
                 APP_STORE_CONNECT_HISTORY_SNAPSHOT_FORBIDDEN_ERROR,
+                True,
+                False,
+            ),
+            (
+                "the_app_filter_selects_no_app",
+                False,
+                Exception(APP_STORE_CONNECT_NO_MATCHING_APPS_ERROR),
+                None,
+                [],
+                None,
+                APP_STORE_CONNECT_NO_MATCHING_APPS_ERROR,
+                True,
+                False,
+            ),
+            (
+                "apple_fails_during_the_key_check",
+                False,
+                ConnectionError("connection reset"),
+                None,
+                [],
+                None,
+                HISTORY_BACKFILL_RETRY_ERROR,
+                True,
+                False,
+            ),
+            (
+                "the_lock_expires_during_the_key_check",
+                False,
+                None,
+                None,
+                [],
+                None,
+                HISTORY_BACKFILL_RETRY_ERROR,
+                True,
+                True,
             ),
             (
                 "a_backfill_is_already_pending",
@@ -5282,6 +5326,8 @@ class TestBackfillSchemaHistory(APIBaseTest):
                 [],
                 None,
                 HISTORY_BACKFILL_PENDING_ERROR,
+                False,
+                False,
             ),
             (
                 "the_table_already_holds_backfilled_history",
@@ -5291,6 +5337,8 @@ class TestBackfillSchemaHistory(APIBaseTest):
                 [HistoryCoverageRow(group="A1", earliest_date=datetime(2024, 1, 1).date(), backfilled_rows=3)],
                 None,
                 HISTORY_BACKFILL_DONE_ERROR,
+                False,
+                False,
             ),
             (
                 "the_table_scan_times_out",
@@ -5300,6 +5348,8 @@ class TestBackfillSchemaHistory(APIBaseTest):
                 [],
                 ServerException("Timeout exceeded: elapsed 30 seconds", code=159),
                 HISTORY_BACKFILL_TOO_LARGE_ERROR,
+                False,
+                False,
             ),
             (
                 "the_table_scan_fails",
@@ -5309,6 +5359,8 @@ class TestBackfillSchemaHistory(APIBaseTest):
                 [],
                 ConnectionError("connection reset"),
                 HISTORY_BACKFILL_UNREADABLE_ERROR,
+                False,
+                False,
             ),
         ]
     )
@@ -5319,11 +5371,13 @@ class TestBackfillSchemaHistory(APIBaseTest):
         self,
         _case: str,
         run_holds_lock: bool,
-        key_refusal: str | None,
+        key_refusal: str | Exception | None,
         stored_cursor: dict[str, Any] | None,
         coverage: list[HistoryCoverageRow],
         scan_error: Exception | None,
         expected_detail: str,
+        key_checked: bool,
+        lock_expires_during_key_check: bool,
         mock_trigger: mock.MagicMock,
     ) -> None:
         schema = self._create_schema()
@@ -5339,14 +5393,26 @@ class TestBackfillSchemaHistory(APIBaseTest):
         redis_client = get_client(f"redis://{settings.DATA_WAREHOUSE_REDIS_HOST}:{settings.DATA_WAREHOUSE_REDIS_PORT}/")
         redis_client.set(continuation_key, json.dumps({"include_snapshot": False}))
         self.addCleanup(redis_client.delete, continuation_key)
-        self.mock_snapshot_access.return_value = key_refusal
+        if isinstance(key_refusal, Exception):
+            self.mock_snapshot_access.side_effect = key_refusal
+        else:
+            self.mock_snapshot_access.return_value = key_refusal
         if stored_cursor is not None:
             schema.sync_type_config = {**schema.sync_type_config, "source_cursor": stored_cursor}
             schema.save(update_fields=["sync_type_config"])
         run_token = str(uuid7())
         if run_holds_lock:
             assert acquire_v3_pipeline_lock(self.team.pk, str(schema.id), run_token)
-            self.addCleanup(release_v3_pipeline_lock, self.team.pk, str(schema.id), run_token)
+        self.addCleanup(release_v3_pipeline_lock, self.team.pk, str(schema.id), run_token)
+
+        def lock_expires_and_a_run_takes_it(*_args: Any) -> None:
+            request_token = get_v3_pipeline_lock_holder(self.team.pk, str(schema.id))
+            assert request_token is not None
+            assert release_v3_pipeline_lock(self.team.pk, str(schema.id), request_token)
+            assert acquire_v3_pipeline_lock(self.team.pk, str(schema.id), run_token)
+
+        if lock_expires_during_key_check:
+            self.mock_snapshot_access.side_effect = lock_expires_and_a_run_takes_it
 
         with mock.patch.object(
             DataWarehouseTable, "get_history_coverage", return_value=coverage, side_effect=scan_error
@@ -5359,7 +5425,10 @@ class TestBackfillSchemaHistory(APIBaseTest):
         assert schema.sync_type_config["incremental_field_last_value"] == "2026-11-20"
         assert schema.sync_type_config.get("source_cursor") == stored_cursor
         assert redis_client.exists(continuation_key) == 1
-        assert get_v3_pipeline_lock_holder(self.team.pk, str(schema.id)) == (run_token if run_holds_lock else None)
+        assert get_v3_pipeline_lock_holder(self.team.pk, str(schema.id)) == (
+            run_token if run_holds_lock or lock_expires_during_key_check else None
+        )
+        assert self.mock_snapshot_access.called is key_checked
         mock_trigger.assert_not_called()
 
 

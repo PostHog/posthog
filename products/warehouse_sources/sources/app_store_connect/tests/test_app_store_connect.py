@@ -1606,17 +1606,20 @@ class TestAnalyticsSnapshotBackfill:
         assert rows == []
         assert pin_run.staged is None
 
-    @parameterized.expand(
-        [
-            ("no_plan", None, False),
-            ("pending_plan", AppStoreConnectHistoryCursor(plan_id="plan-1"), True),
-            ("completed_plan", AppStoreConnectHistoryCursor(plan_id="plan-1", completed=True), False),
-        ]
-    )
-    def test_only_a_pending_history_plan_activates_the_source_cursor(
-        self, _case: str, stored: AppStoreConnectHistoryCursor | None, expected: bool
-    ) -> None:
-        assert AppStoreConnectSource().cursor_active(stored) is expected
+    def test_backfill_pin_cutoff_leaves_no_gap_below_the_watermark(self) -> None:
+        plan = AppStoreConnectHistoryCursor(plan_id="plan-1", boundaries={"A1": "2026-08-05"})
+        pin_run = _history_manager(plan)
+
+        _collect_analytics(
+            self._two_app_backfill_api([("IS-NEW", "2026-08-02")]),
+            _FakeManager(),
+            should_use_incremental_field=True,
+            db_incremental_field_last_value="2026-08-10",
+            history_cursor=pin_run,
+        )
+
+        assert pin_run.staged is not None
+        assert pin_run.staged.boundaries == {"A1": "2026-08-05", "A2": "2026-08-10"}
 
     @parameterized.expand(
         [
