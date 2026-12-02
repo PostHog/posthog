@@ -29,17 +29,21 @@ class TestDashboardTileConcurrency(NonAtomicAPIBaseTest):
     ) -> int:
         conn = connections["default"]
         first_lock = True
+        published = False
 
         def trace_lock(
             execute: Callable[..., object], sql: str, params: object, many: bool, context: dict[str, object]
         ) -> object:
-            nonlocal first_lock
-            is_first_lock = first_lock and "FOR UPDATE" in sql and DashboardTile._meta.db_table in sql
-            if is_first_lock:
-                first_lock = False
+            nonlocal first_lock, published
+            # Publish before any statement: the request can block on the dashboard row before the tile lock.
+            if not published:
+                published = True
                 with conn.cursor() as cursor:
                     cursor.execute("SELECT pg_backend_pid()")
                     backend.put(cursor.fetchone()[0])
+            is_first_lock = first_lock and "FOR UPDATE" in sql and DashboardTile._meta.db_table in sql
+            if is_first_lock:
+                first_lock = False
             result = execute(sql, params, many, context)
             if is_first_lock and after_lock is not None:
                 after_lock()
