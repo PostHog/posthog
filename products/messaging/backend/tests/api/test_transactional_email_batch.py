@@ -458,6 +458,7 @@ class TestTransactionalEmailBatch(APIBaseTest):
         response = self._batch(form, self._recipients(2))
 
         assert (response.status_code, response.json()["code"]) == (400, "transactional_email_paused")
+        assert f"/project/{self.team.id}/workflows/{hog_flow_id}/workflow" in response.json()["fix"]
         (forward,) = mock_post.call_args_list
         assert forward.args[0].endswith(f"/hog_flows/{hog_flow_id}{BATCH_WIRE[form][0]}")
 
@@ -477,6 +478,29 @@ class TestTransactionalEmailBatch(APIBaseTest):
 
         assert single.json()["code"] == "template_not_transactional"
         assert (response.status_code, response.json()) == (single.status_code, single.json())
+        mock_post.assert_not_called()
+
+    @parameterized.expand(
+        [("no_verified_sender", {}, None), ("from_an_unverified_domain", {"from": "a@example.org"}, "from")]
+    )
+    def test_a_code_batch_its_sender_cannot_send_answers_as_a_single_send_does(
+        self, mock_post, flag, _capture, _name, sender, attr
+    ):
+        if not sender:
+            Integration.objects.filter(id=self.sender.id).delete()
+            TeamWorkflowsConfig.objects.filter(team_id=self.team.id).update(default_email_integration_id=None)
+            flag.side_effect = lambda key, *_args, **_kwargs: key != "workflows-sandbox-sender"
+        single = self._single("code", **sender)
+
+        response = self._batch("code", **sender)
+
+        assert (response.status_code, response.json()["code"], response.json()["attr"]) == (
+            400,
+            "sender_not_verified",
+            attr,
+        )
+        assert response.json() == single.json()
+        assert f"/project/{self.team.id}/workflows/channels/email/new" in response.json()["fix"]
         mock_post.assert_not_called()
 
     @parameterized.expand(WHOLE_CALL_REFUSALS)
@@ -499,32 +523,32 @@ class TestTransactionalEmailBatch(APIBaseTest):
             ("rejected", public_code)
         ]
 
-    def test_a_suppressed_or_unreachable_recipient_answers_what_a_single_send_to_it_answers(
-        self, mock_post, _flag, _capture
-    ):
+    def test_a_refused_recipient_answers_what_a_single_send_to_it_answers(self, mock_post, _flag, _capture):
+        codes = ("recipient_suppressed", "recipient_unreachable", "sandbox_recipient_not_member")
         single_answers = {}
-        for code in ("recipient_suppressed", "recipient_unreachable"):
+        for code in codes:
             mock_post.return_value = _response(422, {"error": code, "invocation_id": self._id("key-0")})
             single = self._single()
             single_answers[code] = {
-                "code": single.json()["code"],
                 "status": single.status_code,
-                "detail": single.json()["detail"],
+                **{name: single.json()[name] for name in ("code", "detail", "why", "fix", "docs_url")},
             }
         mock_post.return_value = _batch_answer(
             _accepted(self._id("key-0")),
-            {"status": 422, "body": {"error": "recipient_suppressed", "invocation_id": self._id("key-1")}},
-            {"status": 422, "body": {"error": "recipient_unreachable", "invocation_id": self._id("key-2")}},
+            *(
+                {"status": 422, "body": {"error": code, "invocation_id": self._id(f"key-{index}")}}
+                for index, code in enumerate(codes, start=1)
+            ),
         )
 
-        response = self._batch("template", self._recipients(3))
+        response = self._batch("template", self._recipients(len(codes) + 1))
 
         assert response.status_code == status.HTTP_200_OK, response.json()
-        queued, suppressed, unreachable = response.json()["results"]
+        queued, *refused = response.json()["results"]
         assert queued == {"message_id": self._id("key-0"), "status": "queued", "replayed": False}
-        assert [suppressed["message_id"], unreachable["message_id"]] == [self._id("key-1"), self._id("key-2")]
-        for result, code in ((suppressed, "recipient_suppressed"), (unreachable, "recipient_unreachable")):
-            assert {name: result["error"][name] for name in ("code", "status", "detail")} == single_answers[code]
+        assert [result["message_id"] for result in refused] == [self._id(f"key-{n}") for n in range(1, len(codes) + 1)]
+        for result, code in zip(refused, codes):
+            assert {name: result["error"][name] for name in single_answers[code]} == single_answers[code]
             assert result["error"]["retryable"] is False
 
     @parameterized.expand(RECIPIENT_REFUSALS)

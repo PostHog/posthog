@@ -84,6 +84,14 @@ from products.messaging.backend.models.message_category import MessageCategoryTy
 from products.messaging.backend.models.transactional_email_key import lock_team_keys as _lock_team_keys
 from products.messaging.backend.services.code_email_source import source_detection_enabled
 from products.messaging.backend.services.html_text import text_from_html
+from products.messaging.backend.services.refusal_explanations import (
+    PIPELINE_EXPLANATIONS,
+    RefusalPages,
+    no_verified_sender,
+    unverified_sender_address,
+    workflow_deleted,
+    workflow_off,
+)
 from products.messaging.backend.services.transactional_email_status import keyed_message_id
 from products.messaging.backend.tasks import detect_code_email_source_task
 from products.workflows.backend.facade.api import WorkflowNotFound, get_workflow_summary
@@ -230,8 +238,8 @@ PIPELINE_REFUSALS: dict[str, tuple[type[TransactionalEmailError], str]] = {
     ),
     "recipient_suppressed": (
         RecipientSuppressed,
-        "The recipient is on this project's suppression list after a hard bounce or a spam complaint, so the "
-        "email can't be sent. Remove the address from the suppression list if it can receive email again.",
+        "A recipient of this email is on this project's suppression list after a hard bounce, so PostHog didn't "
+        "send the email.",
     ),
     "recipient_unreachable": (
         RecipientUnreachable,
@@ -619,9 +627,11 @@ def _require_active(team_id: int, hog_flow_id: UUID) -> None:
     try:
         workflow = get_workflow_summary(team_id=team_id, workflow_id=str(hog_flow_id))
     except WorkflowNotFound as e:
-        raise TransactionalEmailPaused("This email's workflow no longer exists.") from e
+        raise TransactionalEmailPaused("This email's workflow no longer exists.").explained(workflow_deleted()) from e
     if workflow.status != "active":
-        raise TransactionalEmailPaused("This email's workflow isn't active. Turn it back on to send.")
+        raise TransactionalEmailPaused("This email's workflow isn't active. Turn it back on to send.").explained(
+            workflow_off(team_id, hog_flow_id)
+        )
 
 
 def _code_email_workflow_id(team_id: int, key: str, sensitive: bool | None) -> UUID:
@@ -929,8 +939,12 @@ def _code_send_sender(team: Team, email: CodeEmail) -> tuple[dict[str, Any], Sen
     except TransactionalEmailSenderUnavailable as e:
         if not code_send_sandbox_sender_available(team):
             if email.sender:
-                raise NamedSenderNotVerified(f"No verified sender in this project can send from `{address}`.") from e
-            raise SenderNotVerified("This project has no verified email sender. Verify a sender domain first.") from e
+                raise NamedSenderNotVerified(
+                    f"No verified sender in this project can send from `{address}`."
+                ).explained(unverified_sender_address(team.id, address)) from e
+            raise SenderNotVerified(
+                "This project has no verified email sender. Verify a sender domain first."
+            ).explained(no_verified_sender(sending_domain_setup(team.id).setup_url)) from e
         if field := _field_the_sandbox_sender_cannot_send(email):
             SANDBOX_FALLBACKS.labels(outcome="fields_unsupported").inc()
             setup_url = sending_domain_setup(team.id).setup_url
@@ -1023,11 +1037,13 @@ def _queue(
             )
         if refusal is None:
             raise DeliveryUnavailable()
-        error_class, message = refusal
-        if "{setup_url}" in message:
-            setup_url = sandbox_warning.setup_url if sandbox_warning else sending_domain_setup(team_id).setup_url
-            message = message.format(setup_url=setup_url)
-        error = error_class(message)
+        setup_url = cache(
+            lambda: sandbox_warning.setup_url if sandbox_warning else sending_domain_setup(team_id).setup_url
+        )
+        error = _pipeline_refusal(
+            refusal_code if refusal_code in PIPELINE_REFUSALS else "invalid_request",
+            RefusalPages(team_id=team_id, hog_flow_id=hog_flow_id, setup_url=setup_url),
+        )
         error.attachment_bytes = _attachment_bytes(answer)
         raise error
 
@@ -1097,11 +1113,13 @@ def _batch_answers(
     CDP_BATCH_DURATION.observe(time.monotonic() - started_at)
     answer = _answer(response)
     answered = answer.get("results")
+    pages = RefusalPages(
+        team_id=team_id, hog_flow_id=hog_flow_id, setup_url=cache(lambda: sending_domain_setup(team_id).setup_url)
+    )
     if response.status_code == 200 and _answers_each(answered, recipients):
         CDP_BATCH_RESULTS.labels(result="success").inc()
-        setup_url = cache(lambda: sending_domain_setup(team_id).setup_url)
         return tuple(
-            _recipient_result(team_id, recipient, result["status"], result["body"], setup_url)
+            _recipient_result(team_id, recipient, result["status"], result["body"], pages)
             for recipient, result in zip(recipients, answered)
         )
     CDP_BATCH_RESULTS.labels(
@@ -1111,9 +1129,9 @@ def _batch_answers(
     if response.status_code == 413:
         raise BatchTooLarge()
     if response.status_code == 400 and refusal_code == "sandbox_fields_unsupported":
-        raise InvalidRequest(SANDBOX_FIELDS_UNSUPPORTED.format(setup_url=sending_domain_setup(team_id).setup_url))
+        raise InvalidRequest(SANDBOX_FIELDS_UNSUPPORTED.format(setup_url=pages.setup_url()))
     if 400 <= response.status_code < 500 and refusal_code in BATCH_REFUSALS:
-        raise _pipeline_refusal(refusal_code, lambda: sending_domain_setup(team_id).setup_url)
+        raise _pipeline_refusal(refusal_code, pages)
     logger.error(
         "transactional_email_batch_queue_rejected",
         team_id=team_id,
@@ -1122,7 +1140,7 @@ def _batch_answers(
         refusal_code=refusal_code if refusal_code in PIPELINE_REFUSALS else None,
     )
     if response.status_code == 400:
-        raise _pipeline_refusal("invalid_request", lambda: sending_domain_setup(team_id).setup_url)
+        raise _pipeline_refusal("invalid_request", pages)
     raise DeliveryUnavailable()
 
 
@@ -1142,7 +1160,7 @@ def _recipient_result(
     recipient: BatchRecipient,
     status_code: int,
     body: dict[str, Any],
-    setup_url: Callable[[], str],
+    pages: RefusalPages,
 ) -> QueuedEmail | EmailNotQueued:
     message_id = str(keyed_message_id(team_id, recipient.idempotency_key))
     if status_code == 202:
@@ -1160,14 +1178,14 @@ def _recipient_result(
         )
     elif status_code == 400:
         error = (
-            _pipeline_refusal("invalid_request", setup_url)
+            _pipeline_refusal("invalid_request", pages)
             if refusal_code == "invalid_request"
             else InvalidRecipient(BATCH_INVALID_RECIPIENT)
         )
     elif status_code == 422 and refusal_code in RECIPIENT_REFUSALS:
         if refusal_code == "sandbox_recipient_not_member":
             SANDBOX_FALLBACKS.labels(outcome="recipient_not_member").inc()
-        error = _pipeline_refusal(refusal_code, setup_url)
+        error = _pipeline_refusal(refusal_code, pages)
     else:
         error = DeliveryUnavailable()
     if isinstance(error, InvalidRequest | DeliveryUnavailable):
@@ -1180,9 +1198,11 @@ def _recipient_result(
     return EmailNotQueued(message_id=message_id, error=error)
 
 
-def _pipeline_refusal(code: str, setup_url: Callable[[], str]) -> TransactionalEmailError:
+def _pipeline_refusal(code: str, pages: RefusalPages) -> TransactionalEmailError:
     error_class, message = PIPELINE_REFUSALS[code]
-    return error_class(message.format(setup_url=setup_url()) if "{setup_url}" in message else message)
+    error = error_class(message.format(setup_url=pages.setup_url()) if "{setup_url}" in message else message)
+    explain = PIPELINE_EXPLANATIONS.get(code)
+    return error.explained(explain(pages)) if explain else error
 
 
 def _schedule(answer: dict[str, Any]) -> dict[str, Any]:
