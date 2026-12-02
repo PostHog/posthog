@@ -224,7 +224,7 @@ def _scrub_readable_value(value: object, depth: int) -> object:
         )
         if unchanged:
             return value
-        return scrubbed_dict if type(value) is dict else _rebuilt(type(value), scrubbed_dict)
+        return scrubbed_dict if type(value) is dict else _rebuilt(value, scrubbed_dict)
     if isinstance(value, list | tuple):
         items = [_scrub_log_value(item, depth - 1) for item in value]
         if all(_same(scrubbed, item) for scrubbed, item in zip(items, value)):
@@ -238,16 +238,18 @@ def _scrub_readable_value(value: object, depth: int) -> object:
     return ScrubbedOnRender(value)
 
 
-def _rebuilt(kind: type, items: dict[object, object]) -> object:
+def _rebuilt(original: dict[object, object], items: dict[object, object]) -> object:
     try:
-        rebuilt = kind(items)
+        rebuilt = type(original)(items)
         rebuilt_items = dict(_pairs(rebuilt))
         same_values = len(rebuilt_items) == len(items) and all(
             key in rebuilt_items and rebuilt_items[key] is item for key, item in items.items()
         )
     except Exception:
-        return items
-    return rebuilt if same_values else items
+        same_values = False
+    if same_values:
+        return rebuilt
+    return MultiValueDict(cast(dict[object, list[object]], items)) if isinstance(original, MultiValueDict) else items
 
 
 def _pairs(mapping: dict[object, object]) -> list[tuple[object, object]]:

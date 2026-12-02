@@ -5,6 +5,7 @@ from datetime import date
 from typing import NamedTuple, NoReturn
 from urllib.parse import quote, urlsplit
 
+from django.http import QueryDict
 from django.test import SimpleTestCase
 from django.utils.datastructures import MultiValueDict
 
@@ -903,9 +904,13 @@ class TestScrubUrlForLogs(SimpleTestCase):
 
         assert rendered.endswith(f"result={expected}")
 
-    def test_log_event_renders_a_scrubbed_multi_value_dict_as_json(self) -> None:
-        params = MultiValueDict({"next": ["https://user:pw@example.com/a"], "page": ["2"]})
-
+    @parameterized.expand(
+        [
+            ("multi_value_dict", MultiValueDict({"next": ["https://user:pw@example.com/a"], "page": ["1", "2"]})),
+            ("query_dict", QueryDict("next=https://user:pw@example.com/a&page=1&page=2")),
+        ]
+    )
+    def test_log_event_renders_a_scrubbed_multi_value_dict_as_json(self, _name: str, params: MultiValueDict) -> None:
         scrubbed_event = scrub_log_event(None, "info", {"params": params})
 
         rendered = json.loads(structlog.processors.JSONRenderer()(None, "info", dict(scrubbed_event)))
