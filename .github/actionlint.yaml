@@ -3,7 +3,6 @@ self-hosted-runner:
         - depot-ubuntu-22.04
         - depot-ubuntu-22.04-4
         - depot-ubuntu-24.04
-        - depot-ubuntu-24.04-small
         - depot-ubuntu-24.04-4
         - depot-ubuntu-24.04-8
         - depot-ubuntu-24.04-16
