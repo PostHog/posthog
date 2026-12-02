@@ -46,9 +46,11 @@ import { todayPlacesLogic } from '~/layout/today/places/todayPlacesLogic'
 import { TodayPinnedRecentSections } from '~/layout/today/TodayPinnedRecentSections'
 import { TodayRecentRow } from '~/layout/today/TodayRecentRow'
 
+import { projectTreeDataLogic } from '~/layout/panel-layout/ProjectTree/projectTreeDataLogic'
+
 import { todayHomeLogic } from '../home/todayHomeLogic'
 import { TodayPlaceSectionTitle } from './TodayPlaceSectionTitle'
-import { HomeObjectRow } from '../home/todayHomeObjects'
+import { HomeObjectRow, homeObjectRows } from '../home/todayHomeObjects'
 
 const RECENTS_SHOWN = 8
 
@@ -126,7 +128,13 @@ export function TodayPlaceSidebar(): JSX.Element | null {
         updatePlace,
         updateItem,
     } = useActions(todayPlacesLogic)
-    const { pinnedRows, matchingRecentRows } = useValues(todayHomeLogic)
+    const { matchingRecentRows: homeRecentRows } = useValues(todayHomeLogic)
+    const { shortcutData } = useValues(projectTreeDataLogic)
+    const pinnedRows = useMemo(() => homeObjectRows(shortcutData), [shortcutData])
+    const matchingRecentRows = useMemo(() => {
+        const pinned = new Set(pinnedRows.map((row) => row.href))
+        return homeRecentRows.filter((row) => !pinned.has(row.href))
+    }, [homeRecentRows, pinnedRows])
     const { loadRecents } = useActions(todayHomeLogic)
     const { location } = useValues(router)
     useEffect(() => {

@@ -73,6 +73,7 @@ export function TodayPlaceEditPopover({ placeId, itemId }: { placeId: string; it
                         alignOffset={useHeader ? 8 : 0}
                         className="w-[17.5rem] p-0"
                         data-attr="today-place-edit"
+                        finalFocus={false}
                         onKeyDown={(event) => event.stopPropagation()}
                     >
                         <div className="flex flex-col">

@@ -1,5 +1,6 @@
 import { useActions, useValues } from 'kea'
 import { router } from 'kea-router'
+import { useMemo } from 'react'
 
 import { IconCheck, IconPencil, IconPlus } from '@posthog/icons'
 import {
@@ -33,8 +34,10 @@ import {
 import { todayPlacesLogic } from '~/layout/today/places/todayPlacesLogic'
 import { FileSystemIconType } from '~/queries/schema/schema-general'
 
+import { projectTreeDataLogic } from '~/layout/panel-layout/ProjectTree/projectTreeDataLogic'
+
 import { todayHomeLogic } from '../home/todayHomeLogic'
-import { HomeObjectRow } from '../home/todayHomeObjects'
+import { HomeObjectRow, homeObjectRows } from '../home/todayHomeObjects'
 
 function sidebarAnchor(): Element | null {
     return document.querySelector('.TodayShell__sidebar')
@@ -108,7 +111,13 @@ function currentPageDraft(pathname: string, search: string): TodayPlaceItemDraft
 export function TodayPlaceHeaderActions(): JSX.Element | null {
     const { activePlace: place, editMode } = useValues(todayPlacesLogic)
     const { addItem, setEditMode } = useActions(todayPlacesLogic)
-    const { pinnedRows, matchingRecentRows } = useValues(todayHomeLogic)
+    const { matchingRecentRows: homeRecentRows } = useValues(todayHomeLogic)
+    const { shortcutData } = useValues(projectTreeDataLogic)
+    const pinnedRows = useMemo(() => homeObjectRows(shortcutData), [shortcutData])
+    const matchingRecentRows = useMemo(() => {
+        const pinned = new Set(pinnedRows.map((row) => row.href))
+        return homeRecentRows.filter((row) => !pinned.has(row.href))
+    }, [homeRecentRows, pinnedRows])
     const { location } = useValues(router)
 
     if (!place) {
