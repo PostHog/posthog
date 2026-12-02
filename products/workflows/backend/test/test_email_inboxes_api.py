@@ -8,6 +8,7 @@ from django.test import override_settings
 from parameterized import parameterized
 
 from posthog.models.team import Team
+from posthog.uuidt import uuid7
 
 from products.workflows.backend.models import EmailInbox, ReceivedEmail
 
@@ -56,8 +57,9 @@ class TestEmailInboxesApi(APIBaseTest):
 
     def test_polls_mail_in_the_order_it_was_stored(self) -> None:
         # The second one is a late retry: stored last, but received earlier than the first.
-        for hour in (12, 9):
+        for offset_ms, hour in enumerate((12, 9), start=1):
             ReceivedEmail.objects.unscoped().create(
+                id=uuid7(unix_ms_time=(self.email.id.int >> 80) + offset_ms),
                 team=self.team,
                 inbox=self.inbox,
                 ses_message_id=f"ses-{hour}",
