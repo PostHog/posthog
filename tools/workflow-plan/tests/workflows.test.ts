@@ -2,7 +2,7 @@
 // job condition in a workflow file changed what runs; the planner itself is covered by plan.test.ts.
 import { load } from 'js-yaml'
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -916,6 +916,7 @@ const STEP_EXPECTATIONS: StepExpectation[] = [
                 gate: 'success',
                 quarantine: 'true',
                 rerun: 'success',
+                nonTestFailure: 'false',
                 reruns: false,
                 verdictFails: false,
             },
@@ -925,6 +926,7 @@ const STEP_EXPECTATIONS: StepExpectation[] = [
                 gate: 'success',
                 quarantine: 'true',
                 rerun: 'success',
+                nonTestFailure: 'false',
                 reruns: true,
                 verdictFails: false,
             },
@@ -934,6 +936,7 @@ const STEP_EXPECTATIONS: StepExpectation[] = [
                 gate: 'success',
                 quarantine: 'true',
                 rerun: 'failure',
+                nonTestFailure: 'false',
                 reruns: true,
                 verdictFails: true,
             },
@@ -943,6 +946,7 @@ const STEP_EXPECTATIONS: StepExpectation[] = [
                 gate: 'failure',
                 quarantine: 'true',
                 rerun: 'success',
+                nonTestFailure: 'false',
                 reruns: false,
                 verdictFails: true,
             },
@@ -952,11 +956,23 @@ const STEP_EXPECTATIONS: StepExpectation[] = [
                 gate: 'success',
                 quarantine: 'false',
                 rerun: 'success',
+                nonTestFailure: 'false',
                 reruns: false,
                 verdictFails: true,
             },
+            // The other leg collected nothing or crashed, so neither the gate nor the rerun sees a failed test there.
+            {
+                name: 'masked failure the rerun clears beside a non-test failure',
+                tests: 'failure',
+                gate: 'success',
+                quarantine: 'true',
+                rerun: 'success',
+                nonTestFailure: 'true',
+                reruns: true,
+                verdictFails: true,
+            },
         ] as const
-    ).flatMap(({ name, tests, gate, quarantine, rerun, reruns, verdictFails }) =>
+    ).flatMap(({ name, tests, gate, quarantine, rerun, nonTestFailure, reruns, verdictFails }) =>
         [
             { step: 'quarantine_rerun', runs: reruns },
             { step: 'test_verdict', runs: verdictFails },
@@ -972,7 +988,7 @@ const STEP_EXPECTATIONS: StepExpectation[] = [
                     ...allFiltersChanged(workflow(DEPOT_BACKEND)),
                     ...backendSelectors,
                     'turbo-tests': {
-                        'run-product-tests': { outcome: tests },
+                        'run-product-tests': { outcome: tests, outputs: { non_test_failure: nonTestFailure } },
                         quarantine_gate: { outcome: gate },
                         quarantine_rerun: { outcome: rerun },
                     },
@@ -1721,6 +1737,140 @@ describe('CI workflow run plans', () => {
         const step = depot.jobs.build_django_matrix?.steps?.find((step) => step.id === 'build')
         const functions = planFunctions({ dependenciesSucceeded: true, dependenciesFailed: false, cancelled: false })
         expect(evaluateValue(step?.env?.RUN_LEGACY_MODE_LEG, { github }, functions)).toBe(runs)
+    })
+
+    function runProductTestStep(
+        matrix: JsonValue,
+        stubs: Record<string, string>
+    ): { status: number | null; log: string; outputs: string; turboArgv: string[] } {
+        const depot = workflow(DEPOT_BACKEND)
+        const runTests = depot.jobs['turbo-tests']!.steps!.find((step) => step.id === 'run-product-tests')!
+        const functions = planFunctions({ dependenciesSucceeded: true, dependenciesFailed: false, cancelled: false })
+        const context = {
+            github: mergeQueue(),
+            matrix,
+            env: { IS_MASTER: 'false' },
+            needs: {
+                changes: { outputs: { tasks_temporal: 'false' } },
+                'detect-snapshot-mode': { outputs: { mode: 'normal' } },
+            },
+            secrets: {},
+        }
+        const env = Object.fromEntries(
+            Object.entries(runTests.env ?? {}).map(([name, value]) => [
+                name,
+                evaluateTemplate(value, context, functions),
+            ])
+        )
+        const dir = mkdtempSync(path.join(tmpdir(), 'product-legs-'))
+        try {
+            const bin = path.join(dir, 'bin')
+            mkdirSync(bin)
+            // Drops the options and the duration of coreutils timeout, so that the step runs on a host without it.
+            const scripts = { timeout: 'while [ "${1#-}" != "$1" ]; do shift; done\nshift\nexec "$@"', ...stubs }
+            for (const [name, script] of Object.entries(scripts)) {
+                writeFileSync(path.join(bin, name), `#!/bin/sh\n${script}\n`, { mode: 0o755 })
+            }
+            const output = path.join(dir, 'output')
+            const turboArgv = path.join(dir, 'turbo-argv')
+            const result = spawnSync('bash', ['--noprofile', '--norc', '-c', String(runTests.run)], {
+                cwd: dir,
+                env: {
+                    PATH: `${bin}:${process.env.PATH}`,
+                    ...env,
+                    TEST_RUN_TIMEOUT: String(depot.env?.TEST_RUN_TIMEOUT),
+                    GITHUB_OUTPUT: output,
+                    TURBO_ARGV: turboArgv,
+                },
+                encoding: 'utf8',
+            })
+            const read = (file: string): string => (existsSync(file) ? readFileSync(file, 'utf8') : '')
+            return {
+                status: result.status,
+                log: result.stderr || result.stdout,
+                outputs: read(output),
+                turboArgv: read(turboArgv).trim().split('\n').filter(Boolean),
+            }
+        } finally {
+            rmSync(dir, { recursive: true, force: true })
+        }
+    }
+
+    // A branch that has not merged master checks out a turbo-discover.js older than the pytest legs.
+    it.each<[string, JsonValue]>([
+        [
+            'flat matrix entry',
+            { group: 'a', filters: '--filter=@posthog/products-a', pytest_args: '-- --splits 2 --group 1' },
+        ],
+        [
+            'legs without argv',
+            { group: 'a', legs: [{ filters: '--filter=@posthog/products-a', pytest_args: '-- --splits 2 --group 1' }] },
+        ],
+    ])('product tests run a %s through turbo', (_name, matrix) => {
+        const installTurbo = workflow(DEPOT_BACKEND).jobs['turbo-tests']!.steps!.find(
+            (step) => step.name === 'Install turbo'
+        )
+        const functions = planFunctions({ dependenciesSucceeded: true, dependenciesFailed: false, cancelled: false })
+        const run = runProductTestStep(matrix, {
+            turbo: 'printf "%s\\n" "$@" > "$TURBO_ARGV"',
+            pytest: 'exit 99',
+        })
+        expect(run.status, run.log).toBe(0)
+        expect({
+            installsTurbo: evaluateCondition(installTurbo?.if, { matrix }, functions),
+            turboArgv: run.turboArgv,
+        }).toEqual({
+            installsTurbo: true,
+            turboArgv: [
+                'run',
+                'backend:test',
+                '--filter=@posthog/products-a',
+                '--concurrency=1',
+                '--output-logs=full',
+                '--force',
+                '--log-order=stream',
+                '--',
+                '--splits',
+                '2',
+                '--group',
+                '1',
+            ],
+        })
+    })
+
+    // turbo stops at the first failed package, so a failed turbo leg can hide packages that never ran.
+    it.each([
+        ['tests failed', 1, 1, true],
+        ['interrupted', 2, 2, true],
+        ['collected nothing', 5, 0, false],
+    ] as const)('a product leg run through turbo that exits %s', (_name, exitCode, status, nonTest) => {
+        const run = runProductTestStep(
+            { group: 'a', legs: [{ filters: '--filter=@posthog/products-a', pytest_args: '' }] },
+            { turbo: `exit ${exitCode}` }
+        )
+        expect({ status: run.status, nonTestFailure: run.outputs.includes('non_test_failure=true') }).toEqual({
+            status,
+            nonTestFailure: nonTest,
+        })
+    })
+
+    // The quarantine rerun clears the failed tests a report lists, so only a run that pytest finished may reach it.
+    it.each([
+        ['tests failed', 1, false],
+        ['interrupted', 2, true],
+    ] as const)('a product leg whose pytest exits with a failed test in its report, %s', (_name, exitCode, nonTest) => {
+        const run = runProductTestStep(
+            { group: 'a', legs: [{ label: 'a', cwd: '.', argv: ['backend/'] }] },
+            {
+                pytest: `echo '<testsuites/>' > junit-product.xml\nexit ${exitCode}`,
+                // Stands in for .github/scripts/junit_node_ids.py reading one failed test from the report.
+                python: "echo 'backend/test_a.py::test_a'",
+            }
+        )
+        expect({ status: run.status, nonTestFailure: run.outputs.includes('non_test_failure=true') }).toEqual({
+            status: exitCode,
+            nonTestFailure: nonTest,
+        })
     })
 
     it.each([
