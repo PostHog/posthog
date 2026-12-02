@@ -62,7 +62,8 @@ class _RecordingBackend:
     the command so we can drive the probe down a pass or a fail path without a
     real box."""
 
-    def __init__(self, *, probe_result: ExecResult | None = None):
+    def __init__(self, *, probe_result: ExecResult | None = None, combined_ingestion: bool = False):
+        self._combined_ingestion = combined_ingestion
         self.web_port = 8000
         self.web_url = "https://pen-test.boxes.example.dev"
         self.files: dict[str, str] = {}
@@ -79,6 +80,8 @@ class _RecordingBackend:
 
     def exec(self, command, *, timeout: int = 120) -> ExecResult:
         self.execs.append(command)
+        if "grep -c" in command and "ingestion-general" in command:
+            return ExecResult(0 if self._combined_ingestion else 1, "1\n" if self._combined_ingestion else "0\n", "")
         # The authed probe script is the one that logs in + hits /api endpoints.
         if "DEEP_HEALTH_OK" in command:
             return self._probe_result or ExecResult(0, "", "")
@@ -128,6 +131,39 @@ class OverridePersonhogParityTest(unittest.TestCase):
         for service in INGESTION_AND_LEADER_STACK:
             with self.subTest(service=service):
                 self.assertIn(service, started)
+
+    def test_checkout_with_combined_ingestion_keeps_it(self):
+        backend = _RecordingBackend(combined_ingestion=True)
+        stack = PostHogPreviewStack(backend)
+        stack.write_override()
+        stack.up_web()
+        override = backend.files[f"{stack.repo_dir}/{stack.OVERRIDE}"]
+        started = backend.long_runs[-1].split("up -d --no-build ", 1)[1].split()
+        collector = backend.files[f"{stack.repo_dir}/{stack.OTEL_COLLECTOR_CONFIG}"]
+
+        self.assertIn("\n  ingestion-general:\n", override)
+        self.assertIn("ingestion-general", started)
+        self.assertIn("targets: ['ingestion-general:6738']", collector)
+        self.assertNotIn("PERSONHOG_WRITE_PATH", override)
+        for service in INGESTION_AND_LEADER_STACK:
+            with self.subTest(service=service):
+                self.assertNotIn(f"\n  {service}:\n", override)
+                self.assertNotIn(service, started)
+
+    def test_collector_scrapes_the_split_ingestion_services(self):
+        backend = _RecordingBackend()
+        stack = PostHogPreviewStack(backend)
+        stack.write_otel_collector_config()
+        collector = backend.files[f"{stack.repo_dir}/{stack.OTEL_COLLECTOR_CONFIG}"]
+        for service in [
+            "ingestion-analytics-processor",
+            "ingestion-heatmaps-processor",
+            "ingestion-clientwarnings-processor",
+            "ingestion-ai",
+        ]:
+            with self.subTest(service=service):
+                self.assertIn(f"targets: ['{service}:6738']", collector)
+        self.assertNotIn("ingestion-general", collector)
 
 
 @unittest.skipUnless(HAVE_SDK, "posthog-hogland SDK not installed")

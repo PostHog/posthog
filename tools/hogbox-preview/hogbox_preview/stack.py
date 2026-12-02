@@ -137,26 +137,7 @@ receivers:
                   metrics_path: /_metrics
                   static_configs:
                       - targets: ['plugins:6738']
-                - job_name: ingestion-analytics-processor
-                  scrape_interval: 15s
-                  metrics_path: /_metrics
-                  static_configs:
-                      - targets: ['ingestion-analytics-processor:6738']
-                - job_name: ingestion-heatmaps-processor
-                  scrape_interval: 15s
-                  metrics_path: /_metrics
-                  static_configs:
-                      - targets: ['ingestion-heatmaps-processor:6738']
-                - job_name: ingestion-clientwarnings-processor
-                  scrape_interval: 15s
-                  metrics_path: /_metrics
-                  static_configs:
-                      - targets: ['ingestion-clientwarnings-processor:6738']
-                - job_name: ingestion-ai
-                  scrape_interval: 15s
-                  metrics_path: /_metrics
-                  static_configs:
-                      - targets: ['ingestion-ai:6738']
+{ingestion_scrape_jobs}
 
 exporters:
     otlphttp:
@@ -253,15 +234,9 @@ class PostHogPreviewStack:
         "ingestion-heatmaps-consumer",
         "ingestion-clientwarnings-consumer",
     ]
-    SELF_CAPTURE_SERVICES = [
-        "capture",
-        "feature-flags",
-        "property-defs-rs",
-        *PERSONHOG_LEADER_SERVICES,
-        *INGESTION_PROCESSORS,
-        *INGESTION_CONSUMERS,
-        "ingestion-ai",
-    ]
+    # A checkout that predates the split defines one combined service and writes persons to Postgres.
+    COMBINED_INGESTION_SERVICE = "ingestion-general"
+    SELF_CAPTURE_SERVICES = ["capture", "feature-flags", "property-defs-rs"]
     CHANGELOG_SEED = (
         '{"topic":"personhog_updates","partitions":1,"epoch":1,"writer_group":"personhog-writer",'
         '"retire_groups":["personhog-changelog-relay"],"draining":[]}'
@@ -346,6 +321,7 @@ class PostHogPreviewStack:
         # pinned image — the build path bakes the code in, so no mount needed).
         self.mount = mount
         self.repo_dir = repo_dir or self.REPO_DIR
+        self._combined_ingestion: bool | None = None
         self.seed_demo_data = seed_demo_data
         # reset_db wipes pg + clickhouse before migrating, so the DB is migrated
         # fresh against the built code rather than inheriting a snapshot's
@@ -584,8 +560,7 @@ class PostHogPreviewStack:
             # configured" without it — #65968). Same addr the dev/hobby composes
             # use; the router service is defined below. See write_override's note.
             "      - PERSONHOG_ADDR=personhog-router:50052",
-            "      - PERSONHOG_WRITE_PATH=leader",
-            "      - PERSONHOG_LIFECYCLE_ADDR=personhog-router-leader:50054",
+            *self._leader_write_path_env(),
             # A preview runs DEBUG=0, and posthog otherwise derives
             # USE_LOCAL_SETUP from TEST/DEBUG — so every data-warehouse path that
             # branches on it (delta write creds, HogQL S3 read creds, the
@@ -750,8 +725,7 @@ class PostHogPreviewStack:
             # Same hard requirement as web — the worker imports the same Django
             # app, and require_personhog_client() raises without it.
             "      - PERSONHOG_ADDR=personhog-router:50052",
-            "      - PERSONHOG_WRITE_PATH=leader",
-            "      - PERSONHOG_LIFECYCLE_ADDR=personhog-router-leader:50054",
+            *self._leader_write_path_env(),
             # Same story as web's, and the worker is the side that actually
             # writes the delta files to MinIO.
             "      - USE_LOCAL_SETUP=1",
@@ -793,8 +767,7 @@ class PostHogPreviewStack:
             f"      - SECRET_KEY={self.secret_key}",
             f"      - OIDC_RSA_PRIVATE_KEY={self.oidc_private_key}",
             "      - PERSONHOG_ADDR=personhog-router:50052",
-            "      - PERSONHOG_WRITE_PATH=leader",
-            "      - PERSONHOG_LIFECYCLE_ADDR=personhog-router-leader:50054",
+            *self._leader_write_path_env(),
             "      - USE_LOCAL_SETUP=1",
             "      - SELF_CAPTURE=1",
             "      - SELF_CAPTURE_HOST=http://static-proxy:8000",
@@ -813,8 +786,60 @@ class PostHogPreviewStack:
             "      - OBJECT_STORAGE_ENDPOINT=http://objectstorage:19000",
             "      - AWS_ACCESS_KEY_ID=object_storage_root_user",
             "      - AWS_SECRET_ACCESS_KEY=object_storage_root_password",
-            *self._personhog_leader_services(),
-            *self._ingestion_services(),
+            *self._ingestion_stack(),
+        ]
+
+    def _has_combined_ingestion(self) -> bool:
+        if self._combined_ingestion is None:
+            count = self.backend.exec(
+                f"grep -c '^    {self.COMBINED_INGESTION_SERVICE}:' {self.repo_dir}/docker-compose.base.yml",
+                timeout=60,
+            ).stdout.strip()
+            self._combined_ingestion = count.isdigit() and int(count) > 0
+        return self._combined_ingestion
+
+    def _ingestion_service_names(self) -> list[str]:
+        if self._has_combined_ingestion():
+            return [self.COMBINED_INGESTION_SERVICE]
+        return [*self.PERSONHOG_LEADER_SERVICES, *self.INGESTION_PROCESSORS, *self.INGESTION_CONSUMERS, "ingestion-ai"]
+
+    def _ingestion_scrape_targets(self) -> list[str]:
+        if self._has_combined_ingestion():
+            return [self.COMBINED_INGESTION_SERVICE]
+        return [*self.INGESTION_PROCESSORS, "ingestion-ai"]
+
+    def _leader_write_path_env(self) -> list[str]:
+        # Ingestion writes persons through the PersonHog leader, so Django's person deletes go through it too.
+        if self._has_combined_ingestion():
+            return []
+        return [
+            "      - PERSONHOG_WRITE_PATH=leader",
+            "      - PERSONHOG_LIFECYCLE_ADDR=personhog-router-leader:50054",
+        ]
+
+    def _ingestion_stack(self) -> list[str]:
+        if self._has_combined_ingestion():
+            return self._node_ingestion_service(self.COMBINED_INGESTION_SERVICE)
+        return [*self._personhog_leader_services(), *self._ingestion_services()]
+
+    def _node_ingestion_service(self, service: str) -> list[str]:
+        return [
+            f"  {service}:",
+            "    extends:",
+            "      file: docker-compose.base.yml",
+            f"      service: {service}",
+            f"    image: {self.CDP_IMAGE}",
+            "    environment:",
+            "      - PERSONHOG_ADDR=personhog-router:50052",
+            "      - PERSONHOG_ENABLED=true",
+            *_OTEL_ENV,
+            "    depends_on:",
+            "      - db",
+            "      - redis7",
+            "      - clickhouse",
+            "      - kafka",
+            "      - objectstorage",
+            "      - personhog-router",
         ]
 
     def _rust_image_tag(self) -> str:
@@ -931,24 +956,7 @@ class PostHogPreviewStack:
                 "    depends_on:",
                 "      - kafka",
             ]
-        lines += [
-            "  ingestion-ai:",
-            "    extends:",
-            "      file: docker-compose.base.yml",
-            "      service: ingestion-ai",
-            f"    image: {self.CDP_IMAGE}",
-            "    environment:",
-            "      - PERSONHOG_ADDR=personhog-router:50052",
-            "      - PERSONHOG_ENABLED=true",
-            *_OTEL_ENV,
-            "    depends_on:",
-            "      - db",
-            "      - redis7",
-            "      - clickhouse",
-            "      - kafka",
-            "      - objectstorage",
-            "      - personhog-router",
-        ]
+        lines += self._node_ingestion_service("ingestion-ai")
         return lines
 
     def _telemetry_services(self) -> list[str]:
@@ -1015,7 +1023,17 @@ class PostHogPreviewStack:
 
     def write_otel_collector_config(self) -> None:
         token = self._demo_project_token()
-        config = _OTEL_COLLECTOR_CONFIG.format(pipeline="|".join(_TELEMETRY_PIPELINE), token=token)
+        scrape_jobs = "\n".join(
+            f"                - job_name: {target}\n"
+            "                  scrape_interval: 15s\n"
+            "                  metrics_path: /_metrics\n"
+            "                  static_configs:\n"
+            f"                      - targets: ['{target}:6738']"
+            for target in self._ingestion_scrape_targets()
+        )
+        config = _OTEL_COLLECTOR_CONFIG.format(
+            pipeline="|".join(_TELEMETRY_PIPELINE), token=token, ingestion_scrape_jobs=scrape_jobs
+        )
         self.backend.write_file(f"{self.repo_dir}/{self.OTEL_COLLECTOR_CONFIG}", config)
 
     def build_app(self) -> None:
@@ -1098,6 +1116,7 @@ class PostHogPreviewStack:
                 "static-proxy",
                 *self.CELERY_SERVICES,
                 *self.SELF_CAPTURE_SERVICES,
+                *self._ingestion_service_names(),
                 *self.TELEMETRY_SERVICES,
             ]
         )
@@ -1260,7 +1279,14 @@ class PostHogPreviewStack:
             self.backend.wait_http_ok("/_health", expect=200, timeout=900)
 
     def report_pipeline_health(self, settle_seconds: int = 90) -> None:
-        services = " ".join([*self.CELERY_SERVICES, *self.SELF_CAPTURE_SERVICES, *self.TELEMETRY_SERVICES])
+        services = " ".join(
+            [
+                *self.CELERY_SERVICES,
+                *self.SELF_CAPTURE_SERVICES,
+                *self._ingestion_service_names(),
+                *self.TELEMETRY_SERVICES,
+            ]
+        )
         compose = f"docker compose -f {self.COMPOSE} -f {self.OVERRIDE}"
         report = "/tmp/hogbox-pipeline-health.txt"
         script = (
