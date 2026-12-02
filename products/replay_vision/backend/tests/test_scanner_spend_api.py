@@ -31,6 +31,7 @@ from products.replay_vision.backend.models.replay_observation import (
 from products.replay_vision.backend.models.replay_observation_usage import ReplayObservationUsage
 from products.replay_vision.backend.models.replay_scanner import ReplayScanner, ScannerModel, ScannerType
 from products.replay_vision.backend.models.replay_scanner_backfill import ReplayScannerBackfill
+from products.replay_vision.backend.models.replay_scanner_sweep_state import ReplayScannerSweepState
 from products.replay_vision.backend.queries import ESTIMATE_STALE_AFTER, SAVE_ESTIMATE_BUDGET
 from products.replay_vision.backend.queries.scanner_volume_estimate import estimate_scanner_session_volume
 from products.replay_vision.backend.quota import BillingPeriod, _current_period_bounds
@@ -39,6 +40,7 @@ from products.replay_vision.backend.tests.helpers import (
     FROZEN_TIME,
     _VisionAPITestCase,
     create_experiment,
+    make_scanner,
     snapshot_for as _snapshot_for,
 )
 
@@ -79,7 +81,9 @@ class TestScannerEstimatePersistence(_VisionAPITestCase):
     def test_response_exposes_estimated_monthly_observations(self) -> None:
         scanner = self._create_scanner()
         estimated_at = timezone.now()
-        ReplayScanner.objects.filter(pk=scanner.pk).update(estimated_monthly_observations=42, estimated_at=estimated_at)
+        ReplayScannerSweepState.objects.unscoped().filter(pk=scanner.pk).update(
+            estimated_monthly_observations=42, estimated_at=estimated_at
+        )
         body = self.client.get(f"{self.scanners_url}{scanner.id}/").json()
         self.assertEqual(body["estimated_monthly_observations"], 42)
         self.assertEqual(body["estimated_at"], estimated_at.isoformat().replace("+00:00", "Z"))
@@ -95,8 +99,9 @@ class TestScannerEstimatePersistence(_VisionAPITestCase):
         self, _name: str, credit_limit: int | None, clamped_to: int | None
     ) -> None:
         scanner = self._create_scanner()
-        ReplayScanner.objects.filter(pk=scanner.pk).update(
-            estimated_monthly_observations=42, estimated_at=timezone.now(), credit_limit=credit_limit
+        ReplayScanner.objects.filter(pk=scanner.pk).update(credit_limit=credit_limit)
+        ReplayScannerSweepState.objects.unscoped().filter(pk=scanner.pk).update(
+            estimated_monthly_observations=42, estimated_at=timezone.now()
         )
         body = self.client.get(f"{self.scanners_url}{scanner.id}/").json()
         expected = clamped_to if clamped_to is not None else 42 * observation_credits_for_model(scanner.model)
@@ -115,7 +120,7 @@ class TestScannerEstimatePersistence(_VisionAPITestCase):
         self, _name: str, body: dict[str, Any], expect_refresh: bool
     ) -> None:
         scanner = self._create_scanner(sampling_rate=1.0)
-        ReplayScanner.objects.filter(pk=scanner.pk).update(
+        ReplayScannerSweepState.objects.unscoped().filter(pk=scanner.pk).update(
             estimated_monthly_observations=10, estimated_at=timezone.now()
         )
         self.mock_refresh_estimate.reset_mock()
@@ -135,7 +140,7 @@ class TestScannerEstimatePersistence(_VisionAPITestCase):
         self, _name: str, estimate_age: timedelta, expect_refresh: bool
     ) -> None:
         scanner = self._create_scanner(enabled=False)
-        ReplayScanner.objects.filter(pk=scanner.pk).update(
+        ReplayScannerSweepState.objects.unscoped().filter(pk=scanner.pk).update(
             estimated_monthly_observations=10, estimated_at=timezone.now() - estimate_age
         )
         self.mock_refresh_estimate.reset_mock()
@@ -323,15 +328,7 @@ class TestReplayScannerEstimateAction(ClickhouseTestMixin, _VisionAPITestCase):
         self._ingest_session(days_ago=1)
 
         def make(name: str, *, enabled: bool, estimate: int) -> ReplayScanner:
-            return ReplayScanner.objects.create(
-                team=self.team,
-                name=name,
-                scanner_type=ScannerType.MONITOR,
-                scanner_config={"prompt": "p"},
-                model=ScannerModel.GEMINI_3_8_FLASH,
-                enabled=enabled,
-                estimated_monthly_observations=estimate,
-            )
+            return make_scanner(self.team, name=name, enabled=enabled, estimated_monthly_observations=estimate)
 
         a = make("a", enabled=True, estimate=100)
         make("b", enabled=True, estimate=250)
@@ -378,12 +375,9 @@ class TestReplayScannerEstimateAction(ClickhouseTestMixin, _VisionAPITestCase):
     def test_estimate_rejects_scanner_id_outside_the_request_team(self) -> None:
         # A scanner_id from another team (even same org) must be rejected, not silently excluded from the others-sum.
         other_team = Team.objects.create(organization=self.team.organization, name="sibling")
-        other_scanner = ReplayScanner.objects.create(
-            team=other_team,
+        other_scanner = make_scanner(
+            other_team,
             name="theirs",
-            scanner_type=ScannerType.MONITOR,
-            scanner_config={"prompt": "p"},
-            model=ScannerModel.GEMINI_3_8_FLASH,
             enabled=True,
             estimated_monthly_observations=500,
         )
@@ -482,7 +476,7 @@ class TestScannerSpend(_VisionAPITestCase):
         scanner = self._create_scanner()
         hour = datetime.now(UTC).replace(minute=0, second=0, microsecond=0).isoformat()
         # Deep-pass reads have their own budget, so they must not slow the sweep the status reports.
-        ReplayScanner.objects.filter(pk=scanner.pk).update(
+        ReplayScannerSweepState.objects.unscoped().filter(pk=scanner.pk).update(
             fast_read_bytes_by_hour={hour: 3 * SWEEP_READ_BUDGET_BYTES_24H},
             deep_read_bytes_by_hour={hour: 100 * SWEEP_READ_BUDGET_BYTES_24H},
         )

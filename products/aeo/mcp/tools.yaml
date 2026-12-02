@@ -443,11 +443,13 @@ tools:
             competitors, most visible first. Competitors are the ones confirmed in the brand catalog, or, while none are
             confirmed (`competitors_confirmed` false), the brands behind the most cited domains. `daily` gives the
             visibility per brand and day, and `top_domains` and `top_pages` the sites and pages the engines cited most.
-            `answers` is the denominator of every share. `branded` picks the checks: `all` (default), `branded` (the
-            prompt names the brand) or `non_branded`; prefer `non_branded` to judge visibility. Use it to answer "who is
-            winning AI answers in our space" and "which pages do the engines cite most". For set totals per engine and
-            topic, use `aeo-prompts-overview-get`. To open the answers behind a domain or a page, pass it to
-            `aeo-prompts-citations-list`.
+            `topic_brands` has one cell per topic and brand: its `visibility` over the topic's `answers`, and its
+            `average_place`, the mention order among the ranked brands in the answers whose text names it (1 is named
+            first, lower is better), over `answers_placed`. `answers` is the denominator of every share. `branded` picks
+            the checks: `all` (default), `branded` (the prompt names the brand) or `non_branded`; prefer `non_branded`
+            to judge visibility. Use it to answer "who is winning AI answers in our space" and "which pages do the
+            engines cite most". For set totals per engine and topic, use `aeo-prompts-overview-get`. To open the answers
+            behind a domain or a page, pass it to `aeo-prompts-citations-list`.
         feature_flag: web-analytics-content-autopilot
     aeo-prompts-search-detail-get:
         operation: aeo_prompts_search_detail
@@ -536,6 +538,21 @@ tools:
             before you import them with `aeo-prompts-import` and `origin: suggestion`. Jobs expire an hour after their
             last update.
         requires_ai_consent: true
+        feature_flag: web-analytics-content-autopilot
+    aeo-prompts-topic-brand-prompts-get:
+        operation: aeo_prompts_topic_brand_prompts
+        enabled: false
+        disabled_reason: The route lands first; the tool is enabled once it is deployed everywhere
+        title: Compare the project with one brand across a topic's AI prompts
+        description: >
+            Get the prompts of one topic (`brand_topic`; an empty string selects prompts with no topic) with, per
+            prompt, the share of its answers that named the project (`target_visibility`) and the share that named one
+            ranked brand (`brand`, a registrable domain from `brands` in `aeo-prompts-rankings-get`), and the average
+            mention order of each among the ranked brands (1 is named first, lower is better; null when the text never
+            names it). `answers` is each prompt's denominator. Pass the `date_from`, `date_to`, `branded`, `engine` and
+            `topic` values of the rankings the cell came from, so the same brands rank. A brand that is not ranked for
+            those values returns 404. Use it to see which prompts of a topic a competitor wins, after spotting the gap
+            in `topic_brands`.
         feature_flag: web-analytics-content-autopilot
     aeo-prompts-topics-list:
         operation: aeo_prompts_topics

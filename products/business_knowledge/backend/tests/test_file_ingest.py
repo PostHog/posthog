@@ -6,9 +6,8 @@ from posthog.test.base import APIBaseTest
 from unittest.mock import MagicMock, patch
 
 from parameterized import parameterized
-from pypdf import PageObject, PdfWriter
+from pypdf import PageObject
 from pypdf.errors import LimitReachedError
-from pypdf.generic import ContentStream, DictionaryObject, NameObject
 from rest_framework import status as http_status
 
 from products.business_knowledge.backend import file_parse
@@ -32,22 +31,31 @@ from products.business_knowledge.backend.pdf_extract import ERROR_LIMIT_REACHED,
 # ---------------------------------------------------------------------------
 
 
-def _make_minimal_pdf(text: str = "Hello from page 1", encrypted: bool = False) -> bytes:
-    writer = PdfWriter()
-    page = writer.add_blank_page(width=612, height=792)
-    helvetica = DictionaryObject(
+def _make_minimal_pdf(pages: tuple[str | None, ...] = ("Hello from page 1",), encrypted: bool = False) -> bytes:
+    from pypdf import PdfWriter
+    from pypdf.generic import ContentStream, DictionaryObject, NameObject
+
+    # pypdf has no high-level text API, so each text page gets a hand-written
+    # content stream drawing one line in a standard Helvetica font. None makes
+    # a blank page.
+    font = DictionaryObject(
         {
             NameObject("/Type"): NameObject("/Font"),
             NameObject("/Subtype"): NameObject("/Type1"),
             NameObject("/BaseFont"): NameObject("/Helvetica"),
         }
     )
-    page[NameObject("/Resources")] = DictionaryObject(
-        {NameObject("/Font"): DictionaryObject({NameObject("/F1"): helvetica})}
-    )
-    content = ContentStream(None, writer)
-    content.set_data(f"BT /F1 12 Tf 72 720 Td ({text}) Tj ET".encode())
-    page.replace_contents(content)
+    writer = PdfWriter()
+    for text in pages:
+        page = writer.add_blank_page(width=612, height=792)
+        if text is None:
+            continue
+        page[NameObject("/Resources")] = DictionaryObject(
+            {NameObject("/Font"): DictionaryObject({NameObject("/F1"): font})}
+        )
+        stream = ContentStream(None, writer)
+        stream.set_data(f"BT /F1 12 Tf 72 720 Td ({text}) Tj ET".encode())
+        page.replace_contents(stream)
 
     buf = io.BytesIO()
     if encrypted:
@@ -228,9 +236,12 @@ class TestParseFileHappyPaths:
         assert result.metadata["row_count"] == 2
 
     def test_parse_pdf(self) -> None:
-        result = parse_file(_make_minimal_pdf("Pricing starts at 10 dollars"), "pricing.pdf")
-        assert result.content == "[Page 1]\nPricing starts at 10 dollars"
-        assert result.metadata["page_count"] == 1
+        data = _make_minimal_pdf(pages=("Hello from page 1", None, "Closing page"))
+        result = parse_file(data, "guide.pdf")
+        assert result.content_type == "application/pdf"
+        assert result.title == "guide"
+        assert result.content == "[Page 1]\nHello from page 1\n\n[Page 3]\nClosing page"
+        assert result.metadata == {"source_type": "file", "file_type": "pdf", "page_count": 3}
 
     def test_parse_docx(self) -> None:
         data = _make_minimal_docx("Test paragraph")
