@@ -105,6 +105,7 @@
                 "template_id": "template-email",
                 "inputs": {
                     "email": {
+                        "templating": "liquid",
                         "value": {
                             "to": {
                                 "name": "{{ event.properties.customer_name }}",

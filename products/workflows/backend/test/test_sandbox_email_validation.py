@@ -152,17 +152,28 @@ class TestSandboxEmailActionValidation(SimpleTestCase):
 
     @parameterized.expand(
         [
-            ("record_alias_on_an_event_trigger", {"to": {"email": "{record.email}"}}),
-            ("unclosed_placeholder", {"subject": "Hi {person.properties."}),
+            ("record_alias_on_an_event_trigger", {"to": {"email": "{record.email}"}}, "Invalid template:"),
+            (
+                "unclosed_placeholder",
+                {"to": {"email": "a@example.com"}, "subject": "Hi {person.properties."},
+                "Invalid template:",
+            ),
+            (
+                "liquid_placeholders",
+                {"subject": "Hi {{ person.properties.name }}"},
+                "Invalid template in 'to.email', 'subject':",
+            ),
         ]
     )
-    def test_rejects_a_hog_template_the_step_cannot_render(self, _name: str, value: dict[str, Any]) -> None:
+    def test_rejects_a_hog_template_the_step_cannot_render(
+        self, _name: str, value: dict[str, Any], expected: str
+    ) -> None:
         action = _action(**value)
         action["config"]["inputs"]["email"]["templating"] = "hog"
 
         with pytest.raises(ValidationError) as error:
             _validate(action)
-        assert "Invalid template" in _detail(error)
+        assert expected in _detail(error)
 
     @parameterized.expand(
         [
