@@ -1,5 +1,6 @@
 from .hog_flow.hog_flow import HogFlow
 from .hog_flow.hog_flow_template import HogFlowTemplate
+from .hog_flow_ab_test import HogFlowABTest, HogFlowABTestAssignment
 from .hog_flow_batch_job import HogFlowBatchJob, HogFlowBatchJobAudienceMember
 from .hog_flow_conversion_goal import HogFlowConversionGoal
 from .hog_flow_optimization import HogFlowOptimization
@@ -15,6 +16,8 @@ from .workflow_proposal import WorkflowProposal
 
 __all__ = [
     "HogFlow",
+    "HogFlowABTest",
+    "HogFlowABTestAssignment",
     "HogFlowBatchJob",
     "HogFlowBatchJobAudienceMember",
     "HogFlowConversionGoal",

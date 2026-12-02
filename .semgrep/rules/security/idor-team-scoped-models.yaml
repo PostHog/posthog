@@ -278,6 +278,8 @@ rules:
                               |GitHubSyncedModel
                               |HealthIssue
                               |HogFlow
+                              |HogFlowABTest
+                              |HogFlowABTestAssignment
                               |HogFlowBatchJob
                               |HogFlowBatchJobAudienceMember
                               |HogFlowConversionGoal
@@ -850,6 +852,8 @@ rules:
                         |GitHubSyncedModel
                         |HealthIssue
                         |HogFlow
+                        |HogFlowABTest
+                        |HogFlowABTestAssignment
                         |HogFlowBatchJob
                         |HogFlowBatchJobAudienceMember
                         |HogFlowConversionGoal
@@ -1322,6 +1326,8 @@ rules:
                         |GroupUsageMetric
                         |HealthIssue
                         |HogFlow
+                        |HogFlowABTest
+                        |HogFlowABTestAssignment
                         |HogFlowTemplate
                         |HogFunction
                         |Hook
