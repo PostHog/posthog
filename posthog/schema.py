@@ -8875,6 +8875,7 @@ class SurveyAppearanceSchema(BaseModel):
     ratingButtonActiveColor: str | None = None
     ratingButtonColor: str | None = None
     shuffleQuestions: bool | None = None
+    skipButtonText: str | None = None
     surveyPopupDelaySeconds: float | None = None
     tabPosition: SurveyTabPosition | None = None
     textColor: str | None = None

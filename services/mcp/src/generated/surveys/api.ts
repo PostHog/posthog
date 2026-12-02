@@ -1192,6 +1192,12 @@ export const SurveysCreateBody = () => zod.object({
                     .string()
                     .optional()
                     .describe("Optional override for the back button label. Defaults to 'Back'."),
+                skipButtonText: zod
+                    .string()
+                    .optional()
+                    .describe(
+                        "Optional override for the label of the button that skips an optional question. Defaults to 'Skip'."
+                    ),
                 widgetType: zod
                     .enum(['button', 'tab', 'selector'])
                     .optional()
@@ -2458,6 +2464,12 @@ export const SurveysPartialUpdateBody = () => zod.object({
                     .string()
                     .optional()
                     .describe("Optional override for the back button label. Defaults to 'Back'."),
+                skipButtonText: zod
+                    .string()
+                    .optional()
+                    .describe(
+                        "Optional override for the label of the button that skips an optional question. Defaults to 'Skip'."
+                    ),
                 widgetType: zod
                     .enum(['button', 'tab', 'selector'])
                     .optional()
