@@ -78,12 +78,14 @@ class TestWorkflowEmailSenderNotices(EmailDomainApiTestCase):
         )
 
     def test_emails_the_admins_once_about_live_workflow_steps_whose_sender_cannot_send(self) -> None:
+        self.team.name = "Shop at evil.com"
+        self.team.save()
         broken = self.workflow(
-            "Onboarding",
+            "Onboarding at evil.com",
             email_step("welcome", "Welcome email", self.verified, self.deleted, self.unverified),
             email_step("hello", "Hello email", self.verified),
             email_step("reminder", "Reminder email", self.deleted),
-            email_step("tips", "Tips email", self.unverified),
+            email_step("tips", "Tips from evil.com", self.unverified),
             step_sending_as("follow_up", "Follow-up email", {"from": {"integrationId": None, "integrationIds": []}}),
             step_sending_as("last_call", "Last call email", {"subject": "Last call"}),
             step_sending_as("rotation", "Rotation email", {"from": {"integrationIds": [self.verified]}}),
@@ -105,12 +107,13 @@ class TestWorkflowEmailSenderNotices(EmailDomainApiTestCase):
         assert (
             "Welcome email : A sender can't be found. A sender's domain isn't verified yet. "
             "Reminder email : A sender can't be found. "
-            "Tips email : A sender's domain isn't verified yet. "
+            "Tips from evil.\u200bcom : A sender's domain isn't verified yet. "
             "Follow-up email : It has no sender. Choose a verified sender. "
             "Last call email : It has no sender. Choose a verified sender. "
             "Rotation email : A sender can't be found. How to fix it"
         ) in text
         assert "Hello email" not in text
+        assert "evil.com" not in body + message.subject
         assert f"/project/{self.team.id}/workflows/{broken.id}/workflow" in body
 
     def test_reads_a_projects_workflows_past_the_first_page(self) -> None:

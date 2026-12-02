@@ -3,7 +3,7 @@
 {% block section %}
     <!-- prettier-ignore -->
     <p>
-        The workflow <b>{{ hog_flow_name }}</b> in project <b>{{ team }}</b> is live, but these email steps have no sender or use a sender that can't send. Every email sent without a sender, or from a sender that can't send, fails until you fix it.
+        The workflow <b>{{ hog_flow_name }}</b> in project <b>{{ team_name }}</b> is live, but these email steps have no sender or use a sender that can't send. Every email sent without a sender, or from a sender that can't send, fails until you fix it.
     </p>
     <ul>
         {% for step in steps %}

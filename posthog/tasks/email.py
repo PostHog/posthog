@@ -1041,15 +1041,16 @@ def send_workflow_email_sender_unusable(
     broken = sorted(str(sender_id) for sender_id in sender_ids)
     broken.extend(sorted(f"no_sender:{step.get('id')}" for step in steps if step.get("no_sender")))
     senders_digest = hashlib.sha256("|".join(broken).encode()).hexdigest()
-    workflow_label = single_line(hog_flow_name or "an unnamed workflow")
+    workflow_label = _without_links(single_line(hog_flow_name or "an unnamed workflow"))
+    team_label = _without_links(single_line(str(team)))
     message = EmailMessage(
         campaign_key=f"workflow_email_sender_unusable_{hog_flow_id}_{senders_digest[:32]}",
-        subject=f"Emails from '{workflow_label}' in project '{single_line(str(team))}' are failing",
+        subject=f"Emails from '{workflow_label}' in project '{team_label}' are failing",
         template_name="workflow_email_sender_unusable",
         template_context={
-            "team": team,
+            "team_name": team_label,
             "hog_flow_name": workflow_label,
-            "steps": steps,
+            "steps": [{**step, "name": _without_links(str(step.get("name") or ""))} for step in steps],
             "workflow_path": f"/project/{team.id}/workflows/{hog_flow_id}/workflow",
             "channels_path": f"/project/{team.id}/workflows/channels",
         },
@@ -1057,6 +1058,11 @@ def send_workflow_email_sender_unusable(
     for user in viewers:
         message.add_user_recipient(user)
     message.send()
+
+
+def _without_links(value: str) -> str:
+    # The template autoescapes markup, but a mail client still links a URL-shaped name.
+    return html.unescape(sanitize_email_string(value))
 
 
 def _users_who_can_view_workflow(
