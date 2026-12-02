@@ -1,7 +1,7 @@
 import type { Detector, SourceMode } from './catalog'
 import type { FolderScan } from './walk'
 
-export interface ToolSignal {
+interface ToolSignal {
     source: string
     // The package name, `.env` key name or script host. Never a `.env` value.
     name: string
@@ -17,7 +17,7 @@ export interface DetectedTool {
     signals: ToolSignal[]
 }
 
-export interface DetectedSource {
+interface DetectedSource {
     // The warehouse source type, which the new-source page and `external-data-sources-create` take.
     kind: string
     label: string
@@ -53,7 +53,9 @@ function packageFiles(scan: FolderScan): Map<string, Map<string, string[]>> {
         const names = byEcosystem.get(manifest.ecosystem) ?? new Map<string, string[]>()
         byEcosystem.set(manifest.ecosystem, names)
         for (const name of manifest.packages) {
-            names.set(name, [...(names.get(name) ?? []), manifest.path])
+            const paths = names.get(name) ?? []
+            paths.push(manifest.path)
+            names.set(name, paths)
         }
     }
     return byEcosystem

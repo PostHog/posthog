@@ -2,15 +2,15 @@ import { z } from 'zod'
 
 import { parseJsonOrUndefined } from '@/core/json'
 import type { Runtime } from '@/core/runtime'
-import { hostUrl, REGIONS, sameHost, type Host } from '@/posthog/host'
+import { hostUrl, REGION_IDS, REGIONS, regionOf, type Host } from '@/posthog/host'
 
 // The Wizard reads the same catalog from the same public endpoint, so both detect the same tools.
 const CATALOG_PATH = '/api/wizard/tool_catalog/'
 
 // Per host. Setup waits on the download, so a host that hangs must not hold it up.
-export const CATALOG_TIMEOUT_MS = 5_000
+const CATALOG_TIMEOUT_MS = 5_000
 
-export const SOURCE_MODES = ['in-cli', 'deep-link'] as const
+const SOURCE_MODES = ['in-cli', 'deep-link'] as const
 
 // `in-cli`: an agent can create the source with `external-data-sources-create` once it has the
 // credentials. `deep-link`: the source needs PostHog's new-source page, such as for an OAuth login.
@@ -82,16 +82,13 @@ export function toDetectors(body: unknown): Detector[] {
     })
 }
 
-export type CatalogLoad = { ok: true; detectors: Detector[] } | { ok: false; failures: Record<string, string> }
+type CatalogLoad = { ok: true; detectors: Detector[] } | { ok: false; failures: Record<string, string> }
 
 // The folder's host first, so a self-hosted PostHog can serve its own catalog, then US and EU, which
 // serve the same catalog.
 function catalogHosts(host: Host): { name: string; host: Host }[] {
-    const regions = [
-        { name: 'us', host: REGIONS.us },
-        { name: 'eu', host: REGIONS.eu },
-    ]
-    return regions.some((region) => sameHost(region.host, host)) ? regions : [{ name: 'pinned', host }, ...regions]
+    const regions = REGION_IDS.map((id) => ({ name: id as string, host: REGIONS[id] }))
+    return regionOf(host) ? regions : [{ name: 'pinned', host }, ...regions]
 }
 
 async function fetchDetectors(runtime: Runtime, host: Host): Promise<Detector[]> {
@@ -105,13 +102,29 @@ async function fetchDetectors(runtime: Runtime, host: Host): Promise<Detector[]>
     return toDetectors(parseJsonOrUndefined(await response.text(), z.unknown()))
 }
 
+// Bun's fetch message can hold request details, so the reason comes from the error's name or code,
+// which the warning and the telemetry event both carry.
+function failureReason(error: unknown): string {
+    if (!(error instanceof Error)) {
+        return 'request failed'
+    }
+    if (error.name === 'TimeoutError') {
+        return 'timed out'
+    }
+    const code = (error as Error & { code?: unknown }).code
+    if (typeof code === 'string' && /^[A-Z][A-Za-z0-9_]*$/.test(code)) {
+        return code
+    }
+    return /^HTTP \d{3}$/.test(error.message) ? error.message : 'request failed'
+}
+
 export async function loadCatalog(runtime: Runtime, host: Host): Promise<CatalogLoad> {
     const failures: Record<string, string> = {}
     for (const source of catalogHosts(host)) {
         try {
             return { ok: true, detectors: await fetchDetectors(runtime, source.host) }
         } catch (error) {
-            failures[source.name] = (error instanceof Error ? error.message : String(error)).slice(0, 200)
+            failures[source.name] = failureReason(error)
         }
     }
     return { ok: false, failures }

@@ -67,7 +67,7 @@ const TEMPLATE_SUFFIXES = [
     '.tsx',
 ]
 
-export interface Manifest {
+interface Manifest {
     path: string
     ecosystem: string
     packages: string[]
@@ -105,9 +105,7 @@ export function parseEnvKeyNames(content: string): string[] {
     const absent = new Set<string>()
     for (let i = 0; i < lines.length; i += 1) {
         const trimmed = (lines[i] ?? '').trim()
-        const match = trimmed.startsWith('#')
-            ? null
-            : /^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/.exec(trimmed)
+        const match = /^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/.exec(trimmed)
         if (!match?.[1]) {
             continue
         }
@@ -236,7 +234,13 @@ function addFile(map: Map<string, string[]>, name: string, file: string, maxName
     }
 }
 
+// A UTF-8 character takes at most 3 bytes per UTF-16 unit, so a larger file is over the cap without
+// reading it. A FIFO or a device has no size, and reading one could block.
 async function readCapped(runtime: Runtime, path: string, maxChars: number): Promise<string | undefined> {
+    const size = await runtime.fileSize(path)
+    if (size === undefined || size > maxChars * 3) {
+        return undefined
+    }
     const content = await runtime.readFile(path).catch(() => undefined)
     return content !== undefined && content.length <= maxChars ? content : undefined
 }
@@ -254,15 +258,14 @@ export async function scanFolder(runtime: Runtime, root: string, catalogHosts: r
             scan.complete = false
             break
         }
-        const { folder, relative, depth } = stack.pop() ?? { folder: root, relative: '', depth: 0 }
-        const listed = await Promise.all([runtime.listFiles(folder), runtime.listFolders(folder)]).catch(
-            () => undefined
-        )
+        const { folder, relative, depth } = stack.pop()!
+        const listed = await runtime.listEntries(folder).catch(() => undefined)
         if (!listed) {
             scan.complete = false
             continue
         }
-        const [files, folders] = listed
+        const { files, folders } = listed
+        const below = (name: string): string => (relative ? `${relative}/${name}` : name)
         if (files.length + folders.length > MAX_FOLDER_ENTRIES) {
             scan.complete = false
         }
@@ -273,7 +276,7 @@ export async function scanFolder(runtime: Runtime, root: string, catalogHosts: r
             }
             filesSeen += 1
             const path = join(folder, name)
-            const file = reportedPath(relative ? `${relative}/${name}` : name)
+            const file = reportedPath(below(name))
             const parser = MANIFEST_PARSERS.get(name)
 
             if (name.startsWith('.env')) {
@@ -304,7 +307,7 @@ export async function scanFolder(runtime: Runtime, root: string, catalogHosts: r
             for (const name of children) {
                 stack.push({
                     folder: join(folder, name),
-                    relative: relative ? `${relative}/${name}` : name,
+                    relative: below(name),
                     depth: depth + 1,
                 })
             }

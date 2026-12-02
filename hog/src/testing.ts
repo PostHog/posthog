@@ -256,7 +256,8 @@ export function fakeRuntime(options: FakeRuntimeOptions = {}): FakeRuntime {
                 : Object.keys(files).some((file) => file.startsWith(`${path.replace(/\/$/, '')}/`)),
         fileSize: async (path) => {
             if (options.useDisk) {
-                return existsSync(path) && statSync(path).isFile() ? statSync(path).size : undefined
+                const stats = statSync(path, { throwIfNoEntry: false })
+                return stats?.isFile() ? stats.size : undefined
             }
             const contents = files[path]
             return contents === undefined ? undefined : Buffer.byteLength(contents, 'utf8')
@@ -268,12 +269,17 @@ export function fakeRuntime(options: FakeRuntimeOptions = {}): FakeRuntime {
                 .map((file) => file.slice(prefix.length))
                 .sort()
         },
-        listFolders: async (folder) => {
+        listEntries: async (folder) => {
             const prefix = `${folder.replace(/\/$/, '')}/`
-            const folders = Object.keys(files)
-                .filter((file) => file.startsWith(prefix) && file.slice(prefix.length).includes('/'))
-                .map((file) => file.slice(prefix.length).split('/')[0] ?? '')
-            return [...new Set(folders)].sort()
+            const below = Object.keys(files)
+                .filter((file) => file.startsWith(prefix))
+                .map((file) => file.slice(prefix.length))
+            return {
+                files: below.filter((name) => !name.includes('/')).sort(),
+                folders: [
+                    ...new Set(below.filter((name) => name.includes('/')).map((name) => name.split('/')[0] ?? '')),
+                ].sort(),
+            }
         },
         glob: async (pattern, cwd) => {
             const prefix = `${cwd.replace(/\/$/, '')}/`

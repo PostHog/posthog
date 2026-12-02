@@ -106,6 +106,16 @@ interface World {
 
 // One machine across several hog runs: files and the keychain carry over, and PostHog answers the
 // device login, the project, product intents and event counts.
+// Picks a product, reads the rules, and sends an event, so the next `setup --reviewed` finishes.
+async function reachReview(machine: World): Promise<void> {
+    await machine.run(['setup', ...ONE_PRODUCT])
+    await machine.run(['setup'])
+    await machine.run(['skills', 'read', 'instrument-integration'])
+    await machine.run(['skills', 'read', 'instrument-integration', '--file', 'references/COMMANDMENTS.md'])
+    await machine.run(['setup'])
+    machine.events.push(START + 60_000)
+}
+
 function world(files: Record<string, string> = {}, cwd = '/work'): World {
     let keychain: Record<string, string> = {}
     const state: World = {
@@ -553,12 +563,7 @@ describe('hog setup', () => {
         const machine = world(files)
         machine.toolCatalog = toolCatalog
         machine.scanStatus = scanStatus
-        await machine.run(['setup', ...ONE_PRODUCT])
-        await machine.run(['setup'])
-        await machine.run(['skills', 'read', 'instrument-integration'])
-        await machine.run(['skills', 'read', 'instrument-integration', '--file', 'references/COMMANDMENTS.md'])
-        await machine.run(['setup'])
-        machine.events.push(START + 60_000)
+        await reachReview(machine)
 
         const finished = await machine.run(['setup', '--reviewed'], { telemetry: true })
 
@@ -633,12 +638,7 @@ describe('hog setup', () => {
         'the agent learns whether Claude Code has the MCP server %s, and nothing is written',
         async (_name, files, configured, foreign) => {
             const machine = world({ ...files })
-            await machine.run(['setup', ...ONE_PRODUCT])
-            await machine.run(['setup'])
-            await machine.run(['skills', 'read', 'instrument-integration'])
-            await machine.run(['skills', 'read', 'instrument-integration', '--file', 'references/COMMANDMENTS.md'])
-            await machine.run(['setup'])
-            machine.events.push(START + 60_000)
+            await reachReview(machine)
 
             const finished = await machine.run(['setup', '--reviewed'])
 

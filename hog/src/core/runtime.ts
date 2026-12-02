@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import type { Dirent } from 'node:fs'
 import {
     access,
     chmod,
@@ -100,8 +101,9 @@ export interface Runtime {
     fileSize: (path: string) => Promise<number | undefined>
     // The names of the files directly in a folder, sorted. Folders inside it are left out.
     listFiles: (folder: string) => Promise<string[]>
-    // The names of the folders directly in a folder, sorted. A link to a folder is left out.
-    listFolders: (folder: string) => Promise<string[]>
+    // The names of the files and of the folders directly in a folder, each sorted, from one read of
+    // the folder. A link to a folder is in neither list.
+    listEntries: (folder: string) => Promise<{ files: string[]; folders: string[] }>
     // The files under `cwd` that match a glob pattern, as paths relative to it, sorted.
     glob: (pattern: string, cwd: string) => Promise<string[]>
     // Writes a project file, such as a generated SDK, and creates the folders above it.
@@ -412,12 +414,14 @@ export function processRuntime(): Runtime {
                 .map((entry) => entry.name)
                 .sort()
         },
-        listFolders: async (folder) => {
+        listEntries: async (folder) => {
             const entries = await readdir(folder, { withFileTypes: true })
-            return entries
-                .filter((entry) => entry.isDirectory())
-                .map((entry) => entry.name)
-                .sort()
+            const names = (keep: (entry: Dirent) => boolean): string[] =>
+                entries
+                    .filter(keep)
+                    .map((entry) => entry.name)
+                    .sort()
+            return { files: names((entry) => entry.isFile()), folders: names((entry) => entry.isDirectory()) }
         },
         glob: async (pattern, cwd) =>
             (await Array.fromAsync(new Bun.Glob(pattern).scan({ cwd, onlyFiles: true }))).sort(),

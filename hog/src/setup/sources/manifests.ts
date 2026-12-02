@@ -13,12 +13,12 @@ function withoutByteOrderMark(content: string): string {
     return content.charCodeAt(0) === 0xfeff ? content.slice(1) : content
 }
 
-export function parsePackageJson(content: string): string[] | null {
+function parsePackageJson(content: string): string[] | null {
     const manifest = parseJsonOrUndefined(withoutByteOrderMark(content), PackageJson)
     return manifest ? Object.keys({ ...manifest.dependencies, ...manifest.devDependencies }) : null
 }
 
-export function parseComposerJson(content: string): string[] {
+function parseComposerJson(content: string): string[] {
     const manifest = parseJsonOrUndefined(withoutByteOrderMark(content), ComposerJson)
     return Object.keys({ ...manifest?.require, ...manifest?.['require-dev'] })
         .filter((name) => name !== 'php' && !name.startsWith('ext-'))
@@ -34,7 +34,7 @@ function requirementName(spec: string): string {
     return spec.replace(/\[[^\]]*\]/, '').split(/[<>=!~;\s]/)[0] ?? ''
 }
 
-export function parseRequirementsTxt(content: string): string[] {
+function parseRequirementsTxt(content: string): string[] {
     return content
         .split('\n')
         .map((line) => line.trim())
@@ -97,7 +97,7 @@ function tomlSectionKeys(body: string, skip: readonly string[] = []): string[] {
     })
 }
 
-export function parsePyprojectToml(content: string): string[] {
+function parsePyprojectToml(content: string): string[] {
     const names: string[] = []
     for (const header of content.matchAll(/dependencies\s*=\s*\[/g)) {
         for (const spec of tomlArrayStrings(content, (header.index ?? 0) + header[0].length)) {
@@ -115,17 +115,17 @@ export function parsePyprojectToml(content: string): string[] {
     return names
 }
 
-export function parsePipfile(content: string): string[] {
+function parsePipfile(content: string): string[] {
     return [...content.matchAll(/\[(packages|dev-packages)\]([\s\S]*?)(?=\n\[|$)/g)].flatMap((section) =>
         tomlSectionKeys(section[2] ?? '')
     )
 }
 
-export function parseGemfile(content: string): string[] {
+function parseGemfile(content: string): string[] {
     return [...content.matchAll(/^\s*gem\s+['"]([^'"]+)['"]/gm)].map((match) => match[1] ?? '')
 }
 
-export function parseCargoToml(content: string): string[] {
+function parseCargoToml(content: string): string[] {
     const crates = new Map<string, string>()
     const add = (key: string, crate?: string): void => {
         if (crate !== undefined) {
@@ -175,13 +175,13 @@ export function parseCargoToml(content: string): string[] {
     return [...new Set(crates.values())]
 }
 
-export function parsePodfile(content: string): string[] {
+function parsePodfile(content: string): string[] {
     return [...content.matchAll(/^\s*pod\s+['"]([^'"/]+)/gm)].map((match) => match[1] ?? '')
 }
 
 // `// indirect` requirements are left out, because a dependency of a dependency says little about the
 // project. A final `/vN` is dropped, so `stripe-go/v82` matches the catalog's `stripe-go`.
-export function parseGoMod(content: string): string[] {
+function parseGoMod(content: string): string[] {
     const names: string[] = []
     const add = (line: string): void => {
         if (line && !line.startsWith('//') && !/\/\/\s*indirect\b/.test(line)) {
@@ -206,7 +206,7 @@ export function parseGoMod(content: string): string[] {
     return names
 }
 
-export function parseMixExs(content: string): string[] {
+function parseMixExs(content: string): string[] {
     return [...content.matchAll(/\{\s*:([a-z][a-z0-9_]*)\s*,/g)].map((match) => match[1] ?? '')
 }
 
@@ -217,11 +217,11 @@ function coordinates(content: string, ...patterns: RegExp[]): string[] {
     return patterns.flatMap((pattern) => [...content.matchAll(pattern)].map((match) => `${match[1]}:${match[2]}`))
 }
 
-export function parseGradleBuild(content: string): string[] {
+function parseGradleBuild(content: string): string[] {
     return coordinates(content, MAVEN_COORDINATE, GRADLE_MAP_NOTATION)
 }
 
-export function parseGradleVersionCatalog(content: string): string[] {
+function parseGradleVersionCatalog(content: string): string[] {
     return coordinates(
         content,
         /\bmodule\s*=\s*"([^":]+):([^":]+)"/g,
@@ -232,7 +232,7 @@ export function parseGradleVersionCatalog(content: string): string[] {
 
 // Split on the opening tag rather than matched lazily, which would scan the rest of the file again
 // for every unclosed `<dependency>`.
-export function parsePomXml(content: string): string[] {
+function parsePomXml(content: string): string[] {
     return content
         .split('<dependency>')
         .slice(1)
@@ -245,7 +245,7 @@ export function parsePomXml(content: string): string[] {
         })
 }
 
-export function parsePubspecYaml(content: string): string[] {
+function parsePubspecYaml(content: string): string[] {
     const names: string[] = []
     let inDependencies = false
     let entryIndent: number | null = null
@@ -285,11 +285,11 @@ export function normalizeGitRemote(remote: string): string {
         .replace(/\.git$/, '')
 }
 
-export function parsePackageSwift(content: string): string[] {
+function parsePackageSwift(content: string): string[] {
     return [...content.matchAll(/\burl\s*:\s*"([^"]+)"/g)].map((match) => normalizeGitRemote(match[1] ?? ''))
 }
 
-export interface ManifestParser {
+interface ManifestParser {
     ecosystem: string
     parse: (content: string) => string[] | null
 }

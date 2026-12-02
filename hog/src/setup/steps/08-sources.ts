@@ -15,10 +15,10 @@ import { SETUP_COMMAND } from '../state'
 
 // The Wizard sends these events too, with the same names and properties, so the data warehouse sources
 // a hog setup finds count with the ones a Wizard run finds.
-export const SOURCES_DETECTED_EVENT = 'wizard: warehouse sources detected'
-export const CATALOG_UNAVAILABLE_EVENT = 'wizard: tool catalog unavailable'
+const SOURCES_DETECTED_EVENT = 'wizard: warehouse sources detected'
+const CATALOG_UNAVAILABLE_EVENT = 'wizard: tool catalog unavailable'
 
-export const SCAN_PROGRAM = 'hog-setup'
+const SCAN_PROGRAM = 'hog-setup'
 const SCAN_TIMEOUT_MS = 5000
 
 // The Wizard records its scans the same way, which lets PostHog offer the sources an app uses. Like
@@ -72,14 +72,15 @@ async function detectSources(run: SetupRun): Promise<SourceInfo[] | undefined> {
 
     // Every scan sends the event, also one that finds nothing, so the share of projects with a source
     // can be counted.
+    const kinds = found.map((source) => source.kind)
     telemetry.capture(SOURCES_DETECTED_EVENT, {
         warehouse_source_count: found.length,
-        warehouse_source_kinds: found.map((source) => source.kind),
+        warehouse_source_kinds: kinds,
         warehouse_source_modes: found.map((source) => source.mode),
     })
     if (found.length > 0) {
         telemetry.describeRun({
-            warehouse_source_kinds: found.map((source) => source.kind).join(','),
+            warehouse_source_kinds: kinds.join(','),
             warehouse_source_count: found.length,
         })
     }
