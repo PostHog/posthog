@@ -12,6 +12,7 @@ import { Hub, Team } from '~/types'
 
 import { HOG_FILTERS_EXAMPLES } from '../_tests/examples'
 import { createHogExecutionGlobals, createHogFunction, insertIntegration } from '../_tests/fixtures'
+import { template as slackDmTeamMemberTemplate } from '../templates/_destinations/posthog_workflows/posthog-slack-dm-team-member.template'
 import { compileHog } from '../templates/compiler'
 import { HogFunctionInvocationGlobals, HogFunctionType } from '../types'
 import { deadlineAfter } from '../utils/deadline'
@@ -841,6 +842,24 @@ describe('Hog Inputs', () => {
                 inputs.oauth.access_token
             )
             expect(hogInputsService.acceptedAccessTokenPlaceholders(integrationId2)).toContain(inputs.auth.access_token)
+        })
+
+        it('gives the Slack team member step only the integration id, also after a queued job resolves it', async () => {
+            hogFunction = createHogFunction({
+                ...hogFunction,
+                template_id: slackDmTeamMemberTemplate.id,
+                inputs: { slack_workspace: { value: integrationId1 } },
+                inputs_schema: [{ key: 'slack_workspace', type: 'integration', required: true }],
+            })
+
+            const built = await hogInputsService.buildInputs(hogFunction, globals)
+            const persisted = replaceIntegrationInputsWithRefs(built, (key, id) =>
+                signIntegrationRef(hub.encryptedFields, team.id, key, id)
+            )
+            const resolved = await hogInputsService.resolveIntegrationRefs(hogFunction, persisted)
+
+            expect(built.slack_workspace).toEqual({ $integration_id: integrationId1 })
+            expect(resolved.slack_workspace).toEqual({ $integration_id: integrationId1 })
         })
 
         it('should coerce string results to booleans for boolean schema fields', async () => {
