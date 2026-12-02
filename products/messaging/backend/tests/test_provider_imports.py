@@ -390,49 +390,65 @@ class TestCategoryImport(BaseTest):
             ("deleted", {"deleted": True}, "created"),
         ]
     )
-    def test_an_imported_category_follows_the_existing_category_with_its_name(
+    def test_a_second_tool_follows_the_existing_category_with_its_name(
         self, _name: str, fields: dict, outcome: str
     ) -> None:
         existing = self._category("Weekly  digest ", **fields)
-        imported = [
-            ImportedCategory(key="tool_a_digest", name="weekly digest"),
-            ImportedCategory(key="tool_b_digest", name="Weekly Digest"),
-        ]
 
-        first = imported_data.import_categories(self.team.id, imported, created_by_id=None)
+        first = imported_data.import_categories(
+            self.team.id, [ImportedCategory(key="toola_digest", name="weekly digest")], created_by_id=None
+        )
         with CaptureQueriesContext(connection) as queries:
-            second = imported_data.import_categories(self.team.id, imported, created_by_id=None)
+            second = imported_data.import_categories(
+                self.team.id, [ImportedCategory(key="toolb_digest", name="Weekly Digest")], created_by_id=None
+            )
 
         # A run reads one page at a time, so a page that creates nothing must not wait on the team's import lock.
         assert not any("pg_advisory_xact_lock" in query["sql"] for query in queries.captured_queries)
         live = MessageCategory.objects.filter(team_id=self.team.id, deleted=False, category_type="marketing")
-        assert first.ids_by_key == second.ids_by_key
         assert live.count() == 1
         expected_id = str(existing.id) if outcome == "reused" else str(live.get().id)
-        assert first.ids_by_key == {"tool_a_digest": expected_id, "tool_b_digest": expected_id}
-        assert (first.created, first.matched) == ((0, 2) if outcome == "reused" else (1, 1))
-        assert (second.created, second.matched) == (0, 2 if outcome == "reused" else 1)
+        assert first.ids_by_key == {"toola_digest": expected_id}
+        assert second.ids_by_key == {"toolb_digest": expected_id}
+        assert (first.created, first.matched) == ((0, 1) if outcome == "reused" else (1, 0))
+        assert (second.created, second.matched) == (0, 1)
+
+    @parameterized.expand([("nothing_else_has_the_name", False), ("another_category_has_the_name", True)])
+    def test_two_categories_with_one_name_in_the_same_tool_stay_separate(self, _name: str, other_exists: bool) -> None:
+        if other_exists:
+            self._category("Other")
+
+        first = imported_data.import_categories(
+            self.team.id,
+            [ImportedCategory(key="toola_list_1", name="Other"), ImportedCategory(key="toola_list_2", name="other")],
+            created_by_id=None,
+        )
+        second = imported_data.import_categories(
+            self.team.id,
+            [ImportedCategory(key="toola_list_3", name="OTHER")],
+            created_by_id=None,
+            saved_matches=first.matches,
+        )
+
+        ids = [*first.ids_by_key.values(), *second.ids_by_key.values()]
+        assert len(set(ids)) == 3
+        assert first.matched + second.matched == (1 if other_exists else 0)
 
     def test_a_category_another_writer_inserts_first_leaves_no_id_pointing_at_nothing(self) -> None:
-        imported = [
-            ImportedCategory(key="tool_a_launch", name="Launch news"),
-            ImportedCategory(key="tool_b_launch", name="launch news"),
-        ]
+        imported = [ImportedCategory(key="toola_launch", name="Launch news")]
         manager = type(MessageCategory.objects)
         original = manager.bulk_create
         theirs: list[MessageCategory] = []
 
         def insert_first(self_: Any, objs: list, **kwargs: Any) -> list:
             if self_.model is MessageCategory:
-                theirs.append(
-                    MessageCategory.objects.create(team_id=self.team.id, key="tool_a_launch", name="Launches")
-                )
+                theirs.append(MessageCategory.objects.create(team_id=self.team.id, key="toola_launch", name="Launches"))
             return original(self_, objs, **kwargs)
 
         with patch.object(manager, "bulk_create", autospec=True, side_effect=insert_first):
             result = imported_data.import_categories(self.team.id, imported, created_by_id=None)
 
-        assert result.ids_by_key == {"tool_a_launch": str(theirs[0].id), "tool_b_launch": str(theirs[0].id)}
+        assert result.ids_by_key == {"toola_launch": str(theirs[0].id)}
         assert result.created == 0
 
 

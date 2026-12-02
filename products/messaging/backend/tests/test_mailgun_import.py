@@ -263,6 +263,22 @@ class TestMailgunImport(_MailgunTestCase):
         assert list(second.progress["mailing_lists"]["category_matches"].values()) == [str(own.id)]
         assert first.progress["unsubscribes"]["counts"]["tag_categories"] == 2
 
+    def test_two_lists_with_one_name_keep_separate_categories_when_one_already_exists(self) -> None:
+        own = MessageCategory.objects.create(team_id=self.team.id, key="own_developers", name="Developers")
+        self.mailgun.data["us"]["lists"][""].append(
+            {"address": "devs2@mg.example.com", "name": "developers", "description": "", "members_count": 1}
+        )
+        self.mailgun.data["us"]["members"]["devs2@mg.example.com"] = [
+            {"address": "second-only@example.com", "name": "", "vars": {}, "subscribed": False}
+        ]
+
+        self._run(["mailing_lists"])
+
+        preferences = self._preferences()
+        first_list, second_list = preferences["Left@example.com"], preferences["second-only@example.com"]
+        assert first_list.keys().isdisjoint(second_list.keys())
+        assert str(own.id) in first_list.keys() | second_list.keys()
+
     def test_a_key_a_code_email_sends_under_is_left_to_it(self) -> None:
         TransactionalEmailKey.objects.for_team(self.team.id).create(team=self.team, key="welcome", hog_flow_id=uuid4())
 

@@ -180,6 +180,8 @@ def run_step(team_id: int, run_id: UUID, step: str, attempt: int) -> list[People
     if claim.completed:
         return _people_imports(team_id, run_id, step)
 
+    # Grows with each saved page, so a later page sees the categories this step already matched.
+    category_matches = saved_category_matches(team_id, run.provider)
     context = ImportContext(
         team_id=team_id,
         created_by_id=run.created_by_id,
@@ -192,7 +194,7 @@ def run_step(team_id: int, run_id: UUID, step: str, attempt: int) -> list[People
             key for key in run.steps if run.progress.get(key, {}).get("status") == ImportStepStatus.COMPLETED.value
         ),
         images=_template_images(provider, run, step),
-        category_matches=saved_category_matches(team_id, run.provider),
+        category_matches=category_matches,
     )
     try:
         _check_required_steps(provider, run, step)
@@ -200,7 +202,7 @@ def run_step(team_id: int, run_id: UUID, step: str, attempt: int) -> list[People
         try:
             for page in pages:
                 _check_creator_access(team_id, run.created_by_id)
-                _save_page(team_id, run_id, step, attempt, page)
+                category_matches.update(_save_page(team_id, run_id, step, attempt, page))
                 if page.checkpoint is None:
                     return _people_imports(team_id, run_id, step)
         finally:
@@ -538,7 +540,7 @@ def _claim_step(team_id: int, run_id: UUID, step: str, attempt: int) -> _StepCla
         return _StepClaim(completed=False, checkpoint=progress.get("checkpoint"))
 
 
-def _save_page(team_id: int, run_id: UUID, step: str, attempt: int, page: ImportPage) -> None:
+def _save_page(team_id: int, run_id: UUID, step: str, attempt: int, page: ImportPage) -> Mapping[str, str]:
     with transaction.atomic():
         run, progress = _lock_owned_step(team_id, run_id, step, attempt)
         saved = page.save()
@@ -562,6 +564,7 @@ def _save_page(team_id: int, run_id: UUID, step: str, attempt: int, page: Import
             run.save(update_fields=["progress"])
     if saved.error is not None:
         raise ImportStepError(saved.error)
+    return saved.category_matches
 
 
 def _update_owned_step(

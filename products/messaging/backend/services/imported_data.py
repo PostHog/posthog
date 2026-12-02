@@ -248,15 +248,39 @@ def _name_match_key(name: str) -> str:
     return " ".join(name.split()).casefold()
 
 
-def _live_marketing_categories_by_name(team_id: int) -> dict[str, str]:
-    """The id of each live marketing category by its name, ignoring case and spacing. The oldest wins a tie."""
-    ids: dict[str, str] = {}
-    rows = MessageCategory.objects.filter(
+def _tool_prefix(key: str) -> str:
+    # Every importer's keys start with its own prefix, such as `mailgun_` or `sendgrid_`.
+    return key.split("_", 1)[0] + "_"
+
+
+def _live_marketing_categories_by_name(team_id: int) -> dict[str, list[tuple[str, str]]]:
+    """The key and id of each live marketing category by its name, ignoring case and spacing, oldest first."""
+    rows: dict[str, list[tuple[str, str]]] = {}
+    categories = MessageCategory.objects.filter(
         team_id=team_id, deleted=False, category_type=MessageCategoryType.MARKETING
     ).order_by("created_at", "id")
-    for name, category_id in rows.values_list("name", "id"):
-        ids.setdefault(_name_match_key(name), str(category_id))
-    return ids
+    for key, name, category_id in categories.values_list("key", "name", "id"):
+        rows.setdefault(_name_match_key(name), []).append((key or "", str(category_id)))
+    return rows
+
+
+def _name_match(
+    by_name: Mapping[str, list[tuple[str, str]]], category: ImportedCategory, claimed: set[str]
+) -> str | None:
+    """A live marketing category from elsewhere with this name that no other key from the same tool follows yet. Two
+    lists or groups with one name in the same tool are separate choices there, so they stay separate here."""
+    prefix = _tool_prefix(category.key)
+    category_id = next(
+        (
+            category_id
+            for key, category_id in by_name.get(_name_match_key(category.name), [])
+            if not key.startswith(prefix) and category_id not in claimed
+        ),
+        None,
+    )
+    if category_id:
+        claimed.add(category_id)
+    return category_id
 
 
 def _saved_matches(team_id: int, keys: Iterable[str], saved: Mapping[str, str]) -> dict[str, str]:
@@ -280,8 +304,8 @@ def existing_category_ids(
     team_id: int, categories: Iterable[ImportedCategory], saved_matches: Mapping[str, str] | None = None
 ) -> dict[str, str]:
     """The id each category maps to without creating anything: the category an earlier import matched it to, else its
-    own live category, else a live marketing category with its name. A category someone deleted in PostHog maps to
-    nothing."""
+    own live category, else a live marketing category from elsewhere with its name. A category someone deleted in
+    PostHog maps to nothing."""
     by_key = {category.key: category for category in categories}
     from_saved = _saved_matches(team_id, by_key, saved_matches or {})
     by_key = {key: category for key, category in by_key.items() if key not in from_saved}
@@ -291,17 +315,20 @@ def existing_category_ids(
         by_key.pop(key)
         if not deleted:
             ids[key] = str(category_id)
-    return ids | _matched_by_name(team_id, by_key) | from_saved
+    return ids | _matched_by_name(team_id, by_key, saved_matches or {}) | from_saved
 
 
-def _matched_by_name(team_id: int, missing: Mapping[str, ImportedCategory]) -> dict[str, str]:
+def _matched_by_name(
+    team_id: int, missing: Mapping[str, ImportedCategory], saved_matches: Mapping[str, str]
+) -> dict[str, str]:
     if not missing:
         return {}
     by_name = _live_marketing_categories_by_name(team_id)
+    claimed = set(saved_matches.values())
     return {
-        key: by_name[name_key]
-        for key, category in missing.items()
-        if (name_key := _name_match_key(category.name)) in by_name
+        key: category_id
+        for key, category in sorted(missing.items())
+        if (category_id := _name_match(by_name, category, claimed))
     }
 
 
@@ -313,8 +340,9 @@ def import_categories(
 ) -> CategoryImportResult:
     """Create the marketing categories that don't exist yet. An existing one keeps any edit made to it.
 
-    A category whose name matches a live marketing category is mapped to that one instead of being created, so
-    importing from several tools doesn't show recipients the same choice twice. `saved_matches` holds the matches
+    A category whose name matches a live marketing category from elsewhere, such as one made by hand or imported from
+    another tool, is mapped to that one instead of being created, so importing from several tools doesn't show
+    recipients the same choice twice. `saved_matches` holds the matches
     earlier imports from the same tool saved, so a matched category renamed later is still found. One deleted later
     isn't: the run falls back to the name, then creates the imported category.
     """
@@ -324,9 +352,7 @@ def import_categories(
     by_key = {key: category for key, category in by_key.items() if key not in from_saved}
     existing = set(MessageCategory.objects.filter(team_id=team_id, key__in=list(by_key)).values_list("key", flat=True))
     missing = {key: category for key, category in by_key.items() if key not in existing}
-    matched = _matched_by_name(team_id, missing)
-    # Each key that follows a category this run proposes, by the key that proposes it.
-    aliases: dict[str, str] = {}
+    matched = _matched_by_name(team_id, missing, saved_matches or {})
     new_rows: list[MessageCategory] = []
     if len(matched) < len(missing):
         with transaction.atomic():
@@ -340,19 +366,14 @@ def import_categories(
                 MessageCategory.objects.filter(team_id=team_id, key__in=list(missing)).values_list("key", flat=True)
             )
             by_name = _live_marketing_categories_by_name(team_id)
-            proposers: dict[str, str] = {}
+            claimed = set((saved_matches or {}).values())
             matched = {}
             for key, category in sorted(missing.items()):
                 if key in taken:
                     continue
-                name_key = _name_match_key(category.name)
-                if name_key in by_name:
-                    matched[key] = by_name[name_key]
+                if category_id := _name_match(by_name, category, claimed):
+                    matched[key] = category_id
                     continue
-                if name_key in proposers:
-                    aliases[key] = proposers[name_key]
-                    continue
-                proposers[name_key] = key
                 new_rows.append(
                     MessageCategory(
                         team_id=team_id,
@@ -369,8 +390,6 @@ def import_categories(
             MessageCategory.objects.bulk_create(new_rows, ignore_conflicts=True)
     live = MessageCategory.objects.filter(team_id=team_id, key__in=list(by_key), deleted=False)
     ids = {key: str(category_id) for key, category_id in live.values_list("key", "id")}
-    # A proposed row loses to a row another writer inserted first, so an alias takes whatever id its key has now.
-    matched |= {alias: ids[proposer] for alias, proposer in aliases.items() if proposer in ids}
     matched |= from_saved
     created = sum(1 for row in new_rows if ids.get(row.key) == str(row.id))
     return CategoryImportResult(
