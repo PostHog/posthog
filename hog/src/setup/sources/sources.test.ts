@@ -93,6 +93,12 @@ describe('warehouse source detection', () => {
             `${'# dependencies = [\n'.repeat(100_000)}dependencies = ["stripe"]\n`,
             ['stripe'],
         ],
+        [
+            'a Package.swift URL with a long run of slashes',
+            'Package.swift',
+            `.package(url: "a${'/'.repeat(200_000)}x")`,
+            [`a${'/'.repeat(200_000)}x`],
+        ],
     ])('reads %s in one pass', (_case, name, content, expected) => {
         expect(MANIFEST_PARSERS.get(name)?.parse(content)).toEqual(expected)
     })
