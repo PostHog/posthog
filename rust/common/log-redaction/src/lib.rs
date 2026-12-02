@@ -35,7 +35,7 @@ static CREDENTIAL_NAME_SUFFIX: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 static USER_INFO: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"\b([A-Za-z][A-Za-z0-9+.-]{0,31}:\\?/\\?/)(?:\\[^\s/?#]|[^\s/?#"\\])*@"#)
+    Regex::new(r#"(?-u:\b)([A-Za-z][A-Za-z0-9+.-]{0,31}:\\?/\\?/)(?:\\[^\s/?#]|[^\s/?#"\\])*@"#)
         .expect("the user info pattern is valid")
 });
 
@@ -53,7 +53,7 @@ static ASSIGNMENT_AT: LazyLock<Regex> = LazyLock::new(|| {
     .expect("the anchored assignment pattern is valid")
 });
 static BEARER: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\b(?i:bearer)(?:\s+|%20|\+)").expect("the bearer pattern is valid")
+    Regex::new(r"(?-u:\b)(?i:bearer)(?:\s+|%20|\+)").expect("the bearer pattern is valid")
 });
 
 static TOKEN: LazyLock<Regex> = LazyLock::new(|| {

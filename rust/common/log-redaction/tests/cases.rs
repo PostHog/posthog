@@ -50,6 +50,14 @@ fn ends_each_value_where_the_scan_stops() {
             "Proxy-Authorization: Basic [REDACTED]",
         ),
         ("x-proxy-cache=on", "x-proxy-cache=on"),
+        (
+            "请求https://user:fake-pw@example.com/a",
+            "请求https://example.com/a",
+        ),
+        (
+            "请求Bearer fake0token0value0x1 done",
+            "请求Bearer [REDACTED] done",
+        ),
     ];
     for (input, expected) in cases {
         assert_eq!(scrub_log_text(input), expected, "{input}");
