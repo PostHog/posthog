@@ -9,7 +9,6 @@ import { KAFKA_HOG_INVOCATION_RESULTS } from '~/common/config/kafka-topics'
 import { closeHub, createHub } from '~/common/utils/db/hub'
 import { PostgresUse } from '~/common/utils/db/postgres'
 import { configureEventLoopYield, getEventLoopYieldThresholdMs } from '~/common/utils/event-loop-yield'
-import { TeamManager } from '~/common/utils/team-manager'
 import { UUIDT } from '~/common/utils/utils'
 import { createCdpConsumerDeps } from '~/tests/helpers/cdp'
 import { createTestTeamFixture } from '~/tests/helpers/sql'
@@ -685,29 +684,10 @@ describe('CdpCyclotronWorker', () => {
             expect((await deactivatedWorkCount()) - countBefore).toEqual(counted)
         })
 
-        it('keeps delivering in shadow mode while the team query of the count stalls in Postgres', async () => {
+        it('keeps delivering on a one-connection pool in shadow mode while the team query of the count waits on a lock', async () => {
             await setOrganizationActive(false)
+            const countBefore = await deactivatedWorkCount()
             const skippedBefore = await skippedCount()
-            const query = hub.postgres.query.bind(hub.postgres)
-            const stalledTeamQueries: string[] = []
-            const stall = jest.spyOn(hub.postgres, 'query').mockImplementation(((
-                use: any,
-                text: any,
-                values: any,
-                tag: string,
-                ...rest: any[]
-            ) => {
-                if (tag === 'fetch-teams-with-features') {
-                    stalledTeamQueries.push(tag)
-                    return new Promise(() => {})
-                }
-                return query(use, text, values, tag, ...rest)
-            }) as typeof hub.postgres.query)
-            const worker = new CdpCyclotronWorker(
-                { ...hub, HOG_INVOCATION_RESULTS_ENABLED: true, CDP_DEACTIVATED_ORGANIZATIONS_MODE: 'shadow' },
-                { ...createCdpConsumerDeps(hub), teamManager: new TeamManager(hub.postgres) },
-                jobQueue
-            )
             const uncached = await insertHogFunction(
                 hub.postgres,
                 team.id,
@@ -721,6 +701,15 @@ describe('CdpCyclotronWorker', () => {
                 const { hogFunction: _unloaded, ...rest } = createExampleInvocation(hogFunction, globals)
                 return { ...rest, queueSource: 'postgres' } as CyclotronJobInvocationHogFunction
             }
+            const onePoolHub = await createHub({ POSTGRES_CONNECTION_POOL_SIZE: 1 })
+            const worker = new CdpCyclotronWorker(
+                { ...onePoolHub, HOG_INVOCATION_RESULTS_ENABLED: true, CDP_DEACTIVATED_ORGANIZATIONS_MODE: 'shadow' },
+                createCdpConsumerDeps(onePoolHub),
+                jobQueue
+            )
+            const lockHolder = await hub.postgres.connect(PostgresUse.COMMON_WRITE)
+            await lockHolder.query('BEGIN')
+            await lockHolder.query('LOCK TABLE posthog_organization IN ACCESS EXCLUSIVE MODE')
 
             const results = []
             try {
@@ -728,7 +717,10 @@ describe('CdpCyclotronWorker', () => {
                     results.push(...(await worker.processInvocations([queuedFor(hogFunction)])))
                 }
             } finally {
-                stall.mockRestore()
+                await lockHolder.query('ROLLBACK')
+                lockHolder.release()
+                await worker.organizationAdmission.settled()
+                await closeHub(onePoolHub)
             }
 
             expect(results.map((x) => [x.invocation.functionId, x.finished, x.error])).toEqual([
@@ -736,8 +728,8 @@ describe('CdpCyclotronWorker', () => {
                 [fn.id, true, undefined],
                 [uncached.id, true, undefined],
             ])
-            expect(stalledTeamQueries).toHaveLength(1)
             expect((await skippedCount()) - skippedBefore).toEqual(2)
+            expect((await deactivatedWorkCount()) - countBefore).toEqual(1)
         })
 
         it.each<[string, { id?: string; enabled?: boolean }, string]>([

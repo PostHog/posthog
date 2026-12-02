@@ -836,5 +836,35 @@ describe('CdpCyclotronWorkerHogFlow', () => {
             expect(results[0].error).toBeUndefined()
             expect((await deactivatedWorkCount()) - countBefore).toEqual(counted)
         })
+
+        it('cancels a run of an archived workflow in shadow mode as before, and does not count it', async () => {
+            await hub.postgres.query(
+                PostgresUse.COMMON_WRITE,
+                'UPDATE posthog_organization SET is_active = false WHERE id = $1',
+                [team.organization_id],
+                'setOrganizationActive'
+            )
+            await hub.postgres.query(
+                PostgresUse.COMMON_WRITE,
+                `UPDATE posthog_hogflow SET status = 'archived' WHERE id = $1`,
+                [hogFlows[0].id],
+                'archiveHogFlow'
+            )
+            const countBefore = await deactivatedWorkCount()
+            const worker = new CdpCyclotronWorkerHogFlow(
+                { ...hub, CDP_DEACTIVATED_ORGANIZATIONS_MODE: 'shadow' },
+                createCdpConsumerDeps(hub),
+                jobQueue
+            )
+
+            const results = await worker.processInvocations([
+                createSerializedHogFlowInvocation(hogFlows[0], {
+                    event: { distinct_id: 'distinct_A_1', properties: { foo: 'bar' } } as any,
+                }),
+            ])
+
+            expect(results).toMatchObject([{ finished: true, canceled: true }])
+            expect((await deactivatedWorkCount()) - countBefore).toEqual(0)
+        })
     })
 })

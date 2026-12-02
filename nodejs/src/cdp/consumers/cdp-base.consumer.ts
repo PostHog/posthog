@@ -36,7 +36,7 @@ import { HogMaskerService } from '../services/monitoring/hog-masker.service'
 import { HogWatcherService } from '../services/monitoring/hog-watcher.service'
 import { WorkflowsActivationReporter } from '../services/monitoring/workflows-activation-reporter'
 import { NativeDestinationExecutorService } from '../services/native-destination-executor.service'
-import { OrganizationAdmission, parseDeactivatedOrganizationsMode } from '../services/organization-admission'
+import { OrganizationAdmission, createOrganizationAdmission } from '../services/organization-admission'
 import { SegmentDestinationExecutorService } from '../services/segment-destination-executor.service'
 import { CdpUsageReporterService } from '../services/usage/cdp-usage-reporter.service'
 import { HogFunctionType, HogFunctionTypeType } from '../types'
@@ -127,9 +127,9 @@ export abstract class CdpConsumerBase<TConfig extends CdpConsumerBaseConfig = Cd
         this.hogMasker = new HogMaskerService(services.redis, services.valkeyShadow.writer)
         this.groupsManager = new GroupsManagerService(deps.teamManager, deps.groupRepository)
         this.pluginDestinationExecutorService = new LegacyPluginExecutorService(deps.postgres, deps.geoipService)
-        this.organizationAdmission = new OrganizationAdmission(
-            parseDeactivatedOrganizationsMode(config.CDP_DEACTIVATED_ORGANIZATIONS_MODE),
-            deps.teamManager
+        this.organizationAdmission = createOrganizationAdmission(
+            config.CDP_DEACTIVATED_ORGANIZATIONS_MODE,
+            deps.postgres
         )
     }
 

@@ -1,5 +1,6 @@
 import { Counter } from 'prom-client'
 
+import { PostgresRouter } from '~/common/utils/db/postgres'
 import { logger } from '~/common/utils/logger'
 import { TeamManager } from '~/common/utils/team-manager'
 import { Team } from '~/types'
@@ -26,6 +27,15 @@ export function parseDeactivatedOrganizationsMode(value: string): DeactivatedOrg
         throw new Error(`CDP_DEACTIVATED_ORGANIZATIONS_MODE must be off or shadow, got "${value}"`)
     }
     return mode
+}
+
+const SHADOW_LOOKUP_CONNECTION_TIMEOUT_MS = 5_000
+
+export function createOrganizationAdmission(modeValue: string, postgres: PostgresRouter): OrganizationAdmission {
+    const mode = parseDeactivatedOrganizationsMode(modeValue)
+    const lookupPostgres =
+        mode === 'shadow' ? postgres.withConnectionTimeout(SHADOW_LOOKUP_CONNECTION_TIMEOUT_MS) : postgres
+    return new OrganizationAdmission(mode, new TeamManager(lookupPostgres))
 }
 
 export class OrganizationAdmission {
