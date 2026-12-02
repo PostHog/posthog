@@ -18,6 +18,7 @@ CASES = json.loads((Path(__file__).parents[3] / "common" / "log-scrubbing" / "ca
 TEXT_CASES = [
     *CASES["text"],
     ["Authorization: Api-Key fake0token0value0x1 status=503", "Authorization: [REDACTED] status=503"],
+    ["Proxy-Authorization: Api-Key fake0token0value0x1 status=503", "Proxy-Authorization: [REDACTED] status=503"],
 ]
 
 
@@ -95,6 +96,16 @@ class TestScrubLogEvent(SimpleTestCase):
                 {"proxy-authorization": REDACTED, "accept": "text/plain"},
             ),
             ("bytes_key", {b"Authorization": b"Basic ZmFrZTpmYWtl"}, {"b'Authorization'": REDACTED}),
+            (
+                "values_that_hold_no_credential",
+                {"query": {"token": "phc_fakePublicKey123"}, "has_state_token": True, "secret": None},
+                {"query": {"token": "phc_fakePublicKey123"}, "has_state_token": True, "secret": None},
+            ),
+            (
+                "credential_values_near_them",
+                {"token": "phc_fake public", "api_key": "phx_fakeSecret123", "password": 0},
+                {"token": REDACTED, "api_key": REDACTED, "password": REDACTED},
+            ),
             (
                 "tuple_key",
                 ChainMap({("team", 2): "https://user:pw@example.com/a"}),

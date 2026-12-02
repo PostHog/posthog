@@ -40,6 +40,8 @@ CREDENTIAL_NAMES = frozenset(
 CREDENTIAL_NAME_SUFFIX = re.compile(r"[_.-](?:secret|token|password|passwd|signature|credential|api[_-]?key)\Z")
 
 _MAX_DEPTH = 6
+_SCHEMED_NAMES = frozenset({"authorization", "proxy-authorization"})
+_PUBLIC_PROJECT_TOKEN = re.compile(r"phc_[A-Za-z0-9]+")
 _VALUE = r"[^\s&#\"'<>\\,;]+"
 _QUOTE = r"\s*+(?:\\?[\"']\s*+)?+"
 _PARAM_START = r"(?:(?<=[?&#;])|(?<=%3[Ff])|(?<=%2[36]))"
@@ -96,7 +98,7 @@ def _redact_assignments(text: str) -> str:
         name = unquote(match["name"]).lower()
         if not is_credential_name(name) or (value := _CREDENTIAL_VALUE.match(text, position)) is None:
             continue
-        authorization = name == "authorization"
+        authorization = name in _SCHEMED_NAMES
         scheme = value["scheme"] or ""
         parts.append((scheme if authorization else "") + REDACTED)
         custom_scheme = authorization and not scheme and value[0] != REDACTED
@@ -122,13 +124,19 @@ def _redact_bearer(match: re.Match[str]) -> str:
 def _walk(key: object, value: object, depth: int) -> object:
     name = key.decode(errors="replace") if isinstance(key, bytes) else key
     if isinstance(name, str) and is_credential_name(name):
-        return REDACTED
+        return value if _cannot_hold_credential(value) else REDACTED
     if depth > _MAX_DEPTH:
         return REDACTED
     try:
         return _walk_value(value, depth)
     except Exception:
         return REDACTED
+
+
+def _cannot_hold_credential(value: object) -> bool:
+    if isinstance(value, str):
+        return _PUBLIC_PROJECT_TOKEN.fullmatch(value) is not None
+    return value is None or isinstance(value, bool)
 
 
 def _walk_value(value: object, depth: int) -> object:
