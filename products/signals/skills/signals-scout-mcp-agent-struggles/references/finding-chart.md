@@ -19,7 +19,7 @@ WHERE event = '$scout_structured_output'
     AND properties.skill_name = 'signals-scout-mcp-agent-struggles'
     AND properties.output_struggle_metrics_version = '1'
     AND properties.output_struggle_record_kind = 'finding'
-    AND properties.output_struggle_finding_key = '<goal key>'
+    AND properties.output_struggle_finding_key = '<finding key>'
     AND timestamp >= now() - INTERVAL 90 DAY
 GROUP BY day
 ORDER BY day

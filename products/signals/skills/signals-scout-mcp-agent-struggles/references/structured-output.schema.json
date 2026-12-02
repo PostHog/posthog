@@ -13,6 +13,7 @@
                 "struggle_record_kind",
                 "struggle_metrics_version",
                 "struggle_stratum",
+                "struggle_bucket",
                 "struggle_goal_key",
                 "struggle_goal",
                 "struggle_outcome",
@@ -31,8 +32,13 @@
                     "description": "Rubric version. Charts and the finding query filter on it."
                 },
                 "struggle_stratum": {
-                    "enum": ["uniform", "flagged"],
-                    "description": "The sample stratum the conversation came from. Only `uniform` enters a rate."
+                    "enum": ["bucket", "global"],
+                    "description": "The `stratum` column of the sample query. `bucket` verdicts enter their bucket's rates; `global` verdicts enter only the baseline."
+                },
+                "struggle_bucket": {
+                    "type": "string",
+                    "maxLength": 100,
+                    "description": "The `bucket` column of the sample query, copied as is."
                 },
                 "struggle_goal_key": {
                     "type": "string",
@@ -93,7 +99,7 @@
                 "struggle_rate_pct",
                 "struggle_unclear_pct",
                 "struggle_population",
-                "struggle_flagged_population",
+                "struggle_buckets_sampled",
                 "struggle_intent_coverage_pct",
                 "struggle_goal_groups",
                 "struggle_live_findings"
@@ -105,17 +111,17 @@
                     "type": "integer",
                     "minimum": 1,
                     "maximum": 30,
-                    "description": "Days of uniform verdicts the rate covers."
+                    "description": "Days of global verdicts the rate covers."
                 },
                 "struggle_judged": {
                     "type": "integer",
                     "minimum": 0,
-                    "description": "Uniform verdicts with outcome achieved, partial or failed."
+                    "description": "Global verdicts with outcome achieved, partial or failed."
                 },
                 "struggle_struggled": {
                     "type": "integer",
                     "minimum": 0,
-                    "description": "Uniform verdicts with outcome partial or failed."
+                    "description": "Global verdicts with outcome partial or failed."
                 },
                 "struggle_rate_pct": {
                     "type": ["number", "null"],
@@ -127,17 +133,17 @@
                     "type": ["number", "null"],
                     "minimum": 0,
                     "maximum": 100,
-                    "description": "Unclear verdicts over all uniform verdicts."
+                    "description": "Unclear verdicts over all global verdicts."
                 },
                 "struggle_population": {
                     "type": "integer",
                     "minimum": 0,
-                    "description": "Eligible conversations in the day this run sampled."
+                    "description": "Eligible conversations in the window this run sampled."
                 },
-                "struggle_flagged_population": {
+                "struggle_buckets_sampled": {
                     "type": "integer",
                     "minimum": 0,
-                    "description": "Of those, conversations a code proxy flagged."
+                    "description": "Buckets this run sampled."
                 },
                 "struggle_intent_coverage_pct": {
                     "type": "number",
@@ -148,7 +154,7 @@
                 "struggle_goal_groups": {
                     "type": "integer",
                     "minimum": 0,
-                    "description": "Distinct goal keys among the window's uniform verdicts."
+                    "description": "Rows query 4 returned: goals within buckets."
                 },
                 "struggle_live_findings": {
                     "type": "integer",
@@ -159,7 +165,7 @@
         },
         {
             "title": "finding",
-            "description": "One record per live finding: a goal group that clears the bar this run, or one with a report pointer in memory. Subject is `finding:<goal key>`.",
+            "description": "One record per live finding: a goal within a bucket that clears the bar this run, or one with a report pointer in memory. Subject is `finding:<finding key>`.",
             "type": "object",
             "additionalProperties": false,
             "required": [
@@ -180,14 +186,14 @@
                 "struggle_metrics_version": { "const": "1", "description": "Rubric version." },
                 "struggle_finding_key": {
                     "type": "string",
-                    "maxLength": 60,
-                    "description": "The goal key. Stable for the life of the finding."
+                    "maxLength": 161,
+                    "description": "`<bucket>/<goal key>`, the `finding_key` column of query 4. Stable for the life of the finding."
                 },
                 "struggle_rate_pct": {
                     "type": ["number", "null"],
                     "minimum": 0,
                     "maximum": 100,
-                    "description": "The group's struggle rate from query 4. Null when the window judged none of its conversations."
+                    "description": "The finding's struggle rate from query 4. Null when the window judged none of its conversations."
                 },
                 "struggle_wilson_low_pct": {
                     "type": ["number", "null"],
@@ -207,7 +213,7 @@
                     "maximum": 100,
                     "description": "The project baseline struggle rate the bound was compared with."
                 },
-                "struggle_judged": { "type": "integer", "minimum": 0, "description": "Judged uniform conversations." },
+                "struggle_judged": { "type": "integer", "minimum": 0, "description": "Judged bucket conversations." },
                 "struggle_users": {
                     "type": "integer",
                     "minimum": 0,
