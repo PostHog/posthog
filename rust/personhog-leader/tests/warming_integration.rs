@@ -799,6 +799,42 @@ async fn a_new_partition_is_confirmed_without_waiting_for_the_next_end_check() {
 }
 
 #[tokio::test]
+async fn a_slow_broker_does_not_make_another_brokers_partition_stale() {
+    let cluster = MockCluster::new(2).expect("two mock brokers");
+    cluster
+        .create_topic(CHANGELOG_TOPIC, 2, 1)
+        .expect("create the topic");
+    cluster
+        .partition_leader(CHANGELOG_TOPIC, 0, Some(1))
+        .expect("lead partition 0 from broker 1");
+    cluster
+        .partition_leader(CHANGELOG_TOPIC, 1, Some(2))
+        .expect("lead partition 1 from broker 2");
+    let stale_after_a_second = FollowConfig {
+        staleness_threshold: Duration::from_secs(1),
+        ..FOLLOW
+    };
+    let f = following("slow-broker", &cluster, stale_after_a_second);
+    f.follower.follow(0, &f.config).await.expect("follow 0");
+    f.follower.follow(1, &f.config).await.expect("follow 1");
+
+    cluster
+        .broker_round_trip_time(2, Duration::from_secs(3))
+        .expect("slow broker 2 down");
+    eventually("the slow broker's partition to go stale", || {
+        !f.follower.is_current(1)
+    })
+    .await;
+
+    // Each partition is asked about on its own, so partition 0 goes on being confirmed.
+    let watched = Instant::now();
+    while watched.elapsed() < Duration::from_secs(2) {
+        assert!(f.follower.is_current(0));
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[tokio::test]
 async fn releasing_a_partition_leaves_the_others_followed_and_it_can_be_followed_again() {
     let (cluster, producer) = create_mock_kafka().await;
     let f = following("release", &cluster, FOLLOW);

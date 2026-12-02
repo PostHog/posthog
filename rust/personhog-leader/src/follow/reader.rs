@@ -14,7 +14,6 @@ use rdkafka::consumer::{Consumer, StreamConsumer};
 use rdkafka::error::KafkaError;
 use rdkafka::message::{BorrowedMessage, Message};
 use rdkafka::{Offset, TopicPartitionList};
-use tokio::sync::Notify;
 use tokio::task::AbortHandle;
 
 use super::freshness::Freshness;
@@ -36,6 +35,9 @@ pub(super) struct Route {
     /// after the release has cleared it.
     pub released: Mutex<bool>,
     stopped: AtomicBool,
+    /// Whether an end check of this route is in flight, so a leader that does not answer
+    /// is asked once and not again every interval.
+    checking: AtomicBool,
     offsets_behind: Gauge,
     confirmed_age_ms: Gauge,
     stops: Counter,
@@ -56,6 +58,7 @@ impl Route {
             freshness: Mutex::new(freshness),
             released: Mutex::new(false),
             stopped: AtomicBool::new(false),
+            checking: AtomicBool::new(false),
             offsets_behind: gauge!(
                 "personhog_follower_offsets_behind",
                 "partition" => Arc::clone(&label)
@@ -89,8 +92,9 @@ impl Route {
     /// Whether this call stopped the route. Its last lag readings would go on looking
     /// healthy, so they go back to zero as on a release.
     fn mark_stopped(&self) -> bool {
-        let _reporting = lock(&self.released);
-        if self.stopped.swap(true, Ordering::Relaxed) {
+        let released = lock(&self.released);
+        // A released route is gone already, and its lag series may be a later route's now.
+        if *released || self.stopped.swap(true, Ordering::Relaxed) {
             return false;
         }
         self.reset_lag();
@@ -158,9 +162,6 @@ struct Shared {
     consumer: StreamConsumer,
     /// Held across every change to the consumer's assignment, so the two never disagree.
     routes: Mutex<Routes>,
-    /// Wakes the end check for a route that was just added, which is not built until it
-    /// has been confirmed once.
-    added: Notify,
     failed: AtomicBool,
     cache: Arc<PartitionedCache>,
     cfg: FollowConfig,
@@ -210,7 +211,6 @@ impl Reader {
         let shared = Arc::new(Shared {
             consumer,
             routes: Mutex::new(HashMap::new()),
-            added: Notify::new(),
             failed: AtomicBool::new(false),
             cache,
             cfg,
@@ -247,8 +247,11 @@ impl Reader {
         routes
             .entry(Arc::clone(&route.topic))
             .or_default()
-            .insert(route.assigned, route);
-        self.shared.added.notify_one();
+            .insert(route.assigned, Arc::clone(&route));
+        drop(routes);
+        // A route is not built until it has been confirmed once, so it does not wait for
+        // the interval.
+        check_end(&self.shared, route);
         Ok(())
     }
 
@@ -343,40 +346,6 @@ impl Shared {
         }
         Ok(())
     }
-
-    /// One past the last record a reader can see in each route's partition. The client
-    /// reads committed transactions only, so this is the last stable offset.
-    async fn ends(
-        self: &Arc<Self>,
-        routes: &[Arc<Route>],
-    ) -> CoordResult<HashMap<(Arc<str>, i32), i64>> {
-        let mut asked = TopicPartitionList::new();
-        for route in routes {
-            asked
-                .add_partition_offset(&route.topic, route.assigned, Offset::End)
-                .map_err(|e| CoordError::invalid_state(format!("end check list: {e}")))?;
-        }
-        let shared = Arc::clone(self);
-        let answered = tokio::task::spawn_blocking(move || {
-            shared
-                .consumer
-                .offsets_for_times(asked, shared.end_check_timeout)
-        })
-        .await
-        .map_err(|e| CoordError::invalid_state(format!("end check join: {e}")))?
-        .map_err(|e| CoordError::invalid_state(format!("end check: {e}")))?;
-        let mut ends = HashMap::new();
-        for route in routes {
-            let end = answered
-                .find_partition(&route.topic, route.assigned)
-                .filter(|element| element.error().is_ok())
-                .map(|element| element.offset());
-            if let Some(Offset::Offset(end)) = end {
-                ends.insert((Arc::clone(&route.topic), route.assigned), end);
-            }
-        }
-        Ok(ends)
-    }
 }
 
 async fn read(shared: Arc<Shared>) {
@@ -432,51 +401,76 @@ async fn read(shared: Arc<Shared>) {
 async fn confirm(shared: Arc<Shared>) {
     let _stop = StopOnExit(Arc::clone(&shared));
     let mut tick = tokio::time::interval(shared.cfg.end_check_interval);
-    // After a slow check the missed ones are skipped, not fired in a burst.
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
-        tokio::select! {
-            _ = tick.tick() => {}
-            () = shared.added.notified() => {}
-        }
+        tick.tick().await;
         if shared.failed.load(Ordering::Relaxed) {
             return;
         }
-        let mut routes = shared.snapshot();
         let now = Instant::now();
-        routes.retain(|route| {
+        for route in shared.snapshot() {
             // The stall rule of a bounded read, for a reader with no fixed end.
-            let stalled = lock(&route.freshness).stalled(now, shared.stall);
-            if stalled {
-                shared.stop(route, "the reader stalled short of the log's end");
+            if lock(&route.freshness).stalled(now, shared.stall) {
+                shared.stop(&route, "the reader stalled short of the log's end");
+                continue;
             }
-            !stalled
-        });
-        if routes.is_empty() {
-            continue;
-        }
-        let asked_at = Instant::now();
-        let ends = shared.ends(&routes).await;
-        if let Err(e) = &ends {
-            tracing::warn!(error = %e, "changelog end check failed");
-        }
-        let ends = ends.unwrap_or_default();
-        for route in &routes {
-            let end = ends.get(&(Arc::clone(&route.topic), route.assigned));
-            let (behind, confirmed_age) = {
-                let mut freshness = lock(&route.freshness);
-                let behind = end.map(|end| {
-                    freshness.observe_end(asked_at, *end);
-                    freshness.behind(*end)
-                });
-                (behind, freshness.confirmed_age(Instant::now()))
-            };
-            if behind.is_none() {
-                route.end_checks_failed.increment(1);
-            }
-            route.report_lag(behind, confirmed_age);
+            check_end(&shared, route);
         }
     }
+}
+
+/// Clears the route's in-flight mark when its end check is over, however it ends.
+struct Checking(Arc<Route>);
+
+impl Drop for Checking {
+    fn drop(&mut self) {
+        self.0.checking.store(false, Ordering::Relaxed);
+    }
+}
+
+/// Ask where the route's partition ends and confirm the route against it. Each partition
+/// is asked on its own, so a leader that is slow or missing delays only its own partitions.
+/// The client reads committed transactions only, so the end is the last stable offset.
+fn check_end(shared: &Arc<Shared>, route: Arc<Route>) {
+    if route.checking.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    let shared = Arc::clone(shared);
+    let checking = Checking(route);
+    tokio::spawn(async move {
+        let route = &checking.0;
+        let asked_at = Instant::now();
+        let asked = {
+            let (shared, route) = (Arc::clone(&shared), Arc::clone(route));
+            tokio::task::spawn_blocking(move || {
+                shared.consumer.fetch_watermarks(
+                    &route.topic,
+                    route.assigned,
+                    shared.end_check_timeout,
+                )
+            })
+        };
+        let end = match asked.await {
+            Ok(Ok((_, end))) => Some(end),
+            Ok(Err(e)) => {
+                tracing::warn!(partition = route.partition, error = %e, "changelog end check failed");
+                None
+            }
+            Err(_) => None,
+        };
+        let (behind, confirmed_age) = {
+            let mut freshness = lock(&route.freshness);
+            let behind = end.map(|end| {
+                freshness.observe_end(asked_at, end);
+                freshness.behind(end)
+            });
+            (behind, freshness.confirmed_age(Instant::now()))
+        };
+        if behind.is_none() {
+            route.end_checks_failed.increment(1);
+        }
+        route.report_lag(behind, confirmed_age);
+    });
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -531,6 +525,17 @@ mod tests {
         route.take(&cache, 0, Some(&record(3))).expect("a record");
 
         assert_eq!(held_version(&cache), None);
+    }
+
+    #[test]
+    fn a_released_route_is_not_stopped() {
+        let route = Route::new(0, 0, Arc::from("topic"), 0);
+
+        *lock(&route.released) = true;
+        let stopped_now = route.mark_stopped();
+
+        assert!(!stopped_now);
+        assert!(!route.stopped());
     }
 
     #[test]
