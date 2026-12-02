@@ -26,6 +26,8 @@ export type FilterBarProps = {
     canChangeLocked?: boolean
     /** Opens where locks are changed. Left out, the bar has no lock button. */
     onLockClick?: () => void
+    /** Makes the saved controls explicit when another group offers temporary filters. */
+    addLabel?: string
 }
 
 /**
@@ -43,6 +45,7 @@ export function FilterBar({
     onPlace,
     canChangeLocked,
     onLockClick,
+    addLabel,
 }: FilterBarProps): JSX.Element | null {
     const [open, setOpen] = useState(false)
     const [variablesOpen, setVariablesOpen] = useState(false)
@@ -122,6 +125,7 @@ export function FilterBar({
     )
     const addMenu = (
         <AddFilterMenu
+            label={onAdd ? addLabel : addLabel && 'Choose dashboard filter'}
             filters={filters}
             kinds={kinds}
             onAdd={

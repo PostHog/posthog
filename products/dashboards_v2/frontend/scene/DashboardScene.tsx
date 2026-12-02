@@ -28,6 +28,7 @@ import { savedDashboardLogic } from '../dashboard/saved/savedDashboardLogic'
 import { SaveStatus } from '../dashboard/saved/SaveStatus'
 import { analyticsFilterKinds } from '../filters/analytics/analyticsFilterKinds'
 import { BREAKDOWN_FILTER_TYPE } from '../filters/breakdown/breakdownFilterSpec'
+import { PROPERTY_FILTER_TYPE } from '../filters/property/propertyFilterSpec'
 import type { FiltersController } from '../filters/useFiltersController'
 import { runSampleQuery } from '../fixtures/runSampleQuery'
 import { ImportDashboardDialog } from '../import/ImportDashboardDialog'
@@ -44,6 +45,8 @@ import {
     dashboardSceneLogic,
 } from './dashboardSceneLogic'
 import { DashboardSceneMenuBar } from './DashboardSceneMenuBar'
+
+const VIEW_FILTER_TYPES = [PROPERTY_FILTER_TYPE]
 
 // TODO(2026-11-27): Remove with the kitchen sink fixture. It shows a host coloring a tile from the chart's data.
 const kitchenSinkBackgroundColor: ChartBackgroundColor = ({ panel, frames }) => {
@@ -250,6 +253,7 @@ function DashboardV2(): JSX.Element {
                 dashboardActions={dashboardActions}
                 refresh={{}}
                 filters={filters}
+                viewFilterTypes={VIEW_FILTER_TYPES}
                 header={<DashboardHeader dashboard={dashboard} />}
             />
             <SaveConflictDialog />

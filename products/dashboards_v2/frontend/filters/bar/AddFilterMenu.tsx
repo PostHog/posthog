@@ -37,9 +37,11 @@ export function AddFilterMenu({
     kinds,
     onAdd,
     suggested,
+    label = 'Filter',
 }: {
     filters: SavedFilter[]
     kinds: FilterDefinition[]
+    label?: string
     /** Adds a new filter to the dashboard. Left out, the menu only offers the dashboard's own filters. */
     onAdd?: (filter: Omit<SavedFilter, 'id'>) => void
     /** The dashboard's filters with no value yet, which the menu offers before any new one. */
@@ -63,7 +65,7 @@ export function AddFilterMenu({
                     render={<Button ref={triggerRef} size="sm" variant="outline" data-attr="dashboard-v2-add-filter" />}
                 >
                     <IconPlus />
-                    Filter
+                    {label}
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="start">
                     {offered.length > 0 && (
