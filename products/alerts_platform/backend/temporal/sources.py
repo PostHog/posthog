@@ -46,17 +46,20 @@ class SourceBinding:
         if not dt.timedelta(0) <= self.start_spread < dt.timedelta(minutes=1):
             raise ValueError("A source's start spread must be at least 0 and under one minute")
 
-    def start_offset_seconds(self, source: SourceKind, team_id: int) -> float:
-        """How long after dispatch a team's evaluation starts, at least 0 and under `start_spread`.
+    def start_offset_seconds(self, source: SourceKind, team_id: int, chunk: int = 0) -> float:
+        """How long after dispatch a key's evaluation starts, at least 0 and under `start_spread`.
 
-        Fixed per team, so a team's batches stay one minute apart and never overlap more than they
-        would without a spread. A CRC rather than `hash()`, because `hash()` of a string is salted
-        per process and the dispatcher's replays have to agree on the value.
+        Fixed per team and chunk, so a team's batches stay one minute apart and never overlap more
+        than they would without a spread, while one team's chunks spread across the window. A CRC
+        rather than `hash()`, because `hash()` of a string is salted per process and the
+        dispatcher's replays have to agree on the value.
         """
         window_ms = int(self.start_spread.total_seconds() * 1000)
         if window_ms == 0:
             return 0.0
-        return zlib.crc32(f"{source.value}:{team_id}".encode()) % window_ms / 1000
+        # Chunk 0 hashes what an unchunked key always hashed, so its offset does not move.
+        name = f"{source.value}:{team_id}" if chunk == 0 else f"{source.value}:{team_id}:{chunk}"
+        return zlib.crc32(name.encode()) % window_ms / 1000
 
 
 SOURCE_BINDINGS: dict[SourceKind, SourceBinding] = {

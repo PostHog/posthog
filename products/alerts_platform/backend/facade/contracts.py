@@ -54,6 +54,10 @@ class AlertBatchKey:
 
     team_id: int
     slot: str
+    # The count travels with the key because a batch cannot recount it: a chunk that finished first
+    # has already moved its checks out of the slot, so a recount assigns the rest differently.
+    chunk: int = 0
+    chunks: int = 1
 
 
 @frozen
