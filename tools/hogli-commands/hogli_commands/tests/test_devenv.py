@@ -971,7 +971,7 @@ class TestMprocsGeneratorRegression:
 
         gated = {name for name, proc in procs.items() if "bin/wait-for-docker" in proc["shell"]}
         assert expected_gated <= gated
-        assert {name for name, proc in procs.items() if proc.get("depends_on") == ["docker-compose"]} == gated
+        assert {name for name, proc in procs.items() if "docker-compose" in proc.get("depends_on", [])} == gated
 
     def test_docker_gate_keeps_a_declared_dependency(self) -> None:
         registry = create_test_registry()
