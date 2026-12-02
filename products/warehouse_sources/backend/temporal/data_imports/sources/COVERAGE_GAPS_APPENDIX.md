@@ -3086,10 +3086,10 @@ Note: Vendor's own swagger.json in the chatwoot/chatwoot repo, 90 paths. Coverag
 
 Re-audited 2026-11-19 against: <https://raw.githubusercontent.com/chatwoot/chatwoot/develop/swagger/swagger.json>
 
-- [ ] `Campaigns (GET /api/v1/accounts/{account_id}/campaigns)` — outbound and ongoing message campaigns with inbox and status (medium)
-- [ ] `Canned responses (GET /api/v1/accounts/{account_id}/canned_responses)` — saved reply templates agents use (low)
-- [ ] `Automation rules (GET /api/v1/accounts/{account_id}/automation_rules)` — rules that auto-label, assign or reply, useful to explain conversation changes (low)
-- [ ] `Agent bots (GET /api/v1/accounts/{account_id}/agent_bots)` — bots that handle inbox conversations (low)
+- [x] `Campaigns (GET /api/v1/accounts/{account_id}/campaigns)` — outbound and ongoing message campaigns with inbox and status (medium). Added as `campaigns`, full refresh
+- [x] `Canned responses (GET /api/v1/accounts/{account_id}/canned_responses)` — saved reply templates agents use (low). Added as `canned_responses`, full refresh
+- [x] `Automation rules (GET /api/v1/accounts/{account_id}/automation_rules)` — rules that auto-label, assign or reply, useful to explain conversation changes (low). Added as `automation_rules`, full refresh
+- [x] `Agent bots (GET /api/v1/accounts/{account_id}/agent_bots)` — bots that handle inbox conversations (low). Added as `agent_bots`, full refresh
 - [ ] `Help center portals (GET /api/v1/accounts/{account_id}/portals)` — knowledge base portals for the account (low)
 
 Note (2026-11-19): Diffed the 70-route swagger.json against the current tables and earlier appendix. Account reports under /api/v2 were already skipped. Custom filters, webhooks and integrations apps were excluded as config. Portals list only the portals, the swagger has no article list route.
@@ -3153,13 +3153,15 @@ Diffed against: <https://api-reference.checkout.com/v1/swagger.yaml>
 - [x] `GET /financial-actions` — the settlement ledger: captures, refunds, chargebacks and fees per payment; reconciliation is impossible without it (high)
 - [x] `GET /payments/{id}/actions` — per-payment action history (authorize, capture, void, refund) with response codes - the transition history behind decline analysis (high)
 - [x] `GET /reports and GET /reports/{id}/files/{fileId}` — the settlement and payments report files Checkout.com itself points finance teams at for reconciliation (high)
-- [ ] `GET /balances/{id}` — per-currency-account balances for an entity, needed for payout and float reporting (medium)
-- [ ] `GET /issuing/transactions` — card issuing transaction fact table for anyone using Issuing (medium)
-- [ ] `GET /disputes/{dispute_id}/evidence (and /evidence/submitted, /schemefiles)` — evidence submitted per dispute; win-rate analysis needs it alongside the disputes already synced (medium)
-- [ ] `GET /accounts/entities/{id}/payment-instruments and /accounts/entities/{entityId}/members` — platform sub-entity payout instruments and members, the dimension tables for marketplace reporting (low)
+- [ ] `GET /balances/{id}` — per-currency-account balances for an entity, needed for payout and float reporting (medium) Skipped: needs an entity ID that no Checkout.com endpoint lists and the source does not collect.
+- [x] `GET /issuing/transactions` — card issuing transaction fact table for anyone using Issuing (medium)
+- [x] `GET /disputes/{dispute_id}/evidence (and /evidence/submitted, /schemefiles)` — evidence submitted per dispute; win-rate analysis needs it alongside the disputes already synced (medium)
+- [ ] `GET /accounts/entities/{id}/payment-instruments and /accounts/entities/{entityId}/members` — platform sub-entity payout instruments and members, the dimension tables for marketplace reporting (low) Skipped: needs sub-entity IDs that no Checkout.com endpoint lists and the source does not collect.
 - [ ] `GET /forex/rates` — indicative FX rates for normalizing multi-currency volume (requires processing_channel_id and currency pairs) (low)
 
 Note: Official OpenAPI 3.0.1 (2.8 MB, 173 paths) is served at api-reference.checkout.com/v1/swagger.yaml. `POST /payments/search` is the only server-side payments listing (`GET /payments` looks up by reference only) and takes no page cursor, so `payments` walks the time range and splits any window that fills a page. `GET /financial-actions` is not a bulk listing either — it requires a `payment_id` or a single `action_id` — so `financial_actions` fans out per payment over those same windows, as `payment_actions`, `customers` and `instruments` already do. `GET /reports` plus `GET /reports/{id}/files/{fileId}` back the `reports` table and one parsed table per report type the account generates, which is where the bulk settlement and payments files land.
+
+Note (2026-12-01): Built `issuing_transactions` (incremental on `created_on`; the listing caps `skip` at 500, so a full range continues in a new `to`-bounded range), and `dispute_evidence` and `dispute_scheme_files` (fan-out over the disputes listing, incremental on the dispute's `last_update`). `/evidence/submitted` was left out: it returns only the ID of one generated PDF per dispute, and the evidence table already holds the file IDs. Balances and the sub-entity routes need entity IDs that the API does not list, so they are skipped.
 
 ## Chess.com — gaps
 
@@ -10058,11 +10060,11 @@ Diffed against: <https://raw.githubusercontent.com/modal-labs/modal-client/main/
 
 - [x] `Apps and Functions (SDK RPC AppList; SDK RPC AppGetInfo)` — resolve function IDs in billing reports to application names, owners, and deployment state (high)
 - [x] `Workspace billing summary (SDK RPC WorkspaceBillingSummary, Workspace.billing.summary)` — reconcile metered cost with invoiced cost, credits, and other adjustments (high)
-- [ ] `Function statistics (SDK RPC FunctionGetTimeRangeStats, Function.stats)` — measure successful calls, failures, timeouts, latency, and resource utilization, which billing costs cannot show (high)
+- [x] `Function statistics (SDK RPC FunctionGetTimeRangeStats, Function.stats)` — measure successful calls, failures, timeouts, latency, and resource utilization, which billing costs cannot show (high)
 - [x] `Sandboxes (SDK RPC SandboxList/SandboxListV2, Sandbox.list)` — resolve sandbox IDs in billing reports and compare sandbox populations across applications (high)
 - [x] `App deployment history (SDK RPC AppDeploymentHistory)` — connect deployment revisions with cost changes, failed calls, and incident periods (medium)
 - [x] `Workspace members (SDK RPC WorkspaceMembersList, Workspace.members.list)` — join application creators with workspace member identities for ownership and adoption reports (medium)
-- [ ] `App logs (SDK RPC AppFetchLogs, App.logs.fetch)` — analyze execution errors and runtime activity by function, container, and time (medium)
+- [x] `App logs (SDK RPC AppFetchLogs, App.logs.fetch)` — analyze execution errors and runtime activity by function, container, and time (medium)
 
 Note: Compared the official SDK protobuf service and its documented read methods. Both current tables call Workspace.billing.report at different time resolutions. App and sandbox collections resolve billing object IDs; statistics, history, and logs need requests for each object. Billing summaries include credits and adjustments, and billing access requires an eligible plan.
 
@@ -10734,14 +10736,14 @@ Note: Onfleet has no bulk list endpoints for recipients or destinations (only ge
 
 ## Open-Meteo — gaps
 
-Today (6): `air_quality_hourly`, `weather_archive_daily`, `weather_archive_hourly`, `weather_current`, `weather_forecast_daily`, `weather_forecast_hourly`
+Today (10): `air_quality_hourly`, `ensemble_hourly`, `historical_forecast_hourly`, `marine_hourly`, `previous_runs_hourly`, `weather_archive_daily`, `weather_archive_hourly`, `weather_current`, `weather_forecast_daily`, `weather_forecast_hourly`
 
 Diffed against: <https://open-meteo.com/en/docs>
 
-- [ ] `Historical Forecast API (GET https://historical-forecast-api.open-meteo.com/v1/forecast)` — compare past forecasts with observed weather for forecast accuracy analysis (medium)
-- [ ] `Ensemble Weather API (GET /v1/ensemble)` — quantify forecast uncertainty from individual ensemble members (medium)
-- [ ] `Previous Runs API (GET https://previous-runs-api.open-meteo.com/v1/forecast)` — measure forecast accuracy at fixed lead times across historical periods (medium)
-- [ ] `Marine Weather API (GET /v1/marine)` — analyze waves, currents, and sea conditions for shipping and coastal operations (medium)
+- [x] `Historical Forecast API (GET https://historical-forecast-api.open-meteo.com/v1/forecast)` — compare past forecasts with observed weather for forecast accuracy analysis (medium). Added as `historical_forecast_hourly`
+- [x] `Ensemble Weather API (GET /v1/ensemble)` — quantify forecast uncertainty from individual ensemble members (medium). Added as `ensemble_hourly` (NOAA GEFS, control run and 30 members)
+- [x] `Previous Runs API (GET https://previous-runs-api.open-meteo.com/v1/forecast)` — measure forecast accuracy at fixed lead times across historical periods (medium). Added as `previous_runs_hourly`
+- [x] `Marine Weather API (GET /v1/marine)` — analyze waves, currents, and sea conditions for shipping and coastal operations (medium). Added as `marine_hourly`
 - [ ] `Flood API (GET /v1/flood)` — track river discharge and flood risk alongside rainfall (medium)
 - [ ] `Climate API (GET /v1/climate)` — compare climate projections across models for long-term planning (medium)
 - [ ] `Seasonal Forecast API (GET /v1/seasonal)` — analyze seasonal weather outlooks for demand and agricultural planning (low)
@@ -11790,8 +11792,8 @@ Diffed against: <https://api.planningcenteronline.com/people/v2/documentation>
 - [x] `Donation designations and refunds (GET /giving/v2/donations/{donation_id}/designations; GET /giving/v2/donations/{donation_id}/refund)` — split of each donation across funds and refund records; we sync donations and funds but not the link between them; fan-out per donation (medium)
 - [x] `Publishing episodes, series, channels and speakers (GET /publishing/v2/episodes; GET /publishing/v2/series; GET /publishing/v2/channels; GET /publishing/v2/speakers)` — the Publishing app is missing: sermon and media episodes with their series and speakers (medium)
 - [x] `Form submissions and fields (GET /people/v2/forms/{form_id}/form_submissions; GET /people/v2/forms/{form_id}/fields)` — we sync forms but not what people submitted; fan-out per form (medium)
-- [ ] `Check-in attendance types and labels (GET /check-ins/v2/events/{event_id}/attendance_types; GET /check-ins/v2/labels)` — lookups for how attendance is counted per event; attendance types fan out per event (low)
-- [ ] `Song arrangements and team positions (GET /services/v2/songs/{song_id}/arrangements; GET /services/v2/service_types/{service_type_id}/team_positions)` — song arrangement details and the position lookup for scheduled volunteers (low)
+- [x] `Check-in attendance types and labels (GET /check-ins/v2/events/{event_id}/attendance_types; GET /check-ins/v2/labels)` — lookups for how attendance is counted per event; attendance types fan out per event (low)
+- [x] `Song arrangements and team positions (GET /services/v2/songs/{song_id}/arrangements; GET /services/v2/service_types/{service_type_id}/team_positions)` — song arrangement details and the position lookup for scheduled volunteers (low)
 
 Note: Fetched the public JSON documentation at api.planningcenteronline.com/<app>/v2/documentation and each vertex page for the exact collection path, using the latest version of each app. We cover 42 tables across People, Giving, Groups, Check-ins, Services and Calendar, so the main gaps are two whole apps (Registrations, Publishing) and per-parent sub-resources that need one call per parent. Also unsynced but skipped: groups tags, rsvps and attendances, calendar resource requests and approval groups, check-in times and passes, and services blockouts, media and attachments. Excluded as config or low value: reports, people imports, mailchimp sync, messages, custom senders and merger records.
 
@@ -15677,10 +15679,10 @@ Diffed against: <https://fiscaldata.treasury.gov/page-data/sq/d/707360527.json>
 - [x] `Summary of Receipts, Outlays, and the Deficit/Surplus (GET /v1/accounting/mts/mts_table_1)` — measure the federal deficit and its revenue and spending components, which debt balances cannot reproduce (high)
 - [x] `Treasury Securities Auctions Data (GET /v1/accounting/od/auctions_query)` — analyze auction yields, demand, accepted bids, and government financing costs (high)
 - [x] `Interest Expense on the Public Debt Outstanding (GET /v2/accounting/od/interest_expense)` — measure actual debt servicing costs alongside outstanding debt and average interest rates (high)
-- [ ] `Detail of Treasury Securities Outstanding (GET /v1/debt/mspd/mspd_table_3)` — break down outstanding debt by security and maturity for financing and refinancing analysis (medium)
-- [ ] `Deposits and Withdrawals of Operating Cash (GET /v1/accounting/dts/deposits_withdrawals_operating_cash)` — track daily government cash receipts and payments by source (medium)
-- [ ] `Debt Subject to Limit (GET /v1/accounting/dts/debt_subject_to_limit)` — measure debt ceiling headroom using the statutory debt measure rather than total public debt (medium)
-- [ ] `U.S. Government Revenue Collections (GET /v2/revenue/rcm)` — analyze government receipts by agency and collection category (medium)
+- [x] `Detail of Treasury Securities Outstanding (GET /v1/debt/mspd/mspd_table_3)` — break down outstanding debt by security and maturity for financing and refinancing analysis (medium)
+- [x] `Deposits and Withdrawals of Operating Cash (GET /v1/accounting/dts/deposits_withdrawals_operating_cash)` — track daily government cash receipts and payments by source (medium)
+- [x] `Debt Subject to Limit (GET /v1/accounting/dts/debt_subject_to_limit)` — measure debt ceiling headroom using the statutory debt measure rather than total public debt (medium)
+- [x] `U.S. Government Revenue Collections (GET /v2/revenue/rcm)` — analyze government receipts by agency and collection category (medium)
 - [x] `Estimated Ownership of Treasury Securities (GET /v1/accounting/tb/ofs2_estimated_ownership_treasury_securities)` — compare holdings across investor classes to assess changes in demand for Treasury securities (medium)
 
 Note: Fetched the official API documentation, then followed its Gatsby query references to the dataset catalog JSON cited here. Parsed every table endpoint and compared it with the three source paths. These public collection GET endpoints need no credentials, but each new table needs its own key and date cursor. Specialized trust funds and duplicate summary tables were omitted in favor of fiscal flows, financing, and debt composition.

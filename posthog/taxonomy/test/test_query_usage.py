@@ -17,6 +17,7 @@ from posthog.clickhouse.query_tagging import Feature, Product, get_query_tags
 from posthog.errors import ClickHouseClusterMemoryLimitExceeded, ClickHouseQueryTimeOut
 from posthog.hogql_queries.utils.event_usage import EVENT_USAGE_APP_SOURCE, PROPERTY_USAGE_APP_SOURCE
 from posthog.models.app_metrics2.sql import TRUNCATE_APP_METRICS2_TABLE_SQL
+from posthog.taxonomy.property_examples import fetch_example_values
 from posthog.taxonomy.query_usage import (
     QueryUsageOrdering,
     TooManyDefinitionsToOrderByUsage,
@@ -170,10 +171,22 @@ class TestQueryUsageQueryTags(SimpleTestCase):
                 [[]],
                 Feature.PROPERTY_DEFINITION_SCENE,
             ),
+            (
+                "property_examples",
+                lambda team: fetch_example_values(team, ["plan"]),
+                [[]],
+                Feature.PROPERTY_DEFINITION_SCENE,
+                "posthog.taxonomy.property_examples.sync_execute",
+            ),
         ]
     )
     def test_every_read_carries_the_definition_page_tags(
-        self, _name: str, read: Callable[[Any], object], results: list[list[tuple]], feature: Feature
+        self,
+        _name: str,
+        read: Callable[[Any], object],
+        results: list[list[tuple]],
+        feature: Feature,
+        sync_execute_path: str = "posthog.taxonomy.query_usage.sync_execute",
     ) -> None:
         cache.clear()
         team = MagicMock(pk=1, timezone_info=ZoneInfo("UTC"))
@@ -185,7 +198,7 @@ class TestQueryUsageQueryTags(SimpleTestCase):
             sent_tags.append((tags.product, tags.feature, tags.team_id))
             return next(remaining_results)
 
-        with patch("posthog.taxonomy.query_usage.sync_execute", side_effect=run_query):
+        with patch(sync_execute_path, side_effect=run_query):
             read(team)
 
         assert sent_tags == [(Product.PRODUCT_ANALYTICS, feature, 1)] * len(results)

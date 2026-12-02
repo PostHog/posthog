@@ -10286,6 +10286,10 @@
                 {
                     "param": "overwrite",
                     "key": "overwrite"
+                },
+                {
+                    "param": "expected_draft_updated_at",
+                    "key": "expected_draft_updated_at"
                 }
             ],
             "injectBody": {},

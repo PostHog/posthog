@@ -3187,7 +3187,8 @@ const api = {
             teamId?: TeamType['id']
             type?: PropertyDefinitionType
             group_type_index?: number
-            include?: 'query_usage'
+            /** Comma-separated, such as `query_usage,example_values`. */
+            include?: string
             ordering?: string
         }): string {
             return new ApiRequest()
