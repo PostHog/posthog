@@ -1380,12 +1380,18 @@ _BUCKETING_FIELDS: dict[str, Callable[[Any], Any]] = {
     "bucketing_identifier": normalized_bucketing_identifier,
     "ensure_experience_continuity": normalized_experience_continuity,
 }
+_MATCHING_INPUT_FIELDS = ("deleted", "active", *_BUCKETING_FIELDS)
 
 _NON_MATCHING_FILTER_KEYS = frozenset({"groups", "payloads"})
 _LABEL_VARIANT_KEYS = frozenset({"name", "description"})
 
 
-def _changes_bucketing(instance: FeatureFlag, values: Mapping[str, Any]) -> bool:
+def _changes_matching_inputs(instance: FeatureFlag, values: Mapping[str, Any]) -> bool:
+    """Return whether writing `values` restores, enables, or rebuckets the flag, which changes who it matches."""
+    if instance.deleted and values.get("deleted") is False:
+        return True
+    if not instance.active and values.get("active") is True:
+        return True
     return any(
         field in values and normalize(values[field]) != normalize(getattr(instance, field))
         for field, normalize in _BUCKETING_FIELDS.items()
@@ -1397,9 +1403,7 @@ def _filters_matching_key(filters: Mapping[str, Any]) -> str:
 
     A null value counts as absent, because the evaluator reads an absent top-level key as null.
     """
-    matching = {
-        key: value for key, value in filters.items() if key not in _NON_MATCHING_FILTER_KEYS and value is not None
-    }
+    matching = _without_labels(filters, _NON_MATCHING_FILTER_KEYS)
     multivariate = matching.get("multivariate")
     if isinstance(multivariate, dict) and isinstance(multivariate.get("variants"), list):
         variants = [_without_labels(variant, _LABEL_VARIANT_KEYS) for variant in multivariate["variants"]]
@@ -1407,22 +1411,22 @@ def _filters_matching_key(filters: Mapping[str, Any]) -> str:
     return json.dumps(matching, sort_keys=True, default=str)
 
 
-def _distribute_condition_aggregation(filters: dict[str, Any]) -> None:
+def _distribute_condition_aggregation(filters: dict[str, Any]) -> list[dict[str, Any]]:
     """Give each condition group an explicit aggregation, then derive the flag-level aggregation from the groups.
 
     A group without `aggregation_group_type_index` takes the flag-level value, and None means person
     aggregation. The flag-level value becomes the aggregation that every group shares, or None when the
-    groups differ, because the evaluator reads each group's own aggregation.
+    groups differ, because the evaluator reads each group's own aggregation. Return the groups that are dicts.
     """
     well_formed_groups = [group for group in filters.get("groups") or [] if isinstance(group, dict)]
     flag_level_aggregation = filters.get("aggregation_group_type_index")
     for group in well_formed_groups:
-        if "aggregation_group_type_index" not in group:
-            group["aggregation_group_type_index"] = flag_level_aggregation
+        group["aggregation_group_type_index"] = flag_filters.condition_aggregation(group, flag_level_aggregation)
     group_aggregations = [group["aggregation_group_type_index"] for group in well_formed_groups]
     if group_aggregations:
         shared = all(aggregation == group_aggregations[0] for aggregation in group_aggregations)
         filters["aggregation_group_type_index"] = group_aggregations[0] if shared else None
+    return well_formed_groups
 
 
 def _load_condition_cohort_objects(values: Iterable[Any], project_id: int) -> dict[int, Cohort]:
@@ -1786,7 +1790,6 @@ class FeatureFlagSerializer(
 
     # :TRICKY: Needed for backwards compatibility
     filters = serializers.DictField(source="get_filters", required=False)
-    _checked_filter_references = False
     status = serializers.SerializerMethodField(
         help_text=(
             "Staleness classification: ACTIVE, STALE, ARCHIVED, DELETED or UNKNOWN. This is not the "
@@ -1946,17 +1949,18 @@ class FeatureFlagSerializer(
             attrs.get("deleted", self.instance.deleted) or attrs.get("archived", self.instance.archived)
         )
         restoring = self.instance.deleted and attrs.get("deleted") is False
-        rebucketing = _changes_bucketing(self.instance, attrs)
-        if not (enabling or returning or restoring or rebucketing):
+        reviving = enabling or returning or restoring
+        changes_matching = _changes_matching_inputs(self.instance, attrs)
+        if not (reviving or changes_matching):
             return
 
         try:
-            if (enabling or returning or restoring) and attrs.get("active", self.instance.active):
+            if reviving and attrs.get("active", self.instance.active):
                 self._validate_dependency_formats(self.instance.filters or {}, traverse=True)
             validate_stored_cohort_references(
                 self.instance,
                 self.context.get("request"),
-                require_view=enabling or restoring or rebucketing,
+                require_view=changes_matching,
                 allow_deleted=not (enabling or returning),
             )
         except serializers.ValidationError as exc:
@@ -2242,6 +2246,10 @@ class FeatureFlagSerializer(
                 code="unsupported_config_version",
             )
 
+    # A form-encoded request parses any `filters` value as empty, and _validate_filters_inner then returns
+    # without the cohort checks. _validate_stored_references runs those checks unless this flag is set.
+    _checked_filter_references = False
+
     @functools.cached_property
     def _v2_write(self) -> bool:
         """Whether this write takes the config version 2 path.
@@ -2525,8 +2533,6 @@ class FeatureFlagSerializer(
                 # update() restores ciphertext for this sentinel without encrypting it again.
                 stored["payloads"] = dict.fromkeys(stored["payloads"], REDACTED_PAYLOAD_VALUE)
             return stored
-        # A form-encoded request parses any `filters` value as empty and returns above without the
-        # cohort checks. _validate_stored_references runs those checks unless this flag is set.
         self._checked_filter_references = True
 
         # `filters` arrives as the raw request dict, so the structural tier runs once below,
@@ -2670,8 +2676,7 @@ class FeatureFlagSerializer(
         # a stored-violating flag in log-only mode must not slip a dependency cycle past them
         # or persist an unnormalized aggregation index. The dict filter keeps them tolerant of
         # the malformed groups the serde guard lets through.
-        well_formed_groups = [condition for condition in merged["groups"] if isinstance(condition, dict)]
-        _distribute_condition_aggregation(merged)
+        well_formed_groups = _distribute_condition_aggregation(merged)
 
         # Check Early Access Feature constraint: no condition set can use group
         # aggregation if the flag is linked to an Early Access Feature.
@@ -2799,17 +2804,9 @@ class FeatureFlagSerializer(
         except serializers.ValidationError:
             return empty
 
-    def _changes_serving(self) -> bool:
-        """Return whether the request restores, enables, or rebuckets the flag, which changes who it matches."""
-        instance = self.instance
-        if instance is None:
-            return False
-        if instance.deleted and self._requested("deleted") is False:
-            return True
-        if not instance.active and self._requested("active") is True:
-            return True
-        requested = {field: value for field in _BUCKETING_FIELDS if (value := self._requested(field)) is not empty}
-        return _changes_bucketing(instance, requested)
+    def _requests_matching_change(self) -> bool:
+        requested = {field: value for field in _MATCHING_INPUT_FIELDS if (value := self._requested(field)) is not empty}
+        return self.instance is not None and _changes_matching_inputs(self.instance, requested)
 
     def _keeps_stored_matching(self, merged: Mapping[str, Any], stored_filters: Mapping[str, Any]) -> bool:
         """Return whether `merged` matches the same people as the stored filters, with the same variants.
@@ -2829,18 +2826,21 @@ class FeatureFlagSerializer(
         }
         stored_forms: list[Mapping[str, Any]] = [stored_filters]
         for data in (
-            {key: value for key, value in stored_filters.items() if key != "payloads"},
+            flag_filters.without_payloads(stored_filters),
             {key: value for key, value in stored_filters.items() if key not in _NON_MATCHING_FILTER_KEYS},
         ):
             structural = FeatureFlagFiltersSerializer(data=copy.deepcopy(data), context=context)
             if structural.is_valid():
                 stored_forms.append(structural.validated_data)
-        # Every write distributes the aggregation the same way before this comparison.
-        for form in list(stored_forms):
-            distributed = copy.deepcopy(dict(form))
+        stored_keys = {_filters_matching_key(form) for form in stored_forms}
+        for form in stored_forms:
+            # Every write distributes the aggregation before this comparison. The group keys already resolve
+            # each group's aggregation, so only the top-level key needs the distributed form.
+            groups = [dict(group) for group in form.get("groups") or [] if isinstance(group, dict)]
+            distributed = {**form, "groups": groups}
             _distribute_condition_aggregation(distributed)
-            stored_forms.append(distributed)
-        if _filters_matching_key(merged) not in {_filters_matching_key(form) for form in stored_forms}:
+            stored_keys.add(_filters_matching_key(distributed))
+        if _filters_matching_key(merged) not in stored_keys:
             return False
 
         stored_group_keys: list[set[str]] = [set() for _ in stored_groups]
@@ -2873,7 +2873,7 @@ class FeatureFlagSerializer(
         require_view = not (
             cohorts_by_id.keys() - viewable_ids
             and self.instance is not None
-            and not self._changes_serving()
+            and not self._requests_matching_change()
             and self._keeps_stored_matching(merged, stored_filters)
         )
         return [

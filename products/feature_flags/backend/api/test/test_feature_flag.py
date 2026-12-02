@@ -5488,6 +5488,17 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
             FeatureFlag.objects.filter(pk=flag.pk).update(bucketing_identifier=None, ensure_experience_continuity=None)
         flag_url = f"{url}{flag.id}/"
 
+        field_changes: dict[str, dict[str, Any]] = {
+            "enable": {"active": True},
+            "enable_uppercase_true": {"active": "TRUE"},
+            "disable": {"active": False},
+            "change_bucketing": {"bucketing_identifier": "device_id"},
+            "change_key": {"key": "renamed-cohort-flag"},
+            "toggle_continuity": {"ensure_experience_continuity": True},
+            "send_default_bucketing": {"bucketing_identifier": "distinct_id", "ensure_experience_continuity": False},
+            "edit_payloads": {},
+            "edit_variant_labels": {},
+        }
         if save == "create":
             response = self.client.post(url, {"key": "new-flag", "filters": {"groups": [cohort_group]}}, format="json")
         elif save == "add_group":
@@ -5519,53 +5530,19 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
                 "multivariate": {"variants": [{"key": "test", "rollout_percentage": 100}]},
             }
             response = self.client.patch(flag_url, {"filters": filters}, format="json")
-        elif save == "enable":
-            response = self.client.patch(flag_url, {"active": True}, format="json")
-        elif save == "change_bucketing":
-            response = self.client.patch(flag_url, {"bucketing_identifier": "device_id"}, format="json")
-        elif save == "change_key":
-            response = self.client.patch(flag_url, {"key": "renamed-cohort-flag"}, format="json")
         elif save in ("restore_form_encoded", "enable_form_encoded"):
             field = "deleted=false" if save.startswith("restore") else "active=true"
             response = self.client.patch(
                 flag_url, data=f"{field}&filters=ignored", content_type="application/x-www-form-urlencoded"
             )
-        elif save == "send_default_bucketing":
-            data = {"bucketing_identifier": "distinct_id", "ensure_experience_continuity": False}
-            response = self.client.patch(flag_url, data, format="json")
-        elif save == "toggle_continuity":
-            response = self.client.patch(flag_url, {"ensure_experience_continuity": True}, format="json")
-        elif save in (
-            "enable_resending_filters",
-            "enable_uppercase_true_resending_filters",
-            "change_bucketing_resending_filters",
-            "change_key_resending_filters",
-            "toggle_continuity_resending_filters",
-            "edit_payloads",
-            "edit_variant_labels",
-            "send_default_bucketing_resending_filters",
-            "disable_resending_filters",
-        ):
-            filters = self.client.get(flag_url).json()["filters"]
-            data: dict[str, Any] = {"filters": filters}
-            if save == "enable_resending_filters":
-                data["active"] = True
-            elif save == "enable_uppercase_true_resending_filters":
-                data["active"] = "TRUE"
-            elif save == "change_bucketing_resending_filters":
-                data["bucketing_identifier"] = "device_id"
-            elif save == "change_key_resending_filters":
-                data["key"] = "renamed-cohort-flag"
-            elif save == "toggle_continuity_resending_filters":
-                data["ensure_experience_continuity"] = True
-            elif save == "edit_payloads":
-                filters["payloads"] = {"true": '{"a": 1}'}
+        elif (base_save := save.removesuffix("_resending_filters")) in field_changes:
+            data: dict[str, Any] = dict(field_changes[base_save])
+            if base_save != save or base_save.startswith("edit_"):
+                data["filters"] = self.client.get(flag_url).json()["filters"]
+            if save == "edit_payloads":
+                data["filters"]["payloads"] = {"true": '{"a": 1}'}
             elif save == "edit_variant_labels":
-                filters["multivariate"]["variants"][0].update(name="Renamed", description="New")
-            elif save == "send_default_bucketing_resending_filters":
-                data.update(bucketing_identifier="distinct_id", ensure_experience_continuity=False)
-            else:
-                data["active"] = False
+                data["filters"]["multivariate"]["variants"][0].update(name="Renamed", description="New")
             response = self.client.patch(flag_url, data, format="json")
         elif save.startswith("resend"):
             filters = self.client.get(flag_url).json()["filters"]
