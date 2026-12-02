@@ -8,7 +8,7 @@ from django.contrib.postgres.fields import ArrayField
 from django.core.cache import cache
 from django.core.exceptions import ValidationError
 from django.db import models
-from django.db.models import F, QuerySet
+from django.db.models import F, Q, QuerySet
 from django.db.models.signals import pre_delete
 from django.dispatch import receiver
 from django.utils import timezone
@@ -922,10 +922,38 @@ def fetch_property_deletion_stats(obj: "DataDeletionRequest", *, user_id: int | 
     return _fetch_stats(obj.team_id, extra_filter, params, user_id=user_id)
 
 
+def fetch_query_backed_deletion_stats(obj: "DataDeletionRequest", *, user_id: int | None = None) -> dict:
+    """Count the events a query-backed request selects.
+
+    The stored query returns only event UUIDs, so there are no timestamps or parts to report.
+    """
+    from posthog.clickhouse.query_tagging import Feature, Product, tags_context
+    from posthog.clickhouse.workload import Workload
+    from posthog.data_deletion import count_query_backed_deletion
+
+    with tags_context(
+        product=Product.INTERNAL,
+        feature=Feature.DATA_DELETION,
+        team_id=obj.team_id,
+        user_id=user_id,
+        workload=Workload.OFFLINE,
+        query_type="delete_event_count",
+    ):
+        count = count_query_backed_deletion(obj)
+    return {
+        "count": count,
+        "min_timestamp": None,
+        "max_timestamp": None,
+        "part_count": None,
+        "parts_size": None,
+        "parts_row_count": None,
+    }
+
+
 def fetch_deletion_stats(obj: "DataDeletionRequest", *, user_id: int | None = None) -> dict:
     """Dispatch to the appropriate stats function based on request type."""
     if obj.request_type == RequestType.HOGQL_EVENT_REMOVAL:
-        raise ValueError("Stats are not available for query-backed deletion requests yet.")
+        return fetch_query_backed_deletion_stats(obj, user_id=user_id)
     if obj.request_type == RequestType.PROPERTY_REMOVAL:
         return fetch_property_deletion_stats(obj, user_id=user_id)
     return fetch_event_deletion_stats(obj, user_id=user_id)
@@ -1078,7 +1106,7 @@ def count_remaining_matching_events(request: "DataDeletionRequest") -> int:
         query_type="data_deletion_request_verify_queued",
     ):
         for target in resolve_read_targets_via_sync_execute(DEFAULT_DELETION_TARGETS):
-            if not target.may_hold_any_of(events):
+            if target.derived_from_events or not target.may_hold_any_of(events):
                 continue
             try:
                 predicate, params = event_removal_where(request, target)
@@ -1344,6 +1372,29 @@ class AutoApproveOutcome:
     errored: int
 
 
+def _auto_approve_candidates() -> QuerySet["DataDeletionRequest"]:
+    return DataDeletionRequest.objects.filter(
+        status=RequestStatus.PENDING,
+        request_type=RequestType.EVENT_REMOVAL,
+        requires_approval=False,
+    )
+
+
+def has_auto_approve_candidates_due() -> bool:
+    """Whether the next sweep has work: a candidate never measured, or one last measured a tick ago.
+
+    The sweep measures every candidate it looks at, so a request it leaves pending comes due again on
+    the following tick. Half an interval of slack keeps that request due even when the next tick fires
+    a little less than a full interval after the measurement.
+    """
+    measured_before = timezone.now() - timedelta(minutes=AUTO_APPROVE_INTERVAL_MINUTES / 2)
+    return (
+        _auto_approve_candidates()
+        .filter(Q(stats_calculated_at__isnull=True) | Q(stats_calculated_at__lte=measured_before))
+        .exists()
+    )
+
+
 def auto_approve_pending_requests(
     *,
     max_requests: int,
@@ -1364,11 +1415,9 @@ def auto_approve_pending_requests(
     # over the limit, range still open, predicate that won't compile — stays pending and stays a
     # candidate forever, so ordering by age would park it at the front of every tick and starve the
     # requests behind it. Ordering by the measurement instead means taking a slot costs you your place.
-    candidates = DataDeletionRequest.objects.filter(
-        status=RequestStatus.PENDING,
-        request_type=RequestType.EVENT_REMOVAL,
-        requires_approval=False,
-    ).order_by(F("stats_calculated_at").asc(nulls_first=True), "created_at")[:max_requests]
+    candidates = _auto_approve_candidates().order_by(F("stats_calculated_at").asc(nulls_first=True), "created_at")[
+        :max_requests
+    ]
 
     approved = skipped = errored = 0
     for request in candidates:

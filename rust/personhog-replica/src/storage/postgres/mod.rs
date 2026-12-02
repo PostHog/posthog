@@ -42,6 +42,7 @@ pub struct PostgresStorage {
     pub bulk_replica_pool: PgPool,
     pub(crate) bulk_chunk_size: usize,
     pub(crate) bulk_max_concurrent_chunks: usize,
+    pub(crate) team_delete_max_concurrent_chunks: usize,
     pub(crate) tombstoned_delete_max_rows: usize,
     pub(crate) hash_key_override_statement_timeout_ms: u64,
 }
@@ -56,6 +57,7 @@ impl PostgresStorage {
         bulk_replica_pool: PgPool,
         bulk_chunk_size: usize,
         bulk_max_concurrent_chunks: usize,
+        team_delete_max_concurrent_chunks: usize,
         tombstoned_delete_max_rows: usize,
         hash_key_override_statement_timeout_ms: u64,
     ) -> Self {
@@ -66,8 +68,25 @@ impl PostgresStorage {
             bulk_replica_pool,
             bulk_chunk_size,
             bulk_max_concurrent_chunks,
+            team_delete_max_concurrent_chunks,
             tombstoned_delete_max_rows,
             hash_key_override_statement_timeout_ms,
+        }
+    }
+
+    /// The same storage with eventual reads on `replica_pool`, so one kind of caller cannot
+    /// use up the connections of the others.
+    pub fn with_replica_pool(&self, replica_pool: PgPool) -> Self {
+        Self {
+            primary_pool: self.primary_pool.clone(),
+            replica_pool,
+            bulk_primary_pool: self.bulk_primary_pool.clone(),
+            bulk_replica_pool: self.bulk_replica_pool.clone(),
+            bulk_chunk_size: self.bulk_chunk_size,
+            bulk_max_concurrent_chunks: self.bulk_max_concurrent_chunks,
+            team_delete_max_concurrent_chunks: self.team_delete_max_concurrent_chunks,
+            tombstoned_delete_max_rows: self.tombstoned_delete_max_rows,
+            hash_key_override_statement_timeout_ms: self.hash_key_override_statement_timeout_ms,
         }
     }
 

@@ -30,6 +30,21 @@ def _make_inputs(
     )
 
 
+ONE_REPO = [{"id": 1, "name": "posthog", "full_name": "posthog/posthog"}]
+TWO_REPOS = [*ONE_REPO, {"id": 2, "name": "posthog-js", "full_name": "posthog/posthog-js"}]
+
+
+def _jev_client(probability: float | None) -> MagicMock:
+    client = MagicMock()
+    if probability is None:
+        client.decide.side_effect = SystemOneRequestFailed("gateway timeout")
+    else:
+        client.decide.return_value = SystemOneResult(
+            model="jeeves", answers={NEEDS_REPO_QUESTION_ID: NoulAnswer(probability=probability)}, input_tokens=1
+        )
+    return client
+
+
 class TestCascadeTeamInstall(TestCase):
     def setUp(self):
         cache.clear()
@@ -39,6 +54,12 @@ class TestCascadeTeamInstall(TestCase):
         self.slack_integration = Integration.objects.create(
             team=self.team, kind="slack", integration_id="T_SLACK", config={}
         )
+        jev_patcher = patch(
+            "products.slack_app.backend.temporal.activities.classifiers.build_system_one_client",
+            return_value=_jev_client(0.9),
+        )
+        jev_patcher.start()
+        self.addCleanup(jev_patcher.stop)
 
     @parameterized.expand(
         [
@@ -181,27 +202,66 @@ class TestCascadeTeamInstall(TestCase):
             for c in mock_capture_factory.return_value.call_args_list
             if c.kwargs["event"] == "slack app repository resolved"
         ]
-        assert len(captured) == 1
-        assert captured[0]["resolution"] == expected_reason
-        assert captured[0]["has_repository"] is (expected_repository is not None)
-        assert captured[0]["is_final"] is (expected_mode != "agent_needed")
-        assert captured[0]["connected_repo_count"] == 2
-        assert captured[0]["slack_session_id"] == "T_SLACK:C123:1234.5678"
+        assert [step["resolution"] for step in captured] == ["classifier_needs_repo", expected_reason]
+        assert captured[1]["has_repository"] is (expected_repository is not None)
+        assert captured[1]["is_final"] is (expected_mode != "agent_needed")
+        assert captured[1]["connected_repo_count"] == 2
+        assert captured[1]["slack_session_id"] == "T_SLACK:C123:1234.5678"
 
+    @parameterized.expand(
+        [
+            (
+                "channel_repo_replaces_the_agent",
+                "<@BOT> is this one flaky?",
+                True,
+                "posthog/posthog-js",
+                "channel_default",
+            ),
+            (
+                "named_repo_beats_the_channel_repo",
+                "<@BOT> look at posthog/posthog",
+                True,
+                "posthog/posthog",
+                "explicit_mention",
+            ),
+            ("channel_repo_ignored_with_the_flag_off", "<@BOT> is this one flaky?", False, None, "needs_agent"),
+        ]
+    )
+    @patch("products.slack_app.backend.services.channel_settings.is_slack_app_web_settings_enabled")
+    @patch("products.slack_app.backend.api.UserGitHubIntegration")
+    def test_channel_default_repository(
+        self, _name, event_text, flag_on, expected_repository, expected_reason, mock_user_github_class, mock_flag
+    ):
+        from posthog.models.user_integration import UserIntegration
 
-ONE_REPO = [{"id": 1, "name": "posthog", "full_name": "posthog/posthog"}]
-TWO_REPOS = [*ONE_REPO, {"id": 2, "name": "posthog-js", "full_name": "posthog/posthog-js"}]
+        from products.slack_app.backend.models import SlackChannelSettings
 
-
-def _jev_client(probability: float | None) -> MagicMock:
-    client = MagicMock()
-    if probability is None:
-        client.decide.side_effect = SystemOneRequestFailed("gateway timeout")
-    else:
-        client.decide.return_value = SystemOneResult(
-            model="jeeves", answers={NEEDS_REPO_QUESTION_ID: NoulAnswer(probability=probability)}, input_tokens=1
+        mock_flag.return_value = flag_on
+        UserIntegration.objects.create(
+            user=self.user,
+            kind=UserIntegration.IntegrationKind.GITHUB,
+            integration_id="gh-user-1",
+            config={},
+            sensitive_config={"access_token": "gh-user-token"},
         )
-    return client
+        mock_user_github_class.return_value.list_all_cached_repositories.return_value = [
+            {"id": 1, "name": "posthog", "full_name": "posthog/posthog"},
+            {"id": 2, "name": "posthog-js", "full_name": "posthog/posthog-js"},
+        ]
+        SlackChannelSettings.objects.create(
+            slack_workspace_id="T_SLACK",
+            slack_channel_id="C123",
+            organization=self.org,
+            default_repository="posthog/posthog-js",
+        )
+
+        with patch("products.slack_app.backend.analytics.ph_background_capture"):
+            outcome = cascade_posthog_code_repository_activity(
+                _make_inputs(self.slack_integration.id, self.user.id), event_text, self.user.id, [], None
+            )
+
+        assert outcome.repository == expected_repository
+        assert outcome.reason == expected_reason
 
 
 class TestCascadeWithJevNeedsRepo(TestCase):
@@ -238,7 +298,6 @@ class TestCascadeWithJevNeedsRepo(TestCase):
             ("failed_call_means_no_repo", ONE_REPO, None, "fix the thing", "no_repo", None),
         ]
     )
-    @patch("products.slack_app.backend.temporal.activities.repo_selection.is_slack_app_jev_needs_repo_enabled")
     @patch("products.slack_app.backend.temporal.activities.classifiers.build_system_one_client")
     @patch("products.slack_app.backend.api.UserGitHubIntegration")
     def test_jev_decides_before_any_repository_is_picked(
@@ -251,9 +310,7 @@ class TestCascadeWithJevNeedsRepo(TestCase):
         expected_repository,
         mock_user_github_class,
         mock_build_client,
-        mock_flag,
     ):
-        mock_flag.return_value = True
         mock_user_github_class.return_value.list_all_cached_repositories.return_value = repos
         mock_build_client.return_value = _jev_client(probability)
 
@@ -277,3 +334,27 @@ class TestCascadeWithJevNeedsRepo(TestCase):
         assert len(steps) == (1 if expected_mode == "no_repo" else 2)
         if expected_mode != "no_repo":
             assert steps[1] == (outcome.reason, expected_mode != "agent_needed")
+
+    @patch("products.slack_app.backend.temporal.activities.classifiers.build_system_one_client")
+    @patch("products.slack_app.backend.api.UserGitHubIntegration")
+    def test_jev_reads_the_team_rules_for_reachable_repositories(self, mock_user_github_class, mock_build_client):
+        from posthog.models.repo_routing_rule import RepoRoutingRule
+
+        RepoRoutingRule.objects.create(
+            team=self.team, rule_text="The internal  metrics dashboard", repository="PostHog/PostHog-JS", priority=0
+        )
+        RepoRoutingRule.objects.create(
+            team=self.team, rule_text="Billing questions", repository="posthog/disconnected", priority=1
+        )
+        mock_user_github_class.return_value.list_all_cached_repositories.return_value = TWO_REPOS
+        jev = _jev_client(0.9)
+        mock_build_client.return_value = jev
+
+        with patch("products.slack_app.backend.analytics.ph_background_capture"):
+            cascade_posthog_code_repository_activity(
+                _make_inputs(self.slack_integration.id, self.user.id), "the metrics dashboard is blank", self.user.id
+            )
+
+        assert jev.decide.call_args.kwargs["state"]["routing_rules"] == [
+            "- The internal metrics dashboard → posthog/posthog-js"
+        ]

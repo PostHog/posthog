@@ -649,6 +649,11 @@ export const todayReportLogic = kea<todayReportLogicType>([
                 const chosen = pick === null || !values.asksJev ? null : choices[pick]
                 actions.codeQuoteRead(signal.signal_id, chosen ? { ...quote, ...chosen } : quote)
             },
+            [todayLogic.actionTypes.askAiFinished]: ({ prompt, reportId, opened }) => {
+                if (!opened && reportId === props.reportId && !values.draft) {
+                    actions.setDraft(prompt)
+                }
+            },
             askAboutReport: ({ question }) => {
                 const report = values.currentReport
                 if (!report || !question || values.askingAi) {

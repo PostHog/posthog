@@ -34,6 +34,8 @@ JOBNIMBUS_ENDPOINTS: dict[str, JobNimbusEndpointConfig] = {
     "work_orders": JobNimbusEndpointConfig(name="work_orders", path="/v2/workorders"),
     "material_orders": JobNimbusEndpointConfig(name="material_orders", path="/v2/materialorders"),
     "budgets": JobNimbusEndpointConfig(name="budgets", path="/budgets"),
+    # File attachment metadata only; the file content is not downloaded.
+    "files": JobNimbusEndpointConfig(name="files", path="/files", data_selector="files"),
     "users": JobNimbusEndpointConfig(
         name="users", path="/account/users", primary_keys=["id"], data_selector="users", paginated=False
     ),

@@ -223,7 +223,7 @@ export const seekbarLogic = kea<seekbarLogicType>([
             // Don't update thumb position if seekbar logic is already seeking and setting the thumb position.
             // Except in one case when the updated thumb position is at the start. This happens when the user
             // scrubs to the end of the recording while playing, and then the player loop restarts the recording.
-            if (!values.isSeeking) {
+            if (!values.isSeeking && !values.isScrubbing) {
                 const xValue =
                     ((values.currentPlayerTime ?? 0) / values.sessionPlayerData.durationMs) * values.slider.offsetWidth
                 actions.setThumbLeftPos(xValue - THUMB_OFFSET, false)
@@ -258,9 +258,9 @@ export const seekbarLogic = kea<seekbarLogicType>([
             actions.handleSeek(newX, false)
         },
         handleUp: async ({ event }, breakpoint) => {
-            await breakpoint(25)
-
             cache.disposables.dispose('seekbarListeners')
+
+            await breakpoint(25)
 
             if (values.slider) {
                 const newX = getXPos(event) - values.cursorDiff - values.slider.getBoundingClientRect().left

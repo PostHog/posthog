@@ -46,6 +46,20 @@ class TestRequestParams:
         assert [row["id"] for row in result.rows] == [1]
         assert result.requests[0].param("_updated_since") == "2026-03-04T00:00:00Z"
 
+    @pytest.mark.parametrize(
+        "endpoint, response",
+        [
+            ("ticket_forms", [{"id": 1}]),
+            ("custom_object_schemas", {"schemas": [{"id": 1}]}),
+        ],
+    )
+    def test_endpoint_without_page_size_param_sends_no_per_page(self, endpoint: str, response: Any) -> None:
+        result = _driver().run(endpoint, [ScriptedResponse(json=response)])
+
+        assert result.raised is None
+        assert [row["id"] for row in result.rows] == [1]
+        assert result.requests[0].param("per_page") is None
+
 
 TICKETS_PAGE_2 = "https://acme.freshdesk.com/api/v2/tickets?per_page=100&page=2"
 SURVEYS_PAGE_2 = "https://acme.freshdesk.com/api/v2/customer-satisfaction/surveys?per_page=100&next_token=t2"

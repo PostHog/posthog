@@ -480,7 +480,9 @@ def _sum_enabled_scanner_estimated_credits(
     if exclude_scanner_id is not None:
         scanners = scanners.exclude(pk=exclude_scanner_id)
     # Credit weighting happens in Python: the per-model price table lives in code, and orgs have few scanners.
-    rows = list(scanners.values_list("id", "model", "estimated_monthly_observations", "credit_limit", "free_only"))
+    rows = list(
+        scanners.values_list("id", "model", "sweep_state__estimated_monthly_observations", "credit_limit", "free_only")
+    )
     capped_ids = [scanner_id for scanner_id, _, _, credit_limit, _ in rows if credit_limit is not None]
     has_free_only = any(free_only for *_, free_only in rows)
     period = current_period_bounds(organization_id) if capped_ids or has_free_only else None

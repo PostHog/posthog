@@ -6,8 +6,9 @@ PLAYERS = "players"
 TOURNAMENTS = "tournaments"
 TEAM_MATCHES = "team_matches"
 LEADERBOARDS = "leaderboards"
+CLUBS = "clubs"
 
-ENDPOINTS = (GAMES, RATINGS, PLAYERS, TOURNAMENTS, TEAM_MATCHES, LEADERBOARDS)
+ENDPOINTS = (GAMES, RATINGS, PLAYERS, TOURNAMENTS, TEAM_MATCHES, LEADERBOARDS, CLUBS)
 
 INCREMENTAL_FIELDS: dict[str, list[IncrementalField]] = {
     GAMES: [
@@ -28,4 +29,5 @@ PRIMARY_KEYS: dict[str, list[str]] = {
     TOURNAMENTS: ["player_key", "tournament_key"],
     TEAM_MATCHES: ["player_key", "match_key"],
     LEADERBOARDS: ["leaderboard", "player_key"],
+    CLUBS: ["player_key", "club_key"],
 }

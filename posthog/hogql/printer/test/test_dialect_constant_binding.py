@@ -52,9 +52,10 @@ class TestDialectConstantBinding(BaseTest):
 
     @parameterized.expand(NON_CLICKHOUSE_DIALECTS)
     def test_simple_scalar_constants_stay_inline(self, _name: str, dialect: HogQLDialect):
-        # None/bool/int/float have no dialect-specific syntax, so they stay inlined and unbound.
+        # None/bool/int/float stay inlined and unbound.
         # Guards against the fix over-reaching into values that were never broken.
-        for value, expected in [(None, "NULL"), (True, "true"), (42, "42"), (1.5, "1.5")]:
+        expected_float = "DOUBLE '1.5'" if dialect == "trino" else "1.5"
+        for value, expected in [(None, "NULL"), (True, "true"), (42, "42"), (1.5, expected_float)]:
             printed, values = self._constant(value, dialect)
             self.assertEqual(printed, expected)
             self.assertEqual(values, {})

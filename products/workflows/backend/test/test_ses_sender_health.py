@@ -1,11 +1,12 @@
 import json
-from collections.abc import Callable
+from collections.abc import Callable, MutableMapping
 from typing import Any
 
 from unittest.mock import patch
 
 from django.core import mail
 from django.db import OperationalError
+from django.test import override_settings
 
 import responses
 import posthoganalytics
@@ -15,7 +16,6 @@ from rest_framework import status
 from structlog.testing import capture_logs
 
 from posthog.integrations import IntegrationManager, IntegrationPatch
-from posthog.models.instance_setting import override_instance_config
 from posthog.models.integration.email import SES_SENDING_STATUS_KEY
 from posthog.models.user import User
 from posthog.tasks.email import send_email_sender_domain_sending_stopped
@@ -23,7 +23,7 @@ from posthog.tasks.email import send_email_sender_domain_sending_stopped
 from products.notifications.backend.facade.testing import stored_notifications_for_team
 from products.workflows.backend.services.ses_sender_health import SES_SENDER_HEALTH_FLAG
 from products.workflows.backend.tasks.ses_sender_health import check_ses_sender_health
-from products.workflows.backend.test.email_domain_api_test_case import ALL_KINDS, DOMAIN, EmailDomainApiTestCase
+from products.workflows.backend.test.email_domain_api_test_case import DOMAIN, EmailDomainApiTestCase
 from products.workflows.backend.tests.fakes.faults import AwsFault
 
 OTHER_DOMAIN = "news.example.com"
@@ -43,19 +43,13 @@ class TestSesSenderHealth(EmailDomainApiTestCase):
         self.enterContext(patch("posthoganalytics.feature_enabled", side_effect=feature_enabled))
 
     def deliver_notices(self) -> None:
-        self.enterContext(override_instance_config("EMAIL_HOST", "localhost"))
+        self.enterContext(override_settings(EMAIL_HOST="localhost"))
         self.enterContext(
             patch(
                 "posthoganalytics.feature_enabled",
                 side_effect=lambda key, *args, **kwargs: key != SES_SENDER_HEALTH_FLAG or self.rolled_out,
             )
         )
-
-    def verified_sender(self, email: str) -> int:
-        sender = self.create_sender(email)
-        self.publish(self.records_to_publish(sender, domain=email.split("@")[1]), *ALL_KINDS)
-        assert self.verify(sender).status_code == status.HTTP_200_OK
-        return sender
 
     def sender_config(self, integration_id: int) -> dict:
         response = self.client.get(f"/api/projects/{self.team.id}/integrations/{integration_id}")
@@ -64,6 +58,13 @@ class TestSesSenderHealth(EmailDomainApiTestCase):
 
     def sending_stopped(self, integration_id: int) -> bool:
         return self.sender_config(integration_id).get("ses_sending_status") == "failed"
+
+    def held_back_by_the_rollout(self, logs: list[MutableMapping[str, Any]]) -> list[tuple[int, str, bool | None]]:
+        return sorted(
+            (log["team_id"], log["domain"], log["rolled_out"])
+            for log in logs
+            if log["event"] == "ses_sender_health_held_back"
+        )
 
     def test_marks_the_verified_senders_of_a_domain_ses_stopped_and_keeps_them_verified(self) -> None:
         sender = self.verified_sender(f"hello@{DOMAIN}")
@@ -109,14 +110,21 @@ class TestSesSenderHealth(EmailDomainApiTestCase):
         self, _name: str, rollout: bool | None, still_stopped: bool
     ) -> None:
         sender = self.verified_sender(f"hello@{DOMAIN}")
-        self.world.ses.identities[DOMAIN].forced_verification_status = "Failed"
+        self.verified_sender(f"hello@{OTHER_DOMAIN}")
+        for domain in (DOMAIN, OTHER_DOMAIN):
+            self.world.ses.identities[domain].forced_verification_status = "Failed"
         check_ses_sender_health()
         assert self.sending_stopped(sender)
         self.rolled_out = rollout
 
-        check_ses_sender_health()
+        with capture_logs() as logs:
+            check_ses_sender_health()
 
         assert self.sending_stopped(sender) is still_stopped
+        assert self.held_back_by_the_rollout(logs) == [
+            (self.team.id, DOMAIN, rollout),
+            (self.team.id, OTHER_DOMAIN, rollout),
+        ]
 
     def test_tells_the_project_admins_once_when_a_domain_in_the_rollout_stops_sending(self) -> None:
         self.deliver_notices()
@@ -126,13 +134,17 @@ class TestSesSenderHealth(EmailDomainApiTestCase):
         self.world.ses.identities[DOMAIN].forced_verification_status = "Failed"
         mail.outbox.clear()
         self.rolled_out = False
-        check_ses_sender_health()
+        with capture_logs() as held_back_logs:
+            check_ses_sender_health()
         assert mail.outbox == []
         self.rolled_out = True
 
-        check_ses_sender_health()
+        with capture_logs() as rolled_out_logs:
+            check_ses_sender_health()
         check_ses_sender_health()
 
+        assert self.held_back_by_the_rollout(held_back_logs) == [(self.team.id, DOMAIN, False)]
+        assert self.held_back_by_the_rollout(rolled_out_logs) == []
         [message] = mail.outbox
         assert message.to == [self.user.email]
         assert DOMAIN in message.subject

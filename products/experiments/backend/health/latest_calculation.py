@@ -25,10 +25,11 @@ from products.experiments.backend.metric_calculation.config import (
     calculation_metric_name,
 )
 from products.experiments.backend.metric_calculation.results import MetricResultStore
-from products.experiments.backend.metric_validation import event_last_seen, metric_nodes
+from products.experiments.backend.metric_validation import event_seen, metric_nodes
 from products.experiments.backend.models.experiment import Experiment, ExperimentMetricResult
 from products.experiments.backend.models.team_experiments_config import TeamExperimentsConfig
-from products.experiments.backend.recalculation import get_latest_recalculation
+from products.experiments.backend.recalculation.payloads import RUN_ENTRY_HIDDEN_MESSAGE, entries_of_current_configs
+from products.experiments.backend.recalculation.runs import get_latest_recalculation
 from products.experiments.backend.temporal.models import RECALCULATION_WINDOW_TOO_LONG_ERROR_TYPE
 
 # The calculation doesn't apply the reader's warehouse access, so the names that HogQL suggests in its message can name
@@ -49,9 +50,10 @@ def load_latest_calculation(experiment: Experiment, *, team_config: TeamExperime
 
 
 def _load_latest_calculation(experiment: Experiment, team_config: TeamExperimentsConfig) -> LatestCalculation:
+    calculation_configs = build_calculation_configs(experiment, team_config=team_config)
     # Metrics that share a uuid share one result and one error on the page.
     configs: dict[str, MetricCalculationConfig] = {}
-    for calculation_config in build_calculation_configs(experiment, team_config=team_config):
+    for calculation_config in calculation_configs:
         configs.setdefault(calculation_config.metric_id, calculation_config)
     # The results page shows the latest run that finished. Without one it shows the daily points, which hold no
     # failures, or else the run in progress, whose errors can still change, so the check waits for a finished run.
@@ -64,7 +66,7 @@ def _load_latest_calculation(experiment: Experiment, team_config: TeamExperiment
             completed_count=0,
             completed_exposures_paths=frozenset(),
         )
-    metric_errors = run.metric_errors if isinstance(run.metric_errors, dict) else {}
+    metric_errors = entries_of_current_configs(run.metric_errors, calculation_configs)
     results = MetricResultStore(experiment_id=experiment.id)
     rows = {row.metric_uuid: row for row in results.for_run(run, with_result=False)}
     failures = tuple(
@@ -90,11 +92,14 @@ def _load_latest_calculation(experiment: Experiment, team_config: TeamExperiment
         completed_count=len(completed),
         completed_exposures_paths=results.exposures_paths(completed) if failures else frozenset(),
         zero_metrics=_zero_metrics(
-            experiment, [(configs[row.metric_uuid], row) for row in results.with_zero_baseline(completed)]
+            experiment,
+            [(configs[row.metric_uuid], row) for row in results.with_zero_baseline(completed)],
+            data_until=run.query_to,
         ),
         hours_of_data=(run.query_to - experiment.start_date) / timedelta(hours=1)
         if run.query_to is not None and experiment.start_date is not None
         else None,
+        data_until=run.query_to,
     )
 
 
@@ -119,17 +124,26 @@ class _ZeroResult:
 
 
 def _zero_metrics(
-    experiment: Experiment, completed: list[tuple[MetricCalculationConfig, ExperimentMetricResult]]
+    experiment: Experiment,
+    completed: list[tuple[MetricCalculationConfig, ExperimentMetricResult]],
+    *,
+    data_until: datetime | None,
 ) -> tuple[ZeroMetric, ...]:
     zero = [result for config, row in completed for result in _zero_results(config, row)]
     if not zero:
         return ()
     events = {event for result in zero for event in result.events}
-    last_seen = event_last_seen(experiment.team.project_id, ingestion_proof_events(events)) if events else {}
+    seen = event_seen(experiment.team.project_id, ingestion_proof_events(events)) if events else {}
+    last_seen = {event: times.last_seen for event, times in seen.items()}
     # While ingestion skips the project, `last_seen_at` stays old for an event that still arrives.
     if not ingestion_records_project(last_seen):
         last_seen = {}
-    return tuple(_zero_metric(experiment, result, last_seen) for result in zero)
+    after_data = {
+        event
+        for event, times in seen.items()
+        if event in events and times.first_seen is not None and data_until is not None and times.first_seen > data_until
+    }
+    return tuple(_zero_metric(experiment, result, last_seen, after_data) for result in zero)
 
 
 def _zero_results(calculation_config: MetricCalculationConfig, row: ExperimentMetricResult) -> tuple[_ZeroResult, ...]:
@@ -169,7 +183,9 @@ def _denominator_is_zero(stat: ExperimentStatsBaseValidated | VariantResult) -> 
     return stat.denominator_sum == 0 and not stat.denominator_sum_squares
 
 
-def _zero_metric(experiment: Experiment, result: _ZeroResult, last_seen: Mapping[str, datetime]) -> ZeroMetric:
+def _zero_metric(
+    experiment: Experiment, result: _ZeroResult, last_seen: Mapping[str, datetime], after_data: set[str]
+) -> ZeroMetric:
     calculation_config = result.calculation_config
     start_date = experiment.start_date
     return ZeroMetric(
@@ -193,6 +209,7 @@ def _zero_metric(experiment: Experiment, result: _ZeroResult, last_seen: Mapping
             for event in result.events
             if (seen := last_seen.get(event)) is not None and start_date is not None and seen < start_date
         },
+        events_after_data=tuple(event for event in result.events if event in after_data),
     )
 
 
@@ -212,8 +229,14 @@ def _shown_failure(
     if error.get("error_type") == RECALCULATION_WINDOW_TOO_LONG_ERROR_TYPE and row is not None:
         error = {}
     message = error.get("message")
-    if not isinstance(message, str):
-        message = row.error_message if row is not None and row.status == ExperimentMetricResult.Status.FAILED else None
+    failed_row_message = (
+        row.error_message if row is not None and row.status == ExperimentMetricResult.Status.FAILED else None
+    )
+    # The page shows `RUN_ENTRY_HIDDEN_MESSAGE` for an entry stored before entries carried a calculation key, because
+    # such an entry can come from an earlier config. The failed row matches a key of the current config, the same rule
+    # that a keyed entry passes, and the run's results serve its text. So the check words the failure from that text.
+    if not isinstance(message, str) or (message == RUN_ENTRY_HIDDEN_MESSAGE and failed_row_message):
+        message = failed_row_message
     if not message:
         return None
     error_type = error.get("error_type")

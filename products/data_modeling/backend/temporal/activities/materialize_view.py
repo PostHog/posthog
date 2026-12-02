@@ -28,13 +28,14 @@ from posthog.hogql import ast
 from posthog.hogql.constants import HogQLGlobalSettings, LimitContext
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.database.database import Database
-from posthog.hogql.errors import ParsingError
+from posthog.hogql.errors import ExposedHogQLError, ParsingError, ServerConfigurationQueryError, TransientQueryError
 from posthog.hogql.functions.prompt_jev import PromptJevFinder
 from posthog.hogql.modifiers import create_default_modifiers_for_team
 from posthog.hogql.parser import parse_select
 from posthog.hogql.printer import prepare_ast_for_printing, print_prepared_ast
 from posthog.hogql.query import HogQLQueryExecutor
 from posthog.hogql.resolver import ResolverFactory
+from posthog.hogql.type_system import parse_clickhouse_type
 from posthog.hogql.utils import alias_output_columns
 
 from posthog.clickhouse.client.execute import ClickHouseExternalTable, KillSwitchLevel, resolve_kill_switch_level
@@ -241,8 +242,10 @@ def _adaptive_retry_base_delay(error: Exception) -> dt.timedelta | None:
 KILL_SWITCH_MAX_THREADS: dict[KillSwitchLevel, int] = {KillSwitchLevel.LIGHT: 16, KillSwitchLevel.FULL: 8}
 
 # Above this many files, the per-run compaction is worth its full-table rewrite. Below it, skipping
-# keeps an incremental run's cost proportional to the rows it changed rather than the table's size.
-INCREMENTAL_COMPACT_FILE_THRESHOLD = 200
+# keeps an incremental run's cost proportional to the rows it changed, and spares a full refresh a
+# second pass over files that are already about one batch each.
+COMPACT_FILE_THRESHOLD = 200
+FULL_REFRESH_WRITER_PROPERTIES = deltalake.WriterProperties(compression="ZSTD", compression_level=4)
 
 # how often the producer/consumer wake from a blocking queue op to re-check the
 # stop flag
@@ -251,8 +254,7 @@ QUEUE_POLL_SECONDS = 1.0
 # Limits concurrent ClickHouse queries per worker. Each worker pod runs a single
 # process with a single event loop — all async activities share it, so this
 # module-level semaphore gates every activity on the same worker.
-MAX_CONCURRENT_CLICKHOUSE_QUERIES = 10
-_clickhouse_query_semaphore = asyncio.Semaphore(MAX_CONCURRENT_CLICKHOUSE_QUERIES)
+_clickhouse_query_semaphore = asyncio.Semaphore(settings.DATA_MODELING_MAX_CONCURRENT_CLICKHOUSE_QUERIES)
 
 
 class EmptyHogQLResponseColumnsError(Exception):
@@ -294,6 +296,20 @@ class DuplicateOutputColumnError(NonReportableError):
     def __init__(self, duplicates: list[str]) -> None:
         super().__init__(duplicate_output_columns_message(duplicates))
         self.duplicates = duplicates
+
+
+class HogQLModelQueryError(NonReportableError):
+    pass
+
+
+@contextlib.contextmanager
+def _hogql_errors_as_customer_errors() -> Iterator[None]:
+    try:
+        yield
+    except (TransientQueryError, ServerConfigurationQueryError):
+        raise
+    except ExposedHogQLError as error:
+        raise HogQLModelQueryError(str(error)) from error
 
 
 def _is_s3_permission_denied(error: BaseException) -> bool:
@@ -410,12 +426,31 @@ class MaterializeViewResult:
     # Whether this run staged rows for a warehouse-view CDP trigger, so the workflow knows to start
     # the producer job. Defaulted so old workflow histories decode without it.
     should_trigger_cdp_producer: bool = False
+    file_sizes: dict[str, int] = dataclasses.field(default_factory=dict)
+
+
+@dataclasses.dataclass(frozen=True, kw_only=True, slots=True)
+class LiveFiles:
+    uris: list[str]
+    sizes_by_relative_path: dict[str, int]
+
+
+def _logged_file_sizes(delta_table: deltalake.DeltaTable) -> dict[str, int]:
+    try:
+        sizes = delta_table._table.get_add_file_sizes()
+    except Exception:
+        return {}
+    return {path: size for path, size in sizes.items() if isinstance(size, int)}
+
+
+def live_files(delta_table: deltalake.DeltaTable) -> LiveFiles:
+    return LiveFiles(uris=delta_table.file_uris(), sizes_by_relative_path=_logged_file_sizes(delta_table))
 
 
 @frozen
 class _FullMaterializationResult:
     row_count: int
-    file_uris: list[str]
+    files: LiveFiles
     person_property_complete_table_read: bool
 
 
@@ -498,6 +533,19 @@ async def hogql_table(
     window: "IncrementalWindow | None" = None,
     progress: "_AttemptProgress | None" = None,
 ):
+    with _hogql_errors_as_customer_errors():
+        async for batch_with_types in _hogql_table_batches(query, team, logger, view_name, window, progress):
+            yield batch_with_types
+
+
+async def _hogql_table_batches(
+    query: str,
+    team: Team,
+    logger: FilteringBoundLogger,
+    view_name: str | None = None,
+    window: "IncrementalWindow | None" = None,
+    progress: "_AttemptProgress | None" = None,
+):
     """Execute a HogQL query and yield batches of results.
 
     With a ``window``, the query is narrowed to rows at or after its lower bound before anything
@@ -559,8 +607,8 @@ async def hogql_table(
 
     probe = await database_sync_to_async_pool(print_describe_variant)(prepared_hogql_query, context, settings)
 
+    to_utc: tuple[str, tuple[ast.Constant, ...]] = ("toTimeZone", (ast.Constant(value="UTC"),))
     arrow_type_conversion: dict[str, tuple[str, tuple[ast.Constant, ...]]] = {
-        "DateTime": ("toTimeZone", (ast.Constant(value="UTC"),)),
         "Nullable(Nothing)": ("toNullableString", ()),
         "FIXED_SIZE_BINARY": ("toString", ()),
         "JSON": ("toString", ()),
@@ -583,19 +631,19 @@ async def hogql_table(
             element = element[element.index("(") + 1 : -1].strip()
         return element.split("(", 1)[0]
 
-    def _needs_conversion(ch_type: str) -> bool:
-        target = _conversion_target(ch_type).lower()
-        return any(uat.lower() in target for uat in arrow_type_conversion)
-
-    get_call_tuple = lambda ch_type: next(
-        iter(
-            [
-                call_tuple
-                for uat, call_tuple in arrow_type_conversion.items()
-                if uat.lower() in _conversion_target(ch_type).lower()
-            ]
+    def _conversion_call(ch_type: str) -> tuple[str, tuple[ast.Constant, ...]] | None:
+        target = _conversion_target(ch_type)
+        # toTimeZone accepts only a DateTime, so a DateTime inside a Tuple or Map must not select it.
+        # The Arrow transform converts those by their element types instead.
+        parsed = parse_clickhouse_type(ch_type)
+        if parsed.family == "array" and parsed.item_type is not None:
+            parsed = parsed.item_type
+        if parsed.family == "datetime":
+            return to_utc
+        return next(
+            (call for uat, call in arrow_type_conversion.items() if uat.lower() in target.lower()),
+            None,
         )
-    )
 
     try:
         described_columns = rename_described_columns(
@@ -629,10 +677,7 @@ async def hogql_table(
 
     query_typings: list[tuple[str, str, tuple[str, tuple[ast.Constant, ...]] | None]] = []
     for column in described_columns:
-        if _needs_conversion(column.ch_type):
-            query_typings.append((column.name, column.ch_type, get_call_tuple(column.ch_type)))
-        else:
-            query_typings.append((column.name, column.ch_type, None))
+        query_typings.append((column.name, column.ch_type, _conversion_call(column.ch_type)))
 
     has_type_to_convert = any(call_tuple is not None for _, _, call_tuple in query_typings)
     # The guard and the type wrapper both re-select the output by name through HogQL, which keeps one
@@ -1058,6 +1103,7 @@ async def _materialize_fully(
                         mode="overwrite",
                         schema_mode="overwrite",
                         storage_options=storage_options,
+                        writer_properties=FULL_REFRESH_WRITER_PROPERTIES,
                     )
                     delta_table = await _open_delta_table(table_uri, storage_options)
                 else:
@@ -1068,6 +1114,7 @@ async def _materialize_fully(
                         mode="append",
                         schema_mode="merge",
                         storage_options=storage_options,
+                        writer_properties=FULL_REFRESH_WRITER_PROPERTIES,
                     )
             # Staged only once the batch is committed: a run that announces rows it then fails to write
             # cannot take the announcement back.
@@ -1086,20 +1133,18 @@ async def _materialize_fully(
             tracker.close()
 
     await logger.ainfo(f"Finished writing to delta table. row_count={row_count}")
-    file_uris: list[str] = []
+    files = LiveFiles(uris=[], sizes_by_relative_path={})
     if delta_table is not None:
-        await logger.ainfo("Compacting delta table")
-        progress.enter("compacting the Delta table")
-        await _compact(delta_table)
+        await _compact_when_fragmented(delta_table, logger, progress)
         progress.enter("vacuuming the Delta table")
         await _vacuum(delta_table, logger)
-        file_uris = delta_table.file_uris()
-        if not file_uris and row_count == 0 and pa_schema is not None:
+        files = live_files(delta_table)
+        if not files.uris and row_count == 0 and pa_schema is not None:
             # delta-rs writes no parquet for an empty batch. emit one so the
             # queryable folder has a file with a schema attached that's queryable
             progress.enter("writing an empty parquet file")
             empty_parquet_uri = await _write_empty_parquet_for_zero_rows(table_uri, pa_schema, logger)
-            file_uris = [empty_parquet_uri]
+            files = LiveFiles(uris=[empty_parquet_uri], sizes_by_relative_path={})
 
     # Recording the watermark here is what lets the *next* run go incremental. A rebuild that
     # can't produce one (no config, or the key missing from the output) simply leaves the query
@@ -1115,7 +1160,7 @@ async def _materialize_fully(
         )
     return _FullMaterializationResult(
         row_count=row_count,
-        file_uris=file_uris,
+        files=files,
         person_property_complete_table_read=person_property_complete_table_read,
     )
 
@@ -1131,7 +1176,7 @@ async def _materialize_incrementally(
     person_property_sink: PersonPropertyRowSink | None = None,
     *,
     progress: _AttemptProgress,
-) -> tuple[int, list[str]]:
+) -> tuple[int, LiveFiles]:
     """Upsert only the rows at or after the watermark into the existing table.
 
     The watermark is saved after the last upsert but before the queryable publish. That is only
@@ -1232,17 +1277,24 @@ async def _materialize_incrementally(
     progress.enter("reopening the Delta table")
     delta_table = await _open_delta_table(table_uri, storage_options)
 
-    file_uris = delta_table.file_uris()
-    if len(file_uris) > INCREMENTAL_COMPACT_FILE_THRESHOLD:
-        await logger.ainfo(f"Compacting delta table ({len(file_uris)} files)")
-        progress.enter("compacting the Delta table")
-        await _compact(delta_table)
+    await _compact_when_fragmented(delta_table, logger, progress)
     progress.enter("vacuuming the Delta table")
     await _vacuum(delta_table, logger)
 
     # Re-listed after maintenance: compaction rewrites files, so the pre-compaction list would
     # name parquet the publish can no longer copy.
-    return row_count, delta_table.file_uris()
+    return row_count, live_files(delta_table)
+
+
+async def _compact_when_fragmented(
+    delta_table: deltalake.DeltaTable, logger: FilteringBoundLogger, progress: _AttemptProgress
+) -> None:
+    file_count = len(delta_table.file_uris())
+    if file_count <= COMPACT_FILE_THRESHOLD:
+        return
+    await logger.ainfo(f"Compacting delta table ({file_count} files)")
+    progress.enter("compacting the Delta table")
+    await _compact(delta_table)
 
 
 @tracer.start_as_current_span("materialize_view.compact")
@@ -1400,7 +1452,7 @@ async def materialize_view_activity(inputs: MaterializeViewInputs) -> Materializ
                 person_property_complete_table_read = False
                 with _rust_panics_as_errors():
                     if plan.incremental:
-                        row_count, file_uris = await _materialize_incrementally(
+                        row_count, files = await _materialize_incrementally(
                             objects,
                             plan,
                             hogql_query,
@@ -1425,7 +1477,7 @@ async def materialize_view_activity(inputs: MaterializeViewInputs) -> Materializ
                             progress=progress,
                         )
                         row_count = full_materialization.row_count
-                        file_uris = full_materialization.file_uris
+                        files = full_materialization.files
                         person_property_complete_table_read = full_materialization.person_property_complete_table_read
             except (Exception, asyncio.CancelledError):
                 # A retry stages from scratch and a terminal failure produces nothing, so whatever
@@ -1457,7 +1509,8 @@ async def materialize_view_activity(inputs: MaterializeViewInputs) -> Materializ
             node_name=objects.node.name,
             row_count=row_count,
             table_uri=table_uri,
-            file_uris=file_uris,
+            file_uris=files.uris,
+            file_sizes=files.sizes_by_relative_path,
             saved_query_id=str(objects.saved_query.id),
             quality_audit=quality_audit,
             incremental=plan.incremental,

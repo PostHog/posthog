@@ -2,7 +2,8 @@
 
 The regional proxy verifies run capabilities against the Tasks registry.
 The relay forwards HTTP requests to one configured regional endpoint using mTLS.
-The only regional operation is an authenticated `GET /v1/probe`, which returns 204 without contacting an upstream.
+The regional listener serves authenticated `GET /v1/probe` requests and an optional Git read adapter.
+The probe returns 204 without contacting an upstream.
 The probe rejects declared or streaming request bodies without waiting for their contents.
 Tasks owns registration and capability issuance.
 A development probe uses Tasks' Modal provisioning and an isolated relay sidecar. An opt-in observation mode runs the same probe on an existing Tasks VM. Agent traffic and upstream credentials still use their current paths.
@@ -155,6 +156,28 @@ Observation failures stop that probe and are logged. They do not change the agen
 }
 ```
 
+When `route_git_reads` is enabled, the flag also requires a payload naming each selected team, Scout skill and complete repository access set:
+
+```json
+{
+  "scouts": [
+    { "team_id": 123, "skill_name": "repository-review", "repositories": ["example/private", "example/other"] }
+  ]
+}
+```
+
+Every field must match the same entry, including the complete approved access set.
+Repository order and case do not affect matching. Separate entries are not combined, and a subset or superset does not match.
+The legacy `repository` field still selects exactly one repository; an entry cannot contain both fields.
+Selection uses the server-stamped Scout name and requires the `signals.scout_full_network` profile and read-only Git access.
+Checkout repositories must belong to the approved set. A run can also use its approved repositories without an initial checkout.
+Missing or invalid payloads, other Scouts belonging to the same actor, interactive runs, resume, snapshots and explicitly selected custom images are excluded.
+For a selected Git run already eligible for the Modal VM runtime, the worker uses the plain VM base instead of the organization's default custom image.
+This does not require an actor-wide VM image override. Nonmatching runs and enrollment without Git routing keep their existing image; explicit run or environment images are not replaced.
+The workflow must support Git routing before enrollment starts.
+The payload narrows the rollout; existing actor, repository and credential authorization still applies.
+Enrollment without Git routing retains its existing selection behavior.
+
 The region must match `AGENT_EGRESS_REGION`. Use separate regional material and a certificate covering `*.egress.example.com`. The worker derives `run-<run UUID without hyphens>.egress.example.com` and binds it to the run's team, actor, execution and provisioned sandbox. No per-run configuration file is needed. Keys stay in worker mounts and the isolated relay; workflow history carries IDs, the configuration path and the enrollment mode.
 
 Set `renew_relay_certificate: true` in the enrollment or probe JSON only after selecting a relay image that supports certificate reload and `client_ca_file`. It defaults to false for existing images and executions. The worker installs the public enrollment CA in the sidecar and renews the same registered key halfway through the certificate's remaining lifetime. The renewal deadline is saved on the run so another worker can continue it.
@@ -175,7 +198,7 @@ Selected TaskRun -> ordinary VM provision and agent launch
   maintained enrollment handoff -> revoke old execution, enroll a fresh relay
 ```
 
-Enrollment uses the existing probe lifecycle and authorizes only `/v1/probe`. Initial enrollment requires a fresh, noninteractive Modal VM with full network access. It skips snapshots and reserves 1 GiB for the sidecar. Existing agent routing, credentials and agentsh behavior remain unchanged.
+Enrollment uses the existing probe lifecycle. Initial enrollment requires a fresh Modal VM with full network access. Interactive runs also require `maintain_for_run: true`; bounded enrollment and development observation exclude them. Initial enrollment skips snapshots and reserves 1 GiB for the sidecar. By default, agent routing and credentials stay unchanged; the Git opt-in below moves clone/fetch credentials outside the guest. Neither mode changes agentsh or the sandbox network policy.
 
 Deploy the matching proxy image before enabling enrollment. Each proxy replica limits a relay's authenticated TLS key to 32 requests/second with a burst of 512, including requests with missing or invalid capabilities. This covers the configured 256-request probe rounds with room for startup. Changing tokens, connections or identity headers does not create another budget; certificate renewal with the same key and verifier reload preserve it. Budgets are replica-local and reset on process restart, so capacity scales with the replica count. The budget table is bounded by `cache_entries`; new keys are refused when all entries are live.
 
@@ -203,7 +226,7 @@ Maintained rotation explicitly permits a directory resume snapshot at the approv
 
 This is stop-and-re-enroll, with a fail-closed gap rather than uninterrupted traffic. Old authority is revoked or expires with its lease; a failed handoff cannot restore it. Delayed cleanup targets only its own execution and relay. Enrollment failure is logged and does not fail the agent run; this still authorizes only synthetic probes. Validate continuation and snapshot rotation on the deployed worker before expanding the cohort.
 
-Automatic snapshot rotation currently serves interactive runs, which enrollment excludes. The handoff supports that path without widening eligibility; a live rotation canary needs an eligible cohort first.
+Automatic snapshot rotation serves idle interactive runs with resume snapshots enabled. Selected interactive runs can enroll when run-lifetime maintenance is configured. A live rotation canary still needs that profile and a sandbox deadline reached during the test; enabling enrollment alone does not trigger rotation.
 
 ## Run the processes
 
@@ -283,16 +306,25 @@ Neither process accepts CONNECT or general upstream destinations.
 | -------------------------- | ---------------- | ---------------- |
 | `listen_address`           | `:8443`          | `127.0.0.1:8080` |
 | `admin_address`            | `127.0.0.1:9090` | `127.0.0.1:9090` |
-| `request_timeout_seconds`  | 30               | 300              |
+| `metrics_address`          | disabled         | disabled         |
+| `request_timeout_seconds`  | 30               | 330              |
 | `shutdown_timeout_seconds` | 10               | 10               |
 
 The relay's request budget includes connecting to the proxy and forwarding its response.
-The proxy's budget covers its own request handling; its only operation is currently the probe.
+The proxy's budget covers lookup, request handling and any upstream transfer.
 The relay also waits at most 30 seconds for response headers.
-Before adding streaming adapters, set and test these budgets together, leaving room in the relay's budget for connection and forwarding time.
+The worker provisions a 330-second relay budget for the default 300-second Git transfer budget.
+If increasing the Git timeout, update the provisioned relay budget too, retaining room for connection and forwarding time.
+Deploy the worker change before using long transfers; existing relays retain their launch configuration.
 
 Listener addresses must use IP literals. Administration must bind to loopback.
 It exposes `GET /livez`, `/readyz` and `/metrics` on its own listener; those routes do not exist on the request listener.
+Set `metrics_address` (for example, `:9092`) for a separate metrics listener that serves only `GET /metrics`.
+Restrict that port to the metrics scraper through network policy. Keep it off public Services and load balancers.
+The listener has no authentication; use loopback unless the deployment enforces that restriction.
+Each metrics endpoint allows one collection at a time and five scrapes per second, with a burst of five. Excess scrapes return 503 before collection.
+The listeners have separate budgets, so a busy network scraper cannot exhaust the loopback admin endpoint's capacity.
+Administration stays on loopback.
 Use `egress-proxy -config /run/egress/proxy.json -healthcheck ready` for a Kubernetes exec readiness probe, or `-healthcheck live` for liveness. The relay supports the same flags with its own configuration.
 The check calls the configured loopback listener directly, refuses redirects and exits nonzero on failure within two seconds. It needs no shell, upstream credentials or access to the TLS key files.
 Readiness checks local material and audit health, not registry or upstream availability.
@@ -318,6 +350,12 @@ The proxy writes versioned admission and completion events as JSON lines to stdo
 Events include a generated request ID, trusted run identity when authorization succeeds, operation, outcome, status and duration.
 They exclude tokens, raw URLs, headers and bodies.
 Prometheus counters distinguish unavailable authorization, rejected identity, relay transport failures and reload failures.
+The proxy exports `egress_certificate_expiration_timestamp_seconds{role}` for the loaded serving leaf and each configured CA bundle.
+The bounded roles are `server`, `server_ca`, `client_ca`, `registry_ca`, `git_grant_ca` and `git_upstream_ca`.
+Set the proxy's optional `server_ca_file` to the public issuer bundle to monitor its expiry; this does not change client authentication or upstream trust.
+Each bundle reports its earliest certificate expiry, including expired certificates retained during rotation. System trust stores are not reported.
+File changes become visible only after a successful reload or restart. A failed reload keeps the previous expiry values.
+Use cert-manager metrics to monitor upstream serving leaves, which the proxy does not load from files.
 
 Each request passing the rate limiter reserves room for both events before authorization.
 
@@ -354,6 +392,224 @@ Choose a budget that allows long streams to finish. Expiry cuts off an active st
 The relay sets the same deadline on reads from and writes to the guest. Response wrappers must support `SetReadDeadline` and `SetWriteDeadline`, or expose the underlying writer through `Unwrap`.
 If either deadline cannot be set, the relay reports the failure through `OnError` and aborts before sending anything upstream.
 
+### Git read adapter
+
+The request listener mounts `internal/gitread` only when `git_read` is configured.
+Without it, Git paths return 404. Sandbox launch and credential removal require a separate rollout.
+
+```text
+Relay -> mTLS + run verification -> audit reservation -> Git read grant
+      -> Smokescreen CONNECT -> verified GitHub HTTPS with injected token
+```
+
+The caller verifies the capability and relay identity first, reserves audit capacity,
+then calls `Prepare` with that registration. `Lookup` reads an already-published grant;
+it must not mint or refresh credentials. A grant binds the repository and credential
+version to the exact team, run, execution, actor, epoch, relay key and authority.
+Missing, revoked or expired grants deny access. Lookup failures return unavailable.
+Token minting and coordinated refresh remain with the existing Tasks worker owners.
+
+The supported paths follow [Git's smart HTTP protocol](https://git-scm.com/docs/http-protocol):
+
+| Request                                                            | Operation                                 |
+| ------------------------------------------------------------------ | ----------------------------------------- |
+| `GET /v1/git/{owner}/{repo}.git/info/refs?service=git-upload-pack` | Discover refs                             |
+| `POST /v1/git/{owner}/{repo}.git/git-upload-pack`                  | Clone/fetch negotiation and pack transfer |
+
+The adapter creates a new header set, injects Basic authentication for `x-access-token`,
+and sends only to `https://github.com/{owner}/{repo}.git/...`. Guest authorization,
+cookies and other headers are dropped. Git protocol v2 is allowed; other protocol
+header values are rejected. Redirects, pushes, LFS and other paths are refused.
+Response headers are limited to the Git content type and `Cache-Control: no-store`;
+upstream errors have generic responses. Successful pack data streams to the guest.
+
+The listener applies the existing per-relay rate limit and reserves both audit records before lookup or forwarding.
+Git records include the credential version and transferred byte counts, without repository paths or tokens.
+Admission records authorization; completion records the transfer outcome. A partial response is marked `interrupted` and aborted. If renewal caused the failure, completion also includes `failure_reason` as `authorization_denied` or `authorization_unavailable`. Failure before response headers uses the corresponding denial or unavailable outcome instead of blaming the upstream.
+An authorization failure can reset the stream before the proxy sends its HTTP error. In that case the relay returns 502; the audit event retains the authorization failure.
+
+Add this block to the proxy configuration to enable Git reads:
+
+```json
+{
+  "git_read": {
+    "grant_url": "https://registry.example.com",
+    "grant_signing_key_file": "/run/egress/git-grant-key",
+    "smokescreen_url": "http://smokescreen.smokescreen.svc.cluster.local:4750"
+  }
+}
+```
+
+The grant endpoint requires HTTPS and its dedicated credential-lookup key, not the registry key.
+Terminate TLS in a local listener that forwards to Django over loopback.
+Django requires a `127.0.0.1` or `::1` transport peer as well as the HTTPS marker; forwarded client-address headers cannot satisfy this check.
+The local listener must restrict the grant route and methods, strip caller headers, set the HTTPS marker, and forward the scoped service authorization.
+`grant_ca_file` and `upstream_ca_file` optionally replace system trust for their respective connections.
+Both default to system certificate validation. Smokescreen is required; denied or failed CONNECT requests never fall back to direct access.
+The grant client connects directly to its configured regional endpoint, refuses redirects and fetches a current grant for each Git request.
+Reload builds new clients and swaps them only after all material validates; a failed reload retains the previous configuration.
+
+Upload-pack requests accept plain or gzip bodies, with a 4 MiB limit on both wire
+and decoded sizes. Partial-clone checkouts can request tens of thousands of blobs
+at once. The adapter buffers this bounded negotiation before forwarding
+it uncompressed. The client must finish sending the body within the initial
+authorization lease, capped by the earlier of the request's hard deadline and the
+caller's deadline. Renewal starts after the body is complete. Pack responses stream
+without whole-response buffering.
+During a transfer, the proxy schedules the next run-identity and repository-grant
+check within ten seconds, or halfway through the remaining lease if sooner.
+It starts earlier when needed to leave time for both lookup budgets.
+Once the hard deadline is the limiting bound, checks stay at the ten-second
+cadence until that deadline ends the request; they cannot extend it.
+Only a newly fetched lease can extend the transfer. During a registry outage,
+the existing cache can keep using an unexpired lease; it cannot extend it.
+The repository-grant check is uncached. A failed grant check, an authorization
+denial or the loss of a usable registry lease aborts the stream. An expired lease
+cannot be revived.
+
+`git_read.request_timeout_seconds` defaults to 300 and accepts up to 3600 seconds.
+It is separate from the general request timeout. The original capability,
+certificate chain, injected credential and caller deadline remain hard limits,
+even when later checks return longer-lived credentials. Each check uses the
+current verifier key and client CA bundle. Credential rotation affects the next
+request; it does not replace authentication on an existing upstream connection.
+The grant endpoint allows a burst of 60 lookups and refills at two per second,
+shared by all repositories in an execution. This covers ten parallel transfers
+renewing every five seconds, with the burst available for setup and shorter
+renewal intervals. It remains a lookup-rate limit, not a transfer-capacity guarantee.
+Each replica admits at most four Git requests per execution, eight per team and
+16 in total. Admission uses verified identity, before credential lookup or body
+buffering, and refuses excess requests with `429`, `Retry-After: 1` and the audit
+and metric outcome `concurrency_limited`. There is no waiting queue. Completion,
+cancellation and errors release the slot; key reloads preserve active counts.
+The worker starts a run's initial clones in waves of at most four to stay inside the
+per-execution limit, and a clone refused with `429` retries on the longer capacity
+budget instead of the ordinary clone delays.
+These initial limits bound retained negotiation bodies to 64 MiB of payload per
+replica, excluding allocation overhead and stream buffers. Slow-reader capacity
+and backpressure still need measurement before raising them. The caps bound
+retention; they do not guarantee fair scheduling when several teams fill a replica.
+Deploy this endpoint budget before enabling long transfers.
+The response writer must support read/write deadlines. A failed response stream is
+aborted rather than reported as a complete pack.
+
+Tests run actual `git clone`, `fetch` and denied operations against a local
+[`git-http-backend`](https://git-scm.com/docs/git-http-backend), using synthetic tokens.
+They exercise token replacement, scope checks, stripped headers and cancellation.
+Slow-stream tests cover lease renewal, withdrawal, expiry and signing-key retirement.
+Listener tests also cover TLS grant lookup, CONNECT routing, copied-capability denial, audit failure and partial responses.
+They do not prove cloud transport or sandbox credential removal.
+
+### Git grant publication
+
+`AgentEgressGitGrants.publish` stores one repository's read credential on an active execution.
+The existing Django encrypted field protects the payload at rest in the regional database.
+The trusted worker must authorize the repository, resolve the correct actor's token, and supply a validity deadline no later than the upstream token's expiry.
+Publication accepts at most one hour of validity; it does not infer expiry from token prefixes or change the minting identity.
+Set `publish_git_read_grant: true` in the regional enrollment config to publish grants
+for read-only runs. It is off by default.
+The worker reads the protected `github_access_repositories` set independently of checkouts, falling back to `repositories` or the task repository only when the access field is absent.
+An explicit empty or malformed access set denies publication; it cannot fall back to checkout access.
+The set can contain up to ten repositories from the team's GitHub installation.
+The worker mints a separate contents-and-metadata read token for each repository, validates the complete set, rechecks the permissions and installation, then publishes one version atomically.
+It keeps GitHub's actual expiry and does not reuse the legacy
+token cache, which does not store expiry.
+
+Enrollment publishes the first grant. The existing GitHub credential refresh activity
+rotates it, reading the live execution from run state. Publication checks authority
+again after minting; a delayed refresh cannot overwrite a newer grant or a withdrawal.
+If any mint fails transiently, no partial set is published. The previous set keeps its original expiries only if every repository in it is still authorized; otherwise it is cleared.
+A rejected repository scope or changed permission set clears the previous grant.
+The execution keeps the opt-in separately, so refresh can retry first publication
+after a temporary owner lookup failure. A withdrawn grant stays withdrawn.
+A failed refresh emits `agent_egress_git_refresh_failed` without token values. Ineligible runs receive no
+grant. Losing the repository or integration clears the existing grant at refresh.
+
+This opt-in only exercises worker publication. Sandbox tokens and Git routing stay
+on their existing path; initial enrollment still follows cloning and agent launch.
+Initial publication runs in its own activity while the workflow renews the execution lease.
+The activity has three minutes for serial minting and route setup across the set. The parent waits up to six minutes for enrollment and publication before failing the required Git path.
+Heartbeats detect a lost worker within ten seconds, leaving room to retry within the publication budget.
+Slow minting does not suspend renewal; cancellation or loss of authority stops publication and closes the execution.
+If optional publication exhausts its retries, enrollment continues without a Git grant and the existing refresh activity can retry later.
+Public sandbox repositories need no token; GitHub's rejection of a repository scope leaves it without a grant.
+Set `route_git_reads: true` alongside `publish_git_read_grant`, `maintain_for_run`
+and `renew_relay_certificate` to use the adapter for the initial Git cohort. Deploy
+the proxy's `git_read` configuration, HTTPS grant endpoint and lookup key first.
+Only fresh, noninteractive, read-only runs with an explicitly selected GitHub repository access set and
+the default image qualify; public sandbox repositories are excluded. Repository snapshots, baked clones, sandbox rotation
+and workflow continuation are disabled for this pilot.
+
+```text
+Create VM -> enroll relay -> publish repository grant -> install Git route -> clone
+Git -> credential helper reads current run capability -> private relay HTTP listener
+    -> mTLS regional proxy -> GitHub with worker-minted repository token
+```
+
+The parent waits for the grant and route before cloning. Enrollment failure stops
+the clone; there is no raw-token fallback. The protected `agent_egress_git_reads`
+run state keeps later refreshes from writing `GITHUB_TOKEN`, `GH_TOKEN` or a
+token-bearing remote. A resumed run carrying this flag is refused until resume
+support is implemented. Refresh still rotates the encrypted grant.
+
+The workflow negotiates Git routing through a versioned input before the worker
+removes guest tokens. Older histories keep their previous command sequence.
+Git configuration is installed in both the control and task filesystem views.
+Grant refresh also runs without a task-linked integration, and sibling token
+rotation cannot deliver a user token to a scoped run. If required relay maintenance
+ends unexpectedly, the parent fails the run; optional observation remains non-fatal.
+
+Git's credential helper reads the capability file on each authentication challenge.
+It returns it as the Basic password for that relay and an explicitly granted repository path only; it does not
+store it in Git config or remotes. The proxy accepts this form only on enabled Git
+routes and still requires the bound relay certificate. The guest-to-relay hop uses
+the provider's private HTTP bridge; relay-to-proxy traffic uses mTLS.
+
+This cohort supports clone/fetch, not pushes, `gh`, LFS or submodule credentials.
+Other credentials and direct sandbox networking retain their current behavior.
+Transfers remain bounded by the relay timeout and the grant's authorization lease;
+long transfers need a separate continued-authorization design before rollout.
+
+```text
+Worker: publish_repositories(version, previous_version, repository credentials)
+  -> active execution + matching previous version
+  -> encrypted grant
+Proxy: scoped HTTPS lookup
+  -> recheck execution and repository
+  -> credential + version + current lease
+```
+
+Retries with the same version and payload are idempotent.
+A delayed rotation cannot overwrite a newer version.
+`clear` removes the credential and advances its version, fencing earlier publishers.
+Execution revocation, replacement and sandbox cleanup erase the payload.
+Expiry denies access even when cleanup has not run; an abandoned row can retain expired ciphertext until cleanup.
+Registration metadata lookups do not load or return the credential.
+
+`publish_repositories` replaces a complete set of up to ten repository credentials under one version.
+Each repository has its own token and expiry; lookup returns only the exact repository named in the service JWT.
+Duplicate repositories, empty sets and invalid lifetimes are refused before the stored set changes.
+Reordering an identical retry is safe. Omitting a repository removes its grant; a stale publisher cannot add it back.
+The proxy can retain previously fetched authority until its existing lease expires.
+Single-repository publication keeps the existing stored format and lookup response.
+Deploy compatible readers and refresh workers before enrolling multiple repositories; older readers refuse the set and older workers can clear it.
+The worker and Git route setup support sets, and the cohort payload must select the complete set before enrollment.
+Existing single-repository entries do not select larger sets. GitHub API access remains separate work.
+
+The grant endpoint has its own `posthog:agent_egress_credentials` audience and `AGENT_EGRESS_CREDENTIALS_JWT_SECRETS` key list, newest first.
+Provision separate values per region; there is no default or fallback to the registration key.
+Tokens last at most 30 seconds and bind team, run, execution, region, repository and the `git_read_grant` operation.
+The endpoint requires HTTPS and returns `Cache-Control: no-store` on every response.
+After authentication and claim validation, an atomic Redis budget limits each team's execution to a burst of 60 lookups, refilling at 7,200 per hour.
+Rotating the lookup JWT does not reset the budget. Exhaustion returns `429` with `Retry-After`; an unavailable budget store returns `503` without reading the grant.
+The Go client refuses HTTP and redirects, checks the returned binding, and distinguishes denial from unavailability.
+Neither endpoint nor client mints an upstream token.
+
+This slice supplies storage, opted-in worker publication and a proxy client.
+It does not mount the adapter, provision the service key, or remove sandbox credentials.
+The credential client requires a verified TLS path to Django; the metadata client's optional cluster HTTP path does not apply.
+Before serving Git traffic, maintain proxy state within its lease without a database lookup for every Git request.
+
 ## Registration and time
 
 `Lookup` receives the verified team, run and execution IDs and returns their current registration.
@@ -378,7 +634,7 @@ Replacement requires the previous execution ID and keeps the old registration re
 Workers recover that ID through `latest`, which includes expired and revoked registrations but cannot authorize requests.
 The registry assigns actor epochs under the run lock: one for the first execution, increasing on each replacement and unchanged on retries.
 Cancellation requests stop lookup, renewal and issuance even before the run reaches a terminal status.
-The Tasks workflow stops its egress child before writing a terminal status. Renewal and probe activities also recognize cancellation requests and terminal statuses, so a run ending during either operation retains its reason. Missing, revoked or expired authority on a live run still fails the child.
+The Tasks workflow stops its egress child before writing a terminal status. Renewal and probe activities also recognize cancellation requests and terminal statuses, so a run ending during either operation retains its reason. If an activity observes a stopped run first, the child completes cleanup with reason `cancelled`; an actual Temporal cancellation ends the child as cancelled. Missing, revoked or expired authority on a live run still fails the child.
 Failed probe rounds emit `agent_egress_probe_failed` with their status counts before checking whether the run ended. A normal child completion does not erase that failure evidence.
 
 Changing or clearing the run's sandbox, or preparing a cloud resume, revokes its existing registration in the same transaction. If revocation fails, the state change fails too: otherwise restoring earlier run state could revive the old registration. Unrelated state updates do not access the egress table.
@@ -431,7 +687,11 @@ Set both the maximum cached entries and concurrent registry lookups.
 The cache uses team, run and execution as its key, evicts the least recently used entry at capacity, and shares concurrent lookups for one key.
 Each cache belongs to one regional client.
 
-Active entries refresh on the first request after 19–21 seconds.
+Active entries refresh on the first request after 19–21 seconds, or earlier when
+needed to leave two lookup budgets before the cache's local expiry cutoff, but never
+sooner than one second after the lookup that filled them. A margin larger than the
+cache's own lifetime is capped, so `lookup_timeout_seconds=14` still serves reads from
+cache instead of refreshing on every request.
 That request waits for the lookup; other requests can use the still-valid entry.
 An unavailable registry leaves the current lease usable and schedules the next refresh attempt at least one second later.
 That retry delay survives lease expiry; requests then return unavailable until the retry is due.

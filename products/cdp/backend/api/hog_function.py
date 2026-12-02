@@ -26,6 +26,7 @@ from rest_framework.response import Response
 from rest_framework.serializers import BaseSerializer
 
 from posthog.api.app_metrics2 import AppMetricsMixin
+from posthog.api.cdp_permissions import CDPPropertyAccessPermission
 from posthog.api.forbid_destroy_model import ForbidDestroyModel
 from posthog.api.log_entries import LogEntryMixin
 from posthog.api.routing import TeamAndOrgViewSetMixin
@@ -43,6 +44,7 @@ from posthog.helpers.trigram_search import (
 )
 from posthog.models import Team, User
 from posthog.models.activity_logging.activity_log import Change, Detail, log_activity
+from posthog.permissions import get_authenticator_scopes
 from posthog.plugins.plugin_server_api import create_hog_invocation_test, rerun_hog_invocations
 from posthog.scopes.catalog import APIScopeObject
 
@@ -52,6 +54,7 @@ from products.cdp.backend.api.hog_function_template import HogFunctionTemplateSe
 from products.cdp.backend.filters import DATA_WAREHOUSE_SOURCES
 from products.cdp.backend.internal_events import (
     INTERNAL_EVENT_READ_SCOPES,
+    alert_destination_edit_gate,
     generic_api_editable_alert_scopes,
     internal_event_read_scope,
     is_managed_alert_internal_event,
@@ -137,10 +140,6 @@ _INJECTED_UPDATE_FIELDS = frozenset({"team", "type", "template_id"})
 ENABLE_WITH_OPEN_DRAFT_MESSAGE = (
     "This function has config staged for review. Publish or discard it before enabling, so you don't "
     "turn on config nobody looked at."
-)
-CREATE_ENABLED_MESSAGE = (
-    "Create destinations disabled: test with an invocation first, then enable with a separate update "
-    "once the config looks right."
 )
 
 # The confirm token makes the publish preview structurally unskippable: only the preview mints it,
@@ -306,6 +305,12 @@ class DraftExistsError(exceptions.APIException):
         "replace it with the restored revision."
     )
     default_code = "draft_exists"
+
+
+class DraftChangedError(exceptions.APIException):
+    status_code = status.HTTP_409_CONFLICT
+    default_detail = "The staged draft changed since this restore was confirmed. Review the draft, then restore again."
+    default_code = "draft_changed"
 
 
 class HogFunctionStatusSerializer(serializers.Serializer):
@@ -1003,7 +1008,9 @@ class HogFunctionSerializer(HogFunctionMinimalSerializer):
 
 class HogFunctionInvocationSerializer(serializers.Serializer):
     configuration = HogFunctionSerializer(
-        write_only=True, required=False, help_text="Full function configuration to test. Omit when use_draft is true."
+        write_only=True,
+        required=False,
+        help_text="Function configuration to test. Omit it to test the saved function, or set use_draft to test its staged draft.",
     )
     use_draft = serializers.BooleanField(
         default=False,
@@ -1060,6 +1067,15 @@ class HogFunctionRevisionRestoreRequestSerializer(serializers.Serializer):
         help_text=(
             "Replace the open staged draft with this revision's config. Without it, restoring while a "
             "draft is open returns 409."
+        ),
+    )
+    expected_draft_updated_at = serializers.DateTimeField(
+        required=False,
+        allow_null=True,
+        help_text=(
+            "The draft_updated_at of the staged draft this overwrite was confirmed against. If a draft "
+            "exists with a different stamp (it was staged or edited since the confirmation was shown), "
+            "the restore returns 409 instead of overwriting it. Omit to overwrite unconditionally."
         ),
     )
 
@@ -1165,6 +1181,7 @@ class HogFunctionViewSet(
     viewsets.ModelViewSet,
 ):
     scope_object = "hog_function"
+    permission_classes = [CDPPropertyAccessPermission]
     scope_object_read_actions = [
         "list",
         "retrieve",
@@ -1201,22 +1218,55 @@ class HogFunctionViewSet(
         if self.action not in self.scope_object_write_actions or not hog_function_id:
             return []
         if not hasattr(self, "_cached_editable_alert_scopes"):
-            try:
-                filters = (
-                    HogFunction.objects.filter(team_id=self.team_id, id=str(hog_function_id))
-                    .values_list("filters", flat=True)
-                    .first()
-                )
-            except (ValueError, DjangoValidationError):
-                filters = None
             scopes = {
                 generic_api_editable_alert_scopes(event_filter.get("id"))
-                for event_filter in (filters or {}).get("events") or []
+                for event_filter in self._stored_filters(str(hog_function_id)).get("events") or []
                 if isinstance(event_filter, dict)
             }
             scopes.discard(())
             self._cached_editable_alert_scopes = sorted(scopes)
         return self._cached_editable_alert_scopes
+
+    def _stored_filters(self, hog_function_id: str) -> dict:
+        if not hasattr(self, "_cached_stored_filters"):
+            try:
+                filters = (
+                    HogFunction.objects.filter(team_id=self.team_id, id=hog_function_id)
+                    .values_list("filters", flat=True)
+                    .first()
+                )
+            except (ValueError, DjangoValidationError):
+                filters = None
+            self._cached_stored_filters = filters or {}
+        return self._cached_stored_filters
+
+    def _alert_destination_edit_refusal(self, request: Request) -> Optional[str]:
+        """Why the product that owns this request's alert destination refuses the edit, by its own per-alert
+        checks, or None. The alert is the one the stored filters pin, which an edit cannot change."""
+        hog_function_id = self.kwargs.get("pk")
+        if self.action not in self.scope_object_write_actions or not hog_function_id:
+            return None
+        filters = self._stored_filters(str(hog_function_id))
+        gates = {
+            gate
+            for event_filter in filters.get("events") or []
+            if isinstance(event_filter, dict) and (gate := alert_destination_edit_gate(event_filter.get("id")))
+        }
+        if not gates:
+            return None
+        alert_ids: list[str] = []
+        for property_filter in filters.get("properties") or []:
+            if isinstance(property_filter, dict) and property_filter.get("key") == "alert_id":
+                value = property_filter.get("value")
+                alert_ids += [str(item) for item in value] if isinstance(value, list) else [str(value)]
+        key_scopes = get_authenticator_scopes(request.successful_authenticator)
+        for gate in gates:
+            refusal = gate(
+                team_id=self.team_id, alert_ids=alert_ids, user_id=cast(User, request.user).id, key_scopes=key_scopes
+            )
+            if refusal:
+                return refusal
+        return None
 
     def _internal_event_read_scopes(self, request: Request) -> list[str]:
         """Scope objects of the product data this request lets the destination send or show."""
@@ -1269,6 +1319,8 @@ class HogFunctionViewSet(
                 cast(APIScopeObject, resource), required_level="editor"
             ):
                 raise PermissionDenied(f"Editing this alert destination requires {resource} write access.")
+        if refusal := self._alert_destination_edit_refusal(request):
+            raise PermissionDenied(refusal)
         for read_scope in self._internal_event_read_scopes(request):
             if not self.user_access_control.check_access_level_for_resource(
                 cast(APIScopeObject, read_scope), required_level="viewer"
@@ -1506,29 +1558,44 @@ class HogFunctionViewSet(
         responses={200: HogFunctionInvocationSerializer},
     )
     @action(detail=True, methods=["POST"])
-    def invocations(self, request: Request, *args, **kwargs):
+    def invocations(self, request: Request, *args, **kwargs) -> Response:
         try:
             hog_function = self.get_object()
         except Exception:
             hog_function = None
 
         data = request.data
+        tests_saved_config = False
         if data.get("use_draft"):
             data = {**data, "configuration": self._draft_test_configuration(hog_function)}
         elif "configuration" not in data:
-            raise exceptions.ValidationError({"configuration": "Required unless use_draft is true."})
+            if hog_function is None:
+                raise exceptions.ValidationError({"configuration": "Required to test an unsaved function."})
+            data = {**data, "configuration": self.get_serializer(hog_function).data}
+            tests_saved_config = True
 
         serializer = HogFunctionInvocationSerializer(
             data=data, context={**self.get_serializer_context(), "instance": hog_function}
         )
-        if not serializer.is_valid():
-            return Response(serializer.errors, status=400)
+        serializer.is_valid(raise_exception=True)
 
         configuration = serializer.validated_data["configuration"]
         # Remove the team from the config
         configuration.pop("team")
 
         mock_async_functions = serializer.validated_data["mock_async_functions"]
+        # Native and Segment destinations ignore the mock, so a mocked test of the saved config would deliver.
+        if (
+            tests_saved_config
+            and mock_async_functions
+            and sends_real_requests(configuration, mock_async_functions=True)
+        ):
+            raise exceptions.ValidationError(
+                {
+                    "mock_async_functions": "This destination sends real requests even in a mocked test. "
+                    "Set mock_async_functions to false to send them."
+                }
+            )
         test_run_row = None
         if sends_real_requests(configuration, mock_async_functions=mock_async_functions):
             # The row is written before the worker call, so a test that then fails is still recorded.
@@ -1649,7 +1716,7 @@ class HogFunctionViewSet(
             and (serializer.validated_data.get("type") or HogFunctionType.DESTINATION) == HogFunctionType.DESTINATION
             and self._is_agent_request(self.request)
         ):
-            raise exceptions.ValidationError({"enabled": CREATE_ENABLED_MESSAGE})
+            serializer.validated_data["enabled"] = False
         serializer.save()
         # No transaction with the save, because its post_save signal tells the workers to reload at once.
         # A config edit that lands first writes revision 1 itself, so this must not fail on a duplicate.
@@ -2044,6 +2111,15 @@ class HogFunctionViewSet(
                 raise exceptions.NotFound("No such revision for this function.")
             if locked.draft and not param_serializer.validated_data["overwrite"]:
                 raise DraftExistsError()
+            # The client confirms against the draft stamp it saw. A draft staged or edited after that
+            # carries another stamp, and overwriting it would lose content that no revision holds.
+            expected_draft_updated_at = param_serializer.validated_data.get("expected_draft_updated_at")
+            if (
+                locked.draft
+                and expected_draft_updated_at is not None
+                and locked.draft_updated_at != expected_draft_updated_at
+            ):
+                raise DraftChangedError()
             # nosemgrep: idor-lookup-without-team (re-fetch of already-authorized instance for activity logging)
             before_update = HogFunction.objects.get(pk=instance.pk)
             locked.draft = dict(revision.content)

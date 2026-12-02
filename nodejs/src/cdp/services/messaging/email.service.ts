@@ -1,4 +1,3 @@
-import { MessageHeader, SESv2Client, SendEmailCommand, SendEmailCommandInput } from '@aws-sdk/client-sesv2'
 import { DateTime } from 'luxon'
 import { SendMailOptions } from 'nodemailer'
 import * as mimeFuncs from 'nodemailer/lib/mime-funcs'
@@ -7,13 +6,13 @@ import { Counter, Histogram } from 'prom-client'
 import { CyclotronInvocationQueueParametersEmailType, EmailAttachmentMetadata } from '~/cdp/schema/cyclotron'
 import { HogFlowEmailSendingRateLimit, HogFlowEmailSendingRateLimitSchema } from '~/cdp/schema/hogflow'
 import {
-    CyclotronJobInvocation,
     CyclotronJobInvocationHogFunction,
     CyclotronJobInvocationResult,
     HogFunctionType,
     IntegrationType,
     MessageAssetRow,
     MinimalAppMetric,
+    isEmailQueue,
 } from '~/cdp/types'
 import { createAddLogFunction, logEntry } from '~/cdp/utils'
 import { createInvocationResult } from '~/cdp/utils/invocation-utils'
@@ -21,7 +20,7 @@ import { buildIntegerMatcher } from '~/common/config/matchers'
 import { logger } from '~/common/utils/logger'
 import type { ValueMatcher } from '~/types'
 
-import { TRANSACTIONAL_EMAIL_EVENT, isSensitiveMessage } from '../hogflows/hogflow-sensitivity'
+import { TRANSACTIONAL_EMAIL_EVENT, isClickTrackingEnabled, isSensitiveMessage } from '../hogflows/hogflow-sensitivity'
 import { IntegrationManagerService } from '../managers/integration-manager.service'
 import { RecipientManagerRecipient, RecipientsManagerService } from '../managers/recipients-manager.service'
 import { TeamWorkflowsConfigService } from '../managers/team-workflows-config.service'
@@ -32,7 +31,6 @@ import {
     AttachmentStore,
     AttachmentStoreUnavailableError,
     LoadedAttachment,
-    settleBeforeAbortEvenWhileCredentialsStall,
 } from './attachment-store'
 import { getEmailQueuePriorityClass } from './email-priority'
 import { selectEmailSenderIntegrationId } from './email-sender-selection'
@@ -52,8 +50,9 @@ import {
 } from './email-tracking.service'
 import { UtmTagging, htmlForSes, tagEmailLinks, utmTagsFor } from './helpers/email-html'
 import { plainTextFromHtml } from './helpers/email-text'
+import { escapeHtml } from './helpers/escape-html'
 import { mailDevTransport, mailDevWebUrl } from './helpers/maildev'
-import { SES_EMAIL_STATUS_TAG, SES_SENSITIVE_TAG } from './helpers/ses'
+import { SES_EMAIL_STATUS_TAG, SES_MESSAGE_ID_TAG, SES_SENSITIVE_TAG } from './helpers/ses'
 import {
     parseAddressList as parseMailboxList,
     quoteMailbox,
@@ -65,27 +64,40 @@ import {
     MESSAGE_CREATED_HEADER_NAME,
     TRACKING_CODE_HEADER_NAME,
 } from './helpers/tracking-code'
-import { transactionalEmailIdentity, transactionalEmailIdentityTags } from './helpers/transactional-email-identity'
+import {
+    callerEmailTags,
+    transactionalEmailIdentity,
+    transactionalEmailIdentityTags,
+} from './helpers/transactional-email-identity'
 import { WorkflowRunTag } from './helpers/utm'
 import { parseWorkflowEmailPause } from './helpers/workflow-email-pause'
-import { callsSettledBefore, declaredFileBytes, exceedsLargestSend, settledBeforeAbort } from './in-flight-registry'
+import {
+    AttachmentsNotAdmittedError,
+    callsSettledBefore,
+    declaredFileBytes,
+    exceedsLargestSend,
+    requireAdmission,
+} from './in-flight-registry'
 import { MessageAssetsService } from './message-assets.service'
 import { MESSAGE_MAX_BYTES, estimateMessageBytes } from './message-estimate'
+import { messageIdOf } from './message-id'
 import {
     PreferencesTokenSource,
     RecipientTokensService,
     preferencesTokenSourceForInvocation,
 } from './recipient-tokens.service'
+import {
+    MessageHeader,
+    SesEmail,
+    SesSendOutcomeKind,
+    SesSendOutcomeOf,
+    SesThrottleErrorName,
+    SesTransport,
+} from './ses-transport'
 
 const emailEngagementSettingReadFailuresTotal = new Counter({
     name: 'cdp_email_engagement_setting_read_failures_total',
     help: 'Email sends whose engagement setting read failed after the send attempt. The send keeps its outcome.',
-})
-
-const sesThrottleResponsesTotal = new Counter({
-    name: 'cdp_ses_throttle_responses_total',
-    help: 'SES API responses classified as throttle/rate-limit. Sustained nonzero rate means the local bucket is set too high vs. the SES quota.',
-    labelNames: ['error_code'],
 })
 
 /**
@@ -102,65 +114,30 @@ const AUTO_SUBMITTED_HEADER_NAME = 'Auto-Submitted'
 const AUTO_SUBMITTED_HEADER_VALUE = 'auto-generated'
 const AUTO_SUBMITTED_HEADER: MessageHeader = { Name: AUTO_SUBMITTED_HEADER_NAME, Value: AUTO_SUBMITTED_HEADER_VALUE }
 const SES_HEADER_VALUE_MAX_LENGTH = 870
+const UNSUBSCRIBE_URL_PLACEHOLDER = /\{\{\s*unsubscribe_url\s*\}\}/g
 
-/**
- * SES error codes that signal a transient rate-limit shape — safe to retry
- * shortly after. `TooManyRequestsException` is the SES-v2-specific class;
- * `ThrottlingException` is a generic AWS SDK error code that can surface
- * from the underlying transport layer for the same condition (not exported
- * as a class for sesv2, so we match by `name`).
- *
- * `SendingPausedException` is *not* on this list — it signals a reputation
- * or account-state problem that won't recover in seconds. Retrying within
- * 500ms just burns reschedules; the job hard-fails instead, surfaces via
- * `email_failed`, and the underlying SES config needs operator attention.
- */
-const SES_THROTTLE_ERROR_NAMES = ['TooManyRequestsException', 'ThrottlingException'] as const
-type SesThrottleErrorName = (typeof SES_THROTTLE_ERROR_NAMES)[number]
-
-function isSesThrottleError(error: unknown): error is Error & { name: SesThrottleErrorName } {
-    return error instanceof Error && (SES_THROTTLE_ERROR_NAMES as readonly string[]).includes(error.name)
-}
-
-// Every other error name reads as `other`, so an unexpected SDK error cannot add a series.
-const SES_SEND_ERROR_RESULTS = [
-    'MessageRejected',
-    'MailFromDomainNotVerifiedException',
-    'AccountSuspendedException',
-    'SendingPausedException',
-    'LimitExceededException',
-    'NotFoundException',
-    'BadRequestException',
-    'TimeoutError',
-] as const
-type SesSendResult = 'success' | 'throttled' | (typeof SES_SEND_ERROR_RESULTS)[number] | 'other'
-
-function classifySesSendError(error: unknown): SesSendResult {
-    if (isSesThrottleError(error)) {
-        return 'throttled'
+// References ends with the parent's ID (RFC 5322 section 3.6.4). One that would pass SES's header limit keeps the
+// thread root and the newest IDs, as RFC 5537 section 3.4.4 does.
+export function threadHeaders(thread: CyclotronInvocationQueueParametersEmailType['thread']): MessageHeader[] {
+    if (!thread) {
+        return []
     }
-    const name = error instanceof Error ? error.name : undefined
-    return SES_SEND_ERROR_RESULTS.find((known) => known === name) ?? 'other'
+    const ids = [...thread.references.filter((id) => id !== thread.inReplyTo), thread.inReplyTo]
+    const [root, ...rest] = ids
+    const newest: string[] = []
+    let length = root.length
+    for (const id of rest.reverse()) {
+        if (length + 1 + id.length > SES_HEADER_VALUE_MAX_LENGTH) {
+            break
+        }
+        length += 1 + id.length
+        newest.unshift(id)
+    }
+    return [
+        { Name: 'In-Reply-To', Value: thread.inReplyTo },
+        { Name: 'References', Value: [root, ...newest].join(' ') },
+    ]
 }
-
-const sesSendResultsTotal = new Counter({
-    name: 'cdp_ses_send_results_total',
-    help: 'SES SendEmail calls by result: success, throttled (rescheduled, with the error code in cdp_ses_throttle_responses_total), a known SES error name, or other.',
-    labelNames: ['result'],
-})
-
-const emailSendsStoppedForJobOwnershipTotal = new Counter({
-    name: 'cdp_email_sends_stopped_for_job_ownership_total',
-    help: 'Emails a worker did not send right before the send, by reason: lost_job (a janitor reset gave the job to another worker, which sends it) or check_failed (the ownership read failed or did not answer in time, so the send waits for a retry).',
-    labelNames: ['reason'],
-})
-
-const sesSendDurationMs = new Histogram({
-    name: 'cdp_ses_send_duration_ms',
-    help: 'Duration of the SES SendEmail call in milliseconds, by whether SES accepted the email (success or error) and whether it carried attachment files (with_files).',
-    labelNames: ['result', 'with_files'],
-    buckets: [25, 50, 100, 250, 500, 1_000, 2_500, 5_000, 10_000, 30_000],
-})
 
 const emailQueueToSendMs = new Histogram({
     name: 'cdp_email_queue_to_send_ms',
@@ -214,9 +191,7 @@ const EMAIL_ATTACHMENTS_MISSING = 'attachments_missing'
 const EMAIL_ATTACHMENT_UNAVAILABLE = 'attachment_unavailable'
 const EMAIL_MESSAGE_TOO_LARGE = 'message_too_large'
 const MAX_ATTACHMENT_LOAD_RETRIES = 10
-const MAX_OWNERSHIP_CHECK_RETRIES = 5
 export const ATTACHMENT_SEND_DEADLINE_MS = 17_000
-const OWNERSHIP_CHECK_TIMEOUT_MS = 5_000
 
 class EmailSendDeadlineError extends Error {
     constructor(cause: unknown) {
@@ -225,8 +200,6 @@ class EmailSendDeadlineError extends Error {
     }
 }
 
-export type JobOwnershipCheck = (invocation: CyclotronJobInvocation) => Promise<boolean>
-
 class MessageTooLargeError extends Error {
     constructor() {
         super('This email and its attachment files are larger than one email can carry')
@@ -234,33 +207,25 @@ class MessageTooLargeError extends Error {
     }
 }
 
-const FIRST_STEP_AFTER_SIGNING = 'deserialize'
-
-const BENEATH_THE_DESERIALIZER = 'low'
-
-const sesRefused = (response: unknown): boolean => {
-    const statusCode = (response as { statusCode?: number } | undefined)?.statusCode
-    return statusCode !== undefined && (statusCode < 200 || statusCode >= 300)
-}
-
-function trackAttemptsSesMayHaveAccepted(command: SendEmailCommand): () => boolean {
-    let attemptsSesMayHaveAccepted = 0
-    command.middlewareStack.add(
-        (next) => async (args) => {
-            attemptsSesMayHaveAccepted++
-            const httpAnswer = await next(args)
-            if (sesRefused(httpAnswer.response)) {
-                attemptsSesMayHaveAccepted--
-            }
-            return httpAnswer
-        },
-        { step: FIRST_STEP_AFTER_SIGNING, priority: BENEATH_THE_DESERIALIZER, name: 'trackAttemptsSesMayHaveAccepted' }
-    )
-    return () => attemptsSesMayHaveAccepted > 0
+class SesNotReachedError extends Error {
+    constructor(message: string) {
+        super(`SES could not be reached (${message}), so the email was not sent`)
+        this.name = 'SesNotReachedError'
+    }
 }
 
 const isAttachmentLoadFailure = (error: unknown): boolean =>
-    error instanceof AttachmentStoreUnavailableError || error instanceof EmailSendDeadlineError
+    error instanceof AttachmentStoreUnavailableError ||
+    error instanceof EmailSendDeadlineError ||
+    error instanceof AttachmentsNotAdmittedError
+
+const isRetryableBeforeSes = (error: unknown): boolean =>
+    isAttachmentLoadFailure(error) || error instanceof SesNotReachedError
+
+const withoutSendClaims = (metadata: CyclotronJobInvocationHogFunction['queueMetadata']): Record<string, any> => {
+    const { teamBudgetClaimed: _teamBudget, workflowRateClaimed: _workflowRate, ...unclaimed } = metadata ?? {}
+    return unclaimed
+}
 
 const attachmentLoadRetries = (invocation: CyclotronJobInvocationHogFunction): number =>
     invocation.queueMetadata?.attachmentLoadRetries ?? 0
@@ -288,7 +253,7 @@ function describeAttachmentFailure(
     if (isAttachmentLoadFailure(error)) {
         return {
             reason: EMAIL_ATTACHMENT_UNAVAILABLE,
-            message: `${EMAIL_ATTACHMENT_UNAVAILABLE}: the attachment files of this email could not be loaded in ${tries} ${tries === 1 ? 'try' : 'tries'}, so it was not sent.`,
+            message: `${EMAIL_ATTACHMENT_UNAVAILABLE}: the attachment files of this email could not be loaded, so it was not sent after ${tries} ${tries === 1 ? 'try' : 'tries'}.`,
         }
     }
     return null
@@ -308,13 +273,22 @@ class EmailSenderNotFoundError extends Error {}
 const addressesIn = (text: string): string[] =>
     (text.match(/[^\s<>",;:]+@[^\s<>",;:]+/g) ?? []).map((address) => address.replace(/\.$/, '').toLowerCase())
 
-function sesNamedSenderAsUnverified(error: unknown, senderEmail: string): boolean {
+function sesNamedSenderAsUnverified(refusal: SesSendOutcomeOf<'refused'>, senderEmail: string): boolean {
     return (
-        error instanceof Error &&
-        error.name === 'MessageRejected' &&
-        error.message.includes('not verified') &&
-        addressesIn(error.message).includes(senderEmail.toLowerCase())
+        refusal.errorName === 'MessageRejected' &&
+        refusal.message.includes('not verified') &&
+        addressesIn(refusal.message).includes(senderEmail.toLowerCase())
     )
+}
+
+function sentStatusReason(
+    invocation: CyclotronJobInvocationHogFunction,
+    trackingEnabled: boolean
+): 'untracked' | 'clicks_untracked' | undefined {
+    if (!trackingEnabled) {
+        return 'untracked'
+    }
+    return isClickTrackingEnabled(invocation) ? undefined : 'clicks_untracked'
 }
 
 const isRealWorkflowSend = (invocation: CyclotronJobInvocationHogFunction, isTest: boolean): boolean =>
@@ -331,6 +305,42 @@ function pickThrottleRetryDelayMs(): number {
     // simply re-claim a token if SES capacity has refreshed. Exponential
     // backoff isn't needed at this layer.
     return 500 + Math.floor(Math.random() * 500)
+}
+
+const sesFailureMessage = (message: string): string => `Failed to send email via SES: ${message}`
+
+function notSentError(outcome: SesSendOutcomeOf<'not_sent'>): Error {
+    switch (outcome.reason) {
+        case 'throttled':
+            return new SESThrottleError(outcome.errorName, pickThrottleRetryDelayMs(), outcome.message)
+        case 'before_deadline':
+            return new EmailSendDeadlineError(outcome.cause)
+        case 'never_reached_ses':
+            return new SesNotReachedError(outcome.message)
+    }
+}
+
+type SesOutcomeHandlers = {
+    [K in SesSendOutcomeKind]: (outcome: SesSendOutcomeOf<K>, senderEmail: string) => string
+}
+
+const SES_OUTCOMES: SesOutcomeHandlers = {
+    accepted: (outcome) => outcome.messageId,
+    not_sent: (outcome) => {
+        throw notSentError(outcome)
+    },
+    refused: (outcome, senderEmail) => {
+        throw sesNamedSenderAsUnverified(outcome, senderEmail)
+            ? new SesSenderNotVerifiedError(sesFailureMessage(outcome.message))
+            : new Error(sesFailureMessage(outcome.message))
+    },
+    unknown: (outcome) => {
+        throw new Error(sesFailureMessage(outcome.message))
+    },
+}
+
+function messageIdOrSendError<K extends SesSendOutcomeKind>(outcome: SesSendOutcomeOf<K>, senderEmail: string): string {
+    return SES_OUTCOMES[outcome.kind](outcome, senderEmail)
 }
 
 function sendingProviderOf(integration: IntegrationType): 'ses' | 'maildev' {
@@ -548,8 +558,8 @@ export interface EmailServiceConfig {
     workflowRunLinkTagTeams?: string
     templateTagsTeams?: string
     textPartTeams?: string
+    sesOneAttemptTeams?: string
     attachmentSendDeadlineMs?: number
-    ownershipCheckTimeoutMs?: number
 }
 
 /**
@@ -588,6 +598,24 @@ const MAX_FROM_OVERRIDE_EMAIL_LENGTH = 254
 
 const PRINTABLE_ASCII = /^[\x20-\x7E]*$/
 const RFC_2047_MAX_ENCODED_WORD_LENGTH = 75
+
+// A header the send path sets itself wins, so a caller's List-Unsubscribe can't replace the one marketing mail needs.
+// PostHog's headers go first: SES forwards only the first 10 KB of headers in its event notifications.
+function withCallerHeaders(own: MessageHeader[], headers: Record<string, string> | undefined): MessageHeader[] {
+    if (!headers) {
+        return own
+    }
+    const ownNames = new Set(own.map(({ Name }) => Name?.toLowerCase()))
+    const callerHeaders = Object.entries(headers)
+        .filter(([name]) => !ownNames.has(name.toLowerCase()))
+        .map(([Name, value]) => ({
+            Name,
+            Value: PRINTABLE_ASCII.test(value)
+                ? value
+                : mimeFuncs.encodeWord(value, 'Q', RFC_2047_MAX_ENCODED_WORD_LENGTH),
+        }))
+    return [...own, ...callerHeaders]
+}
 
 function cleanDisplayName(name: string | undefined): string {
     return (name ?? '').replace(/[\x00-\x1F\x7F]/g, '').trim()
@@ -652,13 +680,13 @@ type EmailSendDecision =
     | { kind: 'error'; error: unknown; from?: EmailSender }
 
 export class EmailService {
-    sesV2Client: SESv2Client | null
+    sesTransport: SesTransport | null
 
     private recipientTokensService: RecipientTokensService
     private workflowRunLinkTagTeams: ValueMatcher<number>
-    private stillOwnsJob: JobOwnershipCheck = () => Promise.resolve(true)
     private templateTagsTeams: ValueMatcher<number>
     private textPartTeams: ValueMatcher<number>
+    private sesOneAttemptTeams: ValueMatcher<number>
 
     constructor(
         private sesConfig: EmailServiceConfig,
@@ -678,8 +706,8 @@ export class EmailService {
         private teamEmailRateLimiter: RateLimiterService | null = null,
         private attachmentStore: AttachmentStore | null = null
     ) {
-        this.sesV2Client = this.sesConfig.sesRegion
-            ? new SESv2Client({
+        this.sesTransport = this.sesConfig.sesRegion
+            ? new SesTransport({
                   region: this.sesConfig.sesRegion,
                   endpoint: this.sesConfig.sesEndpoint || undefined,
               })
@@ -688,6 +716,7 @@ export class EmailService {
         this.workflowRunLinkTagTeams = buildIntegerMatcher(this.sesConfig.workflowRunLinkTagTeams, true)
         this.templateTagsTeams = buildIntegerMatcher(this.sesConfig.templateTagsTeams, true)
         this.textPartTeams = buildIntegerMatcher(this.sesConfig.textPartTeams, true)
+        this.sesOneAttemptTeams = buildIntegerMatcher(this.sesConfig.sesOneAttemptTeams, true)
     }
 
     private textPart(params: CyclotronInvocationQueueParametersEmailType, teamId: number): string {
@@ -695,26 +724,6 @@ export class EmailService {
             return params.text ?? ''
         }
         return plainTextFromHtml(params.html)
-    }
-
-    public checkJobOwnershipBeforeSend(stillOwnsJob: JobOwnershipCheck): void {
-        this.stillOwnsJob = stillOwnsJob
-    }
-
-    private async jobOwnershipBeforeSend(
-        invocation: CyclotronJobInvocation,
-        deadline: AbortSignal
-    ): Promise<'owner' | 'lost_job' | 'check_failed'> {
-        try {
-            const owns = await settledBeforeAbort(deadline, this.stillOwnsJob(invocation))
-            return owns ? 'owner' : 'lost_job'
-        } catch (error) {
-            logger.warn('Could not check job ownership before an email send', {
-                invocationId: invocation.id,
-                error: String(error),
-            })
-            return 'check_failed'
-        }
     }
 
     private utmTaggingFor(
@@ -741,18 +750,23 @@ export class EmailService {
     ): Promise<WorkflowRunTag | null> {
         // A send that opts out of click tracking gets no run tag added and no earlier one stripped.
         // `trackingEnabled` reflects opens only, and the click opt-out is applied after the links are tagged.
-        if (
-            !trackingEnabled ||
-            invocation.state?.send?.tracking.clicks === false ||
-            isTest ||
-            isSensitiveMessage(invocation)
-        ) {
+        if (!trackingEnabled || !isClickTrackingEnabled(invocation) || isTest) {
             return null
         }
         if (!this.workflowRunLinkTagTeams(invocation.teamId)) {
             return null
         }
-        const untagged = { runId: null, senderEmail, siteUrl: this.siteUrl }
+        const untagged = {
+            runId: null,
+            senderEmail,
+            siteUrl: this.siteUrl,
+            queryFreeLinksOnly: isSensitiveMessage(invocation),
+        }
+        // The stored config skips schema checks, so any value other than true or absent counts as an opt-out.
+        const runLinkTag: unknown = invocation.hogFunction.metadata?.run_link_tag_enabled
+        if (runLinkTag !== undefined && runLinkTag !== true) {
+            return untagged
+        }
         try {
             const enabled = await this.teamWorkflowsConfigService.tagsEmailLinksWithWorkflowRun(invocation.teamId)
             return enabled ? { ...untagged, runId: invocation.id } : untagged
@@ -760,6 +774,7 @@ export class EmailService {
             logger.warn('Workflow run link tag lookup failed - sending without the tag', {
                 teamId: invocation.teamId,
                 functionId: invocation.functionId,
+                messageId: messageIdOf(invocation),
                 error: error instanceof Error ? error.message : String(error),
             })
             return untagged
@@ -790,7 +805,7 @@ export class EmailService {
         const addLog = createAddLogFunction(result.logs)
 
         // Read from the incoming invocation: result.invocation is a clone, and a clone drops the scheduled time.
-        const queueWait = invocation.queue === 'email' && !isTest ? emailQueueWait(invocation) : undefined
+        const queueWait = isEmailQueue(invocation.queue) && !isTest ? emailQueueWait(invocation) : undefined
 
         const params = invocation.queueParameters
         const integrationId = selectEmailSenderIntegrationId(invocation.id, params.from)
@@ -828,7 +843,7 @@ export class EmailService {
             // recovers — same fail-closed stance as the global SES gate.
             const workflowRateLimit = parseWorkflowEmailRateLimit(invocation.hogFunction.metadata)
             const sendStep = sendStepOf(invocation)
-            let workflowRateClaimed = invocation.queueMetadata?.workflowRateClaimed === sendStep
+            const workflowRateClaimed = invocation.queueMetadata?.workflowRateClaimed === sendStep
             if (workflowRateLimit && this.workflowEmailRateLimiter && !isTest && !workflowRateClaimed) {
                 const periodSeconds = workflowRateLimit.period === 'minute' ? 60 : 3600
                 const refillPerSecond = workflowRateLimit.count / periodSeconds
@@ -867,7 +882,6 @@ export class EmailService {
                     )
                     return result
                 }
-                workflowRateClaimed = true
             }
 
             // Project-wide pacing from the team's trust tier. Sits next to the per-workflow limit
@@ -925,44 +939,8 @@ export class EmailService {
                 : paramsWithReplyTo
 
             const sendDeadlineMs = this.sesConfig.attachmentSendDeadlineMs ?? ATTACHMENT_SEND_DEADLINE_MS
-            const sendDeadlineAt = Date.now() + sendDeadlineMs
             const deadline = params.attachments?.length ? AbortSignal.timeout(sendDeadlineMs) : undefined
             const files = deadline ? await this.loadAttachments(invocation.teamId, params.attachments!, deadline) : []
-            const ownershipCheckRetries: number = invocation.queueMetadata?.ownershipCheckRetries ?? 0
-            const ownershipCheckTimeoutMs = this.sesConfig.ownershipCheckTimeoutMs ?? OWNERSHIP_CHECK_TIMEOUT_MS
-            const halfTheSendTimeLeftMs = Math.max(0, Math.floor((sendDeadlineAt - Date.now()) / 2))
-            const ownership = isTest
-                ? 'owner'
-                : await this.jobOwnershipBeforeSend(
-                      invocation,
-                      AbortSignal.timeout(
-                          deadline ? Math.min(ownershipCheckTimeoutMs, halfTheSendTimeLeftMs) : ownershipCheckTimeoutMs
-                      )
-                  )
-            const sendsAfterFailedChecks =
-                ownership === 'check_failed' && ownershipCheckRetries >= MAX_OWNERSHIP_CHECK_RETRIES
-            if (ownership !== 'owner' && !sendsAfterFailedChecks) {
-                const retries = ownershipCheckRetries + 1
-                emailSendsStoppedForJobOwnershipTotal.inc({ reason: ownership })
-                logger.warn('Stopped an email send right before it because this worker may not hold its job', {
-                    invocationId: invocation.id,
-                    teamId: invocation.teamId,
-                    reason: ownership,
-                })
-                result.finished = false
-                result.invocation.queueParameters = params
-                result.invocation.queueMetadata = {
-                    ...invocation.queueMetadata,
-                    ownershipCheckRetries: retries,
-                    ...(teamBudgetCharged ? { teamBudgetClaimed: true } : {}),
-                    ...(workflowRateClaimed ? { workflowRateClaimed: sendStep } : {}),
-                }
-                result.invocation.queueScheduledAt = DateTime.utc().plus({
-                    milliseconds: pickAttachmentLoadRetryDelayMs(retries),
-                })
-                return result
-            }
-
             if (provider === 'maildev') {
                 await this.sendEmailWithMaildev(result, sendParams, from, trackingEnabled, isTest, files)
             } else {
@@ -997,7 +975,7 @@ export class EmailService {
                 )
             }
         } catch (error) {
-            if (error instanceof SESThrottleError) {
+            if (error instanceof SESThrottleError && !isTest) {
                 // Treat as a transient delivery delay — reschedule rather than fail
                 // the job. Our local bucket is the primary throttle; this path
                 // catches the cases where SES disagrees with our estimate.
@@ -1009,7 +987,7 @@ export class EmailService {
                 result.invocation.queueScheduledAt = DateTime.utc().plus({ milliseconds: error.retryAfterMs })
                 addLog('warn', `SES rate-limited (${error.errorCode}); rescheduling email in ${error.retryAfterMs}ms`)
             } else if (
-                isAttachmentLoadFailure(error) &&
+                isRetryableBeforeSes(error) &&
                 !isTest &&
                 attachmentLoadRetries(invocation) < MAX_ATTACHMENT_LOAD_RETRIES
             ) {
@@ -1018,11 +996,13 @@ export class EmailService {
                 rescheduled = true
                 result.finished = false
                 result.invocation.queueParameters = params
-                result.invocation.queueMetadata = {
-                    ...invocation.queueMetadata,
-                    attachmentLoadRetries: retries,
-                    ...(teamBudgetCharged ? { teamBudgetClaimed: true } : {}),
-                }
+                result.invocation.queueMetadata = isAttachmentLoadFailure(error)
+                    ? {
+                          ...invocation.queueMetadata,
+                          attachmentLoadRetries: retries,
+                          ...(teamBudgetCharged ? { teamBudgetClaimed: true } : {}),
+                      }
+                    : { ...withoutSendClaims(invocation.queueMetadata), attachmentLoadRetries: retries }
                 result.invocation.queueScheduledAt = DateTime.utc().plus({ milliseconds: retryDelayMs })
                 addLog(
                     'warn',
@@ -1105,10 +1085,11 @@ export class EmailService {
             if (this.emailStatusService && isTransactionalEmailSend(invocation)) {
                 this.emailStatusService.queue({
                     teamId: invocation.teamId,
-                    messageId: invocation.id,
+                    messageId: messageIdOf(invocation),
                     status: success ? 'sent' : 'failed',
-                    reason: success ? (trackingEnabled ? undefined : 'untracked') : failureReason,
+                    reason: success ? sentStatusReason(invocation, trackingEnabled) : failureReason,
                     sendingDomain,
+                    providerMessageId: messageId,
                     messageCreatedAt: messageCreatedAtOf(invocation.state.globals.event),
                 })
             }
@@ -1132,6 +1113,7 @@ export class EmailService {
                         ? {
                               $email_transactional: true,
                               ...transactionalEmailIdentity(params.template ?? invocation.hogFunction?.metadata),
+                              ...(params.tags && { $email_tags: params.tags }),
                           }
                         : {}),
                     $email_to: params.to.email,
@@ -1176,6 +1158,7 @@ export class EmailService {
             if (suspensionCause) {
                 logger.warn('Skipping email send for a suspended team', {
                     teamId: invocation.teamId,
+                    messageId: messageIdOf(invocation),
                     cause: suspensionCause,
                 })
                 return {
@@ -1256,10 +1239,11 @@ export class EmailService {
             // function. Checking here means callers can't bypass it by taking a different upstream
             // route. Suppressed addresses are removed from every list. A suppressed `to` is replaced by
             // the first deliverable cc address, and the send is skipped only when none is left.
+            const recipients = this.withoutMarketingCopies(invocation, params, addLog)
             const suppressionOptions: SuppressionCheckOptions = {
                 transactional: invocation.hogFunction?.metadata?.message_category_type === 'transactional',
             }
-            const suppression = await removeSuppressedRecipients(params, (email) =>
+            const suppression = await removeSuppressedRecipients(recipients, (email) =>
                 this.emailSuppressionService.isSuppressed(invocation.teamId, email, suppressionOptions)
             )
             if (suppression.skip) {
@@ -1283,16 +1267,16 @@ export class EmailService {
                 )
             }
             // Always send the lists the suppression check parsed, so delivery uses the addresses it checked.
-            const deliverableParams = {
-                ...params,
+            const deliverableParams = this.withUnsubscribeLink(invocation, {
+                ...recipients,
                 to:
                     suppression.promotedTo ??
-                    (params.to?.email
-                        ? { ...params.to, email: quoteMailbox(unquoteMailbox(params.to.email)) }
-                        : params.to),
+                    (recipients.to?.email
+                        ? { ...recipients.to, email: quoteMailbox(unquoteMailbox(recipients.to.email)) }
+                        : recipients.to),
                 cc: suppression.cc,
                 bcc: suppression.bcc,
-            }
+            })
 
             return {
                 kind: 'proceed',
@@ -1355,6 +1339,7 @@ export class EmailService {
                 functionId: invocation.functionId,
                 actionId: invocation.state.actionId,
                 invocationId: invocation.id,
+                messageId: messageIdOf(invocation),
                 error: error instanceof Error ? error.message : String(error),
             })
             addLog('warn', 'Could not read the engagement setting, so no engagement event was recorded for this email.')
@@ -1443,6 +1428,7 @@ export class EmailService {
                     : 'Team email sending cap would have delayed this send',
                 {
                     teamId: invocation.teamId,
+                    messageId: messageIdOf(invocation),
                     tier,
                     bucket: 'day',
                     cap: bucket.label,
@@ -1507,6 +1493,7 @@ export class EmailService {
             logger.warn('Email tracking consent lookup failed - sending untracked', {
                 teamId: invocation.teamId,
                 functionId: invocation.functionId,
+                messageId: messageIdOf(invocation),
                 error: error instanceof Error ? error.message : String(error),
             })
             return false
@@ -1593,6 +1580,7 @@ export class EmailService {
         if (exceedsLargestSend(declaredFileBytes(files))) {
             throw new MessageTooLargeError()
         }
+        const admission = requireAdmission(files)
         if (!this.attachmentStore) {
             throw new AttachmentStoreUnavailableError(new Error('No attachment store is configured on this pod'))
         }
@@ -1601,7 +1589,7 @@ export class EmailService {
         })
         const loadFailed = new AbortController()
         try {
-            return await this.attachmentStore.load(teamId, files, AbortSignal.any([deadline, loadFailed.signal]))
+            return await this.attachmentStore.load(teamId, admission, AbortSignal.any([deadline, loadFailed.signal]))
         } catch (error) {
             loadFailed.abort(error)
             throw error
@@ -1624,7 +1612,11 @@ export class EmailService {
             to: toNodemailerAddress(params.to.name, params.to.email),
             subject: sanitizeEmailSubject(params.subject),
             ...(text ? { text } : {}),
-            headers: { [AUTO_SUBMITTED_HEADER.Name!]: AUTO_SUBMITTED_HEADER.Value! },
+            headers: Object.fromEntries(
+                withCallerHeaders([AUTO_SUBMITTED_HEADER, ...threadHeaders(params.thread)], params.headers).map(
+                    ({ Name, Value }) => [Name!, Value!]
+                )
+            ),
             ...(params.html
                 ? {
                       html: trackingEnabled
@@ -1676,7 +1668,7 @@ export class EmailService {
         files: LoadedAttachment[] = [],
         deadline?: AbortSignal
     ): Promise<string> {
-        if (!this.sesV2Client) {
+        if (!this.sesTransport) {
             throw new Error('SES is not configured - set SES_REGION and AWS credentials')
         }
         if (!trackingEnabled && !this.sesConfig.sesUntrackedConfigurationSet) {
@@ -1719,7 +1711,7 @@ export class EmailService {
         const text = candidateText === (params.text ?? '') || fitsInMessage(candidateText) ? candidateText : ''
         const htmlBody = html ? { Html: { Data: html, Charset: 'UTF-8' } } : {}
 
-        const sendEmailParams: SendEmailCommandInput = {
+        const sendEmailParams: SesEmail = {
             FromEmailAddress: formatMailbox(from.name, from.email),
             Destination: {
                 ToAddresses: [formatMailbox(params.to.name, params.to.email)],
@@ -1743,10 +1735,12 @@ export class EmailService {
             // environments where the configuration set isn't yet emitting original headers.
             EmailTags: [
                 { Name: 'ph_id', Value: shortTrackingCode },
+                { Name: SES_MESSAGE_ID_TAG, Value: messageIdOf(result.invocation) },
                 ...(isSensitiveMessage(result.invocation) ? [{ Name: SES_SENSITIVE_TAG, Value: 'true' }] : []),
                 ...(!isTest && isTransactionalEmailSend(result.invocation)
                     ? [
                           { Name: SES_EMAIL_STATUS_TAG, Value: 'true' },
+                          ...callerEmailTags(params.tags),
                           ...(this.templateTagsTeams(result.invocation.teamId)
                               ? transactionalEmailIdentityTags(
                                     params.template ?? result.invocation.hogFunction?.metadata
@@ -1795,22 +1789,16 @@ export class EmailService {
                       preferencesTokenSourceForInvocation(result.invocation)
                   )
                 : []
-            sendEmailParams.Content.Simple.Headers = [
-                ...unsubscribeHeaders,
-                trackingHeader,
-                ...messageCreatedHeaders,
-                AUTO_SUBMITTED_HEADER,
-            ]
-            if (files.length) {
-                sendEmailParams.Content.Simple.Attachments = files.map(({ file, bytes }) => ({
-                    RawContent: bytes,
-                    FileName: file.filename,
-                    ContentType: file.contentType,
-                    ContentId: file.contentId,
-                    ContentDisposition: file.contentId ? 'INLINE' : 'ATTACHMENT',
-                    ContentTransferEncoding: 'BASE64',
-                }))
-            }
+            sendEmailParams.Content.Simple.Headers = withCallerHeaders(
+                [
+                    ...unsubscribeHeaders,
+                    trackingHeader,
+                    ...messageCreatedHeaders,
+                    AUTO_SUBMITTED_HEADER,
+                    ...threadHeaders(params.thread),
+                ],
+                params.headers
+            )
         }
 
         const replyToAddresses = parseAddressList(params.replyTo)
@@ -1839,46 +1827,54 @@ export class EmailService {
                 .observe(Math.max(0, Date.now() - queueWait.startedAt.toMillis()))
         }
 
-        const command = new SendEmailCommand(sendEmailParams)
-        const anAttemptSesMayHaveAccepted = trackAttemptsSesMayHaveAccepted(command)
-        const sendStartedAt = performance.now()
-        try {
-            const response = deadline
-                ? await settleBeforeAbortEvenWhileCredentialsStall(
-                      deadline,
-                      this.sesV2Client.send(command, { abortSignal: deadline })
-                  )
-                : await this.sesV2Client.send(command)
-            if (!response.MessageId) {
-                throw new Error('No messageId returned from SES')
-            }
-            sesSendDurationMs
-                .labels({ result: 'success', with_files: withFiles })
-                .observe(performance.now() - sendStartedAt)
-            sesSendResultsTotal.labels({ result: 'success' }).inc()
-            return response.MessageId
-        } catch (error: unknown) {
-            sesSendDurationMs
-                .labels({ result: 'error', with_files: withFiles })
-                .observe(performance.now() - sendStartedAt)
-            sesSendResultsTotal.labels({ result: classifySesSendError(error) }).inc()
-            if (deadline?.aborted) {
-                if (!anAttemptSesMayHaveAccepted()) {
-                    throw new EmailSendDeadlineError(error)
-                }
-                throw new Error(
-                    'Failed to send email via SES: SES did not answer before the send deadline. It may have sent the email, so it is not sent again.'
-                )
-            }
-            if (isSesThrottleError(error)) {
-                sesThrottleResponsesTotal.inc({ error_code: error.name })
-                throw new SESThrottleError(error.name, pickThrottleRetryDelayMs(), error.message)
-            }
-            const message = `Failed to send email via SES: ${error instanceof Error ? error.message : String(error)}`
-            if (sesNamedSenderAsUnverified(error, from.email)) {
-                throw new SesSenderNotVerifiedError(message)
-            }
-            throw new Error(message)
+        const outcome = await this.sesTransport.send(
+            deadline
+                ? { email: sendEmailParams, files, deadline }
+                : { email: sendEmailParams, oneAttempt: this.sesOneAttemptTeams(result.invocation.teamId) }
+        )
+        return messageIdOrSendError(outcome, from.email)
+    }
+
+    private withoutMarketingCopies(
+        invocation: CyclotronJobInvocationHogFunction,
+        params: CyclotronInvocationQueueParametersEmailType,
+        addLog: ReturnType<typeof createAddLogFunction>
+    ): CyclotronInvocationQueueParametersEmailType {
+        if (invocation.state?.send?.category?.type !== 'marketing') {
+            return params
+        }
+        if (params.cc?.trim() || params.bcc?.trim()) {
+            addLog(
+                'warn',
+                "Not sending this email's copies: a marketing email goes only to its recipient, with their own unsubscribe link."
+            )
+        }
+        return { ...params, cc: undefined, bcc: undefined }
+    }
+
+    private withUnsubscribeLink(
+        invocation: CyclotronJobInvocationHogFunction,
+        params: CyclotronInvocationQueueParametersEmailType
+    ): CyclotronInvocationQueueParametersEmailType {
+        if (invocation.state?.send?.category?.type !== 'marketing' || !params.to?.email) {
+            return params
+        }
+        const url = this.recipientTokensService.generatePreferencesUrl(
+            { team_id: invocation.teamId, identifier: unquoteMailbox(params.to.email) },
+            preferencesTokenSourceForInvocation(invocation)
+        )
+        const expandedBytes = (body: string | undefined, link: string): number =>
+            (body?.match(UNSUBSCRIBE_URL_PLACEHOLDER) ?? []).reduce(
+                (total, placeholder) => total + Buffer.byteLength(link) - placeholder.length,
+                Buffer.byteLength(body ?? '')
+            )
+        if (exceedsLargestSend(expandedBytes(params.html, escapeHtml(url)) + expandedBytes(params.text, url))) {
+            throw new MessageTooLargeError()
+        }
+        return {
+            ...params,
+            html: params.html.replace(UNSUBSCRIBE_URL_PLACEHOLDER, () => escapeHtml(url)),
+            text: params.text?.replace(UNSUBSCRIBE_URL_PLACEHOLDER, () => url),
         }
     }
 

@@ -26,9 +26,11 @@ import { dayjs } from 'lib/dayjs'
 
 import { PersonalAPIKeyType } from '~/types'
 
+import { isExpired } from '../shared/apiKeyExpiration'
 import { openDeleteKeyDialog } from '../shared/apiKeyTableUtils'
 import { QuillAPIKeyActionsMenu } from '../shared/QuillAPIKeyActionsMenu'
-import { isExpired, personalAPIKeysLogic } from './personalAPIKeysLogic'
+import { QuillOptionalTime } from '../shared/QuillOptionalTime'
+import { personalAPIKeysLogic } from './personalAPIKeysLogic'
 import {
     DELETE_KEY_DESCRIPTION,
     EXPIRY_DATE_FORMAT,
@@ -65,16 +67,6 @@ function TooltipBadge({
     )
 }
 
-function OptionalTime({ time }: { time: string | null }): JSX.Element {
-    return time ? (
-        <TZLabel time={time} />
-    ) : (
-        <Text size="xs" variant="muted" render={<span />}>
-            Never
-        </Text>
-    )
-}
-
 export function QuillPersonalAPIKeysTable(): JSX.Element {
     const {
         keys,
@@ -105,6 +97,11 @@ export function QuillPersonalAPIKeysTable(): JSX.Element {
                         >
                             {row.original.label}
                         </Button>
+                        {row.original.provisioned_by_name && (
+                            <Text size="xs" variant="muted" render={<span />} className="max-w-60 truncate">
+                                {`Created by ${row.original.provisioned_by_name}`}
+                            </Text>
+                        )}
                         {row.original.description && (
                             <Tooltip>
                                 <TooltipTrigger
@@ -254,7 +251,7 @@ export function QuillPersonalAPIKeysTable(): JSX.Element {
                 id: 'last_used_at',
                 header: 'Last used',
                 accessorFn: (key) => (key.last_used_at ? new Date(key.last_used_at).getTime() : 0),
-                cell: ({ row }) => <OptionalTime time={row.original.last_used_at} />,
+                cell: ({ row }) => <QuillOptionalTime time={row.original.last_used_at} />,
             },
             {
                 id: 'created_at',
@@ -266,7 +263,7 @@ export function QuillPersonalAPIKeysTable(): JSX.Element {
                 id: 'last_rolled_at',
                 header: 'Last rolled',
                 enableSorting: false,
-                cell: ({ row }) => <OptionalTime time={row.original.last_rolled_at} />,
+                cell: ({ row }) => <QuillOptionalTime time={row.original.last_rolled_at} />,
             },
             {
                 id: 'actions',
