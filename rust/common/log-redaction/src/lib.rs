@@ -327,15 +327,17 @@ fn scrub_url(input: &str, place: Place) -> String {
     }
     let scrubbed = format!(
         "{}{}",
-        redact_bearer_in_url(&BEARER, &strip_nested_user_info(head)),
-        redact_bearer_in_url(&BEARER_IN_QUERY, &params)
+        redact_bearer_in_url(&BEARER, &strip_nested_user_info(head), place),
+        redact_bearer_in_url(&BEARER_IN_QUERY, &params, place)
     );
     redact_secret_shapes(&scrubbed).into_owned()
 }
 
-fn redact_bearer_in_url<'a>(bearer: &Regex, text: &'a str) -> Cow<'a, str> {
+fn redact_bearer_in_url<'a>(bearer: &Regex, text: &'a str, place: Place) -> Cow<'a, str> {
     bearer.replace_all(text, |found: &Captures| {
-        if looks_like_token_in_url(&found["token"]) {
+        let start = found.get(0).expect("a match has a whole group").start();
+        let escape_letter = place == Place::InText && starts_on_escape_letter(text, start);
+        if looks_like_token_in_url(&found["token"]) && !escape_letter {
             redaction(found)
         } else {
             found[0].to_owned()
@@ -786,6 +788,8 @@ mod tests {
             ("bearer_search_term_in_text_kept", "GET https://example.com/search?q=bearer+bond done", "GET https://example.com/search?q=bearer+bond done"),
             ("json_string_inside_json", r#"{"log":"{\"url\":\"https://example.com/?token=fake\",\"status\":500}"}"#, r#"{"log":"{\"url\":\"https://example.com/?token=[REDACTED]\",\"status\":500}"}"#),
             ("json_backspace_escape_before_earer_kept", r#"{"msg":"key \bearer fakefaketoken1234 sent"}"#, r#"{"msg":"key \bearer fakefaketoken1234 sent"}"#),
+            ("json_backspace_escape_before_earer_in_url_kept", r#"{"url":"https://example.com/?q=a\bearer%20fakefaketoken1234"}"#, r#"{"url":"https://example.com/?q=a\bearer%20fakefaketoken1234"}"#),
+            ("json_escaped_backslash_before_bearer_in_url", r#"{"url":"https://example.com/?q=a\\bearer%20fakefaketoken1234"}"#, r#"{"url":"https://example.com/?q=a\\[REDACTED]"}"#),
             ("json_escaped_backslash_before_closing_quote", r#"{"url":"https://example.com/?token=ab\\","status":500}"#, r#"{"url":"https://example.com/?token=[REDACTED]\\","status":500}"#),
             ("credential_before_a_comma_joined_url", "hosts https://a.example.com/?token=fake,https://u:pw@b.example.com/?event=signup done", "hosts https://a.example.com/?token=[REDACTED],https://b.example.com/?event=signup done"),
             ("non_ascii_letter_before_key", "認証phx_fakeSecret123 done", "認証[REDACTED] done"),
