@@ -60,7 +60,6 @@ from products.slack_app.backend.services.slack_user_oauth import (
     SlackUserOAuthError,
     build_authorize_url,
     exchange_code,
-    granted_user_scopes,
 )
 from products.slack_app.backend.services.workspace_integrations import (
     WorkspaceIntegration,
@@ -292,10 +291,10 @@ def slack_user_link_callback(request: HttpRequest) -> HttpResponse:
         thread_ts=state.thread_ts,
     )
     request_onboarding(workspace_integration, identity.slack_user_id, may_start=False)
-    if state.search_scopes and "search:read.public" in granted_user_scopes(identity.user_scopes):
-        start_work_focus(workspace_integration, identity.slack_user_id)
     if state.search_scopes and is_slack_app_slack_mcp_enabled(workspace_integration, posthog_user.distinct_id):
         _connect_slack_mcp(workspace_integration, posthog_user, link, identity.slack_user_id)
+    # The agent reads Slack through the Slack MCP, so the work focus starts after the link connected it.
+    start_work_focus(workspace_integration, identity.slack_user_id)
 
     return _settings_redirect()
 

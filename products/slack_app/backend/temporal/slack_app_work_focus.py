@@ -20,7 +20,7 @@ from products.slack_app.backend.temporal.types import SlackAppDailySummaryIndexI
 SLACK_APP_WORK_FOCUS_ACTIVITY_TIMEOUT = timedelta(minutes=2)
 # The agent's poll budget plus the time to start its sandbox and send the DM.
 SLACK_APP_DAILY_FOCUS_AGENT_TIMEOUT = timedelta(minutes=10)
-# One read of every channel the bot is in, plus Jev over the newest roots, for the largest workspace.
+# The index step is patched out. These keep the old command for workflows that started before the patch.
 SLACK_APP_DAILY_SUMMARY_INDEX_TIMEOUT = timedelta(minutes=5)
 # All attempts end inside the sweep's ten-minute run, so a stuck index costs the summary, never the workspace's runs.
 SLACK_APP_DAILY_SUMMARY_INDEX_DEADLINE = timedelta(minutes=6)
@@ -37,7 +37,7 @@ _DAILY_RETRY = RetryPolicy(
 
 
 async def _index_workspace(integration_id: int, slack_team_id: str, slack_user_ids: list[str]) -> None:
-    """One read of the workspace's channels for the daily summary. A failure costs the summary, never the run."""
+    """The old channel index step, which only workflows from before its patch replay."""
     try:
         await workflow.execute_activity(
             index_slack_app_daily_summary_activity,
@@ -63,7 +63,7 @@ def slack_app_daily_focus_workflow_id(inputs: SlackAppWorkFocusInputs) -> str:
 
 @workflow.defn(name="slack-app-work-focus")
 class SlackAppWorkFocusWorkflow(PostHogWorkflow):
-    """One run per person after the account link. The search, the model call and the DM run in one activity,
+    """One run per person after the account link, and one per daily run. The activity starts the agent workflow,
     so the messages never pass through Temporal."""
 
     @staticmethod
@@ -74,9 +74,13 @@ class SlackAppWorkFocusWorkflow(PostHogWorkflow):
     async def run(self, inputs: SlackAppWorkFocusInputs) -> None:
         if inputs.start_delay_seconds > 0:
             await workflow.sleep(timedelta(seconds=inputs.start_delay_seconds))
-        # The first run after the link has no sweep before it, so it indexes the workspace's channels itself. Runs
-        # that started before this step existed replay without it.
-        if inputs.since is None and workflow.patched("slack-app-work-focus-first-run-index"):
+        # The agent reads Slack itself, so the first run no longer indexes the channels. A run that started before
+        # the no-index patch replays the index step it recorded, and an older run replays without it.
+        if (
+            inputs.since is None
+            and not workflow.patched("slack-app-work-focus-no-index-2026-12")
+            and workflow.patched("slack-app-work-focus-first-run-index")
+        ):
             await _index_workspace(inputs.integration_id, inputs.slack_team_id, [inputs.slack_user_id])
         outcome = await workflow.execute_activity(
             find_slack_app_work_focus_activity,
@@ -90,7 +94,7 @@ class SlackAppWorkFocusWorkflow(PostHogWorkflow):
 
 @workflow.defn(name="slack-app-daily-focus-agent")
 class SlackAppDailyFocusAgentWorkflow(PostHogWorkflow):
-    """One person's daily work focus as an agent run, started by the daily run once it decides to use the agent."""
+    """One person's work focus as an agent run, started by the daily run or the run after the account link."""
 
     @staticmethod
     def parse_inputs(inputs: list[str]) -> SlackAppWorkFocusInputs:
@@ -111,8 +115,7 @@ class SlackAppDailyFocusAgentWorkflow(PostHogWorkflow):
 
 @workflow.defn(name="slack-app-daily-focus-sweep")
 class SlackAppDailyFocusSweepWorkflow(PostHogWorkflow):
-    """Runs every 15 minutes and starts a daily work focus for each person whose time has come. Each workspace first
-    gets one read of its channels for the daily summary, then its people start; the workspaces run side by side."""
+    """Runs every 15 minutes and starts a daily work focus for each person whose time has come."""
 
     @staticmethod
     def parse_inputs(inputs: list[str]) -> None:
@@ -126,7 +129,10 @@ class SlackAppDailyFocusSweepWorkflow(PostHogWorkflow):
             retry_policy=RetryPolicy(maximum_attempts=3),
             summary="claim the due daily work focus runs",
         )
-        # A sweep that started before the index step existed replays its children in claim order, without it.
+        if workflow.patched("slack-app-daily-focus-sweep-no-index-2026-12"):
+            return await self._start_children(due)
+        # A sweep that started before the no-index patch replays the per-workspace index it recorded. One that
+        # started before the index step existed replays its children in claim order, without it.
         if not workflow.patched("slack-app-daily-focus-sweep-index"):
             return await self._start_children(due)
         by_workspace: dict[tuple[int, str], list[SlackAppWorkFocusInputs]] = defaultdict(list)
