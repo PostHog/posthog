@@ -696,15 +696,14 @@ export function isExpectedApiError(error: unknown): boolean {
         return (
             (apiError.status >= 400 && apiError.status < 500) ||
             getApiLimitErrorType(apiError) !== undefined ||
-            isQueryTimeout(apiError)
+            isClickHouseQueryTimeout(apiError)
         )
     }
     return apiError instanceof PostHogValidationError || findPostHogPermissionError(error) !== undefined
 }
 
-// The backend's query timeout carries no stable code, so only its detail tells it apart from a proxy's 504.
-function isQueryTimeout(error: PostHogApiError): boolean {
-    return error.status === 504 && drfDetail(error.body)?.startsWith('Query has hit the max execution time') === true
+function isClickHouseQueryTimeout(error: PostHogApiError): boolean {
+    return error.status === 504 && parseApiErrorIdentifiers(error.body).code === 'query_timeout'
 }
 
 function drfDetail(body: string): string | undefined {

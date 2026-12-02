@@ -432,16 +432,14 @@ describe('handleToolError with API errors', () => {
         }
     )
 
-    it('returns a query timeout to the agent with its recovery hint without capturing an exception', () => {
+    it.each([
+        'Query has hit the max execution time before completing.',
+        'The funnel calculation timed out. Shorten the date range or remove some steps, then run the query again.',
+    ])('returns a query timeout to the agent with its recovery hint without capturing an exception: %s', (detail) => {
         const error = new PostHogApiError({
             status: 504,
             statusText: 'Gateway Timeout',
-            body: JSON.stringify({
-                type: 'server_error',
-                code: 'error',
-                detail: 'Query has hit the max execution time before completing. See our docs for how to improve your query performance. You may need to materialize.',
-                attr: null,
-            }),
+            body: JSON.stringify({ type: 'server_error', code: 'query_timeout', detail, attr: null }),
             url: 'https://us.posthog.com/api/projects/2/logs/query/',
             method: 'POST',
         })
