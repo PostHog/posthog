@@ -18,7 +18,7 @@ hogli tasks:logs <run-id>         # read a run's conversation, tool calls and er
 Before `hogli tasks:setup`:
 
 1. Create a personal dev GitHub App (see [GitHub App](#github-app) below)
-2. Run `python manage.py setup_background_agents`. It is idempotent: it writes the dev JWT keys to your `.env`, creates the Array OAuth application, enables the `tasks` feature flag for every team, and builds the agent skills bundle. It also adds Docker defaults for `SANDBOX_PROVIDER` and `SANDBOX_MCP_URL` to `.env` when they are missing, so run `hogli tasks:setup` again whenever you re-run it
+2. Run `python manage.py setup_background_agents`. It is idempotent: it writes the dev JWT keys to your `.env`, creates the Array OAuth application, enables the `tasks` feature flag for every team, and builds the agent skills bundle. It leaves the sandbox keys to `hogli tasks:setup`
 3. On your laptop, install Tailscale and connect it to the PostHog tailnet, with Funnel and HTTPS certificates enabled for the machine
 
 After `tasks:setup` changes anything, re-activate flox, then run `hogli stop && hogli up -d`.
@@ -138,7 +138,7 @@ Modal sandboxes run in the cloud and can't reach `localhost`. `hogli tasks:funne
 | `443`       | API     | The token gate, a loopback-only Caddy listener on `8011` |
 | `10000`     | MCP     | The MCP server on `8787`                                 |
 
-- `up` starts both Funnels. With `--devbox <name>` it also supervises a `coder port-forward` from laptop ports `28011` and `28787` to the box, lends the dev token and the Modal token to the box's memory, and runs `hogli tasks:setup --yes --json --funnel-host <laptop>` there under `devbox-secrets run`. The tokens never appear in arguments, output or the box's env files. `--dry-run` changes nothing, and it exits 1 when steps remain.
+- `up` starts both Funnels and waits until Tailscale's public relays serve them, since a sandbox that starts earlier can fail TLS. With `--devbox <name>` it also supervises a `coder port-forward` from laptop ports `28011` and `28787` to the box, lends the dev token and the Modal token to the box's memory, and runs `hogli tasks:setup --yes --json --funnel-host <laptop>` there under `devbox-secrets run`. The tokens never appear in arguments, output or the box's env files. `--dry-run` changes nothing, and it exits 1 when steps remain.
 - `down` removes only the Funnels and port forward that `up` started. `--dry-run` shows what it would remove.
 - `status` shows the Funnels, the port forward and the gate probes. `--json` prints the same. It exits 1 when anything is unhealthy.
 
