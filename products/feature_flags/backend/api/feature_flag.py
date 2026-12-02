@@ -1951,7 +1951,7 @@ class FeatureFlagSerializer(
         """
         # A v2 document cannot be walked as v1; enabling one validates the stored document
         # strictly under the lock instead, and that validator admits no flag or cohort reference.
-        if instance is None or self._checked_filter_references or self._v2_write:
+        if instance is None or self._v2_write:
             return
 
         enabling = attrs.get("active") is True and not instance.active
@@ -2007,7 +2007,8 @@ class FeatureFlagSerializer(
         if self.instance is not None and not self._v2_write:
             self._guard_inputs = _cohort_guard_inputs(self.instance)
             self._guarded_attrs = dict(attrs)
-        self._validate_stored_references(attrs, self.instance)
+        if not self._checked_filter_references:
+            self._validate_stored_references(attrs, self.instance)
         self._validate_flag_limits()
 
         # Materialize the remote-config 100% rollout default here, before the approval gate runs in
@@ -2830,18 +2831,21 @@ class FeatureFlagSerializer(
         requested = {field: value for field in _MATCHING_INPUT_FIELDS if (value := self._requested(field)) is not empty}
         return _changes_matching_inputs(instance, requested)
 
-    def _decide_cohort_access_on_locked_flag(self, locked: FeatureFlag) -> None:
-        """Repeat the cohort checks against the locked row when another writer changed the flag after validation."""
+    def _decide_cohort_access_on_locked_flag(self, locked: FeatureFlag, write: Mapping[str, Any]) -> None:
+        """Repeat the cohort checks for `write` against the locked row when another writer changed the flag after validation."""
         if self._guard_inputs is None or _cohort_guard_inputs(locked) == self._guard_inputs:
             return
-        if self._guarded_attrs is not None:
-            self._validate_stored_references(self._guarded_attrs, locked)
-        if self._hidden_cohort_exemption is not None:
+        if "filters" in write and self._checked_filter_references:
+            if self._hidden_cohort_exemption is None:
+                return
             cohort_conditions, merged = self._hidden_cohort_exemption
             try:
                 self._validate_condition_cohorts(cohort_conditions, merged, locked.filters or {}, locked)
             except serializers.ValidationError as exc:
                 raise serializers.ValidationError({"filters": exc.detail}) from exc
+        else:
+            attrs = {field: value for field, value in (self._guarded_attrs or {}).items() if field in write}
+            self._validate_stored_references(attrs, locked)
 
     def _keeps_stored_matching(self, merged: Mapping[str, Any], stored_filters: Mapping[str, Any]) -> bool:
         """Return whether `merged` matches the same people as the stored filters, with the same variants.
@@ -3279,7 +3283,6 @@ class FeatureFlagSerializer(
                 # V1 cleanup must not strip unknown keys from a v2 document before validation.
                 if not self._v2_write:
                     self._apply_stored_filter_rules(validated_data, locked_instance, request)
-                    self._decide_cohort_access_on_locked_flag(locked_instance)
 
                 # NOW check for conflicts after all transformations
                 if self._v2_write:
@@ -3310,6 +3313,8 @@ class FeatureFlagSerializer(
                     validated_data = self._discard_unchanged_stale_fields(validated_data, original_flag)
 
                 if not self._v2_write:
+                    # Runs after the version check, which drops the stale fields this write leaves unchanged.
+                    self._decide_cohort_access_on_locked_flag(locked_instance, validated_data)
                     rollback = rollback_input.validated_data
                     rollback_change = self._classify_for_rollback_reason(locked_instance, validated_data, rollback)
                     if rollback_change is not None:

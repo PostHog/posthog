@@ -5580,6 +5580,7 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
             ("enable_raced_by_disable", "enable", True, 400),
             ("resend_raced_by_group_edit", "resend", True, 400),
             ("restore_raced_by_delete", "restore", True, 400),
+            ("echoed_enable_raced_by_disable", "echoed_enable", True, 200),
             ("viewable_enable_raced_by_disable", "enable", False, 200),
         ]
     )
@@ -5589,7 +5590,7 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
         cohort = self._cohort_of_another_member(hidden=hidden)
         cohort_group = {"properties": [{"key": "id", "type": "cohort", "value": cohort.pk}], "rollout_percentage": 100}
         flag = FeatureFlag.objects.create(
-            team=self.team, created_by=self.user, key="raced-flag", filters={"groups": [cohort_group]}
+            team=self.team, created_by=self.user, key="raced-flag", name="Original", filters={"groups": [cohort_group]}
         )
         flag_url = f"/api/projects/{self.team.id}/feature_flags/{flag.id}/"
         # Each request is allowed against the flag it validates on. A concurrent writer then changes the
@@ -5601,6 +5602,11 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
                 {"filters": {"groups": [{**cohort_group, "rollout_percentage": 10}]}},
             ),
             "restore": ({"deleted": False}, {"deleted": True}),
+            # The UI echoes fields it did not change, and the version check drops them from a stale write.
+            "echoed_enable": (
+                {"name": "Renamed", "active": True, "version": flag.version, "original_flag": {"active": True}},
+                {"active": False, "version": (flag.version or 0) + 1},
+            ),
         }[race]
         validate = FeatureFlagSerializer.validate
 
@@ -5616,6 +5622,9 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
         if expected_status == 400:
             assert response.json()["code"] == "cohort_access_denied"
             assert cohort.name not in response.json()["detail"]
+        if race == "echoed_enable":
+            flag.refresh_from_db()
+            assert (flag.name, flag.active) == ("Renamed", False)
 
     @parameterized.expand([("list", []), ("object", {})])
     def test_restore_with_an_invalid_deleted_value_is_a_field_error(self, _name: str, deleted: Any) -> None:
