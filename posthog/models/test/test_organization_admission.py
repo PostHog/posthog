@@ -1,7 +1,7 @@
-import time
 import uuid
 import socket
 import threading
+from collections import Counter
 from collections.abc import Iterator
 from contextlib import contextmanager
 from functools import partial
@@ -14,6 +14,7 @@ from django.db.backends.signals import connection_created
 
 from posthog.models import Organization, Team, organization_admission
 from posthog.models.organization_admission import (
+    MAX_STUCK_READS_PER_DATABASE,
     RELOAD_THREAD_NAME,
     Admission,
     AdmissionUnavailable,
@@ -44,10 +45,17 @@ class PrimaryFault:
 
 
 class StuckRead:
+    def __init__(self) -> None:
+        self.cancelled = False
+
     def __call__(self, execute, sql, params, many, context):
-        if 'FROM "posthog_organization"' in sql:
+        if 'FROM "posthog_organization"' not in sql:
+            return execute(sql, params, many, context)
+        try:
             return execute("SELECT pg_sleep(10)", None, many, context)
-        return execute(sql, params, many, context)
+        except OperationalError as error:
+            self.cancelled = "statement timeout" in str(error)
+            raise
 
 
 def _team_in_organization(is_active: bool | None) -> Team:
@@ -183,11 +191,11 @@ def test_a_stuck_primary_read_times_out_and_reads_the_replica(monkeypatch: pytes
     monkeypatch.setattr(organization_admission, "READ_TIMEOUT_MILLISECONDS", 200)
     team = _team_in_organization(is_active=False)
 
-    started = time.monotonic()
-    with connections["default"].execute_wrapper(StuckRead()):
+    stuck = StuckRead()
+    with connections["default"].execute_wrapper(stuck):
         admission = _loaded(replica=REPLICA)
 
-    assert time.monotonic() - started < 5
+    assert stuck.cancelled
     assert admission.check(team_id=team.id) == Admission.DEACTIVATED
 
 
@@ -218,32 +226,37 @@ def test_a_primary_that_never_answers_the_connection_times_out(
 
 
 class HeldReads:
-    def __init__(self, *aliases: str) -> None:
-        self.released = {alias: threading.Event() for alias in aliases}
-        self.started = {alias: threading.Event() for alias in aliases}
+    def __init__(self, *aliases: str, only_the_first: bool = False) -> None:
+        self.aliases = aliases
+        self.only_the_first = only_the_first
+        self.started: Counter[str] = Counter()
+        self.released = threading.Event()
+        self._lock = threading.Lock()
 
     def on_connection(self, sender, connection, **kwargs) -> None:
-        if connection.alias in self.released and threading.current_thread().name == RELOAD_THREAD_NAME:
+        if connection.alias in self.aliases and threading.current_thread().name == RELOAD_THREAD_NAME:
             connection.execute_wrappers.append(partial(self._hold, connection.alias))
 
     def _hold(self, alias, execute, sql, params, many, context):
         if 'FROM "posthog_organization"' in sql:
-            self.started[alias].set()
-            self.released[alias].wait()
+            with self._lock:
+                self.started[alias] += 1
+                first = self.started[alias] == 1
+            if first or not self.only_the_first:
+                self.released.wait()
         return execute(sql, params, many, context)
 
 
 @contextmanager
 def _reloading(held: HeldReads) -> Iterator[tuple[OrganizationAdmission, list[Exception | None]]]:
-    admission = OrganizationAdmission(clock=FakeClock(), replica=REPLICA, refresh_interval=0.05, read_deadline=0.5)
+    admission = OrganizationAdmission(clock=FakeClock(), replica=REPLICA, refresh_interval=0.05, read_deadline=2.0)
     outcomes: list[Exception | None] = []
     connection_created.connect(held.on_connection, weak=False)
     try:
         admission.start_reloading(outcomes.append)
         yield admission, outcomes
     finally:
-        for released in held.released.values():
-            released.set()
+        held.released.set()
         admission.stop_reloading()
         connection_created.disconnect(held.on_connection)
 
@@ -252,25 +265,24 @@ def _reloading(held: HeldReads) -> Iterator[tuple[OrganizationAdmission, list[Ex
 def test_a_primary_read_that_never_returns_falls_back_to_the_replica_in_the_same_reload() -> None:
     team = _team_in_organization(is_active=False)
     held = HeldReads("default")
+    reloads = MAX_STUCK_READS_PER_DATABASE + 1
 
     with _reloading(held) as (admission, outcomes):
-        wait_until(lambda: outcomes)
-        primary_still_held = held.started["default"].is_set() and not held.released["default"].is_set()
+        wait_until(lambda: len(outcomes) >= reloads, timeout=30)
+        held_primary_reads = held.started["default"]
 
-    assert outcomes[0] is None
-    assert primary_still_held
+    assert outcomes[:reloads] == [None] * reloads
+    assert held_primary_reads == MAX_STUCK_READS_PER_DATABASE
     assert admission.check(team_id=team.id) == Admission.DEACTIVATED
 
 
 @pytest.mark.django_db(transaction=True, databases=["default", REPLICA])
-def test_a_stuck_replica_read_does_not_stop_a_recovered_primary() -> None:
+def test_a_database_that_hangs_old_reads_is_retried_on_a_new_connection() -> None:
     team = _team_in_organization(is_active=False)
-    held = HeldReads("default", REPLICA)
+    held = HeldReads("default", REPLICA, only_the_first=True)
 
     with _reloading(held) as (admission, outcomes):
-        wait_until(lambda: outcomes)
-        held.released["default"].set()
-        wait_until(lambda: None in outcomes)
+        wait_until(lambda: None in outcomes, timeout=30)
 
     assert isinstance(outcomes[0], TimeoutError)
     assert admission.check(team_id=team.id) == Admission.DEACTIVATED
