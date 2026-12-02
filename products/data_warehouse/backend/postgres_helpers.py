@@ -19,8 +19,7 @@ from products.data_warehouse.backend.direct_postgres import (
     upsert_direct_postgres_table,
 )
 from products.data_warehouse.backend.sql_schema_reconcile import (
-    DwhColumns,
-    SqlReconcileHooks,
+    CatalogSqlReconcileHooks,
     reconcile_sql_schemas,
     reproject_direct_sql_table,
     schema_metadata_to_dwh_columns,
@@ -137,8 +136,10 @@ def get_postgres_source_location_for_schema_model(
     )
 
 
-class _PostgresReconcileHooks(SqlReconcileHooks[PostgresSourceLocation]):
+class _PostgresReconcileHooks(CatalogSqlReconcileHooks):
     engine = "postgres"
+    upsert_direct_table = staticmethod(upsert_direct_postgres_table)
+    hide_table = staticmethod(hide_direct_postgres_table)
 
     def __init__(self, source: ExternalDataSource) -> None:
         super().__init__(source)
@@ -159,35 +160,8 @@ class _PostgresReconcileHooks(SqlReconcileHooks[PostgresSourceLocation]):
             default_schema=self.default_schema,
         )
 
-    def schema_metadata(self, source_schema: SourceSchema, location: PostgresSourceLocation) -> dict[str, Any]:
-        source_catalog, source_schema_name, source_table_name = location
-        return postgres_schema_metadata(
-            source_schema.columns,
-            source_schema.foreign_keys,
-            source_catalog=source_catalog,
-            source_schema=source_schema_name,
-            source_table_name=source_table_name,
-        )
-
     def column_to_dwh_column(self, column_name: str, data_type: str, nullable: bool) -> dict[str, Any]:
         return postgres_column_to_dwh_column(column_name, data_type, nullable)
-
-    def upsert_table(
-        self, existing_table: Any, *, schema_name: str, columns: DwhColumns, location: PostgresSourceLocation
-    ) -> Any:
-        source_catalog, source_schema, source_table_name = location
-        return upsert_direct_postgres_table(
-            existing_table,
-            schema_name=schema_name,
-            source=self.source,
-            columns=columns,
-            source_catalog=source_catalog,
-            source_schema=source_schema,
-            source_table_name=source_table_name,
-        )
-
-    def hide_table(self, table: Any) -> None:
-        hide_direct_postgres_table(table)
 
 
 def reconcile_postgres_schemas(

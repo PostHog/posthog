@@ -18,19 +18,14 @@ from products.data_warehouse.backend.direct_redshift import (
     upsert_direct_redshift_table,
 )
 from products.data_warehouse.backend.sql_schema_reconcile import (
-    DwhColumns,
-    SqlReconcileHooks,
+    CatalogSqlReconcileHooks,
     reconcile_sql_schemas,
     reproject_direct_sql_table,
     schema_metadata_to_dwh_columns,
 )
 from products.warehouse_sources.backend.facade.models import ExternalDataSource, postgres_column_to_dwh_column
 from products.warehouse_sources.backend.facade.source_inputs import SourceInputsStore
-from products.warehouse_sources.backend.facade.source_management import (
-    SourceSchema,
-    normalize_namespace,
-    sql_schema_metadata,
-)
+from products.warehouse_sources.backend.facade.source_management import SourceSchema, normalize_namespace
 
 type RedshiftSourceLocation = tuple[str | None, str, str]  # (catalog, schema, table_name)
 
@@ -125,8 +120,10 @@ def get_redshift_source_location_for_schema_model(
     )
 
 
-class _RedshiftReconcileHooks(SqlReconcileHooks[RedshiftSourceLocation]):
+class _RedshiftReconcileHooks(CatalogSqlReconcileHooks):
     engine = "redshift"
+    upsert_direct_table = staticmethod(upsert_direct_redshift_table)
+    hide_table = staticmethod(hide_direct_redshift_table)
 
     def __init__(self, source: ExternalDataSource) -> None:
         super().__init__(source)
@@ -152,35 +149,8 @@ class _RedshiftReconcileHooks(SqlReconcileHooks[RedshiftSourceLocation]):
             default_schema=self.default_schema,
         )
 
-    def schema_metadata(self, source_schema: SourceSchema, location: RedshiftSourceLocation) -> dict[str, Any]:
-        source_catalog, source_schema_name, source_table_name = location
-        return sql_schema_metadata(
-            source_schema.columns,
-            source_schema.foreign_keys,
-            source_catalog=source_catalog,
-            source_schema=source_schema_name,
-            source_table_name=source_table_name,
-        )
-
     def column_to_dwh_column(self, column_name: str, data_type: str, nullable: bool) -> dict[str, Any]:
         return postgres_column_to_dwh_column(column_name, data_type, nullable)
-
-    def upsert_table(
-        self, existing_table: Any, *, schema_name: str, columns: DwhColumns, location: RedshiftSourceLocation
-    ) -> Any:
-        source_catalog, source_schema, source_table_name = location
-        return upsert_direct_redshift_table(
-            existing_table,
-            schema_name=schema_name,
-            source=self.source,
-            columns=columns,
-            source_catalog=source_catalog,
-            source_schema=source_schema,
-            source_table_name=source_table_name,
-        )
-
-    def hide_table(self, table: Any) -> None:
-        hide_direct_redshift_table(table)
 
 
 def reconcile_redshift_schemas(

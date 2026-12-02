@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Hashable
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, ClassVar
 
 import structlog
 
@@ -22,6 +22,7 @@ from products.warehouse_sources.backend.facade.source_management import (
     SourceSchema,
     filter_columns_by_enabled_columns,
     filter_dwh_columns_by_enabled_columns,
+    sql_schema_metadata,
 )
 
 if TYPE_CHECKING:
@@ -65,8 +66,8 @@ class SqlReconcileHooks[Location: Hashable](ABC):
         self, existing_table: Any, *, schema_name: str, columns: DwhColumns, location: Location
     ) -> Any: ...
 
-    @abstractmethod
-    def hide_table(self, table: Any) -> None: ...
+    # The engine's `hide_direct_<engine>_table`, wrapped in `staticmethod`.
+    hide_table: ClassVar[Callable[..., None]]
 
     def direct_table_columns(self, source_schema: SourceSchema, schema_model: ExternalDataSchema) -> DwhColumns:
         projected_columns = filter_columns_by_enabled_columns(
@@ -76,6 +77,40 @@ class SqlReconcileHooks[Location: Hashable](ABC):
             schema_model.incremental_field,
         )
         return self.columns_to_dwh_columns(projected_columns)
+
+
+type CatalogLocation = tuple[str | None, str, str]
+
+
+class CatalogSqlReconcileHooks(SqlReconcileHooks[CatalogLocation]):
+    """Hooks for engines that locate a table by `(catalog, schema, table)`."""
+
+    # The engine's `upsert_direct_<engine>_table`, wrapped in `staticmethod`.
+    upsert_direct_table: ClassVar[Callable[..., Any]]
+
+    def schema_metadata(self, source_schema: SourceSchema, location: CatalogLocation) -> dict[str, Any]:
+        source_catalog, source_schema_name, source_table_name = location
+        return sql_schema_metadata(
+            source_schema.columns,
+            source_schema.foreign_keys,
+            source_catalog=source_catalog,
+            source_schema=source_schema_name,
+            source_table_name=source_table_name,
+        )
+
+    def upsert_table(
+        self, existing_table: Any, *, schema_name: str, columns: DwhColumns, location: CatalogLocation
+    ) -> Any:
+        source_catalog, source_schema, source_table_name = location
+        return self.upsert_direct_table(
+            existing_table,
+            schema_name=schema_name,
+            source=self.source,
+            columns=columns,
+            source_catalog=source_catalog,
+            source_schema=source_schema,
+            source_table_name=source_table_name,
+        )
 
 
 def project_columns_by_raw_name(
@@ -122,27 +157,17 @@ def _discovered_location_metadata(source_schema: SourceSchema) -> dict[str, Any]
     }
 
 
-def reconcile_sql_schemas[Location: Hashable](
+def _match_rows[Location: Hashable](
     hooks: SqlReconcileHooks[Location],
-    *,
+    active_schemas: list[ExternalDataSchema],
     source_schemas: list[SourceSchema],
-    team_id: int,
-) -> list[str]:
-    """Persist `schema_metadata` on every row + (direct mode only) upsert its live-query
-    `DataWarehouseTable`. Returns stale schema names that got soft-deleted (direct only)."""
-    source = hooks.source
-    is_direct = source.is_direct_query
-    reconciliation = get_schemas_for_direct_reconciliation(
-        source_id=source.id,
-        team_id=team_id,
-        current_schema_names=[s.name for s in source_schemas],
-    )
-    schema_models = {s.name: s for s in reconciliation.active_schemas}
+) -> list[tuple[SourceSchema, ExternalDataSchema, Location]]:
+    schema_models = {s.name: s for s in active_schemas}
 
     # Location-indexed fallback so unqualified legacy rows still resolve to their qualified
     # discovered counterparts on every refresh.
     schema_models_by_location: dict[Location, ExternalDataSchema] = {}
-    for schema_model in schema_models.values():
+    for schema_model in active_schemas:
         location = hooks.row_location(
             schema_name=schema_model.name,
             sync_type_config=schema_model.sync_type_config,
@@ -164,43 +189,67 @@ def reconcile_sql_schemas[Location: Hashable](
     # overlapping set of these rows could otherwise take their row locks in different sequences
     # and deadlock; a consistent order makes one call simply wait behind the other.
     resolved.sort(key=lambda entry: entry[1].id)
+    return resolved
 
+
+def _reconcile_row[Location: Hashable](
+    hooks: SqlReconcileHooks[Location], source_schema: SourceSchema, matched: ExternalDataSchema, location: Location
+) -> None:
+    source = hooks.source
+    # Metadata holds the full column list (column-picker UI); projection lives on `enabled_columns`.
+    schema_metadata = hooks.schema_metadata(source_schema, location)
+    matched.source = source
+    # Drop dead columns so next sync doesn't emit `SELECT … missing_col`.
+    removed_columns = persist_schema_metadata(
+        matched, schema_metadata=schema_metadata, detected_primary_keys=source_schema.detected_primary_keys
+    )
+    if removed_columns:
+        log.info(
+            f"{hooks.engine}.reconcile_schemas.pruned_enabled_columns",
+            source_id=str(source.id),
+            schema_id=str(matched.id),
+            schema_name=matched.name,
+            removed_columns=removed_columns,
+        )
+
+    if not source.is_direct_query:
+        # Warehouse mode: the ingestion workflow manages `DataWarehouseTable` itself.
+        return
+
+    if not matched.should_sync:
+        hooks.hide_table(matched.table)
+        return
+
+    table_model = hooks.upsert_table(
+        matched.table,
+        schema_name=source_schema.name,
+        columns=hooks.direct_table_columns(source_schema, matched),
+        location=location,
+    )
+    if matched.table_id != table_model.id:
+        matched.table = table_model
+        matched.save(update_fields=["table"])
+
+
+def reconcile_sql_schemas[Location: Hashable](
+    hooks: SqlReconcileHooks[Location],
+    *,
+    source_schemas: list[SourceSchema],
+    team_id: int,
+) -> list[str]:
+    """Persist `schema_metadata` on every row + (direct mode only) upsert its live-query
+    `DataWarehouseTable`. Returns stale schema names that got soft-deleted (direct only)."""
+    source = hooks.source
+    reconciliation = get_schemas_for_direct_reconciliation(
+        source_id=source.id,
+        team_id=team_id,
+        current_schema_names=[s.name for s in source_schemas],
+    )
+    resolved = _match_rows(hooks, reconciliation.active_schemas, source_schemas)
     for source_schema, matched, location in resolved:
-        # Metadata holds the full column list (column-picker UI); projection lives on `enabled_columns`.
-        schema_metadata = hooks.schema_metadata(source_schema, location)
-        matched.source = source
-        # Drop dead columns so next sync doesn't emit `SELECT … missing_col`.
-        removed_columns = persist_schema_metadata(
-            matched, schema_metadata=schema_metadata, detected_primary_keys=source_schema.detected_primary_keys
-        )
-        if removed_columns:
-            log.info(
-                f"{hooks.engine}.reconcile_schemas.pruned_enabled_columns",
-                source_id=str(source.id),
-                schema_id=str(matched.id),
-                schema_name=matched.name,
-                removed_columns=removed_columns,
-            )
+        _reconcile_row(hooks, source_schema, matched, location)
 
-        if not is_direct:
-            # Warehouse mode: the ingestion workflow manages `DataWarehouseTable` itself.
-            continue
-
-        if not matched.should_sync:
-            hooks.hide_table(matched.table)
-            continue
-
-        table_model = hooks.upsert_table(
-            matched.table,
-            schema_name=source_schema.name,
-            columns=hooks.direct_table_columns(source_schema, matched),
-            location=location,
-        )
-        if matched.table_id != table_model.id:
-            matched.table = table_model
-            matched.save(update_fields=["table"])
-
-    if not is_direct:
+    if not source.is_direct_query:
         # Warehouse mode delegates add/delete to `sync_old_schemas_with_new_schemas`.
         return []
 

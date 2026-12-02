@@ -106,6 +106,7 @@ def get_clickhouse_source_location_for_schema_model(
 
 class _ClickHouseReconcileHooks(SqlReconcileHooks[ClickHouseSourceLocation]):
     engine = "clickhouse"
+    hide_table = staticmethod(hide_direct_clickhouse_table)
 
     def __init__(self, source: ExternalDataSource) -> None:
         super().__init__(source)
@@ -151,9 +152,6 @@ class _ClickHouseReconcileHooks(SqlReconcileHooks[ClickHouseSourceLocation]):
             source_database=source_database,
             source_table_name=source_table_name,
         )
-
-    def hide_table(self, table: Any) -> None:
-        hide_direct_clickhouse_table(table)
 
 
 def reconcile_clickhouse_schemas(

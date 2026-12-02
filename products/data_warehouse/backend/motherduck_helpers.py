@@ -17,8 +17,8 @@ from products.data_warehouse.backend.direct_motherduck import (
     upsert_direct_motherduck_table,
 )
 from products.data_warehouse.backend.sql_schema_reconcile import (
+    CatalogSqlReconcileHooks,
     DwhColumns,
-    SqlReconcileHooks,
     project_columns_by_raw_name,
     reconcile_sql_schemas,
     reproject_direct_sql_table,
@@ -26,11 +26,7 @@ from products.data_warehouse.backend.sql_schema_reconcile import (
 )
 from products.warehouse_sources.backend.facade.models import ExternalDataSource, motherduck_column_to_dwh_column
 from products.warehouse_sources.backend.facade.source_inputs import SourceInputsStore
-from products.warehouse_sources.backend.facade.source_management import (
-    SourceSchema,
-    normalize_namespace,
-    sql_schema_metadata,
-)
+from products.warehouse_sources.backend.facade.source_management import SourceSchema, normalize_namespace
 
 if TYPE_CHECKING:
     from products.warehouse_sources.backend.models.external_data_schema import ExternalDataSchema
@@ -124,8 +120,10 @@ def get_motherduck_source_location_for_schema_model(
     )
 
 
-class _MotherDuckReconcileHooks(SqlReconcileHooks[MotherDuckSourceLocation]):
+class _MotherDuckReconcileHooks(CatalogSqlReconcileHooks):
     engine = "motherduck"
+    upsert_direct_table = staticmethod(upsert_direct_motherduck_table)
+    hide_table = staticmethod(hide_direct_motherduck_table)
 
     def __init__(self, source: ExternalDataSource) -> None:
         super().__init__(source)
@@ -148,38 +146,11 @@ class _MotherDuckReconcileHooks(SqlReconcileHooks[MotherDuckSourceLocation]):
             default_catalog=self.default_catalog,
         )
 
-    def schema_metadata(self, source_schema: SourceSchema, location: MotherDuckSourceLocation) -> dict[str, Any]:
-        source_catalog, source_schema_name, source_table_name = location
-        return sql_schema_metadata(
-            source_schema.columns,
-            source_schema.foreign_keys,
-            source_catalog=source_catalog,
-            source_schema=source_schema_name,
-            source_table_name=source_table_name,
-        )
-
     def column_to_dwh_column(self, column_name: str, data_type: str, nullable: bool) -> dict[str, Any]:
         return motherduck_column_to_dwh_column(column_name, data_type, nullable)
 
     def direct_table_columns(self, source_schema: SourceSchema, schema_model: ExternalDataSchema) -> DwhColumns:
         return project_columns_by_raw_name(self, source_schema, schema_model)
-
-    def upsert_table(
-        self, existing_table: Any, *, schema_name: str, columns: DwhColumns, location: MotherDuckSourceLocation
-    ) -> Any:
-        source_catalog, source_schema, source_table_name = location
-        return upsert_direct_motherduck_table(
-            existing_table,
-            schema_name=schema_name,
-            source=self.source,
-            columns=columns,
-            source_catalog=source_catalog,
-            source_schema=source_schema,
-            source_table_name=source_table_name,
-        )
-
-    def hide_table(self, table: Any) -> None:
-        hide_direct_motherduck_table(table)
 
 
 def reconcile_motherduck_schemas(

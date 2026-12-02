@@ -107,6 +107,7 @@ def get_mysql_source_location_for_schema_model(
 
 class _MySQLReconcileHooks(SqlReconcileHooks[MySQLSourceLocation]):
     engine = "mysql"
+    hide_table = staticmethod(hide_direct_mysql_table)
 
     def __init__(self, source: ExternalDataSource) -> None:
         super().__init__(source)
@@ -151,9 +152,6 @@ class _MySQLReconcileHooks(SqlReconcileHooks[MySQLSourceLocation]):
             source_schema=source_schema,
             source_table_name=source_table_name,
         )
-
-    def hide_table(self, table: Any) -> None:
-        hide_direct_mysql_table(table)
 
 
 def reconcile_mysql_schemas(
