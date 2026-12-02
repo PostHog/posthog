@@ -33,6 +33,8 @@ from products.exports.backend.facade.api import (
 from products.surveys.backend.models import Survey, SurveyMatchType
 
 SNAPSHOT_WINDOW = timedelta(days=7)
+# Recordings are kept for at least 30 days, so a visit inside this window still has its recording when it renders.
+WIDE_SNAPSHOT_WINDOW = timedelta(days=28)
 LONGEST_RECORDING = timedelta(days=1)
 NO_SNAPSHOT_TTL = timedelta(minutes=10)
 # Surveys with the same targeting share a snapshot, so a failed render is retried soon rather than blocking them all.
@@ -59,6 +61,15 @@ class SnapshotStatus(models.TextChoices):
     UNAVAILABLE = "unavailable", "unavailable"
     RENDERING = "rendering", "rendering"
     READY = "ready", "ready"
+
+
+class SnapshotUnavailableReason(models.TextChoices):
+    REPLAY_OFF = "replay_off", "replay_off"
+    PAGE_URLS_RESTRICTED = "page_urls_restricted", "page_urls_restricted"
+    RATE_LIMITED = "rate_limited", "rate_limited"
+    NO_RECORDING = "no_recording", "no_recording"
+    RECORDING_RESTRICTED = "recording_restricted", "recording_restricted"
+    RENDER_FAILED = "render_failed", "render_failed"
 
 
 @frozen
@@ -108,9 +119,11 @@ class SiteSnapshot:
     page_url: str | None = None
     viewport_width: int | None = None
     site_style: SiteStyle | None = None
+    unavailable_reason: SnapshotUnavailableReason | None = None
 
 
-UNAVAILABLE = SiteSnapshot(status=SnapshotStatus.UNAVAILABLE)
+def _unavailable(reason: SnapshotUnavailableReason) -> SiteSnapshot:
+    return SiteSnapshot(status=SnapshotStatus.UNAVAILABLE, unavailable_reason=reason)
 
 
 # The survey API stores urlMatchType unchecked, and some surveys hold legacy or malformed values.
@@ -137,6 +150,9 @@ class UrlTarget:
         )
 
 
+EVERY_PAGE = UrlTarget(url="", match_type=SurveyMatchType.ICONTAINS)
+
+
 def _url_condition(target: UrlTarget, url_field: ast.Expr) -> ast.Expr:
     if not target.url:
         return ast.Constant(value=True)
@@ -146,8 +162,10 @@ def _url_condition(target: UrlTarget, url_field: ast.Expr) -> ast.Expr:
     )
 
 
-def find_snapshot_moment(team: Team, target: UrlTarget, device: SnapshotDevice) -> SnapshotMoment | None:
-    pageviews_since = timezone.now() - SNAPSHOT_WINDOW
+def find_snapshot_moment(
+    team: Team, target: UrlTarget, device: SnapshotDevice, window: timedelta = SNAPSHOT_WINDOW
+) -> SnapshotMoment | None:
+    pageviews_since = timezone.now() - window
     viewport = DEVICE_VIEWPORTS[device]
 
     def matches(url: str, width: str, height: str) -> ast.Expr:
@@ -264,6 +282,19 @@ def find_snapshot_moment(team: Team, target: UrlTarget, device: SnapshotDevice) 
     )
 
 
+def find_site_moment(team: Team, target: UrlTarget, device: SnapshotDevice) -> SnapshotMoment | None:
+    # A site's colors rarely differ between its pages, so another page, or an older visit, beats no suggestion.
+    searches = [
+        (target if target.url else EVERY_PAGE, SNAPSHOT_WINDOW),
+        (EVERY_PAGE, SNAPSHOT_WINDOW),
+        (EVERY_PAGE, WIDE_SNAPSHOT_WINDOW),
+    ]
+    for search_target, window in dict.fromkeys(searches):
+        if moment := find_snapshot_moment(team, search_target, device, window):
+            return moment
+    return None
+
+
 def _recording_was_deleted(team: Team, session_id: str) -> bool:
     query = parse_select(
         """
@@ -273,7 +304,7 @@ def _recording_was_deleted(team: Team, session_id: str) -> bool:
         """,
         placeholders={
             "session_id": ast.Constant(value=session_id),
-            "recordings_since": ast.Constant(value=timezone.now() - SNAPSHOT_WINDOW - LONGEST_RECORDING),
+            "recordings_since": ast.Constant(value=timezone.now() - WIDE_SNAPSHOT_WINDOW - LONGEST_RECORDING),
         },
     )
     with tags_context(product=Product.SURVEYS, feature=Feature.QUERY):
@@ -373,7 +404,7 @@ def _snapshot_of(asset: ExportedAsset) -> SiteSnapshot:
     if asset.exception and is_export_failure_final(
         exception_type=asset.exception_type, failure_type=asset.failure_type
     ):
-        return UNAVAILABLE
+        return _unavailable(SnapshotUnavailableReason.RENDER_FAILED)
     export_context = asset.export_context or {}
     return SiteSnapshot(
         status=SnapshotStatus.READY if asset.has_content else SnapshotStatus.RENDERING,
@@ -389,8 +420,10 @@ def get_site_snapshot(
 ) -> SiteSnapshot:
     """`target` overrides the survey's saved URL targeting, for an editor with unsaved changes."""
     user_access_control = UserAccessControl(user, team)
-    if not team.session_recording_opt_in or not _may_see_page_urls(user, team):
-        return UNAVAILABLE
+    if not team.session_recording_opt_in:
+        return _unavailable(SnapshotUnavailableReason.REPLAY_OFF)
+    if not _may_see_page_urls(user, team):
+        return _unavailable(SnapshotUnavailableReason.PAGE_URLS_RESTRICTED)
 
     target = target or UrlTarget.of(survey)
     key = _snapshot_key(team, target, device)
@@ -412,8 +445,10 @@ def get_site_snapshot(
             return _snapshot_of(cached)
 
     no_snapshot_key = _snapshot_cache_key("none", team, key)
-    if _cache().get(no_snapshot_key) or _cache().get(_denied_cache_key(team, user, key)):
-        return UNAVAILABLE
+    if _cache().get(no_snapshot_key):
+        return _unavailable(SnapshotUnavailableReason.NO_RECORDING)
+    if _cache().get(_denied_cache_key(team, user, key)):
+        return _unavailable(SnapshotUnavailableReason.RECORDING_RESTRICTED)
     render_claim_key = _snapshot_cache_key("claim", team, key)
     if not _cache().add(render_claim_key, True, timeout=RENDER_CLAIM_TTL.total_seconds()):
         return SiteSnapshot(status=SnapshotStatus.RENDERING)
@@ -439,14 +474,14 @@ def _start_snapshot(
     no_snapshot_key: str,
 ) -> SiteSnapshot:
     if not _spend_cold_snapshot_budget(team):
-        return UNAVAILABLE
-    moment = find_snapshot_moment(team, target, device)
+        return _unavailable(SnapshotUnavailableReason.RATE_LIMITED)
+    moment = find_site_moment(team, target, device)
     if moment is None:
         _cache().set(no_snapshot_key, True, timeout=NO_SNAPSHOT_TTL.total_seconds())
-        return UNAVAILABLE
+        return _unavailable(SnapshotUnavailableReason.NO_RECORDING)
     if not _may_view_recording(user_access_control, team, moment.session_id):
         _cache().set(_denied_cache_key(team, user, key), True, timeout=NO_SNAPSHOT_TTL.total_seconds())
-        return UNAVAILABLE
+        return _unavailable(SnapshotUnavailableReason.RECORDING_RESTRICTED)
     asset = create_export_asset_async(
         team=team,
         created_by=user,

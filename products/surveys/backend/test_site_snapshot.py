@@ -29,6 +29,7 @@ from products.surveys.backend.site_snapshot import (
     SiteStyle,
     SnapshotDevice,
     SnapshotStatus,
+    SnapshotUnavailableReason,
     UrlTarget,
     find_snapshot_moment,
     get_site_snapshot,
@@ -198,6 +199,39 @@ class TestSiteSnapshot(ClickhouseTestMixin, APIBaseTest):
         assert (second.status, second.exported_asset_id, second.page_url) == (SnapshotStatus.READY, asset.id, DOCS)
         assert ExportedAsset.objects.count() == 1
 
+    @parameterized.expand(
+        [
+            ("target_page_never_visited", {"url": "nowhere"}, 0, SnapshotStatus.RENDERING, DOCS, None),
+            ("target_page_visited_before_the_week", {"url": "legacy"}, 0, SnapshotStatus.RENDERING, DOCS, None),
+            ("no_visit_this_week", None, 7, SnapshotStatus.RENDERING, DOCS, None),
+            (
+                "no_visit_in_four_weeks",
+                None,
+                40,
+                SnapshotStatus.UNAVAILABLE,
+                None,
+                SnapshotUnavailableReason.NO_RECORDING,
+            ),
+        ]
+    )
+    @patch("products.exports.backend.facade.api.async_connect", new_callable=AsyncMock)
+    def test_falls_back_to_any_page_then_to_older_visits(
+        self,
+        _name: str,
+        conditions: dict[str, Any] | None,
+        days_later: int,
+        status: SnapshotStatus,
+        page_url: str | None,
+        reason: SnapshotUnavailableReason | None,
+        _async_connect: AsyncMock,
+    ) -> None:
+        survey = self._survey(conditions)
+
+        with time_machine.travel(timezone.now() + timedelta(days=days_later), tick=False):
+            snapshot = get_site_snapshot(self.team, survey, SnapshotDevice.DESKTOP, self.user)
+
+        assert (snapshot.status, snapshot.page_url, snapshot.unavailable_reason) == (status, page_url, reason)
+
     def _rendered_snapshot(self, survey: Survey, site_style: object) -> ExportedAsset:
         get_site_snapshot(self.team, survey, SnapshotDevice.DESKTOP, self.user)
         asset = ExportedAsset.objects.get()
@@ -258,7 +292,9 @@ class TestSiteSnapshot(ClickhouseTestMixin, APIBaseTest):
 
         snapshot = get_site_snapshot(self.team, survey, SnapshotDevice.DESKTOP, self.user)
 
-        assert snapshot == SiteSnapshot(status=SnapshotStatus.UNAVAILABLE)
+        assert snapshot == SiteSnapshot(
+            status=SnapshotStatus.UNAVAILABLE, unavailable_reason=SnapshotUnavailableReason.RECORDING_RESTRICTED
+        )
 
     @patch("products.exports.backend.facade.api.async_connect", new_callable=AsyncMock)
     def test_site_style_needs_access_to_page_urls(self, _async_connect: AsyncMock) -> None:
@@ -277,7 +313,9 @@ class TestSiteSnapshot(ClickhouseTestMixin, APIBaseTest):
 
         snapshot = get_site_snapshot(self.team, survey, SnapshotDevice.DESKTOP, self.user)
 
-        assert snapshot == SiteSnapshot(status=SnapshotStatus.UNAVAILABLE)
+        assert snapshot == SiteSnapshot(
+            status=SnapshotStatus.UNAVAILABLE, unavailable_reason=SnapshotUnavailableReason.PAGE_URLS_RESTRICTED
+        )
 
     @parameterized.expand(
         [
@@ -306,14 +344,14 @@ class TestSiteSnapshot(ClickhouseTestMixin, APIBaseTest):
     def test_cold_snapshots_share_a_team_budget_across_url_targets(self, _async_connect: AsyncMock) -> None:
         survey = self._survey(None)
 
-        statuses = [
+        snapshots = [
             get_site_snapshot(
                 self.team,
                 survey,
                 SnapshotDevice.DESKTOP,
                 self.user,
                 UrlTarget(url=url, match_type=SurveyMatchType.ICONTAINS),
-            ).status
+            )
             for url in ["docs", "pricing", "example.com"]
         ]
         cached = get_site_snapshot(
@@ -324,7 +362,11 @@ class TestSiteSnapshot(ClickhouseTestMixin, APIBaseTest):
             UrlTarget(url="docs", match_type=SurveyMatchType.ICONTAINS),
         )
 
-        assert statuses == [SnapshotStatus.RENDERING, SnapshotStatus.RENDERING, SnapshotStatus.UNAVAILABLE]
+        assert [(snapshot.status, snapshot.unavailable_reason) for snapshot in snapshots] == [
+            (SnapshotStatus.RENDERING, None),
+            (SnapshotStatus.RENDERING, None),
+            (SnapshotStatus.UNAVAILABLE, SnapshotUnavailableReason.RATE_LIMITED),
+        ]
         assert ExportedAsset.objects.count() == 2
         assert cached.status == SnapshotStatus.RENDERING
 
@@ -383,13 +425,25 @@ class TestSiteSnapshot(ClickhouseTestMixin, APIBaseTest):
 
     @parameterized.expand(
         [
-            ("just_now", timedelta(0), SnapshotStatus.UNAVAILABLE, 1),
-            ("long_enough_ago_to_retry", FAILED_RENDER_RETRY_AFTER + timedelta(minutes=1), SnapshotStatus.RENDERING, 2),
+            ("just_now", timedelta(0), SnapshotStatus.UNAVAILABLE, SnapshotUnavailableReason.RENDER_FAILED, 1),
+            (
+                "long_enough_ago_to_retry",
+                FAILED_RENDER_RETRY_AFTER + timedelta(minutes=1),
+                SnapshotStatus.RENDERING,
+                None,
+                2,
+            ),
         ]
     )
     @patch("products.exports.backend.facade.api.async_connect", new_callable=AsyncMock)
     def test_a_failed_render(
-        self, _name: str, failed_ago: timedelta, status: SnapshotStatus, assets: int, _async_connect: AsyncMock
+        self,
+        _name: str,
+        failed_ago: timedelta,
+        status: SnapshotStatus,
+        reason: SnapshotUnavailableReason | None,
+        assets: int,
+        _async_connect: AsyncMock,
     ) -> None:
         survey = self._survey(None)
         get_site_snapshot(self.team, survey, SnapshotDevice.DESKTOP, self.user)
@@ -399,7 +453,7 @@ class TestSiteSnapshot(ClickhouseTestMixin, APIBaseTest):
 
         snapshot = get_site_snapshot(self.team, survey, SnapshotDevice.DESKTOP, self.user)
 
-        assert snapshot.status == status
+        assert (snapshot.status, snapshot.unavailable_reason) == (status, reason)
         assert ExportedAsset.objects.count() == assets
 
     @patch("products.exports.backend.facade.api.async_connect", new_callable=AsyncMock)
@@ -416,7 +470,9 @@ class TestSiteSnapshot(ClickhouseTestMixin, APIBaseTest):
         ) as moment_search:
             snapshots = [get_site_snapshot(self.team, survey, SnapshotDevice.DESKTOP, self.user) for _ in range(3)]
 
-        assert {snapshot.status for snapshot in snapshots} == {SnapshotStatus.UNAVAILABLE}
+        assert {(snapshot.status, snapshot.unavailable_reason) for snapshot in snapshots} == {
+            (SnapshotStatus.UNAVAILABLE, SnapshotUnavailableReason.RECORDING_RESTRICTED)
+        }
         assert moment_search.call_count == 1
 
     @patch("products.exports.backend.facade.api.async_connect", new_callable=AsyncMock)
@@ -514,18 +570,25 @@ class TestSiteSnapshot(ClickhouseTestMixin, APIBaseTest):
 
         snapshot = get_site_snapshot(self.team, self._survey(None), SnapshotDevice.DESKTOP, self.user)
 
-        assert snapshot == SiteSnapshot(status=SnapshotStatus.UNAVAILABLE)
+        assert snapshot == SiteSnapshot(
+            status=SnapshotStatus.UNAVAILABLE, unavailable_reason=SnapshotUnavailableReason.PAGE_URLS_RESTRICTED
+        )
         assert not ExportedAsset.objects.exists()
 
     @parameterized.expand(
         [
-            ("replay_is_off", False, "viewer"),
-            ("user_cannot_view_recordings", True, "none"),
+            ("replay_is_off", False, "viewer", SnapshotUnavailableReason.REPLAY_OFF),
+            ("user_cannot_view_recordings", True, "none", SnapshotUnavailableReason.RECORDING_RESTRICTED),
         ]
     )
     @patch("products.exports.backend.facade.api.async_connect", new_callable=AsyncMock)
     def test_is_unavailable_without_replay_access(
-        self, _name: str, replay_on: bool, recording_access: str, _async_connect: AsyncMock
+        self,
+        _name: str,
+        replay_on: bool,
+        recording_access: str,
+        reason: SnapshotUnavailableReason,
+        _async_connect: AsyncMock,
     ) -> None:
         self.team.session_recording_opt_in = replay_on
         self.team.save()
@@ -537,5 +600,5 @@ class TestSiteSnapshot(ClickhouseTestMixin, APIBaseTest):
 
         snapshot = get_site_snapshot(self.team, self._survey(None), SnapshotDevice.DESKTOP, self.user)
 
-        assert snapshot == SiteSnapshot(status=SnapshotStatus.UNAVAILABLE)
+        assert snapshot == SiteSnapshot(status=SnapshotStatus.UNAVAILABLE, unavailable_reason=reason)
         assert not ExportedAsset.objects.exists()

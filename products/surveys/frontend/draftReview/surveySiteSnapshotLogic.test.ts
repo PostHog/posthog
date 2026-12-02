@@ -18,6 +18,7 @@ const RENDERING: SiteSnapshotApi = {
     page_url: 'https://example.com/pricing',
     viewport_width: 1440,
     site_style: null,
+    unavailable_reason: null,
 }
 
 describe('surveySiteSnapshotLogic', () => {
