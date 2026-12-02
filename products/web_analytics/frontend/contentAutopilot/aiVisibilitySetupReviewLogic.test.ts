@@ -200,6 +200,8 @@ describe('aiVisibilitySetupReviewLogic', () => {
         ['a keyword the list has', 'scheduling', 'Already in the list'],
         ['a keyword longer than the API stores', `dental ${'x'.repeat(100)}`, 'Keywords can be up to 100 characters'],
         ['a keyword at the length limit', 'x'.repeat(100), undefined],
+        ['a keyword named like an object property', 'constructor', undefined],
+        ['a keyword named like the prototype key', '__proto__', undefined],
     ])('gives %s the right reason not to add it', async (_case, draft, reason) => {
         const logic = await mountWithKeywords([keyword('k1', 'scheduling')])
         logic.actions.setKeywordDraft(draft)

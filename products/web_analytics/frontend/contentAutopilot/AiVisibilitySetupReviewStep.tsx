@@ -8,7 +8,7 @@ import { FREQUENCY_TOOLTIP, NO_SEARCH_NOTE } from './AiVisibilityEnginesSetting'
 import { AiVisibilityEnginesTable } from './AiVisibilityEnginesTable'
 import { AiVisibilitySetupCostPanel } from './AiVisibilitySetupCostPanel'
 import { AiVisibilitySetupKeywordAddForm } from './AiVisibilitySetupKeywordAddForm'
-import { aiVisibilitySetupReviewLogic } from './aiVisibilitySetupReviewLogic'
+import { aiVisibilitySetupReviewLogic, isSaving } from './aiVisibilitySetupReviewLogic'
 import { AiVisibilitySetupRunPanel } from './AiVisibilitySetupRunPanel'
 import { AiVisibilitySetupWizardFooter } from './AiVisibilitySetupWizardFooter'
 import { contentAutopilotSetupLogic } from './contentAutopilotSetupLogic'
@@ -88,7 +88,7 @@ export const AiVisibilitySetupReviewStep = ({ onStartAgain }: { onStartAgain: ()
                             noSearchNote={NO_SEARCH_NOTE}
                             disabledReason={(setting) =>
                                 unavailableEngineReason(setting) ??
-                                (enginesUpdating[setting.engine] ? 'Saving…' : undefined)
+                                (isSaving(enginesUpdating, setting.engine) ? 'Saving…' : undefined)
                             }
                             onChange={(engine, { enabled, frequency }) =>
                                 frequency ? setEngineFrequency(engine, frequency) : toggleEngine(engine, !!enabled)
@@ -180,7 +180,9 @@ export const AiVisibilitySetupReviewStep = ({ onStartAgain }: { onStartAgain: ()
                                                         checked={row.id !== null}
                                                         onCheckedChange={(on) => toggleKeyword(row, on)}
                                                         disabledReason={
-                                                            keywordsUpdating[row.keyword] ? 'Saving…' : undefined
+                                                            isSaving(keywordsUpdating, row.keyword)
+                                                                ? 'Saving…'
+                                                                : undefined
                                                         }
                                                         data-attr="ai-visibility-setup-review-keyword"
                                                     />

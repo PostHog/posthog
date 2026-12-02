@@ -66,6 +66,9 @@ const without = (state: Record<string, boolean>, key: string): Record<string, bo
     return rest
 }
 
+/** Whether a saving map holds the key itself, so a keyword such as "constructor" doesn't read Object.prototype. */
+export const isSaving = (updating: Record<string, boolean>, key: string): boolean => Object.hasOwn(updating, key)
+
 const toggled = (kind: 'prompt' | 'keyword' | 'engine', on: boolean): void => {
     // pinned: analytics event name, renaming it breaks dashboards
     posthog.capture('web analytics ai visibility setup review toggled', { kind, on })
@@ -370,7 +373,7 @@ export const aiVisibilitySetupReviewLogic = kea<aiVisibilitySetupReviewLogicType
             ): string | undefined =>
                 typed.length === 0
                     ? 'Type a keyword'
-                    : adding || typed.some((keyword) => updating[keyword])
+                    : adding || typed.some((keyword) => isSaving(updating, keyword))
                       ? 'Saving…'
                       : typed.some((keyword) => keyword.length > KEYWORD_MAX_LENGTH)
                         ? `Keywords can be up to ${KEYWORD_MAX_LENGTH} characters`
