@@ -937,11 +937,13 @@ class TrinoPrinter(PostgresPrinter):
         if name in {"if", "multiif"}:
             if len(node.args) < 3 or len(node.args) % 2 == 0 or (name == "if" and len(node.args) != 3):
                 self._invalid_function_arguments(node, f"{node.name} expects condition/value pairs and a default.")
+            values_as_integers = self._mixes_boolean_and_numeric(_branch_values(node) or [])
             cases = [
-                f"WHEN {self._visit_predicate(node.args[index])} THEN {self.visit(node.args[index + 1])}"
+                f"WHEN {self._visit_predicate(node.args[index])} "
+                f"THEN {self._visit_branch_value(node.args[index + 1], values_as_integers)}"
                 for index in range(0, len(node.args) - 1, 2)
             ]
-            return f"CASE {' '.join(cases)} ELSE {self.visit(node.args[-1])} END"
+            return f"CASE {' '.join(cases)} ELSE {self._visit_branch_value(node.args[-1], values_as_integers)} END"
         if (
             name in {"countif", "countdistinctif", "uniqif", "uniqexactif", "sumif", "avgif", "minif", "maxif", "anyif"}
             and node.args
@@ -961,17 +963,8 @@ class TrinoPrinter(PostgresPrinter):
                 for arg in lowered.args
             ]
             return self.visit_call(lowered)
-        if (
-            name in {"coalesce", "ifnull", "nullif"}
-            and any(isinstance(self._resolve_type(arg), ast.BooleanType) for arg in node.args)
-            and any(self._is_numeric(arg) for arg in node.args)
-        ):
-            coerced_args = [
-                f"CAST({self.visit(arg)} AS INTEGER)"
-                if isinstance(self._resolve_type(arg), ast.BooleanType)
-                else self.visit(arg)
-                for arg in node.args
-            ]
+        if name in {"coalesce", "ifnull", "nullif"} and self._mixes_boolean_and_numeric(node.args):
+            coerced_args = [self._visit_branch_value(arg, as_integer=True) for arg in node.args]
             function = "nullif" if name == "nullif" else "coalesce"
             return f"{function}({', '.join(coerced_args)})"
         if (
@@ -1583,6 +1576,17 @@ class TrinoPrinter(PostgresPrinter):
             for key in added:
                 del hoisted[key]
         return f"element_at(transform(ARRAY[ROW({', '.join(values)})], {variable} -> {body}), 1)"
+
+    def _mixes_boolean_and_numeric(self, values: Sequence[ast.Expr]) -> bool:
+        return any(isinstance(self._resolve_type(value), ast.BooleanType) for value in values) and any(
+            self._is_numeric(value) for value in values
+        )
+
+    def _visit_branch_value(self, node: ast.Expr, as_integer: bool) -> str:
+        rendered = self.visit(node)
+        if as_integer and isinstance(self._resolve_type(node), ast.BooleanType):
+            return f"CAST({rendered} AS INTEGER)"
+        return rendered
 
     def _visit_predicate(self, node: ast.Expr) -> str:
         rendered = self.visit(node)
