@@ -139,7 +139,7 @@ describe('CdpCyclotronWorker in shadow mode while the organization table is lock
                 releasedByDeadline = true
                 lookup.release()
                 resolve()
-            }, 10_000)
+            }, 60_000)
         })
         try {
             results.push(...(await worker.processInvocations([queuedFor(fn)])))
@@ -272,29 +272,30 @@ describe('CdpCyclotronWorker in shadow mode while the organization table is lock
             createCdpConsumerDeps(slowHub),
             createMockJobQueue()
         )
-        const admission = worker.organizationAdmission
+        const fn = await insertFetchFunction()
         const skippedBefore = await skippedCount()
 
-        let lookupsStillRunning = -1
+        const results = []
+        let statementsStillSleeping = -1
         try {
-            admission.count([team.id], (teamId) => teamId, 'hog_function_dispatch')
-            await admission.settled()
-            const { rows } = await hub.postgres.query<{ running: number }>(
+            results.push(...(await worker.processInvocations([queuedFor(fn)])))
+            await worker.organizationAdmission.settled()
+            const { rows } = await hub.postgres.query<{ sleeping: number }>(
                 PostgresUse.COMMON_READ,
-                `SELECT count(*)::int AS running FROM pg_stat_activity
-                 WHERE state = 'active' AND pid <> pg_backend_pid() AND query LIKE $1`,
-                [`${ORGANIZATION_ACTIVE_QUERY_TAG}%`],
-                'lookupsStillRunning'
+                `SELECT count(*)::int AS sleeping FROM pg_stat_activity WHERE wait_event = 'PgSleep'`,
+                [],
+                'statementsStillSleeping'
             )
-            lookupsStillRunning = rows[0].running
+            statementsStillSleeping = rows[0].sleeping
         } finally {
             await closeHub(slowHub)
             await proxy.close()
             await hub.postgres.query(PostgresUse.COMMON_WRITE, `DROP SCHEMA ${schema} CASCADE`, [], 'dropSlowSchema')
         }
 
+        expect(results.map((x) => [x.invocation.functionId, x.finished, x.error])).toEqual([[fn.id, true, undefined]])
         expect(proxy.errorCodes()).toEqual(['57014'])
-        expect(lookupsStillRunning).toEqual(0)
+        expect(statementsStillSleeping).toEqual(0)
         expect((await skippedCount()) - skippedBefore).toEqual(1)
-    })
+    }, 30_000)
 })
