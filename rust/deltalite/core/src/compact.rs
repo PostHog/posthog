@@ -623,7 +623,13 @@ async fn read_bin(
             index: crate::pkindex::resolve::IndexDecision::Undecided,
         };
         let _file = ctx.limits.acquire_file().await?;
-        let (builder, held_fetch) = open_builder(&ctx.store, &target, &ctx.budgets).await?;
+        let (builder, held_fetch) = open_builder(
+            &ctx.store,
+            &target,
+            &ctx.budgets,
+            crate::upsert::FileRead::AllColumns,
+        )
+        .await?;
         let bytes_per_row = decoded_bytes_per_row(builder.metadata());
         let _fetch = match held_fetch {
             Some(fetch) => fetch,

@@ -108,7 +108,7 @@ flag-gated change).
 
 ## Operational knobs
 
-Per-call (arguments to `DeltaLiteTable.upsert`): `max_parallel_partitions` (2),
+Per-call (arguments to `DeltaLiteTable.upsert`): `max_parallel_partitions` (8),
 `max_parallel_files` (4), `max_buffered_bytes` (64 MiB), `max_fetch_bytes`
 (128 MiB: compressed row-group bytes readers hold before decoding), `prune_strategy`
 (`probe`), `probe_concurrency` (8), `read_batch_size` (8192),

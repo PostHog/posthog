@@ -101,6 +101,19 @@ pub const DEFAULT_MAX_FETCH_BYTES: usize = 128 * 1024 * 1024;
 /// the footer of a file with on the order of a hundred columns, and over-fetching on a
 /// small file costs bytes, which are cheap, not a round trip, which is not.
 const FOOTER_SIZE_HINT: usize = 64 * 1024;
+/// Largest file a reader of every column fetches in one request (see [`FileRead`]).
+const WHOLE_FILE_READ_MAX: usize = 8 * 1024 * 1024;
+
+/// What a reader reads of a data file, which decides when it fetches the file in one GET.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FileRead {
+    /// Some columns (the probe): only a file the footer read already holds is read whole.
+    Columns,
+    /// Every column (a rewrite or a compaction): the reader fetches the whole file anyway,
+    /// so a file up to [`WHOLE_FILE_READ_MAX`] (and the fetch cap) costs one request
+    /// instead of a footer read plus the data reads.
+    AllColumns,
+}
 
 /// Read batch size (in rows) that keeps a decoded batch near `target_bytes`, derived from
 /// the widest row group's average *uncompressed* bytes/row.
@@ -219,7 +232,10 @@ pub struct UpsertOptions {
     pub partition_key: Option<String>,
     /// Extra `commitInfo` metadata (e.g. `run_uuid` / `batch_index` idempotency tags).
     pub commit_metadata: Option<HashMap<String, Value>>,
-    /// Concurrent partition workers within this call.
+    /// Concurrent partition workers within this call. The default (8) equals the
+    /// process-wide ceiling: when a batch rewrites many small files, the partitions spend
+    /// most of their time waiting on storage round trips, so more of them in flight cut
+    /// the wall time. The process-wide limits still bound the total across calls.
     pub max_parallel_partitions: usize,
     /// How the rewrite set is chosen. See [`PruneStrategy`].
     pub prune_strategy: PruneStrategy,
@@ -317,7 +333,7 @@ impl Default for UpsertOptions {
             primary_keys: Vec::new(),
             partition_key: None,
             commit_metadata: None,
-            max_parallel_partitions: 2,
+            max_parallel_partitions: 8,
             prune_strategy: PruneStrategy::Probe,
             probe_concurrency: 8,
             max_parallel_files: 4,
@@ -2331,7 +2347,8 @@ fn target_file(v: &LogicalFileView) -> TargetFile {
 /// without I/O; otherwise the footer is read with [`FOOTER_SIZE_HINT`] so it arrives in
 /// one round trip.
 ///
-/// A file no larger than the hint is read whole in one request (see
+/// A file no larger than the hint, or for [`FileRead::AllColumns`] no larger than
+/// [`WHOLE_FILE_READ_MAX`] and the fetch cap, is read whole in one request (see
 /// `crate::smallfile`). The fetch permit for those bytes is taken before the request and
 /// returned with the builder; it is the reader's one fetch permit for this file, so the
 /// caller must not take another.
@@ -2339,6 +2356,7 @@ pub(crate) async fn open_builder(
     store: &Arc<dyn ObjectStore>,
     f: &TargetFile,
     budgets: &Budgets,
+    read: FileRead,
 ) -> Result<(
     ParquetRecordBatchStreamBuilder<ParquetObjectReader>,
     Option<FetchPermit>,
@@ -2353,7 +2371,13 @@ pub(crate) async fn open_builder(
             None,
         ));
     }
-    if reads_whole(f.size, FOOTER_SIZE_HINT as u64) {
+    let whole_max = match read {
+        FileRead::Columns => FOOTER_SIZE_HINT,
+        FileRead::AllColumns => WHOLE_FILE_READ_MAX
+            .min(budgets.fetch_cap_bytes())
+            .max(FOOTER_SIZE_HINT),
+    };
+    if reads_whole(f.size, whole_max as u64) {
         let fetch = budgets.acquire_fetch(f.size as usize).await?;
         if let Some(file) = fetch_small_file(store, &path, f.size).await? {
             let store: Arc<dyn ObjectStore> =
@@ -2612,7 +2636,7 @@ async fn probe_file(
     budgets: &Budgets,
     mut collector: Option<&mut KeyCollector>,
 ) -> Result<(bool, Arc<ParquetMetaData>, bool)> {
-    let (builder, held_fetch) = open_builder(store, f, budgets).await?;
+    let (builder, held_fetch) = open_builder(store, f, budgets, FileRead::Columns).await?;
     let metadata = builder.metadata().clone();
     let file_schema = builder.schema().clone();
 
@@ -2896,7 +2920,7 @@ pub(crate) async fn open_rewrite_stream(
     read_ahead_row_groups: bool,
     read_batch_size: usize,
 ) -> Result<(ParquetRecordBatchStream<ParquetObjectReader>, FetchPermit)> {
-    let (mut builder, held_fetch) = open_builder(store, f, budgets).await?;
+    let (mut builder, held_fetch) = open_builder(store, f, budgets, FileRead::AllColumns).await?;
     // Reserve the compressed bytes the reader will hold before it fetches any data.
     // Taken once per file and before any decode budget (see `Budgets::acquire_fetch`).
     let fetch = match held_fetch {
@@ -3741,6 +3765,51 @@ mod tests {
     // ---- small files ------------------------------------------------------------------
 
     #[tokio::test]
+    async fn a_reader_of_every_column_fetches_a_larger_file_in_one_request() {
+        // 20,000 uncompressed int64 values: about 160 KB, over the 64 KiB footer read.
+        let batch = int_batch(&(0..20_000).collect::<Vec<i64>>());
+        let mut encoded = Vec::new();
+        let mut writer =
+            parquet::arrow::ArrowWriter::try_new(&mut encoded, batch.schema(), None).unwrap();
+        writer.write(&batch).unwrap();
+        writer.close().unwrap();
+        assert!(encoded.len() > FOOTER_SIZE_HINT);
+        let store: Arc<dyn ObjectStore> = Arc::new(object_store::memory::InMemory::new());
+        let file = TargetFile {
+            size: encoded.len() as u64,
+            ..target_file(None)
+        };
+        object_store::ObjectStoreExt::put(
+            store.as_ref(),
+            &Path::from(file.path.as_str()),
+            encoded.into(),
+        )
+        .await
+        .unwrap();
+        let budgets = |fetch: usize| {
+            Budgets::new(
+                1 << 20,
+                fetch,
+                Arc::new(ProcessLimits::with_fetch(1, 1, 1 << 20, 64 << 20)),
+            )
+        };
+        // (read, fetch cap, whole-file read expected)
+        let cases = [
+            (FileRead::Columns, 8 << 20, false),
+            (FileRead::AllColumns, 8 << 20, true),
+            // A file over the fetch cap is read by ranges, as before.
+            (FileRead::AllColumns, 100 * 1024, false),
+        ];
+        for (read, cap, whole) in cases {
+            let (builder, fetch) = open_builder(&store, &file, &budgets(cap), read)
+                .await
+                .unwrap();
+            assert_eq!(fetch.is_some(), whole, "{read:?}, cap {cap}");
+            assert_eq!(builder.metadata().file_metadata().num_rows(), 20_000);
+        }
+    }
+
+    #[tokio::test]
     async fn a_small_file_is_fetched_only_under_its_fetch_permit() {
         let batch = int_batch(&[1, 2, 3]);
         let mut encoded = Vec::new();
@@ -3766,13 +3835,15 @@ mod tests {
         let whole_budget = budgets.acquire_fetch(usize::MAX).await.unwrap();
         let blocked = tokio::time::timeout(
             std::time::Duration::from_millis(50),
-            open_builder(&store, &file, &budgets),
+            open_builder(&store, &file, &budgets, FileRead::Columns),
         )
         .await;
         assert!(blocked.is_err(), "the open must wait for the fetch budget");
 
         drop(whole_budget);
-        let (builder, fetch) = open_builder(&store, &file, &budgets).await.unwrap();
+        let (builder, fetch) = open_builder(&store, &file, &budgets, FileRead::Columns)
+            .await
+            .unwrap();
         assert!(fetch.is_some(), "the reader holds the permit for the file");
         assert_eq!(builder.metadata().file_metadata().num_rows(), 3);
     }

@@ -334,7 +334,7 @@ All inherit from `DeltaLiteError`, so you can catch the base or branch on kind:
 
 | Argument | Default | Purpose |
 |---|---|---|
-| `max_parallel_partitions` | `2` | Partitions merged concurrently. |
+| `max_parallel_partitions` | `8` | Partitions merged concurrently. The process-wide ceiling (`DELTALITE_PROCESS_MAX_PARALLEL_PARTITIONS`, 8) still bounds the total across concurrent upserts. |
 | `max_parallel_files` | `4` | Files read concurrently within a partition. |
 | `max_buffered_bytes` | `64 MiB` | Decoded rows in flight between the file readers and the writer. |
 | `max_fetch_bytes` | `128 MiB` | Compressed row-group bytes the file readers hold before decoding. A reader reserves its file's largest row group before fetching; a row group larger than the cap still runs, alone. |
@@ -432,7 +432,10 @@ maintenance wrote is adopted on that refresh.
 **Data-file reads.** Every Parquet data file is opened with a 64 KiB footer size
 hint, so a footer that fits arrives in one GET instead of two, and a file the
 probe found a match in hands its parsed footer to the rewrite, so the file is
-not opened a second time.
+not opened a second time. A rewrite or a compaction reads every column of a
+file, so it fetches a file of up to 8 MiB (and within the fetch cap) in one GET
+instead of a footer read plus the data reads. `DELTALITE_SMALL_FILE_SINGLE_GET=0`
+turns both one-GET reads off.
 
 **Log requests.** Four changes remove LIST requests of `_delta_log/` and repeated
 reads. Each one has a kill switch that restores the earlier requests: set the
