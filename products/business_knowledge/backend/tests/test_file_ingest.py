@@ -6,8 +6,12 @@ from posthog.test.base import APIBaseTest
 from unittest.mock import MagicMock, patch
 
 from parameterized import parameterized
+from pypdf import PageObject, PdfWriter
+from pypdf.errors import LimitReachedError
+from pypdf.generic import ContentStream, DictionaryObject, NameObject
 from rest_framework import status as http_status
 
+from products.business_knowledge.backend import file_parse
 from products.business_knowledge.backend.constants import CHUNK_HARD_MAX_CHARS, MAX_FILE_SIZE_BYTES, MAX_TEXT_SIZE_BYTES
 from products.business_knowledge.backend.file_parse import (
     EncryptedPDFError,
@@ -21,6 +25,7 @@ from products.business_knowledge.backend.file_parse import (
 )
 from products.business_knowledge.backend.logic import create_file_source
 from products.business_knowledge.backend.models import KnowledgeChunk, KnowledgeDocument, KnowledgeSource
+from products.business_knowledge.backend.pdf_extract import ERROR_LIMIT_REACHED, extract_pdf_pages
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -28,15 +33,21 @@ from products.business_knowledge.backend.models import KnowledgeChunk, Knowledge
 
 
 def _make_minimal_pdf(text: str = "Hello from page 1", encrypted: bool = False) -> bytes:
-    from pypdf import PdfWriter
-
     writer = PdfWriter()
-    writer.add_blank_page(width=612, height=792)
-    # pypdf doesn't expose a nice text-write API for new pages, so we write a
-    # second page with annotation-style text via the low-level API. For tests
-    # it's simpler to create a real PDF via reportlab, but we avoid that dep.
-    # Instead just test with the blank page — extract_text returns "".
-    # We'll test content extraction separately.
+    page = writer.add_blank_page(width=612, height=792)
+    helvetica = DictionaryObject(
+        {
+            NameObject("/Type"): NameObject("/Font"),
+            NameObject("/Subtype"): NameObject("/Type1"),
+            NameObject("/BaseFont"): NameObject("/Helvetica"),
+        }
+    )
+    page[NameObject("/Resources")] = DictionaryObject(
+        {NameObject("/Font"): DictionaryObject({NameObject("/F1"): helvetica})}
+    )
+    content = ContentStream(None, writer)
+    content.set_data(f"BT /F1 12 Tf 72 720 Td ({text}) Tj ET".encode())
+    page.replace_contents(content)
 
     buf = io.BytesIO()
     if encrypted:
@@ -216,6 +227,11 @@ class TestParseFileHappyPaths:
         assert "age: 30" in result.content
         assert result.metadata["row_count"] == 2
 
+    def test_parse_pdf(self) -> None:
+        result = parse_file(_make_minimal_pdf("Pricing starts at 10 dollars"), "pricing.pdf")
+        assert result.content == "[Page 1]\nPricing starts at 10 dollars"
+        assert result.metadata["page_count"] == 1
+
     def test_parse_docx(self) -> None:
         data = _make_minimal_docx("Test paragraph")
         result = parse_file(data, "doc.docx")
@@ -264,6 +280,15 @@ class TestParseFileSecurity:
         data = _make_minimal_pdf(encrypted=True)
         with pytest.raises(EncryptedPDFError, match="Encrypted"):
             parse_file(data, "secret.pdf")
+
+    def test_pdf_extract_over_time_budget_rejected(self) -> None:
+        with patch.object(file_parse, "PDF_EXTRACT_TIMEOUT_SECONDS", 0.001):
+            with pytest.raises(FileTooLargeError, match="too complex"):
+                parse_file(_make_minimal_pdf(), "slow.pdf")
+
+    def test_pdf_page_over_decompression_limit_stops_extraction(self) -> None:
+        with patch.object(PageObject, "extract_text", side_effect=LimitReachedError("limit")):
+            assert extract_pdf_pages(_make_minimal_pdf()) == {"error": ERROR_LIMIT_REACHED}
 
     def test_zip_bomb_docx_rejected(self) -> None:
         content_types_xml = (
