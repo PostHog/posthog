@@ -697,6 +697,10 @@ class BillingActivationResponseSerializer(serializers.Serializer):
         child=serializers.CharField(), required=False, help_text="Products activated by this request."
     )
     error = serializers.CharField(required=False, allow_null=True, help_text="Reason activation failed.")
+    status = serializers.CharField(
+        required=False,
+        help_text="`pending` when billing accepted the change but hasn't applied it yet. The response is then a 202.",
+    )
 
 
 class BillingAuthorizationResponseSerializer(serializers.Serializer):
@@ -803,6 +807,13 @@ class BillingSwitchPlanRequestSerializer(serializers.Serializer):
     from_plan_key = serializers.CharField(help_text="Plan the organization is subscribed to now.")
     to_product_key = serializers.CharField(help_text="Product to switch to.")
     to_plan_key = serializers.CharField(help_text="Plan to switch to.")
+
+
+class BillingSwitchPlanResponseSerializer(serializers.Serializer):
+    status = serializers.CharField(
+        required=False,
+        help_text="`pending` when billing accepted the change but hasn't applied it yet. The response is then a 202.",
+    )
 
 
 class BillingTrialActivationRequestSerializer(serializers.Serializer):
@@ -1076,7 +1087,10 @@ class BillingViewset(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
 
         return self.list(request, *args, **kwargs)
 
-    @extend_schema(request=BillingActivationRequestSerializer, responses={200: BillingActivationResponseSerializer})
+    @extend_schema(
+        request=BillingActivationRequestSerializer,
+        responses={200: BillingActivationResponseSerializer, 202: BillingActivationResponseSerializer},
+    )
     @action(
         methods=["POST"],
         detail=False,
@@ -1130,7 +1144,10 @@ class BillingViewset(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
 
         return self.list(request, *args, **kwargs)
 
-    @extend_schema(request=BillingSwitchPlanRequestSerializer)
+    @extend_schema(
+        request=BillingSwitchPlanRequestSerializer,
+        responses={200: BillingSwitchPlanResponseSerializer, 202: BillingSwitchPlanResponseSerializer},
+    )
     # nosemgrep: api-path-underscore -- shipped public API path, a rename breaks clients
     @action(
         methods=["POST"],

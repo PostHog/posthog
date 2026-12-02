@@ -58,6 +58,7 @@ import type {
     BillingStartupApplicationRequestApi,
     BillingSubscriptionApi,
     BillingSwitchPlanRequestApi,
+    BillingSwitchPlanResponseApi,
     BillingTeamOptionsResponseApi,
     BillingTimeSeriesResponseApi,
     BillingTrialActivationRequestApi,
@@ -403,8 +404,8 @@ export const getBillingSubscriptionSwitchPlanCreateUrl = () => {
 export const billingSubscriptionSwitchPlanCreate = async (
     billingSwitchPlanRequestApi: BillingSwitchPlanRequestApi,
     options?: RequestInit
-): Promise<void> => {
-    return apiMutator<void>(getBillingSubscriptionSwitchPlanCreateUrl(), {
+): Promise<BillingSwitchPlanResponseApi> => {
+    return apiMutator<BillingSwitchPlanResponseApi>(getBillingSubscriptionSwitchPlanCreateUrl(), {
         ...options,
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...options?.headers },
@@ -1474,13 +1475,16 @@ export const billingOrganizationSubscriptionSwitchPlanCreate = async (
     organizationId: string,
     billingSwitchPlanRequestApi: BillingSwitchPlanRequestApi,
     options?: RequestInit
-): Promise<void> => {
-    return apiMutator<void>(getBillingOrganizationSubscriptionSwitchPlanCreateUrl(organizationId), {
-        ...options,
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...options?.headers },
-        body: JSON.stringify(billingSwitchPlanRequestApi),
-    })
+): Promise<BillingSwitchPlanResponseApi> => {
+    return apiMutator<BillingSwitchPlanResponseApi>(
+        getBillingOrganizationSubscriptionSwitchPlanCreateUrl(organizationId),
+        {
+            ...options,
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', ...options?.headers },
+            body: JSON.stringify(billingSwitchPlanRequestApi),
+        }
+    )
 }
 
 export const getBillingOrganizationTrialsActivateCreateUrl = (organizationId: string) => {

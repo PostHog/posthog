@@ -100,6 +100,8 @@ export interface BillingActivationResponseApi {
      * @nullable
      */
     error?: string | null
+    /** `pending` when billing accepted the change but hasn't applied it yet. The response is then a 202. */
+    status?: string
 }
 
 export interface BillingPaymentOrganizationApi {
@@ -356,6 +358,11 @@ export interface BillingSwitchPlanRequestApi {
     to_product_key: string
     /** Plan to switch to. */
     to_plan_key: string
+}
+
+export interface BillingSwitchPlanResponseApi {
+    /** `pending` when billing accepted the change but hasn't applied it yet. The response is then a 202. */
+    status?: string
 }
 
 export interface BillingTrialActivationRequestApi {

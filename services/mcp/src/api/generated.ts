@@ -22926,6 +22926,8 @@ export namespace Schemas {
          * @nullable
          */
       error?: string | null;
+      /** `pending` when billing accepted the change but hasn't applied it yet. The response is then a 202. */
+      status?: string;
     }
 
     /**
@@ -24090,6 +24092,11 @@ export namespace Schemas {
       to_product_key: string;
       /** Plan to switch to. */
       to_plan_key: string;
+    }
+
+    export interface BillingSwitchPlanResponse {
+      /** `pending` when billing accepted the change but hasn't applied it yet. The response is then a 202. */
+      status?: string;
     }
 
     export interface BillingTeamOptionsResponse {
