@@ -306,7 +306,9 @@ export const logsServicesLogic = kea<logsServicesLogicType>([
         ensureSparklinesForPage: () => {
             actions.ensureSparklines(values.pageRows.map((row) => row.service_name))
         },
-        ensureSparklines: async ({ serviceNames }) => {
+        ensureSparklines: async ({ serviceNames }, breakpoint) => {
+            // Scrolling fires this for every visible-range change; only the range the user stops on loads.
+            await breakpoint(150)
             const missing = serviceNames.filter(
                 (name) => !values.sparklineByService[name] && !values.sparklineRequested[name]
             )
@@ -320,28 +322,27 @@ export const logsServicesLogic = kea<logsServicesLogicType>([
             const batches = Array.from({ length: Math.ceil(missing.length / SERVICES_PAGE_SIZE) }, (_, i) =>
                 missing.slice(i * SERVICES_PAGE_SIZE, (i + 1) * SERVICES_PAGE_SIZE)
             )
-            await Promise.all(
-                batches.map(async (batch) => {
-                    let response
-                    try {
-                        response = await logsServicesCreate(String(teamId), {
-                            query: {
-                                dateRange: { date_from: dateFrom },
-                                serviceNames: batch.map((name) => (name === NO_SERVICE_LABEL ? '' : name)),
-                            },
-                        })
-                    } catch {
-                        // Unmark so the next request for these rows retries instead of
-                        // leaving their sparklines empty for good.
-                        actions.unmarkSparklineRequested(batch)
-                        return
-                    }
-                    if (values.dateFrom !== dateFrom || values.searchTerm !== searchTerm) {
-                        return
-                    }
-                    actions.mergeSparklinePoints(response.sparkline)
-                })
-            )
+            // One batch at a time, so a tall screen never has many requests in flight.
+            for (const batch of batches) {
+                let response
+                try {
+                    response = await logsServicesCreate(String(teamId), {
+                        query: {
+                            dateRange: { date_from: dateFrom },
+                            serviceNames: batch.map((name) => (name === NO_SERVICE_LABEL ? '' : name)),
+                        },
+                    })
+                } catch {
+                    // Unmark so the next request for these rows retries instead of
+                    // leaving their sparklines empty for good.
+                    actions.unmarkSparklineRequested(batch)
+                    continue
+                }
+                if (values.dateFrom !== dateFrom || values.searchTerm !== searchTerm) {
+                    return
+                }
+                actions.mergeSparklinePoints(response.sparkline)
+            }
         },
     })),
 

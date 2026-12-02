@@ -23,7 +23,10 @@ const SUBTITLE_HEIGHT = 24
 const HEADER_HEIGHT = 28
 
 /** Shared by the header and every row so the columns line up either side of the scroller. */
-const COLUMN_TEMPLATE = 'grid grid-cols-[5rem_minmax(0,1fr)_6rem_6rem_10rem] items-center gap-2'
+// A narrow scene drops the trend and rules columns, so the service name keeps its room.
+const COLUMN_TEMPLATE =
+    'grid grid-cols-[minmax(0,1fr)_5rem_5rem] @min-[44rem]/services:grid-cols-[5rem_minmax(0,1fr)_6rem_6rem_10rem] items-center gap-2'
+const WIDE_ONLY = 'hidden @min-[44rem]/services:block'
 /** The scroller's scrollbar takes width from its rows, so the header reserves the same gutter. */
 const SCROLLBAR_GUTTER = '[scrollbar-gutter:stable]'
 
@@ -94,7 +97,7 @@ export function ServicesList({
                 const listHeight = Math.max(ROW_HEIGHT, height - HEADER_HEIGHT - SUBTITLE_HEIGHT)
                 return (
                     <div
-                        className={cn('flex flex-col', loading && 'opacity-60 transition-opacity')}
+                        className={cn('@container/services flex flex-col', loading && 'opacity-60 transition-opacity')}
                         // eslint-disable-next-line react/forbid-dom-props
                         style={{ width }}
                     >
@@ -141,11 +144,11 @@ function ServicesListHeader(): JSX.Element {
             )}
         >
             <div className={cn(COLUMN_TEMPLATE, 'flex-1 min-w-0 pl-2')}>
-                <span>Trend</span>
+                <span className={WIDE_ONLY}>Trend</span>
                 <span>Service</span>
                 <span className="text-right">Logs</span>
                 <span className="text-right">Error rate</span>
-                <span className="pl-2">Rules</span>
+                <span className={cn('pl-2', WIDE_ONLY)}>Rules</span>
             </div>
             {/* Matches the row actions, which have no column title of their own. */}
             <span className={ROW_ACTIONS_CLASS} />
@@ -177,13 +180,15 @@ function ServicesListRow({
     const deepLinkable = service.service_name !== NO_SERVICE_LABEL
     const cells = (
         <>
-            <ServiceSparkline sparkline={sparklineByService[service.service_name]} />
+            <span className={WIDE_ONLY}>
+                <ServiceSparkline sparkline={sparklineByService[service.service_name]} />
+            </span>
             <span className="truncate font-medium">{service.service_name}</span>
             <span className="text-right tabular-nums">{humanFriendlyLargeNumber(service.log_count)}</span>
             <span className="text-right">
                 <ErrorRateTag errorRate={service.error_rate} />
             </span>
-            <span className="pl-2 min-w-0">
+            <span className={cn('pl-2 min-w-0', WIDE_ONLY)}>
                 <ServiceRulesSummary rules={service.active_rules ?? []} />
             </span>
         </>
