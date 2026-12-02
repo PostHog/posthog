@@ -264,7 +264,7 @@ const LOKI_LABELS: Record<string, string> = {
 const STRING_LITERAL = '"(?:\\\\.|[^"\\\\]|\\\\$)*(?:"|$)|`[^`]*(?:`|$)'
 
 export function rewriteLogql(expr: string): string {
-    const to = (label: string): string => LOKI_LABELS[label] ?? label
+    const to = (label: string): string => (Object.hasOwn(LOKI_LABELS, label) ? LOKI_LABELS[label] : label)
     return expr
         .replace(
             new RegExp(`(${STRING_LITERAL})|\\{([^{}"]*(?:"(?:[^"\\\\]|\\\\.)*"[^{}"]*)*)\\}`, 'g'),
@@ -292,7 +292,7 @@ export function rewriteLogql(expr: string): string {
 
 export function logqlLegend(legend: string): string {
     return legend.replace(/\{\{\s*(\w+)\s*\}\}/g, (match, label: string) =>
-        LOKI_LABELS[label] ? `{{${LOKI_LABELS[label]}}}` : match
+        Object.hasOwn(LOKI_LABELS, label) ? `{{${LOKI_LABELS[label]}}}` : match
     )
 }
 

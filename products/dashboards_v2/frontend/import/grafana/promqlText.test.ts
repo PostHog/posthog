@@ -3,7 +3,7 @@ import path from 'path'
 
 import { AGGREGATORS, KEYWORDS, promqlMetrics } from './promqlText'
 
-const GOLDEN_PATH = path.resolve(__dirname, '../../../metrics/backend/tests/fixtures/promql_text_golden.json')
+const GOLDEN_PATH = path.resolve(__dirname, '../../../../metrics/backend/tests/fixtures/promql_text_golden.json')
 const golden: { aggregators: string[]; keywords: string[]; cases: { query: string; metrics: string[] }[] } = JSON.parse(
     fs.readFileSync(GOLDEN_PATH, 'utf8')
 )

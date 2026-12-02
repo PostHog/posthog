@@ -109,7 +109,12 @@ describe('translateNrql', () => {
         ['raw rows', 'SELECT userId FROM OrderPlaced', 'without an aggregate'],
         ['an empty SELECT', 'SELECT FROM OrderPlaced FACET host', 'SELECT is empty'],
         ['an inherited object name', 'SELECT __proto__(x) FROM OrderPlaced', '__proto__()'],
-        ['constructor()', 'SELECT constructor(x) FROM OrderPlaced', 'constructor()'],
+        ['deeply nested filters', `SELECT ${'filter('.repeat(5)}count(*)${', WHERE a = 1)'.repeat(5)} FROM E`, 'nests'],
+        [
+            'too many columns',
+            `SELECT ${Array.from({ length: 27 }, (_, i) => `count(c${i})`).join(', ')} FROM E`,
+            'more than 26 columns',
+        ],
     ])('fails with a reason for %s', (_name, nrql, reason) => {
         const result = translateNrql(nrql)
         expect(result.ok).toBe(false)

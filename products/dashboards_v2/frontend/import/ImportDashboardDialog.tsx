@@ -14,9 +14,9 @@ import {
 } from '@posthog/quill'
 
 import type { Dashboard } from '../dashboard/document/dashboardTypes'
-import { importDashboard } from './importDashboard'
-import { type ImportReport, tileCounts } from './importReport'
+import { type ImportReport, tileCounts } from './core/importReport'
 import { ImportReportSummary } from './ImportReportSummary'
+import { importDashboard } from './service/importDashboard'
 
 const IMPORT_EVENT = 'dashboard v2 import'
 

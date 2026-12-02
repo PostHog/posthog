@@ -1,12 +1,12 @@
-import { saveDashboard } from '../dashboard/document/sharedPanels'
-import { validateDashboard } from '../dashboard/document/validateDashboard'
-import { TIME_FILTER_SPEC } from '../filters/time/timeFilterSpec'
-import { DEFAULT_PANELS } from '../panels/defaultPanels'
-import { grafanaRoot, importGrafana } from './grafanaImport'
-import type { ImportResult } from './importReport'
-import { importNewRelic, isNewRelic } from './newRelicImport'
+import { saveDashboard } from '../../dashboard/document/sharedPanels'
+import { validateDashboard } from '../../dashboard/document/validateDashboard'
+import { TIME_FILTER_SPEC } from '../../filters/time/timeFilterSpec'
+import { DEFAULT_PANELS } from '../../panels/defaultPanels'
+import type { ImportResult } from '../core/importReport'
+import { importGrafana, isGrafana } from '../grafana/grafanaImport'
+import { importNewRelic, isNewRelic } from '../newrelic/newRelicImport'
 
-export type { ImportResult } from './importReport'
+export type { ImportResult } from '../core/importReport'
 
 // The boards API refuses a larger document, measured as Python's `json.dumps` writes it, and so every autosave would fail.
 const MAX_BOARD_SPEC_BYTES = 1_000_000
@@ -61,12 +61,12 @@ function convert(text: string): ImportResult | { error: string } {
         if (isNewRelic(parsed)) {
             return importNewRelic(parsed)
         }
-        const root = grafanaRoot(parsed)
-        if (root && (Array.isArray(root.panels) || Array.isArray(root.rows) || (root.elements && root.layout))) {
+        if (isGrafana(parsed)) {
             return importGrafana(parsed)
         }
-    } catch (error) {
-        return { error: error instanceof Error ? error.message : String(error) }
+    } catch {
+        // The importers read untrusted JSON without checking every field, so a malformed export throws a raw error.
+        return { error: "Part of this export isn't in the shape a Grafana or New Relic export has." }
     }
     return { error: "This doesn't look like a Grafana or New Relic dashboard export." }
 }
