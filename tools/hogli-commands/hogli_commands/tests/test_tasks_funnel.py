@@ -125,7 +125,7 @@ def system(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> System:
         fake.spawned.append(list(argv))
         return SimpleNamespace(pid=_FORWARD_PID, poll=lambda: None, wait=lambda timeout: 0)
 
-    def token_status(_host: str, _token: str) -> dict[str, Any]:
+    def token_status(_host: str, _token: str, *, timeout_seconds: float) -> dict[str, Any]:
         return {"status": "live", "expires_at": (datetime.now(UTC) + timedelta(days=5)).isoformat()}
 
     def mint_token(_host: str, **_kwargs: Any) -> dict[str, Any]:
@@ -144,7 +144,7 @@ def system(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> System:
     monkeypatch.setattr(funnel.subprocess, "run", fake.fake_run)
     monkeypatch.setattr(funnel.subprocess, "Popen", popen)
     monkeypatch.setattr(funnel.os, "kill", fake.kill)
-    monkeypatch.setattr(funnel, "_local_port_is_available", lambda _port: not fake.spawned)
+    monkeypatch.setattr(_shared, "port_open", lambda _port: bool(fake.spawned))
     monkeypatch.setattr(funnel, "_wait_until_public", lambda _dns, _ports: True)
     monkeypatch.setattr(funnel, "_skip_startup_wait", lambda: None)
     monkeypatch.setattr("requests.request", request)
@@ -155,7 +155,7 @@ def system(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> System:
     monkeypatch.setattr(funnel.secrets_lend, "REFERENCES_FILE", tmp_path / "no-references.env")
     monkeypatch.setattr(funnel.secrets_lend, "get_workspace_shares", lambda _name: fake.shares)
     monkeypatch.setattr(funnel.coder, "_coder_bin", lambda: "/bin/coder")
-    monkeypatch.setattr(funnel, "resolve_workspace_name", lambda target: (target, None))
+    monkeypatch.setattr(_shared, "resolve_devbox", lambda target: target)
     monkeypatch.setattr(_shared.gateway, "token_status", token_status)
     monkeypatch.setattr(_shared.gateway, "mint_token", mint_token)
     return fake
@@ -394,12 +394,12 @@ def test_interrupted_forward_startup_stops_the_forward(
 ) -> None:
     (system.root / ".env").write_text(_DEVBOX_ENV)
 
-    def port_free(_port: int) -> bool:
+    def port_open(_port: int) -> bool:
         if system.spawned:
             raise interrupt()
-        return True
+        return False
 
-    monkeypatch.setattr(funnel, "_local_port_is_available", port_free)
+    monkeypatch.setattr(_shared, "port_open", port_open)
 
     system.run("up", "--devbox", _BOX)
 

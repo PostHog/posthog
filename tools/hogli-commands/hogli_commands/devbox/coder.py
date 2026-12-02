@@ -464,7 +464,7 @@ def tailscale_cli() -> tuple[str, dict[str, str] | None] | None:
     return tailscale_path, _tailscale_env(tailscale_path)
 
 
-def _tailscale_status() -> dict[str, Any] | None:
+def _tailscale_status(timeout_seconds: float = _TAILSCALE_STATUS_TIMEOUT_SECONDS) -> dict[str, Any] | None:
     """Return parsed `tailscale status --json` output when available."""
     cli = tailscale_cli()
     if cli is None:
@@ -477,7 +477,7 @@ def _tailscale_status() -> dict[str, Any] | None:
             capture_output=True,
             text=True,
             env=env,
-            timeout=_TAILSCALE_STATUS_TIMEOUT_SECONDS,
+            timeout=timeout_seconds,
         )
     except subprocess.TimeoutExpired:
         return None
@@ -520,8 +520,8 @@ def tailscale_state() -> tuple[bool, str | None]:
     return _backend_running(status), _tailnet_name(status)
 
 
-def tailscale_self_dns() -> str | None:
-    status = _tailscale_status()
+def tailscale_self_dns(timeout_seconds: float = _TAILSCALE_STATUS_TIMEOUT_SECONDS) -> str | None:
+    status = _tailscale_status(timeout_seconds=timeout_seconds)
     if status is None or not _backend_running(status):
         return None
     dns = (status.get("Self") or {}).get("DNSName")

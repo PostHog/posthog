@@ -6732,8 +6732,13 @@ class TestDevboxSecretsLend:
 
     BOX_SCRIPT = Path(secrets_lend.__file__).with_name("devbox-secrets.sh")
 
-    def _box(self, tmp_path: Path, *args: str, stdin: str = "") -> subprocess.CompletedProcess[str]:
-        env = {**os.environ, "HOME": str(tmp_path / "home"), "DEVBOX_SECRETS_DIR": str(tmp_path / "shm")}
+    def _box(
+        self, tmp_path: Path, *args: str, stdin: str = "", on_box: bool = True
+    ) -> subprocess.CompletedProcess[str]:
+        env = {key: value for key, value in os.environ.items() if key != "CODER_WORKSPACE_NAME"}
+        env.update(HOME=str(tmp_path / "home"), DEVBOX_SECRETS_DIR=str(tmp_path / "shm"))
+        if on_box:
+            env["CODER_WORKSPACE_NAME"] = "devbox-alice"
         return subprocess.run(
             ["bash", str(self.BOX_SCRIPT), *args], input=stdin, capture_output=True, text=True, env=env
         )
@@ -6843,6 +6848,12 @@ class TestDevboxSecretsLend:
         expired = self._box(tmp_path, "run", "--", "true")
         assert expired.returncode != 0
         assert not (tmp_path / "shm").exists()
+
+    def test_box_script_leaves_claude_md_alone_off_a_devbox(self, tmp_path: Path) -> None:
+        stored = self._box(tmp_path, "store", str(int(time.time()) + 3600), stdin="OPENAI_API_KEY=sk\n", on_box=False)
+
+        assert stored.returncode == 0, stored.stderr
+        assert not (tmp_path / "home/.claude/CLAUDE.md").exists()
 
     def test_box_script_expiry_deletes_only_its_own_lend(self, tmp_path: Path) -> None:
         self._box(tmp_path, "store", str(int(time.time()) + 3600), stdin="OPENAI_API_KEY=sk\n")

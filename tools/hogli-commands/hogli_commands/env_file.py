@@ -38,12 +38,13 @@ def write(path: Path, text: str) -> None:
         raise
 
 
-def values(text: str) -> dict[str, list[str]]:
+def values(text: str, *, unquote: bool = True) -> dict[str, list[str]]:
     found: dict[str, list[str]] = {}
     for line in text.splitlines():
         match = _ASSIGNMENT_RE.match(line)
         if match:
-            found.setdefault(match.group("key"), []).append(_unquote(match.group("value")))
+            raw = match.group("value")
+            found.setdefault(match.group("key"), []).append(_unquote(raw) if unquote else raw.rstrip())
     return found
 
 

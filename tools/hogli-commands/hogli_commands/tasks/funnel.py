@@ -19,31 +19,23 @@ from hogli.manifest import REPO_ROOT
 
 from hogli_commands import env_file
 from hogli_commands.devbox import coder, secrets_lend
-from hogli_commands.devbox.cli import _local_port_is_available, _skip_startup_wait, resolve_workspace_name
+from hogli_commands.devbox.cli import _skip_startup_wait
 from hogli_commands.tasks import _shared
 from hogli_commands.tasks._shared import ENV, ENV_LOCAL, LENT_RESTART_COMMAND, TOKEN_KEY
 
-API_PUBLIC_PORT = 443
-MCP_PUBLIC_PORT = 10000
 GATE_PORT = 8011
 MCP_GATE_PORT = 8012
-DEVBOX_API_PORT = 28011
-DEVBOX_MCP_PORT = 28012
 STATE_PATH = Path.home() / ".hogli" / "tasks-funnel.json"
 FORWARD_LOG_PATH = Path.home() / ".hogli" / "tasks-funnel-forward.log"
-TAILSCALE_TIMEOUT_SECONDS = 30
 REMOTE_SETUP_TIMEOUT_SECONDS = 180
 FORWARD_READY_SECONDS = 30
 FORWARD_STOP_SECONDS = 5
-PROBE_TIMEOUT_SECONDS = 10
 PUBLIC_DNS_URL = "https://cloudflare-dns.com/dns-query"
 PUBLIC_READY_SECONDS = 300
 PUBLIC_READY_ROUNDS = 3
 PUBLIC_PROBE_INTERVAL_SECONDS = 2
 PUBLIC_PROBE_TIMEOUT_SECONDS = 5
-PROBE_AUTHORIZATION = "Bearer pha_hogli-tasks-funnel-probe"
 
-TAILSCALE_STEP = "Tailscale: install, join the PostHog tailnet, enable Funnel"
 SETUP_STEP = "Funnel URLs not set: hogli tasks:setup"
 GATE_STEP = "Proxy not serving 8011: restart hogli start (devbox: on the box)"
 MODAL_STEP = "No Modal token on the laptop: hogli tasks:setup"
@@ -78,29 +70,6 @@ class Funnel:
     ownership: Ownership
 
 
-@dataclass(frozen=True, kw_only=True, slots=True)
-class ProbeCheck:
-    name: str
-    method: str
-    url: str
-    authorized: bool
-    expected: int | None
-
-
-@dataclass(frozen=True, kw_only=True, slots=True)
-class Probe:
-    check: ProbeCheck
-    status: int | None
-
-    @property
-    def ok(self) -> bool:
-        if self.status is None:
-            return False
-        if self.check.expected is None:
-            return self.status != 404 and self.status < 500
-        return self.status == self.check.expected
-
-
 @click.group(name="tasks:funnel", help="Expose dev stack to sandboxes.")
 def tasks_funnel() -> None:
     if os.environ.get("CODER_WORKSPACE_NAME"):
@@ -114,17 +83,17 @@ def tasks_funnel() -> None:
 def up(devbox_target: str | None, dry_run: bool, non_interactive: bool) -> None:
     dns = coder.tailscale_self_dns()
     if dns is None:
-        _exit_with_steps({"tailscale": TAILSCALE_STEP})
+        _exit_with_steps({"tailscale": _shared.TAILSCALE_STEP})
     state = _load_state()
     devbox = None
     if devbox_target is not None:
         coder.ensure_runtime_ready()
-        devbox = _resolve_devbox(devbox_target)
+        devbox = _shared.resolve_devbox(devbox_target)
         secrets_lend.require_own_unshared_box(devbox_target, devbox)
     if state.devbox is not None and state.devbox != devbox:
         raise click.ClickException(f"Funnel is up for {state.devbox}: hogli tasks:funnel down")
     targets = _targets(devbox)
-    funnels = _plan_funnels(_read_serve_config(), targets, state.funnels)
+    funnels = _plan_funnels(_shared.funnel_config(), targets, state.funnels)
     foreign = [funnel for funnel in funnels if funnel.ownership == "foreign"]
     if foreign:
         _refuse(foreign)
@@ -143,11 +112,12 @@ def up(devbox_target: str | None, dry_run: bool, non_interactive: bool) -> None:
     owned = dict(state.funnels)
     added = [funnel for funnel in funnels if funnel.ownership in ("free", "stale")]
     for funnel in added:
-        _tailscale(["funnel", "--bg", "--yes", f"--https={funnel.port}", funnel.target])
+        _shared.tailscale(["funnel", "--bg", "--yes", f"--https={funnel.port}", funnel.target])
         owned[funnel.port] = funnel.target
         _save_state(State(devbox=devbox, forward_pid=forward_pid, funnels=owned))
     public = _wait_until_public(dns, sorted(targets))
-    _shared.print_done(f"Funnel up: https://{dns}")
+    urls = _shared.funnel_urls(dns)
+    _shared.print_done(f"Funnel up: {urls['SANDBOX_API_URL']}")
 
     remaining = _laptop_env_steps(dns) if devbox is None else _sync_devbox(devbox_target, devbox, dns, non_interactive)
     if not public:
@@ -160,7 +130,7 @@ def up(devbox_target: str | None, dry_run: bool, non_interactive: bool) -> None:
 @click.option("--dry-run", is_flag=True, help="Show plan only.")
 def down(dry_run: bool) -> None:
     state = _load_state()
-    config = _read_serve_config() if state.funnels else {}
+    config = _shared.funnel_config() if state.funnels else {}
     _shared.echo(click.style("Plan", bold=True))
     removals = []
     for port, target in state.funnels.items():
@@ -179,7 +149,7 @@ def down(dry_run: bool) -> None:
         return
 
     for port in removals:
-        _tailscale(["funnel", f"--https={port}", "off"])
+        _shared.tailscale(["funnel", f"--https={port}", "off"])
     if forward_alive and state.forward_pid is not None:
         _stop_forward(state.forward_pid)
     STATE_PATH.unlink(missing_ok=True)
@@ -196,7 +166,7 @@ def status(as_json: bool) -> None:
     funnels_error = None
     if dns is not None:
         try:
-            funnels = _plan_funnels(_read_serve_config(), targets, state.funnels)
+            funnels = _plan_funnels(_shared.funnel_config(), targets, state.funnels)
         except click.ClickException as error:
             funnels_error = error.message
     forward_alive = _forward_alive(state.forward_pid, state.devbox)
@@ -228,15 +198,11 @@ def status(as_json: bool) -> None:
         raise SystemExit(1)
 
 
-def _resolve_devbox(target: str) -> str:
-    return resolve_workspace_name(target)[0]
-
-
 def is_up() -> bool:
     state = _load_state()
     if state.devbox is not None:
         return True
-    funnels = _plan_funnels(_read_serve_config(), _targets(None), state.funnels)
+    funnels = _plan_funnels(_shared.funnel_config(), _targets(None), state.funnels)
     return bool(funnels) and all(funnel.served == funnel.target for funnel in funnels)
 
 
@@ -249,7 +215,7 @@ def _load_state() -> State:
         return State()
     except (ValueError, AttributeError, TypeError):
         raise click.ClickException(f"Unreadable {STATE_PATH}: check `tailscale funnel status`, then delete it")
-    if not set(funnels) <= {API_PUBLIC_PORT, MCP_PUBLIC_PORT}:
+    if not set(funnels) <= {_shared.FUNNEL_API_PORT, _shared.FUNNEL_MCP_PORT}:
         raise click.ClickException(f"Unexpected ports in {STATE_PATH}: delete it")
     return State(devbox=devbox, forward_pid=forward_pid if isinstance(forward_pid, int) else None, funnels=funnels)
 
@@ -261,44 +227,11 @@ def _save_state(state: State) -> None:
 
 
 def _targets(devbox: str | None) -> dict[int, str]:
-    api_port, mcp_port = (DEVBOX_API_PORT, DEVBOX_MCP_PORT) if devbox else (GATE_PORT, MCP_GATE_PORT)
-    return {API_PUBLIC_PORT: f"http://127.0.0.1:{api_port}", MCP_PUBLIC_PORT: f"http://127.0.0.1:{mcp_port}"}
-
-
-def _tailscale(args: list[str]) -> subprocess.CompletedProcess[str]:
-    cli = coder.tailscale_cli()
-    if cli is None:
-        _exit_with_steps({"tailscale": TAILSCALE_STEP})
-    path, env = cli
-    try:
-        completed = subprocess.run(
-            [path, *args],
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            env=env,
-            timeout=TAILSCALE_TIMEOUT_SECONDS,
-            check=False,
-        )
-    except subprocess.TimeoutExpired:
-        raise click.ClickException(f"`tailscale {' '.join(args)}` timed out")
-    if completed.returncode != 0:
-        detail = (completed.stderr or completed.stdout).strip()
-        raise click.ClickException(f"`tailscale {' '.join(args)}` failed: {detail}")
-    return completed
-
-
-def _read_serve_config() -> dict[str, Any]:
-    output = _tailscale(["funnel", "status", "--json"]).stdout.strip()
-    if not output:
-        return {}
-    try:
-        config = json.loads(output)
-    except json.JSONDecodeError:
-        raise click.ClickException("`tailscale funnel status --json` is not JSON")
-    if not isinstance(config, dict):
-        raise click.ClickException("`tailscale funnel status --json` has an odd shape")
-    return config
+    api_port, mcp_port = (_shared.DEVBOX_API_PORT, _shared.DEVBOX_MCP_PORT) if devbox else (GATE_PORT, MCP_GATE_PORT)
+    return {
+        _shared.FUNNEL_API_PORT: f"http://127.0.0.1:{api_port}",
+        _shared.FUNNEL_MCP_PORT: f"http://127.0.0.1:{mcp_port}",
+    }
 
 
 def _served(config: Mapping[str, Any], port: int) -> str | None:
@@ -355,7 +288,7 @@ def _print_up_plan(dns: str, devbox: str | None, funnels: list[Funnel], forward_
     if devbox is not None:
         _print_action(
             "keep" if forward_alive else "start",
-            f"coder port-forward {devbox} --tcp={DEVBOX_API_PORT}:{GATE_PORT} --tcp={DEVBOX_MCP_PORT}:{MCP_GATE_PORT}",
+            f"coder port-forward {devbox} --tcp={_shared.DEVBOX_API_PORT}:{GATE_PORT} --tcp={_shared.DEVBOX_MCP_PORT}:{MCP_GATE_PORT}",
         )
     for funnel in funnels:
         action = {"free": "add", "stale": "replace", "ours": "keep", "same": "keep"}[funnel.ownership]
@@ -388,10 +321,12 @@ def _forward_alive(pid: int | None, devbox: str | None) -> bool:
 
 
 def _start_forward(devbox: str) -> int:
-    for port in (DEVBOX_API_PORT, DEVBOX_MCP_PORT):
-        if not _local_port_is_available(port):
+    for port in _shared.DEVBOX_FORWARD_PORTS:
+        if _shared.port_open(port):
             raise click.ClickException(f"Port {port} in use: free it and retry")
-    args = coder.port_forward_args(devbox, [(DEVBOX_API_PORT, GATE_PORT), (DEVBOX_MCP_PORT, MCP_GATE_PORT)])
+    args = coder.port_forward_args(
+        devbox, [(_shared.DEVBOX_API_PORT, GATE_PORT), (_shared.DEVBOX_MCP_PORT, MCP_GATE_PORT)]
+    )
     FORWARD_LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
     with FORWARD_LOG_PATH.open("a") as log:
         process = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
@@ -411,7 +346,7 @@ def _start_forward(devbox: str) -> int:
 
 def _wait_for_forward(process: subprocess.Popen[bytes]) -> None:
     deadline = time.monotonic() + FORWARD_READY_SECONDS
-    while _local_port_is_available(DEVBOX_API_PORT) or _local_port_is_available(DEVBOX_MCP_PORT):
+    while not all(_shared.port_open(port) for port in _shared.DEVBOX_FORWARD_PORTS):
         if process.poll() is not None or time.monotonic() > deadline:
             raise click.ClickException(f"Port forward failed: see {FORWARD_LOG_PATH}")
         time.sleep(0.5)
@@ -441,8 +376,7 @@ def _stop_forward(pid: int) -> None:
 
 def _laptop_env_steps(dns: str) -> dict[str, str]:
     parsed = _shared.parsed_env(_shared.read_env(Path(REPO_ROOT)))
-    wanted = {"SANDBOX_API_URL": f"https://{dns}", "SANDBOX_MCP_URL": f"https://{dns}:{MCP_PUBLIC_PORT}/mcp"}
-    if all(_shared.effective(parsed, key) == value for key, value in wanted.items()):
+    if all(_shared.effective(parsed, key) == value for key, value in _shared.funnel_urls(dns).items()):
         return {}
     return {"setup": SETUP_STEP}
 
@@ -517,55 +451,55 @@ def _remote_failure_step(devbox: str, dns: str, stderr: str) -> str:
     return f"tasks:setup failed on {devbox} ({detail}): hogli tasks:setup --funnel-host {dns}"
 
 
-def _probes(targets: Mapping[int, str], dns: str | None) -> list[Probe]:
+def _probes(targets: Mapping[int, str], dns: str | None) -> list[_shared.Probe]:
     checks = _local_checks(targets)
-    if dns is not None:
-        checks.extend(_checks_for("public URL", f"https://{dns}"))
-        checks.extend(_mcp_checks("public MCP", f"https://{dns}:{MCP_PUBLIC_PORT}"))
+    urls = _shared.funnel_urls(dns) if dns is not None else None
+    if urls is not None:
+        checks.extend(_checks_for("public URL", urls["SANDBOX_API_URL"]))
+        checks.extend(_mcp_checks("public MCP", f"https://{dns}:{_shared.FUNNEL_MCP_PORT}"))
     return _run(checks)
 
 
-def _local_checks(targets: Mapping[int, str]) -> list[ProbeCheck]:
-    return [*_checks_for("gate", targets[API_PUBLIC_PORT]), *_mcp_checks("MCP gate", targets[MCP_PUBLIC_PORT])]
-
-
-def _run(checks: list[ProbeCheck]) -> list[Probe]:
-    with ThreadPoolExecutor(max_workers=len(checks)) as pool:
-        return list(pool.map(_probe, checks))
-
-
-def _mcp_checks(label: str, base: str) -> list[ProbeCheck]:
+def _local_checks(targets: Mapping[int, str]) -> list[_shared.ProbeCheck]:
     return [
-        ProbeCheck(name=f"{label} blocks no token", method="POST", url=f"{base}/mcp", authorized=False, expected=404),
-        ProbeCheck(name=f"{label} blocks /metrics", method="GET", url=f"{base}/metrics", authorized=True, expected=404),
+        *_checks_for("gate", targets[_shared.FUNNEL_API_PORT]),
+        *_mcp_checks("MCP gate", targets[_shared.FUNNEL_MCP_PORT]),
     ]
 
 
-def _checks_for(label: str, base: str) -> list[ProbeCheck]:
+def _run(checks: list[_shared.ProbeCheck]) -> list[_shared.Probe]:
+    with ThreadPoolExecutor(max_workers=len(checks)) as pool:
+        return list(pool.map(_shared.probe, checks))
+
+
+def _mcp_checks(label: str, base: str) -> list[_shared.ProbeCheck]:
+    return [
+        _shared.ProbeCheck(
+            name=f"{label} blocks no token", method="POST", url=f"{base}/mcp", authorized=False, expected=404
+        ),
+        _shared.ProbeCheck(
+            name=f"{label} blocks /metrics", method="GET", url=f"{base}/metrics", authorized=True, expected=404
+        ),
+    ]
+
+
+def _checks_for(label: str, base: str) -> list[_shared.ProbeCheck]:
     api = f"{base}/api/users/@me/"
     return [
-        ProbeCheck(name=f"{label} blocks /login", method="GET", url=f"{base}/login", authorized=False, expected=404),
-        ProbeCheck(name=f"{label} blocks /api without a token", method="GET", url=api, authorized=False, expected=404),
-        ProbeCheck(name=f"{label} passes /api with a token", method="GET", url=api, authorized=True, expected=None),
+        _shared.ProbeCheck(
+            name=f"{label} blocks /login", method="GET", url=f"{base}/login", authorized=False, expected=404
+        ),
+        _shared.ProbeCheck(
+            name=f"{label} blocks /api without a token", method="GET", url=api, authorized=False, expected=404
+        ),
+        _shared.ProbeCheck(
+            name=f"{label} passes /api with a token", method="GET", url=api, authorized=True, expected=None
+        ),
     ]
-
-
-def _probe(check: ProbeCheck) -> Probe:
-    import requests
-
-    headers = {"Authorization": PROBE_AUTHORIZATION} if check.authorized else {}
-    status: int | None
-    try:
-        status = requests.request(
-            check.method, check.url, headers=headers, timeout=PROBE_TIMEOUT_SECONDS, allow_redirects=False
-        ).status_code
-    except requests.RequestException:
-        status = None
-    return Probe(check=check, status=status)
 
 
 def _print_status(
-    dns: str | None, state: State, funnels: list[Funnel], forward_alive: bool, probes: list[Probe]
+    dns: str | None, state: State, funnels: list[Funnel], forward_alive: bool, probes: list[_shared.Probe]
 ) -> None:
     _shared.echo(click.style(f"Tailscale: {dns or 'not connected'}", bold=True))
     for funnel in funnels:
