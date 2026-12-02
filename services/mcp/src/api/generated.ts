@@ -32731,6 +32731,8 @@ export namespace Schemas {
       channel_name: string;
       /** Deep link that opens the mirrored Slack thread. */
       url: string;
+      /** Whether the requesting user can unlink this thread: it was linked from an existing Slack thread, and they linked it or are an organization admin. */
+      can_unlink: boolean;
     }
 
     export interface Comment {
@@ -35085,7 +35087,7 @@ export namespace Schemas {
     } as const;
 
     export interface CostPerMergeBucket {
-      /** Bucket start, aligned to cost_series_granularity (top of hour, midnight, or Monday). */
+      /** Bucket start as a UTC timestamp, aligned to cost_series_granularity in the project's timezone (top of hour, midnight, or Monday). */
       bucket_start: string;
       /**
          * Estimated Depot CI cost (USD) of all runs started in this bucket. Null when nothing was costable (no billable self-hosted Linux jobs) or the job source isn't synced.
@@ -42186,7 +42188,7 @@ export namespace Schemas {
     }
 
     export interface DeploymentFrequencyBucket {
-      /** Bucket start, aligned to series_granularity (top of hour, midnight, or Monday). */
+      /** Bucket start as a UTC timestamp, aligned to series_granularity in the project's timezone (top of hour, midnight, or Monday). */
       bucket_start: string;
       /** Deployments whose first success status landed in this bucket, within the environment scope. Zero-filled: 0 means nothing shipped. */
       deployment_count: number;
@@ -43497,7 +43499,7 @@ export namespace Schemas {
     } as const;
 
     export interface LeadTimeBucket {
-      /** Bucket start, aligned to series_granularity (top of hour, midnight, or Monday). Keyed on deploy time: a PR lands in the bucket its first post-merge deploy succeeded in. */
+      /** Bucket start as a UTC timestamp, aligned to series_granularity in the project's timezone (top of hour, midnight, or Monday). Keyed on deploy time: a PR lands in the bucket its first post-merge deploy succeeded in. */
       bucket_start: string;
       /** PRs whose first post-merge successful deployment landed in this bucket (bots and drafts excluded; narrowed by github_team when given). The same population backs every lead-time series, so the stages compare bucket by bucket. */
       deployed_pr_count: number;
@@ -57903,12 +57905,16 @@ export namespace Schemas {
        * * `wizard` - wizard
        * * `self_driving` - self_driving */
       created_via?: ExternalDataSourceCreatedViaEnum | null;
+      /** Sync status rolled up from the enabled tables: Failed, Billing limits, Billing limits too low, Paused, Running or Completed, strongest first. Paused when every table is disabled. Disabled tables never count. `system.data_warehouse_sources.status` applies the same rule. */
       readonly status: string;
       client_secret: string;
       account_id: string;
       /** The source type (e.g. 'Postgres', 'Stripe'). */
       readonly source_type: string;
-      /** @nullable */
+      /**
+         * The newest error among the source's enabled tables, with secrets redacted. Null when none has one.
+         * @nullable
+         */
       readonly latest_error: string | null;
       /**
          * @maxLength 100
@@ -73765,6 +73771,27 @@ export namespace Schemas {
       lead_step_id: string;
     }
 
+    export interface LinkSlackThread {
+      /**
+         * Resource type the discussion is attached to (e.g. Ticket).
+         * @maxLength 79
+         */
+      scope: string;
+      /**
+         * ID of the resource the discussion is attached to.
+         * @maxLength 72
+         */
+      item_id: string;
+      /** ID of the Slack integration (kind='slack') whose bot reads and replies in the thread. */
+      integration_id: number;
+      /**
+         * Slack message link (Copy link in Slack) to the thread's first message or any reply in it. The bot must be a member of the channel.
+         * @maxLength 2048
+         * @pattern ^\s*https://([A-Za-z0-9-]+\.)*slack\.com/archives/[A-Z0-9]+/p\d{16}/?([?#]\S*)?\s*$
+         */
+      url: string;
+    }
+
     /**
      * * `part_of` - Part of
      * * `plan` - Plan
@@ -83424,7 +83451,7 @@ export namespace Schemas {
     } as const;
 
     export interface OpenToMergeBucket {
-      /** Bucket start, aligned to open_to_merge_series_granularity (top of hour, midnight, or Monday). */
+      /** Bucket start as a UTC timestamp, aligned to open_to_merge_series_granularity in the project's timezone (top of hour, midnight, or Monday). */
       bucket_start: string;
       /**
          * Median merged_at - created_at seconds over PRs merged in this bucket, bots and drafts excluded. Null when nothing merged in the bucket (a gap, not instant merges).
@@ -94235,7 +94262,7 @@ export namespace Schemas {
     }
 
     export interface PassRateBucket {
-      /** Bucket start, aligned to success_rate_series_granularity (top of hour, midnight, or Monday). */
+      /** Bucket start as a UTC timestamp, aligned to success_rate_series_granularity in the project's timezone (top of hour, midnight, or Monday). */
       bucket_start: string;
       /**
          * Fraction (0-1) of conclusive runs started in this bucket that succeeded. Skipped, cancelled, neutral, and action_required runs are excluded. Null when the bucket had no conclusive run (a gap, not a 0% pass rate).
@@ -97854,12 +97881,16 @@ export namespace Schemas {
        * * `wizard` - wizard
        * * `self_driving` - self_driving */
       created_via?: ExternalDataSourceCreatedViaEnum | null;
+      /** Sync status rolled up from the enabled tables: Failed, Billing limits, Billing limits too low, Paused, Running or Completed, strongest first. Paused when every table is disabled. Disabled tables never count. `system.data_warehouse_sources.status` applies the same rule. */
       readonly status?: string;
       client_secret?: string;
       account_id?: string;
       /** The source type (e.g. 'Postgres', 'Stripe'). */
       readonly source_type?: string;
-      /** @nullable */
+      /**
+         * The newest error among the source's enabled tables, with secrets redacted. Null when none has one.
+         * @nullable
+         */
       readonly latest_error?: string | null;
       /**
          * @maxLength 100
@@ -115672,7 +115703,7 @@ export namespace Schemas {
     }
 
     export interface ReadyToMergeBucket {
-      /** Bucket start, aligned to ready_to_merge_series_granularity (top of hour, midnight, or Monday). */
+      /** Bucket start as a UTC timestamp, aligned to ready_to_merge_series_granularity in the project's timezone (top of hour, midnight, or Monday). */
       bucket_start: string;
       /**
          * Median per-PR ready_to_merge_seconds (merged_at minus the last observed ready-for-review transition) over PRs merged in this bucket, bots and drafts excluded. Null when nothing merged with an observed value (a gap, never zero).
@@ -116152,6 +116183,191 @@ export namespace Schemas {
          * @maxItems 50
          */
       signals: WizardScanSignal[];
+      /**
+         * Path of the app that uses the tool, from the workspace root. `.` is that root.
+         * @maxLength 512
+         * @nullable
+         */
+      app?: string | null;
+    }
+
+    /**
+     * * `monorepo` - monorepo
+     * * `single` - single
+     */
+    export type WizardRepoTypeEnum = typeof WizardRepoTypeEnum[keyof typeof WizardRepoTypeEnum];
+
+
+    export const WizardRepoTypeEnum = {
+      Monorepo: 'monorepo',
+      Single: 'single',
+    } as const;
+
+    /**
+     * * `static` - static
+     * * `decisions` - decisions
+     * * `agentic` - agentic
+     * * `person` - person
+     */
+    export type WizardAppTraitSourceEnum = typeof WizardAppTraitSourceEnum[keyof typeof WizardAppTraitSourceEnum];
+
+
+    export const WizardAppTraitSourceEnum = {
+      Static: 'static',
+      Decisions: 'decisions',
+      Agentic: 'agentic',
+      Person: 'person',
+    } as const;
+
+    export interface WizardAppTraitSourceAnswer {
+      /** The trait source: static rules, the Decisions model, an agent, or a person.
+       *
+       * * `static` - static
+       * * `decisions` - decisions
+       * * `agentic` - agentic
+       * * `person` - person */
+      source: WizardAppTraitSourceEnum;
+      /** The value this source gave the trait. */
+      value: unknown;
+      /**
+         * How sure a model source is of its answer, from 0 to 1. Null for the other sources.
+         * @minimum 0
+         * @maximum 1
+         * @nullable
+         */
+      confidence?: number | null;
+    }
+
+    /**
+     * The settled value of each trait, an attribute of the app such as `framework`, keyed by trait name.
+     */
+    export type WizardDiscoveredAppTraits = {[key: string]: unknown};
+
+    /**
+     * The value each trait source gave, keyed by trait name.
+     */
+    export type WizardDiscoveredAppSources = {[key: string]: WizardAppTraitSourceAnswer[]};
+
+    export interface WizardDiscoveredApp {
+      /**
+         * Path of the app from the repository root, such as `apps/web`. `.` is that root.
+         * @maxLength 512
+         */
+      path: string;
+      /** The settled value of each trait, an attribute of the app such as `framework`, keyed by trait name. */
+      traits: WizardDiscoveredAppTraits;
+      /** The value each trait source gave, keyed by trait name. */
+      sources: WizardDiscoveredAppSources;
+      /**
+         * Names of the traits whose sources disagree.
+         * @maxItems 64
+         * @items.maxLength 64
+         */
+      unsettled: string[];
+    }
+
+    export interface WizardAppOption {
+      /**
+         * Path of the app from the repository root, such as `apps/web`. `.` is that root.
+         * @maxLength 512
+         */
+      path: string;
+      /**
+         * The framework the setup agent detected in the app, such as `nextjs`. Null when it found none.
+         * @maxLength 64
+         * @nullable
+         */
+      framework?: string | null;
+      /**
+         * Display name of the framework, such as `Next.js`.
+         * @maxLength 128
+         * @nullable
+         */
+      framework_name?: string | null;
+      /** Whether the program can run in this app. */
+      eligible: boolean;
+      /**
+         * Why the program cannot run in this app, such as `has-posthog` or `library`. Null for an eligible app.
+         * @maxLength 50
+         * @nullable
+         * @pattern ^[a-z0-9]+(?:-[a-z0-9]+)*$
+         */
+      exclusion_reason?: string | null;
+      /** Whether a source named this app the repository's main app. */
+      is_main_app: boolean;
+    }
+
+    /**
+     * * `person` - person
+     * * `caller` - caller
+     * * `default` - default
+     */
+    export type WizardAppPickedByEnum = typeof WizardAppPickedByEnum[keyof typeof WizardAppPickedByEnum];
+
+
+    export const WizardAppPickedByEnum = {
+      Person: 'person',
+      Caller: 'caller',
+      Default: 'default',
+    } as const;
+
+    export interface WizardAppDiscoverySelection {
+      /**
+         * The program whose app selection this is, such as `posthog-integration`.
+         * @maxLength 50
+         * @pattern ^[a-z0-9]+(?:-[a-z0-9]+)*$
+         */
+      program_id: string;
+      /**
+         * The options: each app as this program sees it, eligible or not.
+         * @maxItems 25
+         */
+      apps: WizardAppOption[];
+      /**
+         * Path of the app the run takes when nobody picks another.
+         * @maxLength 512
+         */
+      default_app: string;
+      /**
+         * Path of the app the run works in.
+         * @maxLength 512
+         */
+      selected_app: string;
+      /** Who picked the app: `person` in the terminal, `caller` with a flag, or `default` when nobody picked.
+       *
+       * * `person` - person
+       * * `caller` - caller
+       * * `default` - default */
+      picked_by: WizardAppPickedByEnum;
+    }
+
+    export interface WizardAppDiscovery {
+      /** Whether the repository holds several apps or one.
+       *
+       * * `monorepo` - monorepo
+       * * `single` - single */
+      repo_type: WizardRepoTypeEnum;
+      /**
+         * The workspace tool of a monorepo, such as `turbo` or `pnpm`. Null when there is none.
+         * @maxLength 64
+         * @nullable
+         */
+      workspace_tool?: string | null;
+      /** False when the setup agent could not look at the whole repository, so apps can be missing. */
+      complete: boolean;
+      /**
+         * How many apps the setup agent found. This can be more than the number of apps listed.
+         * @minimum 0
+         * @maximum 100000
+         */
+      app_count: number;
+      /**
+         * The apps the setup agent found, with their traits.
+         * @maxItems 25
+         */
+      apps: WizardDiscoveredApp[];
+      /** The selection: the options, the default and the app picked. Null for a program that picks no app. */
+      selection?: WizardAppDiscoverySelection | null;
     }
 
     export interface RecordWizardScanRequest {
@@ -116185,6 +116401,8 @@ export namespace Schemas {
       tools: WizardScanTool[];
       /** False when the scan could not read the whole workspace. Tools it did not find are then kept. */
       complete?: boolean;
+      /** The apps the scan found, their traits, and the app the run works in. */
+      discovery?: WizardAppDiscovery | null;
     }
 
     /**
@@ -116416,7 +116634,7 @@ export namespace Schemas {
     }
 
     export interface TimeToGreenBucket {
-      /** Bucket start, aligned to time_to_green_series_granularity (top of hour, midnight, or Monday). */
+      /** Bucket start as a UTC timestamp, aligned to time_to_green_series_granularity in the project's timezone (top of hour, midnight, or Monday). */
       bucket_start: string;
       /**
          * Median wall-clock seconds from a PR push round's first run start until every workflow on that head SHA first completed as success or neutral, over rounds started in this bucket (merge-queue gates and partially-attributed fork rounds excluded). A workflow whose runs on the push all skipped, or finished in seconds without failing, is left out. Null when the bucket had no fully green round (a gap, not instant CI).
@@ -116426,7 +116644,7 @@ export namespace Schemas {
     }
 
     export interface RevertShareBucket {
-      /** Bucket start, aligned to revert_share_series_granularity (top of hour, midnight, or Monday). Keyed on the revert's own merge time. */
+      /** Bucket start as a UTC timestamp, aligned to revert_share_series_granularity in the project's timezone (top of hour, midnight, or Monday). Keyed on the revert's own merge time. */
       bucket_start: string;
       /** PRs merged in this bucket, all authors and bots included. */
       merged_pr_count: number;
@@ -121469,6 +121687,14 @@ export namespace Schemas {
       Operational: 'operational',
     } as const;
 
+    export type ScoutRunBillingEnum = typeof ScoutRunBillingEnum[keyof typeof ScoutRunBillingEnum];
+
+
+    export const ScoutRunBillingEnum = {
+      Included: 'included',
+      Billed: 'billed',
+    } as const;
+
     /**
      * * `announced` - announced
      * * `retired` - retired
@@ -121617,6 +121843,8 @@ export namespace Schemas {
       readonly scout_origin: ScoutOriginEnum;
       /** What this scout is to the harness: `specialist` for one that watches a product surface, or `operational` for one PostHog ships to watch the self-driving system itself. An operational scout is exempt from the inactivity sweep and from the enabled-scout cap, and is not a scout a project should delete. Always `specialist` for a custom scout. */
       readonly scout_role: ScoutRoleEnum;
+      /** Whether this scout's runs cost the project credits: `included` for a scout PostHog runs at no charge, or `billed` for one whose runs are charged. A scout is `included` when it is a PostHog system scout, such as an operational one, and the project has not edited it. Editing an `included` scout makes it `billed`, like a custom scout. Pausing an `included` scout saves the project nothing, so do not pause one to cut cost. */
+      readonly run_billing: ScoutRunBillingEnum;
       /** Set when PostHog is retiring this scout, and null otherwise. Carries the phase, the reason to show, what replaces the scout, and when it stops running. Only a canonical scout the project has not edited is ever marked: a project's own copy keeps running and reads as null. */
       readonly deprecation: ScoutDeprecation | null;
       /** Who answers for this scout, seed-creator first. Ownership is recorded on the scout's skill rather than on this config, so editing the skill or toggling the scout leaves it unchanged. Reports the scout files suggest these people as reviewers. Prefer this over `created_by`-style fields, which only say who last flipped a switch. Empty when nobody owns the scout, when the owners are no longer members with access to the project, or when the caller is a scout sandbox token: owners are member PII, and a scout reads them through the skill API instead. */
@@ -124526,7 +124754,7 @@ export namespace Schemas {
     };
 
     /**
-     * Extra headers for the email your code rendered, as an object of name and value: up to 8 of `In-Reply-To`, `References`, `List-Unsubscribe`, `List-Unsubscribe-Post`, `List-Id` and your own `X-` headers. `X-PostHog-` and `X-SES-` are reserved. A header PostHog sets itself, such as the `List-Unsubscribe` of a marketing email, keeps PostHog's value.
+     * Extra headers for the email your code rendered, as an object of name and value: up to 8 of `In-Reply-To`, `References`, `List-Unsubscribe`, `List-Unsubscribe-Post`, `List-Id` and your own `X-` headers. `X-PostHog-` and `X-SES-` are reserved. A header PostHog sets itself keeps PostHog's value.
      * @nullable
      */
     export type SendEmailHeaders = {[key: string]: string} | null;
@@ -124585,7 +124813,7 @@ export namespace Schemas {
       /** What PostHog tracks for the email your code rendered. `true` tracks opens and clicks and captures engagement events. `false` turns off all of it, now and for any kind of tracking added later. An object sets each kind on its own, and a kind it leaves out keeps its default. Without `clicks`, PostHog follows the matched template's `click_tracking_enabled` setting (unless the send marks `sensitive: true` on a non-sensitive template), and otherwise tracks clicks only when the email is not sensitive. Pass `tracking: true` or `tracking: { clicks: true }` to opt a sensitive email into click tracking, or `tracking: { clicks: false }` to keep links direct even if its matched template opted in. Click tracking on a sensitive email, with the project's workflow link tagging on, can also put the workflow run tag on its links to the sender's domain without a query. A link with `data-ph-no-track` keeps its own address, so an app link still opens the app. Click tracking needs open tracking. A project whose admin turned engagement capture off captures nothing, whatever the send says. The object form needs a JSON body. */
       tracking?: SendEmailTracking;
       /**
-         * Extra headers for the email your code rendered, as an object of name and value: up to 8 of `In-Reply-To`, `References`, `List-Unsubscribe`, `List-Unsubscribe-Post`, `List-Id` and your own `X-` headers. `X-PostHog-` and `X-SES-` are reserved. A header PostHog sets itself, such as the `List-Unsubscribe` of a marketing email, keeps PostHog's value.
+         * Extra headers for the email your code rendered, as an object of name and value: up to 8 of `In-Reply-To`, `References`, `List-Unsubscribe`, `List-Unsubscribe-Post`, `List-Id` and your own `X-` headers. `X-PostHog-` and `X-SES-` are reserved. A header PostHog sets itself keeps PostHog's value.
          * @nullable
          */
       headers?: SendEmailHeaders;
@@ -124601,11 +124829,6 @@ export namespace Schemas {
       scheduled_at?: string | null;
       /** Mark the email as sensitive when it carries login links, reset tokens, or codes. Sensitive emails leave the subject off engagement events, turn click tracking off by default (unless the matched sensitive template opted in or `tracking` enables clicks), record only the site address of a clicked link when click tracking is on, and keep the content out of logs. With click tracking and the project's workflow link tagging on, a link to the sender's domain without a query can also get the workflow run tag, so its clicks can count as sessions, and PostHog adds no run tag to a link with a query. Pass `tracking: { clicks: false }` to keep links direct even on a sensitive template that opted in. Defaults to the matched template's setting, or true when no template matches. It can't be false when the matched template is sensitive. */
       sensitive?: boolean;
-      /**
-         * Key of one of the project's message categories, such as `newsletter`, for the email your code rendered. A marketing category skips recipients who opted out of it or of all marketing email, fills `{{ unsubscribe_url }}` with the recipient's preferences link, and adds List-Unsubscribe headers. A marketing email can't have `cc` or `bcc`. A send with `template_id` ignores this field and uses the template's own category. Categories on emails your code rendered are on only in some projects so far, and a project without them refuses this field with a 400.
-         * @maxLength 64
-         */
-      category?: string;
       /**
          * Sender of the email your code rendered, as `security@example.com` or `Example <security@example.com>`, on a verified domain of the project. Without it, the email goes out from the project's default sender, or from its only verified sender when it has no default. A project with no verified sending domain can send from the PostHog test sender only when PostHog offers that sender to its organization, and then only to members of the organization. That sender ignores this field and says so in the response's `warnings`.
          * @maxLength 1024
@@ -128922,6 +129145,8 @@ export namespace Schemas {
       passing: SourceFilterPreviewRecord[];
       /** The newest records that the filter excludes, at most 10. */
       excluded: SourceFilterPreviewRecord[];
+      /** Synced warehouse tables of the source that the preview did not read. The preview reads at most 20 tables, the most recently synced first, so the counts and records leave out the rest. 0 when it read every table, and 0 unless `status` is `ok`. */
+      skipped_table_count: number;
     }
 
     export interface SourceFilterValidateResponse {
@@ -138934,7 +139159,7 @@ export namespace Schemas {
     }
 
     export interface WorkflowHealthBucket {
-      /** Bucket start, aligned to the item's granularity (top of hour, midnight, or Monday). */
+      /** Bucket start as a UTC timestamp, aligned to the item's granularity in the project's timezone (top of hour, midnight, or Monday). */
       bucket_start: string;
       /** Runs started in this bucket. */
       run_count: number;
@@ -149129,6 +149354,10 @@ export namespace Schemas {
      * Optional. Match against dashboard `name`, `description`, and tag names. Returns exact (case-insensitive substring) matches only; if no exact match exists, returns similar (fuzzy trigram — typos, transpositions, prefix-as-you-type) matches instead. Results are then ordered by relevance, then pinned status, then name; each result's `search_match_type` is `exact` or `similar`. When omitted, dashboards are ordered by pinned status then alphabetical name. Capped at 200 characters; longer queries return a 400 error.
      */
     search?: string;
+    /**
+     * Optional. Return only dashboards with at least one of these tags, as a JSON array, e.g. `["a","b"]`.
+     */
+    tags?: string;
     };
 
     export type DashboardsListFormat = typeof DashboardsListFormat[keyof typeof DashboardsListFormat];
@@ -162988,6 +163217,13 @@ export namespace Schemas {
 
     export type WebVitalsRetrieve200 = { [key: string]: unknown };
 
+    export type WizardDiscoveryDetectedSourcesRetrieveParams = {
+    /**
+     * Only return sources a scan found at or after this time, such as the start of a wizard run.
+     */
+    seen_since?: string;
+    };
+
     export type WizardRegistryListParams = {
     /**
      * Number of results to return per page.
@@ -163045,13 +163281,6 @@ export namespace Schemas {
      * The initial index from which to return the results.
      */
     offset?: number;
-    };
-
-    export type WizardScansDetectedSourcesRetrieveParams = {
-    /**
-     * Only return sources a scan found at or after this time, such as the start of a wizard run.
-     */
-    seen_since?: string;
     };
 
     export type WizardSessionsListParams = {
