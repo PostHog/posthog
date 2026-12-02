@@ -1336,6 +1336,11 @@ jobs:
               with:
                   python-version: 3.14.10
                   token: ${{ steps.setup-gh-token.outputs.token || github.token }}
+            # Only a checkout that predates the pytest legs needs turbo; see "Run product tests".
+            # Needs pnpm from the step above.
+            - name: Install turbo
+              if: ${{ !matrix.legs[0].argv }}
+              uses: ./.depot/actions/setup-turbo
 
             - name: Install uv
               id: setup-uv
@@ -1574,6 +1579,40 @@ jobs:
                       exit 1
                   fi
                   deadline=$((SECONDS + ${TEST_RUN_TIMEOUT%s}))
+                  # A workflow edit reaches an open pull request before its branch merges master, so the
+                  # checked-out turbo-discover.js can predate the pytest legs. Its legs carry turbo
+                  # {filters, pytest_args} instead of argv, and only turbo can run them. Remove this path,
+                  # the "Install turbo" step and the turbo rerun once open branches have merged master.
+                  if [ "$(jq -r '.[0].argv == null' <<< "$PRODUCT_LEGS")" = "true" ]; then
+                      echo "::notice::The checked-out turbo-discover.js predates the pytest legs, so the product tests run through turbo. Merge master into the branch to run them with pytest."
+                      for ((leg_index = 0; leg_index < leg_count; leg_index++)); do
+                          leg_filters=$(jq -r ".[$leg_index].filters" <<< "$PRODUCT_LEGS")
+                          leg_args=$(jq -r ".[$leg_index].pytest_args" <<< "$PRODUCT_LEGS")
+                          remaining=$((deadline - SECONDS))
+                          if [ "$remaining" -le 0 ]; then
+                              echo "::error::The product tests ran longer than $TEST_RUN_TIMEOUT, so the remaining legs did not run"
+                              overall=124
+                              break
+                          fi
+                          echo "::group::turbo backend:test $leg_filters $leg_args"
+                          # Word splitting is intended here: both variables carry several flags.
+                          # shellcheck disable=SC2086
+                          timeout --signal=INT --kill-after=30s "${remaining}s" turbo run backend:test $leg_filters --concurrency=1 --output-logs=full --force --log-order=stream $leg_args
+                          exit_code=$?
+                          echo "::endgroup::"
+                          if [ $exit_code -eq 124 ] || { [ $exit_code -eq 137 ] && [ "$SECONDS" -ge "$deadline" ]; }; then
+                              echo "::error::The product tests ran longer than $TEST_RUN_TIMEOUT and were stopped"
+                              overall=124
+                              break
+                          elif [ $exit_code -ne 0 ] && [ $exit_code -ne 5 ]; then
+                              overall=$exit_code
+                          fi
+                      done
+                      if [ "$overall" -eq 124 ]; then
+                          echo "timed_out=true" >> "$GITHUB_OUTPUT"
+                      fi
+                      exit $overall
+                  fi
                   first_unrun=$leg_count
                   for ((leg_index = 0; leg_index < leg_count; leg_index++)); do
                       label=$(jq -r ".[$leg_index].label" <<< "$PRODUCT_LEGS")
@@ -1723,10 +1762,12 @@ jobs:
                   jq -Rn '[inputs | {key: ., value: true}] | from_entries' "$rerun_dir/failed.txt" > "$cache_dir/v/cache/lastfailed"
                   rerun_failed=0
                   rerun_reports=()
+                  # Legs from a checkout that predates the pytest legs carry no argv and run through turbo, as in the test step.
+                  legacy_legs=$(jq -r '.[0].argv == null' <<< "$PRODUCT_LEGS")
                   for product_dir in "${product_dirs[@]}"; do
                       # Never the shard flags: the failed ids already narrow the run, and they may sit in any shard's files.
                       mapfile -t argv < <(jq -r --arg cwd "$product_dir" 'first(.[] | select(.cwd == $cwd)) | .argv // [] | .[]' <<< "$PRODUCT_LEGS")
-                      if [ "${#argv[@]}" -eq 0 ]; then
+                      if [ "$legacy_legs" != "true" ] && [ "${#argv[@]}" -eq 0 ]; then
                           echo "::error::$product_dir/junit-product.xml lists failed tests, but no leg of this job runs from $product_dir with an argv."
                           exit 1
                       fi
@@ -1734,7 +1775,12 @@ jobs:
                       rerun_reports+=("$rerun_report")
                       export PYTEST_ADDOPTS="--reuse-db --lf -o cache_dir=$cache_dir --force-reruns 2 --reruns-delay 1 -r fEsxXR --junitxml=$rerun_report $SNAPSHOT_ARGS"
                       echo "::group::pytest $product_dir (rerun)"
-                      (cd "$product_dir" && pytest "${argv[@]}") || rerun_failed=1
+                      if [ "$legacy_legs" = "true" ]; then
+                          package=$(jq -r .name "$product_dir/package.json")
+                          turbo run backend:test --filter="$package" --concurrency=1 --output-logs=full --force --log-order=stream || rerun_failed=1
+                      else
+                          (cd "$product_dir" && pytest "${argv[@]}") || rerun_failed=1
+                      fi
                       echo "::endgroup::"
                   done
                   if [ "$rerun_failed" -ne 0 ]; then
