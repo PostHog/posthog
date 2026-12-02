@@ -24895,9 +24895,74 @@ export namespace Schemas {
       value: string | number;
     }
 
+    export interface TagShare {
+      /** The tag, configured or freeform. */
+      tag: string;
+      /** Answers with this label that carried the tag. */
+      observations: number;
+    }
+
+    /**
+     * The per-format aggregate. `kind` says which shape the rest of the object has.
+     *
+     * Only the keys of that kind are emitted, so a monitor's mix never carries a null `mean` that a
+     * reader could mistake for a scorer with no scores.
+     */
+    export interface BreakdownMix {
+      /** monitor, classifier or scorer. */
+      kind: string;
+      /** Monitor: answers that said yes. */
+      yes?: number;
+      /** Monitor: answers that said no. */
+      no?: number;
+      /** Monitor: answers that committed to neither. */
+      inconclusive?: number;
+      /** Monitor: answers whose verdict is none of the three, so the parts reconcile. */
+      other?: number;
+      /** Classifier: answers with this label, the denominator of each tag's share. */
+      observations?: number;
+      /** Classifier: most-used tags first. */
+      tags?: TagShare[];
+      /**
+         * Scorer: mean score.
+         * @nullable
+         */
+      mean?: number | null;
+      /**
+         * Scorer: lowest score.
+         * @nullable
+         */
+      minimum?: number | null;
+      /**
+         * Scorer: highest score.
+         * @nullable
+         */
+      maximum?: number | null;
+    }
+
+    export interface BreakdownReadout {
+      /** The label the scope gave, such as an experiment variant key. */
+      key: string;
+      /** Succeeded observations with this label. */
+      observations: number;
+      /** Distinct people whose sessions carried this label. */
+      distinct_people: number;
+      /** The per-format aggregate; null when the format has none. */
+      mix: BreakdownMix | null;
+    }
+
     export interface BreakdownValue {
       count: number;
       value: string;
+    }
+
+    export interface BreakdownWindow {
+      /** Succeeded observations across every label. */
+      total_observations: number;
+      /** @nullable */
+      first_observation_at: string | null;
+      /** @nullable */
+      last_observation_at: string | null;
     }
 
     export interface BriefAnchors {
@@ -120332,6 +120397,20 @@ export namespace Schemas {
       node_ids: string[];
       /** Views an upstream or downstream run selected but left out, because their query doesn't compile or they depend on one that doesn't. Their sources can't be checked against your access, so they don't run. Always empty for a run of only this view. */
       skipped: SavedQueryRunSkippedNode[];
+    }
+
+    export interface ScannerBreakdownReadout {
+      /**
+         * The scope's kind, such as experiment.
+         * @nullable
+         */
+      kind: string | null;
+      /** The scanner's answer format, which decides the shape of `mix`. */
+      output_kind: string;
+      breakdowns: BreakdownReadout[];
+      /** Succeeded observations the scope gave no label. */
+      unattributed_count: number;
+      window: BreakdownWindow;
     }
 
     /**

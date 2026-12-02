@@ -1760,7 +1760,7 @@ Note: The WAF SDK model was compared with the four existing list and get pairs, 
 
 ## Axiom — gaps
 
-Today (8): `annotations`, `dashboards`, `datasets`, `groups`, `monitor_history`, `monitors`, `saved_queries`, `users`
+Today (12): `annotations`, `dashboards`, `dataset_fields`, `datasets`, `groups`, `labels`, `monitor_history`, `monitors`, `roles`, `saved_queries`, `users`, `views`
 
 Diffed against: <https://raw.githubusercontent.com/axiomhq/docs/main/content/docs/(api-reference)/restapi/versions/v2.json>
 
@@ -1773,10 +1773,10 @@ Note: The official documentation repository provides the v2, v1, and v1-edge-que
 
 Re-audited 2026-11-19 against: <https://raw.githubusercontent.com/axiomhq/docs/main/content/docs/(api-reference)/restapi/versions/v2.json>
 
-- [ ] `Labels (GET /labels; POST /labels/assignments)` — resolve labels attached to datasets, monitors and dashboards, to group resources by team or purpose (medium)
-- [ ] `Roles (GET /rbac/roles)` — resolve role ids on users and groups to permission sets, for access reviews (medium)
-- [ ] `Dataset fields (GET /datasets/{dataset_id}/fields)` — see the schema, types and units of every field per dataset we sync (medium)
-- [ ] `Views (GET /views)` — list saved dataset views, which hold filters and APL for shared use (low)
+- [x] `Labels (GET /labels; POST /labels/assignments)` — resolve labels attached to datasets, monitors and dashboards, to group resources by team or purpose (medium). Added as `labels`. The assignments call is not needed: `datasets`, `monitors` and `dashboards` rows already carry `labelIds` and `labelNames`.
+- [x] `Roles (GET /rbac/roles)` — resolve role ids on users and groups to permission sets, for access reviews (medium). Added as `roles`.
+- [x] `Dataset fields (GET /datasets/{dataset_id}/fields)` — see the schema, types and units of every field per dataset we sync (medium). Added as `dataset_fields`, one request per dataset, keyed by `datasetId` and `name`; metrics datasets are skipped because the endpoint rejects them.
+- [x] `Views (GET /views)` — list saved dataset views, which hold filters and APL for shared use (low). Added as `views`, keyed by `name`.
 - [ ] `Virtual fields (GET /vfields)` — list computed fields defined on datasets (low)
 
 Note (2026-11-19): Parsed the v2 OpenAPI spec from the docs repo and diffed every GET collection route against the 8 synced tables and the existing appendix. Skipped notifiers (properties hold webhook URLs and secrets), tokens, orgs, and the APL query endpoint already skipped in the appendix. Dataset fields need one request per dataset. Labels assignments is a POST that takes resource targets, so it needs the synced resource ids as input.
@@ -7734,7 +7734,7 @@ Note (2026-11-19): Read the API reference index at docs.incident.io/\_llms/api-r
 
 ## Infisical — gaps
 
-Today (14): `audit_logs`, `group_members`, `groups`, `identities`, `organization_memberships`, `organization_roles`, `project_environments`, `project_group_memberships`, `project_identity_memberships`, `project_memberships`, `project_roles`, `projects`, `secret_scanning_findings`, `secret_syncs`
+Today (16): `audit_logs`, `folders`, `group_members`, `groups`, `identities`, `organization_memberships`, `organization_roles`, `project_environments`, `project_group_memberships`, `project_identity_memberships`, `project_memberships`, `project_roles`, `projects`, `secret_rotations`, `secret_scanning_findings`, `secret_syncs`
 
 Diffed against: <https://app.infisical.com/api/docs/json>
 
@@ -7744,11 +7744,11 @@ Diffed against: <https://app.infisical.com/api/docs/json>
 - [x] `/api/v2/workspace/{projectId}/identity-memberships` — machine identities scoped per project; `identities` today is org-level only, so no one can see which CI identity can read which project (high)
 - [x] `/api/v1/projects/{projectId}/environments/{envId}` — lookup resolving the environment IDs/slugs that audit_logs, folders and secrets all key on (also embedded in the project detail payload) (high)
 - [x] `/api/v2/secret-scanning/findings` — leaked-credential findings - the headline security metric of the product and the most obviously dashboardable table (high)
-- [ ] `/api/v2/folders` — the secret path tree; without it secret/audit rows referencing folderId cannot be resolved to a path (medium)
-- [ ] `/api/v2/secret-rotations` — rotation configs and last/next rotation timestamps - compliance reporting on stale credentials (medium)
+- [x] `/api/v2/folders` — the secret path tree; without it secret/audit rows referencing folderId cannot be resolved to a path (medium)
+- [x] `/api/v2/secret-rotations` — rotation configs and last/next rotation timestamps - compliance reporting on stale credentials (medium)
 - [x] `/api/v1/secret-syncs` — sync destinations and their last sync status, for pipeline health reporting (medium)
-- [ ] `/api/v2/secret-scanning/data-sources and /api/v2/secret-scanning/data-sources/{provider}/{dataSourceId}/scans` — scan run history that gives the findings table its denominator and coverage over time (medium)
-- [ ] `/api/v1/projects/{projectId}/secret-snapshots` — point-in-time change history of a project's secrets, the audit trail complement to audit_logs (medium)
+- [ ] `/api/v2/secret-scanning/data-sources and /api/v2/secret-scanning/data-sources/{provider}/{dataSourceId}/scans` — scan run history that gives the findings table its denominator and coverage over time (medium). Skipped: not in the published API reference or OpenAPI spec, and scans need a second fan-out level over per-provider routes.
+- [ ] `/api/v1/projects/{projectId}/secret-snapshots` — point-in-time change history of a project's secrets, the audit trail complement to audit_logs (medium). Skipped: only a deprecated legacy-snapshots endpoint is documented, and it is not in the current OpenAPI spec.
 - [ ] `/api/v1/dynamic-secrets and /api/v1/dynamic-secrets/{name}/leases` — ephemeral credential leases - who checked out DB credentials and when (medium)
 
 Note: Endpoint count is a wildly misleading measure of this API's size: of ~800 GET operations, App Connections accounts for 326, Secret Syncs 143, Secret Rotations 106 and PKI Syncs 56, almost all per-provider config variants (one path per AWS/GCP/Okta/... integration) that collapse to a handful of warehouse tables. The genuinely distinct resource families are far fewer, so 5 tables is thinner than it looks but not as thin as a raw path diff suggests. Excluded: the whole app-connections / auth-method (AWS/GCP/OIDC/LDAP/JWT auth) surface, project templates, SSO config, KMS keys, service tokens, gateways. The PKI / cert-manager area is a large separate product line - I left it out because it has no flat certificate list endpoint (certificates are only reachable per serial number, per subscriber or per profile), which makes it a poor warehouse fit without an explicit sub-resource walk.
@@ -12806,12 +12806,12 @@ Note: Ruddr documents roughly 78 list endpoints; the connector exposes 17. Beyon
 Re-audited 2026-11-19 against: <https://docs.ruddr.io/llms.txt>
 
 - [x] `Companies (GET /companies)` — CRM companies linked to opportunities and pipeline activities, so pipeline reports can name the company (high)
-- [ ] `Contacts (GET /contacts)` — Contacts linked to companies, opportunities and pipeline activities (medium)
+- [x] `Contacts (GET /contacts)` — Contacts linked to companies, opportunities and pipeline activities (medium)
 - [x] `Credit notes (GET /credit-notes)` — Credit notes reduce billed revenue from the invoices we already sync (high)
 - [x] `Project revenue recognition entries (GET /project-revenue-recognition-entries)` — Recognized revenue per project and period, separate from invoiced amounts (high)
-- [ ] `Project service items (GET /project-service-items)` — Project budget lines for services, to compare budget against time entries (medium)
-- [ ] `Expense reports (GET /expense-reports)` — Expense report headers that group project expenses we already sync (medium)
-- [ ] `Time off types (GET /time-off-types)` — Lookup for time-off categories on time entries (low)
+- [x] `Project service items (GET /project-service-items)` — Project budget lines for services, to compare budget against time entries (medium)
+- [x] `Expense reports (GET /expense-reports)` — Expense report headers that group project expenses we already sync (medium)
+- [x] `Time off types (GET /time-off-types)` — Lookup for time-off categories on time entries (low)
 - [ ] `Business units (GET /business-units)` — Lookup for org units on members and projects (low)
 - [x] `Cost periods (GET /cost-periods)` — Member cost rate history, needed for margin analysis (medium)
 - [ ] `Skills (GET /skills)` — Lookup of skills tracked on members (low)
