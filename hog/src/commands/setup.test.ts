@@ -21,6 +21,7 @@ import { escapeControls } from '@/core/output'
 import { processRuntime } from '@/core/runtime'
 import { LOGIN_SCOPES } from '@/posthog/device-auth'
 import { AGENTS_FILE, writeBlock } from '@/setup/agents-md'
+import { FIXTURE_CATALOG } from '@/setup/sources/fixture-catalog'
 import { fakeRuntime, readJson, runHog, type HogRun } from '@/testing'
 
 const EU = 'https://eu.posthog.com'
@@ -97,6 +98,8 @@ interface World {
     token: string
     login: 'approved' | 'pending' | 'rejected'
     catalog: CatalogSkill[]
+    // What PostHog serves as its tool catalog, or null for a catalog no host can serve.
+    toolCatalog: unknown
 }
 
 // One machine across several hog runs: files and the keychain carry over, and PostHog answers the
@@ -110,11 +113,17 @@ function world(files: Record<string, string> = {}, cwd = '/work'): World {
         token: TOKEN,
         login: 'approved',
         catalog: CATALOG,
+        toolCatalog: FIXTURE_CATALOG,
         async run(argv, extra = {}) {
             const respond = (url: string, body: unknown): { status: number; body: unknown } => {
                 const origin = new URL(url).origin
                 if (url === TELEMETRY) {
                     return { status: 200, body: {} }
+                }
+                if (url.endsWith('/api/wizard/tool_catalog/')) {
+                    return state.toolCatalog === null
+                        ? { status: 503, body: { detail: 'Unavailable.' } }
+                        : { status: 200, body: state.toolCatalog }
                 }
                 if (url.endsWith('/oauth/device-authorization/')) {
                     return {
@@ -438,7 +447,7 @@ describe('hog setup', () => {
     })
 
     test('a person answers at the terminal, and options they pass are not asked again', async () => {
-        const machine = world()
+        const machine = world({ '/work/package.json': JSON.stringify({ dependencies: { stripe: '1' } }) })
         machine.token = 'phc_custom\u001b]52;c;aGk=\u0007'
 
         const result = await machine.run(['setup', '--products', 'product-analytics'], {
@@ -463,6 +472,97 @@ describe('hog setup', () => {
         expect(finished.exitCode).toBe(EXIT_SUCCESS)
         expect(finished.stdout).toContain('PostHog is set up')
         expect(finished.stdout).toContain("Connect PostHog's MCP server to your agent with hog mcp add --agent <name>")
+        expect(finished.stdout).toContain(
+            'Tools in this app whose data PostHog can import. Open a link to connect one:\n  Stripe: https://us.posthog.com/project/42/data-warehouse/new-source?kind=Stripe'
+        )
+    })
+
+    test.each<[string, Record<string, string>, unknown, unknown, string | null]>([
+        [
+            'links the sources the app uses, without a Postgres that Supabase hosts',
+            {
+                '/work/package.json': JSON.stringify({
+                    dependencies: { stripe: '1', '@supabase/supabase-js': '1', pg: '1' },
+                }),
+                '/work/.env': 'STRIPE_SECRET_KEY=sk_live_example_secret\n',
+            },
+            FIXTURE_CATALOG,
+            [
+                {
+                    kind: 'Stripe',
+                    label: 'Stripe',
+                    mode: 'in-cli',
+                    signal: 'found `stripe` in package.json',
+                    url: 'https://us.posthog.com/project/42/data-warehouse/new-source?kind=Stripe',
+                },
+                {
+                    kind: 'Supabase',
+                    label: 'Supabase',
+                    mode: 'in-cli',
+                    signal: 'found `@supabase/supabase-js` in package.json',
+                    url: 'https://us.posthog.com/project/42/data-warehouse/new-source?kind=Supabase',
+                },
+            ],
+            'PostHog can import data from tools this app uses, so you can analyze it next to your events. Open a link to connect one:\n- Stripe: https://us.posthog.com/project/42/data-warehouse/new-source?kind=Stripe\n- Supabase: https://us.posthog.com/project/42/data-warehouse/new-source?kind=Supabase\n\nIf you want, I can also:',
+        ],
+        [
+            'links nothing for an app without a source',
+            { '/work/package.json': '{"dependencies": {"next": "15"}}' },
+            FIXTURE_CATALOG,
+            [],
+            null,
+        ],
+        [
+            'finishes with a warning when no host serves the catalog',
+            { '/work/package.json': '{"dependencies": {"stripe": "1"}}' },
+            null,
+            undefined,
+            null,
+        ],
+    ])('the sources step %s', async (_case, files, toolCatalog, sources, block) => {
+        const machine = world(files)
+        machine.toolCatalog = toolCatalog
+        await machine.run(['setup', ...ONE_PRODUCT])
+        await machine.run(['setup'])
+        await machine.run(['skills', 'read', 'instrument-integration'])
+        await machine.run(['skills', 'read', 'instrument-integration', '--file', 'references/COMMANDMENTS.md'])
+        await machine.run(['setup'])
+        machine.events.push(START + 60_000)
+
+        const finished = await machine.run(['setup', '--reviewed'], { telemetry: true })
+
+        const result = finished.json() as any
+        expect(result.status).toBe('connected')
+        expect(result.done.map((step: { step: string }) => step.step)).toContain('sources')
+        expect(result.context.sources).toEqual(sources)
+        expect(finished.stdout).not.toContain('sk_live_example_secret')
+        const events = telemetryEvents(finished)
+        const detected = events.find((event) => event.event === 'wizard: warehouse sources detected')
+        if (sources === undefined) {
+            expect(result.context.warnings).toEqual([
+                "Couldn't load PostHog's list of tools to look for, so setup didn't look for data you can import: HTTP 503, HTTP 503",
+            ])
+            expect(detected).toBeUndefined()
+            expect(
+                events.find((event) => event.event === 'wizard: tool catalog unavailable')?.properties
+            ).toMatchObject({
+                failures: { us: 'HTTP 503', eu: 'HTTP 503' },
+            })
+        } else {
+            const kinds = (sources as { kind: string }[]).map((source) => source.kind)
+            expect(detected?.properties).toMatchObject({
+                warehouse_source_count: kinds.length,
+                warehouse_source_kinds: kinds,
+                warehouse_source_modes: kinds.map(() => 'in-cli'),
+            })
+        }
+        if (block) {
+            expect(result.next.message).toContain(block)
+            expect(result.next.instructions).toContain('`hog api call external-data-sources-create -`')
+        } else {
+            expect(result.next.message).not.toContain('Open a link')
+            expect(result.next.instructions).not.toContain('external-data-sources-create')
+        }
     })
 
     test.each<[string, Record<string, string>, boolean, { path: string } | null]>([

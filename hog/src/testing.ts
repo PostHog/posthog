@@ -261,6 +261,13 @@ export function fakeRuntime(options: FakeRuntimeOptions = {}): FakeRuntime {
                 .map((file) => file.slice(prefix.length))
                 .sort()
         },
+        listFolders: async (folder) => {
+            const prefix = `${folder.replace(/\/$/, '')}/`
+            const folders = Object.keys(files)
+                .filter((file) => file.startsWith(prefix) && file.slice(prefix.length).includes('/'))
+                .map((file) => file.slice(prefix.length).split('/')[0] ?? '')
+            return [...new Set(folders)].sort()
+        },
         glob: async (pattern, cwd) => {
             const prefix = `${cwd.replace(/\/$/, '')}/`
             const glob = new Bun.Glob(pattern)

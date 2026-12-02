@@ -1,0 +1,22 @@
+{
+    "name": "billing",
+    "private": true,
+    "scripts": {
+        "dev": "next dev",
+        "build": "next build",
+        "start": "next start"
+    },
+    "dependencies": {
+        "@supabase/supabase-js": "2.57.4",
+        "next": "15.5.4",
+        "pg": "8.16.3",
+        "react": "19.1.1",
+        "react-dom": "19.1.1",
+        "stripe": "18.5.0"
+    },
+    "devDependencies": {
+        "@types/node": "22.18.6",
+        "@types/react": "19.1.13",
+        "typescript": "5.9.2"
+    }
+}

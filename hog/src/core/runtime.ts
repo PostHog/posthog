@@ -97,6 +97,8 @@ export interface Runtime {
     isDirectory: (path: string) => Promise<boolean>
     // The names of the files directly in a folder, sorted. Folders inside it are left out.
     listFiles: (folder: string) => Promise<string[]>
+    // The names of the folders directly in a folder, sorted. A link to a folder is left out.
+    listFolders: (folder: string) => Promise<string[]>
     // The files under `cwd` that match a glob pattern, as paths relative to it, sorted.
     glob: (pattern: string, cwd: string) => Promise<string[]>
     // Writes a project file, such as a generated SDK, and creates the folders above it.
@@ -399,6 +401,13 @@ export function processRuntime(): Runtime {
             const entries = await readdir(folder, { withFileTypes: true })
             return entries
                 .filter((entry) => entry.isFile())
+                .map((entry) => entry.name)
+                .sort()
+        },
+        listFolders: async (folder) => {
+            const entries = await readdir(folder, { withFileTypes: true })
+            return entries
+                .filter((entry) => entry.isDirectory())
                 .map((entry) => entry.name)
                 .sort()
         },
