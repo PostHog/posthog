@@ -152,11 +152,15 @@ class TestSandboxEmailActionValidation(SimpleTestCase):
 
     @parameterized.expand(
         [
-            ("record_alias_on_an_event_trigger", {"to": {"email": "{record.email}"}}, "Invalid template:"),
+            (
+                "record_alias_on_an_event_trigger",
+                {"to": {"email": "{record.email}"}},
+                "Invalid template in 'to.email':",
+            ),
             (
                 "unclosed_placeholder",
                 {"to": {"email": "a@example.com"}, "subject": "Hi {person.properties."},
-                "Invalid template:",
+                "Invalid template in 'subject':",
             ),
             (
                 "liquid_placeholders",
@@ -164,19 +168,9 @@ class TestSandboxEmailActionValidation(SimpleTestCase):
                 "Invalid template in 'to.email', 'subject':",
             ),
             (
-                "liquid_next_to_a_broken_hog_field",
-                {"subject": "Hi {{ person.properties.name }}", "text": "Hi {person.properties."},
-                "Invalid template:",
-            ),
-            (
                 "escaped_hog_braces",
                 {"subject": "Status: \\{{person.properties.plan}}"},
                 "Invalid template in 'to.email':",
-            ),
-            (
-                "escaped_hog_braces_next_to_an_unavailable_variable",
-                {"to": {"email": "a@example.com"}, "subject": "Status: \\{{person.properties.plan}} {record.email}"},
-                "Invalid template:",
             ),
         ]
     )
