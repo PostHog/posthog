@@ -93,7 +93,8 @@ Add only the filters needed to match the right events, since every extra filter 
       "event": "$autocapture",
       "selector": "form[data-attr='demo-form']",
       "url": "/demo",
-      "url_matching": "contains"
+      "url_matching": "contains",
+      "properties": [{ "key": "$event_type", "value": "submit", "operator": "exact", "type": "event" }]
     }
   ]
 }
@@ -106,12 +107,16 @@ Step fields:
 - `selector`, `tag_name`, `text` + `text_matching`, `href` + `href_matching`: autocapture element filters.
 - `properties`: event or person property filters, each with `key`, `value`, `operator`, and `type` (`event` or `person`).
 
+A selector matches the element or any of its ancestors, so a `form` selector also matches clicks and input changes inside the form.
+For a form, filter on `$event_type` = `submit`; for a button or link, on `click`.
+
 Pageview step example: `{ "event": "$pageview", "url": "/checkout/success", "url_matching": "contains" }`.
 Watch out for `contains`: `/signup` also matches `/signup/sso-error`.
 Use `regex` with an anchor (`/signup/?$`) when that matters.
 
-Set `pinned_at` to the current time (ISO 8601) only when the user wants the action on the web analytics Goals tile.
-That tile shows up to five actions, pinned ones first.
+Set `pinned_at` only when the user wants the action on the web analytics Goals tile.
+That tile shows the five oldest pins first, so a new pin only shows when fewer than five actions are pinned.
+The `setting-up-conversion-goals` skill covers the check.
 
 ### 6. Verify
 

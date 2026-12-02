@@ -26,7 +26,7 @@ A goal shows up in three places, and each is stored differently:
 | Place                                                                               | Stored as                                                                 | How an agent sets it                                                                                         |
 | ----------------------------------------------------------------------------------- | ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
 | Web analytics conversion metrics (conversions, unique conversions, conversion rate) | Not saved. A filter on the dashboard view, kept in its URL.               | Pass `conversionGoal` to `posthog:query-web-overview` / `posthog:query-web-stats`, and give the user a link. |
-| Web analytics **Goals** tile                                                        | Up to five actions, pinned ones first, then the most recently calculated. | Pin the action with `posthog:action-update` (`pinned_at`).                                                   |
+| Web analytics **Goals** tile                                                        | Up to five actions, pinned ones first, then the most recently calculated. | Pin the action with `posthog:action-update` (`pinned_at`), if a slot is free.                                |
 | Marketing analytics conversion goals                                                | Saved in the project's marketing analytics settings.                      | `posthog:marketing-analytics-create-conversion-goal`, if the tool is available.                              |
 
 There is no saved default conversion goal for the web analytics dashboard yet.
@@ -45,6 +45,7 @@ Say which one you picked and why.
 
 - **A clean custom event exists** (`user_signed_up`, `order_completed`): use it as is.
   Check its 30-day volume first with `posthog:read-data-schema` or a count query.
+  Also check that it carries `$session_id` (see "Check session coverage" below).
 - **The outcome is spread across events, or only exists as a pageview or a click**: create one action with the `creating-actions-from-events` skill, then use that action.
 - **The outcome is not tracked at all**: stop and tell the user.
   Recommend capturing a custom event at the moment of success (server-side when possible), and link [Capturing custom events](https://posthog.com/docs/getting-started/send-events).
@@ -54,6 +55,25 @@ Before creating an action, call `posthog:actions-get-all` with `search` to reuse
 
 Prefer the completed outcome over intent: a "Sign up" button click is not a signup.
 If autocapture is the only option, say that it can break when the page changes.
+
+#### Check session coverage
+
+Web analytics only counts conversions on events that carry a valid `$session_id`.
+Browser events from posthog-js have one.
+Events sent from a backend SDK usually do not, so a server-side `order_completed` can have real volume and still show zero web analytics conversions.
+Check the share before you pick an event:
+
+```sql
+SELECT count() AS events, countIf(notEmpty(properties.$session_id)) AS with_session
+FROM events
+WHERE event = 'order_completed'
+  AND timestamp > now() - INTERVAL 30 DAY
+```
+
+If most events have no session ID, tell the user before going on.
+The fix is to pass the browser session ID to the backend (`posthog.get_session_id()`, or the `tracing_headers` option of `posthog.init`) and send it as `$session_id` on the server event.
+Link [Server SDKs and sessions](https://posthog.com/docs/data/sessions#server-sdks-and-sessions).
+Until then, back the goal with a browser-side event or action (such as the success pageview) if one exists.
 
 ### 3. Measure it in web analytics
 
@@ -71,14 +91,19 @@ For a custom event use `{ "customEventName": "user_signed_up" }` instead.
 The response adds total conversions, unique conversions, and conversion rate.
 To see which channels convert, run `posthog:query-web-stats` with `"breakdownBy": "InitialChannelType"` and the same `conversionGoal`.
 
-If conversions are zero while the event has volume, check that `filterTestAccounts` is not dropping all of it and that the date range covers the data.
+If conversions are zero while the event has volume, check session coverage first, then that `filterTestAccounts` is not dropping all of it and that the date range covers the data.
 
 ### 4. Make it show up on the dashboard
 
-- **Goals tile**: for an action, set `pinned_at` to the current time with `posthog:action-update`, so it stays in the top five.
+- **Goals tile**: the tile shows the five oldest pins, then unpinned actions.
+  A new pin goes after every existing pin.
+  List pinned actions first with `posthog:actions-get-all` (`ordering: "pinned_at"`, `limit: 10`) and count those with a `pinned_at`.
+  With fewer than five, set `pinned_at` to the current time with `posthog:action-update`.
+  With five or more, the new pin will not show: ask the user which pinned action to unpin (set its `pinned_at` to `null`), and never pick one yourself.
 - **Conversion metrics**: give the user a link to the web analytics dashboard with the goal applied.
-  Use the project's PostHog host and append `conversionGoal.actionId=<id>` or `conversionGoal.customEventName=<url-encoded event>`:
-  `https://us.posthog.com/project/<project_id>/web?conversionGoal.actionId=123`
+  Get the dashboard URL with `posthog:generate-app-url` (`url: "/web"`), which carries the project's own host and region.
+  Append `?conversionGoal.actionId=<id>` or `?conversionGoal.customEventName=<url-encoded event>` to it.
+  Never write the host by hand.
   To apply it by hand, the user opens **Web analytics**, clicks **Add conversion goal** next to the filters, and picks the event or action.
   Tell the user to bookmark the link, because the dashboard does not remember the goal.
 
