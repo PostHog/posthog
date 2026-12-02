@@ -87,7 +87,7 @@ class TestNormalizeSkillFilePathsCommand(BaseTest):
         return build_skill_bundle(self.team, self.user, LLMSkill.objects.all(), content="full")
 
     def _published_version_millis(self) -> int:
-        marketplace = build_team_marketplace_tree(self.team)[".claude-plugin/marketplace.json"]
+        marketplace = build_team_marketplace_tree(self.team, LLMSkill.objects.all())[".claude-plugin/marketplace.json"]
         return int(json.loads(marketplace)["plugins"][0]["version"].rsplit(".", 1)[1])
 
     def test_dry_run_reports_without_writing(self) -> None:
@@ -143,4 +143,6 @@ class TestNormalizeSkillFilePathsCommand(BaseTest):
 
         logo.refresh_from_db()
         assert logo.path == "assets\\logo.png"
-        synthesize_repo(build_team_marketplace_tree(self.team), author="a <a@example.com>", message="m")
+        synthesize_repo(
+            build_team_marketplace_tree(self.team, LLMSkill.objects.all()), author="a <a@example.com>", message="m"
+        )

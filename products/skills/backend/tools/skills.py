@@ -288,6 +288,13 @@ def _publish_error_message(err: Exception, skill_name: str) -> str:
     return str(err)
 
 
+async def _check_skill_editor_access(tool: MaxTool, skill_name: str) -> None:
+    # A missing skill is left to the write itself, which reports it as not found.
+    skill = await database_sync_to_async(get_skill_by_name_from_db)(tool._team, skill_name)
+    if skill is not None:
+        await tool.check_object_access(skill, "editor", resource="llm_skill", action="edit")
+
+
 class ListLLMSkillsTool(MaxTool):
     name: str = AssistantTool.LIST_LLM_SKILLS.value
     description: str = LIST_SKILLS_DESCRIPTION
@@ -316,7 +323,9 @@ class ListLLMSkillsTool(MaxTool):
         return "\n".join(lines), None
 
     def _list_skills(self, search: str | None) -> list[LLMSkill]:
-        queryset = get_latest_skills_queryset(self._team)
+        queryset = self.user_access_control.filter_queryset_by_access_level(
+            get_latest_skills_queryset(self._team), resource="llm_skill"
+        )
         if search:
             queryset = queryset.filter(Q(name__icontains=search) | Q(description__icontains=search))
         # Fetch one extra row so we can distinguish "exactly at the cap" from "truncated".
@@ -332,22 +341,18 @@ class GetLLMSkillTool(MaxTool):
         return [("llm_skill", "viewer")]
 
     async def _arun_impl(self, skill_name: str, version: int | None = None) -> tuple[str, None]:
-        skill, files = await database_sync_to_async(self._fetch_skill_with_files)(skill_name, version)
+        skill = await database_sync_to_async(get_skill_by_name_from_db)(self._team, skill_name, version)
         if skill is None:
             return (
                 f"Skill '{skill_name}' was not found. Use `list_llm_skills` to discover available skills.",
                 None,
             )
+        await self.check_object_access(skill, "viewer", resource="llm_skill", action="read")
+        files = await database_sync_to_async(self._fetch_files)(skill)
         return _format_skill_detail(skill, files), None
 
-    def _fetch_skill_with_files(
-        self, skill_name: str, version: int | None
-    ) -> tuple[LLMSkill | None, list[LLMSkillFile]]:
-        skill = get_skill_by_name_from_db(self._team, skill_name, version)
-        if skill is None:
-            return None, []
-        files = list(LLMSkillFile.objects.filter(skill=skill).order_by("path"))
-        return skill, files
+    def _fetch_files(self, skill: LLMSkill) -> list[LLMSkillFile]:
+        return list(LLMSkillFile.objects.filter(skill=skill).order_by("path"))
 
 
 class GetLLMSkillFileTool(MaxTool):
@@ -374,7 +379,11 @@ class GetLLMSkillFileTool(MaxTool):
         if posixpath.isabs(normalized) or normalized == ".." or normalized.startswith("../"):
             return f"Invalid file path '{file_path}'.", None
 
-        skill_file = await database_sync_to_async(self._fetch_skill_file)(skill_name, normalized, version)
+        skill = await database_sync_to_async(get_skill_by_name_from_db)(self._team, skill_name, version)
+        skill_file = None
+        if skill is not None:
+            await self.check_object_access(skill, "viewer", resource="llm_skill", action="read")
+            skill_file = await database_sync_to_async(self._fetch_file)(skill, normalized)
         if skill_file is None:
             return (
                 f"File '{file_path}' was not found in skill '{skill_name}'. "
@@ -387,10 +396,7 @@ class GetLLMSkillFileTool(MaxTool):
             None,
         )
 
-    def _fetch_skill_file(self, skill_name: str, file_path: str, version: int | None) -> LLMSkillFile | None:
-        skill = get_skill_by_name_from_db(self._team, skill_name, version)
-        if skill is None:
-            return None
+    def _fetch_file(self, skill: LLMSkill, file_path: str) -> LLMSkillFile | None:
         return LLMSkillFile.objects.filter(skill=skill, path=file_path).first()
 
 
@@ -475,6 +481,7 @@ class UpdateLLMSkillTool(MaxTool):
     ) -> tuple[str, None]:
         if body is not None and edits is not None:
             raise MaxToolFatalError("Pass either `body` or `edits`, not both.")
+        await _check_skill_editor_access(self, skill_name)
 
         try:
             skill = await database_sync_to_async(publish_skill_version)(
@@ -512,6 +519,7 @@ class ArchiveLLMSkillTool(MaxTool):
         return [("llm_skill", "editor")]
 
     async def _arun_impl(self, skill_name: str) -> tuple[str, None]:
+        await _check_skill_editor_access(self, skill_name)
         try:
             versions = await database_sync_to_async(archive_skill)(self._team, skill_name, acting_user=self._user)
         except SkillArchiveRefused as err:

@@ -4,6 +4,7 @@ Everything that touches the database for export/marketplace lives here, so the
 serialization and git synthesis stay unit-testable without booting the app.
 """
 
+import hashlib
 from collections.abc import Iterator
 from typing import Any, Literal, TypeVar
 
@@ -81,8 +82,8 @@ def load_skill_export(skill: LLMSkill) -> SkillExport:
     return skill.to_export(files)
 
 
-def synthesize_team_marketplace_repo(team: Team) -> SynthesizedRepo:
-    """Return the synthesized git repo for a team's marketplace, cached on the content version.
+def synthesize_team_marketplace_repo(team: Team, readable_skills: QuerySet[LLMSkill]) -> SynthesizedRepo:
+    """Return the synthesized git repo of the team's skills the caller may read, cached on the content version.
 
     A normal ``git clone`` hits ``info/refs`` then ``git-upload-pack``, and auto-update polls
     repeatedly — synthesizing the whole repo (loading every skill + file, hashing every blob)
@@ -90,26 +91,38 @@ def synthesize_team_marketplace_repo(team: Team) -> SynthesizedRepo:
     exactly when content changes), so a hit is always current and any change invalidates it.
     """
     version = team_skills_version(team)
-    cache_key = f"skills_marketplace_repo:{team.id}:{version}"
+    visible_ids = sorted(
+        str(skill_id) for skill_id in _marketplace_skills(team, readable_skills).values_list("id", flat=True)
+    )
+    # Callers with different access get different trees, so the key carries exactly which skills
+    # went in, and the tree is built from those ids so a grant landing in between cannot widen it.
+    visible_digest = hashlib.sha256(",".join(visible_ids).encode()).hexdigest()
+    cache_key = f"skills_marketplace_repo:{team.id}:{version}:{visible_digest}"
     cached = cache.get(cache_key)
     if cached is not None:
         return cached
 
-    tree = build_team_marketplace_tree(team, version=version)
+    tree = build_team_marketplace_tree(team, LLMSkill.objects.filter(id__in=visible_ids), version=version)
     repo = synthesize_repo(tree, author=_MARKETPLACE_AUTHOR, message=_MARKETPLACE_COMMIT_MESSAGE)
     if len(repo.packfile) <= _MAX_CACHEABLE_PACKFILE_BYTES:
         cache.set(cache_key, repo, timeout=_MARKETPLACE_REPO_CACHE_TTL_SECONDS)
     return repo
 
 
-def build_team_marketplace_tree(team: Team, version: str | None = None) -> FileTree:
-    """Synthesize the full plugin-marketplace file tree for a team's latest skills."""
+def _marketplace_skills(team: Team, readable_skills: QuerySet[LLMSkill]) -> QuerySet[LLMSkill]:
+    # Lean query: the marketplace only needs the latest live skills, not the version-history
+    # annotations / created_by join that get_latest_skills_queryset adds.
+    return readable_skills.filter(team=team, deleted=False, is_latest=True).order_by("name")
+
+
+def build_team_marketplace_tree(
+    team: Team, readable_skills: QuerySet[LLMSkill], version: str | None = None
+) -> FileTree:
+    """Synthesize the plugin-marketplace file tree for a team's latest skills out of `readable_skills`."""
     if version is None:
         version = team_skills_version(team)
 
-    # Lean query: the marketplace only needs the latest live skills, not the version-history
-    # annotations / created_by join that get_latest_skills_queryset adds.
-    skills = list(LLMSkill.objects.filter(team=team, deleted=False, is_latest=True).order_by("name"))
+    skills = list(_marketplace_skills(team, readable_skills))
 
     files_by_skill = _files_by_skill_id(skills)
 
