@@ -1,11 +1,10 @@
 import { DateTime } from 'luxon'
 
-import { createHogTransformerService } from '~/cdp/hog-transformations/hog-transformer.service'
-import { ClickhouseGroupRepository } from '~/common/groups/repositories/clickhouse-group-repository'
+import { defaultConfig } from '~/common/config/config'
 import { fetchDistinctIds } from '~/common/persons/repositories/test-helpers'
 import { parseJSON } from '~/common/utils/json-parse'
 import { UUIDT } from '~/common/utils/utils'
-import { IngestionConsumer } from '~/ingestion/ingestion-consumer'
+import { AnalyticsTestIngester } from '~/tests/helpers/analytics-test-ingester'
 import { Clickhouse } from '~/tests/helpers/clickhouse'
 import { waitForExpect } from '~/tests/helpers/expectations'
 import {
@@ -17,7 +16,7 @@ import {
     fetchIngestionWarnings,
     waitForKafkaMessages,
 } from '~/tests/helpers/ingestion-e2e'
-import { createTestIngestionOutputs, createTestMonitoringOutputs } from '~/tests/helpers/ingestion-outputs'
+import { PersonhogTestStack, startPersonhogTestStack } from '~/tests/helpers/personhog-stack'
 import { createUserTeamAndOrganization, fetchPostgresPersons, uniqueTestId } from '~/tests/helpers/sql'
 import { GroupTypeIndex, InternalPerson } from '~/types'
 
@@ -32,6 +31,20 @@ jest.mock('~/common/utils/token-bucket', () => {
 })
 
 jest.mock('~/common/utils/logger')
+
+jest.setTimeout(300_000)
+
+// One stack for the file: jest-circus starts every `test.concurrent` body, in both arms, before any hook finishes.
+let startedStack: Promise<PersonhogTestStack> | undefined
+const personhogStack = (): Promise<PersonhogTestStack> =>
+    (startedStack ??= startPersonhogTestStack({
+        personsDatabaseUrl: defaultConfig.PERSONS_DATABASE_URL,
+        kafkaHosts: defaultConfig.KAFKA_HOSTS,
+    }))
+
+afterAll(async () => {
+    await (await startedStack)?.stop()
+})
 
 // Two diagonal arms rather than a full cross: one with every optimization off
 // and one with them all on, keeping CI cost flat while both modes stay fully
@@ -59,36 +72,23 @@ describe.each([
         HOG_FUNCTIONS_PREFETCH_ENABLED: true,
     },
 ])('Event Pipeline E2E tests (fold+groupBatchCreates=$PERSON_MERGE_FOLD_ENABLED)', (pipelineConfig) => {
-    const testWithTeamIngester = createTestWithTeamIngester(pipelineConfig, (infra, kafkaProducer) => {
-        const outputs = createTestIngestionOutputs(kafkaProducer)
-        const ingester = new IngestionConsumer(infra.config, {
-            postgres: infra.postgres,
-            redisPool: infra.redisPool,
-            teamManager: infra.teamManager,
-            groupTypeManager: infra.groupTypeManager,
-            groupRepository: infra.groupRepository,
-            personRepository: infra.personRepository,
-            cookielessManager: infra.cookielessManager,
-            outputs,
-            clickhouseGroupRepository: new ClickhouseGroupRepository(outputs),
-            hogTransformer: createHogTransformerService(infra.config, {
-                geoipService: infra.geoipService,
-                postgres: infra.postgres,
-                pubSub: infra.pubSub,
-                encryptedFields: infra.encryptedFields,
-                integrationManager: infra.integrationManager,
-                monitoringOutputs: createTestMonitoringOutputs(kafkaProducer),
-                teamManager: infra.teamManager,
-            }),
+    const groupRepositorySpies = [
+        'fetchGroup',
+        'fetchGroupsByKeys',
+        'insertGroup',
+        'insertGroupsBatch',
+        'updateGroup',
+        'updateGroupsBatch',
+        'updateGroupOptimistically',
+    ] as const
+    const testWithTeamIngester = createTestWithTeamIngester(pipelineConfig, async (infra) => {
+        const stack = await personhogStack()
+        stack.assertRunning()
+        return new AnalyticsTestIngester({ ...infra.config, ...stack.config }, (ingester) => {
+            for (const method of groupRepositorySpies) {
+                jest.spyOn(ingester.groupRepository, method)
+            }
         })
-        jest.spyOn(infra.groupRepository, 'fetchGroup')
-        jest.spyOn(infra.groupRepository, 'fetchGroupsByKeys')
-        jest.spyOn(infra.groupRepository, 'insertGroup')
-        jest.spyOn(infra.groupRepository, 'insertGroupsBatch')
-        jest.spyOn(infra.groupRepository, 'updateGroup')
-        jest.spyOn(infra.groupRepository, 'updateGroupsBatch')
-        jest.spyOn(infra.groupRepository, 'updateGroupOptimistically')
-        return ingester
     })
     // Group creations land differently per arm: inline single-row inserts
     // (version 1 + a follow-up update) versus a single deferred batched insert
@@ -96,7 +96,6 @@ describe.each([
     const groupBatchCreates = pipelineConfig.GROUP_BATCH_WRITING_USE_BATCH_CREATES
     let clickhouse: Clickhouse
     beforeAll(async () => {
-        console.log('Creating Clickhouse client')
         clickhouse = Clickhouse.create()
         await ensureIngestionE2EInfraReady()
         process.env.SITE_URL = 'https://example.com'
@@ -187,14 +186,13 @@ describe.each([
                 expect(events[1].properties.$group_set).toEqual({ prop: 'value' })
             })
 
-            // 1 single-row fetch per event and 2 in the test checks — except
-            // with groups prefetch on, where the second batch's fetch happens
-            // through the chunk-level batched query instead.
+            // 1 single-row fetch per event — except with groups prefetch on, where the second
+            // batch's fetch happens through the chunk-level batched query instead.
             if (groupBatchCreates) {
-                expect(infra.groupRepository.fetchGroup).toHaveBeenCalledTimes(3)
-                expect(infra.groupRepository.fetchGroupsByKeys).toHaveBeenCalledTimes(1)
+                expect(ingester.groupRepository.fetchGroup).toHaveBeenCalledTimes(1)
+                expect(ingester.groupRepository.fetchGroupsByKeys).toHaveBeenCalledTimes(1)
             } else {
-                expect(infra.groupRepository.fetchGroup).toHaveBeenCalledTimes(4)
+                expect(ingester.groupRepository.fetchGroup).toHaveBeenCalledTimes(2)
             }
         }
     )
@@ -202,7 +200,7 @@ describe.each([
     testWithTeamIngester(
         'can handle high amount of $groupidentify in same batch',
         {},
-        async ({ ingester, infra, team, kafkaProducer, token }) => {
+        async ({ ingester, team, kafkaProducer, token }) => {
             const n = 150
             const distinctId = new UUIDT().toString()
             const events = []
@@ -226,17 +224,17 @@ describe.each([
                 expect(events.length).toEqual(n)
             })
 
-            expect(infra.groupRepository.fetchGroup).toHaveBeenCalledTimes(1)
-            expect(infra.groupRepository.updateGroup).toHaveBeenCalledTimes(0)
+            expect(ingester.groupRepository.fetchGroup).toHaveBeenCalledTimes(1)
+            expect(ingester.groupRepository.updateGroup).toHaveBeenCalledTimes(0)
             if (groupBatchCreates) {
                 // The whole storm folds into one batched insert carrying all
                 // accumulated properties — no follow-up update needed.
-                expect(infra.groupRepository.insertGroupsBatch).toHaveBeenCalledTimes(1)
-                expect(infra.groupRepository.insertGroup).toHaveBeenCalledTimes(0)
-                expect(infra.groupRepository.updateGroupOptimistically).toHaveBeenCalledTimes(0)
+                expect(ingester.groupRepository.insertGroupsBatch).toHaveBeenCalledTimes(1)
+                expect(ingester.groupRepository.insertGroup).toHaveBeenCalledTimes(0)
+                expect(ingester.groupRepository.updateGroupOptimistically).toHaveBeenCalledTimes(0)
             } else {
-                expect(infra.groupRepository.insertGroup).toHaveBeenCalledTimes(1)
-                expect(infra.groupRepository.updateGroupOptimistically).toHaveBeenCalledTimes(1)
+                expect(ingester.groupRepository.insertGroup).toHaveBeenCalledTimes(1)
+                expect(ingester.groupRepository.updateGroupOptimistically).toHaveBeenCalledTimes(1)
             }
         }
     )
@@ -281,15 +279,15 @@ describe.each([
                 expect(events[2].properties.$group_set).toEqual({ k2: 'v3', k4: 'v3' })
             })
 
-            expect(infra.groupRepository.fetchGroup).toHaveBeenCalledTimes(1)
-            expect(infra.groupRepository.updateGroup).toHaveBeenCalledTimes(0)
+            expect(ingester.groupRepository.fetchGroup).toHaveBeenCalledTimes(1)
+            expect(ingester.groupRepository.updateGroup).toHaveBeenCalledTimes(0)
             if (groupBatchCreates) {
-                expect(infra.groupRepository.insertGroupsBatch).toHaveBeenCalledTimes(1)
-                expect(infra.groupRepository.insertGroup).toHaveBeenCalledTimes(0)
-                expect(infra.groupRepository.updateGroupOptimistically).toHaveBeenCalledTimes(0)
+                expect(ingester.groupRepository.insertGroupsBatch).toHaveBeenCalledTimes(1)
+                expect(ingester.groupRepository.insertGroup).toHaveBeenCalledTimes(0)
+                expect(ingester.groupRepository.updateGroupOptimistically).toHaveBeenCalledTimes(0)
             } else {
-                expect(infra.groupRepository.insertGroup).toHaveBeenCalledTimes(1)
-                expect(infra.groupRepository.updateGroupOptimistically).toHaveBeenCalledTimes(1)
+                expect(ingester.groupRepository.insertGroup).toHaveBeenCalledTimes(1)
+                expect(ingester.groupRepository.updateGroupOptimistically).toHaveBeenCalledTimes(1)
             }
 
             await waitForExpect(async () => {
@@ -363,10 +361,10 @@ describe.each([
 
             // Creations from different lanes aggregate into one statement.
             if (groupBatchCreates) {
-                expect(infra.groupRepository.insertGroupsBatch).toHaveBeenCalledTimes(1)
-                expect(infra.groupRepository.insertGroup).toHaveBeenCalledTimes(0)
+                expect(ingester.groupRepository.insertGroupsBatch).toHaveBeenCalledTimes(1)
+                expect(ingester.groupRepository.insertGroup).toHaveBeenCalledTimes(0)
             } else {
-                expect(infra.groupRepository.insertGroup).toHaveBeenCalledTimes(n)
+                expect(ingester.groupRepository.insertGroup).toHaveBeenCalledTimes(n)
             }
 
             await waitForExpect(async () => {
@@ -412,15 +410,13 @@ describe.each([
 
             await waitForKafkaMessages(kafkaProducer)
 
-            // Call-count assertions come before the Postgres checks below,
-            // which go through the same spied repository.
             if (groupBatchCreates) {
-                expect(infra.groupRepository.insertGroupsBatch).toHaveBeenCalledTimes(1)
-                expect(infra.groupRepository.insertGroup).toHaveBeenCalledTimes(0)
+                expect(ingester.groupRepository.insertGroupsBatch).toHaveBeenCalledTimes(1)
+                expect(ingester.groupRepository.insertGroup).toHaveBeenCalledTimes(0)
             } else {
-                expect(infra.groupRepository.insertGroup).toHaveBeenCalledTimes(n)
+                expect(ingester.groupRepository.insertGroup).toHaveBeenCalledTimes(n)
             }
-            expect(infra.groupRepository.updateGroupOptimistically).toHaveBeenCalledTimes(0)
+            expect(ingester.groupRepository.updateGroupOptimistically).toHaveBeenCalledTimes(0)
 
             for (let i = 0; i < n; i++) {
                 const group = await infra.groupRepository.fetchGroup(team.id, 0, `group-${i}`)
@@ -479,13 +475,13 @@ describe.each([
             await waitForKafkaMessages(kafkaProducer)
 
             // Measure only the mixed batch, not the setup writes.
-            jest.mocked(infra.groupRepository.fetchGroup).mockClear()
-            jest.mocked(infra.groupRepository.fetchGroupsByKeys).mockClear()
-            jest.mocked(infra.groupRepository.insertGroup).mockClear()
-            jest.mocked(infra.groupRepository.insertGroupsBatch).mockClear()
-            jest.mocked(infra.groupRepository.updateGroup).mockClear()
-            jest.mocked(infra.groupRepository.updateGroupsBatch).mockClear()
-            jest.mocked(infra.groupRepository.updateGroupOptimistically).mockClear()
+            jest.mocked(ingester.groupRepository.fetchGroup).mockClear()
+            jest.mocked(ingester.groupRepository.fetchGroupsByKeys).mockClear()
+            jest.mocked(ingester.groupRepository.insertGroup).mockClear()
+            jest.mocked(ingester.groupRepository.insertGroupsBatch).mockClear()
+            jest.mocked(ingester.groupRepository.updateGroup).mockClear()
+            jest.mocked(ingester.groupRepository.updateGroupsBatch).mockClear()
+            jest.mocked(ingester.groupRepository.updateGroupOptimistically).mockClear()
 
             // Same-group traffic stays within one lane (cross-lane writes to
             // one group have no ordering guarantee); lanes touch disjoint
@@ -536,26 +532,25 @@ describe.each([
             await ingester.handleKafkaBatch(createKafkaMessages(events, token))
             await waitForKafkaMessages(kafkaProducer)
 
-            // 8 events over 5 groups. Call-count assertions come before the
-            // Postgres checks below, which go through the spied repository.
-            expect(infra.groupRepository.updateGroup).toHaveBeenCalledTimes(0)
+            // 8 events over 5 groups.
+            expect(ingester.groupRepository.updateGroup).toHaveBeenCalledTimes(0)
             if (groupBatchCreates) {
                 // Fully batched: one read, one insert for both new groups,
                 // one update statement for all three dirty groups.
-                expect(infra.groupRepository.fetchGroupsByKeys).toHaveBeenCalledTimes(1)
-                expect(infra.groupRepository.fetchGroup).toHaveBeenCalledTimes(0)
-                expect(infra.groupRepository.insertGroupsBatch).toHaveBeenCalledTimes(1)
-                expect(infra.groupRepository.insertGroup).toHaveBeenCalledTimes(0)
-                expect(infra.groupRepository.updateGroupsBatch).toHaveBeenCalledTimes(1)
-                expect(infra.groupRepository.updateGroupOptimistically).toHaveBeenCalledTimes(0)
+                expect(ingester.groupRepository.fetchGroupsByKeys).toHaveBeenCalledTimes(1)
+                expect(ingester.groupRepository.fetchGroup).toHaveBeenCalledTimes(0)
+                expect(ingester.groupRepository.insertGroupsBatch).toHaveBeenCalledTimes(1)
+                expect(ingester.groupRepository.insertGroup).toHaveBeenCalledTimes(0)
+                expect(ingester.groupRepository.updateGroupsBatch).toHaveBeenCalledTimes(1)
+                expect(ingester.groupRepository.updateGroupOptimistically).toHaveBeenCalledTimes(0)
             } else {
                 // One fetch per group, one insert per new group, one CAS per
                 // dirty group (the twice-written new group needs a follow-up).
-                expect(infra.groupRepository.fetchGroup).toHaveBeenCalledTimes(5)
-                expect(infra.groupRepository.insertGroupsBatch).toHaveBeenCalledTimes(0)
-                expect(infra.groupRepository.insertGroup).toHaveBeenCalledTimes(2)
-                expect(infra.groupRepository.updateGroupsBatch).toHaveBeenCalledTimes(0)
-                expect(infra.groupRepository.updateGroupOptimistically).toHaveBeenCalledTimes(4)
+                expect(ingester.groupRepository.fetchGroup).toHaveBeenCalledTimes(5)
+                expect(ingester.groupRepository.insertGroupsBatch).toHaveBeenCalledTimes(0)
+                expect(ingester.groupRepository.insertGroup).toHaveBeenCalledTimes(2)
+                expect(ingester.groupRepository.updateGroupsBatch).toHaveBeenCalledTimes(0)
+                expect(ingester.groupRepository.updateGroupOptimistically).toHaveBeenCalledTimes(4)
             }
 
             const expectedGroups = [
@@ -706,22 +701,24 @@ describe.each([
                 expect(new Set(identifies.map((event) => event.person_id)).size).toBe(1)
             })
 
-            const persons = await fetchPostgresPersons(infra.postgres, team.id)
-            expect(persons).toHaveLength(1)
-            const person = persons[0]
-            expect(person.is_identified).toBe(true)
-            expect(person.properties).toEqual(
-                expect.objectContaining({
-                    anon_prop_0: 0,
-                    anon_prop_1: 1,
-                    anon_prop_2: 2,
-                    identify_prop_0: 0,
-                    identify_prop_1: 1,
-                    identify_prop_2: 2,
-                })
-            )
-            const distinctIds = (await fetchDistinctIds(infra.postgres, person)).map((pdi) => pdi.distinct_id)
-            expect(distinctIds.sort()).toEqual([...anonIds, userId].sort())
+            await waitForExpect(async () => {
+                const persons = await fetchPostgresPersons(infra.postgres, team.id)
+                expect(persons).toHaveLength(1)
+                const person = persons[0]
+                expect(person.is_identified).toBe(true)
+                expect(person.properties).toEqual(
+                    expect.objectContaining({
+                        anon_prop_0: 0,
+                        anon_prop_1: 1,
+                        anon_prop_2: 2,
+                        identify_prop_0: 0,
+                        identify_prop_1: 1,
+                        identify_prop_2: 2,
+                    })
+                )
+                const distinctIds = (await fetchDistinctIds(infra.postgres, person)).map((pdi) => pdi.distinct_id)
+                expect(distinctIds.sort()).toEqual([...anonIds, userId].sort())
+            })
         }
     )
 
@@ -816,12 +813,14 @@ describe.each([
                 expect.objectContaining({ from_a: true, from_b: true, i1: true, i2: true })
             )
 
-            const persons = await fetchPostgresPersons(infra.postgres, team.id)
-            expect(persons).toHaveLength(1)
-            expect(persons[0].is_identified).toBe(true)
-            expect(persons[0].properties).toEqual(
-                expect.objectContaining({ from_a: true, from_b: true, i1: true, i2: true })
-            )
+            await waitForExpect(async () => {
+                const persons = await fetchPostgresPersons(infra.postgres, team.id)
+                expect(persons).toHaveLength(1)
+                expect(persons[0].is_identified).toBe(true)
+                expect(persons[0].properties).toEqual(
+                    expect.objectContaining({ from_a: true, from_b: true, i1: true, i2: true })
+                )
+            })
         }
     )
 
@@ -3381,7 +3380,7 @@ describe.each([
                     [
                         new EventBuilder(team, anonymousId)
                             .withEvent('$identify')
-                            .withProperties({ $anon_distinct_id: anonymousId })
+                            .withProperties({ $anon_distinct_id: anonymousId, $set: { marker: 1 } })
                             .build(),
                     ],
                     token
@@ -3392,6 +3391,8 @@ describe.each([
             await waitForExpect(async () => {
                 const persons = await fetchPostgresPersons(infra.postgres, team.id)
                 expect(persons.length).toBe(1)
+                // The marker shows this row carries the identify event's writes.
+                expect(persons[0].properties).toMatchObject({ marker: 1 })
 
                 const distinctIds = await fetchDistinctIds(infra.postgres, persons[0])
                 expect(distinctIds.map((d) => d.distinct_id)).toEqual([anonymousId])
@@ -3655,14 +3656,19 @@ describe.each([
                     .withProperties({ $anon_distinct_id: p2DistinctId })
                     .build(),
                 new EventBuilder(team, p2NewDistinctId).withEvent('event 4').build(),
+            ]
+            await ingester.handleKafkaBatch(createKafkaMessages(events, token))
+
+            // Its own batch: within one batch, events for different distinct ids are processed
+            // concurrently, so this merge could run before the second user is identified.
+            const aliasBack = [
                 // Try to alias back to initialDistinctId (should fail — both already identified)
                 new EventBuilder(team, initialDistinctId)
                     .withEvent('$identify')
                     .withProperties({ $anon_distinct_id: p2NewDistinctId })
                     .build(),
             ]
-
-            await ingester.handleKafkaBatch(createKafkaMessages(events, token))
+            await ingester.handleKafkaBatch(createKafkaMessages(aliasBack, token))
             await waitForKafkaMessages(kafkaProducer)
 
             await waitForExpect(async () => {

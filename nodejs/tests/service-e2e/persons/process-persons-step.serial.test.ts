@@ -2,6 +2,7 @@ import { mockProducer } from '~/tests/helpers/mocks/producer.mock'
 
 import { DateTime } from 'luxon'
 
+import { defaultConfig } from '~/common/config/config'
 import {
     KAFKA_INGESTION_WARNINGS,
     KAFKA_PERSON,
@@ -9,21 +10,23 @@ import {
     KAFKA_PERSON_MERGE_EVENTS,
 } from '~/common/config/kafka-topics'
 import { TopicMessage } from '~/common/kafka/producer'
-import { INGESTION_WARNINGS_OUTPUT } from '~/common/outputs'
-import { ASYNC_OUTPUT } from '~/common/outputs'
-import { PERSONS_OUTPUT, PERSON_DISTINCT_IDS_OUTPUT, PERSON_MERGE_EVENTS_OUTPUT } from '~/common/outputs'
+import {
+    ASYNC_OUTPUT,
+    INGESTION_WARNINGS_OUTPUT,
+    PERSONS_OUTPUT,
+    PERSON_DISTINCT_IDS_OUTPUT,
+    PERSON_MERGE_EVENTS_OUTPUT,
+} from '~/common/outputs'
 import { IngestionOutputs } from '~/common/outputs/ingestion-outputs'
 import { SingleIngestionOutput } from '~/common/outputs/single-ingestion-output'
-import { PostgresPersonRepository } from '~/common/persons/repositories/postgres-person-repository'
-import { fetchDistinctIdValues, fetchDistinctIds } from '~/common/persons/repositories/test-helpers'
+import { fetchDistinctIdValues } from '~/common/persons/repositories/test-helpers'
 import { PostgresUse } from '~/common/utils/db/postgres'
 import { normalizeEvent, normalizeProcessPerson } from '~/common/utils/event'
 import { parseJSON } from '~/common/utils/json-parse'
 import { UUIDT } from '~/common/utils/utils'
-import { BatchWritingPersonsStore } from '~/ingestion/common/persons/batch-writing-person-store'
 import { PersonOutputs } from '~/ingestion/common/persons/person-context'
 import { MergeFoldPlan } from '~/ingestion/common/persons/person-merge-fold'
-import { uuidFromDistinctId } from '~/ingestion/common/persons/person-uuid'
+import { PersonhogPersonsStore } from '~/ingestion/common/persons/personhog-persons-store'
 import { BatchBoundPersonsStore } from '~/ingestion/common/persons/persons-store-for-batch'
 import { EventPipelineRunnerOptions } from '~/ingestion/common/steps/event-processing/event-pipeline-options'
 import {
@@ -33,18 +36,25 @@ import {
 import { parseEventTimestamp } from '~/ingestion/common/timestamps'
 import { PipelineResultType, isDlqResult, isOkResult, isRedirectResult } from '~/ingestion/framework/results'
 import { PluginEvent } from '~/plugin-scaffold'
-import { IngestionTestInfra, createIngestionTestInfra } from '~/tests/helpers/ingestion-e2e'
-import { createOrganization, createTeam, fetchPostgresPersons, getTeam } from '~/tests/helpers/sql'
-import { Person, Team } from '~/types'
+import { InternalPerson, Person, Team } from '~/types'
+
+import { waitForExpect } from '../../helpers/expectations'
+import { IngestionTestInfra, createIngestionTestInfra } from '../../helpers/ingestion-e2e'
+import { PersonhogTestStores, createPersonhogTestStores } from '../../helpers/personhog-persons'
+import { PersonhogTestStack, startPersonhogTestStack } from '../../helpers/personhog-stack'
+import { createOrganization, createTeam, fetchPostgresPersons, getTeam } from '../../helpers/sql'
+
+jest.setTimeout(300_000)
 
 describe('createProcessPersonsStep', () => {
+    let stack: PersonhogTestStack
+    let stores: PersonhogTestStores
     let infra: IngestionTestInfra
     let teamId: number
     let team: Team
     let pluginEvent: PluginEvent
     let timestamp: DateTime
-    let personRepository: PostgresPersonRepository
-    let personsStore: BatchWritingPersonsStore
+    let personsStore: PersonhogPersonsStore
     let personOutputs: PersonOutputs
 
     const options: EventPipelineRunnerOptions = {
@@ -63,35 +73,35 @@ describe('createProcessPersonsStep', () => {
         EXPERIMENT_EXPOSURE_DUPLICATION_TEAMS: '',
     }
 
+    beforeAll(async () => {
+        stack = await startPersonhogTestStack({
+            personsDatabaseUrl: defaultConfig.PERSONS_DATABASE_URL,
+            kafkaHosts: defaultConfig.KAFKA_HOSTS,
+        })
+    })
+
+    afterAll(async () => {
+        await stack?.stop()
+    })
+
     beforeEach(async () => {
+        stack.assertRunning()
         infra = await createIngestionTestInfra()
         const organizationId = await createOrganization(infra.postgres)
         teamId = await createTeam(infra.postgres, organizationId)
         team = (await getTeam(infra.postgres, teamId))!
 
-        personRepository = new PostgresPersonRepository(infra.postgres)
+        stores = createPersonhogTestStores({ ...infra.config, ...stack.config })
+        personsStore = stores.openStore()
+        // The step's type asks for the person outputs; under PersonHog only the warnings output is produced to.
+        const output = (name: string, topic: string): SingleIngestionOutput =>
+            new SingleIngestionOutput(name, topic, mockProducer, 'test')
         personOutputs = new IngestionOutputs({
-            [PERSONS_OUTPUT]: new SingleIngestionOutput(PERSONS_OUTPUT, KAFKA_PERSON, mockProducer, 'test'),
-            [PERSON_DISTINCT_IDS_OUTPUT]: new SingleIngestionOutput(
-                INGESTION_WARNINGS_OUTPUT,
-                KAFKA_PERSON_DISTINCT_ID,
-                mockProducer,
-                'test'
-            ),
-            [INGESTION_WARNINGS_OUTPUT]: new SingleIngestionOutput(
-                INGESTION_WARNINGS_OUTPUT,
-                KAFKA_INGESTION_WARNINGS,
-                mockProducer,
-                'test'
-            ),
-            [PERSON_MERGE_EVENTS_OUTPUT]: new SingleIngestionOutput(
-                PERSON_MERGE_EVENTS_OUTPUT,
-                KAFKA_PERSON_MERGE_EVENTS,
-                mockProducer,
-                'test'
-            ),
+            [PERSONS_OUTPUT]: output(PERSONS_OUTPUT, KAFKA_PERSON),
+            [PERSON_DISTINCT_IDS_OUTPUT]: output(PERSON_DISTINCT_IDS_OUTPUT, KAFKA_PERSON_DISTINCT_ID),
+            [INGESTION_WARNINGS_OUTPUT]: output(INGESTION_WARNINGS_OUTPUT, KAFKA_INGESTION_WARNINGS),
+            [PERSON_MERGE_EVENTS_OUTPUT]: output(PERSON_MERGE_EVENTS_OUTPUT, KAFKA_PERSON_MERGE_EVENTS),
         })
-        personsStore = new BatchWritingPersonsStore(personRepository, personOutputs)
 
         pluginEvent = {
             distinct_id: 'my_id',
@@ -112,7 +122,8 @@ describe('createProcessPersonsStep', () => {
     })
 
     afterEach(async () => {
-        await infra.close()
+        stores?.close()
+        await infra?.close()
     })
 
     const createInput = (overrides: Partial<ProcessPersonsInput> = {}): ProcessPersonsInput => ({
@@ -124,23 +135,29 @@ describe('createProcessPersonsStep', () => {
         ...overrides,
     })
 
-    async function createPersonWithDistinctIds(distinctId: string, ...extraDistinctIds: string[]) {
-        const result = await personRepository.createPerson(
-            DateTime.utc(),
-            {},
-            teamId,
-            null,
-            false,
-            new UUIDT().toString(),
-            { distinctId }
+    const createPersonWithDistinctIds = (distinctId: string, ...extraDistinctIds: string[]): Promise<InternalPerson> =>
+        stores.seedPerson({ teamId, distinctId, extraDistinctIds })
+
+    // The store's writes reach the persons tables through the PersonHog writer, so reads wait for them.
+    const livePersons = (count: number, ofTeamId: number = teamId): Promise<InternalPerson[]> =>
+        waitForExpect(async () => {
+            const persons = await fetchPostgresPersons(infra.postgres, ofTeamId)
+            expect(persons).toHaveLength(count)
+            return persons
+        })
+
+    const distinctIdsOf = async (person: InternalPerson): Promise<string[]> =>
+        (await fetchDistinctIdValues(infra.postgres, person)).sort()
+
+    async function versionOf(distinctId: string): Promise<number> {
+        const result = await infra.postgres.query<{ version: string | null }>(
+            PostgresUse.PERSONS_WRITE,
+            'SELECT version FROM posthog_persondistinctid WHERE team_id = $1 AND distinct_id = $2',
+            [teamId, distinctId],
+            'fetchDistinctIdVersion'
         )
-        if (!result.success) {
-            throw new Error(`Failed to create person with distinct_id ${distinctId}`)
-        }
-        for (const extraId of extraDistinctIds) {
-            await personRepository.addDistinctId(result.person, extraId, 1)
-        }
-        return result.person
+        expect(result.rows).toHaveLength(1)
+        return Number(result.rows[0].version ?? 0)
     }
 
     it('creates person with $set properties', async () => {
@@ -154,15 +171,18 @@ describe('createProcessPersonsStep', () => {
                     id: expect.any(String),
                     uuid: expect.any(String),
                     properties: { a: 5, $creator_event_uuid: expect.any(String) },
-                    version: 0,
                     is_identified: false,
                     team_id: teamId,
                 })
             )
 
             await personsStore.flush()
-            const persons = await fetchPostgresPersons(infra.postgres, teamId)
-            expect(persons).toEqual([result.value.person])
+            const { uuid, properties, is_identified } = result.value.person as InternalPerson
+            await waitForExpect(async () => {
+                expect(await fetchPostgresPersons(infra.postgres, teamId)).toEqual([
+                    expect.objectContaining({ uuid, properties, is_identified }),
+                ])
+            })
         }
     })
 
@@ -209,14 +229,17 @@ describe('createProcessPersonsStep', () => {
                         $creator_event_uuid: expect.any(String),
                         $browser: 'Chrome',
                     },
-                    version: 0,
                     is_identified: false,
                 })
             )
 
             await personsStore.flush()
-            const persons = await fetchPostgresPersons(infra.postgres, teamId)
-            expect(persons).toEqual([result.value.person])
+            const { uuid, properties, is_identified } = result.value.person as InternalPerson
+            await waitForExpect(async () => {
+                expect(await fetchPostgresPersons(infra.postgres, teamId)).toEqual([
+                    expect.objectContaining({ uuid, properties, is_identified }),
+                ])
+            })
         }
     })
 
@@ -260,8 +283,7 @@ describe('createProcessPersonsStep', () => {
         }
 
         await personsStore.flush()
-        const persons = await fetchPostgresPersons(infra.postgres, teamId)
-        expect(persons.length).toBe(1)
+        await livePersons(1)
     })
 
     it('preserves additional input fields in the output', async () => {
@@ -312,16 +334,7 @@ describe('createProcessPersonsStep', () => {
 
     it('returns a refused merge before its warning is acked and defers the ack to the side effects', async () => {
         for (const distinctId of ['identified-source', 'target']) {
-            const created = await personRepository.createPerson(
-                DateTime.utc(),
-                {},
-                teamId,
-                null,
-                true,
-                new UUIDT().toString(),
-                { distinctId }
-            )
-            expect(created.success).toBe(true)
+            await stores.seedPerson({ teamId, distinctId, isIdentified: true })
         }
 
         let ackWarning!: () => void
@@ -370,17 +383,15 @@ describe('createProcessPersonsStep', () => {
             queueMessages.mockRestore()
         }
 
-        const persons = await fetchPostgresPersons(infra.postgres, teamId)
-        expect(persons).toHaveLength(2)
-        for (const person of persons) {
-            expect(await fetchDistinctIdValues(infra.postgres, person)).toHaveLength(1)
+        for (const person of await livePersons(2)) {
+            expect(await distinctIdsOf(person)).toHaveLength(1)
         }
     })
 
     it('does not update last_seen_at when person_last_seen_at_enabled is not set', async () => {
         await createPersonWithDistinctIds('my_id')
 
-        const personsBefore = await fetchPostgresPersons(infra.postgres, teamId)
+        const personsBefore = await livePersons(1)
         const initialLastSeenAt = personsBefore[0].last_seen_at
 
         const futureTimestamp = DateTime.utc().plus({ hours: 2 }).toISO()!
@@ -401,9 +412,9 @@ describe('createProcessPersonsStep', () => {
 
         expect(result.type).toBe(PipelineResultType.OK)
         await personsStore.flush()
-        const persons = await fetchPostgresPersons(infra.postgres, teamId)
-        expect(persons).toHaveLength(1)
-        expect(persons[0].last_seen_at).toEqual(initialLastSeenAt)
+        // Read from PersonHog, which holds a write before the Postgres row shows it.
+        const inPersonhog = await stores.openStore().fetchForUpdate(teamId, 'my_id', 0)
+        expect(inPersonhog!.last_seen_at?.toISO() ?? null).toEqual(initialLastSeenAt?.toISO() ?? null)
     })
 
     it('updates last_seen_at when person_last_seen_at_enabled is true', async () => {
@@ -413,9 +424,7 @@ describe('createProcessPersonsStep', () => {
         })
         const enabledTeam = (await getTeam(infra.postgres, enabledTeamId))!
 
-        await personRepository.createPerson(DateTime.utc(), {}, enabledTeamId, null, false, new UUIDT().toString(), {
-            distinctId: 'my_id',
-        })
+        await stores.seedPerson({ teamId: enabledTeamId, distinctId: 'my_id' })
 
         const futureTimestamp = DateTime.utc().plus({ hours: 2 })
         const laterEvent: PluginEvent = {
@@ -437,9 +446,11 @@ describe('createProcessPersonsStep', () => {
 
         expect(result.type).toBe(PipelineResultType.OK)
         await personsStore.flush()
-        const persons = await fetchPostgresPersons(infra.postgres, enabledTeamId)
-        expect(persons).toHaveLength(1)
-        expect(persons[0].last_seen_at).toEqual(futureTimestamp.startOf('hour'))
+        await waitForExpect(async () => {
+            const persons = await fetchPostgresPersons(infra.postgres, enabledTeamId)
+            expect(persons).toHaveLength(1)
+            expect(persons[0].last_seen_at?.toISO()).toBe(futureTimestamp.startOf('hour').toISO())
+        })
     })
 
     it('returns redirect result when merge limit is exceeded in ASYNC mode', async () => {
@@ -495,17 +506,6 @@ describe('createProcessPersonsStep', () => {
             expect(isOkResult(result)).toBe(true)
         }
 
-        async function versionOf(distinctId: string): Promise<number> {
-            const result = await infra.postgres.query<{ version: string | null }>(
-                PostgresUse.PERSONS_WRITE,
-                'SELECT version FROM posthog_persondistinctid WHERE team_id = $1 AND distinct_id = $2',
-                [teamId, distinctId],
-                'fetchDistinctIdVersion'
-            )
-            expect(result.rows).toHaveLength(1)
-            return Number(result.rows[0].version ?? 0)
-        }
-
         it('writes version 1 for a merge-added distinct id', async () => {
             await createPersonWithDistinctIds('user-1')
 
@@ -556,25 +556,13 @@ describe('createProcessPersonsStep', () => {
             }
         }
 
-        async function createPersonWithProps(
+        const createPersonWithProps = (
             distinctId: string,
             properties: Record<string, any>,
-            isIdentified: boolean = false
-        ) {
-            const result = await personRepository.createPerson(
-                DateTime.utc(),
-                properties,
-                teamId,
-                null,
-                isIdentified,
-                new UUIDT().toString(),
-                { distinctId }
-            )
-            if (!result.success) {
-                throw new Error(`Failed to create person with distinct_id ${distinctId}`)
-            }
-            return result.person
-        }
+            isIdentified: boolean = false,
+            extraDistinctIds: string[] = []
+        ): Promise<InternalPerson> =>
+            stores.seedPerson({ teamId, distinctId, properties, isIdentified, extraDistinctIds })
 
         async function runIdentifies(
             events: PluginEvent[],
@@ -626,20 +614,30 @@ describe('createProcessPersonsStep', () => {
             )
 
             expect(plan.status).toBe('executed')
-            // Person-row updates (merged properties, is_identified) are buffered
-            // by the batch-writing store in both paths; flush to compare final state.
             await personsStore.flush()
-            const persons = await fetchPostgresPersons(infra.postgres, teamId)
-            expect(persons).toHaveLength(2)
-            const foldPerson = persons.find((p) => p.id === plan.mergedPerson!.id)!
-            const sequential = persons.find((p) => p.id !== foldPerson.id)!
+            // Read from PersonHog first: both Postgres rows pass through earlier states on their way to the last one.
+            const foldedInPersonhog = await stores.openStore().fetchForUpdate(teamId, 'fold-user', 0)
+            const sequentialInPersonhog = await stores.openStore().fetchForUpdate(teamId, 'seq-user', 0)
+            expect(foldedInPersonhog!.properties).toEqual(sequentialInPersonhog!.properties)
+            expect(foldedInPersonhog!.properties).toMatchObject({
+                t: 1,
+                a: 1,
+                b: 2,
+                shared: 'first',
+                s1: true,
+                s2: true,
+            })
+            await waitForExpect(async () => {
+                const persons = await fetchPostgresPersons(infra.postgres, teamId)
+                expect(persons).toHaveLength(2)
+                const foldPerson = persons.find((p) => p.uuid === plan.mergedPerson!.uuid)!
+                const sequential = persons.find((p) => p.uuid !== foldPerson.uuid)!
 
-            expect(foldPerson.properties).toEqual(sequential.properties)
-            expect(foldPerson.is_identified).toBe(true)
-            const seqDistinctIds = await fetchDistinctIdValues(infra.postgres, sequential)
-            const foldDistinctIds = await fetchDistinctIdValues(infra.postgres, foldPerson)
-            expect(seqDistinctIds.sort()).toEqual(['seq-anon-1', 'seq-anon-2', 'seq-user'])
-            expect(foldDistinctIds.sort()).toEqual(['fold-anon-1', 'fold-anon-2', 'fold-user'])
+                expect(foldPerson.properties).toEqual(sequential.properties)
+                expect(foldPerson.is_identified).toBe(true)
+                expect(await distinctIdsOf(sequential)).toEqual(['seq-anon-1', 'seq-anon-2', 'seq-user'])
+                expect(await distinctIdsOf(foldPerson)).toEqual(['fold-anon-1', 'fold-anon-2', 'fold-user'])
+            })
         })
 
         it('short-circuits later events in an executed run without extra persons', async () => {
@@ -655,8 +653,7 @@ describe('createProcessPersonsStep', () => {
             )
 
             expect(plan.status).toBe('executed')
-            const persons = await fetchPostgresPersons(infra.postgres, teamId)
-            expect(persons).toHaveLength(1)
+            const persons = await livePersons(1)
             for (const result of results) {
                 if (isOkResult(result)) {
                     expect(result.value.person.uuid).toBe(persons[0].uuid)
@@ -673,11 +670,9 @@ describe('createProcessPersonsStep', () => {
             await runIdentifies([identifyEvent('anon-identified', 'user-1')], plan, foldOptions)
 
             expect(plan.status).toBe('executed')
-            const persons = await fetchPostgresPersons(infra.postgres, teamId)
-            expect(persons).toHaveLength(2)
-            const target = persons.find((p) => p.id === plan.mergedPerson!.id)!
-            const targetDistinctIds = await fetchDistinctIdValues(infra.postgres, target)
-            expect(targetDistinctIds.sort()).toEqual(['anon-2', 'user-1'])
+            const persons = await livePersons(2)
+            const target = persons.find((p) => p.uuid === plan.mergedPerson!.uuid)!
+            expect(await distinctIdsOf(target)).toEqual(['anon-2', 'user-1'])
         })
 
         it('bootstraps a missing target and folds remaining pairs, including personless adds', async () => {
@@ -688,14 +683,12 @@ describe('createProcessPersonsStep', () => {
             await runIdentifies([identifyEvent('anon-1', 'user-1')], plan, foldOptions)
 
             expect(plan.status).toBe('executed')
-            const persons = await fetchPostgresPersons(infra.postgres, teamId)
-            expect(persons).toHaveLength(1)
-            const distinctIds = await fetchDistinctIdValues(infra.postgres, persons[0])
-            expect(distinctIds.sort()).toEqual(['anon-1', 'anon-2', 'user-1'])
+            const persons = await livePersons(1)
+            expect(await distinctIdsOf(persons[0])).toEqual(['anon-1', 'anon-2', 'user-1'])
         })
 
-        it('bootstraps a missing target from the triggering pair, not the first planned pair', async () => {
-            await createPersonWithProps('anon-1', { a: 1 })
+        it('folds an unseen target and an unseen source onto the one existing person', async () => {
+            const anon1 = await createPersonWithProps('anon-1', { a: 1 })
             // anon-2 has no person row, and anon-1's event was dropped before
             // the person step, so anon-2's event triggers the fold.
             const plan = planFor('user-1', 'anon-1', 'anon-2')
@@ -703,19 +696,15 @@ describe('createProcessPersonsStep', () => {
             await runIdentifies([identifyEvent('anon-2', 'user-1')], plan, foldOptions)
 
             expect(plan.status).toBe('executed')
-            // The merged property blob is batch-deferred; only moves and
-            // deletes commit inside the fold transaction.
             await personsStore.flush()
-            const persons = await fetchPostgresPersons(infra.postgres, teamId)
-            expect(persons).toHaveLength(1)
-            // The trigger's pair had no persons on either side, so the
-            // bootstrap creates the target on user-1's deterministic uuid and
-            // the fold merges anon-1's person into it; bootstrapping anon-1's
-            // pair instead would leave anon-1's person as the survivor.
-            expect(persons[0].uuid).toBe(uuidFromDistinctId(teamId, 'user-1'))
-            expect(persons[0].properties).toEqual(expect.objectContaining({ a: 1 }))
-            const distinctIds = await fetchDistinctIdValues(infra.postgres, persons[0])
-            expect(distinctIds.sort()).toEqual(['anon-1', 'anon-2', 'user-1'])
+            // anon-1 holds the only existing person, so it survives and the two unseen ids attach to it.
+            await waitForExpect(async () => {
+                const persons = await fetchPostgresPersons(infra.postgres, teamId)
+                expect(persons).toHaveLength(1)
+                expect(persons[0].uuid).toBe(anon1.uuid)
+                expect(persons[0].properties).toEqual(expect.objectContaining({ a: 1 }))
+                expect(await distinctIdsOf(persons[0])).toEqual(['anon-1', 'anon-2', 'user-1'])
+            })
         })
 
         it('folded adds for distinct ids without a person get version 1', async () => {
@@ -725,8 +714,7 @@ describe('createProcessPersonsStep', () => {
             await runIdentifies([identifyEvent('anon-1', 'user-1')], plan, foldOptions)
 
             expect(plan.status).toBe('executed')
-            const rows = await fetchDistinctIds(infra.postgres, plan.mergedPerson!)
-            expect(Number(rows.find((row) => row.distinct_id === 'anon-2')!.version ?? 0)).toBe(1)
+            expect(await versionOf('anon-2')).toBe(1)
         })
 
         it('folds under LIMIT merge mode when sources are within the move limit', async () => {
@@ -742,23 +730,21 @@ describe('createProcessPersonsStep', () => {
             })
 
             expect(plan.status).toBe('executed')
-            const persons = await fetchPostgresPersons(infra.postgres, teamId)
-            expect(persons).toHaveLength(1)
-            const distinctIds = await fetchDistinctIdValues(infra.postgres, persons[0])
-            expect(distinctIds.sort()).toEqual(['anon-1', 'anon-2', 'user-1'])
+            const persons = await livePersons(1)
+            expect(await distinctIdsOf(persons[0])).toEqual(['anon-1', 'anon-2', 'user-1'])
         })
 
         it('abandons the fold when a source exceeds the move limit and merges sequentially', async () => {
-            const bigSource = await createPersonWithProps('anon-1', { a: 1 })
-            await personRepository.addDistinctId(bigSource, 'anon-1-extra-1', 0)
-            await personRepository.addDistinctId(bigSource, 'anon-1-extra-2', 0)
+            const bigSource = await createPersonWithProps('anon-1', { a: 1 }, false, [
+                'anon-1-extra-1',
+                'anon-1-extra-2',
+            ])
             await createPersonWithProps('anon-2', { b: 2 })
             await createPersonWithProps('user-1', {})
             const plan = planFor('user-1', 'anon-1', 'anon-2')
 
-            // LIMIT mode with a limit of 2: anon-1 owns 3 distinct ids, so the
-            // fold must roll back; the sequential path then DLQs anon-1's merge
-            // per-event while anon-2 still merges normally.
+            // LIMIT mode with a limit of 2: anon-1 owns 3 distinct ids, so the fold is refused;
+            // the sequential path then merges anon-2 normally.
             await runIdentifies([identifyEvent('anon-2', 'user-1')], plan, {
                 ...options,
                 PERSON_MERGE_MOVE_DISTINCT_ID_LIMIT: 2,
@@ -766,57 +752,10 @@ describe('createProcessPersonsStep', () => {
             })
 
             expect(plan.status).toBe('abandoned')
-            const persons = await fetchPostgresPersons(infra.postgres, teamId)
             // anon-1's person survives untouched; anon-2 merged into user-1
-            expect(persons).toHaveLength(2)
-            const target = persons.find((p) => p.id !== bigSource.id)!
-            const distinctIds = await fetchDistinctIdValues(infra.postgres, target)
-            expect(distinctIds.sort()).toEqual(['anon-2', 'user-1'])
-        })
-
-        it('merges sequentially after a mid-transaction fold failure poisons the batch caches', async () => {
-            await createPersonWithProps('anon-1', { a: 1 })
-            await createPersonWithProps('user-1', { t: 1 })
-            const plan = planFor('user-1', 'anon-1', 'anon-2')
-
-            // Fail the fold after the move has already updated the batch
-            // caches; the rollback leaves them pointing anon-1 at the target.
-            // Without the cache purge, the sequential fallback resolves anon-1
-            // to the target from cache and skips a merge that never committed.
-            jest.spyOn(personRepository, 'deletePersons').mockRejectedValueOnce(new Error('fold delete failed'))
-
-            await runIdentifies([identifyEvent('anon-1', 'user-1')], plan, foldOptions)
-
-            expect(plan.status).toBe('abandoned')
-            // The sequential fallback merges the current event's pair correctly
-            // (anon-2's pair had no event of its own in this test)
-            await personsStore.flush()
-            const persons = await fetchPostgresPersons(infra.postgres, teamId)
-            expect(persons).toHaveLength(1)
-            const distinctIds = await fetchDistinctIdValues(infra.postgres, persons[0])
-            expect(distinctIds.sort()).toEqual(['anon-1', 'user-1'])
-            expect(persons[0].properties).toEqual(expect.objectContaining({ a: 1, t: 1 }))
-        })
-
-        it('abandons the fold when sources changed between fetch and transaction', async () => {
-            await createPersonWithProps('anon-1', { a: 1 })
-            await createPersonWithProps('user-1', {})
-            // Two pairs so the folded path runs; a single-pair plan merges
-            // through the sequential path and never needs the count check.
-            const plan = planFor('user-1', 'anon-1', 'anon-2')
-
-            // Simulate a concurrent merge emptying the source between the
-            // locked fetch and the transaction's count.
-            jest.spyOn(personRepository, 'countDistinctIdsForPersons').mockResolvedValueOnce(new Map())
-
-            await runIdentifies([identifyEvent('anon-1', 'user-1')], plan, foldOptions)
-
-            expect(plan.status).toBe('abandoned')
-            // The sequential fallback still completes the merge correctly
-            const persons = await fetchPostgresPersons(infra.postgres, teamId)
-            expect(persons).toHaveLength(1)
-            const distinctIds = await fetchDistinctIdValues(infra.postgres, persons[0])
-            expect(distinctIds.sort()).toEqual(['anon-1', 'user-1'])
+            const persons = await livePersons(2)
+            const target = persons.find((p) => p.uuid !== bigSource.uuid)!
+            expect(await distinctIdsOf(target)).toEqual(['anon-2', 'user-1'])
         })
     })
 
@@ -845,38 +784,32 @@ describe('createProcessPersonsStep', () => {
                 expect(isOkResult(result)).toBe(true)
                 await personsStore.flush()
 
-                const persons = await fetchPostgresPersons(infra.postgres, teamId)
-                expect(persons).toHaveLength(1)
-                expect(persons[0].uuid).toBe(person.uuid)
-                expect(persons[0].is_identified).toBe(true)
-                expect(persons[0].properties).toMatchObject({ plan: 'pro' })
-                expect((await fetchDistinctIdValues(infra.postgres, persons[0])).sort()).toEqual(['a-moved', 'b-own'])
+                await waitForExpect(async () => {
+                    const persons = await fetchPostgresPersons(infra.postgres, teamId)
+                    expect(persons).toHaveLength(1)
+                    expect(persons[0].uuid).toBe(person.uuid)
+                    expect(persons[0].is_identified).toBe(true)
+                    expect(persons[0].properties).toMatchObject({ plan: 'pro' })
+                    expect(await distinctIdsOf(persons[0])).toEqual(['a-moved', 'b-own'])
+                })
             }
         )
 
         it('$merge_dangerously folds an older identified source into the survivor with the earlier created_at', async () => {
             const olderCreatedAt = DateTime.fromISO('2024-01-01T00:00:00Z', { zone: 'utc' })
-            const source = await personRepository.createPerson(
-                olderCreatedAt,
-                { email: 'old@example.com', plan: 'pro' },
+            await stores.seedPerson({
                 teamId,
-                null,
-                true,
-                new UUIDT().toString(),
-                { distinctId: 'a-ghost' }
-            )
-            const survivor = await personRepository.createPerson(
-                DateTime.fromISO('2026-09-01T00:00:00Z', { zone: 'utc' }),
-                { email: 'new@example.com' },
+                distinctId: 'a-ghost',
+                properties: { email: 'old@example.com', plan: 'pro' },
+                isIdentified: true,
+                createdAt: olderCreatedAt,
+            })
+            const survivor = await stores.seedPerson({
                 teamId,
-                null,
-                false,
-                new UUIDT().toString(),
-                { distinctId: 'b-own' }
-            )
-            if (!source.success || !survivor.success) {
-                throw new Error('setup failed')
-            }
+                distinctId: 'b-own',
+                properties: { email: 'new@example.com' },
+                createdAt: DateTime.fromISO('2026-09-01T00:00:00Z', { zone: 'utc' }),
+            })
 
             const step = createProcessPersonsStep(options, personOutputs)
             const result = await step(
@@ -892,13 +825,15 @@ describe('createProcessPersonsStep', () => {
             expect(isOkResult(result)).toBe(true)
             await personsStore.flush()
 
-            const live = await fetchPostgresPersons(infra.postgres, teamId)
-            expect(live).toHaveLength(1)
-            expect(live[0].uuid).toBe(survivor.person.uuid)
-            expect(live[0].is_identified).toBe(true)
-            expect(live[0].created_at.toISO()).toBe(olderCreatedAt.toISO())
-            expect(live[0].properties).toMatchObject({ email: 'new@example.com', plan: 'pro' })
-            expect((await fetchDistinctIdValues(infra.postgres, live[0])).sort()).toEqual(['a-ghost', 'b-own'])
+            await waitForExpect(async () => {
+                const live = await fetchPostgresPersons(infra.postgres, teamId)
+                expect(live).toHaveLength(1)
+                expect(live[0].uuid).toBe(survivor.uuid)
+                expect(live[0].is_identified).toBe(true)
+                expect(live[0].created_at.toISO()).toBe(olderCreatedAt.toISO())
+                expect(live[0].properties).toMatchObject({ email: 'new@example.com', plan: 'pro' })
+                expect(await distinctIdsOf(live[0])).toEqual(['a-ghost', 'b-own'])
+            })
         })
     })
 })

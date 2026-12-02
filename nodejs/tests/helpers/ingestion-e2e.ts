@@ -407,7 +407,7 @@ export interface TeamIngesterTestConfig {
 export type BuildIngester<T extends IngesterLike> = (
     infra: IngestionTestInfra,
     kafkaProducer: KafkaProducerWrapper
-) => T
+) => T | Promise<T>
 
 /**
  * Builds the ingestion test infrastructure (postgres, redis, repos, managers) directly from
@@ -583,21 +583,28 @@ export function createTestWithTeamIngester<T extends IngesterLike>(
                 throw new Error(`Failed to fetch team ${newTeam.id} from database`)
             }
 
-            const ingester = buildIngester(infra, kafkaProducer)
-            // We don't actually use kafka so we skip instantiation for faster tests
-            ;(ingester as unknown as { kafkaConsumer: unknown }).kafkaConsumer = {
-                connect: jest.fn(),
-                disconnect: jest.fn(),
-                isHealthy: jest.fn(),
-            }
-
-            await ingester.start()
+            let stopIngester: (() => Promise<void>) | undefined
             try {
+                const ingester = await buildIngester(infra, kafkaProducer)
+                stopIngester = () => ingester.stop()
+                // We don't actually use kafka so we skip instantiation for faster tests
+                ;(ingester as unknown as { kafkaConsumer: unknown }).kafkaConsumer = {
+                    connect: jest.fn(),
+                    disconnect: jest.fn(),
+                    isHealthy: jest.fn(),
+                }
+                await ingester.start()
                 await testFn({ infra, team: fetchedTeam, kafkaProducer, ingester, token: fetchedTeam.api_token })
             } finally {
-                await ingester.stop()
-                await kafkaProducer.disconnect()
-                await infra.close()
+                try {
+                    await stopIngester?.()
+                } finally {
+                    try {
+                        await kafkaProducer.disconnect()
+                    } finally {
+                        await infra.close()
+                    }
+                }
             }
         })
     }

@@ -32,6 +32,7 @@ import {
     waitForClickHouseKafkaConsumer,
     waitForKafkaMessages,
 } from '../helpers/ingestion-e2e'
+import { PersonhogTestStack, startPersonhogTestStack } from '../helpers/personhog-stack'
 import { resetTestDatabase } from '../helpers/sql'
 
 jest.setTimeout(300_000)
@@ -80,10 +81,12 @@ type TopicWatermarks = { partition: number; offsets: WatermarkOffsets }[]
 // so we never delete the shared topics that ClickHouse's Kafka consumers subscribe to.
 let currentIngestionTopic = KAFKA_EVENTS_PLUGIN_INGESTION
 let outputTopicStartWatermarks = new Map<string, TopicWatermarks>()
+let personhogEnv: Record<string, string> = {}
 
 describe('Rust ingestion consumer with Node ingestion API workers', () => {
     let clickhouse: Clickhouse
     let services: ServiceProcess[] = []
+    let stack: PersonhogTestStack | undefined
 
     beforeAll(() => {
         configureParentTestEnv()
@@ -94,6 +97,12 @@ describe('Rust ingestion consumer with Node ingestion API workers', () => {
         currentIngestionTopic = createKafkaTestTopicName(KAFKA_EVENTS_PLUGIN_INGESTION)
         await ensureKafkaTopics([...TEST_KAFKA_TOPICS, currentIngestionTopic])
         await resetTestDatabase()
+        // Started after the reset: the stack holds person state the reset would pull from under it.
+        stack = await startPersonhogTestStack({
+            personsDatabaseUrl: testDependencyEnv().PERSONS_DATABASE_URL!,
+            kafkaHosts: testDependencyEnv().KAFKA_HOSTS!,
+        })
+        personhogEnv = stack.config
         await clickhouse.resetTestDatabase()
         await waitForClickHouseKafkaConsumer(clickhouse)
         outputTopicStartWatermarks = await captureTopicStartWatermarks([
@@ -109,9 +118,14 @@ describe('Rust ingestion consumer with Node ingestion API workers', () => {
         // stop() returns when the direct child (pnpm) exits; the node process it spawned
         // can still be draining its gRPC listener. Do not let the next test allocate
         // ports while they are held.
-        await waitForPortsFree(workerPortsInUse.splice(0))
-        services = []
-        outputTopicStartWatermarks = new Map()
+        try {
+            await waitForPortsFree(workerPortsInUse.splice(0))
+        } finally {
+            services = []
+            await stack?.stop()
+            stack = undefined
+            outputTopicStartWatermarks = new Map()
+        }
     })
 
     afterAll(async () => {
@@ -499,6 +513,7 @@ async function spawnNodeIngestionApiWorker(
             ...serviceProcessEnv(),
             ...testDependencyEnv(),
             ...testTopicEnv(),
+            ...personhogEnv,
             NODE_ENV: 'dev',
             PLUGIN_SERVER_MODE: 'ingestion-api',
             HTTP_SERVER_PORT: workerPort.toString(),
