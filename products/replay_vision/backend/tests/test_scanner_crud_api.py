@@ -442,12 +442,15 @@ class TestReplayScannerViewSet(_VisionAPITestCase):
         ReplayScanner.objects.filter(id=by_hand_id).update(scope={**by_hand.json()["scope"], "start_on_launch": True})
         enabled = self.client.patch(f"{self.scanners_url}{by_hand_id}/", data={"enabled": True}, format="json")
         self.assertEqual(enabled.status_code, 200, enabled.json())
-        self.assertNotIn("start_on_launch", ReplayScanner.objects.get(id=by_hand_id).scope)
+        by_hand_scope = ReplayScanner.objects.get(id=by_hand_id).scope
+        assert by_hand_scope is not None
+        self.assertNotIn("start_on_launch", by_hand_scope)
 
         launch = self.client.post(f"/api/projects/{self.team.id}/experiments/{draft.id}/launch/")
         self.assertEqual(launch.status_code, 200, launch.json())
         started = ReplayScanner.objects.get(id=waiting.json()["id"])
         self.assertTrue(started.enabled)
+        assert started.scope is not None
         self.assertNotIn("start_on_launch", started.scope)
         self.assertEqual(started.scope["experiment_id"], draft.id)
 
