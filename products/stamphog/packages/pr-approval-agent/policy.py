@@ -194,7 +194,8 @@ class Attestation:
     `job` that publishes and the `events` it may run on. That job signs its check run with a GitHub
     Actions OIDC token, and the server passes a result whose token, job and code it verified to the
     engine (`WORKFLOW_PROOF_KEY`, see the backend's `workflow_proofs.py`). `lifts` names the deny
-    categories the check may lift, `paths` the files it may lift them for, and `sibling_files` the
+    categories the check may lift. It may be empty only on an entry that pins its publisher, whose
+    proof then only covers an admitted bot's files. `paths` names the files it may lift them for, and `sibling_files` the
     companion filenames that are lifted with a file beside them. `title`, when set, is a pattern for the PR titles the publisher
     posts a result for. A PR whose title does not match never waits for the check, because none is
     coming.
@@ -557,7 +558,8 @@ def _parse_attestations(raw: Any, deny: Mapping[str, DenyCategory]) -> tuple[Att
         else:
             _require_workflow_publisher(entry, context)
             workflow, job, events = entry["workflow"], entry["job"], tuple(entry["events"])
-        lifts = _parse_string_list(entry["lifts"], f"{context}.lifts", non_empty=True)
+        pins_publisher = "issuer" in entry or bool(entry.get("publisher_files"))
+        lifts = _parse_string_list(entry["lifts"], f"{context}.lifts", non_empty=not pins_publisher)
         for category in lifts:
             _require(category in deny, f"{context}.lifts: unknown deny category {category!r}")
             _require(category != "stamphog_policy", f"{context}.lifts: stamphog_policy cannot be lifted")

@@ -360,7 +360,7 @@ def _set_attestations(d: dict, *, raw: object) -> None:
                 ("app-id-string", [{**_ATTESTATION, "app_id": "2492437"}]),
                 ("unknown-category", [{**_ATTESTATION, "lifts": ["migrationz"]}]),
                 ("lifts-self-governance", [{**_ATTESTATION, "lifts": ["migrations", "stamphog_policy"]}]),
-                ("empty-lifts", [{**_ATTESTATION, "lifts": []}]),
+                ("empty-lifts-without-pinned-publisher", [{**_ATTESTATION, "lifts": []}]),
                 ("invalid-regex", [{**_ATTESTATION, "paths": ["migrations/("]}]),
                 ("sibling-with-directory", [{**_ATTESTATION, "sibling_files": ["migrations/max_migration.txt"]}]),
                 ("publisher-file-escapes-repo", [{**_ATTESTATION, "publisher_files": ["../ci.yml"]}]),
@@ -562,7 +562,7 @@ def test_an_issuer_entry_reads_its_paths_from_the_manifest_in_the_tree(
         yaml.safe_dump(
             {
                 "deny": {"stamphog_policy": {"match": {"extend_paths": ["^tools/proof/"]}}},
-                "attestations": [{**_ATTESTATION, "lifts": ["migrations"], "issuer": _ISSUER}],
+                "attestations": [{**_ATTESTATION, "lifts": [], "issuer": _ISSUER}],
             }
         )
     )
