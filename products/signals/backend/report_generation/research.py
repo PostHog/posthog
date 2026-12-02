@@ -108,6 +108,10 @@ RESEARCH_JSON_RETRY_PROMPT = (
 class ReportLayer(BaseModel):
     """One pull request in a stack of dependent pull requests. Each layer becomes a child report."""
 
+    repository: str | None = Field(
+        default=None,
+        description="The authorized owner/repo where this layer opens its PR. Use null if its target is unclear.",
+    )
     title: str = Field(
         description="A PR-style title for this layer alone, in the same Conventional Commits style as the report title.",
         max_length=MAX_REPORT_LAYER_TITLE_LENGTH,
@@ -126,6 +130,13 @@ class ReportLayer(BaseModel):
             "the layer can land on the default branch by itself."
         ),
     )
+
+    @field_validator("repository", mode="before")
+    @classmethod
+    def normalize_repository(cls, value: object) -> str | None:
+        if isinstance(value, str):
+            return value.strip().lower() or None
+        return None
 
 
 class ResearchReviewer(BaseModel):
@@ -1160,6 +1171,7 @@ An initial checkout is a provisional target. Follow the evidence if another auth
 Start with the report evidence and the project repository cache (`system.integration_repository_cache`).
 Use read-only GitHub access to inspect candidate files when available. Choose a repository only when a specific file, symbol, or failure path connects it to the work.
 Return that repository and its supporting evidence in `repository_recommendation`. An eligible implementation run can open a PR there.
+For a multi-PR plan, set each layer's `repository` to the authorized repository that owns its change. Split changes across repositories into separate layers. Cite the file or symbol that supports each choice in the layer's scope.
 Leave the recommendation empty when the evidence is inconclusive, and finish the report with the findings you can support.
 
 Authorized candidates: {", ".join(candidates)}
@@ -1648,8 +1660,9 @@ def build_report_presentation_prompt(
     schema_dict = ReportPresentationOutput.model_json_schema()
     if not repository_discovery:
         schema_dict["properties"].pop("repository_recommendation", None)
+        schema_dict["$defs"]["ReportLayer"]["properties"].pop("repository")
         schema_dict.get("$defs", {}).pop("RepositoryRecommendation", None)
-    if not code_available:
+    if not (code_available or repository_discovery):
         schema_dict["properties"].pop("layers", None)
     if not suggestable_products:
         schema_dict.get("properties", {}).pop("source_suggestion", None)
@@ -2334,7 +2347,7 @@ async def run_multi_turn_research(
         summary=presentation_result.summary,
         charts=presentation_result.charts,
         metrics=presentation_result.metrics if metrics_enabled else [],
-        layers=presentation_result.layers if code_available else [],
+        layers=presentation_result.layers if code_available or repository_candidates else [],
         tags=presentation_result.tags,
         suggested_prompts=presentation_result.suggested_prompts,
         research_task_id=str(session.task.id),

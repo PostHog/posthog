@@ -98,6 +98,14 @@ class TestRenderSignalForResearch:
             assert is_new
             assert artefact_type_for_model(type(finding)) == "signal_finding"
 
+    @pytest.mark.parametrize("checkout", [False, True])
+    @pytest.mark.parametrize("discovery", [False, True])
+    def test_plan_repository_schema(self, checkout: bool, discovery: bool) -> None:
+        prompt = build_report_presentation_prompt(1, code_available=checkout, repository_discovery=discovery)
+        schema = json.loads(prompt.split("<jsonschema>")[1].split("</jsonschema>")[0])
+        assert ("layers" in schema["properties"]) is (checkout or discovery)
+        assert ("repository" in schema["$defs"]["ReportLayer"]["properties"]) is discovery
+
     def test_renders_attached_images_with_author_prefix(self):
         signal = _make_signal(
             {

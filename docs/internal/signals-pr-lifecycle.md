@@ -818,6 +818,8 @@ While the new investigation is pending or running, the page polls every ten seco
 
 Repository discovery grants read access to at most 500 eligible repositories, prioritizing the report’s source repositories. When discovery can read private code, automatic implementation can target only confirmed-private repositories. When a public destination is possible, both research and the implementation selector receive code-read access only to confirmed-public repositories. The MCP repository cache also exposes README contents and file paths. A private or unverified repository among the connected candidates or cached entries restricts automatic implementation to confirmed-private destinations. Research and implementation recheck this scope before saving a target.
 
+When research splits a change into multiple PRs, it can select an eligible repository for each child report. Each implementation uses its child's verified target. A child whose target is unclear or no longer eligible waits while independent children can proceed. A repository explicitly selected by a person still applies to the plan. Across repositories, a dependent PR uses its own repository's base branch after its dependency opens a PR.
+
 ### Access recovery
 
 Newly suspended research can resume within seven days of its first blocker, with consent, quotas, and enabled sources checked again. Repeated checks never extend that deadline. Manual reruns and ordinary future attempts use the current policy.

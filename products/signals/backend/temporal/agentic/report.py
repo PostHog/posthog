@@ -2,6 +2,7 @@ import json
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime
+from functools import cache
 from typing import Any, TypeVar
 from uuid import UUID
 
@@ -63,6 +64,7 @@ from products.signals.backend.report_generation.research import (
     Priority,
     PriorityAssessment,
     RecurrenceReportContext,
+    ReportLayer,
     ReportResearchOutput,
     SignalFinding,
     run_multi_turn_research,
@@ -1333,37 +1335,41 @@ def _capture_research_steering_attached(*, team_id: int, report_id: str, steerin
         logger.exception("Failed to capture signals_research_steering_attached", report_id=report_id)
 
 
-def _discovered_selection(
+def _discovered_repositories(
     input: RunAgenticReportInput, result: ReportResearchOutput, candidates: list[str], scope: RepositoryDiscoveryScope
-) -> RepoSelectionResult:
+) -> tuple[RepoSelectionResult, list[ReportLayer]]:
     targets = discovery_targets(input.team_id, scope)
+    eligible = set(candidates).intersection(targets.candidates)
+
+    @cache
+    def verified_target(repo: str | None) -> str | None:
+        if (
+            not repo
+            or repo not in eligible
+            or recurrence_rejects_repository(team_id=input.team_id, report_id=input.report_id, repository=repo)
+        ):
+            return None
+        try:
+            return repo if ResearchAccessPolicy.repository_available(input.team_id, repo) else None
+        except RepositoryAccessTemporarilyUnavailable:
+            return None
+
+    layers = [layer.model_copy(update={"repository": verified_target(layer.repository)}) for layer in result.layers]
     fallback = input.repo_selection.repository
     selection = input.repo_selection.model_copy(
         update={"discovery_scope": targets.scope, "repository": fallback if fallback in targets.candidates else None}
     )
     recommendation = result.repository_recommendation
-    if recommendation is None:
-        return selection
-    repo = recommendation.repository.strip().lower()
-    if repo not in candidates or recurrence_rejects_repository(
-        team_id=input.team_id, report_id=input.report_id, repository=repo
-    ):
-        return selection
-    if repo not in targets.candidates:
-        return selection
-    try:
-        if not ResearchAccessPolicy.repository_available(input.team_id, repo):
-            return selection
-    except RepositoryAccessTemporarilyUnavailable:
-        return selection
-    return RepoSelectionResult(
-        repository=repo,
-        reason=recommendation.reason,
-        discovery_scope=targets.scope,
-        task_id=result.research_task_id,
-        research_context=ReportResearchContext(mode="code", repository_status="available"),
-        autostart_eligible=input.repo_selection.autostart_eligible,
-    )
+    if recommendation and (repo := verified_target(recommendation.repository.strip().lower())):
+        selection = RepoSelectionResult(
+            repository=repo,
+            reason=recommendation.reason,
+            discovery_scope=targets.scope,
+            task_id=result.research_task_id,
+            research_context=ReportResearchContext(mode="code", repository_status="available"),
+            autostart_eligible=input.repo_selection.autostart_eligible,
+        )
+    return selection, layers
 
 
 async def _run_agentic_report(input: RunAgenticReportInput) -> RunAgenticReportOutput:
@@ -1614,6 +1620,7 @@ async def _run_agentic_report(input: RunAgenticReportInput) -> RunAgenticReportO
                 source_issues=source_issues,
             )
             selection = input.repo_selection
+            layers = result.layers
             if discovery_scope is not None:
                 if not input.github_optional and not await database_sync_to_async(
                     check_report_github_readiness, thread_sensitive=False
@@ -1621,7 +1628,7 @@ async def _run_agentic_report(input: RunAgenticReportInput) -> RunAgenticReportO
                     raise ApplicationError(
                         "GitHub access was lost during discovery", type="ResearchSuspendedForGitHub", non_retryable=True
                     )
-                selection = await database_sync_to_async(_discovered_selection, thread_sensitive=False)(
+                selection, layers = await database_sync_to_async(_discovered_repositories, thread_sensitive=False)(
                     input, result, candidates, discovery_scope
                 )
             # 4. Persist artefacts, avoid partial data from failed runs
@@ -1697,7 +1704,10 @@ async def _run_agentic_report(input: RunAgenticReportInput) -> RunAgenticReportO
             checks_error=result.checks_error,
             checks_snapshot=checks_snapshot,
             checks_monitoring_enabled=monitoring_enabled,
-            layers=[layer.model_dump(mode="json") for layer in result.layers],
+            layers=[
+                layer.model_dump(mode="json", exclude={"repository"} if discovery_scope is None else None)
+                for layer in layers
+            ],
             research_task_id=result.research_task_id,
             charts_enabled=True,
             tags=result.tags,

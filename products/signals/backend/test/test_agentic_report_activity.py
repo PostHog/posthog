@@ -61,6 +61,7 @@ from products.signals.backend.report_generation.research import (
     Priority,
     PriorityAssessment,
     PriorityUpdate,
+    ReportLayer,
     ReportPresentationOutput,
     ReportResearchOutput,
     RepositoryRecommendation,
@@ -82,7 +83,7 @@ from products.signals.backend.temporal.agentic.report import (
     RESEARCH_MCP_SCOPES,
     RESEARCH_SANDBOX_UNAVAILABLE_ERROR_TYPE,
     RunAgenticReportInput,
-    _discovered_selection,
+    _discovered_repositories,
     _load_linked_report_context,
     _load_previous_research,
     _load_recurrence_report_context,
@@ -3052,11 +3053,14 @@ def test_resolve_priority_response(response, previous, expected_explanation, exp
 
 @pytest.mark.asyncio
 @pytest.mark.django_db
-@pytest.mark.parametrize("pinned", [False, True])
-async def test_research_can_correct_only_an_agent_checkout(ateam, monkeypatch, pinned):
+@pytest.mark.parametrize("pin", [None, "before_research", "before_ready"])
+async def test_research_can_correct_only_an_agent_checkout(
+    ateam: Team, monkeypatch: pytest.MonkeyPatch, pin: str | None
+) -> None:
     report = await SignalReport.objects.acreate(team=ateam, status=SignalReport.Status.IN_PROGRESS)
     initial = RepoSelectionResult(repository="example/web", reason="Initial lookup")
-    if pinned:
+
+    async def pin_repository() -> None:
         editor = await User.objects.acreate(email=f"editor-{ateam.id}@example.com")
         await database_sync_to_async(SignalReportArtefact.append_status)(
             team_id=ateam.id,
@@ -3065,10 +3069,20 @@ async def test_research_can_correct_only_an_agent_checkout(ateam, monkeypatch, p
             attribution=ArtefactAttribution.from_user(editor.pk),
             reevaluate_autostart=False,
         )
+
+    pinned = pin == "before_research"
+    if pinned:
+        await pin_repository()
     output = _build_research_output()
     output.repository_recommendation = RepositoryRecommendation(
         repository="example/api", reason="The failing handler lives in the API."
     )
+    output.layers = [
+        ReportLayer(title="API", scope="Update the handler.", repository="example/api"),
+        ReportLayer(title="Client", scope="Read the new field.", repository="EXAMPLE/CLIENT", depends_on=0),
+        ReportLayer(title="Site", scope="Update the site.", repository="example/web"),
+        ReportLayer(title="Docs", scope="Locate the documentation."),
+    ]
     mod = "products.signals.backend.temporal.agentic.report"
     monkeypatch.setattr(f"{mod}.resolve_acting_user_id_for_team", lambda *args: 1)
 
@@ -3080,6 +3094,7 @@ async def test_research_can_correct_only_an_agent_checkout(ateam, monkeypatch, p
         repository_cache=[
             {"id": 1, "name": "web", "full_name": "example/web", "private": False},
             {"id": 2, "name": "api", "full_name": "example/api", "private": True},
+            {"id": 3, "name": "client", "full_name": "example/client", "private": True},
         ],
         repository_cache_updated_at=timezone.now(),
     )
@@ -3093,11 +3108,38 @@ async def test_research_can_correct_only_an_agent_checkout(ateam, monkeypatch, p
         team_id=ateam.id, report_id=str(report.pk), model=RepoSelectionResult
     )
     assert latest is not None
-    assert research["repository_candidates"] == ([] if pinned else ["example/api"])
-    assert research["read_grant"] == (() if pinned else ("example/api",))
+    assert research["repository_candidates"] == ([] if pinned else ["example/api", "example/client"])
+    assert research["read_grant"] == (() if pinned else ("example/api", "example/client"))
     if not pinned:
         assert latest.discovery_scope and latest.discovery_scope.require_private_destination
     assert result.repository == latest.repository == ("example/web" if pinned else "example/api")
+
+    if pin == "before_ready":
+        await pin_repository()
+    await mark_report_ready_activity(
+        MarkReportReadyInput(
+            team_id=ateam.id,
+            report_id=str(report.pk),
+            title="Plan",
+            summary="Plan",
+            processed_signal_count=1,
+            layers=result.layers,
+        )
+    )
+    selections = {
+        title: RepoSelectionResult.model_validate_json(content)
+        async for title, content in SignalReportArtefact.objects.filter(team=ateam, type="repo_selection")
+        .exclude(report=report)
+        .values_list("report__title", "content")
+    }
+    assert {title: selection.repository for title, selection in selections.items()} == (
+        dict.fromkeys(["API", "Client", "Site", "Docs"], "example/web")
+        if pin
+        else {"API": "example/api", "Client": "example/client", "Site": None, "Docs": None}
+    )
+    assert all(
+        selection.discovery_scope == (None if pin else latest.discovery_scope) for selection in selections.values()
+    )
 
 
 @pytest.mark.parametrize(
@@ -3106,8 +3148,8 @@ async def test_research_can_correct_only_an_agent_checkout(ateam, monkeypatch, p
 )
 @pytest.mark.parametrize("initial", [None, "example/provisional"])
 def test_discovery_only_autostarts_on_a_still_authorized_candidate(
-    monkeypatch, target, still_allowed, expected, initial
-):
+    monkeypatch: pytest.MonkeyPatch, target: str, still_allowed: bool, expected: str | None, initial: str | None
+) -> None:
     selection = RepoSelectionResult(repository=initial, reason="Initial selection")
     request = RunAgenticReportInput(
         team_id=1, report_id=str(uuid4()), signals=[], repo_selection=selection, discover_repository=True
@@ -3127,7 +3169,7 @@ def test_discovery_only_autostarts_on_a_still_authorized_candidate(
     monkeypatch.setattr(f"{module}.ResearchAccessPolicy.repository_available", lambda *args: True)
 
     scope = RepositoryDiscoveryScope(source_repositories=[], require_private_destination=False)
-    applied = _discovered_selection(request, output, ["example/app"], scope)
+    applied, _ = _discovered_repositories(request, output, ["example/app"], scope)
     assert applied.repository == (expected or (initial if still_allowed else None))
     if expected:
         assert applied.autostart_eligible
