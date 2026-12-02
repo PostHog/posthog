@@ -62,6 +62,7 @@ class TestBehavioralBackfillDependencies(BaseTest):
         cohort_ref: int | None = None,
         windowless: bool = False,
         negated: tuple[str, ...] = (),
+        without_bytecode: tuple[str, ...] = (),
     ) -> dict:
         values: list[dict[str, Any]] = []
         if window_days is not None:
@@ -103,6 +104,8 @@ class TestBehavioralBackfillDependencies(BaseTest):
         for leaf in values:
             if leaf["type"] in negated:
                 leaf["negation"] = True
+            if leaf["type"] in without_bytecode:
+                del leaf["bytecode"]
         return {"properties": {"type": group_type, "values": values}}
 
     def _cohort(self, window_days: int | None = 7, *, person_hash: str | None = None) -> Cohort:
@@ -444,6 +447,12 @@ class TestBehavioralBackfillDependencies(BaseTest):
                 "or_root_leaves_negation_and_restores_the_person_value",
                 {"window_days": 7, "person_hash": "person-b", "group_type": "OR", "negated": ("person",)},
                 {"window_days": 7, "person_hash": "person-a", "group_type": "OR"},
+            ),
+            # No shape hash covers bytecode, so this edit leaves the exclusion without moving a hash.
+            (
+                "restores_a_dropped_leafs_bytecode",
+                {"window_days": 7, "person_hash": "person-a", "without_bytecode": ("behavioral",)},
+                {"window_days": 7, "person_hash": "person-a"},
             ),
         ]
     )

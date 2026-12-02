@@ -407,15 +407,26 @@ class Cohort(FileSystemSyncMixin, RootTeamMixin, models.Model):
             previous_person_composition_hash = None
             previously_excluded = False
 
+            holds_readiness_stamp = any(
+                (
+                    self.last_backfill_events_at,
+                    self.last_backfill_person_properties_at,
+                    self.last_realtime_cohort_calculation_at,
+                )
+            )
+
             if not self._state.adding:
                 persisted_query = Cohort.objects.filter(id=self.pk, team_id=self.team_id)
                 if (
                     stored_shape_hash is not None
                     and stored_behavioral_shape_hash is not None
                     and stored_person_shape_hash is not None
+                    and holds_readiness_stamp
                 ):
                     # Check equality in Postgres: a stale instance can overwrite a concurrent edit.
                     # Matching rows need no JSONB transfer or rehash; legacy hashes still fall through.
+                    # A cohort without a stamp always reads the old filters. It can be leaving a
+                    # structural exclusion that no shape hash records, such as a leaf missing its bytecode.
                     persisted_query = persisted_query.exclude(filters_shape_hash=new_shape_hash)
                 persisted = persisted_query.values(
                     "filters",
@@ -480,13 +491,6 @@ class Cohort(FileSystemSyncMixin, RootTeamMixin, models.Model):
             repair_kinds = current_shape.composition_repair_kinds(previous_shape, self.filters)
             behavioral_shape_changed |= "behavioral" in repair_kinds
             person_shape_changed |= "person_property" in repair_kinds
-            holds_readiness_stamp = any(
-                (
-                    self.last_backfill_events_at,
-                    self.last_backfill_person_properties_at,
-                    self.last_realtime_cohort_calculation_at,
-                )
-            )
             excluded = (
                 not self._state.adding
                 and (previously_excluded or shape_hash_needs_update or holds_readiness_stamp)
