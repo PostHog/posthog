@@ -25,8 +25,7 @@ RUNTIME_SKILL_PREFIXES = (
 )
 
 
-# Stricter than SKILL_NAME_PATTERN: it matches `SKILL_NAME` in services/mcp/src/skills/skill-catalog.ts, and the
-# MCP server and hog silently drop an alias outside it, so the build must refuse one instead of publishing it.
+# `SKILL_NAME` in services/mcp/src/skills/skill-catalog.ts, which silently drops any alias outside it.
 _ALIAS_NAME_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 
 

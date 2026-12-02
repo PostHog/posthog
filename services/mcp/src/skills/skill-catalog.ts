@@ -198,7 +198,6 @@ export class SkillCatalog {
         return this.skillsByName.has(name) ? name : this.namesByAlias.get(name)
     }
 
-    /** Every name `resolve` answers to: each skill's own name, then each alias. */
     resolvableNames(): string[] {
         return [...this.skillsByName.keys(), ...this.namesByAlias.keys()]
     }
