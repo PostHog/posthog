@@ -1,0 +1,78 @@
+from __future__ import annotations
+
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from check_test_time import PytestFunction, TimedTest, changed_test_functions, junit_cases, section, timed
+
+BASE_FILE = "class TestX:\n    def test_slow(self):\n        assert compute() == 1\n        assert compute() != 2\n"
+
+
+def commit(repo: Path, files: dict[str, str | None]) -> str:
+    for name, text in files.items():
+        path = repo / name
+        if text is None:
+            path.unlink()
+        else:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+    subprocess.run(["git", "-C", repo, "add", "-A"], check=True)
+    subprocess.run(
+        ["git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "c"], check=True
+    )
+    return subprocess.run(
+        ["git", "-C", repo, "rev-parse", "HEAD"], check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+
+@pytest.mark.parametrize(
+    "head_files, expected_added, expected_removed",
+    [
+        ({"a/test_x.py": None, "b/test_x.py": BASE_FILE}, [], []),
+        ({"a/test_x.py": BASE_FILE.replace("test_slow", "test_renamed").replace("!= 2", "!= 3")}, [], []),
+        (
+            {"a/test_x.py": BASE_FILE + "    def test_new(self):\n        assert other() is None\n"},
+            ["TestX::test_new"],
+            [],
+        ),
+        (
+            {"a/test_x.py": "class TestX:\n    def test_other(self):\n        assert unrelated(1, 2, 3) == {}\n"},
+            ["TestX::test_other"],
+            ["TestX::test_slow"],
+        ),
+    ],
+    ids=["move", "rename_with_edit", "addition", "replacement"],
+)
+def test_counts_only_tests_that_are_new_or_gone(
+    tmp_path: Path, head_files: dict[str, str | None], expected_added: list[str], expected_removed: list[str]
+) -> None:
+    subprocess.run(["git", "init", "-q", tmp_path], check=True)
+    base = commit(tmp_path, {"a/test_x.py": BASE_FILE})
+    head = commit(tmp_path, head_files)
+    added, removed = changed_test_functions(str(tmp_path), base, head)
+    assert [f.qualname for f in added] == expected_added
+    assert [f.qualname for f in removed] == expected_removed
+
+
+def test_times_a_test_once_and_without_its_files_warm_up(tmp_path: Path) -> None:
+    report = (
+        "<testsuites><testsuite>"
+        '<testcase classname="m.TestX" name="test_a_0_one" file="m.py" time="15.0"/>'
+        '<testcase classname="m.TestX" name="test_a_1_two" file="m.py" time="0.1"/>'
+        '<testcase classname="m.TestX" name="test_b" file="m.py" time="0.3"/>'
+        "</testsuite></testsuites>"
+    )
+    for leg in ("junit-results-backend-core-1", "junit-results-backend-json-targets-1"):
+        (tmp_path / leg).mkdir()
+        (tmp_path / leg / "junit-core.xml").write_text(report)
+    result = timed(PytestFunction("m.py", "TestX::test_a", ""), junit_cases(tmp_path))
+    assert result is not None
+    assert (result.cases, round(result.seconds, 2)) == (2, 0.3)
+
+
+@pytest.mark.parametrize("seconds, status", [(9.9, "ok"), (10.0, "warn")])
+def test_warns_only_when_a_new_test_reaches_the_limit(seconds: float, status: str) -> None:
+    slowest = TimedTest(PytestFunction("m.py", "TestX::test_a", ""), 3, seconds)
+    assert section([slowest], not_run=0, removed=0, removed_seconds=0)["status"] == status

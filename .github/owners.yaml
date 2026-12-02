@@ -24,6 +24,8 @@ rules:
               '/scripts/post-touched-typing-section.mjs',
           ]
       owners: team-devex
+    - match: ['/scripts/check_test_time.py', '/scripts/test_check_test_time.py', '/scripts/post-test-time-section.mjs']
+      owners: team-devex
     - match: ['/scripts/check-new-events-schema-targets.py', '/scripts/test_check_new_events_schema_targets.py']
       owners: team-devex
     - match: ['/scripts/hoglint_shadow.py', '/scripts/test_hoglint_shadow.py', '/scripts/fixtures/hoglint-shadow/']
