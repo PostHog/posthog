@@ -214,11 +214,14 @@ export const todayHomeLogic = kea<todayHomeLogicType>([
             { entries: [], hasNext: false } as HomeRecentsPage,
             {
                 loadRecents: async () => {
+                    // Read values before the await: the logic can unmount while the request is in flight.
+                    const previousPage = values.recentsPage
+                    // Pinned records drop out of Recents, so ask for enough to still fill the shown count.
+                    const limit = values.shownRecentsCount + values.pinnedRows.length
                     try {
-                        // Pinned records drop out of Recents, so ask for enough to still fill the shown count.
-                        return await loadRecentsPage(values.shownRecentsCount + values.pinnedRows.length)
+                        return await loadRecentsPage(limit)
                     } catch {
-                        return values.recentsPage
+                        return previousPage
                     }
                 },
             },
