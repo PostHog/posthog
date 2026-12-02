@@ -1,0 +1,197 @@
+from datetime import timedelta
+from typing import Any
+
+from posthog.test.base import APIBaseTest
+from unittest.mock import MagicMock, patch
+
+from django.test import SimpleTestCase
+from django.utils import timezone
+
+from parameterized import parameterized
+
+from posthog.schema import CachedExperimentQueryResponse, ExperimentStatsBaseValidated, ExperimentVariantResultBayesian
+
+from products.workflows.backend.models import HogFlow
+from products.workflows.backend.services.ab_test_autoship import MetricResult, autoship_workflow_ab_tests, pick_winner
+
+DAY = timedelta(days=1)
+MODULE = "products.workflows.backend.services.ab_test_autoship"
+
+
+def _test_wins(exposures: int) -> MetricResult:
+    return MetricResult(exposures=exposures, significant=True, test_higher=True)
+
+
+TEST_WINS = _test_wins(1000)
+CONTROL_WINS = MetricResult(exposures=1000, significant=True, test_higher=False)
+UNCLEAR = MetricResult(exposures=1000, significant=False, test_higher=True)
+
+
+class TestPickWinner(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("before the early floor", 23, 0, TEST_WINS, [], None),
+            ("early floor with 1,000 per variant", 24, 0, TEST_WINS, [], "test"),
+            ("too few for the early floor before a week", 6 * 24, 0, _test_wins(999), [], None),
+            ("weekly floor with 100 per variant", 7 * 24, 0, _test_wins(100), [], "test"),
+            ("under 100 per variant after a week", 30 * 24, 0, _test_wins(99), [], None),
+            ("judging window longer than the early floor", 5 * 24, 6 * 24, TEST_WINS, [], None),
+            ("judging window waited out", 6 * 24, 6 * 24, TEST_WINS, [], "test"),
+            ("judging window longer than the weekly floor", 9 * 24, 10 * 24, _test_wins(100), [], None),
+            ("primary not significant", 48, 0, UNCLEAR, [], None),
+            ("control wins", 48, 0, CONTROL_WINS, [], "control"),
+            ("guardrail worse for the test winner", 48, 0, TEST_WINS, [UNCLEAR, TEST_WINS], None),
+            ("guardrail worse for the control winner", 48, 0, CONTROL_WINS, [CONTROL_WINS], None),
+            ("guardrail better for the winner", 48, 0, TEST_WINS, [CONTROL_WINS], "test"),
+            ("guardrail not significant", 48, 0, TEST_WINS, [UNCLEAR], "test"),
+        ]
+    )
+    def test_ships_only_past_a_floor_and_the_window_with_no_worse_guardrail(
+        self,
+        _name: str,
+        age_hours: int,
+        window_hours: int,
+        primary: MetricResult,
+        guardrails: list[MetricResult],
+        expected: str | None,
+    ) -> None:
+        winner = pick_winner(
+            age=timedelta(hours=age_hours), window=timedelta(hours=window_hours), primary=primary, guardrails=guardrails
+        )
+        assert winner == expected
+
+
+def _response(significant: bool, test_higher: bool) -> CachedExperimentQueryResponse:
+    interval = [0.1, 0.3] if test_higher else [-0.3, -0.1]
+    # The runner answers from its cache in the mode the job uses.
+    return CachedExperimentQueryResponse(
+        cache_key="key",
+        is_cached=True,
+        last_refresh=timezone.now(),
+        next_allowed_client_refresh=timezone.now(),
+        timezone="UTC",
+        baseline=ExperimentStatsBaseValidated(key="control", number_of_samples=1500, sum=100, sum_squares=100),
+        variant_results=[
+            ExperimentVariantResultBayesian(
+                key="test",
+                number_of_samples=1500,
+                sum=150,
+                sum_squares=150,
+                significant=significant,
+                credible_interval=interval if significant else [-0.1, 0.3],
+            )
+        ],
+    )
+
+
+class TestAutoshipWorkflowABTests(APIBaseTest):
+    def _experiment(self) -> int:
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/experiments/",
+            {
+                "name": "Workflow test",
+                "feature_flag_key": "workflow-ab-test",
+                "allow_unknown_events": True,
+                "parameters": {
+                    "feature_flag_variants": [
+                        {"key": "control", "split_percent": 50},
+                        {"key": "test", "split_percent": 50},
+                    ]
+                },
+                "metrics": [
+                    {
+                        "kind": "ExperimentMetric",
+                        "metric_type": "funnel",
+                        "name": "primary",
+                        "series": [{"kind": "EventsNode", "event": "$workflows_email_link_clicked"}],
+                        "conversion_window": 1,
+                        "conversion_window_unit": "day",
+                    }
+                ],
+                "metrics_secondary": [
+                    {
+                        "kind": "ExperimentMetric",
+                        "metric_type": "funnel",
+                        "name": "unsubscribes",
+                        "series": [{"kind": "EventsNode", "event": "$workflows_email_unsubscribed"}],
+                    }
+                ],
+                "start_date": (timezone.now() - 3 * DAY).isoformat(),
+            },
+            format="json",
+        )
+        assert response.status_code == 201, response.json()
+        return response.json()["id"]
+
+    def _flow(self, experiment_id: int, *, holdout: bool) -> None:
+        # Control sends an email, and the test branch either sends its own or goes straight to the exit.
+        actions: list[dict[str, Any]] = [
+            {"id": "trigger", "type": "trigger", "config": {}},
+            {"id": "split", "type": "ab_test", "config": {"experiment_id": experiment_id}},
+            {"id": "email_a", "type": "function_email", "config": {}},
+            {"id": "email_b", "type": "function_email", "config": {}},
+            {"id": "exit", "type": "exit", "config": {}},
+        ]
+        edges = [
+            {"from": "trigger", "to": "split", "type": "continue"},
+            {"from": "split", "to": "email_a", "type": "branch", "index": 0},
+            {"from": "split", "to": "exit" if holdout else "email_b", "type": "branch", "index": 1},
+            {"from": "email_a", "to": "exit", "type": "continue"},
+            {"from": "email_b", "to": "exit", "type": "continue"},
+        ]
+        HogFlow.objects.create(
+            team=self.team,
+            created_by=self.user,
+            name="Onboarding",
+            status=HogFlow.State.ACTIVE,
+            trigger={"type": "event"},
+            actions=actions,
+            edges=edges,
+        )
+
+    @parameterized.expand(
+        [
+            ("ships the winner", True, False, False, False, "won"),
+            ("a worse guardrail holds the winner back", True, False, True, False, None),
+            ("a holdout skips the guardrails", True, True, True, False, "won"),
+            ("a stopped test stays on control", True, False, False, True, "stopped_early"),
+            ("the flag gate skips the project", False, False, False, False, None),
+        ]
+    )
+    def test_autoship(
+        self,
+        _name: str,
+        flag_on: bool,
+        holdout: bool,
+        guardrail_worse: bool,
+        stopped: bool,
+        expected_conclusion: str | None,
+    ) -> None:
+        experiment_id = self._experiment()
+        self._flow(experiment_id, holdout=holdout)
+        if stopped:
+            response = self.client.post(
+                f"/api/projects/{self.team.id}/experiments/{experiment_id}/ship_variant/",
+                {"variant_key": "control", "conclusion": "stopped_early"},
+                format="json",
+            )
+            assert response.status_code == 200, response.json()
+
+        def runner(*, query: Any, team: Any) -> MagicMock:
+            worse = query.metric.name == "unsubscribes" and guardrail_worse
+            return MagicMock(run=MagicMock(return_value=_response(query.metric.name == "primary" or worse, True)))
+
+        with (
+            patch(f"{MODULE}.ab_tests_enabled", return_value=flag_on),
+            patch("products.experiments.backend.facade.queries.ExperimentQueryRunner", side_effect=runner),
+        ):
+            autoship_workflow_ab_tests(timezone.now())
+
+        experiment = self.client.get(f"/api/projects/{self.team.id}/experiments/{experiment_id}/").json()
+        assert experiment["conclusion"] == expected_conclusion
+        variants = experiment["feature_flag"]["filters"]["multivariate"]["variants"]
+        served = {variant["key"]: variant["rollout_percentage"] for variant in variants}
+        if expected_conclusion == "won":
+            assert served == {"control": 0, "test": 100}
+        elif expected_conclusion is None:
+            assert served == {"control": 50, "test": 50}

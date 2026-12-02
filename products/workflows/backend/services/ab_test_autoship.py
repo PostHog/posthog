@@ -1,0 +1,153 @@
+"""Ships the winner of each running workflow A/B test once its experiment's results are clear."""
+
+from datetime import datetime, timedelta
+from typing import Any, Final
+
+import structlog
+
+from posthog.schema import CachedExperimentQueryResponse, ExperimentQuery, ExperimentQueryResponse
+
+from posthog.dataclasses import frozen
+from posthog.hogql_queries.query_runner import ExecutionMode
+from posthog.models import Team, User
+
+from products.workflows.backend.models import HogFlow
+from products.workflows.backend.services.ab_tests import AB_TEST_ACTION_TYPE, ab_tests_enabled
+
+logger = structlog.get_logger(__name__)
+
+CONTROL: Final = "control"
+TEST: Final = "test"
+# A test ships after 7 days with 100 exposures per variant, or early after 24 hours with 1,000.
+FLOORS: Final = ((timedelta(days=7), 100), (timedelta(hours=24), 1000))
+WINDOW_UNITS: Final = {
+    "second": timedelta(seconds=1),
+    "minute": timedelta(minutes=1),
+    "hour": timedelta(hours=1),
+    "day": timedelta(days=1),
+    "week": timedelta(weeks=1),
+    "month": timedelta(days=31),
+}
+
+
+@frozen
+class MetricResult:
+    exposures: int
+    significant: bool
+    # Whether the test variant's rate is above control's.
+    test_higher: bool
+
+
+def pick_winner(
+    *, age: timedelta, window: timedelta, primary: MetricResult, guardrails: list[MetricResult]
+) -> str | None:
+    """The variant to ship, or None while a floor or the judging window isn't met, or a guardrail is worse."""
+    if not any(age >= max(min_age, window) and primary.exposures >= floor for min_age, floor in FLOORS):
+        return None
+    if not primary.significant:
+        return None
+    test_wins = primary.test_higher
+    # A guardrail counts a harm, so the winner is worse when its rate is significantly higher.
+    if any(guardrail.significant and guardrail.test_higher == test_wins for guardrail in guardrails):
+        return None
+    return TEST if test_wins else CONTROL
+
+
+def autoship_workflow_ab_tests(now: datetime) -> list[tuple[HogFlow, int, str]]:
+    """Ship every clear winner among the live workflows' A/B tests, and return each workflow, experiment and variant."""
+    shipped = []
+    enabled: dict[int, bool] = {}
+    flows = HogFlow.objects.filter(
+        status=HogFlow.State.ACTIVE, actions__contains=[{"type": AB_TEST_ACTION_TYPE}]
+    ).select_related("team")
+    for flow in flows:
+        if flow.team_id not in enabled:
+            enabled[flow.team_id] = ab_tests_enabled(flow.team)
+        if not enabled[flow.team_id]:
+            continue
+        for step in flow.actions:
+            experiment_id = (step.get("config") or {}).get("experiment_id")
+            if step.get("type") != AB_TEST_ACTION_TYPE or not experiment_id:
+                continue
+            try:
+                variant = _autoship(flow, step["id"], experiment_id, now)
+            except Exception:
+                logger.exception("workflow_ab_test_autoship_failed", team_id=flow.team_id, experiment_id=experiment_id)
+                continue
+            if variant:
+                shipped.append((flow, experiment_id, variant))
+    return shipped
+
+
+def _autoship(flow: HogFlow, step_id: str, experiment_id: int, now: datetime) -> str | None:
+    # Imported here because the experiments facade reaches back into workflows while it loads.
+    from products.experiments.backend.facade.experiments import get_experiment  # noqa: PLC0415
+    from products.experiments.backend.facade.lifecycle import ship_variant  # noqa: PLC0415
+
+    experiment = get_experiment(team=flow.team, experiment_id=experiment_id)
+    if experiment is None or experiment.status != "running" or not experiment.metrics or not experiment.start_date:
+        return None
+    primary = _result(flow.team, experiment_id, experiment.metrics[0])
+    # A holdout sends no email, so its unsubscribes, bounces and complaints say nothing about the email.
+    secondary = [] if _test_branch_is_empty(flow, step_id) else (experiment.metrics_secondary or [])
+    variant = pick_winner(
+        age=now - experiment.start_date,
+        window=_judging_window(experiment.metrics[0]),
+        primary=primary,
+        guardrails=[_result(flow.team, experiment_id, metric) for metric in secondary],
+    )
+    if variant is None or experiment.created_by_id is None:
+        return None
+    ship_variant(
+        team=flow.team,
+        user=User.objects.get(id=experiment.created_by_id),
+        experiment_id=experiment_id,
+        variant_key=variant,
+        release_to_everyone=True,
+        conclusion="won" if variant == TEST else "lost",
+        conclusion_comment="Shipped automatically by the workflow's A/B test.",
+        open_cleanup_pr=False,
+        repository=None,
+        set_repository_as_team_default=False,
+        request_context={"request": None},
+    )
+    logger.info("workflow_ab_test_shipped", team_id=flow.team_id, experiment_id=experiment_id, variant=variant)
+    return variant
+
+
+def _result(team: Team, experiment_id: int, metric: dict[str, Any]) -> MetricResult:
+    from products.experiments.backend.facade.queries import ExperimentQueryRunner  # noqa: PLC0415
+
+    query = ExperimentQuery(experiment_id=experiment_id, metric=metric)
+    response = ExperimentQueryRunner(query=query, team=team).run(
+        execution_mode=ExecutionMode.RECENT_CACHE_CALCULATE_BLOCKING_IF_STALE
+    )
+    assert isinstance(response, ExperimentQueryResponse | CachedExperimentQueryResponse)
+    test = next((variant for variant in response.variant_results or [] if variant.key == TEST), None)
+    if response.baseline is None or test is None:
+        return MetricResult(exposures=0, significant=False, test_higher=False)
+    interval = getattr(test, "credible_interval", None) or getattr(test, "confidence_interval", None)
+    return MetricResult(
+        exposures=min(response.baseline.number_of_samples, test.number_of_samples),
+        significant=bool(test.significant and interval),
+        test_higher=bool(interval and interval[0] > 0),
+    )
+
+
+def _judging_window(metric: dict[str, Any]) -> timedelta:
+    # Going live sets the primary metric's conversion window to the judging window: the longer branch's waits plus the goal window.
+    unit = WINDOW_UNITS.get(metric.get("conversion_window_unit") or "day", timedelta())
+    return (metric.get("conversion_window") or 0) * unit
+
+
+def _test_branch_is_empty(flow: HogFlow, step_id: str) -> bool:
+    """Whether the test branch rejoins the control branch, or exits, before any step of its own."""
+    targets = {edge.get("index"): edge.get("to") for edge in flow.edges if edge.get("from") == step_id}
+    reachable, queue = set(), [targets.get(0)]
+    while queue:
+        action_id = queue.pop()
+        if action_id and action_id not in reachable:
+            reachable.add(action_id)
+            queue.extend(edge.get("to") for edge in flow.edges if edge.get("from") == action_id)
+    types = {action.get("id"): action.get("type") for action in flow.actions}
+    return targets.get(1) in reachable or types.get(targets.get(1)) == "exit"
