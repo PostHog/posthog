@@ -86,9 +86,11 @@ from products.cdp.backend.secret_reentry import (
     carried_mapping_secrets,
     filled_secret_keys,
     guarded_content,
+    in_worker_order,
     mapping_secret_values,
     replaces_stored_value,
     stored_secrets,
+    worker_key_order,
 )
 from products.cdp.backend.services.destination_test_runs import (
     destination_test_run_context,
@@ -392,8 +394,12 @@ def _without_entered_mark(entry: Any) -> Any:
 
 
 def _secret_json(entry: Any) -> str:
-    # As JSON, because Python equates `True` with `1`, which the worker reads differently.
-    return json.dumps(_without_entered_mark(entry), default=str, sort_keys=True)
+    # As JSON, because Python equates `True` with `1`, which the worker reads differently. A dictionary secret's
+    # entry order counts too, because the worker reads its entries in that order.
+    entry = _without_entered_mark(entry)
+    if isinstance(entry, dict) and "value" in entry:
+        entry = {**entry, "value": in_worker_order(entry["value"])}
+    return json.dumps(entry, default=str, sort_keys=True)
 
 
 def draft_changed_fields(hog_function: HogFunction) -> list[str]:
@@ -1120,14 +1126,15 @@ class HogFunctionSerializer(HogFunctionMinimalSerializer):
         }
         # A typed secret is an input change too, because the code can send one secret to an address another
         # one holds.
-        # A masked dictionary that leaves out stored entries drops them, which the code can see too.
+        # A masked dictionary that leaves out or reorders stored entries changes what the code reads, such as
+        # `values(...)[0]`.
         reshaped = {
             key
             for key, item in requested.items()
             if isinstance(item, dict)
             and isinstance(item.get("value"), dict)
             and isinstance((secrets.get(key) or {}).get("value"), dict)
-            and item["value"].keys() != secrets[key]["value"].keys()
+            and worker_key_order(item["value"]) != worker_key_order(secrets[key]["value"])
         }
         typed = (supplied & (declared | secrets.keys())) | staged.keys() | reshaped
         if before == after and not typed:

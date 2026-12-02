@@ -602,6 +602,22 @@ class TestHogFunctionDrafts(DraftTestCase):
                 False,
                 {"url": {"value": SENDER_URL}, "secret_headers": {"secret": True, "value": {"token": "********"}}},
             ),
+            (
+                "by_reordering_its_masked_entries_in_a_draft",
+                True,
+                {
+                    "url": {"value": SENDER_URL},
+                    "secret_headers": {"secret": True, "value": {"token": "********", "url": "********"}},
+                },
+            ),
+            (
+                "by_reordering_its_masked_entries_in_a_live_save",
+                False,
+                {
+                    "url": {"value": SENDER_URL},
+                    "secret_headers": {"secret": True, "value": {"token": "********", "url": "********"}},
+                },
+            ),
         ]
     )
     def test_save_that_keeps_part_of_a_dictionary_secret_is_refused(self, _name: str, staged: bool, sent_inputs: dict):
@@ -623,7 +639,7 @@ class TestHogFunctionDrafts(DraftTestCase):
 
         assert saved.status_code == status.HTTP_400_BAD_REQUEST, saved.json()
         stored = HogFunction.objects.get(id=function_id).encrypted_inputs["secret_headers"]["value"]
-        assert stored == {"url": SENDER_URL, "token": "live"}
+        assert list(stored.items()) == [("url", SENDER_URL), ("token", "live")]
 
     @parameterized.expand(
         [

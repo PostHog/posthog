@@ -5,6 +5,7 @@ mappings could send it anywhere, so such a change must carry every stored secret
 only ever runs with code that someone who knows it saved.
 """
 
+import re
 import json
 from enum import StrEnum
 from typing import Any, Optional
@@ -60,6 +61,34 @@ def carried_mapping_secrets(stored: dict[str, set[str]], mappings: Any) -> set[s
 def filled_secret_keys(secrets: dict) -> set[str]:
     # A blank optional secret holds nothing the code could send.
     return {key for key, entry in secrets.items() if entry.get("value") not in (None, "", {})}
+
+
+_ARRAY_INDEX = re.compile(r"0|[1-9][0-9]*")
+
+
+def _is_array_index(key: str) -> bool:
+    # Python refuses to convert a string of thousands of digits, and an array index has at most ten.
+    return len(key) <= 10 and bool(_ARRAY_INDEX.fullmatch(key)) and int(key) < 2**32 - 1
+
+
+def worker_key_order(value: Any) -> Optional[list[str]]:
+    """The order the worker reads a dictionary's entries in, such as through `values()`. An encrypted secret keeps
+    the order it was written in, and JavaScript lists array-index keys first, ascending, then the rest as written."""
+    if not isinstance(value, dict):
+        return None
+    keys = [str(key) for key in value]
+    return sorted(filter(_is_array_index, keys), key=int) + [key for key in keys if not _is_array_index(key)]
+
+
+def in_worker_order(value: Any) -> Any:
+    """A value whose JSON keeps the order the worker reads every nested dictionary in, even with sorted keys.
+    Each dictionary and list is tagged, so the two cannot encode alike."""
+    if isinstance(value, dict):
+        entries = {str(key): entry for key, entry in value.items()}
+        return ["dict", [[key, in_worker_order(entries[key])] for key in worker_key_order(entries) or []]]
+    if isinstance(value, list):
+        return ["list", [in_worker_order(entry) for entry in value]]
+    return value
 
 
 def replaces_stored_value(value: Any, stored: Any) -> bool:
