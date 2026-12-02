@@ -4,6 +4,7 @@ import { router } from 'kea-router'
 
 import api from 'lib/api'
 import { lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
+import posthog from 'lib/posthog-typed'
 import { hogql } from 'lib/utils/hogql'
 import { urls } from 'scenes/urls'
 
@@ -12,13 +13,14 @@ import { surveysCreate, surveysList } from 'products/surveys/frontend/generated/
 import type { SurveyApi } from 'products/surveys/frontend/generated/api.schemas'
 
 import type { ReleaseDTOApi } from './generated/api.schemas'
-import { releaseLogic } from './releaseLogic'
+import { type SuggestionSource, linkedProperties, releaseLogic } from './releaseLogic'
 import {
     INSIGHT_COLUMNS,
     RelatedInsight,
     RelatedKind,
     RelatedSuggestion,
     RelatedSurvey,
+    SuggestionKind,
     fromLinkedInsight,
     fromLinkedSurvey,
     flagKeysPattern,
@@ -71,8 +73,9 @@ interface ReleaseRelatedLogicActions {
     linkRelated: (
         releaseId: string,
         kind: RelatedKind,
-        id: string
-    ) => { releaseId: string; kind: RelatedKind; id: string }
+        id: string,
+        accepted?: SuggestionSource
+    ) => { releaseId: string; kind: RelatedKind; id: string; accepted?: SuggestionSource }
     unlinkRelated: (
         releaseId: string,
         kind: RelatedKind,
@@ -81,7 +84,12 @@ interface ReleaseRelatedLogicActions {
     searchRelated: (query: string) => string
     searchRelatedSuccess: (relatedSearch: RelatedSearch) => { relatedSearch: RelatedSearch }
     searchRelatedFailure: (error: string) => { error: string }
-    dismissSuggestion: (releaseId: string, key: string) => { releaseId: string; key: string }
+    dismissSuggestion: (
+        releaseId: string,
+        key: string,
+        kind: SuggestionKind,
+        source: SuggestionSource
+    ) => { releaseId: string; key: string; kind: SuggestionKind; source: SuggestionSource }
     createReleaseSurvey: (row: ReleaseRow) => { row: ReleaseRow }
     createReleaseSurveyDone: () => { done: true }
     rememberLinked: (
@@ -114,9 +122,19 @@ export const releaseRelatedLogic = kea<releaseRelatedLogicType>([
         values: [releaseLogic, ['currentProjectId', 'releases']],
     })),
     actions({
-        linkRelated: (releaseId: string, kind: RelatedKind, id: string) => ({ releaseId, kind, id }),
+        linkRelated: (releaseId: string, kind: RelatedKind, id: string, accepted?: SuggestionSource) => ({
+            releaseId,
+            kind,
+            id,
+            accepted,
+        }),
         unlinkRelated: (releaseId: string, kind: RelatedKind, id: string) => ({ releaseId, kind, id }),
-        dismissSuggestion: (releaseId: string, key: string) => ({ releaseId, key }),
+        dismissSuggestion: (releaseId: string, key: string, kind: SuggestionKind, source: SuggestionSource) => ({
+            releaseId,
+            key,
+            kind,
+            source,
+        }),
         createReleaseSurvey: (row: ReleaseRow) => ({ row }),
         createReleaseSurveyDone: () => ({ done: true as const }),
         rememberLinked: (surveys: RelatedSurvey[], insights: RelatedInsight[]) => ({ surveys, insights }),
@@ -303,6 +321,14 @@ export const releaseRelatedLogic = kea<releaseRelatedLogicType>([
         ],
     }),
     listeners(({ actions, values, cache }) => ({
+        dismissSuggestion: ({ releaseId, kind, source }) => {
+            posthog.capture('release suggestion dismissed', {
+                release_id: releaseId,
+                kind,
+                group: source.group,
+                surface: source.surface,
+            })
+        },
         createReleaseSurvey: async ({ row }) => {
             if (cache.creatingSurvey) {
                 return
@@ -348,7 +374,7 @@ export const releaseRelatedLogic = kea<releaseRelatedLogicType>([
                 actions.createReleaseSurveyDone()
             }
         },
-        linkRelated: ({ releaseId, kind, id }) => {
+        linkRelated: ({ releaseId, kind, id, accepted }) => {
             const release = values.releases.find((item) => item.id === releaseId)
             if (!release) {
                 return
@@ -366,7 +392,7 @@ export const releaseRelatedLogic = kea<releaseRelatedLogicType>([
                 releaseId,
                 { [field]: [...current, value] },
                 kind === 'survey' ? 'Linked the survey' : 'Linked the insight',
-                { event: 'release item linked', properties: { release_id: releaseId, kind } }
+                { event: 'release item linked', properties: linkedProperties(releaseId, kind, accepted) }
             )
         },
         unlinkRelated: ({ releaseId, kind, id }) => {
