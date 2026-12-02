@@ -9,7 +9,7 @@ from django.utils import timezone
 
 from parameterized import parameterized
 
-from posthog.models import Team
+from posthog.models import Team, User
 from posthog.models.organization import Organization
 from posthog.models.utils import uuid7
 from posthog.tasks.email_utils import compute_week_over_week_change
@@ -412,6 +412,23 @@ class TestWeeklyDigest(ClickhouseTestMixin, APIBaseTest):
 
         settings = self.user.notification_settings or {}
         assert settings["error_tracking_weekly_digest_project_enabled"] == {str(self.team.pk): True}
+
+    def test_auto_select_project_keeps_an_opt_out_saved_since_the_user_was_loaded(self):
+        self.user.role_at_organization = "engineering"
+        self.user.save()
+        User.objects.filter(pk=self.user.pk).update(
+            partial_notification_settings={"error_tracking_weekly_digest_project_enabled": {str(self.team.pk): False}}
+        )
+        team_exception_counts = {
+            self.team.pk: ExceptionSummary(exception_count=5, ingestion_failure_count=0, prev_exception_count=0),
+        }
+
+        auto_select_project_for_user(self.user, self.organization.id, team_exception_counts)
+        self.user.refresh_from_db()
+
+        assert self.user.partial_notification_settings == {
+            "error_tracking_weekly_digest_project_enabled": {str(self.team.pk): False}
+        }
 
     def test_auto_select_project_noop_when_no_exceptions(self):
         auto_select_project_for_user(self.user, self.organization.id, {})
