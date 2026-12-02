@@ -1930,12 +1930,14 @@ describe('CI workflow run plans', () => {
         expect(plan.errors).toEqual([])
         expect(plan.jobs.lint?.result).toBe(runs ? 'success' : 'skipped')
         expect(plan.jobs.changes?.result).toBe(detects ? 'success' : 'skipped')
+        for (const job of ['build', 'tests', 'rust_ingestion_e2e']) {
+            expect(plan.jobs[job]?.result, job).toBe(detects && github.event_name !== 'push' ? 'success' : 'skipped')
+        }
         if (!detects) {
-            for (const job of ['build', 'tests', 'rust_ingestion_e2e']) {
-                expect(plan.jobs[job]?.result, job).toBe('skipped')
-            }
+            expect(plan.jobs['dynamic-ci-filter']?.result).toBe('skipped')
         }
         expect(plan.jobs.node_tests?.result).toBe('success')
+        expect(plan.jobs.node_tests?.steps.find((step) => step.name === 'Check outcomes')?.runs).toBe(true)
         const needs = Object.fromEntries(
             ['changes', 'tests', 'rust_ingestion_e2e', 'build', 'lint'].map((job) => [
                 job,
@@ -1949,10 +1951,6 @@ describe('CI workflow run plans', () => {
         )
         const gate = spawnSync('bash', ['-eu', '-c', String(script)], { encoding: 'utf8' })
         expect(gate.status, gate.stdout).toBe(0)
-        if (github.event_name === 'schedule') {
-            expect(plan.jobs.build?.result).toBe('success')
-            expect(plan.jobs.tests?.result).toBe('success')
-        }
     })
 
     it.each(['ci-nodejs-container.yml', 'ci-recording-rasterizer-container.yml'])(
