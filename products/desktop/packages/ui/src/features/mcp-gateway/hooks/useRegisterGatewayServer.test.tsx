@@ -99,14 +99,14 @@ describe("useRegisterGatewayServer", () => {
     mocks.refreshTools.mockResolvedValue([]);
   });
 
-  async function register() {
+  async function register(url = request.url) {
     const { result } = renderHook(() => useRegisterGatewayServer(), {
       wrapper,
     });
     let outcome: { created: unknown; discoveredTools: boolean } | null = null;
     act(() => {
       result.current.register(
-        { request },
+        { request: { ...request, url } },
         {
           onSuccess: (data) => {
             outcome = data;
@@ -145,6 +145,21 @@ describe("useRegisterGatewayServer", () => {
     ]);
 
     const outcome = await register();
+
+    expect(outcome.created?.id).toBe("srv-1");
+  });
+
+  it("picks the caller's connection when the new URL is only an origin", async () => {
+    mocks.getServers.mockResolvedValue([
+      gatewayServer({
+        id: "srv-other",
+        url: "https://mcp.linear.app",
+        your_connection: null,
+      }),
+      gatewayServer({ url: "https://mcp.linear.app" }),
+    ]);
+
+    const outcome = await register("https://mcp.linear.app");
 
     expect(outcome.created?.id).toBe("srv-1");
   });

@@ -375,7 +375,7 @@ class TestMCPGatewayServerAPI(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("member", False, False, "https://mcp.redact.example.com"),
+            ("member", False, False, "https://mcp.redact.example.com:8443"),
             ("member_who_registered_it", False, True, SECRET_SERVER_URL),
             ("admin", True, False, SECRET_SERVER_URL),
         ]
@@ -2576,7 +2576,7 @@ class TestMCPServiceAccountAPI(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("member", False, False, "https://mcp.redact.example.com"),
+            ("member", False, False, "https://mcp.redact.example.com:8443"),
             ("member_who_owns_the_grant", False, True, SECRET_SERVER_URL),
             ("admin", True, False, SECRET_SERVER_URL),
         ]
@@ -2598,7 +2598,7 @@ class TestMCPServiceAccountAPI(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("member", False, False, "https://mcp.redact.example.com"),
+            ("member", False, False, "https://mcp.redact.example.com:8443"),
             ("member_who_owns_the_grant", False, True, SECRET_SERVER_URL),
             ("admin", True, False, SECRET_SERVER_URL),
         ]
@@ -5328,7 +5328,7 @@ class TestMCPInstallationScopeAccess(ClickhouseTestMixin, APIBaseTest, QueryMatc
 
     @parameterized.expand(
         [
-            ("member", False, False, "https://mcp.redact.example.com"),
+            ("member", False, False, "https://mcp.redact.example.com:8443"),
             ("owner", False, True, SECRET_SERVER_URL),
             ("admin", True, False, SECRET_SERVER_URL),
         ]
@@ -5345,6 +5345,17 @@ class TestMCPInstallationScopeAccess(ClickhouseTestMixin, APIBaseTest, QueryMatc
         retrieved = self.client.get(self._api_url(f"{shared.id}/")).json()
 
         assert [listed[0]["url"], retrieved["url"]] == [expected_url, expected_url]
+
+    def test_installation_connected_by_server_id_keeps_a_teammates_url_hidden(self) -> None:
+        registrar = User.objects.create_and_join(self.organization, "registrar@posthog.com", "pw")
+        server = MCPGatewayServer.objects.for_team(self.team.id).create(
+            team=self.team, name="Secret", url=SECRET_SERVER_URL, created_by=registrar
+        )
+        installation = self._create_installation(url=server.url, gateway_server=server)
+
+        retrieved = self.client.get(self._api_url(f"{installation.id}/")).json()
+
+        assert retrieved["url"] == "https://mcp.redact.example.com:8443"
 
     def test_scope_returned_in_serializer(self) -> None:
         self._create_installation(scope="shared")

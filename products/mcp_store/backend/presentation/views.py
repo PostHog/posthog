@@ -372,8 +372,16 @@ class MCPServerInstallationSerializer(serializers.ModelSerializer):
 
     @extend_schema_field(serializers.CharField())
     def get_url(self, obj: MCPServerInstallation) -> str:
+        # Connecting by server ID copies a URL the owner never supplied, so on a teammate's
+        # registration only the member who registered it sees it in full.
+        supplied_by_owner = (
+            obj.gateway_server_id is None
+            or obj.template_id is not None
+            or obj.gateway_server.created_by_id == obj.user_id
+        )
         return mcp_url_for_viewer(
-            obj.url, may_see_full_url=self.get_is_owner(obj) or bool(self.context.get("is_admin"))
+            obj.url,
+            may_see_full_url=bool(self.context.get("is_admin")) or (self.get_is_owner(obj) and supplied_by_owner),
         )
 
     def get_name(self, obj: MCPServerInstallation) -> str:
@@ -893,7 +901,7 @@ class MCPServerInstallationViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet
             installation.save(update_fields=[*update_fields, "updated_at"])
 
     def _is_project_admin(self) -> bool:
-        return is_project_admin(self.user_access_control, self.team)
+        return is_project_admin(self.request.user.id, self.team_id)
 
     def get_serializer_context(self) -> dict[str, Any]:
         context = super().get_serializer_context()

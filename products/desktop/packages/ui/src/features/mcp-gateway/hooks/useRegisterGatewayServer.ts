@@ -26,17 +26,20 @@ function urlOrigin(url: string): string | null {
 }
 
 /** A registration someone else made lists only its origin to members, so the
- * caller's own connection on that origin identifies it instead. */
+ * caller's own connection on that origin identifies it instead. A URL that is
+ * itself an origin can't tell those rows apart by equality. */
 function findRegisteredServer(
   servers: McpGatewayServer[],
   url: string,
 ): McpGatewayServer | null {
   const target = normalizeUrl(url);
-  const exact = servers.find((server) => normalizeUrl(server.url) === target);
-  if (exact) return exact;
   const origin = urlOrigin(url);
+  if (target !== origin) {
+    const exact = servers.find((server) => normalizeUrl(server.url) === target);
+    if (exact) return exact;
+  }
   const connected = servers.filter(
-    (server) => server.url === origin && server.your_connection,
+    (server) => urlOrigin(server.url) === origin && server.your_connection,
   );
   return connected.length === 1 ? connected[0] : null;
 }

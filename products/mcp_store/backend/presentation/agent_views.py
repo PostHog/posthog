@@ -33,11 +33,8 @@ from rest_framework.response import Response
 from rest_framework.throttling import SimpleRateThrottle
 from rest_framework.views import APIView
 
-from posthog.models import User
 from posthog.models.activity_logging.utils import ActivityCredentialMixin
 from posthog.rate_limit import MCPProxyBurstThrottle, MCPProxySustainedThrottle
-
-from products.access_control.backend.facade.user_access_control import UserAccessControl
 
 from ..agents import GatewayAgentPrincipal, resolve_gateway_agent_token
 from ..gateway import (
@@ -138,11 +135,7 @@ class MCPGatewayAgentViewSet(viewsets.ViewSet):
     def _credential_owner_is_project_admin(principal: GatewayAgentPrincipal) -> bool:
         if principal.credential_owner_id is None:
             return False
-        owner = User.objects.filter(id=principal.credential_owner_id).first()
-        if owner is None:
-            return False
-        team = principal.account.team
-        return is_project_admin(UserAccessControl(owner, team=team), team)
+        return is_project_admin(principal.credential_owner_id, principal.account.team_id)
 
     def _touch(self, account: MCPServiceAccount) -> None:
         now = timezone.now()

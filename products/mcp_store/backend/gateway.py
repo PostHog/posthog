@@ -14,9 +14,11 @@ from django.db.models import Exists, OuterRef, Q
 
 import structlog
 
-from posthog.models import Team, User
+from posthog.models import User
 
-from products.access_control.backend.facade.user_access_control import UserAccessControl
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource, Subject
+from products.authorization.backend.facade.enums import Action
 
 from .agents import eligible_credential_owners
 from .models import (
@@ -37,18 +39,17 @@ _GATEWAY_SERVER_NAME_MAX_LENGTH = 200
 AGENT_GRANT_CREDENTIAL_OWNER_PARAM = "credential_owner"
 
 
-def is_project_admin(user_access_control: UserAccessControl, team: Team) -> bool:
+def is_project_admin(user_id: int, team_id: int) -> bool:
     """True for organization admins/owners, or users explicitly granted
     admin on this project via access controls.
 
-    Deliberately NOT `effective_membership_level`: on a project with no
-    access controls configured, that defaults to admin for every org
-    member (open-project semantics), which would let any member share,
-    unshare, or delete team-wide MCP credentials. `explicit=True` skips
-    that default, so regular members fail closed."""
-    if user_access_control.is_organization_admin:
-        return True
-    return bool(user_access_control.check_access_level_for_object(team, "admin", explicit=True))
+    Managing the project's access, not the effective membership level: on a
+    project with no access controls configured, that defaults to admin for
+    every org member, which would let any member share, unshare, or delete
+    team-wide MCP credentials."""
+    return authorization.check(
+        resource=Resource.project(team_id), action=Action.MANAGE_ACCESS, subject=Subject(user_id=user_id)
+    )
 
 
 def mcp_url_for_viewer(url: str, *, may_see_full_url: bool) -> str:
@@ -60,10 +61,7 @@ def mcp_url_for_viewer(url: str, *, may_see_full_url: bool) -> str:
     if may_see_full_url:
         return url
     parts = urlsplit(url)
-    host = parts.hostname or ""
-    if ":" in host:
-        host = f"[{host}]"
-    return f"{parts.scheme}://{host}"
+    return f"{parts.scheme}://{parts.netloc.rpartition('@')[2]}"
 
 
 def gateway_server_url_for_viewer(

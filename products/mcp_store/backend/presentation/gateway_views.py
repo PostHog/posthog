@@ -173,7 +173,7 @@ class GatewayAdminMixin:
     """Admin gate shared by gateway viewsets, as defined by `is_project_admin`."""
 
     def _is_project_admin(self) -> bool:
-        return is_project_admin(self.user_access_control, self.team)  # type: ignore[attr-defined]
+        return is_project_admin(self.request.user.id, self.team_id)  # type: ignore[attr-defined]
 
     def _require_project_admin(self) -> None:
         if not self._is_project_admin():
