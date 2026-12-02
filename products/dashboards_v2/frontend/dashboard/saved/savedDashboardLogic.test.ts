@@ -29,6 +29,7 @@ const spec = (title: string): DashboardDocument => ({
 })
 
 const board = (version: number, title: string): Board => ({
+    id: '00000000-0000-0000-0000-000000000001',
     uid: 'b1',
     version,
     managed_by: 'native',

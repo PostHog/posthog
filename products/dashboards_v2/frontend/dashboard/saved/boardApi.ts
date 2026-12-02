@@ -6,6 +6,8 @@ import type { DashboardDocument } from '../document/dashboardTypes'
 // `products/dashboards/frontend/generated/`. The boards API is still in review in #142503, so this branch has no
 // generated client for it yet.
 export type Board = {
+    /** The row id. Activity log entries and object access rules name the board by it. */
+    id: string
     uid: string
     /** Counts saves. A save sends it back as `base_version`, so it is refused when someone else saved in between. */
     version: number
