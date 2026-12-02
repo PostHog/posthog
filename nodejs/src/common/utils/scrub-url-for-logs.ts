@@ -79,14 +79,14 @@ const walk = (key: string, value: unknown, depth: number, ancestors: WeakSet<obj
         return '[Circular]'
     }
     try {
-        const toJSON = (value as { toJSON?: unknown }).toJSON
-        if (!serialized && typeof toJSON === 'function') {
+        const toJSON = serialized ? undefined : (value as { toJSON?: unknown }).toJSON
+        if (typeof toJSON === 'function') {
             return walk(key, toJSON.call(value, key), depth, ancestors, true)
         }
         ancestors.add(value)
         try {
             if (Array.isArray(value)) {
-                return Array.from(value, (item) => walk('', item, depth + 1, ancestors))
+                return Array.from({ length: value.length }, (_, index) => walk('', value[index], depth + 1, ancestors))
             }
             const walked = Object.fromEntries(
                 Object.entries(value).map(([name, item]) => [
@@ -96,7 +96,9 @@ const walk = (key: string, value: unknown, depth: number, ancestors: WeakSet<obj
             )
             if (typeof (value as { message?: unknown }).message === 'string' && !serialized) {
                 Object.setPrototypeOf(walked, Error.prototype)
-                Object.defineProperty(walked, 'constructor', { value: value.constructor, configurable: true })
+                if (!Object.hasOwn(walked, 'constructor')) {
+                    Object.defineProperty(walked, 'constructor', { value: value.constructor, configurable: true })
+                }
                 for (const name of ERROR_FIELDS) {
                     if (name in value && !Object.hasOwn(walked, name)) {
                         Object.defineProperty(walked, name, {

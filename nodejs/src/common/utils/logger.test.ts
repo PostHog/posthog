@@ -70,6 +70,13 @@ describe('Logger', () => {
         })
     }
 
+    const withThrowingToJSON = <T extends object>(value: T): T =>
+        Object.defineProperty(value, 'toJSON', {
+            get(): never {
+                throw new Error('toJSON failed')
+            },
+        })
+
     it('scrubs credentials from the message and the extra values', () => {
         const { logger, records } = captureLogger()
         const loop: Record<string, unknown> = { url: 'https://example.com/h?token=abc' }
@@ -83,36 +90,42 @@ describe('Logger', () => {
         class Request {
             url = 'https://u:fake-pw@example.com/a?token=fake'
         }
-        logger.error('fetch failed for https://user:pw@example.com/a?token=abc', {
-            err: Object.assign(
-                new RequestError('boom https://u:fake-pw@example.com', {
-                    cause: new Error('inner https://u:fake-pw@example.com'),
+        logger.error(
+            'fetch failed for https://user:pw@example.com/a?token=abc',
+            withThrowingToJSON({
+                err: Object.assign(
+                    new RequestError('boom https://u:fake-pw@example.com', {
+                        cause: new Error('inner https://u:fake-pw@example.com'),
+                    }),
+                    { config: { headers: { authorization: 'Bearer fake0token0value0x1' } } }
+                ),
+                loop,
+                request: new Request(),
+                url: 'https://example.com/b?api_key=abc&page=2',
+                headers: ['Bearer fake.jwt-token-0123456789'],
+                target: new URL('https://user:pw@example.com/c?token=abc#setup'),
+                origin: Object.assign(new URL('https://user:pw@example.com/private?token=abc'), {
+                    toJSON: () => 'https://example.com',
                 }),
-                { config: { headers: { authorization: 'Bearer fake0token0value0x1' } } }
-            ),
-            loop,
-            request: new Request(),
-            url: 'https://example.com/b?api_key=abc&page=2',
-            headers: ['Bearer fake.jwt-token-0123456789'],
-            target: new URL('https://user:pw@example.com/c?token=abc#setup'),
-            origin: Object.assign(new URL('https://user:pw@example.com/private?token=abc'), {
-                toJSON: () => 'https://example.com',
-            }),
-            list: Object.assign(['https://example.com/d?token=abc'], { map: 1 }),
-            bare: Object.assign(Object.create(null), { location: 'https://example.com/e?token=abc' }),
-            detail: { toJSON: null, url: 'https://example.com/f?token=abc' },
-            status: Object.defineProperty({ state: 'failed', source: 'https://u:pw@example.com' }, 'toJSON', {
-                value: () => ({ state: 'failed' }),
-            }),
-            report: readOnceSerializer({ state: 'failed', source: 'https://u:pw@example.com' }),
-            self: {
-                url: 'https://example.com/g?token=abc',
-                toJSON(): unknown {
-                    return this
+                list: Object.assign(['https://example.com/d?token=abc'], { map: 1 }),
+                bare: Object.assign(Object.create(null), { location: 'https://example.com/e?token=abc' }),
+                detail: { toJSON: null, url: 'https://example.com/f?token=abc' },
+                status: Object.defineProperty({ state: 'failed', source: 'https://u:pw@example.com' }, 'toJSON', {
+                    value: () => ({ state: 'failed' }),
+                }),
+                report: readOnceSerializer({ state: 'failed', source: 'https://u:pw@example.com' }),
+                self: {
+                    url: 'https://example.com/g?token=abc',
+                    toJSON(): unknown {
+                        return this
+                    },
                 },
-            },
-            toJSON: () => ({}),
-        })
+                filtered: Object.assign(['https://example.com/i?token=abc'], {
+                    *[Symbol.iterator]() {},
+                }),
+                note: { message: 'saved', constructor: 'https://u:fake-pw@example.com' },
+            })
+        )
         const logged = records()
         expect(JSON.stringify(logged)).not.toMatch(/fake-pw|fake0token0value0x1|user:pw|=abc/)
         expect(logged).toEqual([
@@ -136,6 +149,8 @@ describe('Logger', () => {
                 status: { state: 'failed' },
                 report: { state: 'failed' },
                 self: { url: 'https://example.com/g?token=[REDACTED]' },
+                filtered: ['https://example.com/i?token=[REDACTED]'],
+                note: { message: 'saved', constructor: 'https://example.com' },
             }),
         ])
     })
