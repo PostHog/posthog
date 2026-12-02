@@ -925,6 +925,32 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
         ):
             attrs.pop("scope")
 
+    def _refuse_turning_on_a_scope_waiting_for_launch(self, attrs: dict[str, Any]) -> None:
+        """Refuse enabling a scope-based scanner whose experiment has not launched.
+
+        `_validate_scope` returns early when the scope is unchanged, which an enable leaves it, so
+        the launch check there never runs for this edit. The experiment type refuses the same
+        transition in `_validate_experiment_scanner`.
+        """
+        if self.instance is None or self.instance.enabled or not attrs.get("enabled"):
+            return
+        stored = self.instance.scope if isinstance(self.instance.scope, dict) else None
+        if not stored or stored.get("kind") != ExperimentScope.kind:
+            return
+        experiment_id = stored.get("experiment_id")
+        if not isinstance(experiment_id, int):
+            return
+        get_team = self.context.get("get_team")
+        if get_team is None:  # no request context; the endpoint path always has one
+            return
+        from products.experiments.backend.facade.replay import experiment_status  # noqa: PLC0415
+
+        status = experiment_status(get_team(), experiment_id=experiment_id)
+        if status is not None and status.start_date is None:
+            raise serializers.ValidationError(
+                {"enabled": "This experiment hasn't launched. Turn the scanner on after launch."}
+            )
+
     def _validate_scope(self, attrs: dict[str, Any]) -> None:
         """Access-check a written scope, and hold the keys that are fixed after creation.
 
@@ -934,6 +960,7 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
         """
         self._refuse_a_legacy_write_that_moves_the_scope(attrs)
         self._refuse_clearing_the_store_a_scope_mirrors(attrs)
+        self._refuse_turning_on_a_scope_waiting_for_launch(attrs)
         if "scope" not in attrs:
             return
         if attrs["scope"] is None:
@@ -958,10 +985,29 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
             raise serializers.ValidationError({"scope": "Experiment not found."})
         # Deferred for the same reason as in `_validate_experiment_scanner`: the experiments replay
         # facade circles back into this package's importers.
-        from products.experiments.backend.facade.replay import resolve_exposure_linkage  # noqa: PLC0415
+        from products.experiments.backend.facade.replay import (  # noqa: PLC0415
+            experiment_status,
+            resolve_exposure_linkage,
+            validate_draft_experiment_scope,
+        )
 
+        # A draft experiment has no exposures to read yet, so a scope saved off to wait for its
+        # launch takes the checks a draft can already answer. The same rule the experiment type
+        # applies in `_validate_experiment_scanner`, so both stores accept the same scanner.
+        enabled = attrs.get("enabled", self.instance.enabled if self.instance is not None else True)
+        status = experiment_status(team, experiment_id=experiment_id)
+        waits_for_launch = (
+            status is not None and status.start_date is None and not enabled and scope.get("start_on_launch") is True
+        )
         # Rejects a variant the experiment's flag does not define, so an unwatchable scope cannot be stored.
-        resolve_exposure_linkage(team, experiment_id=experiment_id, variants=scope.get("variants"))
+        if waits_for_launch:
+            validate_draft_experiment_scope(team, experiment_id=experiment_id, variants=scope.get("variants"))
+        else:
+            resolve_exposure_linkage(team, experiment_id=experiment_id, variants=scope.get("variants"))
+            if scope.get("start_on_launch"):
+                # Only a draft has a launch to wait for. A stale key would turn the scanner on at a
+                # later relaunch.
+                attrs["scope"] = {k: v for k, v in scope.items() if k != "start_on_launch"}
         if self.instance is None:
             return
         stored = self.instance.scope if isinstance(self.instance.scope, dict) else None
@@ -1470,6 +1516,17 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
         # The UI PATCHes the whole form on save, so edits are detected by comparing values, not keys.
         before = {field: getattr(instance, field) for field in validated_data}
         was_enabled = instance.enabled
+        # Turning a scanner on by hand consumes its launch marker, the way the receiver does, so a
+        # later turn-off and relaunch cannot start it again. Applied here rather than through
+        # `attrs`, because a scope written into `attrs` would also retire the row's legacy store.
+        scope = validated_data.get("scope", instance.scope)
+        if (
+            not was_enabled
+            and validated_data.get("enabled")
+            and isinstance(scope, dict)
+            and scope.get("start_on_launch")
+        ):
+            validated_data["scope"] = {k: v for k, v in scope.items() if k != "start_on_launch"}
         if takes_over:
             # Set after `before`, so the handover is not reported as an edit.
             validated_data["created_by"] = acting_user(self.context)
