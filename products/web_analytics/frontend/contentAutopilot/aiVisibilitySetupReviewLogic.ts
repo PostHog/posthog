@@ -197,11 +197,11 @@ export interface aiVisibilitySetupReviewLogicActions {
 export interface aiVisibilitySetupReviewLogicMeta {
     __keaTypeGenInternalSelectorTypes: {
         engines: (setupContext: AEOSetupContextApi | null) => AEOEngineSettingApi[]
-        draftKeywords: (keywordDraft: any) => string[]
-        newDraftKeywords: (draftKeywords: any, keywordRows: ReviewKeyword[]) => string[]
+        draftKeywords: (keywordDraft: string) => string[]
+        newDraftKeywords: (draftKeywords: string[], keywordRows: ReviewKeyword[]) => string[]
         addKeywordsDisabledReason: (
-            draftKeywords: any,
-            newDraftKeywords: any,
+            draftKeywords: string[],
+            newDraftKeywords: string[],
             keywordsUpdating: Record<string, boolean>
         ) => string | undefined
         activePromptCount: (prompts: AEOPromptApi[] | null) => number
