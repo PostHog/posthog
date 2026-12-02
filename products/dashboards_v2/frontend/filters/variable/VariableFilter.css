@@ -56,3 +56,13 @@
     line-height: var(--text-xs--line-height);
     color: var(--color-text-error);
 }
+
+.VariableFilter__load-error,
+.VariableFilter__status {
+    display: flex;
+    gap: 0.5rem;
+    align-items: center;
+    padding: 0.25rem 0.5rem;
+    font-size: var(--text-xs);
+    color: var(--muted-foreground);
+}

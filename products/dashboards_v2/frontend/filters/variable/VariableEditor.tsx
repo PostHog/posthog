@@ -37,11 +37,9 @@ export type VariableEditorOptions = {
     queryHint?: string
 }
 
+// One value per line, kept exactly as typed, so a saved value such as `east,west` or ` padded` survives an edit.
 function splitList(text: string): string[] {
-    return text
-        .split(',')
-        .map((item) => item.trim())
-        .filter(Boolean)
+    return text === '' ? [] : text.split('\n')
 }
 
 /** Defines a variable, both when it is added and when its settings change. */
@@ -58,7 +56,7 @@ export function VariableEditor({
     const [name, setName] = useState(config.name)
     const [label, setLabel] = useState(filter.label ?? '')
     const [source, setSource] = useState<VariableSource>(config.source)
-    const [options, setOptions] = useState((config.options ?? []).join(', '))
+    const [options, setOptions] = useState((config.options ?? []).join('\n'))
     const [query, setQuery] = useState(config.query ?? '')
     const [multi, setMulti] = useState(!!config.multi)
     const [includeAll, setIncludeAll] = useState(!!config.includeAll)
@@ -138,7 +136,7 @@ export function VariableEditor({
                             const picked = next as VariableSource
                             setSource(picked)
                             if (picked === 'interval' && !options) {
-                                setOptions(DEFAULT_INTERVALS.join(', '))
+                                setOptions(DEFAULT_INTERVALS.join('\n'))
                             }
                         }}
                     >
@@ -154,12 +152,11 @@ export function VariableEditor({
                         </SelectContent>
                     </Select>
                     {hasOptions && (
-                        <Input
+                        <Textarea
                             id={`${id}-options`}
-                            aria-label="Values, separated by commas"
-                            size="sm"
+                            aria-label="Values, one per line"
                             value={options}
-                            placeholder="Chrome, Firefox, Safari"
+                            placeholder={'Chrome\nFirefox\nSafari'}
                             onChange={(event) => setOptions(event.target.value)}
                         />
                     )}

@@ -579,18 +579,19 @@ class TestQueryBatchRuns(_QueryBatchMixin, NonAtomicAPIBaseTest):
         self.assertEqual([line["result"]["cache"]["stale"] for line in later[1:]], [False, True])
 
     def test_a_sql_tile_reads_dashboard_variables_as_values_never_as_sql(self) -> None:
-        sql = "select {variables.service} as service, has({variables.region}, 'eu') as in_eu"
+        sql = "select {variables.service} as service, has({variables.region}, 'eu') as in_eu, has({variables.zone}, 'eu') as in_zone"
         query = {
             "target": {"refId": "sql", "language": "hogql", "query": sql},
             "variables": {
                 "service": {"values": ["api'; drop table events --"]},
                 "region": {"values": ["eu", "us"], "all": True},
+                "zone": {"values": ["eu"], "multi": True},
             },
         }
 
         [line] = self._lines([query])
 
-        self.assertEqual(line["result"]["result"]["results"], [["api'; drop table events --", 1]])
+        self.assertEqual(line["result"]["result"]["results"], [["api'; drop table events --", 1, 1]])
 
     def test_all_with_no_options_fails_the_sql_tile_with_a_reason(self) -> None:
         query = {
