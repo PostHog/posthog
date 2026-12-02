@@ -72,6 +72,7 @@ const TodaySettingsSidebar = lazyWithRetry(() =>
 )
 const PANE_SIDEBARS: Record<TodayRailPane, { Sidebar: ComponentType; previews?: boolean }> = {
     home: { Sidebar: TodayHomeSidebar, previews: true },
+    meep: { Sidebar: lazyWithRetry(() => import('products/meep/frontend/MeepSidebar')) },
     spaces: { Sidebar: TodaySpacesPane },
     analytics: { Sidebar: TodayAnalyticsSidebar, previews: true },
     monitor: { Sidebar: TodayMonitorSidebar, previews: true },

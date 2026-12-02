@@ -4,5 +4,13 @@
     "scripts": {
         "desktop:check": "cd desktop && sh scripts/check.sh",
         "backend:test": "pytest -c ../../pytest.ini --rootdir ../.. backend/tests -v --tb=short"
+    },
+    "peerDependencies": {
+        "@posthog/quill": "workspace:*",
+        "@types/react": "catalog:",
+        "kea": "catalog:",
+        "kea-disposables": "catalog:",
+        "kea-router": "catalog:",
+        "react": "^18.3.1"
     }
 }

@@ -2,10 +2,18 @@ import { ProductManifest } from '../../frontend/src/types'
 
 export const manifest: ProductManifest = {
     name: 'Meep',
-    scenes: {},
-    routes: {},
+    scenes: {
+        Meep: { name: 'Meep', projectBased: true, import: () => import('./frontend/MeepScene') },
+    },
+    routes: {
+        '/meep': ['Meep', 'meep'],
+        '/meep/hogs/:id': ['Meep', 'meepHog'],
+    },
     redirects: {},
-    urls: {},
+    urls: {
+        meep: (): string => '/meep',
+        meepHog: (id: string): string => `/meep/hogs/${encodeURIComponent(id)}`,
+    },
     fileSystemTypes: {},
     treeItemsNew: [],
     treeItemsProducts: [],

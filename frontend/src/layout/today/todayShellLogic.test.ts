@@ -161,6 +161,7 @@ describe('todayShellLogic', () => {
         ['home', false, '/home'],
         ['spaces', true, '/ai/new'],
         ['spaces', false, '/ai'],
+        ['meep', false, '/meep'],
         ['analytics', false, '/analytics/all'],
         ['products', false, '/airplane'],
     ] as const)('opens the %s section when its rail item is picked, sandbox %s', (pane, sandbox, pathname) => {
@@ -191,8 +192,8 @@ describe('todayShellLogic', () => {
     })
 
     test.each([
-        [true, 'monitor', 'analytics', ['home', 'spaces', 'analytics', 'people', 'monitor', 'products']],
-        [false, 'products', 'products', ['home', 'spaces', 'analytics', 'people', 'products']],
+        [true, 'monitor', 'analytics', ['home', 'spaces', 'meep', 'analytics', 'people', 'monitor', 'products']],
+        [false, 'products', 'products', ['home', 'spaces', 'meep', 'analytics', 'people', 'products']],
     ] as const)(
         'with monitor-area %s, a Monitor pick shows %s and an issue opened from an insight shows %s',
         (enabled, pickedPane, issuePane, railPanes) => {
@@ -256,8 +257,8 @@ describe('todayShellLogic', () => {
     })
 
     test.each([
-        [true, ['home', 'spaces', 'analytics', 'people', 'automate', 'data', 'products'], 'analytics'],
-        [false, ['home', 'spaces', 'analytics', 'people', 'products'], 'products'],
+        [true, ['home', 'spaces', 'meep', 'analytics', 'people', 'automate', 'data', 'products'], 'analytics'],
+        [false, ['home', 'spaces', 'meep', 'analytics', 'people', 'products'], 'products'],
     ] as const)(
         'with data-area %s, the rail shows %o and an event opened from an insight shows %s',
         (enabled, railPanes, eventPane) => {

@@ -280,6 +280,7 @@ export enum Scene {
     SlackTaskContext = 'SlackTaskContext',
     TaskNewSession = 'TaskNewSession',
     TaskSpace = 'TaskSpace',
+    Meep = 'Meep',
     TaskSpaces = 'TaskSpaces',
     OrganizationDeactivated = 'OrganizationDeactivated',
     OrganizationPendingDeletion = 'OrganizationPendingDeletion',

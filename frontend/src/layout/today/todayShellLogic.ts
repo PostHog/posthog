@@ -30,6 +30,7 @@ import { TODAY_PRODUCT_PANES, isProductPane } from './todayProductPanes'
 export type TodayRailPane =
     | 'home'
     | 'spaces'
+    | 'meep'
     | 'analytics'
     | 'monitor'
     | 'people'
@@ -78,6 +79,7 @@ export function todayNewChatUrl(effectivePhaiView: PhaiViewMode): string {
 export const TODAY_RAIL_PANES: TodayRailPane[] = [
     'home',
     'spaces',
+    'meep',
     'analytics',
     'people',
     'release',
@@ -93,6 +95,7 @@ const RAIL_PANE_HOMES: Partial<
 > = {
     home: () => urls.projectHomepage(),
     spaces: todayNewChatUrl,
+    meep: () => urls.meep(),
     analytics: () => urls.analyticsList(),
     monitor: () => urls.errorTracking(),
     // Not urls.customerAnalytics(): that redirect opens the Accounts page when customer-analytics-csp is on.
@@ -150,6 +153,9 @@ export function railPaneForPath(pathname: string, featureFlags: FeatureFlagsSet)
     }
     if (isUnderPath(path, '/ai') || isUnderPath(path, '/spaces')) {
         return 'spaces'
+    }
+    if (isUnderPath(path, urls.meep())) {
+        return 'meep'
     }
     if (isPeopleListPath(path) || isPeopleDetailPath(path)) {
         return 'people'

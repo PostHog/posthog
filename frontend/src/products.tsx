@@ -296,6 +296,8 @@ export const productRoutes: Record<string, [string, string]> = {
     '/mcp-servers/member/:id': ['McpGatewayMember', 'mcpGatewayMember'],
     '/mcp-servers': ['McpGateway', 'mcpGateway'],
     '/mcp-servers/:tab': ['McpGateway', 'mcpGatewayTab'],
+    '/meep': ['Meep', 'meep'],
+    '/meep/hogs/:id': ['Meep', 'meepHog'],
     '/metrics': ['Metrics', 'metrics'],
     '/metrics/dashboard-review': ['MetricsDashboardReview', 'metricsDashboardReview'],
     '/metrics/dashboard-review/:templateId': ['MetricsDashboardReview', 'metricsDashboardReview'],
@@ -1174,6 +1176,7 @@ export const productConfiguration: Record<string, any> = {
     McpGatewayServer: { projectBased: true, name: 'MCP server' },
     McpGatewayAgent: { projectBased: true, name: 'MCP agent' },
     McpGatewayMember: { projectBased: true, name: 'MCP member access' },
+    Meep: { name: 'Meep', projectBased: true },
     Metrics: {
         name: 'Metrics',
         projectBased: true,
@@ -1932,6 +1935,8 @@ export const productUrls = {
         `/mcp-servers/server/${id}${scope ? `?scope=${encodeURIComponent(scope)}` : ''}`,
     mcpGatewayAgent: (id: string): string => `/mcp-servers/agent/${id}`,
     mcpGatewayMember: (id: string | number): string => `/mcp-servers/member/${id}`,
+    meep: (): string => '/meep',
+    meepHog: (id: string): string => `/meep/hogs/${encodeURIComponent(id)}`,
     metrics: (activeTab?: MetricsSceneActiveTab): string =>
         activeTab ? `/metrics?activeTab=${activeTab}` : '/metrics',
     metricsDashboardReview: (templateId?: string): string =>

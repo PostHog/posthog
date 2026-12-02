@@ -1,0 +1,66 @@
+@use 'sass:list';
+
+@media (prefers-reduced-motion: no-preference) {
+    $assets: '../desktop/apps/meep/assets';
+    $hogs: (
+        classic,
+        lawyer,
+        sunglasses,
+        red-eyes,
+        dinosaur,
+        bigfoot,
+        glasses,
+        blushing,
+        astronaut,
+        chef,
+        wizard,
+        pirate,
+        construction,
+        headphones,
+        beanie,
+        crown,
+        party,
+        sleepy,
+        cowboy,
+        viking,
+        scuba,
+        graduate,
+        scientist,
+        painter
+    );
+
+    .MeepFloat {
+        animation: MeepFloat__Bob 3.4s step-end infinite;
+    }
+
+    @each $hog in $hogs {
+        [data-meep-portrait='#{$hog}']:hover {
+            animation: meep-look-#{$hog} 2.8s step-end infinite;
+        }
+
+        @keyframes meep-look-#{$hog} {
+            5% {
+                content: url('#{$assets}/max/#{$hog}-glance.png');
+            }
+
+            38% {
+                content: url('#{$assets}/max/#{$hog}-blink.png');
+            }
+
+            44%,
+            100% {
+                content: normal;
+            }
+        }
+    }
+
+    @keyframes MeepFloat__Bob {
+        $frames: 1, 2, 3, 4, 1, 2, 3, 4, 1, 2, 3, 4, 5, 5, 6, 6, 6, 7, 8, 8;
+
+        @for $i from 1 through list.length($frames) {
+            #{($i - 1) * 5%} {
+                content: url('#{$assets}/needs/float-#{list.nth($frames, $i)}.png');
+            }
+        }
+    }
+}
