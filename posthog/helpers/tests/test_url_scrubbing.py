@@ -142,6 +142,11 @@ class TestScrubUrlForLogs(SimpleTestCase):
             ("triple_slash_user_info", "https:///user:pw@example.com/a", "https:///example.com/a"),
             ("backslash_user_info", "https:\\\\user:pw@example.com\\a", "https:\\\\example.com\\a"),
             ("backslash_at_in_path_kept", "https://example.com\\@me", "https://example.com\\@me"),
+            (
+                "port_like_password_before_a_backslash",
+                "https://user:123\\abc@example.com/a?page=2",
+                "https://example.com/a?page=2",
+            ),
             ("slash_in_password", "postgres://u:ab/cd@example.com/db", "postgres://example.com/db"),
             ("question_mark_in_password", "rediss://:pa?ss@example.com", "rediss://example.com"),
             ("hash_in_password", "rediss://:pa#ss@example.com/0", "rediss://example.com/0"),
