@@ -740,6 +740,16 @@ def organization_role_names(*, organization_id: UUID, role_ids: Collection[UUID]
     return dict(Role.objects.filter(organization_id=organization_id, id__in=role_ids).values_list("id", "name"))
 
 
+def list_organization_roles(*, organization_id: UUID) -> list[contracts.UserRole]:
+    """The organization's roles, ordered by role name."""
+    return [
+        contracts.UserRole(id=role_id, name=role_name)
+        for role_id, role_name in Role.objects.filter(organization_id=organization_id)
+        .order_by("name")
+        .values_list("id", "name")
+    ]
+
+
 def valid_role_member_user_ids(*, role_id: str | UUID) -> list[int]:
     """Ids of the users the role grants access to.
 

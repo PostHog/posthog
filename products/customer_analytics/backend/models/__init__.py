@@ -2,6 +2,7 @@ from .account import Account
 from .account_channel_summary import AccountChannelSummary, SlackSummaryCadence
 from .account_track_rule_run import AccountTrackRuleRun, AccountTrackRuleRunStatus, AccountTrackRuleRunTrigger
 from .account_view import AccountView
+from .account_view_template import AccountViewTemplate
 from .announcement import Announcement
 from .announcement_delivery import AnnouncementDelivery
 from .custom_property_definition import (
@@ -44,6 +45,7 @@ __all__ = [
     "DATA_TYPE_BY_DISPLAY_TYPE",
     "Account",
     "AccountView",
+    "AccountViewTemplate",
     "AccountChannelSummary",
     "AccountTrackRuleRun",
     "AccountTrackRuleRunStatus",

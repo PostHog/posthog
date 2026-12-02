@@ -16,8 +16,10 @@ from posthog.hogql.errors import ExposedHogQLError
 from posthog.hogql.parser import parse_program, parse_select
 from posthog.hogql.visitor import TraversingVisitor
 
-from products.customer_analytics.backend.facade.enums import AccountViewVisibility
+from products.customer_analytics.backend.facade.enums import AccountViewEngine, AccountViewVisibility
 from products.customer_analytics.backend.models.account_view import AccountView
+from products.dashboards.backend.facade import api as dashboards_api
+from products.dashboards.backend.facade.contracts import BoardSpecInvalid
 from products.notebooks.backend.facade import content as notebook_content
 from products.notebooks.backend.facade.contracts import NotebookMarkdownContentInvalid
 
@@ -108,6 +110,10 @@ class AccountViewPermissionDenied(Exception):
     pass
 
 
+class InvalidAccountViewSync(ValueError):
+    pass
+
+
 def get_account_identity_props(value: object) -> set[str]:
     if isinstance(value, dict):
         return ACCOUNT_VIEW_IDENTITY_PROPS.intersection(value) | set().union(
@@ -123,6 +129,7 @@ def list_account_views(*, team_id: int, user_id: int) -> QuerySet[AccountView]:
         AccountView.objects.for_team(team_id)
         .filter(deleted_at__isnull=True)
         .filter(Q(created_by_id=user_id) | Q(visibility=AccountViewVisibility.TEAM))
+        .select_related("source_template")
         .order_by("name", "created_at")
     )
 
@@ -434,16 +441,92 @@ ACCOUNT_VIEW_CONFIG_AUTHORIZERS: dict[str, Callable[[dict[str, Any], AccountView
 }
 
 
-def authorize_account_view_content(content: dict[str, Any], *, team: "Team", user: "User", can_query: bool) -> None:
-    validated_content, _ = validate_account_view_content(content)
+def authorize_account_view_content(
+    content: dict[str, Any], *, engine: AccountViewEngine, team: "Team", user: "User", can_query: bool
+) -> None:
+    validated_content, _ = validate_account_view_content(content, engine=engine)
     access = AccountViewQueryAccess(team, user, can_query)
+    if engine == AccountViewEngine.DASHBOARDS_V2:
+        for query in _list_dashboard_hogql_queries(validated_content):
+            access.authorize_query(query)
+        return
     for component in notebook_content.parse_markdown_component_document(validated_content):
         config = component.props.get("config")
         if config is not None and (authorize_config := ACCOUNT_VIEW_CONFIG_AUTHORIZERS.get(component.tag_name)):
             authorize_config(config, access)
 
 
-def validate_account_view_content(content: dict[str, Any]) -> tuple[dict[str, Any], str]:
+# A chart target is `{"language": "hogql", "query": "<text>"}`, and a `/query` node can nest a `HogQLQuery` node.
+def _list_dashboard_hogql_queries(value: object) -> list[str]:
+    if isinstance(value, dict):
+        query = value.get("query")
+        own = (
+            [query]
+            if isinstance(query, str) and (value.get("language") == "hogql" or value.get("kind") == "HogQLQuery")
+            else []
+        )
+        return own + [nested for item in value.values() for nested in _list_dashboard_hogql_queries(item)]
+    if isinstance(value, list):
+        return [nested for item in value for nested in _list_dashboard_hogql_queries(item)]
+    return []
+
+
+def _list_dashboard_tile_titles(tiles: list[Any], shared_panels: dict[str, Any]) -> list[str]:
+    titles: list[str] = []
+    for tile in tiles:
+        panel = tile.get("panel") if isinstance(tile, dict) else None
+        if not isinstance(panel, dict):
+            continue
+        title = panel.get("title")
+        shared_panel = shared_panels.get(panel["ref"]) if isinstance(panel.get("ref"), str) else None
+        if title is None and isinstance(shared_panel, dict):
+            title = shared_panel.get("title")
+        if isinstance(title, str) and title.strip():
+            titles.append(title.strip())
+        if isinstance(panel.get("tiles"), list):
+            titles.extend(_list_dashboard_tile_titles(panel["tiles"], shared_panels))
+    return titles
+
+
+def validate_dashboard_view_content(content: object) -> tuple[dict[str, Any], str]:
+    if not isinstance(content, dict):
+        raise InvalidAccountViewContent(["A dashboards v2 view must be a JSON object."])
+    # Runs first because it bounds the nesting depth that the recursive checks below walk.
+    try:
+        board: dict[str, Any] = dashboards_api.prepare_board_spec(content)
+    except BoardSpecInvalid as error:
+        raise InvalidAccountViewContent([str(error)]) from error
+
+    tabs = board.get("tabs")
+    if not isinstance(tabs, list) or not tabs:
+        raise InvalidAccountViewContent(["A dashboards v2 view needs at least one tab."])
+    errors = [
+        f"Tab {index} needs a string id, a string title, and either a list of tiles or a link."
+        for index, tab in enumerate(tabs, start=1)
+        if not isinstance(tab, dict)
+        or not isinstance(tab.get("id"), str)
+        or not isinstance(tab.get("title"), str)
+        or not (isinstance(tab.get("tiles"), list) or isinstance(tab.get("href"), str))
+    ]
+    if identity_props := get_account_identity_props(board):
+        errors.append(f"A dashboards v2 view cannot set account identity: {', '.join(sorted(identity_props))}.")
+    if errors:
+        raise InvalidAccountViewContent(errors)
+
+    shared_panels = board["panels"] if isinstance(board.get("panels"), dict) else {}
+    labels: list[str] = []
+    for tab in tabs:
+        if tab["title"].strip():
+            labels.append(tab["title"].strip())
+        labels.extend(_list_dashboard_tile_titles(tab.get("tiles", []), shared_panels))
+    return board, "\n".join(labels)
+
+
+def validate_account_view_content(
+    content: dict[str, Any], *, engine: AccountViewEngine = AccountViewEngine.MARKDOWN
+) -> tuple[dict[str, Any], str]:
+    if engine == AccountViewEngine.DASHBOARDS_V2:
+        return validate_dashboard_view_content(content)
     try:
         components = notebook_content.parse_markdown_component_document(content)
     except NotebookMarkdownContentInvalid as error:
@@ -516,17 +599,34 @@ def validate_account_view_content(content: dict[str, Any]) -> tuple[dict[str, An
 
 
 @transaction.atomic
-def create_account_view(*, team_id: int, user_id: int, name: str, content: dict[str, Any]) -> AccountView:
-    validated_content, text_content = validate_account_view_content(content)
+def create_account_view(
+    *,
+    team_id: int,
+    user_id: int,
+    name: str,
+    engine: AccountViewEngine,
+    content: dict[str, Any],
+    source_template_id: UUID | None = None,
+) -> AccountView:
+    validated_content, text_content = validate_account_view_content(content, engine=engine)
     return AccountView.objects.for_team(team_id).create(
         team_id=team_id,
         name=name,
         visibility=AccountViewVisibility.PRIVATE,
+        engine=engine,
         content=validated_content,
         text_content=text_content,
+        source_template_id=source_template_id,
+        synced_with_template=source_template_id is not None,
         created_by_id=user_id,
         last_modified_by_id=user_id,
     )
+
+
+def get_account_view_content(view: AccountView) -> dict[str, Any]:
+    if view.synced_with_template and view.source_template is not None:
+        return view.source_template.content
+    return view.content
 
 
 @transaction.atomic
@@ -541,10 +641,12 @@ def update_account_view(
     name: str | None = None,
     content: dict[str, Any] | None = None,
     visibility: str | None = None,
+    synced_with_template: bool | None = None,
 ) -> AccountView | None:
     view = (
         AccountView.objects.for_team(team_id)
-        .select_for_update()
+        .select_related("source_template")
+        .select_for_update(of=("self",))
         .filter(id=view_id, deleted_at__isnull=True)
         .filter(Q(created_by_id=user_id) | Q(visibility=AccountViewVisibility.TEAM))
         .first()
@@ -555,9 +657,11 @@ def update_account_view(
         raise AccountViewVersionConflict("This view changed since you opened it.")
     if view.visibility == AccountViewVisibility.PRIVATE and view.created_by_id != user_id:
         raise AccountViewPermissionDenied("Only the creator can edit this personal view.")
+    if synced_with_template == view.synced_with_template:
+        synced_with_template = None
     if (
         view.visibility == AccountViewVisibility.TEAM
-        and (name is not None or content is not None)
+        and (name is not None or content is not None or synced_with_template is not None)
         and not can_edit_team_views
     ):
         raise AccountViewPermissionDenied("You need editor access to change this team view.")
@@ -568,15 +672,37 @@ def update_account_view(
         and not is_project_admin
     ):
         raise AccountViewPermissionDenied("Only the creator or a project admin can change visibility.")
-    if name is None and content is None and (visibility is None or visibility == view.visibility):
+    if synced_with_template is True and content is not None:
+        raise InvalidAccountViewSync("Omit content when syncing a view with its template.")
+    if synced_with_template is True and view.source_template is None:
+        raise InvalidAccountViewSync("This view has no template to sync with.")
+    if content is not None and view.synced_with_template and synced_with_template is None:
+        raise InvalidAccountViewSync(
+            "This view is synced with its template. Send synced_with_template: false with the content to stop syncing."
+        )
+    if (
+        name is None
+        and content is None
+        and synced_with_template is None
+        and (visibility is None or visibility == view.visibility)
+    ):
         return view
 
     update_fields = ["last_modified_by", "version", "updated_at"]
     if name is not None:
         view.name = name
         update_fields.append("name")
+    if synced_with_template is not None:
+        if content is None and view.source_template is not None:
+            # A detached view keeps what it showed, and a re-synced view gets labels that match what it shows.
+            view.content, view.text_content = validate_account_view_content(
+                view.source_template.content, engine=AccountViewEngine(view.engine)
+            )
+            update_fields.extend(["content", "text_content"])
+        view.synced_with_template = synced_with_template
+        update_fields.append("synced_with_template")
     if content is not None:
-        view.content, view.text_content = validate_account_view_content(content)
+        view.content, view.text_content = validate_account_view_content(content, engine=AccountViewEngine(view.engine))
         update_fields.extend(["content", "text_content"])
     if visibility is not None and visibility != view.visibility:
         view.visibility = AccountViewVisibility(visibility)

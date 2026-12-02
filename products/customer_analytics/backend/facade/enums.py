@@ -48,6 +48,11 @@ class AccountViewEngine(LabeledStrEnum):
     DASHBOARDS_V2 = "dashboards-v2", "Dashboards v2"
 
 
+class AccountViewTemplateListScope(LabeledStrEnum):
+    VISIBLE = "visible", "Visible to the requesting user"
+    ALL = "all", "All templates"
+
+
 class WarehousePersonPropertyMissingRowBehavior(LabeledStrEnum):
     KEEP = "keep", "Keep the last synced values"
     REMOVE = "remove", "Remove mapped properties"
@@ -93,6 +98,7 @@ class OwnershipRoleDiagnostic(LabeledStrEnum):
 __all__ = [
     "AccountPersonsSortDirection",
     "AccountPropertyPinKind",
+    "AccountViewTemplateListScope",
     "AccountViewVisibility",
     "CustomPropertyOptionColor",
     "DefaultPinnedAccountPropertiesSourceKind",

@@ -49,6 +49,8 @@ function createView(searchTerm: string): AccountViewApi {
         can_edit: true,
         can_delete: true,
         can_change_visibility: true,
+        source_template: null,
+        synced_with_template: false,
     }
 }
 

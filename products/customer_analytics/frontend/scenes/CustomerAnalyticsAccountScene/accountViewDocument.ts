@@ -13,7 +13,7 @@ import {
     type AccountViewComponentKind,
 } from '../../components/Accounts/accountViewComponents'
 import type { AccountViewTileConfig } from '../../components/Accounts/accountViewTileConfig'
-import type { AccountViewContentApi } from '../../generated/api.schemas'
+import type { AccountViewContentApi, AccountViewDocumentApi } from '../../generated/api.schemas'
 import { AccountViewContentTypeEnumApi, AccountViewMarkdownNodeTypeEnumApi } from '../../generated/api.schemas'
 
 export interface AccountViewComponentInstance {
@@ -28,7 +28,11 @@ export function createAccountViewComponentInstance(kind: AccountViewComponentKin
     return { nodeId: uuidv4(), kind, span: 12, ...(kind === 'dot_matrix' ? { config: { source: null } } : {}) }
 }
 
-export function parseAccountViewContent(content: AccountViewContentApi): AccountViewComponentInstance[] {
+/** A `dashboards-v2` document holds no Markdown components, so it parses to none. */
+export function parseAccountViewContent(content: AccountViewDocumentApi): AccountViewComponentInstance[] {
+    if (!('type' in content)) {
+        return []
+    }
     const markdown = content.content[0]?.attrs.markdown ?? ''
     return parseMarkdownNotebook(markdown).nodes.flatMap((node) => {
         if (node.type !== 'component') {

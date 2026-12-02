@@ -1,0 +1,7 @@
+// The dashboard menu renders in a portal, so this can't be a Tailwind class on an ancestor. Its saving spinner and
+// gap would widen the menu, so the idle row holds that space. The row's own flex gap makes up the rest.
+[data-attr='account-view-menu-default']:not(:has(.quill-spinner))::after {
+    flex: none;
+    width: 0.875rem;
+    content: '';
+}

@@ -22,6 +22,7 @@ from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.models.utils import generate_random_token_personal, hash_key_value
 
 from products.access_control.backend.models.access_control import AccessControl
+from products.customer_analytics.backend.facade.enums import AccountViewEngine
 from products.customer_analytics.backend.logic.account_views import (
     InvalidAccountViewContent,
     validate_account_view_content,
@@ -62,7 +63,56 @@ INVALID_SQL_CONNECTION_IDS: list[object] = [
 ]
 
 
+def dashboard_view_content(**tab_fields: object) -> dict:
+    return {
+        "version": 2,
+        "title": "Account board",
+        "tabs": [
+            {
+                "id": "overview",
+                "title": "Overview",
+                "tiles": [
+                    {
+                        "id": "section",
+                        "place": {"x": 0, "y": 0, "w": 24, "h": 6},
+                        "panel": {
+                            "type": "section",
+                            "title": "Health",
+                            "tiles": [
+                                {
+                                    "id": "notes",
+                                    "place": {"x": 0, "y": 0, "w": 12, "h": 8},
+                                    "panel": {"type": "markdown", "title": "Notes", "config": {"text": ""}},
+                                }
+                            ],
+                        },
+                    }
+                ],
+                **tab_fields,
+            }
+        ],
+    }
+
+
 class TestAccountViewContentValidation(SimpleTestCase):
+    def test_dashboard_view_text_content_holds_tab_and_nested_tile_titles(self) -> None:
+        _, text_content = validate_account_view_content(
+            dashboard_view_content(), engine=AccountViewEngine.DASHBOARDS_V2
+        )
+        assert text_content == "Overview\nHealth\nNotes"
+
+    @parameterized.expand(
+        [
+            ("version_not_int", {**dashboard_view_content(), "version": "2"}),
+            ("no_tabs", {**dashboard_view_content(), "tabs": []}),
+            ("tab_without_tiles", {**dashboard_view_content(), "tabs": [{"id": "a", "title": "A"}]}),
+            ("nested_identity_key", dashboard_view_content(config={"filters": [{"external_id": "customer-1"}]})),
+        ]
+    )
+    def test_rejects_invalid_dashboard_view(self, _name: str, content: dict) -> None:
+        with self.assertRaises(InvalidAccountViewContent):
+            validate_account_view_content(content, engine=AccountViewEngine.DASHBOARDS_V2)
+
     @parameterized.expand([(50, True), (51, False)])
     def test_component_count_limit(self, count: int, valid: bool) -> None:
         content = account_view_content(*(f'<Usage nodeId="usage-{index}" />' for index in range(count)))
@@ -964,6 +1014,37 @@ class TestAccountViews(APIBaseTest):
         )
         self.assertEqual(updated_private.status_code, status.HTTP_200_OK, updated_private.json())
         self.assertTrue(updated_private.json()["can_edit"])
+
+    def test_dashboard_view_keeps_its_engine_and_validates_updates_against_it(self) -> None:
+        created = self.client.post(
+            self.endpoint,
+            {"name": "Board", "engine": "dashboards-v2", "content": dashboard_view_content()},
+            format="json",
+        )
+        self.assertEqual(created.status_code, status.HTTP_201_CREATED, created.json())
+        self.assertEqual(created.json()["engine"], "dashboards-v2")
+        self.assertEqual(created.json()["content"], dashboard_view_content())
+        view = created.json()
+
+        markdown = self.client.patch(
+            f"{self.endpoint}{view['id']}/",
+            {
+                "engine": "markdown",
+                "content": account_view_content('<Usage nodeId="usage-one" />'),
+                "version": view["version"],
+            },
+            format="json",
+        )
+        self.assertEqual(markdown.status_code, status.HTTP_400_BAD_REQUEST, markdown.json())
+
+        renamed = self.client.patch(
+            f"{self.endpoint}{view['id']}/",
+            {"engine": "markdown", "name": "Renamed", "version": view["version"]},
+            format="json",
+        )
+        self.assertEqual(renamed.status_code, status.HTTP_200_OK, renamed.json())
+        saved = AccountView.objects.for_team(self.team.id).get(id=view["id"])
+        self.assertEqual((saved.engine, saved.content), ("dashboards-v2", dashboard_view_content()))
 
     def test_stale_update_returns_conflict_without_overwriting_newer_content(self) -> None:
         view = self._create()

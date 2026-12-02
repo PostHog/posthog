@@ -24,6 +24,8 @@ const visibilityOnlyTeamView: AccountViewApi = {
     can_edit: false,
     can_delete: true,
     can_change_visibility: true,
+    source_template: null,
+    synced_with_template: false,
 }
 
 const editableCustomSpanView: AccountViewApi = {

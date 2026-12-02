@@ -15,15 +15,18 @@ import { SceneContent } from '~/layout/scenes/components/SceneContent'
 import { SceneDivider } from '~/layout/scenes/components/SceneDivider'
 import { SceneTitleSection } from '~/layout/scenes/components/SceneTitleSection'
 import { TodayScenePinButton } from '~/layout/today/TodayScenePinButton'
+import { todayShellLogic } from '~/layout/today/todayShellLogic'
 import { ProductKey } from '~/queries/schema/schema-general'
 
 import { AccountLogo } from '../../components/Accounts/AccountLogo'
 import { customerAnalyticsFeaturePreviewGate } from '../../featurePreviewGate'
 import type { AccountApi } from '../../generated/api.schemas'
 import { AccountAgentIntegration } from './AccountAgentIntegration'
+import { AccountDashboardArea } from './AccountDashboardArea'
+import { accountDashboardLogic } from './accountDashboardLogic'
 import { AccountDetailActions } from './AccountDetailActions'
 import { AccountDetailNavigation } from './AccountDetailNavigation'
-import { AccountExternalId } from './AccountExternalId'
+import { AccountEngineToggle } from './AccountEngineToggle'
 import { AccountPresence } from './AccountPresence'
 import { AccountProductActivitySetup } from './AccountProductActivitySetup'
 import { AccountSidebar } from './AccountSidebar'
@@ -36,6 +39,8 @@ import {
     customerAnalyticsAccountSceneLogic,
 } from './customerAnalyticsAccountSceneLogic'
 import { parseExternalAccountPath } from './customerAnalyticsAccountSceneUtils'
+import { NewAccountViewButton } from './NewAccountViewButton'
+import { NewAccountViewDialog } from './NewAccountViewDialog'
 
 export const scene: SceneExport<CustomerAnalyticsAccountSceneLogicProps> = {
     component: CustomerAnalyticsAccountScene,
@@ -77,7 +82,12 @@ function CustomerAnalyticsAccountSceneContent(): JSX.Element {
     )
     const { loadAccount, setActiveTab } = useActions(customerAnalyticsAccountSceneLogic)
     const { sceneIntegrationEnabled } = useValues(sceneAgentPanelLogic)
+    const { todayRailEnabled } = useValues(todayShellLogic)
+    const { featureFlags } = useValues(featureFlagLogic)
+    const { engine } = useValues(accountDashboardLogic)
     const projectId = getCurrentTeamIdOrNone()
+    const showsEngineToggle = !!featureFlags[FEATURE_FLAGS.CUSTOMER_ANALYTICS_ACCOUNT_DASHBOARDS]
+    const showsDashboard = showsEngineToggle && engine === 'dashboards-v2'
 
     if (isAccountMissing) {
         return <NotFound object="account" />
@@ -122,37 +132,55 @@ function CustomerAnalyticsAccountSceneContent(): JSX.Element {
                 actions={
                     <>
                         <AccountPresence />
-                        {projectId ? <AccountDetailActions projectId={projectId} /> : null}
+                        {showsEngineToggle ? <AccountEngineToggle /> : null}
+                        {showsDashboard ? (
+                            projectId ? (
+                                <NewAccountViewButton projectId={projectId} accountId={account.id} />
+                            ) : null
+                        ) : projectId ? (
+                            <AccountDetailActions projectId={projectId} />
+                        ) : null}
                     </>
                 }
             />
-            {account.external_id ? <AccountExternalId externalId={account.external_id} /> : null}
             {projectId ? <AccountProductActivitySetup projectId={projectId} /> : null}
-            <SceneDivider />
-            <div className="@container/account-detail flex flex-1 min-h-0 overflow-y-auto -mt-4 -mr-4 [scrollbar-gutter:stable] @min-[60rem]:-ml-4 @min-[60rem]:[scrollbar-gutter:auto]">
-                <div className="flex min-h-full w-full flex-col gap-4 @min-[60rem]/account-detail:h-full @min-[60rem]/account-detail:min-h-0 @min-[60rem]/account-detail:flex-row">
-                    <AccountSidebar account={account} />
-                    <main
-                        className="flex-1 min-w-0 @min-[60rem]/account-detail:h-full @min-[60rem]/account-detail:min-h-0 @min-[60rem]/account-detail:overflow-y-auto @min-[60rem]/account-detail:[scrollbar-gutter:stable]"
-                        data-attr="account-detail-tabs"
-                    >
-                        {projectId ? (
-                            <AccountDetailNavigation
-                                projectId={projectId}
-                                accountId={account.id}
-                                externalId={account.external_id ?? ''}
-                                requestedTab={requestedTab}
-                                onChange={setActiveTab}
-                            />
-                        ) : null}
-                    </main>
+            {/* The rail nav's header already draws a bottom border. */}
+            {todayRailEnabled ? null : <SceneDivider className="-mt-4" />}
+            {showsDashboard && projectId ? (
+                // DashboardView pads itself, so it takes the scene's padding over.
+                <main
+                    className="flex flex-1 min-h-0 flex-col overflow-y-auto -mx-4 -mt-4"
+                    data-attr="account-dashboard"
+                >
+                    <AccountDashboardArea projectId={projectId} accountId={account.id} requestedTab={requestedTab} />
+                </main>
+            ) : (
+                <div className="@container/account-detail flex flex-1 min-h-0 overflow-y-auto -mt-4 -mr-4 [scrollbar-gutter:stable] @min-[60rem]:-ml-4 @min-[60rem]:[scrollbar-gutter:auto]">
+                    <div className="flex min-h-full w-full flex-col gap-4 @min-[60rem]/account-detail:h-full @min-[60rem]/account-detail:min-h-0 @min-[60rem]/account-detail:flex-row">
+                        <AccountSidebar account={account} />
+                        <main
+                            className="flex-1 min-w-0 @min-[60rem]/account-detail:h-full @min-[60rem]/account-detail:min-h-0 @min-[60rem]/account-detail:overflow-y-auto @min-[60rem]/account-detail:[scrollbar-gutter:stable]"
+                            data-attr="account-detail-tabs"
+                        >
+                            {projectId ? (
+                                <AccountDetailNavigation
+                                    projectId={projectId}
+                                    accountId={account.id}
+                                    externalId={account.external_id ?? ''}
+                                    requestedTab={requestedTab}
+                                    onChange={setActiveTab}
+                                />
+                            ) : null}
+                        </main>
+                    </div>
                 </div>
-            </div>
+            )}
             {projectId ? (
                 <>
                     <AccountViewEditorModal projectId={projectId} />
                     <ConfigureAccountTabsModal projectId={projectId} />
                     <AccountViewTileEditorModal projectId={projectId} />
+                    {showsDashboard ? <NewAccountViewDialog projectId={projectId} accountId={account.id} /> : null}
                 </>
             ) : null}
         </SceneContent>

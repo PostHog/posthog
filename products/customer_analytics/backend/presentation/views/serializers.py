@@ -24,7 +24,7 @@ from typing import Any
 
 from django.utils import timezone
 
-from drf_spectacular.utils import extend_schema_field, extend_schema_serializer
+from drf_spectacular.utils import PolymorphicProxySerializer, extend_schema_field, extend_schema_serializer
 from rest_framework import serializers
 from rest_framework_dataclasses.serializers import DataclassSerializer
 
@@ -61,6 +61,7 @@ from products.customer_analytics.backend.facade.contracts import (
     AccountTrackRulePreview,
     AccountTrackRuleRunView,
     AccountView,
+    AccountViewTemplate,
     CalendarSyncStatus,
     CustomerJourneyView,
     CustomerProfileConfigView,
@@ -85,6 +86,7 @@ from products.customer_analytics.backend.facade.enums import (
     AccountPropertyPinKind,
     AccountRelationshipSource,
     AccountViewEngine,
+    AccountViewTemplateListScope,
     AccountViewVisibility,
     CustomPropertyOptionColor,
     DefaultPinnedAccountPropertiesSourceKind,
@@ -991,6 +993,53 @@ class AccountViewContentSerializer(serializers.Serializer):
     )
 
 
+class AccountViewDashboardTabSerializer(serializers.Serializer):
+    id = serializers.CharField(help_text="Stable tab identifier.")
+    title = serializers.CharField(allow_blank=True, help_text="Tab title.")
+    tiles = serializers.ListField(
+        child=serializers.JSONField(),
+        help_text="Dashboards v2 tiles, each with an `id`, a grid `place`, and a `panel`.",
+    )
+
+
+class AccountViewDashboardDocumentSerializer(serializers.Serializer):
+    version = serializers.IntegerField(help_text="Dashboards v2 document schema version.")
+    title = serializers.CharField(required=False, allow_blank=True, help_text="Document title.")
+    tabs = serializers.ListField(
+        child=AccountViewDashboardTabSerializer(),
+        min_length=1,
+        help_text="Tabs of tiles. HogQL chart queries can read the `{account_external_id}` placeholder.",
+    )
+
+
+@extend_schema_field(
+    PolymorphicProxySerializer(
+        component_name="AccountViewDocument",
+        serializers=[AccountViewContentSerializer, AccountViewDashboardDocumentSerializer],
+        resource_type_field_name=None,
+    )
+)
+class AccountViewDocumentField(serializers.JSONField):
+    pass
+
+
+def parse_account_view_document(content: Any, engine: AccountViewEngine) -> dict[str, Any]:
+    """Check the document's shape for its engine. The facade checks what it holds."""
+    if engine == AccountViewEngine.DASHBOARDS_V2:
+        if not isinstance(content, dict):
+            raise serializers.ValidationError({"content": ["A dashboards v2 view must be a JSON object."]})
+        return content
+    serializer = AccountViewContentSerializer(data=content)
+    if not serializer.is_valid():
+        raise serializers.ValidationError({"content": serializer.errors})
+    return serializer.validated_data
+
+
+class AccountViewSourceTemplateSerializer(serializers.Serializer):
+    id = serializers.UUIDField(read_only=True, help_text="Template identifier.")
+    name = serializers.CharField(read_only=True, help_text="Template name.")
+
+
 class AccountViewSerializer(DataclassSerializer):
     id = serializers.UUIDField(read_only=True, help_text="Stable account view identifier.")
     name = serializers.CharField(read_only=True, help_text="Name shown in the account view.")
@@ -1004,7 +1053,13 @@ class AccountViewSerializer(DataclassSerializer):
         choices=AccountViewEngine.choices,
         help_text="How the view's content is stored and rendered: `markdown` widget tags or a `dashboards-v2` document.",
     )
-    content = AccountViewContentSerializer(read_only=True, help_text="Validated Markdown notebook document.")
+    content = AccountViewDocumentField(
+        read_only=True,
+        help_text=(
+            "Validated document: a Markdown notebook for `markdown`, a board document for `dashboards-v2`. "
+            "The template's current content while `synced_with_template` is true."
+        ),
+    )
     text_content = serializers.CharField(
         read_only=True, help_text="Searchable component labels extracted from content."
     )
@@ -1022,6 +1077,15 @@ class AccountViewSerializer(DataclassSerializer):
     can_change_visibility = serializers.BooleanField(
         read_only=True,
         help_text="Whether the requesting user can change the view visibility.",
+    )
+    source_template = AccountViewSourceTemplateSerializer(
+        read_only=True,
+        allow_null=True,
+        help_text="Template the view was created from. Null for views created from scratch or whose template was deleted.",
+    )
+    synced_with_template = serializers.BooleanField(
+        read_only=True,
+        help_text="Whether the view shows its template's current content. Template changes show up in a synced view.",
     )
 
     class Meta:
@@ -1042,12 +1106,47 @@ class AccountViewSerializer(DataclassSerializer):
             "can_edit",
             "can_delete",
             "can_change_visibility",
+            "source_template",
+            "synced_with_template",
         ]
 
 
 class AccountViewCreateSerializer(serializers.Serializer):
     name = serializers.CharField(max_length=400, allow_blank=False, trim_whitespace=True, help_text="View name.")
-    content = AccountViewContentSerializer(help_text="Initial account view components.")
+    engine = serializers.ChoiceField(
+        choices=AccountViewEngine.choices,
+        required=False,
+        help_text=(
+            "How the content is stored and rendered. Set once on create and never changes. Defaults to `markdown`, "
+            "or to the template's engine with `source_template_id`, which it must then match."
+        ),
+    )
+    content = AccountViewDocumentField(
+        required=False,
+        help_text=(
+            "Initial document: a Markdown notebook for `markdown`, a board document for `dashboards-v2`. "
+            "Required unless `source_template_id` is set, and not allowed with it."
+        ),
+    )
+    source_template_id = serializers.UUIDField(
+        required=False,
+        allow_null=True,
+        default=None,
+        help_text=(
+            "Template to create the view from. The view takes the template's engine and content and stays synced "
+            "with it, so template changes show up in the view until it stops syncing."
+        ),
+    )
+
+    def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
+        if attrs["source_template_id"] is not None:
+            if "content" in attrs:
+                raise serializers.ValidationError({"content": ["Omit content when creating a view from a template."]})
+            return attrs
+        if "content" not in attrs:
+            raise serializers.ValidationError({"content": ["This field is required."]})
+        engine = AccountViewEngine(attrs.get("engine", AccountViewEngine.MARKDOWN))
+        return {**attrs, "engine": engine, "content": parse_account_view_document(attrs["content"], engine)}
 
 
 class AccountViewUpdateSerializer(serializers.Serializer):
@@ -1058,14 +1157,22 @@ class AccountViewUpdateSerializer(serializers.Serializer):
         required=False,
         help_text="New view name. Omit to keep the current name.",
     )
-    content = AccountViewContentSerializer(
+    content = AccountViewDocumentField(
         required=False,
-        help_text="Replacement account view components. Omit to keep current content.",
+        help_text="Replacement document in the view's engine format. Omit to keep current content.",
     )
     visibility = serializers.ChoiceField(
         choices=AccountViewVisibility.choices,
         required=False,
         help_text="New visibility. Only the creator or a project admin can change it.",
+    )
+    synced_with_template = serializers.BooleanField(
+        required=False,
+        help_text=(
+            "`false` stops syncing: the view keeps the template's current content, or `content` when sent too. "
+            "`true` syncs again with the view's template and replaces its content; omit `content` then. "
+            "Sending `content` to a synced view without `false` is rejected."
+        ),
     )
     version = serializers.IntegerField(min_value=1, help_text="Version returned by the last read.")
 
@@ -1082,6 +1189,89 @@ class AccountViewUpdateSerializer(serializers.Serializer):
 
 class AccountViewDeleteQuerySerializer(serializers.Serializer):
     version = serializers.IntegerField(min_value=1, help_text="Version returned by the last read.")
+
+
+class AccountViewTemplateRoleSerializer(serializers.Serializer):
+    id = serializers.UUIDField(read_only=True, help_text="Role identifier.")
+    name = serializers.CharField(read_only=True, help_text="Role name. Empty when the role was deleted.")
+
+
+class AccountViewTemplateSerializer(DataclassSerializer):
+    id = serializers.UUIDField(read_only=True, help_text="Stable template identifier.")
+    name = serializers.CharField(read_only=True, help_text="Template name.")
+    description = serializers.CharField(read_only=True, help_text="What the template is for. Can be empty.")
+    engine = serializers.ChoiceField(
+        read_only=True,
+        choices=AccountViewEngine.choices,
+        help_text="Engine of views created from this template.",
+    )
+    content = AccountViewDocumentField(read_only=True, help_text="Validated document in the template's engine format.")
+    role = AccountViewTemplateRoleSerializer(
+        read_only=True,
+        allow_null=True,
+        help_text="Role whose members see the template. Null means every project member sees it.",
+    )
+    created_by = serializers.IntegerField(read_only=True, allow_null=True, help_text="Creator user ID.")
+    created_at = serializers.DateTimeField(read_only=True, help_text="When the template was created.")
+    updated_at = serializers.DateTimeField(read_only=True, help_text="When the template was last changed.")
+
+    class Meta:
+        dataclass = AccountViewTemplate
+        ref_name = "AccountViewTemplate"
+        fields = ["id", "name", "description", "engine", "content", "role", "created_by", "created_at", "updated_at"]
+
+
+class AccountViewTemplateListQuerySerializer(serializers.Serializer):
+    scope = serializers.ChoiceField(
+        choices=AccountViewTemplateListScope.choices,
+        default=AccountViewTemplateListScope.VISIBLE,
+        help_text=(
+            "`visible` lists project-wide templates and those of the requesting user's roles. "
+            "`all` lists every template and needs project admin access."
+        ),
+    )
+    engine = serializers.ChoiceField(
+        choices=AccountViewEngine.choices,
+        required=False,
+        help_text="Only list templates of this engine.",
+    )
+
+
+class AccountViewTemplateCreateSerializer(serializers.Serializer):
+    name = serializers.CharField(max_length=400, trim_whitespace=True, help_text="Template name.")
+    description = serializers.CharField(
+        required=False, allow_blank=True, default="", help_text="What the template is for."
+    )
+    engine = serializers.ChoiceField(
+        choices=AccountViewEngine.choices,
+        help_text="Engine of views created from this template. Set once on create and never changes.",
+    )
+    content = AccountViewDocumentField(help_text="Document in the engine's format.")
+    role_id = serializers.UUIDField(
+        required=False,
+        allow_null=True,
+        default=None,
+        help_text="Role of this organization whose members see the template. Null shows it to every project member.",
+    )
+
+    def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
+        engine = AccountViewEngine(attrs["engine"])
+        return {**attrs, "engine": engine, "content": parse_account_view_document(attrs["content"], engine)}
+
+
+class AccountViewTemplateUpdateSerializer(serializers.Serializer):
+    name = serializers.CharField(
+        max_length=400, trim_whitespace=True, required=False, help_text="New name. Omit to keep it."
+    )
+    description = serializers.CharField(required=False, allow_blank=True, help_text="New description. Omit to keep it.")
+    content = AccountViewDocumentField(
+        required=False, help_text="Replacement document in the template's engine format. Omit to keep it."
+    )
+    role_id = serializers.UUIDField(
+        required=False,
+        allow_null=True,
+        help_text="New role. Null makes the template visible to every project member. Omit to keep it.",
+    )
 
 
 class CustomerJourneySerializer(DataclassSerializer):

@@ -30,6 +30,9 @@ import type {
     AccountTrackRulesRunsListParams,
     AccountViewApi,
     AccountViewCreateApi,
+    AccountViewTemplateApi,
+    AccountViewTemplateCreateApi,
+    AccountViewTemplatesListParams,
     AccountViewUpdateApi,
     AccountViewsDestroyParams,
     AccountsAutomationsListParams,
@@ -126,6 +129,7 @@ import type {
     PatchedAccountApi,
     PatchedAccountNotebookUpdateApi,
     PatchedAccountRelationshipDefinitionApi,
+    PatchedAccountViewTemplateUpdateApi,
     PatchedCustomPropertyDefinitionApi,
     PatchedCustomPropertySourceUpdateApi,
     PatchedCustomerJourneyApi,
@@ -477,6 +481,96 @@ export const accountTrackRulesRunsList = async (
     return apiMutator<PaginatedAccountTrackRuleRunViewListApi>(getAccountTrackRulesRunsListUrl(projectId, params), {
         ...options,
         method: 'GET',
+    })
+}
+
+export const getAccountViewTemplatesListUrl = (projectId: string, params?: AccountViewTemplatesListParams) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/account_view_templates/?${stringifiedParams}`
+        : `/api/projects/${projectId}/account_view_templates/`
+}
+
+/**
+ * List the templates the requesting user can start an account view from: project-wide templates and those of the user's roles. Project admins can pass `scope=all` to list every template.
+ * @summary List account view templates
+ */
+export const accountViewTemplatesList = async (
+    projectId: string,
+    params?: AccountViewTemplatesListParams,
+    options?: RequestInit
+): Promise<AccountViewTemplateApi[]> => {
+    return apiMutator<AccountViewTemplateApi[]>(getAccountViewTemplatesListUrl(projectId, params), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getAccountViewTemplatesCreateUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/account_view_templates/`
+}
+
+/**
+ * @summary Create an account view template
+ */
+export const accountViewTemplatesCreate = async (
+    projectId: string,
+    accountViewTemplateCreateApi: AccountViewTemplateCreateApi,
+    options?: RequestInit
+): Promise<AccountViewTemplateApi> => {
+    return apiMutator<AccountViewTemplateApi>(getAccountViewTemplatesCreateUrl(projectId), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(accountViewTemplateCreateApi),
+    })
+}
+
+export const getAccountViewTemplatesPartialUpdateUrl = (projectId: string, id: string) => {
+    return `/api/projects/${projectId}/account_view_templates/${id}/`
+}
+
+/**
+ * @summary Update an account view template
+ */
+export const accountViewTemplatesPartialUpdate = async (
+    projectId: string,
+    id: string,
+    patchedAccountViewTemplateUpdateApi?: PatchedAccountViewTemplateUpdateApi,
+    options?: RequestInit
+): Promise<AccountViewTemplateApi> => {
+    return apiMutator<AccountViewTemplateApi>(getAccountViewTemplatesPartialUpdateUrl(projectId, id), {
+        ...options,
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(patchedAccountViewTemplateUpdateApi),
+    })
+}
+
+export const getAccountViewTemplatesDestroyUrl = (projectId: string, id: string) => {
+    return `/api/projects/${projectId}/account_view_templates/${id}/`
+}
+
+/**
+ * @summary Delete an account view template
+ */
+export const accountViewTemplatesDestroy = async (
+    projectId: string,
+    id: string,
+    options?: RequestInit
+): Promise<void> => {
+    return apiMutator<void>(getAccountViewTemplatesDestroyUrl(projectId, id), {
+        ...options,
+        method: 'DELETE',
     })
 }
 

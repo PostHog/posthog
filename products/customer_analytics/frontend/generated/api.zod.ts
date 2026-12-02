@@ -234,44 +234,223 @@ export const AccountTrackRulesRunCreateBody = /* @__PURE__ */ zod.object({
 })
 
 /**
+ * @summary Create an account view template
+ */
+export const accountViewTemplatesCreateBodyNameMax = 400
+
+export const accountViewTemplatesCreateBodyDescriptionDefault = ``
+export const accountViewTemplatesCreateBodyContentOneOneContentItemAttrsOneMarkdownMax = 262144
+
+export const accountViewTemplatesCreateBodyContentOneOneContentMax = 1
+
+export const AccountViewTemplatesCreateBody = /* @__PURE__ */ zod.object({
+    name: zod.string().max(accountViewTemplatesCreateBodyNameMax).describe('Template name.'),
+    description: zod
+        .string()
+        .default(accountViewTemplatesCreateBodyDescriptionDefault)
+        .describe('What the template is for.'),
+    engine: zod
+        .enum(['markdown', 'dashboards-v2'])
+        .describe('\* `markdown` - Markdown\n\* `dashboards-v2` - Dashboards v2')
+        .describe(
+            'Engine of views created from this template. Set once on create and never changes.\n\n\* `markdown` - Markdown\n\* `dashboards-v2` - Dashboards v2'
+        ),
+    content: zod
+        .union([
+            zod.object({
+                type: zod.enum(['doc']).describe('\* `doc` - doc').describe('Document root type.\n\n\* `doc` - doc'),
+                content: zod
+                    .array(
+                        zod.object({
+                            type: zod
+                                .enum(['ph-markdown-notebook'])
+                                .describe('\* `ph-markdown-notebook` - ph-markdown-notebook')
+                                .describe(
+                                    'Markdown notebook node type.\n\n\* `ph-markdown-notebook` - ph-markdown-notebook'
+                                ),
+                            attrs: zod
+                                .object({
+                                    nodeId: zod.string().describe('Stable identifier for this document.'),
+                                    markdown: zod
+                                        .string()
+                                        .max(accountViewTemplatesCreateBodyContentOneOneContentItemAttrsOneMarkdownMax)
+                                        .describe('Component-only Markdown stored by the account view editor.'),
+                                })
+                                .describe('Markdown notebook attributes.'),
+                        })
+                    )
+                    .min(1)
+                    .max(accountViewTemplatesCreateBodyContentOneOneContentMax)
+                    .describe('The single Markdown notebook node containing the account view components.'),
+            }),
+            zod.object({
+                version: zod.number().describe('Dashboards v2 document schema version.'),
+                title: zod.string().optional().describe('Document title.'),
+                tabs: zod
+                    .array(
+                        zod.object({
+                            id: zod.string().describe('Stable tab identifier.'),
+                            title: zod.string().describe('Tab title.'),
+                            tiles: zod
+                                .array(zod.unknown())
+                                .describe('Dashboards v2 tiles, each with an `id`, a grid `place`, and a `panel`.'),
+                        })
+                    )
+                    .min(1)
+                    .describe('Tabs of tiles. HogQL chart queries can read the `{account_external_id}` placeholder.'),
+            }),
+        ])
+        .describe("Document in the engine's format."),
+    role_id: zod
+        .uuid()
+        .nullish()
+        .describe('Role of this organization whose members see the template. Null shows it to every project member.'),
+})
+
+/**
+ * @summary Update an account view template
+ */
+export const accountViewTemplatesPartialUpdateBodyNameMax = 400
+
+export const accountViewTemplatesPartialUpdateBodyContentOneOneContentItemAttrsOneMarkdownMax = 262144
+
+export const accountViewTemplatesPartialUpdateBodyContentOneOneContentMax = 1
+
+export const AccountViewTemplatesPartialUpdateBody = /* @__PURE__ */ zod.object({
+    name: zod
+        .string()
+        .max(accountViewTemplatesPartialUpdateBodyNameMax)
+        .optional()
+        .describe('New name. Omit to keep it.'),
+    description: zod.string().optional().describe('New description. Omit to keep it.'),
+    content: zod
+        .union([
+            zod.object({
+                type: zod.enum(['doc']).describe('\* `doc` - doc').describe('Document root type.\n\n\* `doc` - doc'),
+                content: zod
+                    .array(
+                        zod.object({
+                            type: zod
+                                .enum(['ph-markdown-notebook'])
+                                .describe('\* `ph-markdown-notebook` - ph-markdown-notebook')
+                                .describe(
+                                    'Markdown notebook node type.\n\n\* `ph-markdown-notebook` - ph-markdown-notebook'
+                                ),
+                            attrs: zod
+                                .object({
+                                    nodeId: zod.string().describe('Stable identifier for this document.'),
+                                    markdown: zod
+                                        .string()
+                                        .max(
+                                            accountViewTemplatesPartialUpdateBodyContentOneOneContentItemAttrsOneMarkdownMax
+                                        )
+                                        .describe('Component-only Markdown stored by the account view editor.'),
+                                })
+                                .describe('Markdown notebook attributes.'),
+                        })
+                    )
+                    .min(1)
+                    .max(accountViewTemplatesPartialUpdateBodyContentOneOneContentMax)
+                    .describe('The single Markdown notebook node containing the account view components.'),
+            }),
+            zod.object({
+                version: zod.number().describe('Dashboards v2 document schema version.'),
+                title: zod.string().optional().describe('Document title.'),
+                tabs: zod
+                    .array(
+                        zod.object({
+                            id: zod.string().describe('Stable tab identifier.'),
+                            title: zod.string().describe('Tab title.'),
+                            tiles: zod
+                                .array(zod.unknown())
+                                .describe('Dashboards v2 tiles, each with an `id`, a grid `place`, and a `panel`.'),
+                        })
+                    )
+                    .min(1)
+                    .describe('Tabs of tiles. HogQL chart queries can read the `{account_external_id}` placeholder.'),
+            }),
+        ])
+        .optional()
+        .describe("Replacement document in the template's engine format. Omit to keep it."),
+    role_id: zod
+        .uuid()
+        .nullish()
+        .describe('New role. Null makes the template visible to every project member. Omit to keep it.'),
+})
+
+/**
  * @summary Create a personal account view
  */
 export const accountViewsCreateBodyNameMax = 400
 
-export const accountViewsCreateBodyContentOneContentItemAttrsOneMarkdownMax = 262144
+export const accountViewsCreateBodyContentOneOneContentItemAttrsOneMarkdownMax = 262144
 
-export const accountViewsCreateBodyContentOneContentMax = 1
+export const accountViewsCreateBodyContentOneOneContentMax = 1
 
 export const AccountViewsCreateBody = /* @__PURE__ */ zod.object({
     name: zod.string().max(accountViewsCreateBodyNameMax).describe('View name.'),
+    engine: zod
+        .enum(['markdown', 'dashboards-v2'])
+        .describe('\* `markdown` - Markdown\n\* `dashboards-v2` - Dashboards v2')
+        .optional()
+        .describe(
+            "How the content is stored and rendered. Set once on create and never changes. Defaults to `markdown`, or to the template's engine with `source_template_id`, which it must then match.\n\n\* `markdown` - Markdown\n\* `dashboards-v2` - Dashboards v2"
+        ),
     content: zod
-        .object({
-            type: zod.enum(['doc']).describe('\* `doc` - doc').describe('Document root type.\n\n\* `doc` - doc'),
-            content: zod
-                .array(
-                    zod.object({
-                        type: zod
-                            .enum(['ph-markdown-notebook'])
-                            .describe('\* `ph-markdown-notebook` - ph-markdown-notebook')
-                            .describe(
-                                'Markdown notebook node type.\n\n\* `ph-markdown-notebook` - ph-markdown-notebook'
-                            ),
-                        attrs: zod
-                            .object({
-                                nodeId: zod.string().describe('Stable identifier for this document.'),
-                                markdown: zod
-                                    .string()
-                                    .max(accountViewsCreateBodyContentOneContentItemAttrsOneMarkdownMax)
-                                    .describe('Component-only Markdown stored by the account view editor.'),
-                            })
-                            .describe('Markdown notebook attributes.'),
-                    })
-                )
-                .min(1)
-                .max(accountViewsCreateBodyContentOneContentMax)
-                .describe('The single Markdown notebook node containing the account view components.'),
-        })
-        .describe('Initial account view components.'),
+        .union([
+            zod.object({
+                type: zod.enum(['doc']).describe('\* `doc` - doc').describe('Document root type.\n\n\* `doc` - doc'),
+                content: zod
+                    .array(
+                        zod.object({
+                            type: zod
+                                .enum(['ph-markdown-notebook'])
+                                .describe('\* `ph-markdown-notebook` - ph-markdown-notebook')
+                                .describe(
+                                    'Markdown notebook node type.\n\n\* `ph-markdown-notebook` - ph-markdown-notebook'
+                                ),
+                            attrs: zod
+                                .object({
+                                    nodeId: zod.string().describe('Stable identifier for this document.'),
+                                    markdown: zod
+                                        .string()
+                                        .max(accountViewsCreateBodyContentOneOneContentItemAttrsOneMarkdownMax)
+                                        .describe('Component-only Markdown stored by the account view editor.'),
+                                })
+                                .describe('Markdown notebook attributes.'),
+                        })
+                    )
+                    .min(1)
+                    .max(accountViewsCreateBodyContentOneOneContentMax)
+                    .describe('The single Markdown notebook node containing the account view components.'),
+            }),
+            zod.object({
+                version: zod.number().describe('Dashboards v2 document schema version.'),
+                title: zod.string().optional().describe('Document title.'),
+                tabs: zod
+                    .array(
+                        zod.object({
+                            id: zod.string().describe('Stable tab identifier.'),
+                            title: zod.string().describe('Tab title.'),
+                            tiles: zod
+                                .array(zod.unknown())
+                                .describe('Dashboards v2 tiles, each with an `id`, a grid `place`, and a `panel`.'),
+                        })
+                    )
+                    .min(1)
+                    .describe('Tabs of tiles. HogQL chart queries can read the `{account_external_id}` placeholder.'),
+            }),
+        ])
+        .optional()
+        .describe(
+            'Initial document: a Markdown notebook for `markdown`, a board document for `dashboards-v2`. Required unless `source_template_id` is set, and not allowed with it.'
+        ),
+    source_template_id: zod
+        .uuid()
+        .nullish()
+        .describe(
+            "Template to create the view from. The view takes the template's engine and content and stays synced with it, so template changes show up in the view until it stops syncing."
+        ),
 })
 
 /**
@@ -279,9 +458,9 @@ export const AccountViewsCreateBody = /* @__PURE__ */ zod.object({
  */
 export const accountViewsPartialUpdateBodyNameMax = 400
 
-export const accountViewsPartialUpdateBodyContentOneContentItemAttrsOneMarkdownMax = 262144
+export const accountViewsPartialUpdateBodyContentOneOneContentItemAttrsOneMarkdownMax = 262144
 
-export const accountViewsPartialUpdateBodyContentOneContentMax = 1
+export const accountViewsPartialUpdateBodyContentOneOneContentMax = 1
 
 export const AccountViewsPartialUpdateBody = /* @__PURE__ */ zod.object({
     name: zod
@@ -290,40 +469,64 @@ export const AccountViewsPartialUpdateBody = /* @__PURE__ */ zod.object({
         .optional()
         .describe('New view name. Omit to keep the current name.'),
     content: zod
-        .object({
-            type: zod.enum(['doc']).describe('\* `doc` - doc').describe('Document root type.\n\n\* `doc` - doc'),
-            content: zod
-                .array(
-                    zod.object({
-                        type: zod
-                            .enum(['ph-markdown-notebook'])
-                            .describe('\* `ph-markdown-notebook` - ph-markdown-notebook')
-                            .describe(
-                                'Markdown notebook node type.\n\n\* `ph-markdown-notebook` - ph-markdown-notebook'
-                            ),
-                        attrs: zod
-                            .object({
-                                nodeId: zod.string().describe('Stable identifier for this document.'),
-                                markdown: zod
-                                    .string()
-                                    .max(accountViewsPartialUpdateBodyContentOneContentItemAttrsOneMarkdownMax)
-                                    .describe('Component-only Markdown stored by the account view editor.'),
-                            })
-                            .describe('Markdown notebook attributes.'),
-                    })
-                )
-                .min(1)
-                .max(accountViewsPartialUpdateBodyContentOneContentMax)
-                .describe('The single Markdown notebook node containing the account view components.'),
-        })
+        .union([
+            zod.object({
+                type: zod.enum(['doc']).describe('\* `doc` - doc').describe('Document root type.\n\n\* `doc` - doc'),
+                content: zod
+                    .array(
+                        zod.object({
+                            type: zod
+                                .enum(['ph-markdown-notebook'])
+                                .describe('\* `ph-markdown-notebook` - ph-markdown-notebook')
+                                .describe(
+                                    'Markdown notebook node type.\n\n\* `ph-markdown-notebook` - ph-markdown-notebook'
+                                ),
+                            attrs: zod
+                                .object({
+                                    nodeId: zod.string().describe('Stable identifier for this document.'),
+                                    markdown: zod
+                                        .string()
+                                        .max(accountViewsPartialUpdateBodyContentOneOneContentItemAttrsOneMarkdownMax)
+                                        .describe('Component-only Markdown stored by the account view editor.'),
+                                })
+                                .describe('Markdown notebook attributes.'),
+                        })
+                    )
+                    .min(1)
+                    .max(accountViewsPartialUpdateBodyContentOneOneContentMax)
+                    .describe('The single Markdown notebook node containing the account view components.'),
+            }),
+            zod.object({
+                version: zod.number().describe('Dashboards v2 document schema version.'),
+                title: zod.string().optional().describe('Document title.'),
+                tabs: zod
+                    .array(
+                        zod.object({
+                            id: zod.string().describe('Stable tab identifier.'),
+                            title: zod.string().describe('Tab title.'),
+                            tiles: zod
+                                .array(zod.unknown())
+                                .describe('Dashboards v2 tiles, each with an `id`, a grid `place`, and a `panel`.'),
+                        })
+                    )
+                    .min(1)
+                    .describe('Tabs of tiles. HogQL chart queries can read the `{account_external_id}` placeholder.'),
+            }),
+        ])
         .optional()
-        .describe('Replacement account view components. Omit to keep current content.'),
+        .describe("Replacement document in the view's engine format. Omit to keep current content."),
     visibility: zod
         .enum(['private', 'team'])
         .describe('\* `private` - Personal\n\* `team` - Team')
         .optional()
         .describe(
             'New visibility. Only the creator or a project admin can change it.\n\n\* `private` - Personal\n\* `team` - Team'
+        ),
+    synced_with_template: zod
+        .boolean()
+        .optional()
+        .describe(
+            "`false` stops syncing: the view keeps the template's current content, or `content` when sent too. `true` syncs again with the view's template and replaces its content; omit `content` then. Sending `content` to a synced view without `false` is rejected."
         ),
     version: zod.number().min(1).describe('Version returned by the last read.'),
 })

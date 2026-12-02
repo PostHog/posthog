@@ -5570,6 +5570,36 @@ export namespace Schemas {
       content: AccountViewMarkdownNode[];
     }
 
+    export interface AccountViewDashboardTab {
+      /** Stable tab identifier. */
+      id: string;
+      /** Tab title. */
+      title: string;
+      /** Dashboards v2 tiles, each with an `id`, a grid `place`, and a `panel`. */
+      tiles: unknown[];
+    }
+
+    export interface AccountViewDashboardDocument {
+      /** Dashboards v2 document schema version. */
+      version: number;
+      /** Document title. */
+      title?: string;
+      /**
+         * Tabs of tiles. HogQL chart queries can read the `{account_external_id}` placeholder.
+         * @minItems 1
+         */
+      tabs: AccountViewDashboardTab[];
+    }
+
+    export type AccountViewDocument = AccountViewContent | AccountViewDashboardDocument;
+
+    export interface AccountViewSourceTemplate {
+      /** Template identifier. */
+      readonly id: string;
+      /** Template name. */
+      readonly name: string;
+    }
+
     export interface AccountView {
       /** Stable account view identifier. */
       readonly id: string;
@@ -5585,8 +5615,8 @@ export namespace Schemas {
        * * `markdown` - Markdown
        * * `dashboards-v2` - Dashboards v2 */
       readonly engine: AccountViewEngineEnum;
-      /** Validated Markdown notebook document. */
-      readonly content: AccountViewContent;
+      /** Validated document: a Markdown notebook for `markdown`, a board document for `dashboards-v2`. The template's current content while `synced_with_template` is true. */
+      readonly content: AccountViewDocument;
       /** Searchable component labels extracted from content. */
       readonly text_content: string;
       /** Optimistic concurrency version. */
@@ -5611,6 +5641,10 @@ export namespace Schemas {
       readonly can_delete: boolean;
       /** Whether the requesting user can change the view visibility. */
       readonly can_change_visibility: boolean;
+      /** Template the view was created from. Null for views created from scratch or whose template was deleted. */
+      readonly source_template: AccountViewSourceTemplate | null;
+      /** Whether the view shows its template's current content. Template changes show up in a synced view. */
+      readonly synced_with_template: boolean;
     }
 
     export interface AccountViewCreate {
@@ -5619,8 +5653,74 @@ export namespace Schemas {
          * @maxLength 400
          */
       name: string;
-      /** Initial account view components. */
-      content: AccountViewContent;
+      /** How the content is stored and rendered. Set once on create and never changes. Defaults to `markdown`, or to the template's engine with `source_template_id`, which it must then match.
+       *
+       * * `markdown` - Markdown
+       * * `dashboards-v2` - Dashboards v2 */
+      engine?: AccountViewEngineEnum;
+      /** Initial document: a Markdown notebook for `markdown`, a board document for `dashboards-v2`. Required unless `source_template_id` is set, and not allowed with it. */
+      content?: AccountViewDocument;
+      /**
+         * Template to create the view from. The view takes the template's engine and content and stays synced with it, so template changes show up in the view until it stops syncing.
+         * @nullable
+         */
+      source_template_id?: string | null;
+    }
+
+    export interface AccountViewTemplateRole {
+      /** Role identifier. */
+      readonly id: string;
+      /** Role name. Empty when the role was deleted. */
+      readonly name: string;
+    }
+
+    export interface AccountViewTemplate {
+      /** Stable template identifier. */
+      readonly id: string;
+      /** Template name. */
+      readonly name: string;
+      /** What the template is for. Can be empty. */
+      readonly description: string;
+      /** Engine of views created from this template.
+       *
+       * * `markdown` - Markdown
+       * * `dashboards-v2` - Dashboards v2 */
+      readonly engine: AccountViewEngineEnum;
+      /** Validated document in the template's engine format. */
+      readonly content: AccountViewDocument;
+      /** Role whose members see the template. Null means every project member sees it. */
+      readonly role: AccountViewTemplateRole | null;
+      /**
+         * Creator user ID.
+         * @nullable
+         */
+      readonly created_by: number | null;
+      /** When the template was created. */
+      readonly created_at: string;
+      /** When the template was last changed. */
+      readonly updated_at: string;
+    }
+
+    export interface AccountViewTemplateCreate {
+      /**
+         * Template name.
+         * @maxLength 400
+         */
+      name: string;
+      /** What the template is for. */
+      description?: string;
+      /** Engine of views created from this template. Set once on create and never changes.
+       *
+       * * `markdown` - Markdown
+       * * `dashboards-v2` - Dashboards v2 */
+      engine: AccountViewEngineEnum;
+      /** Document in the engine's format. */
+      content: AccountViewDocument;
+      /**
+         * Role of this organization whose members see the template. Null shows it to every project member.
+         * @nullable
+         */
+      role_id?: string | null;
     }
 
     export interface AccountViewUpdate {
@@ -5629,13 +5729,15 @@ export namespace Schemas {
          * @maxLength 400
          */
       name?: string;
-      /** Replacement account view components. Omit to keep current content. */
-      content?: AccountViewContent;
+      /** Replacement document in the view's engine format. Omit to keep current content. */
+      content?: AccountViewDocument;
       /** New visibility. Only the creator or a project admin can change it.
        *
        * * `private` - Personal
        * * `team` - Team */
       visibility?: AccountViewVisibilityEnum;
+      /** `false` stops syncing: the view keeps the template's current content, or `content` when sent too. `true` syncs again with the view's template and replaces its content; omit `content` then. Sending `content` to a synced view without `false` is rejected. */
+      synced_with_template?: boolean;
       /**
          * Version returned by the last read.
          * @minimum 1
@@ -94415,6 +94517,23 @@ export namespace Schemas {
       readonly is_controlled?: boolean;
     }
 
+    export interface PatchedAccountViewTemplateUpdate {
+      /**
+         * New name. Omit to keep it.
+         * @maxLength 400
+         */
+      name?: string;
+      /** New description. Omit to keep it. */
+      description?: string;
+      /** Replacement document in the template's engine format. Omit to keep it. */
+      content?: AccountViewDocument;
+      /**
+         * New role. Null makes the template visible to every project member. Omit to keep it.
+         * @nullable
+         */
+      role_id?: string | null;
+    }
+
     /**
      * Serializer mixin that handles tags for objects.
      */
@@ -144086,6 +144205,41 @@ export namespace Schemas {
      */
     offset?: number;
     };
+
+    export type AccountViewTemplatesListParams = {
+    /**
+     * Only list templates of this engine.
+     *
+     * * `markdown` - Markdown
+     * * `dashboards-v2` - Dashboards v2
+     * @minLength 1
+     */
+    engine?: AccountViewTemplatesListEngine;
+    /**
+     * `visible` lists project-wide templates and those of the requesting user's roles. `all` lists every template and needs project admin access.
+     *
+     * * `visible` - Visible to the requesting user
+     * * `all` - All templates
+     * @minLength 1
+     */
+    scope?: AccountViewTemplatesListScope;
+    };
+
+    export type AccountViewTemplatesListEngine = typeof AccountViewTemplatesListEngine[keyof typeof AccountViewTemplatesListEngine];
+
+
+    export const AccountViewTemplatesListEngine = {
+      Markdown: 'markdown',
+      DashboardsV2: 'dashboards-v2',
+    } as const;
+
+    export type AccountViewTemplatesListScope = typeof AccountViewTemplatesListScope[keyof typeof AccountViewTemplatesListScope];
+
+
+    export const AccountViewTemplatesListScope = {
+      Visible: 'visible',
+      All: 'all',
+    } as const;
 
     export type AccountViewsDestroyParams = {
     /**

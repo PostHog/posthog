@@ -23,7 +23,7 @@ import {
 import type {
     AccountDetailTabsConfigApi,
     AccountViewApi,
-    AccountViewContentApi,
+    AccountViewDocumentApi,
     AccountViewVisibilityEnumApi,
     UserCustomerAnalyticsConfigApi,
 } from '../../generated/api.schemas'
@@ -209,9 +209,9 @@ export interface accountViewsLogicActions {
     }
     saveViewComponentConfigSuccess: (
         view: AccountViewApi,
-        savedContent: AccountViewContentApi
+        savedContent: AccountViewDocumentApi
     ) => {
-        savedContent: AccountViewContentApi
+        savedContent: AccountViewDocumentApi
         view: AccountViewApi
     }
     saveViewComponentFailure: () => {
@@ -373,7 +373,7 @@ export const accountViewsLogic = kea<accountViewsLogicType>([
             nodeId,
             config,
         }),
-        saveViewComponentConfigSuccess: (view: AccountViewApi, savedContent: AccountViewContentApi) => ({
+        saveViewComponentConfigSuccess: (view: AccountViewApi, savedContent: AccountViewDocumentApi) => ({
             view,
             savedContent,
         }),

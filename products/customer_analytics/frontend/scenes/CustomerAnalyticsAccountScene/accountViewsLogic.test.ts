@@ -72,6 +72,8 @@ const view: AccountViewApi = {
     can_edit: true,
     can_delete: true,
     can_change_visibility: true,
+    source_template: null,
+    synced_with_template: false,
 }
 const updatedView: AccountViewApi = { ...view, version: 2 }
 const createdView: AccountViewApi = { ...updatedView, id: '66666666-7777-4888-8999-000000000000' }

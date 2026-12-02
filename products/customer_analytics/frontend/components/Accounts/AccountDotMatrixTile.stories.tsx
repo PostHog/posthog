@@ -98,6 +98,8 @@ export const InWidgetHeader: Story = {
                 can_edit: true,
                 can_delete: true,
                 can_change_visibility: true,
+                source_template: null,
+                synced_with_template: false,
             }}
             component={{ nodeId: 'activity', kind: 'dot_matrix', span: 12, config: args.initialConfig }}
             instanceId={args.instanceId!}

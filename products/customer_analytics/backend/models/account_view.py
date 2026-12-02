@@ -24,6 +24,15 @@ class AccountView(ModelActivityMixin, TeamScopedRootMixin, UUIDModel):
     content = models.JSONField()
     text_content = models.TextField(default="", db_default="")
     version = models.PositiveIntegerField(default=1, db_default=1)
+    source_template = models.ForeignKey(
+        "customer_analytics.AccountViewTemplate",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="+",
+    )
+    # A synced view reads its content from `source_template`, and `content` keeps the last copy for when it detaches.
+    synced_with_template = models.BooleanField(default=False, db_default=False)
     created_by = models.ForeignKey(
         "posthog.User",
         on_delete=models.SET_NULL,

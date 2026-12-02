@@ -1589,6 +1589,17 @@ def check_board_spec(spec: dict[str, JsonValue]) -> None:
     v2_board_schema.check_storable(spec)
 
 
+def prepare_board_spec(spec: dict[str, JsonValue]) -> dict[str, JsonValue]:
+    """Return the document upgraded to the current schema, as a board save stores it. Raises `BoardSpecInvalid`.
+
+    For a caller that stores a board document in its own row.
+    """
+    v2_board_schema.check_storable(spec)
+    spec = v2_board_schema.upgrade(spec)
+    v2_board_schema.check_size(spec)
+    return spec
+
+
 def create_board(team_id: int, user_id: int, spec: dict[str, JsonValue]) -> contracts.BoardDetail:
     """Save a document as a new native board at version 1, upgraded to the current schema. Raises `BoardSpecInvalid`."""
     return v2_boards.create_board(team_id, user_id, spec)

@@ -78,6 +78,7 @@ from products.customer_analytics.backend.facade.constants import (
     CUSTOMER_ANALYTICS_FEATURE_REQUESTS_FLAG,
     CUSTOMER_ANALYTICS_TRACK_RULES_FLAG,
 )
+from products.customer_analytics.backend.facade.enums import AccountViewEngine, AccountViewTemplateListScope
 from products.customer_analytics.backend.presentation.scout_notes import (
     refuse_scout_note_delete,
     scout_retag,
@@ -106,6 +107,10 @@ from products.customer_analytics.backend.presentation.views.serializers import (
     AccountViewCreateSerializer,
     AccountViewDeleteQuerySerializer,
     AccountViewSerializer,
+    AccountViewTemplateCreateSerializer,
+    AccountViewTemplateListQuerySerializer,
+    AccountViewTemplateSerializer,
+    AccountViewTemplateUpdateSerializer,
     AccountViewUpdateSerializer,
     CalendarSyncBackfillSerializer,
     CalendarSyncIntervalSerializer,
@@ -147,6 +152,7 @@ from products.customer_analytics.backend.presentation.views.serializers import (
     SupportTicketSerializer,
     UserCustomerAnalyticsConfigSerializer,
     UserCustomerAnalyticsConfigUpdateSerializer,
+    parse_account_view_document,
 )
 from products.notebooks.backend.facade.content import build_markdown_notebook_content
 from products.notebooks.backend.facade.contracts import NotebookCellLimitExceeded, NotebookContentNotConvertible
@@ -921,13 +927,13 @@ class AccountViewChangePermission(AccessControlPermission):
         return "viewer"
 
 
-class AccountViewTemplateViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, viewsets.GenericViewSet):
+class AccountViewBaseViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, viewsets.GenericViewSet):
     scope_object = "account"
-    serializer_class = AccountViewSerializer
     lookup_value_regex = r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
     queryset = None
     pagination_class = None
     permission_classes = [CanonicalTeamAccessPermission]
+    viewer_floor_actions: tuple[str, ...] = ()
 
     @cached_property
     def canonical_team(self) -> Team:
@@ -942,7 +948,7 @@ class AccountViewTemplateViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMix
         )
 
     def dangerously_get_permissions(self) -> list[BasePermission]:
-        if self.action not in ("partial_update", "destroy"):
+        if self.action not in self.viewer_floor_actions:
             raise NotImplementedError()
         return [
             IsAuthenticated(),
@@ -956,6 +962,11 @@ class AccountViewTemplateViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMix
         if self.user_access_control.is_organization_admin:
             return True
         return bool(self.user_access_control.check_access_level_for_object(self.canonical_team, "admin", explicit=True))
+
+
+class AccountViewsViewSet(AccountViewBaseViewSet):
+    serializer_class = AccountViewSerializer
+    viewer_floor_actions = ("partial_update", "destroy")
 
     def _can_edit_team_views(self) -> bool:
         return self.user_access_control.check_access_level_for_resource("account", "editor")
@@ -989,9 +1000,24 @@ class AccountViewTemplateViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMix
         summary="Create a personal account view",
     )
     def create(self, request: ValidatedRequest, *args: Any, **kwargs: Any) -> Response:
+        data = request.validated_data
+        engine, content = data.get("engine"), data.get("content")
+        if data["source_template_id"] is not None:
+            template = api.get_account_view_template(
+                team_id=self.team_id,
+                organization_id=UUID(self.organization_id),
+                template_id=data["source_template_id"],
+                visible_to_user_id=None if self._is_project_admin() else cast(User, request.user).id,
+            )
+            if template is None:
+                raise ValidationError({"source_template_id": ["Choose a template you can see in this project."]})
+            if engine is not None and engine != template.engine:
+                raise ValidationError({"engine": ["The engine must match the template's engine."]})
+            engine, content = template.engine, template.content
         try:
             api.authorize_account_view_content(
-                request.validated_data["content"],
+                content,
+                engine=engine,
                 team=self.team,
                 user=cast(User, request.user),
                 can_query=not scopes_caller_lacks(request, ["query:read"]),
@@ -999,9 +1025,11 @@ class AccountViewTemplateViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMix
             view = api.create_account_view(
                 team_id=self.team_id,
                 user_id=cast(User, request.user).id,
-                name=request.validated_data["name"],
-                content=request.validated_data["content"],
+                name=data["name"],
+                engine=engine,
+                content=content,
                 is_project_admin=self._is_project_admin(),
+                source_template_id=data["source_template_id"],
             )
         except api.InvalidAccountViewContent as error:
             raise ValidationError({"content": error.errors})
@@ -1021,10 +1049,22 @@ class AccountViewTemplateViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMix
         summary="Update an account view",
     )
     def partial_update(self, request: ValidatedRequest, *args: Any, **kwargs: Any) -> Response:
+        content = request.validated_data.get("content")
         try:
-            if "content" in request.validated_data:
+            if content is not None:
+                current = api.get_account_view(
+                    team_id=self.team_id,
+                    user_id=cast(User, request.user).id,
+                    view_id=UUID(self.kwargs["pk"]),
+                    can_edit_team_views=self._can_edit_team_views(),
+                    is_project_admin=self._is_project_admin(),
+                )
+                if current is None:
+                    return Response({"detail": "Not found."}, status=status.HTTP_404_NOT_FOUND)
+                content = parse_account_view_document(content, current.engine)
                 api.authorize_account_view_content(
-                    request.validated_data["content"],
+                    content,
+                    engine=current.engine,
                     team=self.team,
                     user=cast(User, request.user),
                     can_query=not scopes_caller_lacks(request, ["query:read"]),
@@ -1037,11 +1077,14 @@ class AccountViewTemplateViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMix
                 can_edit_team_views=self._can_edit_team_views(),
                 is_project_admin=self._is_project_admin(),
                 name=request.validated_data.get("name"),
-                content=request.validated_data.get("content"),
+                content=content,
                 visibility=request.validated_data.get("visibility"),
+                synced_with_template=request.validated_data.get("synced_with_template"),
             )
         except api.InvalidAccountViewContent as error:
             raise ValidationError({"content": error.errors})
+        except api.InvalidAccountViewSync as error:
+            raise ValidationError({"synced_with_template": [str(error)]})
         except api.AccountViewVersionConflict as error:
             raise Conflict(str(error))
         except api.AccountViewPermissionDenied as error:
@@ -1079,6 +1122,137 @@ class AccountViewTemplateViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMix
         except api.AccountViewPermissionDenied as error:
             raise PermissionDenied(str(error))
         if not deleted:
+            return Response({"detail": "Not found."}, status=status.HTTP_404_NOT_FOUND)
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class AccountViewTemplateViewSet(AccountViewBaseViewSet):
+    serializer_class = AccountViewTemplateSerializer
+    # Writes need project admin, which the handlers check, so the account editor floor would only block admins.
+    viewer_floor_actions = ("create", "partial_update", "destroy")
+
+    def _require_project_admin(self) -> None:
+        if not self._is_project_admin():
+            raise PermissionDenied("Only project admins can manage account view templates.")
+
+    def _authorize_content(self, request: Request, content: dict[str, Any], engine: AccountViewEngine) -> None:
+        try:
+            api.authorize_account_view_content(
+                content,
+                engine=engine,
+                team=self.team,
+                user=cast(User, request.user),
+                can_query=not scopes_caller_lacks(request, ["query:read"]),
+            )
+        except api.InvalidAccountViewContent as error:
+            raise ValidationError({"content": error.errors})
+        except api.AccountViewPermissionDenied as error:
+            raise PermissionDenied(str(error))
+
+    @validated_request(
+        query_serializer=AccountViewTemplateListQuerySerializer,
+        responses={
+            200: AccountViewTemplateSerializer(many=True),
+            403: OpenApiResponse(description="`scope=all` needs project admin access."),
+        },
+        summary="List account view templates",
+        description=(
+            "List the templates the requesting user can start an account view from: project-wide templates "
+            "and those of the user's roles. Project admins can pass `scope=all` to list every template."
+        ),
+    )
+    def list(self, request: ValidatedRequest, *args: Any, **kwargs: Any) -> Response:
+        list_all = request.validated_query_data["scope"] == AccountViewTemplateListScope.ALL
+        if list_all:
+            self._require_project_admin()
+        engine = request.validated_query_data.get("engine")
+        templates = api.list_account_view_templates(
+            team_id=self.team_id,
+            organization_id=UUID(self.organization_id),
+            visible_to_user_id=None if list_all else cast(User, request.user).id,
+            engine=AccountViewEngine(engine) if engine else None,
+        )
+        return Response(AccountViewTemplateSerializer(instance=templates, many=True).data)
+
+    @validated_request(
+        request_serializer=AccountViewTemplateCreateSerializer,
+        responses={
+            201: AccountViewTemplateSerializer,
+            400: OpenApiResponse(description="The content or role is invalid."),
+            403: OpenApiResponse(description="Only project admins can create templates."),
+        },
+        summary="Create an account view template",
+    )
+    def create(self, request: ValidatedRequest, *args: Any, **kwargs: Any) -> Response:
+        self._require_project_admin()
+        data = request.validated_data
+        self._authorize_content(request, data["content"], data["engine"])
+        try:
+            template = api.create_account_view_template(
+                team_id=self.team_id,
+                organization_id=UUID(self.organization_id),
+                user_id=cast(User, request.user).id,
+                name=data["name"],
+                description=data["description"],
+                engine=data["engine"],
+                content=data["content"],
+                role_id=data["role_id"],
+            )
+        except api.InvalidAccountViewContent as error:
+            raise ValidationError({"content": error.errors})
+        except api.InvalidAccountViewTemplateRole as error:
+            raise ValidationError({"role_id": [str(error)]})
+        return Response(AccountViewTemplateSerializer(instance=template).data, status=status.HTTP_201_CREATED)
+
+    @validated_request(
+        request_serializer=AccountViewTemplateUpdateSerializer,
+        responses={
+            200: AccountViewTemplateSerializer,
+            400: OpenApiResponse(description="The content or role is invalid."),
+            403: OpenApiResponse(description="Only project admins can change templates."),
+            404: OpenApiResponse(description="The template was not found."),
+        },
+        summary="Update an account view template",
+    )
+    def partial_update(self, request: ValidatedRequest, *args: Any, **kwargs: Any) -> Response:
+        self._require_project_admin()
+        data = request.validated_data
+        template_id = UUID(self.kwargs["pk"])
+        content = data.get("content")
+        if content is not None:
+            current = api.get_account_view_template(
+                team_id=self.team_id, organization_id=UUID(self.organization_id), template_id=template_id
+            )
+            if current is None:
+                return Response({"detail": "Not found."}, status=status.HTTP_404_NOT_FOUND)
+            content = parse_account_view_document(content, current.engine)
+            self._authorize_content(request, content, current.engine)
+        try:
+            template = api.update_account_view_template(
+                team_id=self.team_id,
+                organization_id=UUID(self.organization_id),
+                template_id=template_id,
+                name=data.get("name"),
+                description=data.get("description"),
+                content=content,
+                set_role="role_id" in data,
+                role_id=data.get("role_id"),
+            )
+        except api.InvalidAccountViewContent as error:
+            raise ValidationError({"content": error.errors})
+        except api.InvalidAccountViewTemplateRole as error:
+            raise ValidationError({"role_id": [str(error)]})
+        if template is None:
+            return Response({"detail": "Not found."}, status=status.HTTP_404_NOT_FOUND)
+        return Response(AccountViewTemplateSerializer(instance=template).data)
+
+    @extend_schema(
+        responses={204: None, 403: OpenApiResponse(), 404: OpenApiResponse()},
+        summary="Delete an account view template",
+    )
+    def destroy(self, request: Request, *args: Any, **kwargs: Any) -> Response:
+        self._require_project_admin()
+        if not api.delete_account_view_template(team_id=self.team_id, template_id=UUID(self.kwargs["pk"])):
             return Response({"detail": "Not found."}, status=status.HTTP_404_NOT_FOUND)
         return Response(status=status.HTTP_204_NO_CONTENT)
 

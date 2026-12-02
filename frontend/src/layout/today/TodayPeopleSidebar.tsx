@@ -8,6 +8,8 @@ import { customNavCountRegistry } from '~/layout/panel-layout/ProjectTree/custom
 import { SidebarSearchList } from '~/layout/today/sidebar/SidebarSearchList'
 import { SidebarSection } from '~/layout/today/sidebar/SidebarSection'
 
+import { AccountViewsPaneSection } from 'products/customer_analytics/frontend/scenes/CustomerAnalyticsAccountScene/AccountViewsPaneSection'
+
 import { TodayPeopleRow, TodayPeopleRowKey, todayPeopleLogic } from './todayPeopleLogic'
 import { TodayPeopleNavRow } from './TodayPeopleNavRow'
 import { TodayPeopleRecentRow } from './TodayPeopleRecentRow'
@@ -56,6 +58,11 @@ export function TodayPeopleSidebar(): JSX.Element {
                 dataAttr="people-sidebar-search"
             >
                 {topRows.length > 0 && <div className="flex flex-col gap-px pb-2">{topRows.map(renderRow)}</div>}
+                <AccountViewsPaneSection
+                    open={isSectionOpen('account-views')}
+                    onToggle={() => toggleSection('account-views')}
+                    searchQuery={searchQuery}
+                />
                 {noMatches && (
                     <div className="px-2 py-1 text-sm text-muted-foreground">
                         Nothing in People matches your search.

@@ -144,6 +144,13 @@ export const AccountsEvents = {
     AccountViewTabSettingsSaveStarted: 'customer analytics account view tab settings save started',
     AccountViewTabSettingsSaved: 'customer analytics account view tab settings saved',
     AccountViewTabSettingsSaveFailed: 'customer analytics account view tab settings save failed',
+    AccountViewNewDialogOpened: 'customer analytics account view new dialog opened',
+    AccountViewTemplateSaved: 'customer analytics account view template saved',
+    AccountViewTemplateSaveFailed: 'customer analytics account view template save failed',
+    AccountViewTemplateDeleted: 'customer analytics account view template deleted',
+    AccountViewTemplateSyncStopPrompted: 'customer analytics account view template sync stop prompted',
+    AccountViewTemplateSyncStopped: 'customer analytics account view template sync stopped',
+    AccountViewTemplateSynced: 'customer analytics account view template synced',
 } as const
 
 export type NotesTabFilterType = 'created_by' | 'account' | 'my_notes' | 'my_accounts' | 'tag'

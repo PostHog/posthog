@@ -17,6 +17,7 @@ from products.customer_analytics.backend.presentation.views.views import (
     AccountRelationshipViewSet,
     AccountTrackRuleViewSet,
     AccountViewSet,
+    AccountViewsViewSet,
     AccountViewTemplateViewSet,
     CalendarSyncViewSet,
     CustomerJourneyViewSet,
@@ -128,8 +129,14 @@ def register_routes(routers: RouterRegistry) -> None:
     )
     routers.projects.register(
         r"account_views",
-        AccountViewTemplateViewSet,
+        AccountViewsViewSet,
         "project_account_views",
+        ["team_id"],
+    )
+    routers.projects.register(
+        r"account_view_templates",
+        AccountViewTemplateViewSet,
+        "project_account_view_templates",
         ["team_id"],
     )
     project_accounts_router = routers.projects.register(r"accounts", AccountViewSet, "project_accounts", ["team_id"])

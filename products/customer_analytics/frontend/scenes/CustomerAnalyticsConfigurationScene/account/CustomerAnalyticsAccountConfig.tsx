@@ -15,6 +15,7 @@ import { CustomerAnalyticsConfig } from '~/queries/schema/schema-general'
 
 import { GroupsIntroduction } from 'products/groups/frontend/components/GroupsIntroduction'
 
+import { AccountViewTemplatesConfig } from './AccountViewTemplatesConfig'
 import { CustomPropertiesConfig } from './CustomPropertiesConfig'
 import { DefaultPinnedAccountProperties } from './DefaultPinnedAccountProperties'
 import { RelationshipsConfig } from './RelationshipsConfig'
@@ -22,7 +23,7 @@ import { RelationshipsConfig } from './RelationshipsConfig'
 const NO_ACCOUNT_GROUP = -1
 
 export function CustomerAnalyticsAccountConfig(): JSX.Element {
-    const { customerAnalyticsConfig, currentTeamLoading } = useValues(teamLogic)
+    const { customerAnalyticsConfig, currentTeamLoading, currentTeamId } = useValues(teamLogic)
     const { updateCurrentTeam } = useActions(teamLogic)
     const { groupTypes } = useValues(groupsModel)
     const { shouldShowGroupsIntroduction } = useValues(groupsAccessLogic)
@@ -31,6 +32,7 @@ export function CustomerAnalyticsAccountConfig(): JSX.Element {
         minimumAccessLevel: TeamMembershipLevel.Admin,
     })
     const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
+    const showsViewTemplates = useFeatureFlag('CUSTOMER_ANALYTICS_ACCOUNT_DASHBOARDS')
 
     if (shouldShowGroupsIntroduction) {
         return <GroupsIntroduction />
@@ -80,6 +82,12 @@ export function CustomerAnalyticsAccountConfig(): JSX.Element {
                 <Separator />
                 <DefaultPinnedAccountProperties />
                 <Separator />
+                {showsViewTemplates && currentTeamId ? (
+                    <>
+                        <AccountViewTemplatesConfig projectId={currentTeamId} />
+                        <Separator />
+                    </>
+                ) : null}
                 <CustomPropertiesConfig />
                 <Separator />
                 <RelationshipsConfig />
@@ -101,6 +109,12 @@ export function CustomerAnalyticsAccountConfig(): JSX.Element {
             <LemonDivider />
             <DefaultPinnedAccountProperties />
             <LemonDivider />
+            {showsViewTemplates && currentTeamId ? (
+                <>
+                    <AccountViewTemplatesConfig projectId={currentTeamId} />
+                    <LemonDivider />
+                </>
+            ) : null}
             <CustomPropertiesConfig />
             <LemonDivider />
             <RelationshipsConfig />

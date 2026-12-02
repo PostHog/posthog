@@ -122,6 +122,7 @@ from products.customer_analytics.backend.logic import (
     account_automations as _account_automations_logic,
     account_presence as _account_presence_logic,
     account_track_rules as _account_track_rules_logic,
+    account_view_templates as _account_view_templates_logic,
     account_views as _account_views_logic,
     announcements as _announcements_logic,
     channel_summaries as _channel_summaries_logic,
@@ -1319,6 +1320,7 @@ def delete_customer_profile_config(
 InvalidAccountViewContent = _account_views_logic.InvalidAccountViewContent
 AccountViewVersionConflict = _account_views_logic.AccountViewVersionConflict
 AccountViewPermissionDenied = _account_views_logic.AccountViewPermissionDenied
+InvalidAccountViewSync = _account_views_logic.InvalidAccountViewSync
 
 
 def _to_account_view(
@@ -1334,7 +1336,7 @@ def _to_account_view(
         name=view.name,
         visibility=cast(Literal["private", "team"], view.visibility),
         engine=AccountViewEngine(view.engine),
-        content=view.content,
+        content=_account_views_logic.get_account_view_content(view),
         text_content=view.text_content,
         version=view.version,
         created_by=view.created_by_id,
@@ -1345,6 +1347,10 @@ def _to_account_view(
         or (view.visibility == AccountViewVisibility.TEAM and can_edit_team_views),
         can_delete=is_creator or is_project_admin,
         can_change_visibility=is_creator or is_project_admin,
+        source_template=contracts.AccountViewSourceTemplate(id=view.source_template.id, name=view.source_template.name)
+        if view.source_template is not None
+        else None,
+        synced_with_template=view.synced_with_template,
     )
 
 
@@ -1383,14 +1389,33 @@ def get_account_view(
     )
 
 
-def authorize_account_view_content(content: dict[str, Any], *, team: Team, user: "User", can_query: bool) -> None:
-    _account_views_logic.authorize_account_view_content(content, team=team, user=user, can_query=can_query)
+def authorize_account_view_content(
+    content: dict[str, Any], *, engine: AccountViewEngine, team: Team, user: "User", can_query: bool
+) -> None:
+    _account_views_logic.authorize_account_view_content(
+        content, engine=engine, team=team, user=user, can_query=can_query
+    )
 
 
 def create_account_view(
-    *, team_id: int, user_id: int, name: str, content: dict[str, Any], is_project_admin: bool
+    *,
+    team_id: int,
+    user_id: int,
+    name: str,
+    engine: AccountViewEngine,
+    content: dict[str, Any],
+    is_project_admin: bool,
+    source_template_id: UUID | None = None,
 ) -> contracts.AccountView:
-    view = _account_views_logic.create_account_view(team_id=team_id, user_id=user_id, name=name, content=content)
+    """A view created from a template stays synced with it: it reads the template's content until it detaches."""
+    view = _account_views_logic.create_account_view(
+        team_id=team_id,
+        user_id=user_id,
+        name=name,
+        engine=engine,
+        content=content,
+        source_template_id=source_template_id,
+    )
     return _to_account_view(view, actor_user_id=user_id, can_edit_team_views=True, is_project_admin=is_project_admin)
 
 
@@ -1405,7 +1430,10 @@ def update_account_view(
     name: str | None = None,
     content: dict[str, Any] | None = None,
     visibility: str | None = None,
+    synced_with_template: bool | None = None,
 ) -> contracts.AccountView | None:
+    """`synced_with_template=False` detaches and copies the template's content in, unless `content` is also given.
+    Raises `InvalidAccountViewSync` for `content` on a synced view without detaching."""
     view = _account_views_logic.update_account_view(
         team_id=team_id,
         user_id=user_id,
@@ -1416,6 +1444,7 @@ def update_account_view(
         name=name,
         content=content,
         visibility=visibility,
+        synced_with_template=synced_with_template,
     )
     return (
         _to_account_view(
@@ -1439,6 +1468,91 @@ def delete_account_view(
         expected_version=expected_version,
         is_project_admin=is_project_admin,
     )
+
+
+# --- AccountViewTemplate ---
+
+
+InvalidAccountViewTemplateRole = _account_view_templates_logic.InvalidAccountViewTemplateRole
+
+
+def list_account_view_templates(
+    *,
+    team_id: int,
+    organization_id: UUID,
+    visible_to_user_id: int | None,
+    engine: AccountViewEngine | None = None,
+) -> list[contracts.AccountViewTemplate]:
+    """Project-wide templates plus those of the user's roles. Every template when `visible_to_user_id` is None."""
+    return _account_view_templates_logic.list_account_view_templates(
+        team_id=team_id,
+        organization_id=organization_id,
+        visible_to_user_id=visible_to_user_id,
+        engine=engine,
+    )
+
+
+def get_account_view_template(
+    *, team_id: int, organization_id: UUID, template_id: UUID, visible_to_user_id: int | None = None
+) -> contracts.AccountViewTemplate | None:
+    """None when the template is missing, or not visible to `visible_to_user_id` under the list rules."""
+    return _account_view_templates_logic.get_account_view_template(
+        team_id=team_id, organization_id=organization_id, template_id=template_id, visible_to_user_id=visible_to_user_id
+    )
+
+
+def create_account_view_template(
+    *,
+    team_id: int,
+    organization_id: UUID,
+    user_id: int | None,
+    name: str,
+    description: str,
+    engine: AccountViewEngine,
+    content: dict[str, Any],
+    role_id: UUID | None,
+) -> contracts.AccountViewTemplate:
+    """Raises `InvalidAccountViewContent` or `InvalidAccountViewTemplateRole`."""
+    return _account_view_templates_logic.create_account_view_template(
+        team_id=team_id,
+        organization_id=organization_id,
+        user_id=user_id,
+        name=name,
+        description=description,
+        engine=engine,
+        content=content,
+        role_id=role_id,
+    )
+
+
+def update_account_view_template(
+    *,
+    team_id: int,
+    organization_id: UUID,
+    template_id: UUID,
+    name: str | None = None,
+    description: str | None = None,
+    content: dict[str, Any] | None = None,
+    set_role: bool = False,
+    role_id: UUID | None = None,
+) -> contracts.AccountViewTemplate | None:
+    """Content is checked against the template's own engine, which never changes. `set_role` with no `role_id`
+    makes the template project-wide. Raises as `create_account_view_template` does."""
+    return _account_view_templates_logic.update_account_view_template(
+        team_id=team_id,
+        organization_id=organization_id,
+        template_id=template_id,
+        name=name,
+        description=description,
+        content=content,
+        set_role=set_role,
+        role_id=role_id,
+    )
+
+
+def delete_account_view_template(*, team_id: int, template_id: UUID) -> bool:
+    """Views synced with the template keep its last content and detach."""
+    return _account_view_templates_logic.delete_account_view_template(team_id=team_id, template_id=template_id)
 
 
 # --- UserCustomerAnalyticsConfig ---

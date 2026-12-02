@@ -938,6 +938,12 @@ class AccountDetails:
 
 
 @dataclass(frozen=True)
+class AccountViewSourceTemplate:
+    id: UUID
+    name: str
+
+
+@dataclass(frozen=True)
 class AccountView:
     id: UUID
     name: str
@@ -953,6 +959,27 @@ class AccountView:
     can_edit: bool
     can_delete: bool
     can_change_visibility: bool
+    source_template: AccountViewSourceTemplate | None
+    synced_with_template: bool
+
+
+@dataclass(frozen=True)
+class AccountViewTemplateRole:
+    id: UUID
+    name: str
+
+
+@dataclass(frozen=True)
+class AccountViewTemplate:
+    id: UUID
+    name: str
+    description: str
+    engine: AccountViewEngine
+    content: dict[str, Any]
+    role: AccountViewTemplateRole | None
+    created_by: int | None
+    created_at: datetime
+    updated_at: datetime
 
 
 @stdlib_dataclass(frozen=True)
