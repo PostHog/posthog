@@ -1,20 +1,26 @@
 import './TodayShell.scss'
 
 import { useActions, useValues } from 'kea'
+import { Suspense } from 'react'
 
 import { humanFriendlyLargeNumber } from 'lib/utils/numbers'
+import { lazyWithRetry } from 'lib/utils/retryImport'
 
 import { customNavCountRegistry } from '~/layout/panel-layout/ProjectTree/customIconRegistry'
 import { SidebarSearchList } from '~/layout/today/sidebar/SidebarSearchList'
 import { SidebarSection } from '~/layout/today/sidebar/SidebarSection'
-
-import { AccountViewsPaneSection } from 'products/customer_analytics/frontend/scenes/CustomerAnalyticsAccountScene/AccountViewsPaneSection'
 
 import { TodayPeopleRow, TodayPeopleRowKey, todayPeopleLogic } from './todayPeopleLogic'
 import { TodayPeopleNavRow } from './TodayPeopleNavRow'
 import { TodayPeopleRecentRow } from './TodayPeopleRecentRow'
 import { TodayPinnedRecentSections } from './TodayPinnedRecentSections'
 import { recentRowKey } from './todayRecents'
+
+const AccountViewsPaneSection = lazyWithRetry(() =>
+    import('products/customer_analytics/frontend/scenes/CustomerAnalyticsAccountScene/AccountViewsPaneSection').then(
+        (m) => ({ default: m.AccountViewsPaneSection })
+    )
+)
 
 function rowMeta(key: TodayPeopleRowKey, counts: Partial<Record<TodayPeopleRowKey, number>>): string | undefined {
     const count = counts[key]
@@ -58,11 +64,13 @@ export function TodayPeopleSidebar(): JSX.Element {
                 dataAttr="people-sidebar-search"
             >
                 {topRows.length > 0 && <div className="flex flex-col gap-px pb-2">{topRows.map(renderRow)}</div>}
-                <AccountViewsPaneSection
-                    open={isSectionOpen('account-views')}
-                    onToggle={() => toggleSection('account-views')}
-                    searchQuery={searchQuery}
-                />
+                <Suspense fallback={null}>
+                    <AccountViewsPaneSection
+                        open={isSectionOpen('account-views')}
+                        onToggle={() => toggleSection('account-views')}
+                        searchQuery={searchQuery}
+                    />
+                </Suspense>
                 {noMatches && (
                     <div className="px-2 py-1 text-sm text-muted-foreground">
                         Nothing in People matches your search.
