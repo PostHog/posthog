@@ -271,17 +271,18 @@ async def _jev_labels(team_id: int, mentions: list[ShadowMention], trace_id: str
     labels: list[_Label] = [_Label(label=None, probabilities={}, latency_ms=0, error="deadline")] * len(mentions)
     instructions, criteria = _JEV_QUESTION
     texts = [_jev_text(mention) for mention in mentions]
-    for start, end in _jev_chunks([len(text) for text in texts]):
+    for indices in _jev_chunks([len(text) for text in texts]):
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             break
-        chunk = mentions[start:end]
+        start = indices.start
+        chunk = mentions[indices.start : indices.stop]
         keys = [f"i{index}" for index in range(len(chunk))]
         request = DecisionRequest(
             team_id=team_id,
             state={
                 "brand": {key: mention.brand for key, mention in zip(keys, chunk)},
-                "text": dict(zip(keys, texts[start:end])),
+                "text": dict(zip(keys, texts[indices.start : indices.stop])),
             },
             questions={
                 key: DecisionQuestion(
@@ -327,17 +328,17 @@ def _jev_text(mention: ShadowMention) -> str:
     return " ".join(" ".join(mention.sentences).split())
 
 
-def _jev_chunks(lengths: Sequence[int]) -> list[tuple[int, int]]:
+def _jev_chunks(lengths: Sequence[int]) -> list[range]:
     """Index ranges of consecutive mentions, each within QUESTIONS_PER_REQUEST and JEV_REQUEST_TEXT_CHARS."""
-    chunks: list[tuple[int, int]] = []
+    chunks: list[range] = []
     start, size = 0, 0
     for index, length in enumerate(lengths):
         if index > start and (index - start == QUESTIONS_PER_REQUEST or size + length > JEV_REQUEST_TEXT_CHARS):
-            chunks.append((start, index))
+            chunks.append(range(start, index))
             start, size = index, 0
         size += length
     if lengths:
-        chunks.append((start, len(lengths)))
+        chunks.append(range(start, len(lengths)))
     return chunks
 
 
