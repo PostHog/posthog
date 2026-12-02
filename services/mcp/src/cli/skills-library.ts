@@ -170,8 +170,7 @@ function parseContextMill(bytes: Uint8Array): ContextMillRelease {
     }
 }
 
-// The names a resource answers to besides its id. The manifest is downloaded, so a value that isn't a
-// list of skill names reads as none.
+// The manifest is downloaded, so a value that isn't a list of skill names reads as none.
 function resourceAliases(entry: ContextMillResource): string[] {
     const aliases = z.array(z.string().regex(SKILL_NAME)).safeParse(entry.aliases)
     return aliases.success ? aliases.data : []
@@ -675,8 +674,6 @@ export function createSkillsLibrary(options: SkillsLibraryOptions): SkillsLibrar
                 return { ok: false, error: offline(assets) }
             }
 
-            // Every name `read` resolves, aliases included, since a product's skill may answer to its
-            // `instrument-` name only as an alias. An alias another skill took resolves elsewhere and is left out.
             const names = loaded.catalog
                 .listHeaders()
                 .flatMap(({ name, aliases }) => [

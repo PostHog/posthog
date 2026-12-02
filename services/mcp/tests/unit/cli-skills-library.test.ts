@@ -507,7 +507,6 @@ describe('CLI skills library', () => {
             'instrument-integration',
         ])
         expect(found.ok && found.value.skills.map((skill) => skill.name)).toEqual(['instrument-integration'])
-        // `instrument-integration` is a skill's own name, so the alias that repeats it resolves to that skill.
         expect(instrument.ok && instrument.value.skills).toEqual([
             'posthog:instrument-audit',
             'posthog:instrument-funnels',
