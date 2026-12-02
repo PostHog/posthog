@@ -148,12 +148,10 @@ function categoryOf(config: EmailValue): EmailValue {
     }
 }
 
-// The email template schema makes an own sender step without templating run as Liquid.
 function ownTemplatingOf(email: EmailValue): Templating {
     return email.templating === 'hog' ? 'hog' : 'liquid'
 }
 
-// A sandbox step without templating runs as Hog.
 function sandboxTemplatingOf(email: EmailValue): Templating {
     return email.templating === 'liquid' ? 'liquid' : 'hog'
 }

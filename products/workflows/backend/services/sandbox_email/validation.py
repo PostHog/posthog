@@ -1,4 +1,5 @@
 import re
+from collections.abc import Iterator
 from typing import Any
 
 from django.conf import settings
@@ -147,27 +148,35 @@ def _compile(value: dict[str, Any], *, is_dwh_source: bool) -> dict[str, Any]:
             sendable, input_deps, function_type="destination", is_dwh_source=is_dwh_source, in_workflow=True
         )
     except Exception as error:
-        liquid_fields = _liquid_fields(sendable)
-        if liquid_fields:
-            listed = ", ".join(f"'{field}'" for field in liquid_fields)
-            raise ValidationError(
-                {
-                    "config": (
-                        f"Invalid template in {listed}: Hog templating uses single curly braces like "
-                        "{person.properties.email}. To use Liquid {{ ... }} syntax, set 'templating' to 'liquid'. "
-                        f"({error})"
-                    )
-                }
-            )
-        raise ValidationError({"config": f"Invalid template: {error}"})
+        raise ValidationError({"config": _template_error(sendable, error, is_dwh_source=is_dwh_source)})
     return {"bytecode": bytecode, "input_deps": sorted(input_deps), "bytecode_contract": RUNTIME_CONTRACT}
 
 
-def _liquid_fields(value: dict[str, Any], prefix: str = "") -> list[str]:
-    fields: list[str] = []
+def _template_error(value: dict[str, Any], error: Exception, *, is_dwh_source: bool) -> str:
+    failing = [(path, text) for path, text in _string_fields(value) if not _compiles(text, is_dwh_source=is_dwh_source)]
+    if not failing or any("{{" not in text for _, text in failing):
+        return f"Invalid template: {error}"
+    listed = ", ".join(f"'{path}'" for path, _ in failing)
+    return (
+        f"Invalid template in {listed}: Hog templating uses single curly braces like "
+        "{person.properties.email}. To use Liquid {{ ... }} syntax, set 'templating' to 'liquid'. "
+        f"({error})"
+    )
+
+
+def _compiles(text: str, *, is_dwh_source: bool) -> bool:
+    try:
+        generate_template_bytecode(
+            text, set(), function_type="destination", is_dwh_source=is_dwh_source, in_workflow=True
+        )
+    except Exception:
+        return False
+    return True
+
+
+def _string_fields(value: dict[str, Any], prefix: str = "") -> Iterator[tuple[str, str]]:
     for key, field in value.items():
         if isinstance(field, dict):
-            fields += _liquid_fields(field, f"{prefix}{key}.")
-        elif isinstance(field, str) and "{{" in field:
-            fields.append(f"{prefix}{key}")
-    return fields
+            yield from _string_fields(field, f"{prefix}{key}.")
+        elif isinstance(field, str):
+            yield f"{prefix}{key}", field
