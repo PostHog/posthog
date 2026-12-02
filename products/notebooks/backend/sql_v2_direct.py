@@ -286,6 +286,15 @@ def _query_status_timings(status: Any) -> dict[str, float]:
     return timings
 
 
+def _legacy_run_read_scopes(run: NotebookNodeRun, team: Team) -> list[str]:
+    # A query that can't be analysed is held to the system tables its runner could read, as a kernel's output is.
+    return legacy_result_read_scopes(
+        HogQLQuery(query=run.code),
+        team,
+        inconclusive_system_reads=lambda: system_table_reads_open_to(team.id, run.user_id),
+    )
+
+
 def stored_run_read_scopes(run: NotebookNodeRun, team: Team) -> list[str]:
     """The gated product resources a run's rows were read from, for runs stored before they were recorded too."""
     envelope = run.envelope or {}
@@ -295,7 +304,7 @@ def stored_run_read_scopes(run: NotebookNodeRun, team: Team) -> list[str]:
             return list(recorded)
         # Recorded before `system.*` reads were: a query is judged from its text, and a kernel may have read any table its user could.
         if run.node_type == NotebookNodeRun.NodeType.HOGQL:
-            return sorted(set(recorded) | set(legacy_result_read_scopes(HogQLQuery(query=run.code), team)))
+            return sorted(set(recorded) | set(_legacy_run_read_scopes(run, team)))
         return sorted(set(recorded) | system_table_reads_open_to(team.id, run.user_id))
     gated: set[str] = set(access_controlled_posthog_tables().values())
     if run.node_type != NotebookNodeRun.NodeType.HOGQL:
@@ -303,7 +312,7 @@ def stored_run_read_scopes(run: NotebookNodeRun, team: Team) -> list[str]:
         # The callback stamps every kernel envelope, so one without the key predates recording,
         # and the kernel that produced it may have held any gated rows.
         return sorted(gated) if run.envelope is not None else []
-    return legacy_result_read_scopes(HogQLQuery(query=run.code), team)
+    return _legacy_run_read_scopes(run, team)
 
 
 def sync_direct_run(run: NotebookNodeRun) -> list[list[Any]] | None:

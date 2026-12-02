@@ -1,4 +1,4 @@
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Collection, Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import field
@@ -548,12 +548,18 @@ def _hogql_contains_insight_selection(value) -> bool:
     return True
 
 
-def legacy_result_read_scopes(query: BaseModel, team: "Team") -> list[str]:
+def legacy_result_read_scopes(
+    query: BaseModel, team: "Team", *, inconclusive_system_reads: Callable[[], Collection[str]] | None = None
+) -> list[str]:
     """The gated product resources a result stored before read scopes were recorded may hold, judged from its query.
 
     A saved view's definition can have changed since the result was computed, so a query that reads any saved
     view is held to every gated resource, as is a query that can't be analysed. Only a principal denied one of
     those resources pays for this, with a recompute.
+
+    A query that can't be analysed may have read any system table, but holding it to all of them would deny it to
+    every member. `inconclusive_system_reads` names the ones it is held to instead, such as those its runner could
+    read.
     """
     # Deferred to break the query_runner -> this module -> hogql import cycle.
     from posthog.hogql.database.database import (  # noqa: PLC0415
@@ -566,7 +572,7 @@ def legacy_result_read_scopes(query: BaseModel, team: "Team") -> list[str]:
     catalog = _catalog_for_fingerprint(team.pk)
     queried = queried_access_controlled_resources(query, team, _catalog=catalog)
     if queried is None:
-        return sorted(gated)
+        return sorted(gated | set(inconclusive_system_reads() if inconclusive_system_reads is not None else ()))
     # The walk follows saved views, so these include the system tables the views it read go on to read.
     system_reads = system_table_reads(catalog.system_read_names)
     if "warehouse_view" in queried:

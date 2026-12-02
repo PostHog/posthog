@@ -1701,6 +1701,14 @@ class TestSQLV2RunResult(APIBaseTest):
             ("before_system_reads_viewer", False, "viewer", 200),
             ("after_system_reads_none", True, "none", 200),
             ("before_system_reads_through_a_view_none", False, "none", 403, "select key from flags_view"),
+            # The walk can't follow a query tag, so the run is held to what its producer could read.
+            (
+                "before_system_reads_inside_a_query_tag_none",
+                False,
+                "none",
+                403,
+                "select key from <HogQLQuery query='select key from system.feature_flags' />",
+            ),
         ]
     )
     def test_a_run_recorded_before_system_reads_is_gated_on_its_query(
@@ -1720,7 +1728,10 @@ class TestSQLV2RunResult(APIBaseTest):
         if system_reads_recorded:
             envelope["system_reads_recorded"] = True
         run = self._create_run(NotebookNodeRun.Status.DONE, envelope=envelope)
-        NotebookNodeRun.objects.for_team(self.team.id).filter(id=run.id).update(code=code)
+        producer = User.objects.create_and_join(
+            self.organization, "producer@posthog.com", None, level=OrganizationMembership.Level.ADMIN
+        )
+        NotebookNodeRun.objects.for_team(self.team.id).filter(id=run.id).update(code=code, user=producer)
         self.assertEqual(self.client.get(self._url(str(run.id))).status_code, expected)
 
     @parameterized.expand([("none", 403), ("viewer", 200)])
