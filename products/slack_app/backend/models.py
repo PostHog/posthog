@@ -492,7 +492,7 @@ class SlackChannelSettings(UUIDModel):
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
-    # A row whose settings are all NULL means nothing and is deleted.
+    # Add every new setting here, or a row that holds only that setting is deleted as empty.
     SETTING_FIELDS = ("default_integration_id", "default_repository", "untagged_question_mode", "task_instructions")
 
     class Meta:

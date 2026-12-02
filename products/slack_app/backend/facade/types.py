@@ -7,7 +7,6 @@ from products.slack_app.backend.facade.enums import SlackReactionKind, SlackRepl
 
 # Slack rate limits conversations.join, and a long list in one request would hold the request open.
 MAX_CHANNELS_TO_JOIN = 20
-# Channel task instructions go into the prompt of every task started in the channel.
 MAX_CHANNEL_TASK_INSTRUCTIONS_LENGTH = 2000
 
 
