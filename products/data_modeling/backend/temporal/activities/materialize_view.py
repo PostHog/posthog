@@ -1632,7 +1632,9 @@ async def _plan_windows(
     except Exception as error:
         # A probe that cannot run, for a query shape this planning does not support, must not stop a
         # build that one query serves. That query reports the query's own error if there is one.
-        await logger.awarning(f"Building in one query: the windows could not be planned: {error}")
+        await logger.awarning(
+            f"Building in one query: the windows could not be planned: {strip_hostname_from_error(str(error))}"
+        )
         return None
 
 
@@ -1946,7 +1948,9 @@ async def _materialize_in_windows(
         try:
             return await _has_rows(hogql_query, objects.team, logger, key, since=since, until=until, progress=progress)
         except (ClickHouseQueryTimeoutError, TimeoutError) as error:
-            await logger.awarning(f"Could not confirm the range from {since} to {until} is empty: {error}")
+            await logger.awarning(
+                f"Could not confirm the range from {since} to {until} is empty: {strip_hostname_from_error(str(error))}"
+            )
             return True
 
     async def keys_written_below(below: IncrementalKeyValue) -> UniqueKeyTracker:
@@ -2018,7 +2022,9 @@ async def _materialize_in_windows(
                         f"The window from {start} did not finish even at its smallest size ({span.size}), so the "
                         f"next run will stop here too. Add a filter on {key} or simplify the query."
                     ) from error
-                await logger.awarning(f"Retrying the window {label} with a span of {smaller.size}: {error}")
+                await logger.awarning(
+                    f"Retrying the window {label} with a span of {smaller.size}: {strip_hostname_from_error(str(error))}"
+                )
                 span = smaller
                 just_halved = True
                 await database_sync_to_async_pool(save_window_span)(objects.saved_query, span_value(smaller.size))
