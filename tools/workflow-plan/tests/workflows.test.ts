@@ -916,6 +916,7 @@ const STEP_EXPECTATIONS: StepExpectation[] = [
                 gate: 'success',
                 quarantine: 'true',
                 rerun: 'success',
+                nonTestFailure: 'false',
                 reruns: false,
                 verdictFails: false,
             },
@@ -925,6 +926,7 @@ const STEP_EXPECTATIONS: StepExpectation[] = [
                 gate: 'success',
                 quarantine: 'true',
                 rerun: 'success',
+                nonTestFailure: 'false',
                 reruns: true,
                 verdictFails: false,
             },
@@ -934,6 +936,7 @@ const STEP_EXPECTATIONS: StepExpectation[] = [
                 gate: 'success',
                 quarantine: 'true',
                 rerun: 'failure',
+                nonTestFailure: 'false',
                 reruns: true,
                 verdictFails: true,
             },
@@ -943,6 +946,7 @@ const STEP_EXPECTATIONS: StepExpectation[] = [
                 gate: 'failure',
                 quarantine: 'true',
                 rerun: 'success',
+                nonTestFailure: 'false',
                 reruns: false,
                 verdictFails: true,
             },
@@ -952,11 +956,24 @@ const STEP_EXPECTATIONS: StepExpectation[] = [
                 gate: 'success',
                 quarantine: 'false',
                 rerun: 'success',
+                nonTestFailure: 'false',
                 reruns: false,
                 verdictFails: true,
             },
+            // One leg's quarantined failure clears, but another leg collected nothing or crashed
+            // and has no failed test the gate or the rerun could see.
+            {
+                name: 'masked failure the rerun clears beside a non-test failure',
+                tests: 'failure',
+                gate: 'success',
+                quarantine: 'true',
+                rerun: 'success',
+                nonTestFailure: 'true',
+                reruns: true,
+                verdictFails: true,
+            },
         ] as const
-    ).flatMap(({ name, tests, gate, quarantine, rerun, reruns, verdictFails }) =>
+    ).flatMap(({ name, tests, gate, quarantine, rerun, nonTestFailure, reruns, verdictFails }) =>
         [
             { step: 'quarantine_rerun', runs: reruns },
             { step: 'test_verdict', runs: verdictFails },
@@ -972,7 +989,7 @@ const STEP_EXPECTATIONS: StepExpectation[] = [
                     ...allFiltersChanged(workflow(DEPOT_BACKEND)),
                     ...backendSelectors,
                     'turbo-tests': {
-                        'run-product-tests': { outcome: tests },
+                        'run-product-tests': { outcome: tests, outputs: { non_test_failure: nonTestFailure } },
                         quarantine_gate: { outcome: gate },
                         quarantine_rerun: { outcome: rerun },
                     },
