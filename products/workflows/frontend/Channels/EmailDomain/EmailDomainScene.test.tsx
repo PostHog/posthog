@@ -15,6 +15,8 @@ import { resumeKeaLoadersErrors, silenceKeaLoadersErrors } from '~/initKea'
 import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
 
+import type { ImportProviderOptionApi } from 'products/messaging/frontend/generated/api.schemas'
+
 import type { DataSuggestionApi } from '../../generated/api.schemas'
 import { FakeEmailDomainBackend } from './__mocks__/fakeEmailDomainBackend'
 import { EmailDomainScene } from './EmailDomainScene'
@@ -32,6 +34,26 @@ const SUGGESTED_WORKFLOW: DataSuggestionApi = {
     step_outline: ['email', 'delay', 'email'],
 }
 const SENDER_ID = 42
+const RESEND_IMPORTER: ImportProviderOptionApi = {
+    key: 'resend',
+    label: 'Resend',
+    steps: [
+        {
+            key: 'suppressions',
+            label: 'Suppressed addresses',
+            description: 'Adds bounced addresses.',
+            needs: [],
+            counts_as_events: false,
+        },
+    ],
+    retains_credentials: false,
+    api_key_label: 'Resend API key',
+    api_key_help: 'Create a key in Resend.',
+    api_key_url: null,
+    settings: [],
+    not_imported: '',
+    next_steps: [],
+}
 const POLL_MS = 10_000
 
 /** Renders the scene for whichever sender the URL names, the way the scene router does in the app. */
@@ -624,5 +646,51 @@ describe('EmailDomainScene', () => {
         click('email-domain-send-test-email')
         await flush()
         expect(screen.getByText('Send another test')).toBeInTheDocument()
+    })
+
+    it('records the provider a person moves from, and opens its import when that provider has one', async () => {
+        const capture = jest.spyOn(posthog, 'capture')
+        const picks = (): unknown[][] =>
+            capture.mock.calls.filter(([event]) => event === 'email previous provider selected')
+        const pick = (provider: string): void => {
+            fireEvent.click(screen.getByRole('button', { name: provider }))
+        }
+        seedSender()
+        backend.verifyDomain(DOMAIN)
+        useMocks({
+            get: {
+                '/api/projects/:team_id/messaging_provider_imports/': [],
+                '/api/projects/:team_id/messaging_provider_imports/providers/': [RESEND_IMPORTER],
+            },
+        })
+        await open(urls.workflowsEmailDomain(SENDER_ID))
+        expectStep(/You can send from/)
+        expect(picks()).toEqual([])
+
+        pick('Amazon SES')
+        pick('Mailgun')
+        await flush()
+        expect(document.querySelector('[data-attr="email-domain-previous-provider-import"]')).toBeNull()
+
+        pick('Resend')
+        await flush()
+        expect(picks()).toEqual([
+            [
+                'email previous provider selected',
+                { provider: 'Amazon SES', surface: 'email_domain_ready', import_offered: false },
+            ],
+            [
+                'email previous provider selected',
+                { provider: 'Mailgun', surface: 'email_domain_ready', import_offered: false },
+            ],
+            [
+                'email previous provider selected',
+                { provider: 'Resend', surface: 'email_domain_ready', import_offered: true },
+            ],
+        ])
+
+        click('email-domain-previous-provider-import')
+        await flush()
+        expect(screen.getByText('Import from Resend')).toBeInTheDocument()
     })
 })
