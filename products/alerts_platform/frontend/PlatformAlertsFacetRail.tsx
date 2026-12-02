@@ -7,7 +7,7 @@ import { FacetRail } from 'lib/components/FacetRail/FacetRail'
 
 import { platformAlertsLogic } from './platformAlertsLogic'
 
-/** The alerts list's filter rail: state, mute, type, and each label key, with how many alerts have each value. */
+/** The alerts list's filter rail, with how many alerts have each value. */
 export function PlatformAlertsFacetRail(): JSX.Element | null {
     const { railFacets, filters, facetNameSearch, railCollapsed, facets, facetsLoading, facetsError } =
         useValues(platformAlertsLogic)

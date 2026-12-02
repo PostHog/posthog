@@ -1,5 +1,5 @@
 import { FacetOption } from 'lib/components/FacetRail/Facet'
-import { FacetGroupItem } from 'lib/components/FacetRail/facetGroups'
+import { FacetGroupItem, mergeSelectedIntoOptions } from 'lib/components/FacetRail/facetGroups'
 
 import { PlatformAlertFacetsApi, PlatformAlertsListParams } from './generated/api.schemas'
 import { SOURCE_KINDS } from './platformAlertFormat'
@@ -17,7 +17,10 @@ export interface PlatformAlertFacet extends FacetGroupItem {
 }
 
 /** The rail's facets, in the order the list reads them. */
-export function platformAlertFacets(facets: PlatformAlertFacetsApi | null): PlatformAlertFacet[] {
+export function platformAlertFacets(
+    facets: PlatformAlertFacetsApi | null,
+    filters: PlatformAlertFilters
+): PlatformAlertFacet[] {
     if (!facets) {
         return []
     }
@@ -27,11 +30,11 @@ export function platformAlertFacets(facets: PlatformAlertFacetsApi | null): Plat
             title: 'Type',
             group: 'Alerts',
             param: 'source_kind',
-            options: facets.source_kinds.map(({ value, count }) => ({
-                value,
-                count,
-                label: SOURCE_KINDS[value]?.label ?? value,
-            })),
+            // A chosen kind with no alerts left drops out of the response, and needs its row to be cleared.
+            options: mergeSelectedIntoOptions(
+                facets.source_kinds.map(({ value, count }) => ({ value, count, label: value })),
+                filters.source_kind
+            ).map((option) => ({ ...option, label: SOURCE_KINDS[option.value]?.label ?? option.value })),
         },
     ]
 }

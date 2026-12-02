@@ -261,6 +261,8 @@ describe('platformAlertsLogic', () => {
             expect.any(String),
             expect.objectContaining({ source_kind: ['metrics'] })
         )
+        // The facets mock has no metrics alerts, so the chosen type keeps a row only to be cleared from.
+        expect(logic.values.railFacets[0].options).toEqual([{ value: 'metrics', label: 'Metrics', count: 0 }])
     })
 
     it('disables the alert and shows it in the reloaded list', async () => {

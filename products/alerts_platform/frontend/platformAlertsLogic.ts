@@ -187,7 +187,7 @@ export interface platformAlertsLogicMeta {
             configurationsPage: PaginatedPlatformAlertConfigurationListApi | null,
             expandedIds: string[]
         ) => PlatformAlertListRow[]
-        railFacets: (facets: PlatformAlertFacetsApi | null) => PlatformAlertFacet[]
+        railFacets: (facets: PlatformAlertFacetsApi | null, filters: PlatformAlertFilters) => PlatformAlertFacet[]
     }
 }
 
@@ -359,8 +359,9 @@ export const platformAlertsLogic = kea<platformAlertsLogicType>([
             ): PlatformAlertListRow[] => configurationListRows(configurationsPage?.results ?? [], expandedIds),
         ],
         railFacets: [
-            (s) => [s.facets],
-            (facets: platformAlertsLogicValues['facets']): PlatformAlertFacet[] => platformAlertFacets(facets),
+            (s) => [s.facets, s.filters],
+            (facets: platformAlertsLogicValues['facets'], filters: PlatformAlertFilters): PlatformAlertFacet[] =>
+                platformAlertFacets(facets, filters),
         ],
     }),
     listeners(({ actions, values, cache }) => {
