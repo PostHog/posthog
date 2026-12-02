@@ -43,6 +43,8 @@ comes from the environment (ANTHROPIC_API_KEY).
 in a temporary tree that holds the trusted policy files, this engine and, when the server could read
 them, the PR head's AGENT_APPROVALS.md files, before it waits for other bots or makes a sandbox.
 `--attest` runs the same gates in the same tree before the server posts an approval (see attest()).
+`--attestation-proof` tells the server's reviewer routing what the pinned attestations prove about the
+PR (see attestation_proof()), so routing verifies a proof with the engine's own rules.
 """
 
 import os
@@ -70,6 +72,7 @@ from familiarity import (
 from gates import POLICY, assign_tier, dependency_manifests_without_lockfile, substantive_size
 from gateway import SUMMARY_MODEL
 from github import (
+    GITATTRIBUTES_PATH,
     TRUSTED_REACTOR_BOTS,
     CommitProvenance,
     PRData,
@@ -80,6 +83,7 @@ from github import (
     _reaction_emoji,
     git_touched_paths,
     is_bot_author,
+    linguist_generated_paths,
     pr_provenance,
     provenance_from_messages,
 )
@@ -145,6 +149,20 @@ def _convert_api_file(f: dict) -> dict:
         "binary": is_binary,
         "status": _api_file_status(str(f.get("status", "modified"))),
     }
+
+
+def _trusted_generated_paths(files: list[dict]) -> frozenset[str]:
+    """The changed paths that the server's trusted root .gitattributes marks linguist-generated.
+
+    The server writes the default branch's root .gitattributes into the sandbox checkout and into the
+    pre-check and attest tree, replacing the PR head's copy, so all three runs read the same text.
+    A git failure raises instead of exempting nothing: one run alone exempting nothing could post a
+    size refusal the others would not reach, and a crash takes the safe path in each runtime.
+    """
+    attributes_file = REPO_ROOT / GITATTRIBUTES_PATH
+    if not attributes_file.is_file():
+        return frozenset()
+    return linguist_generated_paths([f["filename"] for f in files], attributes_file.read_text(encoding="utf-8"))
 
 
 def _build_pr_data(context: dict, *, checkout: bool = True) -> PRData:
@@ -279,6 +297,7 @@ def _build_pr_data(context: dict, *, checkout: bool = True) -> PRData:
         discussion=_normalize_discussion_for_prompt(context.get("discussion") or []),
         default_branch=default_branch,
         review_evidence=review_evidence,
+        generated_paths=_trusted_generated_paths(files),
     )
 
 
@@ -472,12 +491,12 @@ def _size_denial_is_final(pipeline: Pipeline, folder_policies_known: bool) -> bo
     """
     if folder_policies_known:
         return True
-    lines, files = substantive_size(pipeline.pr.files)
+    size = substantive_size(pipeline.pr.files, pipeline.pr.generated_paths)
     line_contract = POLICY.overrides.get("size_gate.max_lines")
     file_contract = POLICY.overrides.get("size_gate.max_files")
     line_ceiling = max(POLICY.size_gate.max_lines, line_contract.ceiling if line_contract else 0)
     file_ceiling = max(POLICY.size_gate.max_files, file_contract.ceiling if file_contract else 0)
-    return lines > line_ceiling or files > file_ceiling
+    return size.lines > line_ceiling or size.files > file_ceiling
 
 
 def _pending_attestation_outcome_is_known(pipeline: Pipeline, folder_policies_known: bool) -> bool:
@@ -516,8 +535,8 @@ def _pending_attestation_wait(pipeline: Pipeline, pending: list[Attestation]) ->
     return {
         "verdict": "WAIT",
         "reasoning": (
-            f"The {pending_check_names(pending)} check has not finished for this commit, so stamphog "
-            f"cannot tell yet whether the change it covers is safe. Stamphog reviews again {again}."
+            f"The {pending_check_names(pending)} check has not finished for this commit, so it is not yet clear "
+            f"whether the change it covers is safe. Another review runs {again}."
         ),
         "risk": "unknown",
         "issues": [],
@@ -525,9 +544,17 @@ def _pending_attestation_wait(pipeline: Pipeline, pending: list[Attestation]) ->
 
 
 def _not_final_reason(pipeline: Pipeline) -> str:
-    """Why a pre-check that did not settle the verdict leaves it to the sandbox, for telemetry."""
+    """Why a pre-check that did not settle the verdict leaves it to the sandbox.
+
+    The server records it for telemetry. Its gate check for other products (`logic/approval_gates.py`) also reads
+    ``no_failing_gate`` as "the gates pass", so that value must mean that no input the pre-check skipped can add a
+    failure.
+    """
     failed = {gate.gate for gate in pipeline.gate_results if not gate.passed}
     if not failed:
+        # The manifest scripts scan reads git, so it did not run here. In the sandbox it can still add a deny.
+        if dependency_manifests_without_lockfile(pipeline.pr.file_paths):
+            return "dependency_manifest"
         return "no_failing_gate"
     if failed == {"size"}:
         return "size_folder_override"
@@ -537,9 +564,7 @@ def _not_final_reason(pipeline: Pipeline) -> str:
 def _gate_refusal_reasoning(pipeline: Pipeline) -> str:
     """The refusal text when no LLM summary is available: the failing gates' own messages."""
     failed = "\n".join(f"- {gate.gate}: {gate.message}" for gate in pipeline.gate_results if not gate.passed)
-    return (
-        f"stamphog's deterministic gates refused this PR, so no agent review ran. A human review is needed.\n\n{failed}"
-    )
+    return f"The auto-approval rules refused this PR, so no automated review ran. A human review is needed.\n\n{failed}"
 
 
 def _pipeline_without_checkout(context: dict) -> Pipeline:
@@ -655,6 +680,11 @@ def attest(context: dict) -> dict:
     return outcome("")
 
 
+def attestation_proof(context: dict) -> dict:
+    """What the pinned attestations prove about the PR. See ``Pipeline.attestation_proof``."""
+    return _pipeline_without_checkout(context).attestation_proof()
+
+
 def run(context: dict) -> dict:
     """Run the full offline review and return the to_dict() contract."""
     # The hosted server sets self_driving_review only for PRs it verified came from a self-driving
@@ -726,7 +756,7 @@ def run(context: dict) -> dict:
             pipeline.reviewer_output = {
                 "verdict": "WAIT",
                 "reasoning": (
-                    f"{reviewers} {verb} still reviewing this commit, so stamphog does not approve yet. "
+                    f"{reviewers} {verb} still reviewing this commit, so it can't be auto-approved yet. "
                     "The review runs again on the next push, or you can re-request it once that review finishes."
                 ),
                 "risk": "unknown",
@@ -778,6 +808,11 @@ def main() -> None:
     parser.add_argument(
         "--attest", action="store_true", help="Gates only, no checkout and no LLM (server check before an approval)"
     )
+    parser.add_argument(
+        "--attestation-proof",
+        action="store_true",
+        help="What the pinned attestations prove about the PR, no checkout and no LLM (server reviewer routing)",
+    )
     args = parser.parse_args()
 
     if args.repo_dir:
@@ -794,6 +829,10 @@ def main() -> None:
     if args.attest:
         # A crash exits non-zero, and the server treats that as a failed check and posts no approval.
         print(json.dumps(attest(context)), flush=True)
+        return
+    if args.attestation_proof:
+        # A crash exits non-zero, and the server then routes the PR to every owner.
+        print(json.dumps(attestation_proof(context)), flush=True)
         return
 
     launched_at = _launched_at_ms()

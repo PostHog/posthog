@@ -43,6 +43,11 @@ class ObservationTrigger(models.TextChoices):
     BACKFILL = "backfill", "Backfill"
 
 
+# The bound on a scope's label. A writer checks it before storing one, because variant keys come
+# from a flag's JSONB filters, where nothing bounds their length.
+GROUP_KEY_MAX_LENGTH = 400
+
+
 class ReplayObservation(UUIDModel):
     """One application of a `ReplayScanner` to a session recording (see README)."""
 
@@ -103,12 +108,20 @@ class ReplayObservation(UUIDModel):
         default=dict,
         help_text="Result data persisted on success (model output, signals count); see `temporal.types.ScannerResult`.",
     )
+    # Real keys are short ("test_a", "step_2"), but a variant key is only charset-validated, never
+    # length-bounded, so this matches `FeatureFlag.key` rather than truncate one a flag accepted.
+    group_key = models.CharField(
+        max_length=GROUP_KEY_MAX_LENGTH,
+        null=True,
+        blank=True,
+        help_text="The label the scanner's scope gave this session, such as an experiment variant. Null when the scope gives none.",
+    )
     # Ranks live in `ReplayObservationRank`.
     watch_rank = deprecate_field(
         models.JSONField(
             null=True,
             blank=True,
-            help_text="Highlight feed ranking derived from the observation's embedding; see `watch_rank.WatchRank`.",
+            help_text="Highlight feed ranking derived from the observation's embedding; see `highlight_rank.HighlightRank`.",
         ),
         raise_on_access=True,
     )
@@ -184,6 +197,12 @@ class ReplayObservation(UUIDModel):
                 fields=["backfill"],
                 name="rlo_backfill_idx",
                 condition=models.Q(backfill__isnull=False),
+            ),
+            # Serves the per-group readout and filter; partial since scopes that give no label leave it null.
+            models.Index(
+                fields=["scanner", "group_key"],
+                name="rlo_scanner_group_idx",
+                condition=models.Q(group_key__isnull=False),
             ),
         ]
 

@@ -7,7 +7,6 @@ import posthog from 'posthog-js'
 
 import { LemonDialog, Link, lemonToast } from '@posthog/lemon-ui'
 
-import api, { getJSONOrNull } from 'lib/api'
 import { buildFakeBillingAlert } from 'lib/components/Superpowers/buildFakeBillingAlert'
 import { FakeBillingAlert, superpowersLogic } from 'lib/components/Superpowers/superpowersLogic'
 import { getSupportResponseTime } from 'lib/components/Support/supportResponseTime'
@@ -40,6 +39,21 @@ import {
 } from '~/types'
 
 import {
+    billingOrganizationCreditsOverviewRetrieve,
+    billingOrganizationCreditsPurchaseCreate,
+    billingOrganizationDeactivateCreate,
+    billingOrganizationGetInvoicesRetrieve,
+    billingOrganizationLicensePartialUpdate,
+    billingOrganizationList,
+    billingOrganizationPartialUpdate,
+    billingOrganizationSubscriptionSwitchPlanCreate,
+} from 'products/billing/frontend/generated/api'
+import type {
+    BillingCreditsOverviewResponseApi,
+    BillingOverviewResponseApi,
+} from 'products/billing/frontend/generated/api.schemas'
+
+import {
     canAccessBilling as canAccessBillingUtil,
     canViewUsageAndSpend as canViewUsageAndSpendUtil,
     getMinimumBillingAccessLevel,
@@ -56,6 +70,17 @@ import {
 } from './usageLimits'
 
 export const DEFAULT_ESTIMATED_MONTHLY_CREDIT_AMOUNT_USD = 500
+
+const NO_CREDIT_OVERVIEW: BillingCreditsOverviewResponseApi = {
+    eligible: false,
+    estimated_monthly_credit_amount_usd: null,
+    status: 'none',
+    invoice_url: null,
+    collection_method: null,
+    cc_last_four: null,
+    email: null,
+    credit_brackets: [],
+}
 
 // in sync with GRANDFATHERED_EVENTS_RETENTION_PLAN in billing
 export const GRANDFATHERED_EVENTS_RETENTION_PLAN_KEY = 'paid-20240404'
@@ -75,7 +100,7 @@ const getFirstProductFromProductsParam = (productsParam: unknown): ProductKey | 
 }
 
 export interface BillingAlertConfig {
-    kind?: 'trial' | 'usage_limit'
+    kind?: 'trial' | 'usage_limit' | 'unpaid_invoice'
     status: 'info' | 'warning' | 'error'
     title: string
     message?: string
@@ -89,6 +114,12 @@ export interface BillingAlertConfig {
 }
 
 const isManagedBillingAlert = (billingAlert: BillingAlertConfig | null): boolean => billingAlert?.kind !== undefined
+
+// A hosted invoice URL lets anyone who holds it view and pay the invoice, so it stays out of analytics.
+const alertAnalyticsProperties = (alertConfig: BillingAlertConfig): Record<string, any> =>
+    alertConfig.kind === 'unpaid_invoice' && alertConfig.action
+        ? { ...alertConfig, action: { ...alertConfig.action, to: undefined } }
+        : { ...alertConfig }
 
 export enum BillingAPIErrorCodes {
     OPEN_INVOICES_ERROR = 'open_invoices_error',
@@ -112,6 +143,41 @@ export interface OpenInvoices {
     link: string | null
 }
 
+/** The organization a billing write names in its path. Writes start from billing that already loaded for it. */
+export const billingOrganizationId = (organization: OrganizationType | null): string => {
+    if (!organization?.id) {
+        throw new Error('The organization has not loaded yet, so there is no billing to change.')
+    }
+    return organization.id
+}
+
+// Returns null on any failure, so a user who cannot read invoices just sees no invoice banner.
+const loadInvoiceSummary = async (
+    organizationId: string,
+    status: 'open' | 'uncollectible'
+): Promise<OpenInvoices | null> => {
+    try {
+        const { count, link } = await billingOrganizationGetInvoicesRetrieve(organizationId, { status })
+        return { count: count ?? 0, link: link ?? null }
+    } catch (error: any) {
+        console.error(error)
+    }
+    return null
+}
+
+/** Billing writes an invoice off as uncollectible and cancels the subscription when the last card payment fails. */
+const buildUnpaidInvoiceAlert = (invoices: OpenInvoices, portalUrl: string | undefined): BillingAlertConfig => {
+    const several = invoices.count > 1
+    const link = !several && invoices.link ? invoices.link : portalUrl
+    return {
+        kind: 'unpaid_invoice',
+        status: 'warning',
+        title: several ? `You have ${invoices.count} unpaid invoices` : 'You have an unpaid invoice',
+        message: 'Your payment failed and your subscription was cancelled.',
+        action: link ? { to: link, children: several ? 'Pay invoices' : 'Pay invoice', targetBlank: true } : undefined,
+    }
+}
+
 export type SwitchPlanPayload = {
     from_product_key: string
     from_plan_key: string
@@ -128,10 +194,13 @@ export type SwitchPlanPayload = {
 export type YcCreditsState = 'renewing' | 'used_until_renewal' | 'ending' | 'ended'
 
 // Billing can answer with an empty body (a proxy error page, an upstream failure), so this takes null.
-export const parseBillingResponse = (data: Partial<BillingType> | null): BillingType | null => {
-    if (!data) {
+// The billing service owns the shape of the products and plans in the overview, and the backend passes them through
+// without a serializer of their own, so the generated type leaves them open and this parser asserts `BillingType`.
+export const parseBillingResponse = (response: BillingOverviewResponseApi | null): BillingType | null => {
+    if (!response) {
         return null
     }
+    const data = response as unknown as Partial<BillingType>
     if (data.billing_period) {
         data.billing_period = {
             current_period_start: dayjs(data.billing_period.current_period_start),
@@ -155,6 +224,18 @@ export const parseBillingResponse = (data: Partial<BillingType> | null): Billing
     }
 
     return data as BillingType
+}
+
+/** The organization's billing overview. */
+export const fetchBilling = async (organizationId: string, skipForecasting: boolean): Promise<BillingType | null> => {
+    // Note: this is a temporary flag to skip forecasting in the billing page
+    // for customers running into performance issues until we have a more permanent fix
+    // of splitting the billing and forecasting data.
+    const response = await billingOrganizationList(
+        organizationId,
+        skipForecasting ? { include_forecasting: false } : undefined
+    )
+    return parseBillingResponse(response)
 }
 
 const storeBillingAlertDismissal = (
@@ -279,16 +360,7 @@ export interface billingLogicValues {
         },
         ValidationErrorType
     >
-    creditOverview: {
-        cc_last_four: null
-        collection_method: null
-        credit_brackets: never[]
-        eligible: false
-        email: null
-        estimated_monthly_credit_amount_usd: null
-        invoice_url: null
-        status: string
-    }
+    creditOverview: BillingCreditsOverviewResponseApi
     creditOverviewLoading: boolean
     currentEventsRetentionMonths: number | null
     currentPlatformAddon: BillingProductV2AddonType | null
@@ -305,6 +377,7 @@ export interface billingLogicValues {
     isCreditCTAHeroDismissed: boolean
     isCreditFormSubmitting: boolean
     isCreditFormValid: boolean
+    isDirectlyBilledPayingCustomer: boolean
     isExternallyBilled: boolean
     isManagedAccount: boolean
     isOnboarding: boolean
@@ -321,8 +394,6 @@ export interface billingLogicValues {
     productAnalyticsPlanReplacingGrandfathered: BillingPlanType | null
     productAnalyticsPlans: BillingPlanType[]
     productSpecificAlert: BillingAlertConfig | null
-    products: BillingProductV2Type[]
-    productsLoading: boolean
     redirectPath: string
     registeredCustomLimitKeys: string[]
     scrollToProductKey: ProductKey | null
@@ -341,6 +412,9 @@ export interface billingLogicValues {
     switchPlanLoading: string | null
     timeRemainingInSeconds: number
     timeTotalInSeconds: number
+    uncollectibleInvoices: OpenInvoices | null
+    uncollectibleInvoicesLoading: boolean
+    unpaidInvoiceAlertDismissed: boolean
     unsubscribeError: UnsubscribeError | null
     unusedPlatformAddonAmount: number
     upgradeLink: string
@@ -359,6 +433,13 @@ export interface billingLogicActions {
         value: true
     } // lemonBannerLogic
     loadCurrentOrganization: () => any // organizationLogic
+    loadCurrentOrganizationSuccess: (
+        currentOrganization: OrganizationType | null,
+        payload?: any
+    ) => {
+        currentOrganization: OrganizationType | null
+        payload?: any
+    } // organizationLogic
     sceneRendered: () => {
         value: true
     } // sceneRenderedLogic
@@ -381,6 +462,9 @@ export interface billingLogicActions {
         payload?: string
     }
     determineBillingAlert: () => {
+        value: true
+    }
+    dismissUnpaidInvoiceAlert: () => {
         value: true
     }
     loadBilling: () => any
@@ -407,28 +491,10 @@ export interface billingLogicActions {
         errorObject?: any
     }
     loadCreditOverviewSuccess: (
-        creditOverview: {
-            cc_last_four: null
-            collection_method: null
-            credit_brackets: never[]
-            eligible: false
-            email: null
-            estimated_monthly_credit_amount_usd: null
-            invoice_url: null
-            status: string
-        },
+        creditOverview: BillingCreditsOverviewResponseApi,
         payload?: any
     ) => {
-        creditOverview: {
-            cc_last_four: null
-            collection_method: null
-            credit_brackets: never[]
-            eligible: false
-            email: null
-            estimated_monthly_credit_amount_usd: null
-            invoice_url: null
-            status: string
-        }
+        creditOverview: BillingCreditsOverviewResponseApi
         payload?: any
     }
     loadInvoices: () => any
@@ -446,25 +512,28 @@ export interface billingLogicActions {
         openInvoices: OpenInvoices | null
         payload?: any
     }
-    loadProducts: () => any
-    loadProductsFailure: (
+    loadUncollectibleInvoices: () => any
+    loadUncollectibleInvoicesFailure: (
         error: string,
         errorObject?: any
     ) => {
         error: string
         errorObject?: any
     }
-    loadProductsSuccess: (
-        products: BillingProductV2Type[],
+    loadUncollectibleInvoicesSuccess: (
+        uncollectibleInvoices: OpenInvoices | null,
         payload?: any
     ) => {
-        products: BillingProductV2Type[]
+        uncollectibleInvoices: OpenInvoices | null
         payload?: any
     }
     registerInstrumentationProps: () => {
         value: true
     }
     reportBillingAlertActionClicked: (alertConfig: BillingAlertConfig) => {
+        alertConfig: BillingAlertConfig
+    }
+    reportBillingAlertDismissed: (alertConfig: BillingAlertConfig) => {
         alertConfig: BillingAlertConfig
     }
     reportBillingAlertShown: (alertConfig: BillingAlertConfig) => {
@@ -735,16 +804,7 @@ export interface billingLogicMeta {
             billingManagedByVercelDisabledReason: string | null
         ) => string | null
         showCreditCTAHero: (
-            creditOverview: {
-                cc_last_four: null
-                collection_method: null
-                credit_brackets: never[]
-                eligible: false
-                email: null
-                estimated_monthly_credit_amount_usd: null
-                invoice_url: null
-                status: string
-            },
+            creditOverview: BillingCreditsOverviewResponseApi,
             isBillingManagedByPartner: boolean
         ) => boolean
         showBillingHero: (
@@ -755,6 +815,11 @@ export interface billingLogicMeta {
         ) => boolean
         isManagedAccount: (billing: BillingType | null) => boolean
         isExternallyBilled: (billing: BillingType | null) => boolean
+        isDirectlyBilledPayingCustomer: (
+            billing: BillingType | null,
+            isExternallyBilled: boolean,
+            isBillingManagedByPartner: boolean
+        ) => boolean
         billingError: (
             openInvoices: OpenInvoices | null,
             billing: BillingType | null,
@@ -764,16 +829,7 @@ export interface billingLogicMeta {
             email?: string
             name?: string
         } | null
-        estimatedMonthlyCreditAmountUsd: (creditOverview: {
-            cc_last_four: null
-            collection_method: null
-            credit_brackets: never[]
-            eligible: false
-            email: null
-            estimated_monthly_credit_amount_usd: null
-            invoice_url: null
-            status: string
-        }) => number | null
+        estimatedMonthlyCreditAmountUsd: (creditOverview: BillingCreditsOverviewResponseApi) => number | null
     }
 }
 
@@ -793,6 +849,8 @@ export const billingLogic = kea<billingLogicType>([
         setShowLicenseDirectInput: (show: boolean) => ({ show }),
         reportBillingAlertShown: (alertConfig: BillingAlertConfig) => ({ alertConfig }),
         reportBillingAlertActionClicked: (alertConfig: BillingAlertConfig) => ({ alertConfig }),
+        reportBillingAlertDismissed: (alertConfig: BillingAlertConfig) => ({ alertConfig }),
+        dismissUnpaidInvoiceAlert: true,
         reportCreditsFormSubmitted: (creditInput: number) => ({ creditInput }),
         reportCreditsModalShown: true,
         reportBillingShown: true,
@@ -831,7 +889,7 @@ export const billingLogic = kea<billingLogicType>([
             userLogic,
             ['loadUser'],
             organizationLogic,
-            ['loadCurrentOrganization'],
+            ['loadCurrentOrganization', 'loadCurrentOrganizationSuccess'],
             eventUsageLogic,
             ['reportProductUnsubscribed'],
             lemonBannerLogic({ dismissKey: 'usage-limit-exceeded' }),
@@ -845,6 +903,12 @@ export const billingLogic = kea<billingLogicType>([
             null as BillingAlertConfig | null,
             {
                 setBillingAlert: (_, { billingAlert }) => billingAlert,
+            },
+        ],
+        unpaidInvoiceAlertDismissed: [
+            false,
+            {
+                dismissUnpaidInvoiceAlert: () => true,
             },
         ],
         registeredCustomLimitKeys: [
@@ -948,23 +1012,22 @@ export const billingLogic = kea<billingLogicType>([
             },
         ],
     }),
-    lazyLoaders(({ actions, values }) => ({
+    lazyLoaders(({ actions, values, cache }) => ({
         billing: [
             null as BillingType | null,
             {
                 loadBilling: async () => {
-                    // Note: this is a temporary flag to skip forecasting in the billing page
-                    // for customers running into performance issues until we have a more permanent fix
-                    // of splitting the billing and forecasting data.
-                    const skipForecasting = values.featureFlags[FEATURE_FLAGS.BILLING_SKIP_FORECASTING]
+                    const organizationId = values.currentOrganization?.id
+                    if (!organizationId) {
+                        // The loadCurrentOrganizationSuccess listener loads billing once the organization arrives.
+                        cache.billingAwaitsOrganization = true
+                        return values.billing
+                    }
                     // Many scenes read billing, so a failed read keeps the last known state quietly
                     // rather than toasting on every page or reaching error tracking.
                     try {
-                        // nosemgrep: prefer-codegen-api -- Legacy raw API call with a URL built at runtime and an unchecked response type. Use a generated function if one covers this endpoint.
-                        const response = await api.get(
-                            'api/billing' + (skipForecasting ? '?include_forecasting=false' : '')
-                        )
-                        return parseBillingResponse(response) ?? values.billing
+                        const skipForecasting = !!values.featureFlags[FEATURE_FLAGS.BILLING_SKIP_FORECASTING]
+                        return (await fetchBilling(organizationId, skipForecasting)) ?? values.billing
                     } catch {
                         return values.billing
                     }
@@ -972,8 +1035,10 @@ export const billingLogic = kea<billingLogicType>([
 
                 updateBillingLimits: async (limits: { [key: string]: number | null }) => {
                     try {
-                        // nosemgrep: prefer-codegen-api -- Legacy raw API call with a hand-written URL and an unchecked response type. No generated function covers this endpoint yet. Find out why the generated client skips it (no schema, no product tag, or excluded from the spec) and fix that first.
-                        const response = await api.update('api/billing', { custom_limits_usd: limits })
+                        const response = await billingOrganizationPartialUpdate(
+                            billingOrganizationId(values.currentOrganization),
+                            { custom_limits_usd: limits }
+                        )
                         lemonToast.success('Billing limits updated')
                         actions.loadBilling()
                         return parseBillingResponse(response) ?? values.billing
@@ -997,9 +1062,10 @@ export const billingLogic = kea<billingLogicType>([
 
                     actions.resetUnsubscribeError()
                     try {
-                        // nosemgrep: prefer-codegen-api -- Legacy raw API call with a hand-written URL and an unchecked response type. billingDeactivateCreate() from 'products/billing/frontend/generated/api' serves this route, but its generated types do not describe this call yet, so fix the endpoint's OpenAPI schema first.
-                        const response = await api.createResponse('api/billing/deactivate', { products: key })
-                        const jsonRes = await getJSONOrNull(response)
+                        const response = await billingOrganizationDeactivateCreate(
+                            billingOrganizationId(values.currentOrganization),
+                            { products: key }
+                        )
 
                         lemonToast.success(
                             "You have been unsubscribed. We're sad to see you go. May the hedgehogs be ever in your favor."
@@ -1012,7 +1078,7 @@ export const billingLogic = kea<billingLogicType>([
                         actions.loadUser()
                         actions.loadCurrentOrganization()
 
-                        return parseBillingResponse(jsonRes) ?? values.billing
+                        return parseBillingResponse(response) ?? values.billing
                     } catch (error: any) {
                         if (error.code) {
                             if (error.code === BillingAPIErrorCodes.OPEN_INVOICES_ERROR) {
@@ -1061,8 +1127,10 @@ export const billingLogic = kea<billingLogicType>([
                 },
                 switchFlatrateSubscriptionPlan: async (data: SwitchPlanPayload, breakpoint) => {
                     try {
-                        // nosemgrep: prefer-codegen-api -- Legacy raw API call with a hand-written URL and an unchecked response type. billingSubscriptionSwitchPlanCreate() from 'products/billing/frontend/generated/api' serves this route, but its generated types do not describe this call yet, so fix the endpoint's OpenAPI schema first.
-                        await api.create('api/billing/subscription/switch-plan', data)
+                        await billingOrganizationSubscriptionSwitchPlanCreate(
+                            billingOrganizationId(values.currentOrganization),
+                            data
+                        )
 
                         const productDisplayName = capitalizeFirstLetter(data.to_product_key)
                         lemonToast.success(`You're now on ${productDisplayName}`)
@@ -1092,38 +1160,37 @@ export const billingLogic = kea<billingLogicType>([
             null as OpenInvoices | null,
             {
                 loadInvoices: async (): Promise<OpenInvoices | null> => {
-                    try {
-                        // nosemgrep: prefer-codegen-api -- Legacy raw API call with a hand-written URL and an unchecked response type. billingGetInvoicesRetrieve() from 'products/billing/frontend/generated/api' serves this route, but its generated types do not describe this call yet, so fix the endpoint's OpenAPI schema first.
-                        const res = await api.getResponse('api/billing/get_invoices?status=open')
-                        const jsonRes = await getJSONOrNull(res)
-                        return { count: jsonRes['count'], link: jsonRes['link'] }
-                    } catch (error: any) {
-                        console.error(error)
+                    if (!values.currentOrganization?.id) {
+                        cache.invoicesAwaitOrganization = true
+                        return values.openInvoices
                     }
-                    return null
+                    return await loadInvoiceSummary(values.currentOrganization.id, 'open')
+                },
+            },
+        ],
+        uncollectibleInvoices: [
+            null as OpenInvoices | null,
+            {
+                loadUncollectibleInvoices: async (): Promise<OpenInvoices | null> => {
+                    if (!values.currentOrganization?.id) {
+                        cache.uncollectibleInvoicesAwaitOrganization = true
+                        return values.uncollectibleInvoices
+                    }
+                    return await loadInvoiceSummary(values.currentOrganization.id, 'uncollectible')
                 },
             },
         ],
         creditOverview: [
+            NO_CREDIT_OVERVIEW,
             {
-                eligible: false,
-                estimated_monthly_credit_amount_usd: null,
-                status: 'none',
-                invoice_url: null,
-                collection_method: null,
-                cc_last_four: null,
-                email: null,
-                credit_brackets: [],
-            },
-            {
-                loadCreditOverview: async () => {
+                loadCreditOverview: async (): Promise<BillingCreditsOverviewResponseApi> => {
                     // Check if the user is subscribed
-                    if (values.billing?.has_active_subscription) {
+                    const organizationId = values.currentOrganization?.id
+                    if (values.billing?.has_active_subscription && organizationId) {
                         // A failed or empty read keeps the last overview rather than breaking the page.
                         let response
                         try {
-                            // nosemgrep: prefer-codegen-api -- Legacy raw API call with a hand-written URL and an unchecked response type. billingCreditsOverviewRetrieve() from 'products/billing/frontend/generated/api' serves this route, but its generated types do not describe this call yet, so fix the endpoint's OpenAPI schema first.
-                            response = await api.get('api/billing/credits/overview')
+                            response = await billingOrganizationCreditsOverviewRetrieve(organizationId)
                         } catch {
                             return values.creditOverview
                         }
@@ -1136,7 +1203,7 @@ export const billingLogic = kea<billingLogicType>([
                                 response.estimated_monthly_credit_amount_usd ??
                                 DEFAULT_ESTIMATED_MONTHLY_CREDIT_AMOUNT_USD
 
-                            actions.setCreditBrackets(response.credit_brackets)
+                            actions.setCreditBrackets(response.credit_brackets ?? [])
                             actions.setCreditFormValue('creditInput', Math.round(spend * 12))
                         }
 
@@ -1147,26 +1214,7 @@ export const billingLogic = kea<billingLogicType>([
                         return response
                     }
                     // Return default values if not subscribed
-                    return {
-                        eligible: false,
-                        estimated_monthly_credit_amount_usd: null,
-                        status: 'none',
-                        invoice_url: null,
-                        collection_method: null,
-                        cc_last_four: null,
-                        email: null,
-                        credit_brackets: [],
-                    }
-                },
-            },
-        ],
-        products: [
-            [] as BillingProductV2Type[],
-            {
-                loadProducts: async () => {
-                    // nosemgrep: prefer-codegen-api -- Legacy raw API call with a hand-written URL and an unchecked response type. No generated function covers this endpoint yet. Find out why the generated client skips it (no schema, no product tag, or excluded from the spec) and fix that first.
-                    const response = await api.get('api/billing/available_products')
-                    return response
+                    return NO_CREDIT_OVERVIEW
                 },
             },
         ],
@@ -1521,6 +1569,11 @@ export const billingLogic = kea<billingLogicType>([
                 (!!billing?.billing_provider && billing.billing_provider !== BillingProvider.PostHog) ||
                 !!billing?.external_billing_provider_invoices_url,
         ],
+        isDirectlyBilledPayingCustomer: [
+            (s) => [s.billing, s.isExternallyBilled, s.isBillingManagedByPartner],
+            (billing: BillingType | null, isExternallyBilled: boolean, isBillingManagedByPartner: boolean): boolean =>
+                !!billing?.has_active_subscription && !isExternallyBilled && !isBillingManagedByPartner,
+        ],
         billingError: [
             (s) => [s.openInvoices, s.billing, s.isExternallyBilled],
             (
@@ -1594,8 +1647,7 @@ export const billingLogic = kea<billingLogicType>([
             submit: async ({ license }, breakpoint) => {
                 await breakpoint(500)
                 try {
-                    // nosemgrep: prefer-codegen-api -- Legacy raw API call with a hand-written URL and an unchecked response type. billingLicensePartialUpdate() from 'products/billing/frontend/generated/api' serves this route, but its generated types do not describe this call yet, so fix the endpoint's OpenAPI schema first.
-                    await api.update('api/billing/license', {
+                    await billingOrganizationLicensePartialUpdate(billingOrganizationId(values.currentOrganization), {
                         license,
                     })
 
@@ -1620,8 +1672,7 @@ export const billingLogic = kea<billingLogicType>([
                 collectionMethod: 'charge_automatically',
             },
             submit: async ({ creditInput, collectionMethod }) => {
-                // nosemgrep: prefer-codegen-api -- Legacy raw API call with a hand-written URL and an unchecked response type. billingCreditsPurchaseCreate() from 'products/billing/frontend/generated/api' serves this route, but its generated types do not describe this call yet, so fix the endpoint's OpenAPI schema first.
-                await api.create('api/billing/credits/purchase', {
+                await billingOrganizationCreditsPurchaseCreate(billingOrganizationId(values.currentOrganization), {
                     annual_credit_amount_usd: +creditInput,
                     collection_method: collectionMethod,
                 })
@@ -1693,18 +1744,35 @@ export const billingLogic = kea<billingLogicType>([
         },
     })),
     listeners(({ actions, values, cache }) => ({
+        loadCurrentOrganizationSuccess: ({ currentOrganization }) => {
+            // Each of these loads ran once and returned early while the organization was still loading.
+            if (!currentOrganization?.id) {
+                return
+            }
+            if (cache.billingAwaitsOrganization) {
+                cache.billingAwaitsOrganization = false
+                actions.loadBilling()
+            }
+            if (cache.invoicesAwaitOrganization) {
+                cache.invoicesAwaitOrganization = false
+                actions.loadInvoices()
+            }
+            if (cache.uncollectibleInvoicesAwaitOrganization) {
+                cache.uncollectibleInvoicesAwaitOrganization = false
+                actions.loadUncollectibleInvoices()
+            }
+        },
         reportBillingShown: () => {
             posthog.capture('billing v2 shown')
         },
         reportBillingAlertShown: ({ alertConfig }) => {
-            posthog.capture('billing alert shown', {
-                ...alertConfig,
-            })
+            posthog.capture('billing alert shown', alertAnalyticsProperties(alertConfig))
         },
         reportBillingAlertActionClicked: ({ alertConfig }) => {
-            posthog.capture('billing alert action clicked', {
-                ...alertConfig,
-            })
+            posthog.capture('billing alert action clicked', alertAnalyticsProperties(alertConfig))
+        },
+        reportBillingAlertDismissed: ({ alertConfig }) => {
+            posthog.capture('billing alert dismissed', alertAnalyticsProperties(alertConfig))
         },
         reportCreditsModalShown: () => {
             posthog.capture('credits modal shown')
@@ -1735,11 +1803,13 @@ export const billingLogic = kea<billingLogicType>([
                 actions.loadCreditOverview()
             }
         },
+        loadUncollectibleInvoicesSuccess: () => {
+            actions.determineBillingAlert()
+        },
         loadBillingSuccess: async ({ payload }, breakpoint) => {
             actions.registerInstrumentationProps()
             actions.determineBillingAlert()
-            // Scoped payment refreshes update their organization's entitlements separately.
-            // The endpoints below read the server's selected organization.
+            // Scoped payment refreshes reload the organization and user themselves, so they skip the reads below.
             if (payload) {
                 return
             }
@@ -1886,6 +1956,35 @@ export const billingLogic = kea<billingLogicType>([
                     return true
                 }) || []
 
+            if (productsApproachingLimit.length === 0) {
+                actions.resetUsageLimitApproachingKey()
+            }
+
+            // Reading the lazy value starts its only load, whose success runs this listener again.
+            const unpaidInvoices =
+                values.canAccessBilling &&
+                !values.billing.has_active_subscription &&
+                !values.isExternallyBilled &&
+                !values.unpaidInvoiceAlertDismissed
+                    ? values.uncollectibleInvoices
+                    : null
+            if (unpaidInvoices?.count) {
+                const alert = buildUnpaidInvoiceAlert(unpaidInvoices, values.billing.stripe_portal_url)
+                actions.setBillingAlert({
+                    ...alert,
+                    action: alert.action && {
+                        ...alert.action,
+                        onClick: () => actions.reportBillingAlertActionClicked(alert),
+                    },
+                    onClose: () => {
+                        actions.reportBillingAlertDismissed(alert)
+                        actions.dismissUnpaidInvoiceAlert()
+                        actions.setBillingAlert(null)
+                    },
+                })
+                return
+            }
+
             if (productsApproachingLimit.length > 0) {
                 const { title, message } = buildUsageLimitApproachingMessage(
                     productsApproachingLimit,
@@ -1921,7 +2020,6 @@ export const billingLogic = kea<billingLogicType>([
                 return
             }
 
-            actions.resetUsageLimitApproachingKey()
             clearBillingAlert()
         },
         setCreditFormValue: ({ name, value }) => {

@@ -75,6 +75,33 @@ const AVAILABLE_SOURCES: Record<string, SourceConfigResponseApi> = {
             },
         ],
     } as unknown as SourceConfigResponseApi,
+    MySQL: {
+        name: 'MySQL',
+        iconPath: '',
+        caption: '',
+        fields: [
+            { type: 'text', name: 'host', label: 'Host', required: true, placeholder: '' },
+            { type: 'ssh-tunnel', name: 'ssh_tunnel', label: 'Use SSH tunnel?' },
+        ],
+    } as unknown as SourceConfigResponseApi,
+    Slack: {
+        name: 'Slack',
+        iconPath: '',
+        caption: '',
+        fields: [
+            { type: 'text', name: 'start_date', label: 'Start date', required: false, placeholder: '' },
+            { type: 'switch-group', name: 'join_public_channels', label: 'Join channels', default: true, fields: [] },
+            {
+                type: 'select',
+                name: 'channel_types',
+                label: 'Channel types',
+                required: false,
+                multiple: true,
+                defaultValue: 'public',
+                options: [{ label: 'Public', value: 'public' }],
+            },
+        ],
+    } as unknown as SourceConfigResponseApi,
 }
 
 const MIGRATION_ID = '01a1a3b0-0000-7000-8000-000000000001'
@@ -333,6 +360,67 @@ describe('sourceConnectSceneLogic', () => {
             },
         ])
         expect(sourceConnectSceneLogic.values.storedCredential).not.toBeNull()
+    })
+
+    it.each([
+        [
+            'a select left on its default option',
+            'Stripe',
+            { auth_method: { stripe_secret_key: 'rk_test_example' } },
+            { auth_method: { selection: 'api_key', stripe_secret_key: 'rk_test_example' } },
+        ],
+        [
+            'an SSH tunnel turned on and off again',
+            'MySQL',
+            { host: 'db.example.com', ssh_tunnel: { enabled: false } },
+            {
+                host: 'db.example.com',
+                ssh_tunnel: expect.objectContaining({ enabled: false, host: '', port: '' }),
+            },
+        ],
+        ['untouched fields', 'Slack', {}, {}],
+    ])('sends the values the page shows for %s', async (_name, kind, typed, expectedPayload) => {
+        const bodies: Record<string, any>[] = []
+        useMocks({
+            post: {
+                '/api/projects/:team_id/external_data_sources/store_credentials/': async ({ request }) => {
+                    bodies.push((await request.json()) as Record<string, any>)
+                    return [
+                        201,
+                        {
+                            credential_id: 'ba07775f-8eaf-4d09-aa6f-50e37f17f243',
+                            source_type: kind,
+                            created_at: '2026-06-10T00:00:00Z',
+                            expires_at: '2026-06-11T00:00:00Z',
+                        },
+                    ]
+                },
+            },
+        })
+        router.actions.push(`/data-warehouse/connect?kind=${kind}`)
+        sourceConnectSceneLogic.actions.setCredentialsFormValue('payload', typed)
+
+        await expectLogic(sourceConnectSceneLogic, () => {
+            sourceConnectSceneLogic.actions.submitCredentialsForm()
+        }).toFinishAllListeners()
+
+        expect(bodies).toEqual([{ source_type: kind, payload: expectedPayload }])
+    })
+
+    it('shows the default of a nested switch once the person turns its group on', () => {
+        router.actions.push('/data-warehouse/connect?kind=MySQL')
+        sourceConnectSceneLogic.actions.setCredentialsFormValue(
+            ['payload', 'ssh_tunnel', 'host'],
+            'bastion.example.com'
+        )
+        sourceConnectSceneLogic.actions.setCredentialsFormValue(['payload', 'ssh_tunnel', 'enabled'], true)
+
+        expect(sourceConnectSceneLogic.values.credentialsForm.payload.ssh_tunnel).toMatchObject({
+            enabled: true,
+            host: 'bastion.example.com',
+            auth: { selection: 'password' },
+            require_tls: { enabled: true },
+        })
     })
 
     it('shows the rejection message when the credentials fail validation', async () => {

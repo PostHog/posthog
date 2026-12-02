@@ -39,7 +39,7 @@ import {
   type QuestionItem,
 } from "../questions/utils";
 import { isToolAllowedForMode, WRITE_TOOLS } from "../tools";
-import type { Session } from "../types";
+import type { Session, ToolUpdateMeta } from "../types";
 import {
   buildExitPlanModePermissionOptions,
   buildPermissionOptions,
@@ -166,6 +166,12 @@ async function emitToolDenial(
       toolCallId: context.toolUseID,
       status: "failed",
       content: [{ type: "content", content: text(message) }],
+      _meta: {
+        claudeCode: {
+          toolName: context.toolName,
+          failureReason: "permission_denied",
+        },
+      } satisfies ToolUpdateMeta,
     },
   });
 }
@@ -693,7 +699,7 @@ async function handlePostHogExecApprovalFlow(
   ) {
     if (response.outcome.optionId === "allow_always") {
       try {
-        await session.settingsManager.addPostHogExecApproval(subTool);
+        await session.settingsManager.addPostHogExecApproval(toolName, subTool);
       } catch (error) {
         context.logger.warn(
           "[canUseTool] Failed to persist PostHog exec approval",
@@ -859,7 +865,7 @@ export async function canUseTool(
           session.posthogExecPermissionRegex,
         )
       ) {
-        if (session.settingsManager.hasPostHogExecApproval(subTool)) {
+        if (session.settingsManager.hasPostHogExecApproval(toolName, subTool)) {
           return {
             behavior: "allow",
             updatedInput: toolInput as Record<string, unknown>,

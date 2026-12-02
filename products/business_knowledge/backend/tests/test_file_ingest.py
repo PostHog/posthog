@@ -3,7 +3,7 @@ import zipfile
 
 import pytest
 from posthog.test.base import APIBaseTest
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 from parameterized import parameterized
 from rest_framework import status as http_status
@@ -27,16 +27,31 @@ from products.business_knowledge.backend.models import KnowledgeChunk, Knowledge
 # ---------------------------------------------------------------------------
 
 
-def _make_minimal_pdf(text: str = "Hello from page 1", encrypted: bool = False) -> bytes:
+def _make_minimal_pdf(pages: tuple[str | None, ...] = ("Hello from page 1",), encrypted: bool = False) -> bytes:
     from pypdf import PdfWriter
+    from pypdf.generic import ContentStream, DictionaryObject, NameObject
 
+    # pypdf has no high-level text API, so each text page gets a hand-written
+    # content stream drawing one line in a standard Helvetica font. None makes
+    # a blank page.
+    font = DictionaryObject(
+        {
+            NameObject("/Type"): NameObject("/Font"),
+            NameObject("/Subtype"): NameObject("/Type1"),
+            NameObject("/BaseFont"): NameObject("/Helvetica"),
+        }
+    )
     writer = PdfWriter()
-    writer.add_blank_page(width=612, height=792)
-    # pypdf doesn't expose a nice text-write API for new pages, so we write a
-    # second page with annotation-style text via the low-level API. For tests
-    # it's simpler to create a real PDF via reportlab, but we avoid that dep.
-    # Instead just test with the blank page — extract_text returns "".
-    # We'll test content extraction separately.
+    for text in pages:
+        page = writer.add_blank_page(width=612, height=792)
+        if text is None:
+            continue
+        page[NameObject("/Resources")] = DictionaryObject(
+            {NameObject("/Font"): DictionaryObject({NameObject("/F1"): font})}
+        )
+        stream = ContentStream(None, writer)
+        stream.set_data(f"BT /F1 12 Tf 72 720 Td ({text}) Tj ET".encode())
+        page.replace_contents(stream)
 
     buf = io.BytesIO()
     if encrypted:
@@ -216,6 +231,14 @@ class TestParseFileHappyPaths:
         assert "age: 30" in result.content
         assert result.metadata["row_count"] == 2
 
+    def test_parse_pdf(self) -> None:
+        data = _make_minimal_pdf(pages=("Hello from page 1", None, "Closing page"))
+        result = parse_file(data, "guide.pdf")
+        assert result.content_type == "application/pdf"
+        assert result.title == "guide"
+        assert result.content == "[Page 1]\nHello from page 1\n\n[Page 3]\nClosing page"
+        assert result.metadata == {"source_type": "file", "file_type": "pdf", "page_count": 3}
+
     def test_parse_docx(self) -> None:
         data = _make_minimal_docx("Test paragraph")
         result = parse_file(data, "doc.docx")
@@ -312,13 +335,12 @@ class TestParseFileSecurity:
 # ---------------------------------------------------------------------------
 
 
-@patch("posthoganalytics.feature_enabled", return_value=True)
 class TestFileSourceAPIIntegration(APIBaseTest):
     def setUp(self) -> None:
         super().setUp()
         self.url = f"/api/projects/{self.team.id}/business_knowledge/sources/"
 
-    def test_upload_txt_file(self, _ff: MagicMock) -> None:
+    def test_upload_txt_file(self) -> None:
         content = b"Hello world\n\nSecond paragraph about pricing."
         uploaded = io.BytesIO(content)
         uploaded.name = "notes.txt"
@@ -339,7 +361,7 @@ class TestFileSourceAPIIntegration(APIBaseTest):
         assert KnowledgeDocument.objects.unscoped().filter(source=source, team=self.team).count() == 1
         assert KnowledgeChunk.objects.unscoped().filter(source=source, team=self.team).count() >= 1
 
-    def test_upload_csv_file(self, _ff: MagicMock) -> None:
+    def test_upload_csv_file(self) -> None:
         content = b"name,role\nAlice,Engineer\nBob,Designer"
         uploaded = io.BytesIO(content)
         uploaded.name = "team.csv"
@@ -353,7 +375,7 @@ class TestFileSourceAPIIntegration(APIBaseTest):
         assert body["file_content_type"] == "text/csv"
         assert body["chunk_count"] >= 1
 
-    def test_upload_markdown_file(self, _ff: MagicMock) -> None:
+    def test_upload_markdown_file(self) -> None:
         content = b"# FAQ\n\n## What is PostHog?\n\nPostHog is a product analytics platform."
         uploaded = io.BytesIO(content)
         uploaded.name = "faq.md"
@@ -366,7 +388,7 @@ class TestFileSourceAPIIntegration(APIBaseTest):
         body = response.json()
         assert body["file_content_type"] == "text/markdown"
 
-    def test_upload_markdown_above_pasted_text_cap(self, _ff: MagicMock) -> None:
+    def test_upload_markdown_above_pasted_text_cap(self) -> None:
         uploaded = io.BytesIO(b"a" * (MAX_TEXT_SIZE_BYTES + 1))
         uploaded.name = "handbook.md"
         response = self.client.post(
@@ -376,7 +398,7 @@ class TestFileSourceAPIIntegration(APIBaseTest):
         )
         assert response.status_code == http_status.HTTP_201_CREATED, response.content
 
-    def test_long_markdown_inserts_past_the_postgres_parameter_limit(self, _ff: MagicMock) -> None:
+    def test_long_markdown_inserts_past_the_postgres_parameter_limit(self) -> None:
         # One unbatched INSERT binds every column of every row. Postgres rejects
         # more than 65535 parameters. No-space text is one chunk per hard max.
         source = create_file_source(
@@ -388,7 +410,7 @@ class TestFileSourceAPIIntegration(APIBaseTest):
         )
         assert KnowledgeChunk.objects.unscoped().filter(source_id=source.id).count() > 6_000
 
-    def test_parsed_text_over_cap_names_the_real_limit(self, _ff: MagicMock) -> None:
+    def test_parsed_text_over_cap_names_the_real_limit(self) -> None:
         with patch("products.business_knowledge.backend.logic.MAX_PARSED_FILE_TEXT_BYTES", 100):
             uploaded = io.BytesIO(b"a" * 200)
             uploaded.name = "notes.md"
@@ -402,7 +424,7 @@ class TestFileSourceAPIIntegration(APIBaseTest):
         assert "0 MB" not in body
         assert "100 bytes" in body
 
-    def test_upload_docx_file(self, _ff: MagicMock) -> None:
+    def test_upload_docx_file(self) -> None:
         data = _make_minimal_docx("DOCX test content")
         uploaded = io.BytesIO(data)
         uploaded.name = "document.docx"
@@ -416,7 +438,7 @@ class TestFileSourceAPIIntegration(APIBaseTest):
         assert body["file_content_type"] == "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
         assert body["chunk_count"] >= 1
 
-    def test_upload_rejects_unsupported_type(self, _ff: MagicMock) -> None:
+    def test_upload_rejects_unsupported_type(self) -> None:
         uploaded = io.BytesIO(b"\x89PNG\r\n\x1a\n" + b"\x00" * 100)
         uploaded.name = "image.png"
         response = self.client.post(
@@ -426,7 +448,7 @@ class TestFileSourceAPIIntegration(APIBaseTest):
         )
         assert response.status_code == http_status.HTTP_400_BAD_REQUEST
 
-    def test_upload_rejects_oversized_file(self, _ff: MagicMock) -> None:
+    def test_upload_rejects_oversized_file(self) -> None:
         # The serializer checks UploadedFile.size which Django sets from the
         # actual content length. We can't send 50 MB in a unit test, but the
         # parse_file size guard is tested separately in TestParseFileSecurity.
@@ -442,7 +464,7 @@ class TestFileSourceAPIIntegration(APIBaseTest):
             )
         assert response.status_code == http_status.HTTP_400_BAD_REQUEST
 
-    def test_upload_missing_file_field(self, _ff: MagicMock) -> None:
+    def test_upload_missing_file_field(self) -> None:
         response = self.client.post(
             self.url,
             {"name": "No file", "source_type": "file"},
@@ -450,7 +472,7 @@ class TestFileSourceAPIIntegration(APIBaseTest):
         )
         assert response.status_code == http_status.HTTP_400_BAD_REQUEST
 
-    def test_upload_missing_name(self, _ff: MagicMock) -> None:
+    def test_upload_missing_name(self) -> None:
         uploaded = io.BytesIO(b"content")
         uploaded.name = "data.txt"
         response = self.client.post(
@@ -460,7 +482,7 @@ class TestFileSourceAPIIntegration(APIBaseTest):
         )
         assert response.status_code == http_status.HTTP_400_BAD_REQUEST
 
-    def test_file_source_appears_in_list(self, _ff: MagicMock) -> None:
+    def test_file_source_appears_in_list(self) -> None:
         uploaded = io.BytesIO(b"test content")
         uploaded.name = "test.txt"
         self.client.post(
@@ -472,7 +494,7 @@ class TestFileSourceAPIIntegration(APIBaseTest):
         names = [r["name"] for r in response.json()["results"]]
         assert "Listed file" in names
 
-    def test_file_source_cross_team_isolation(self, _ff: MagicMock) -> None:
+    def test_file_source_cross_team_isolation(self) -> None:
         from posthog.models.team import Team
 
         uploaded = io.BytesIO(b"secret data")

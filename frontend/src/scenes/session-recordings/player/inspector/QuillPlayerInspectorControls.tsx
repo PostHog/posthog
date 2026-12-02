@@ -29,6 +29,7 @@ import {
 } from '@posthog/quill'
 
 import { FEATURE_FLAGS } from 'lib/constants'
+import { useFloatingContainer } from 'lib/hooks/useFloatingContainerContext'
 import { IconUnverifiedEvent } from 'lib/lemon-ui/icons'
 import { LinkPrimitive } from 'lib/lemon-ui/Link'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
@@ -70,6 +71,7 @@ export function QuillPlayerInspectorControls(): JSX.Element {
     const { setSearchQuery, setMiniFilter, setMiniFilters } = useActions(miniFiltersLogic)
     const { currentTeam } = useValues(teamLogic)
     const { featureFlags } = useValues(featureFlagLogic)
+    const floatingContainer = useFloatingContainer()
 
     const sharing = (logicProps.mode ?? SessionRecordingPlayerMode.Standard) === SessionRecordingPlayerMode.Sharing
     const itemCount = (type: FilterableInspectorListItemTypes): number => allItemsByItemType[type]?.length ?? 0
@@ -183,8 +185,11 @@ export function QuillPlayerInspectorControls(): JSX.Element {
 
     const subFiltersFor = (type: FilterableInspectorListItemTypes): ReturnType<typeof miniFiltersForType> =>
         miniFiltersForType(type)?.filter((x) => x.name !== 'All') ?? []
-    const isEnabled = (type: FilterableInspectorListItemTypes): boolean => subFiltersFor(type).some((x) => !!x.enabled)
-    const hasSubFilters = (type: FilterableInspectorListItemTypes): boolean => subFiltersFor(type).length > 1
+    const visibleSubFiltersFor = (type: FilterableInspectorListItemTypes): ReturnType<typeof miniFiltersForType> =>
+        subFiltersFor(type).filter((x) => !x.hideWhenEmpty || allItemsByMiniFilterKey[x.key]?.length > 0)
+    const isEnabled = (type: FilterableInspectorListItemTypes): boolean =>
+        visibleSubFiltersFor(type).some((x) => !!x.enabled)
+    const hasSubFilters = (type: FilterableInspectorListItemTypes): boolean => visibleSubFiltersFor(type).length > 1
 
     return (
         <div data-quill className="flex flex-col text-foreground">
@@ -231,8 +236,8 @@ export function QuillPlayerInspectorControls(): JSX.Element {
                                 >
                                     <IconChevronDown />
                                 </DropdownMenuTrigger>
-                                <DropdownMenuContent align="start">
-                                    {subFiltersFor(type).map((filter) => (
+                                <DropdownMenuContent align="start" container={floatingContainer ?? undefined}>
+                                    {visibleSubFiltersFor(type).map((filter) => (
                                         <DropdownMenuCheckboxItem
                                             key={filter.key}
                                             checked={!!filter.enabled}
@@ -278,7 +283,7 @@ export function QuillPlayerInspectorControls(): JSX.Element {
                             <IconLive />
                             Logs
                         </PopoverTrigger>
-                        <PopoverContent align="end" className="w-auto p-0">
+                        <PopoverContent align="end" className="w-auto p-0" container={floatingContainer ?? undefined}>
                             <SessionLogsUnavailableNotice sessionId={logicProps.sessionRecordingId} />
                         </PopoverContent>
                     </Popover>

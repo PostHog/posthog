@@ -7,14 +7,13 @@ import {
     IconBrackets,
     IconDatabase,
     IconDocument,
-    IconEndpoints,
     IconGraph,
     IconPlug,
     IconPlus,
     IconRefresh,
     IconWarning,
 } from '@posthog/icons'
-import { LemonMenuItem, Spinner, lemonToast } from '@posthog/lemon-ui'
+import { LemonMenuItem, LemonSkeleton, Spinner, lemonToast } from '@posthog/lemon-ui'
 
 import api from 'lib/api'
 import { ApiError, isAccessDeniedError, readableErrorMessage } from 'lib/api-error'
@@ -50,10 +49,16 @@ import {
     DataWarehouseViewLink,
     QueryTabState,
 } from '~/types'
+import type { DataWarehouseSavedQuery } from '~/types'
 
 import { HOGQL_METRIC_DEFINITION_KIND } from 'products/data_catalog/frontend/common'
 import type { DataCatalogMetricApi } from 'products/data_catalog/frontend/generated/api.schemas'
 import { metricsLogic } from 'products/data_catalog/frontend/metricsLogic'
+import {
+    warehouseSavedQueriesRenameCreate,
+    warehouseSavedQueriesRenamePlanCreate,
+} from 'products/data_warehouse/frontend/generated/api'
+import type { SavedQueryRenamePlanApi } from 'products/data_warehouse/frontend/generated/api.schemas'
 import { SourceIcon, mapUrlToProvider } from 'products/data_warehouse/frontend/shared/components/SourceIcon'
 import {
     TABLE_CATEGORY_LIMIT,
@@ -91,10 +96,11 @@ import {
     DataWarehouseSavedQueryDownstreamReferenceState,
     DataWarehouseSavedQuerySummary,
     dataWarehouseViewsLogic,
-    renameDataWarehouseSavedQuery,
 } from '../../saved_queries/dataWarehouseViewsLogic'
+import type { DataWarehouseSavedQueryUpdate } from '../../saved_queries/dataWarehouseViewsLogic'
 import { validateSavedQueryName } from '../../saved_queries/savedQueryNameValidation'
 import { draftsLogic } from '../draftsLogic'
+import { MaterializedEndpointIcon, MaterializedViewIcon } from './MaterializedViewIcon'
 
 export type EditorSidebarTreeRef = React.RefObject<LemonTreeRef> | null
 
@@ -105,6 +111,8 @@ export interface RenameViewState {
     nameError?: string
     submitError?: string
     isSaving: boolean
+    /** Set when the rename changes models that read this view, so the user reviews it before confirming. */
+    plan?: SavedQueryRenamePlanApi
 }
 
 function getRenameViewNameError(error: unknown): string | undefined {
@@ -442,16 +450,7 @@ const createPropertyDefinitionChildren = (
     loadPropertyDefinitions: FieldTraversalOptions['loadPropertyDefinitions']
 ): TreeDataItem[] => {
     if (!propertyDefinitionList) {
-        return [
-            {
-                id: `${isSearch ? 'search-' : ''}property-${tableName}-${columnPath}-placeholder/`,
-                name: 'Loading...',
-                displayName: <>Loading...</>,
-                icon: <Spinner />,
-                disableSelect: true,
-                type: 'loading-indicator',
-            },
-        ]
+        return createSkeletonNodes(`${isSearch ? 'search-' : ''}property-${tableName}-${columnPath}-placeholder`)
     }
 
     const propertyNodes: TreeDataItem[] = propertyDefinitionList.definitions.map((propertyDefinition) => {
@@ -484,14 +483,9 @@ const createPropertyDefinitionChildren = (
     })
 
     if (propertyDefinitionList.loading) {
-        propertyNodes.push({
-            id: `${isSearch ? 'search-' : ''}property-${tableName}-${columnPath}-loading/`,
-            name: 'Loading...',
-            displayName: <>Loading...</>,
-            icon: <Spinner />,
-            disableSelect: true,
-            type: 'loading-indicator',
-        })
+        propertyNodes.push(
+            ...createSkeletonNodes(`${isSearch ? 'search-' : ''}property-${tableName}-${columnPath}-loading`, 1)
+        )
     } else if (propertyDefinitionList.error) {
         propertyNodes.push(
             {
@@ -571,33 +565,39 @@ const createPropertyDefinitionFieldNode = (
     }
 }
 
-const createLazyTablePlaceholderNode = (lazyNodeId: string): TreeDataItem => {
-    return {
-        id: `${lazyNodeId}-placeholder/`,
-        name: 'Loading...',
-        displayName: <>Loading...</>,
-        icon: <Spinner />,
-        disableSelect: true,
-        type: 'loading-indicator',
-    }
-}
+// Widths vary so a stack of skeleton rows reads as a few distinct entries rather than repeated bars.
+const SKELETON_NAME_WIDTHS = ['w-24', 'w-32', 'w-20']
 
-// Placeholder shown while a table's fields are being lazy loaded. `pendingTableName` marks the
+const createSkeletonNodes = (
+    idPrefix: string,
+    count = SKELETON_NAME_WIDTHS.length,
+    record?: TreeDataItem['record']
+): TreeDataItem[] =>
+    Array.from(
+        { length: count },
+        (_, index): TreeDataItem => ({
+            id: `${idPrefix}-${index}/`,
+            name: 'Loading...',
+            displayName: (
+                <LemonSkeleton
+                    className={`inline-block h-3 align-middle ${SKELETON_NAME_WIDTHS[index % SKELETON_NAME_WIDTHS.length]}`}
+                />
+            ),
+            icon: (
+                <span className="flex">
+                    <LemonSkeleton className="size-4" />
+                </span>
+            ),
+            disableSelect: true,
+            type: 'loading-indicator',
+            record,
+        })
+    )
+
+// Skeleton column rows shown while a table's fields are being lazy loaded. `pendingTableName` marks the
 // table to hydrate; the tree subscription collects these for every visible placeholder.
-const createPendingFieldsNode = (nodeId: string, pendingTableName: string): TreeDataItem => {
-    return {
-        id: `${nodeId}-fields-pending/`,
-        name: 'Loading...',
-        displayName: <>Loading...</>,
-        icon: <Spinner />,
-        disableSelect: true,
-        type: 'loading-indicator',
-        record: {
-            type: 'pending-fields',
-            pendingTableName,
-        },
-    }
-}
+const createPendingFieldsNodes = (nodeId: string, pendingTableName: string): TreeDataItem[] =>
+    createSkeletonNodes(`${nodeId}-fields-pending`, undefined, { type: 'pending-fields', pendingTableName })
 
 const createFieldsErrorNode = (nodeId: string): TreeDataItem => {
     return {
@@ -768,7 +768,7 @@ const createExpandedLazyTableChildren = (
     if (referencedTable) {
         const state = getTableFieldsState(referencedTable.name, referencedTable.fields, options?.hydration)
         if (state === 'pending') {
-            return [createPendingFieldsNode(lazyNodeId, referencedTable.name)]
+            return createPendingFieldsNodes(lazyNodeId, referencedTable.name)
         }
         if (state === 'error') {
             return [createFieldsErrorNode(lazyNodeId)]
@@ -799,7 +799,7 @@ const createViewTableChildren = (
     if (referencedTable) {
         const state = getTableFieldsState(referencedTable.name, referencedTable.fields, options?.hydration)
         if (state === 'pending') {
-            return [createPendingFieldsNode(nodeId, referencedTable.name)]
+            return createPendingFieldsNodes(nodeId, referencedTable.name)
         }
         if (state === 'error') {
             return [createFieldsErrorNode(nodeId)]
@@ -888,7 +888,7 @@ const createTraversedLazyTableNode = (
               tableLookup,
               options
           )
-        : [createLazyTablePlaceholderNode(lazyNodeId)]
+        : createSkeletonNodes(`${lazyNodeId}-placeholder`)
 
     return {
         id: lazyNodeId,
@@ -1093,7 +1093,7 @@ const createFieldNode = (
                   tableLookup,
                   nextOptions
               )
-            : [createLazyTablePlaceholderNode(lazyNodeId)]
+            : createSkeletonNodes(`${lazyNodeId}-placeholder`)
 
         return {
             id: lazyNodeId,
@@ -1173,7 +1173,7 @@ const createTableNode = (
     if ('fields' in table) {
         const fieldsState = getTableFieldsState(schemaTableName, table.fields, options?.hydration)
         if (fieldsState === 'pending') {
-            tableChildren.push(createPendingFieldsNode(tableId, schemaTableName))
+            tableChildren.push(...createPendingFieldsNodes(tableId, schemaTableName))
         } else if (fieldsState === 'error') {
             tableChildren.push(createFieldsErrorNode(tableId))
         } else {
@@ -1197,7 +1197,7 @@ const createTableNode = (
         id: tableId,
         name: table.name,
         type: 'node',
-        icon: <IconDatabase />,
+        icon: table.type === 'materialized_view' ? <MaterializedViewIcon /> : <IconDatabase />,
         record: {
             type: 'table',
             table: table,
@@ -1298,7 +1298,7 @@ const createViewNode = (
     const fieldsState = getTableFieldsState(view.name, fields, options?.hydration)
 
     if (fieldsState === 'pending') {
-        viewChildren.push(createPendingFieldsNode(viewId, view.name))
+        viewChildren.push(...createPendingFieldsNodes(viewId, view.name))
     } else if (fieldsState === 'error') {
         viewChildren.push(createFieldsErrorNode(viewId))
     } else {
@@ -1322,8 +1322,10 @@ const createViewNode = (
             <Spinner />
         ) : isManagedViewsetView ? (
             <IconBolt />
-        ) : isManagedView || isMaterializedView ? (
+        ) : isManagedView ? (
             <IconDatabase />
+        ) : isMaterializedView ? (
+            <MaterializedViewIcon />
         ) : (
             <IconDocument />
         ),
@@ -1353,7 +1355,7 @@ const createManagedViewNode = (
 
     const fieldsState = getTableFieldsState(managedView.name, managedView.fields, options?.hydration)
     if (fieldsState === 'pending') {
-        viewChildren.push(createPendingFieldsNode(managedViewId, managedView.name))
+        viewChildren.push(...createPendingFieldsNodes(managedViewId, managedView.name))
     } else if (fieldsState === 'error') {
         viewChildren.push(createFieldsErrorNode(managedViewId))
     } else {
@@ -1394,7 +1396,7 @@ const createEndpointNode = (
     const children: TreeDataItem[] = []
     const fieldsState = getTableFieldsState(endpointTable.name, endpointTable.fields, options?.hydration)
     if (fieldsState === 'pending') {
-        children.push(createPendingFieldsNode(endpointNodeId, endpointTable.name))
+        children.push(...createPendingFieldsNodes(endpointNodeId, endpointTable.name))
     } else if (fieldsState === 'error') {
         children.push(createFieldsErrorNode(endpointNodeId))
     } else {
@@ -1416,7 +1418,7 @@ const createEndpointNode = (
         id: endpointNodeId,
         name: displayName,
         type: 'node',
-        icon: <IconEndpoints />,
+        icon: <MaterializedEndpointIcon />,
         record: {
             type: 'endpoint',
             table: endpointTable,
@@ -1820,7 +1822,9 @@ export interface queryDatabaseLogicValues {
     joins: DataWarehouseViewLink[] // joinsDataLogic
     joinsLoading: boolean // joinsDataLogic
     allMetrics: DataCatalogMetricApi[] // metricsLogic
+    metricsLoading: boolean // metricsLogic
     currentProjectId: number | string // teamLogic
+    currentTeamIdStrict: number | string // teamLogic
     user: UserType | null // userLogic
     activeDraggedViewId: string | null
     activeExpandedFolderIds: string[]
@@ -1877,7 +1881,7 @@ export interface queryDatabaseLogicActions {
     createDataWarehouseSavedQuerySuccess: (
         dataWarehouseSavedQueries: DataWarehouseSavedQuerySummary[],
         payload?:
-            | (Partial<import('~/types').DataWarehouseSavedQuery> & {
+            | (Partial<DataWarehouseSavedQuery> & {
                   deferCreatedToast?: boolean
                   folder_id?: string | null
                   types: string[][]
@@ -1885,7 +1889,7 @@ export interface queryDatabaseLogicActions {
             | undefined
     ) => {
         dataWarehouseSavedQueries: DataWarehouseSavedQuerySummary[]
-        payload?: Partial<import('~/types').DataWarehouseSavedQuery> & {
+        payload?: Partial<DataWarehouseSavedQuery> & {
             deferCreatedToast?: boolean
             folder_id?: string | null
             types: string[][]
@@ -1895,9 +1899,7 @@ export interface queryDatabaseLogicActions {
     loadDataWarehouseSavedQueryDownstreamReferences: (viewId: string) => {
         viewId: string
     } // dataWarehouseViewsLogic
-    updateDataWarehouseSavedQuery: (
-        view: import('../../saved_queries/dataWarehouseViewsLogic').DataWarehouseSavedQueryUpdate
-    ) => import('../../saved_queries/dataWarehouseViewsLogic').DataWarehouseSavedQueryUpdate // dataWarehouseViewsLogic
+    updateDataWarehouseSavedQuery: (view: DataWarehouseSavedQueryUpdate) => DataWarehouseSavedQueryUpdate // dataWarehouseViewsLogic
     updateDataWarehouseSavedQueryFailure: (
         error: string,
         errorObject?: any
@@ -1907,10 +1909,10 @@ export interface queryDatabaseLogicActions {
     } // dataWarehouseViewsLogic
     updateDataWarehouseSavedQuerySuccess: (
         dataWarehouseSavedQueries: DataWarehouseSavedQuerySummary[],
-        payload?: import('../../saved_queries/dataWarehouseViewsLogic').DataWarehouseSavedQueryUpdate | undefined
+        payload?: DataWarehouseSavedQueryUpdate | undefined
     ) => {
         dataWarehouseSavedQueries: DataWarehouseSavedQuerySummary[]
-        payload?: import('../../saved_queries/dataWarehouseViewsLogic').DataWarehouseSavedQueryUpdate
+        payload?: DataWarehouseSavedQueryUpdate
     } // dataWarehouseViewsLogic
     ensureAllTableFields: () => {
         value: true
@@ -1933,6 +1935,7 @@ export interface queryDatabaseLogicActions {
     deleteJoin: (join: DataWarehouseViewLink) => {
         join: DataWarehouseViewLink
     } // joinsDataLogic
+    loadJoins: () => any // joinsDataLogic
     loadMetrics: () => any // metricsLogic
     loadMetricsFailure: (
         error: string,
@@ -2138,6 +2141,9 @@ export interface queryDatabaseLogicActions {
     setRenameViewNameError: (error: string | undefined) => {
         error: string | undefined
     }
+    setRenameViewPlan: (plan: SavedQueryRenamePlanApi) => {
+        plan: SavedQueryRenamePlanApi
+    }
     setRenameViewSaving: (isSaving: boolean) => {
         isSaving: boolean
     }
@@ -2295,7 +2301,8 @@ export interface queryDatabaseLogicMeta {
             propertyDefinitionLists: Record<string, SidebarPropertyDefinitionList>,
             databaseFieldsComplete: boolean,
             tableFieldsStatus: TableFieldsStatus,
-            metricsLoadFailed: boolean
+            metricsLoadFailed: boolean,
+            metricsLoading: boolean
         ) => TreeDataItem[]
         displayedTreeData: (
             searchText: string,
@@ -2415,6 +2422,7 @@ export const queryDatabaseLogic = kea<queryDatabaseLogicType>([
         setRenameViewName: (name: string) => ({ name }),
         setRenameViewNameError: (error: string | undefined) => ({ error }),
         setRenameViewSubmitError: (error: string | undefined) => ({ error }),
+        setRenameViewPlan: (plan: SavedQueryRenamePlanApi) => ({ plan }),
         setRenameViewSaving: (isSaving: boolean) => ({ isSaving }),
         submitRenameView: true,
     }),
@@ -2441,7 +2449,7 @@ export const queryDatabaseLogic = kea<queryDatabaseLogicType>([
                 'tableFieldsStatus',
             ],
             metricsLogic,
-            ['allMetrics'],
+            ['allMetrics', 'splitTablesLoading as metricsLoading'],
             dataWarehouseViewsLogic,
             [
                 'dataWarehouseSavedQueries',
@@ -2458,7 +2466,7 @@ export const queryDatabaseLogic = kea<queryDatabaseLogicType>([
             featureFlagLogic,
             ['featureFlags'],
             teamLogic,
-            ['currentProjectId'],
+            ['currentProjectId', 'currentTeamIdStrict'],
             userLogic,
             ['user'],
         ],
@@ -2466,7 +2474,7 @@ export const queryDatabaseLogic = kea<queryDatabaseLogicType>([
             viewLinkLogic,
             ['toggleEditJoinModal', 'toggleJoinTableModal'],
             joinsDataLogic,
-            ['deleteJoin'],
+            ['deleteJoin', 'loadJoins'],
             dataWarehouseViewsLogic,
             [
                 'createDataWarehouseSavedQuerySuccess',
@@ -2526,10 +2534,19 @@ export const queryDatabaseLogic = kea<queryDatabaseLogicType>([
                     isSaving: false,
                 }),
                 closeRenameView: () => null,
-                setRenameViewName: (state, { name }) => (state ? { ...state, name, nameError: undefined } : state),
+                setRenameViewName: (state, { name }) =>
+                    state
+                        ? {
+                              ...state,
+                              name,
+                              nameError: name.trim() ? validateSavedQueryName(name.trim()) : undefined,
+                              plan: undefined,
+                          }
+                        : state,
                 setRenameViewNameError: (state, { error }) => (state ? { ...state, nameError: error } : state),
                 setRenameViewSubmitError: (state, { error }) => (state ? { ...state, submitError: error } : state),
                 setRenameViewSaving: (state, { isSaving }) => (state ? { ...state, isSaving } : state),
+                setRenameViewPlan: (state, { plan }) => (state ? { ...state, plan } : state),
             },
         ],
         selectedSchema: [
@@ -2769,13 +2786,36 @@ export const queryDatabaseLogic = kea<queryDatabaseLogicType>([
             actions.setRenameViewNameError(undefined)
             actions.setRenameViewSubmitError(undefined)
             actions.setRenameViewSaving(true)
+            // Saved queries belong to the environment, which can differ from its project.
+            const environmentId = String(values.currentTeamIdStrict)
             try {
-                await renameDataWarehouseSavedQuery(view.id, name)
+                const plan =
+                    view.plan ?? (await warehouseSavedQueriesRenamePlanCreate(environmentId, view.id, { name }))
+                if (!view.plan && (plan.dependents.length > 0 || plan.blocked.length > 0 || plan.joins.length > 0)) {
+                    actions.setRenameViewPlan(plan)
+                    return
+                }
+                await warehouseSavedQueriesRenameCreate(environmentId, view.id, { name, plan_token: plan.plan_token })
                 actions.loadDataWarehouseSavedQueries()
+                actions.loadJoins()
                 actions.refreshDatabaseSchema()
                 lemonToast.success('View renamed')
                 actions.closeRenameView()
-            } catch (error) {
+            } catch (caught) {
+                let error = caught
+                if (error instanceof ApiError && error.status === 409) {
+                    try {
+                        actions.setRenameViewPlan(
+                            await warehouseSavedQueriesRenamePlanCreate(environmentId, view.id, { name })
+                        )
+                        actions.setRenameViewSubmitError(
+                            'The views that reference this one changed. Review the new changes, then rename again.'
+                        )
+                        return
+                    } catch (planError) {
+                        error = planError
+                    }
+                }
                 const nameError = getRenameViewNameError(error)
                 if (nameError) {
                     actions.setRenameViewNameError(nameError)
@@ -3472,6 +3512,7 @@ export const queryDatabaseLogic = kea<queryDatabaseLogicType>([
                 s.databaseFieldsComplete,
                 s.tableFieldsStatus,
                 s.metricsLoadFailed,
+                s.metricsLoading,
             ],
             (
                 treeDataContext: TreeDataContext,
@@ -3488,7 +3529,8 @@ export const queryDatabaseLogic = kea<queryDatabaseLogicType>([
                 propertyDefinitionLists: Record<string, SidebarPropertyDefinitionList>,
                 databaseFieldsComplete: boolean,
                 tableFieldsStatus: TableFieldsStatus,
-                metricsLoadFailed: boolean
+                metricsLoadFailed: boolean,
+                metricsLoading: boolean
             ): TreeDataItem[] => {
                 const {
                     allPosthogTables,
@@ -3525,14 +3567,7 @@ export const queryDatabaseLogic = kea<queryDatabaseLogicType>([
                 if (schemaFailedWithNoTables) {
                     sourcesChildren.push(...createSchemaErrorNodes('sources', () => actions.refreshDatabaseSchema()))
                 } else if (databaseLoading && posthogTables.length === 0 && dataWarehouseTables.length === 0) {
-                    sourcesChildren.push({
-                        id: 'sources-loading/',
-                        name: 'Loading...',
-                        displayName: <>Loading...</>,
-                        icon: <Spinner />,
-                        disableSelect: true,
-                        type: 'loading-indicator',
-                    })
+                    sourcesChildren.push(...createSkeletonNodes('sources-loading'))
                 } else {
                     for (const category of ['Popular', 'PostHog']) {
                         const tables = posthogTables.filter((table) =>
@@ -3586,23 +3621,8 @@ export const queryDatabaseLogic = kea<queryDatabaseLogicType>([
                     dataWarehouseSavedQueries.length === 0 &&
                     managedViews.length === 0
                 ) {
-                    viewsChildren.push({
-                        id: 'views-loading/',
-                        name: 'Loading...',
-                        displayName: <>Loading...</>,
-                        icon: <Spinner />,
-                        disableSelect: true,
-                        type: 'loading-indicator',
-                    })
-
-                    managedViewsChildren.push({
-                        id: 'managed-views-loading/',
-                        name: 'Loading...',
-                        displayName: <>Loading...</>,
-                        icon: <Spinner />,
-                        disableSelect: true,
-                        type: 'loading-indicator',
-                    })
+                    viewsChildren.push(...createSkeletonNodes('views-loading'))
+                    managedViewsChildren.push(...createSkeletonNodes('managed-views-loading'))
                 } else {
                     const viewChildrenByFolderId = new Map<string, TreeDataItem[]>()
                     const materializingViewIdSet = new Set(materializingViewIds)
@@ -3682,34 +3702,22 @@ export const queryDatabaseLogic = kea<queryDatabaseLogicType>([
 
                 const metricsChildren = metricsLoadFailed
                     ? createLoadErrorNodes('metrics', "Couldn't load metrics", () => actions.loadMetrics())
-                    : hogqlMetrics.map((metric) => createMetricNode(metric))
+                    : metricsLoading && hogqlMetrics.length === 0
+                      ? createSkeletonNodes('metrics-loading')
+                      : hogqlMetrics.map((metric) => createMetricNode(metric))
 
                 const draftsChildren: TreeDataItem[] = []
 
                 if (featureFlags[FEATURE_FLAGS.EDITOR_DRAFTS]) {
                     if (draftsResponseLoading && drafts.length === 0) {
-                        draftsChildren.push({
-                            id: 'drafts-loading/',
-                            name: 'Loading...',
-                            displayName: <>Loading...</>,
-                            icon: <Spinner />,
-                            disableSelect: true,
-                            type: 'loading-indicator',
-                        })
+                        draftsChildren.push(...createSkeletonNodes('drafts-loading'))
                     } else {
                         drafts.forEach((draft) => {
                             draftsChildren.push(createDraftNode(draft))
                         })
 
                         if (drafts.length > 0 && draftsResponseLoading) {
-                            draftsChildren.push({
-                                id: 'drafts-loading/',
-                                name: 'Loading...',
-                                displayName: <>Loading...</>,
-                                icon: <Spinner />,
-                                disableSelect: true,
-                                type: 'loading-indicator',
-                            })
+                            draftsChildren.push(...createSkeletonNodes('drafts-loading', 1))
                         } else if (hasMoreDrafts) {
                             draftsChildren.push({
                                 id: 'drafts-load-more/',
@@ -3745,9 +3753,9 @@ export const queryDatabaseLogic = kea<queryDatabaseLogicType>([
                         : []),
                     createTopLevelFolderNode('views', viewsChildren),
                     ...(metricsChildren.length > 0 ? [createTopLevelFolderNode('metrics', metricsChildren)] : []),
-                    ...(featureFlags[FEATURE_FLAGS.MANAGED_VIEWSETS]
-                        ? []
-                        : [createTopLevelFolderNode('managed-views', managedViewsChildren)]),
+                    ...(managedViewsChildren.length > 0 && !featureFlags[FEATURE_FLAGS.MANAGED_VIEWSETS]
+                        ? [createTopLevelFolderNode('managed-views', managedViewsChildren)]
+                        : []),
                 ]
             },
         ],

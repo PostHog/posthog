@@ -289,16 +289,10 @@ export const DEFAULT_RECORDING_FILTERS: RecordingUniversalFilters = {
 export const getEffectiveRecordingFilters = (
     filters: RecordingUniversalFilters,
     featureFlags: FeatureFlagsSet
-): RecordingUniversalFilters => {
-    let effective = filters
-    if (featureFlags[FEATURE_FLAGS.REPLAY_RECOMMENDED_RECORDINGS_FILTER_EXPERIMENT] !== 'test') {
-        effective = { ...effective, recommended_only: false }
-    }
-    if (!featureFlags[FEATURE_FLAGS.REPLAY_EVENT_MATCH_SCOPE] && effective.event_match_scope !== undefined) {
-        effective = { ...effective, event_match_scope: undefined }
-    }
-    return effective
-}
+): RecordingUniversalFilters =>
+    !featureFlags[FEATURE_FLAGS.REPLAY_EVENT_MATCH_SCOPE] && filters.event_match_scope !== undefined
+        ? { ...filters, event_match_scope: undefined }
+        : filters
 
 export const getDefaultFilters = (
     personUUID?: PersonUUID,
@@ -402,10 +396,6 @@ export function isValidRecordingFilters(filters: Partial<RecordingUniversalFilte
     }
 
     if ('filter_test_accounts' in filters && typeof filters.filter_test_accounts !== 'boolean') {
-        return false
-    }
-
-    if ('recommended_only' in filters && typeof filters.recommended_only !== 'boolean') {
         return false
     }
 
@@ -552,8 +542,6 @@ function sortRecordings(
     const orderKey: RecordingOrder = order === 'duration' ? 'recording_duration' : order
 
     return recordings.sort((a, b) => {
-        // `surfacing_score` is ordered server-side and isn't carried on the recording object, so any
-        // key not present resolves to undefined here and the pair is treated as incomparable (order preserved).
         const orderA = (a as Record<string, any>)[orderKey]
         const orderB = (b as Record<string, any>)[orderKey]
         const incomparable = orderA === undefined || orderB === undefined
@@ -582,6 +570,7 @@ export interface SessionRecordingPlaylistLogicProps {
     onlyPinned?: boolean
     type?: 'filters' | 'collection'
     filters?: RecordingUniversalFilters
+    filterSessionIdsByDate?: boolean
     /**
      * Makes the caller's `filters` prop the baseline of the filter bar: a reset returns to it, and
      * `totalFiltersCount` counts what the viewer added on top of it. Set it where those filters scope
@@ -713,8 +702,6 @@ export interface sessionRecordingsPlaylistLogicValues {
     addToCollectionSearch: string
     allowEventPropertyExpansion: boolean
     allowHogQLFilters: boolean
-    canFilterByRelevance: boolean
-    canSortByRelevance: boolean
     collectionsForBulkAdd: SavedSessionRecordingPlaylistsResult
     collectionsForBulkAddLoading: boolean
     defaultFilters: RecordingUniversalFilters
@@ -937,7 +924,6 @@ export interface sessionRecordingsPlaylistLogicActions {
                 | 'recording_duration'
                 | 'recording_ttl'
                 | 'start_time'
-                | 'surfacing_score'
                 | undefined
             order_direction: RecordingOrderDirection | undefined
             results: SessionRecordingType[]
@@ -963,7 +949,6 @@ export interface sessionRecordingsPlaylistLogicActions {
                 | 'recording_duration'
                 | 'recording_ttl'
                 | 'start_time'
-                | 'surfacing_score'
                 | undefined
             order_direction: RecordingOrderDirection | undefined
             results: SessionRecordingType[]
@@ -1089,9 +1074,7 @@ export interface sessionRecordingsPlaylistLogicMeta {
             selectedRecordingId: string | null,
             filters: RecordingUniversalFilters
         ) => SessionRecordingType[]
-        canSortByRelevance: (featureFlags: FeatureFlagsSet, arg: any) => boolean
-        canFilterByRelevance: (featureFlags: FeatureFlagsSet, arg: any) => boolean
-        listSort: (filters: RecordingUniversalFilters, arg: any) => RecordingSort
+        listSort: (filters: RecordingUniversalFilters) => RecordingSort
         visiblePinnedRecordings: (
             pinnedRecordings: SessionRecordingType[],
             deletedRecordingIds: Set<string>,
@@ -1275,7 +1258,10 @@ export const sessionRecordingsPlaylistLogic = kea<sessionRecordingsPlaylistLogic
                     // built from, not whatever they are once the response lands.
                     const filters = getEffectiveRecordingFilters(values.filters, values.featureFlags)
                     const convertedQuery = convertUniversalFiltersToRecordingsQuery(filters)
-                    const params: RecordingsQuery & { add_events_to_property_queries?: '1' } = {
+                    const params: RecordingsQuery & {
+                        add_events_to_property_queries?: '1'
+                        filter_session_ids_by_date?: '1'
+                    } = {
                         ...convertedQuery,
                         person_uuid: props.personUUID ?? convertedQuery.person_uuid ?? '',
                         // KLUDGE: some persons have >8MB of distinct_ids,
@@ -1294,6 +1280,9 @@ export const sessionRecordingsPlaylistLogic = kea<sessionRecordingsPlaylistLogic
                         hide_viewed_recordings: values.hideViewedRecordings || undefined,
                     }
 
+                    if (props.filterSessionIdsByDate && convertedQuery.session_ids?.length) {
+                        params.filter_session_ids_by_date = '1'
+                    }
                     if (values.allowEventPropertyExpansion) {
                         params.add_events_to_property_queries = '1'
                     }
@@ -1740,15 +1729,6 @@ export const sessionRecordingsPlaylistLogic = kea<sessionRecordingsPlaylistLogic
 
         return {
             setFeatureFlags: () => {
-                if (values.filters.recommended_only) {
-                    if (values.featureFlags[FEATURE_FLAGS.REPLAY_RECOMMENDED_RECORDINGS_FILTER_EXPERIMENT] === 'test') {
-                        actions.loadSessionRecordings()
-                    } else {
-                        // The flag decides this one, so it is not a viewer edit.
-                        actions.setFilters({ recommended_only: false }, false)
-                    }
-                    return
-                }
                 if (values.filters.event_match_scope === 'recording') {
                     actions.loadSessionRecordings()
                 }
@@ -2519,25 +2499,9 @@ export const sessionRecordingsPlaylistLogic = kea<sessionRecordingsPlaylistLogic
             },
         ],
 
-        // pinnedRecordings is a lazyLoader so we can't add filtering there directly
-        canSortByRelevance: [
-            (s) => [s.featureFlags, (_, props) => props.onlyPinned],
-            (featureFlags: FeatureFlagsSet, onlyPinned?: boolean): boolean =>
-                !!featureFlags[FEATURE_FLAGS.REPLAY_PLAYLIST_SURFACING_SCORE] && !onlyPinned,
-        ],
-
-        canFilterByRelevance: [
-            (s) => [s.featureFlags, (_, props) => props.onlyPinned],
-            (featureFlags: FeatureFlagsSet, onlyPinned?: boolean): boolean =>
-                featureFlags[FEATURE_FLAGS.REPLAY_RECOMMENDED_RECORDINGS_FILTER_EXPERIMENT] === 'test' && !onlyPinned,
-        ],
-
         listSort: [
-            (s) => [s.filters, (_, props) => props.onlyPinned],
-            (filters: RecordingUniversalFilters, onlyPinned?: boolean): RecordingSort => {
-                if (onlyPinned && filters.order === 'surfacing_score') {
-                    return { order: DEFAULT_RECORDING_FILTERS_ORDER_BY, order_direction: 'DESC' }
-                }
+            (s) => [s.filters],
+            (filters: RecordingUniversalFilters): RecordingSort => {
                 return {
                     order: filters.order || DEFAULT_RECORDING_FILTERS_ORDER_BY,
                     order_direction: filters.order_direction || 'DESC',
@@ -2748,15 +2712,6 @@ export const sessionRecordingsPlaylistLogic = kea<sessionRecordingsPlaylistLogic
         if (!isValidRecordingFilters(values.filters)) {
             actions.resetFilters()
             return
-        }
-
-        if (
-            values.receivedFeatureFlags &&
-            values.filters.recommended_only &&
-            values.featureFlags[FEATURE_FLAGS.REPLAY_RECOMMENDED_RECORDINGS_FILTER_EXPERIMENT] !== 'test'
-        ) {
-            // The flag decides this one, so it is not a viewer edit.
-            actions.setFilters({ recommended_only: false }, false)
         }
 
         // If updateSearchParams is enabled and URL has filters different from current state,

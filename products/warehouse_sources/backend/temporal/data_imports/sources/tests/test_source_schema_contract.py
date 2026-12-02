@@ -69,6 +69,7 @@ SCHEMA_FILTER_NOT_CHECKABLE: dict[str, str] = {
     "GoogleAds": "driver",
     "GoogleCloudStorage": "network",
     "GoogleSheets": "config",
+    "Hasura": "network",
     "Kafka": "driver",
     "MSSQL": "driver",
     "Modal": "driver",
@@ -80,6 +81,7 @@ SCHEMA_FILTER_NOT_CHECKABLE: dict[str, str] = {
     "PlanetScaleMySQL": "driver",
     "PlanetScalePostgres": "driver",
     "Postgres": "driver",
+    "R2DataCatalog": "network",
     "Redshift": "driver",
     "SFTP": "config",
     "Sanity": "network",
@@ -90,6 +92,7 @@ SCHEMA_FILTER_NOT_CHECKABLE: dict[str, str] = {
     "Trino": "network",
     "Vitally": "network",
     "Webflow": "network",
+    "ZohoCRM": "network",
 }
 
 # Sources whose extraction for an unknown schema this test cannot check. Reasons:
@@ -131,6 +134,7 @@ UNKNOWN_SCHEMA_NOT_CHECKABLE: dict[str, str] = {
     "GoogleAds": "driver",
     "GoogleCloudStorage": "request",
     "GoogleSheets": "config",
+    "Hasura": "request",
     "Hatchet": "config",
     "HelpScout": "database",
     "Hubspot": "database",
@@ -153,6 +157,7 @@ UNKNOWN_SCHEMA_NOT_CHECKABLE: dict[str, str] = {
     "Polar": "request",
     "Postgres": "driver",
     "ProofpointTap": "cursor",
+    "R2DataCatalog": "request",
     "RedditAds": "database",
     "Redshift": "driver",
     "SFTP": "config",

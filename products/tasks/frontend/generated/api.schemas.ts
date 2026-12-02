@@ -2504,6 +2504,8 @@ export interface TaskCommentEntryApi {
     content: string
     /** Whether this comment body has more content. */
     content_truncated: boolean
+    /** Byte offset where this body chunk starts. */
+    content_offset: number
     /**
      * Byte offset for the next body chunk, or null when complete.
      * @nullable
@@ -3548,6 +3550,7 @@ export const RunStatusEnumApi = {
  * * `upstream_connection_error` - upstream_connection_error
  * * `upstream_timeout` - upstream_timeout
  * * `upstream_provider_failure` - upstream_provider_failure
+ * * `upstream_rate_limited` - upstream_rate_limited
  * * `upstream_request_rejected` - upstream_request_rejected
  * * `content_block_rejection` - content_block_rejection
  * * `turn_ended_without_response` - turn_ended_without_response
@@ -3569,6 +3572,7 @@ export const ErrorTypeEnumApi = {
     UpstreamConnectionError: 'upstream_connection_error',
     UpstreamTimeout: 'upstream_timeout',
     UpstreamProviderFailure: 'upstream_provider_failure',
+    UpstreamRateLimited: 'upstream_rate_limited',
     UpstreamRequestRejected: 'upstream_request_rejected',
     ContentBlockRejection: 'content_block_rejection',
     TurnEndedWithoutResponse: 'turn_ended_without_response',
@@ -3623,6 +3627,7 @@ export interface PatchedTaskRunUpdateApi {
      * * `upstream_connection_error` - upstream_connection_error
      * * `upstream_timeout` - upstream_timeout
      * * `upstream_provider_failure` - upstream_provider_failure
+     * * `upstream_rate_limited` - upstream_rate_limited
      * * `upstream_request_rejected` - upstream_request_rejected
      * * `content_block_rejection` - content_block_rejection
      * * `turn_ended_without_response` - turn_ended_without_response
@@ -4211,6 +4216,27 @@ export interface TaskRunCommandResponseApi {
     result?: unknown
     /** JSON-RPC error details, including failures returned with HTTP 200 */
     error?: TaskRunCommandResponseApiError
+}
+
+/**
+ * * `posthog_code` - PostHog Desktop credits
+ * * `ai_credits` - PostHog AI credits
+ */
+export type ComputeBillingMeterEnumApi = (typeof ComputeBillingMeterEnumApi)[keyof typeof ComputeBillingMeterEnumApi]
+
+export const ComputeBillingMeterEnumApi = {
+    PosthogCode: 'posthog_code',
+    AiCredits: 'ai_credits',
+} as const
+
+export interface TaskRunComputeUsageResponseApi {
+    /** Estimated sandbox compute cost of this run that billing_meter bills, in US dollars. Zero when billing_meter is null. */
+    compute_cost_usd: number
+    /** Credits meter that bills this run's compute: posthog_code is PostHog Desktop credits, ai_credits is PostHog AI credits. Null when no meter bills compute for the task's origin.
+     *
+     * * `posthog_code` - PostHog Desktop credits
+     * * `ai_credits` - PostHog AI credits */
+    billing_meter: ComputeBillingMeterEnumApi | null
 }
 
 /**
@@ -4850,10 +4876,14 @@ export interface ModelChoiceApi {
      * @nullable
      */
     cost_multiplier?: string | null
+    /** Largest context window the model accepts, in tokens. */
+    context_window?: number
+    /** Whether the project's plan may run this model. A free plan may run only the free-tier models. */
+    allowed?: boolean
 }
 
 export interface ModelCatalogueResponseApi {
-    /** Every model a run may use, newest catalogue from the LLM gateway. Empty when the gateway is unreachable. */
+    /** Every model a PostHog Code run may use, read from the PostHog model catalog. */
     models: ModelChoiceApi[]
 }
 
@@ -4879,6 +4909,17 @@ export interface TaskPullRequestTitlesApi {
     /** Pull request titles keyed by normalized GitHub URL. A pull request is missing when GitHub could not return its title. */
     titles: TaskPullRequestTitlesApiTitles
 }
+
+/**
+ * * `human` - Human
+ * * `service_account` - Service account
+ */
+export type UserTypeEnumApi = (typeof UserTypeEnumApi)[keyof typeof UserTypeEnumApi]
+
+export const UserTypeEnumApi = {
+    Human: 'human',
+    ServiceAccount: 'service_account',
+} as const
 
 /**
  * * `engineering` - Engineering
@@ -4924,6 +4965,11 @@ export interface UserBasicApi {
      * @nullable
      */
     distinct_id?: string | null
+    /** Whether this user is a human or a service account.
+     *
+     * * `human` - Human
+     * * `service_account` - Service account */
+    readonly type: UserTypeEnumApi
     /** @maxLength 150 */
     first_name?: string
     /** @maxLength 150 */
@@ -5297,10 +5343,10 @@ export interface SlackThreadContextRepoResearchApi {
     /** Absolute URL to the research task detail page (carries `?ph_debug=true`). */
     task_view_url: string
     /**
-     * Presigned S3 URL for the research run's JSONL log transcript (valid ~1 hour).
+     * Absolute URL to the run log API for the research run, which returns its JSONL log transcript. Null when the research run row is gone.
      * @nullable
      */
-    log_url: string | null
+    log_entries_url: string | null
 }
 
 /**
@@ -5352,11 +5398,8 @@ export interface SlackThreadContextRunApi {
     mention_workflow_url: string | null
     /** Absolute URL to the task detail page focused on this run. */
     task_view_url: string
-    /**
-     * Presigned S3 URL for the run's full JSONL log transcript (valid ~1 hour).
-     * @nullable
-     */
-    log_url: string | null
+    /** Absolute URL to the run log API for this run. It returns the run's JSONL log transcript, preceded by the logs of any runs it resumed from. */
+    log_entries_url: string
     /** The discovery-agent sandbox that picked this run's repo, when the mention was ambiguous. */
     repo_research: SlackThreadContextRepoResearchApi | null
     /** Absolute URL to the TaskRun row in Django admin (includes a log download action). */

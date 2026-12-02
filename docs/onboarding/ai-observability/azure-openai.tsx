@@ -32,14 +32,14 @@ export const getAzureOpenAISteps = (ctx: OnboardingComponentsContext): StepDefin
                                 language: 'bash',
                                 file: 'Python',
                                 code: dedent`
-                                    pip install "posthog<8" openai
+                                    pip install posthog~=8.0 openai
                                 `,
                             },
                             {
                                 language: 'bash',
                                 file: 'Node',
                                 code: dedent`
-                                    npm install @posthog/ai@8 posthog-node@5 openai
+                                    npm install @posthog/ai@8 posthog-node@6 openai
                                 `,
                             },
                             GO_OTEL_TAB,
@@ -199,7 +199,7 @@ export const getAzureOpenAISteps = (ctx: OnboardingComponentsContext): StepDefin
                                         start = time.time()
                                         result = run_tool(item.name, json.loads(item.arguments))
 
-                                        posthog.capture(
+                                        posthog.capture_ai(
                                             distinct_id="user_123",
                                             event="$ai_span",
                                             properties={
@@ -224,7 +224,7 @@ export const getAzureOpenAISteps = (ctx: OnboardingComponentsContext): StepDefin
                                       const start = Date.now()
                                       const result = await runTool(item.name, JSON.parse(item.arguments))
 
-                                      posthog.capture({
+                                      posthog.captureAi({
                                         distinctId: 'user_123',
                                         event: '$ai_span',
                                         properties: {

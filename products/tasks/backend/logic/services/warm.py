@@ -29,7 +29,7 @@ from posthog.dataclasses import frozen
 from posthog.exceptions import QuotaLimitExceeded
 from posthog.models.team import Team
 from posthog.models.user import User
-from posthog.scopes import scopes_not_covered
+from posthog.scopes.checks import scopes_not_covered
 from posthog.temporal.oauth import resolve_scopes
 
 from products.tasks.backend.access import get_posthog_ai_access_decision
@@ -157,7 +157,7 @@ class SandboxWarmer:
 
     ORIGIN_ACTIVE_SESSION_CAPS: dict[str, ActiveSessionCaps] = {
         Task.OriginProduct.POSTHOG_AI: ActiveSessionCaps(per_user=6, per_org=30),
-        Task.OriginProduct.USER_CREATED: ActiveSessionCaps(per_user=10, per_org=100),
+        Task.OriginProduct.USER_CREATED: ActiveSessionCaps(per_user=20, per_org=200),
     }
 
     WARM_CHURN_LIMIT_PER_HOUR: int = 5

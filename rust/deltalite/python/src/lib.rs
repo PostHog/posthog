@@ -14,9 +14,9 @@ use arrow_schema::SchemaRef;
 use deltalake::writer::RecordBatchWriter;
 use deltalite_core::errors::Error;
 use deltalite_core::handle::TableHandle;
-use deltalite_core::history::HistoryUpsertOptions;
 use deltalite_core::limits::{Budget, ProcessLimits};
 use deltalite_core::probecache::ProbeCache;
+use deltalite_core::scd2::{KeyBucket, LateRows, Scd2UpsertOptions};
 use deltalite_core::schema::import_column;
 use deltalite_core::table::{open_table, table_exists, MultipartConfig};
 use deltalite_core::upsert::{PruneStrategy, UpsertOptions};
@@ -57,6 +57,18 @@ fn runtime() -> &'static tokio::runtime::Runtime {
             // Unreachable outside of catastrophic resource exhaustion at import time;
             // there is no Python-visible fallible path to surface it on.
             .expect("failed to build tokio runtime")
+    })
+}
+
+/// A column name, or a sequence of them, as a list.
+fn column_names(obj: &Bound<'_, PyAny>, arg: &str) -> PyResult<Vec<String>> {
+    if let Ok(name) = obj.extract::<String>() {
+        return Ok(vec![name]);
+    }
+    obj.extract::<Vec<String>>().map_err(|_| {
+        pyo3::exceptions::PyTypeError::new_err(format!(
+            "{arg} must be a column name or a list of column names"
+        ))
     })
 }
 
@@ -162,6 +174,8 @@ pub struct UpsertStats {
     #[pyo3(get)]
     pub rows_inserted: usize,
     #[pyo3(get)]
+    pub rows_older_than_main: usize,
+    #[pyo3(get)]
     pub rows_copied: usize,
     #[pyo3(get)]
     pub source_rows: usize,
@@ -222,6 +236,7 @@ impl From<deltalite_core::upsert::UpsertStats> for UpsertStats {
             files_probe_cached: s.files_probe_cached,
             rows_updated: s.rows_updated,
             rows_inserted: s.rows_inserted,
+            rows_older_than_main: s.rows_older_than_main,
             rows_copied: s.rows_copied,
             source_rows: s.source_rows,
             null_pk_rows: s.null_pk_rows,
@@ -239,10 +254,10 @@ impl From<deltalite_core::upsert::UpsertStats> for UpsertStats {
     }
 }
 
-/// Counters describing what one `history_upsert` did.
+/// Counters describing what one `scd2_upsert` did.
 #[pyclass(module = "deltalite", skip_from_py_object)]
 #[derive(Clone, Debug, Default)]
-pub struct HistoryUpsertStats {
+pub struct Scd2UpsertStats {
     #[pyo3(get)]
     pub version: i64,
     #[pyo3(get)]
@@ -255,6 +270,16 @@ pub struct HistoryUpsertStats {
     pub rows_reread: usize,
     #[pyo3(get)]
     pub rows_backwards: usize,
+    #[pyo3(get)]
+    pub rows_late: usize,
+    #[pyo3(get)]
+    pub versions_split: usize,
+    #[pyo3(get)]
+    pub rows_redelivered: usize,
+    #[pyo3(get)]
+    pub rows_order_mismatch: usize,
+    #[pyo3(get)]
+    pub rows_unchanged: usize,
     #[pyo3(get)]
     pub versions_opened: usize,
     #[pyo3(get)]
@@ -298,11 +323,12 @@ pub struct HistoryUpsertStats {
 }
 
 #[pymethods]
-impl HistoryUpsertStats {
+impl Scd2UpsertStats {
     fn __repr__(&self) -> String {
         format!(
-            "HistoryUpsertStats(version={}, committed={}, rows_in={}, rows_deduped={}, \
-             rows_reread={}, rows_backwards={}, versions_opened={}, versions_closed={}, \
+            "Scd2UpsertStats(version={}, committed={}, rows_in={}, rows_deduped={}, \
+             rows_reread={}, rows_backwards={}, rows_late={}, versions_split={}, \
+             rows_redelivered={}, versions_opened={}, versions_closed={}, \
              chain_rows_closed={}, files_added={}, files_removed={})",
             self.version,
             self.committed,
@@ -310,6 +336,9 @@ impl HistoryUpsertStats {
             self.rows_deduped,
             self.rows_reread,
             self.rows_backwards,
+            self.rows_late,
+            self.versions_split,
+            self.rows_redelivered,
             self.versions_opened,
             self.versions_closed,
             self.chain_rows_closed,
@@ -319,8 +348,8 @@ impl HistoryUpsertStats {
     }
 }
 
-impl From<deltalite_core::history::HistoryUpsertStats> for HistoryUpsertStats {
-    fn from(s: deltalite_core::history::HistoryUpsertStats) -> Self {
+impl From<deltalite_core::scd2::Scd2UpsertStats> for Scd2UpsertStats {
+    fn from(s: deltalite_core::scd2::Scd2UpsertStats) -> Self {
         Self {
             version: s.version,
             committed: s.committed,
@@ -328,6 +357,11 @@ impl From<deltalite_core::history::HistoryUpsertStats> for HistoryUpsertStats {
             rows_deduped: s.rows_deduped,
             rows_reread: s.rows_reread,
             rows_backwards: s.rows_backwards,
+            rows_late: s.rows_late,
+            versions_split: s.versions_split,
+            rows_redelivered: s.rows_redelivered,
+            rows_order_mismatch: s.rows_order_mismatch,
+            rows_unchanged: s.rows_unchanged,
             versions_opened: s.versions_opened,
             versions_closed: s.versions_closed,
             chain_rows_closed: s.chain_rows_closed,
@@ -347,6 +381,76 @@ impl From<deltalite_core::history::HistoryUpsertStats> for HistoryUpsertStats {
             initial_open_ms: s.initial_open_ms,
             ingest_ms: s.ingest_ms,
             relax_ms: s.relax_ms,
+            maintenance_ms: s.maintenance_ms,
+        }
+    }
+}
+
+#[pyclass(module = "deltalite", skip_from_py_object)]
+#[derive(Clone, Debug, Default)]
+pub struct Scd2CloseMissingKeysStats {
+    #[pyo3(get)]
+    pub version: i64,
+    #[pyo3(get)]
+    pub committed: bool,
+    #[pyo3(get)]
+    pub source_keys: usize,
+    #[pyo3(get)]
+    pub rows_closed: usize,
+    #[pyo3(get)]
+    pub rows_copied: usize,
+    #[pyo3(get)]
+    pub files_probed: usize,
+    #[pyo3(get)]
+    pub files_removed: usize,
+    #[pyo3(get)]
+    pub files_added: usize,
+    #[pyo3(get)]
+    pub bytes_read: u64,
+    #[pyo3(get)]
+    pub bytes_written: u64,
+    #[pyo3(get)]
+    pub probe_ms: u64,
+    #[pyo3(get)]
+    pub rewrite_ms: u64,
+    #[pyo3(get)]
+    pub commit_ms: u64,
+    #[pyo3(get)]
+    pub maintenance_ms: u64,
+}
+
+#[pymethods]
+impl Scd2CloseMissingKeysStats {
+    fn __repr__(&self) -> String {
+        format!(
+            "Scd2CloseMissingKeysStats(version={}, committed={}, source_keys={}, rows_closed={}, \
+             files_added={}, files_removed={})",
+            self.version,
+            self.committed,
+            self.source_keys,
+            self.rows_closed,
+            self.files_added,
+            self.files_removed
+        )
+    }
+}
+
+impl From<deltalite_core::scd2::Scd2CloseMissingKeysStats> for Scd2CloseMissingKeysStats {
+    fn from(s: deltalite_core::scd2::Scd2CloseMissingKeysStats) -> Self {
+        Self {
+            version: s.version,
+            committed: s.committed,
+            source_keys: s.source_keys,
+            rows_closed: s.rows_closed,
+            rows_copied: s.rows_copied,
+            files_probed: s.files_probed,
+            files_removed: s.files_removed,
+            files_added: s.files_added,
+            bytes_read: s.bytes_read,
+            bytes_written: s.bytes_written,
+            probe_ms: s.probe_ms,
+            rewrite_ms: s.rewrite_ms,
+            commit_ms: s.commit_ms,
             maintenance_ms: s.maintenance_ms,
         }
     }
@@ -552,6 +656,7 @@ impl DeltaLiteTable {
         range_get_concurrency = None,
         read_ahead_row_groups = false,
         use_probe_cache = true,
+        order_column = None,
     ))]
     #[allow(clippy::too_many_arguments)]
     fn upsert(
@@ -581,7 +686,12 @@ impl DeltaLiteTable {
         range_get_concurrency: Option<usize>,
         read_ahead_row_groups: bool,
         use_probe_cache: bool,
+        order_column: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<UpsertStats> {
+        let order_columns = match order_column {
+            Some(c) => column_names(c, "order_column")?,
+            None => Vec::new(),
+        };
         // Import while holding the GIL (it reads a Python object), then release it for
         // all the I/O.
         let ingest_started = std::time::Instant::now();
@@ -619,6 +729,7 @@ impl DeltaLiteTable {
             // process-level memory bound holds regardless of thread count.
             limits: ProcessLimits::global().clone(),
             probe_cache: use_probe_cache.then(|| ProbeCache::global().clone()),
+            order_columns,
         };
         let multipart = MultipartConfig::resolve(
             multipart_threshold,
@@ -641,8 +752,8 @@ impl DeltaLiteTable {
         Ok(stats)
     }
 
-    /// Apply a batch of versions to an SCD2 history table in one data commit. See the
-    /// README's "History upsert" section for the rules, refusals and knobs.
+    /// Apply a batch of versions to an SCD2 table in one data commit. See the
+    /// README's "SCD2 upsert" section for the rules, refusals and knobs.
     /// `max_parallel_partitions` is accepted and has no effect.
     #[pyo3(signature = (
         data,
@@ -670,14 +781,17 @@ impl DeltaLiteTable {
         range_get_part_size = None,
         range_get_concurrency = None,
         read_ahead_row_groups = false,
+        late_rows = "drop",
+        dedupe_column = None,
+        skip_unchanged = None,
     ))]
     #[allow(clippy::too_many_arguments)]
-    fn history_upsert(
+    fn scd2_upsert(
         &mut self,
         py: Python<'_>,
         data: &Bound<'_, PyAny>,
         key_columns: Vec<String>,
-        order_column: String,
+        order_column: &Bound<'_, PyAny>,
         valid_from_column: String,
         valid_to_column: String,
         partition_column: String,
@@ -699,20 +813,28 @@ impl DeltaLiteTable {
         range_get_part_size: Option<usize>,
         range_get_concurrency: Option<usize>,
         read_ahead_row_groups: bool,
-    ) -> PyResult<HistoryUpsertStats> {
+        late_rows: &str,
+        dedupe_column: Option<String>,
+        skip_unchanged: Option<Vec<String>>,
+    ) -> PyResult<Scd2UpsertStats> {
         let _ = max_parallel_partitions;
+        let order_columns = column_names(order_column, "order_column")?;
+        let late_rows = late_rows.parse::<LateRows>().map_err(to_py_err)?;
         let ingest_started = std::time::Instant::now();
         let (schema, batches) = read_pyarrow(data)?;
         let ingest_ms = ingest_started.elapsed().as_millis() as u64;
 
-        let opts = HistoryUpsertOptions {
+        let opts = Scd2UpsertOptions {
             key_columns,
-            order_column,
+            order_columns,
             valid_from_column,
             valid_to_column,
             partition_column,
             current_partition,
             tie_break_column,
+            late_rows,
+            dedupe_column,
+            skip_unchanged,
             commit_metadata: commit_metadata.map(|m| {
                 m.into_iter()
                     .map(|(k, v)| (k, Value::String(v)))
@@ -738,11 +860,120 @@ impl DeltaLiteTable {
         );
         let handle = &mut self.handle;
         let stats = py
-            .detach(|| runtime().block_on(handle.history_upsert(batches, schema, opts, multipart)))
+            .detach(|| runtime().block_on(handle.scd2_upsert(batches, schema, opts, multipart)))
             .map_err(to_py_err)?;
-        let mut stats: HistoryUpsertStats = stats.into();
+        let mut stats: Scd2UpsertStats = stats.into();
         stats.ingest_ms = ingest_ms;
         Ok(stats)
+    }
+
+    #[pyo3(signature = (
+        source_keys,
+        key_columns,
+        valid_from_column,
+        valid_to_column,
+        partition_column,
+        current_partition,
+        close_at,
+        *,
+        bucket = None,
+        n_buckets = None,
+        commit_metadata = None,
+        max_parallel_files = 4,
+        max_buffered_bytes = 67108864,
+        max_fetch_bytes = 134217728,
+        probe_concurrency = 8,
+        read_batch_size = 8192,
+        target_file_size = None,
+        max_row_group_bytes = None,
+        max_source_bytes = None,
+        multipart_threshold = None,
+        multipart_part_size = None,
+        multipart_concurrency = None,
+        range_get_part_size = None,
+        range_get_concurrency = None,
+    ))]
+    #[allow(clippy::too_many_arguments)]
+    fn scd2_close_missing_keys(
+        &mut self,
+        py: Python<'_>,
+        source_keys: &Bound<'_, PyAny>,
+        key_columns: Vec<String>,
+        valid_from_column: String,
+        valid_to_column: String,
+        partition_column: String,
+        current_partition: String,
+        close_at: &Bound<'_, PyAny>,
+        bucket: Option<u32>,
+        n_buckets: Option<u32>,
+        commit_metadata: Option<HashMap<String, String>>,
+        max_parallel_files: usize,
+        max_buffered_bytes: usize,
+        max_fetch_bytes: usize,
+        probe_concurrency: usize,
+        read_batch_size: usize,
+        target_file_size: Option<usize>,
+        max_row_group_bytes: Option<usize>,
+        max_source_bytes: Option<usize>,
+        multipart_threshold: Option<usize>,
+        multipart_part_size: Option<usize>,
+        multipart_concurrency: Option<usize>,
+        range_get_part_size: Option<usize>,
+        range_get_concurrency: Option<usize>,
+    ) -> PyResult<Scd2CloseMissingKeysStats> {
+        let bucket = match (bucket, n_buckets) {
+            (None, None) => None,
+            (Some(bucket), Some(n_buckets)) => Some(KeyBucket { bucket, n_buckets }),
+            _ => {
+                return Err(DeltaLiteError::new_err(
+                    "bucket and n_buckets must be given together",
+                ))
+            }
+        };
+        let (_, batches) = read_pyarrow(source_keys)?;
+        let close_at = py
+            .import("pyarrow")?
+            .call_method1("array", (vec![close_at.clone()],))?;
+        let close_at = arrow_array::make_array(ArrayData::from_pyarrow_bound(&close_at)?);
+
+        let opts = Scd2UpsertOptions {
+            key_columns,
+            valid_from_column,
+            valid_to_column,
+            partition_column,
+            current_partition,
+            commit_metadata: commit_metadata.map(|m| {
+                m.into_iter()
+                    .map(|(k, v)| (k, Value::String(v)))
+                    .collect::<HashMap<String, Value>>()
+            }),
+            probe_concurrency,
+            max_parallel_files,
+            max_buffered_bytes,
+            max_fetch_bytes,
+            read_batch_size,
+            target_file_size,
+            max_row_group_bytes,
+            max_source_bytes,
+            limits: ProcessLimits::global().clone(),
+            ..Default::default()
+        };
+        let multipart = MultipartConfig::resolve(
+            multipart_threshold,
+            multipart_part_size,
+            multipart_concurrency,
+            range_get_part_size,
+            range_get_concurrency,
+        );
+        let handle = &mut self.handle;
+        let stats = py
+            .detach(|| {
+                runtime().block_on(
+                    handle.scd2_close_missing_keys(batches, close_at, bucket, opts, multipart),
+                )
+            })
+            .map_err(to_py_err)?;
+        Ok(stats.into())
     }
 
     /// A null-safe bucket id in `0..n` (`pyarrow.UInt32Array`) for every row of `data`,
@@ -1007,7 +1238,8 @@ fn deltalite(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(probe_cache_stats, m)?)?;
     m.add_function(wrap_pyfunction!(limits_snapshot, m)?)?;
     m.add_class::<UpsertStats>()?;
-    m.add_class::<HistoryUpsertStats>()?;
+    m.add_class::<Scd2UpsertStats>()?;
+    m.add_class::<Scd2CloseMissingKeysStats>()?;
     m.add("DeltaLiteError", m.py().get_type::<DeltaLiteError>())?;
     m.add(
         "DeltaLiteCommitConflictError",

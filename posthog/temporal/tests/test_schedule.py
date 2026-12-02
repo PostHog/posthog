@@ -13,7 +13,9 @@ from temporalio.service import RPCError, RPCStatusCode
 from posthog.temporal.ai_observability.evaluation_clustering.constants import SAMPLER_WINDOW_MINUTES
 from posthog.temporal.ai_observability.trace_clustering import constants as trace_clustering_constants
 from posthog.temporal.ai_observability.trace_summarization import constants as trace_summarization_constants
+from posthog.temporal.common.registration import TemporalRegistration
 from posthog.temporal.schedule import (
+    a_init_general_queue_schedules,
     cleanup_non_cloud_ai_observability_schedules,
     create_batch_trace_summarization_schedule,
     create_evaluation_sampler_schedule,
@@ -157,7 +159,6 @@ async def test_cleanup_non_cloud_ai_observability_schedules(cloud_deployment, de
             timedelta(minutes=trace_summarization_constants.DEFAULT_WINDOW_MINUTES),
         ),
         (create_evaluation_sampler_schedule, timedelta(minutes=SAMPLER_WINDOW_MINUTES)),
-        (create_replay_count_metrics_schedule, timedelta(hours=1)),
     ],
 )
 async def test_fixed_window_schedules_preserve_coverage(
@@ -173,3 +174,45 @@ async def test_fixed_window_schedules_preserve_coverage(
     interval = schedule.spec.intervals[0]
     assert interval.every + (schedule.spec.jitter or timedelta(0)) <= lookback
     assert (interval.offset or timedelta(0)) == timedelta(0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("schedule_exists", [False, True])
+async def test_replay_count_metrics_schedule_adds_jitter(schedule_exists: bool) -> None:
+    client = mock.MagicMock(spec=Client)
+    handle = client.get_schedule_handle.return_value
+    handle.describe = mock.AsyncMock(
+        side_effect=None if schedule_exists else RPCError("not found", RPCStatusCode.NOT_FOUND, b"")
+    )
+    handle.update = mock.AsyncMock()
+
+    await create_replay_count_metrics_schedule(client)
+
+    if schedule_exists:
+        schedule = (await handle.update.call_args.kwargs["updater"](mock.MagicMock())).schedule
+    else:
+        schedule = client.create_schedule.call_args.kwargs["schedule"]
+
+    assert schedule.spec.intervals[0].every == timedelta(hours=1)
+    assert schedule.spec.jitter == timedelta(minutes=5)
+
+
+@pytest.mark.asyncio
+async def test_declared_schedule_reconcilers_run_with_the_core_ones() -> None:
+    reconciled: list[str] = []
+
+    async def core_reconciler(client: Client) -> None:
+        reconciled.append("core")
+
+    async def declared_reconciler(client: Client) -> None:
+        reconciled.append("declared")
+
+    declared = TemporalRegistration(schedules=(declared_reconciler,))
+    with (
+        mock.patch("posthog.temporal.schedule.async_connect", mock.AsyncMock()),
+        mock.patch("posthog.temporal.schedule.schedules", [core_reconciler]),
+        mock.patch("posthog.temporal.schedule.combined_registration", return_value=declared),
+    ):
+        await a_init_general_queue_schedules()
+
+    assert sorted(reconciled) == ["core", "declared"]

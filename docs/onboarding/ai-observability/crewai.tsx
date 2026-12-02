@@ -21,7 +21,7 @@ export const getCrewAISteps = (ctx: OnboardingComponentsContext): StepDefinition
                     <CodeBlock
                         language="bash"
                         code={dedent`
-                            pip install "posthog<8"
+                            pip install posthog~=8.0
                         `}
                     />
                 </>
@@ -116,7 +116,7 @@ export const getCrewAISteps = (ctx: OnboardingComponentsContext): StepDefinition
                                 start = time.time()
                                 result = run_tool(query)
 
-                                posthog.capture(
+                                posthog.capture_ai(
                                     distinct_id="user_123",
                                     event="$ai_span",
                                     properties={

@@ -1,3 +1,4 @@
+import { setTimeout as sleep } from 'timers/promises'
 import { z } from 'zod'
 
 import { FixtureHogFlowBuilder } from '~/cdp/_tests/builders/hogflow.builder'
@@ -11,7 +12,7 @@ import { parseJSON } from '~/common/utils/json-parse'
 import { internalFetch } from '~/common/utils/request'
 
 import type { TrafficDefinition } from '../cards/definitions'
-import type { FollowUpAnswer, JournalEntry } from '../judge/judge'
+import type { FollowUpAnswer, IntakeAnswer, JournalEntry } from '../judge/judge'
 import { UNIT_EMAIL_DOMAIN, WEBHOOK_HOST } from '../provider-edge'
 import type { SesFeedback } from './ses-feedback'
 
@@ -19,19 +20,26 @@ const Shape = z.object({ ratePerSecond: z.number().positive(), parks: z.number()
 
 export type Unit = { unitId: string; teamId: number; flowId: string }
 
+export type Emit = (unit: Unit, event: string, properties: object) => Promise<IntakeAnswer>
+
+export type SendClock = { now(): number; wait(ms: number, signal: AbortSignal): Promise<void> }
+
 export type OfferContext = {
-    producer: Pick<KafkaProducerWrapper, 'produce'>
-    eventsTopic: string
-    cdpApi: { url: string; jwt: Pick<ScopedServiceJwt, 'mint'> }
-    sesFeedback: SesFeedback
+    emit: Emit
+    cdpApi?: { nextUrl: () => string; jwt: Pick<ScopedServiceJwt, 'mint'>; clock?: SendClock }
+    sesFeedback?: SesFeedback
 }
+
+export type UnitLoad = { claims: { hogflow: number; email: number }; newJobs: number }
 
 export type TrafficKind = Omit<TrafficDefinition, 'profile'> & {
     profile: typeof Shape
     intake: JournalEntry['kind']
     deliveries: string[]
+    needsLocal?: true
+    unitLoad?(parks: number): UnitLoad
     flow(teamId: number, emailIntegrationId: number, parks: number): Promise<HogFlow>
-    offer(unit: Unit, context: OfferContext): Promise<JournalEntry['answer']>
+    offer(unit: Unit, context: OfferContext, signal: AbortSignal): Promise<JournalEntry['answer']>
     followUp?: {
         flow(teamId: number, emailIntegrationId: number, parks: number): Promise<HogFlow>
         offer(unit: Unit, context: OfferContext, signal: AbortSignal): Promise<FollowUpAnswer>
@@ -40,8 +48,10 @@ export type TrafficKind = Omit<TrafficDefinition, 'profile'> & {
 
 export const SENDER = { email: 'flows@www.example.com', name: 'Scenario runner', domain: 'www.example.com' }
 
-const EMAIL_ACTION = 'email'
-const WEBHOOK_ACTION = 'webhook'
+export const WEBHOOK_TRIGGER_TEMPLATE = 'template-source-webhook'
+
+export const EMAIL_ACTION = 'email'
+export const WEBHOOK_ACTION = 'webhook'
 
 const unitAddress = (unit: Unit): string => `${unit.unitId}@${UNIT_EMAIL_DOMAIN}`
 
@@ -116,8 +126,14 @@ function parkedFlow(teamId: number, { name, trigger, actionId, step, parks }: Fl
         .build()
 }
 
+export const kafkaEmit =
+    (producer: Pick<KafkaProducerWrapper, 'produce'>, topic: string): Emit =>
+    (unit, event, properties) =>
+        produce(producer, topic, unit, event, properties)
+
 async function produce(
-    context: OfferContext,
+    producer: Pick<KafkaProducerWrapper, 'produce'>,
+    topic: string,
     unit: Unit,
     event: string,
     properties: object
@@ -128,8 +144,8 @@ async function produce(
         properties: JSON.stringify(properties),
     })
     try {
-        await context.producer.produce({
-            topic: context.eventsTopic,
+        await producer.produce({
+            topic,
             key: Buffer.from(incoming.distinct_id),
             value: Buffer.from(JSON.stringify(incoming)),
         })
@@ -137,6 +153,13 @@ async function produce(
     } catch (error) {
         return { accepted: false, transportError: String(error) }
     }
+}
+
+function localOnly<T>(part: T | undefined, name: string): T {
+    if (part === undefined) {
+        throw new Error(`this traffic kind needs the local ${name}, which only the local target offers`)
+    }
+    return part
 }
 
 function errorOf(body: string): string | undefined {
@@ -157,6 +180,7 @@ export const eventEmail: TrafficKind = {
     profile: Shape,
     intake: 'event',
     deliveries: [EMAIL_ACTION],
+    unitLoad: (parks) => ({ claims: { hogflow: 1 + parks, email: 1 }, newJobs: 1 }),
     flow: async (teamId, emailIntegrationId, parks) =>
         parkedFlow(teamId, {
             name: 'Scenario event email',
@@ -165,7 +189,7 @@ export const eventEmail: TrafficKind = {
             step: await emailStep(emailIntegrationId, 'event.properties.email'),
             parks,
         }),
-    offer: (unit, context) => produce(context, unit, EMAIL_EVENT, { email: unitAddress(unit) }),
+    offer: (unit, { emit }) => emit(unit, EMAIL_EVENT, { email: unitAddress(unit) }),
 }
 
 export const eventWebhook: TrafficKind = {
@@ -174,6 +198,7 @@ export const eventWebhook: TrafficKind = {
     profile: Shape,
     intake: 'event',
     deliveries: [WEBHOOK_ACTION],
+    unitLoad: (parks) => ({ claims: { hogflow: 1 + parks, email: 0 }, newJobs: 1 }),
     flow: async (teamId, _emailIntegrationId, parks) =>
         parkedFlow(teamId, {
             name: 'Scenario event webhook',
@@ -182,7 +207,7 @@ export const eventWebhook: TrafficKind = {
             step: await webhookStep(),
             parks,
         }),
-    offer: (unit, context) => produce(context, unit, WEBHOOK_EVENT, { unit_id: unit.unitId }),
+    offer: (unit, { emit }) => emit(unit, WEBHOOK_EVENT, { unit_id: unit.unitId }),
 }
 
 export const transactionalEmail: TrafficKind = {
@@ -191,6 +216,8 @@ export const transactionalEmail: TrafficKind = {
     profile: Shape,
     intake: 'transactional',
     deliveries: [EMAIL_ACTION],
+    needsLocal: true,
+    unitLoad: (parks) => ({ claims: { hogflow: 0, email: 1 + parks }, newJobs: 1 }),
     flow: async (teamId, emailIntegrationId, parks) =>
         parkedFlow(teamId, {
             name: 'Scenario transactional email',
@@ -199,7 +226,7 @@ export const transactionalEmail: TrafficKind = {
             step: await emailStep(emailIntegrationId, 'event.properties.to'),
             parks,
         }),
-    offer: (unit, { cdpApi }) => sendTransactional(unit, cdpApi),
+    offer: (unit, { cdpApi }, signal) => sendTransactional(unit, localOnly(cdpApi, 'CDP API'), signal),
 }
 
 const BOUNCE_EVENT = 'scenario_bounce'
@@ -210,6 +237,7 @@ export const bounceFollowup: TrafficKind = {
     profile: Shape,
     intake: 'event',
     deliveries: [EMAIL_ACTION],
+    needsLocal: true,
     flow: async (teamId, emailIntegrationId, parks) =>
         parkedFlow(teamId, {
             name: 'Scenario bounce email',
@@ -218,37 +246,166 @@ export const bounceFollowup: TrafficKind = {
             step: await emailStep(emailIntegrationId, 'event.properties.email'),
             parks,
         }),
-    offer: (unit, context) => produce(context, unit, BOUNCE_EVENT, { email: unitAddress(unit) }),
+    offer: (unit, { emit }) => emit(unit, BOUNCE_EVENT, { email: unitAddress(unit) }),
     followUp: {
         flow: transactionalEmail.flow,
         offer: async (unit, { sesFeedback, cdpApi }, signal) => {
-            const notSent = await sesFeedback.settled(unit.unitId, signal)
+            const notSent = await localOnly(sesFeedback, 'SES feedback').settled(unit.unitId, signal)
             signal.throwIfAborted()
-            return notSent === undefined ? sendTransactional(unit, cdpApi) : { notSent }
+            return notSent === undefined ? sendTransactional(unit, localOnly(cdpApi, 'CDP API'), signal) : { notSent }
         },
     },
 }
 
-async function sendTransactional(unit: Unit, cdpApi: OfferContext['cdpApi']): Promise<JournalEntry['answer']> {
+const SEND_RETRY = { backoffMs: 500, maxWaitMs: 5_000, deadlineMs: 60_000 }
+
+export const REAL_CLOCK: SendClock = {
+    now: () => performance.now(),
+    wait: async (ms, signal) => {
+        await sleep(ms, undefined, { signal })
+    },
+}
+
+const withRetries = (answer: IntakeAnswer, retries: number, attemptsMs: number[]): JournalEntry['answer'] => ({
+    ...answer,
+    ...(retries === 0 ? {} : { retries }),
+    ...(attemptsMs.length === 0 ? {} : { attemptsMs }),
+})
+
+function sendTransactional(
+    unit: Unit,
+    cdpApi: NonNullable<OfferContext['cdpApi']>,
+    signal: AbortSignal
+): Promise<JournalEntry['answer']> {
+    const request = { to: unitAddress(unit), distinct_id: unit.unitId, variables: {}, idempotency_key: unit.unitId }
+    return sendWithRetries(() => postTransactional(unit, cdpApi, request), cdpApi.clock ?? REAL_CLOCK, signal)
+}
+
+async function sendWithRetries(
+    post: () => Promise<IntakeAnswer>,
+    clock: SendClock,
+    signal: AbortSignal
+): Promise<JournalEntry['answer']> {
+    const { backoffMs, maxWaitMs, deadlineMs } = SEND_RETRY
+    const deadline = clock.now() + deadlineMs
+    const attemptsMs: number[] = []
+    for (let retry = 0; ; retry += 1) {
+        const postedAt = clock.now()
+        const answer = await post()
+        if (!('transportError' in answer)) {
+            attemptsMs.push(clock.now() - postedAt)
+        }
+        const waitMs = Math.min(backoffMs * 2 ** retry, maxWaitMs)
+        if (!('status' in answer) || answer.status < 500 || clock.now() + waitMs > deadline) {
+            return withRetries(answer, retry, attemptsMs)
+        }
+        await clock.wait(waitMs, signal)
+        signal.throwIfAborted()
+        if (clock.now() > deadline) {
+            return withRetries(answer, retry, attemptsMs)
+        }
+    }
+}
+
+function postTransactional(
+    unit: Unit,
+    cdpApi: NonNullable<OfferContext['cdpApi']>,
+    request: object
+): Promise<IntakeAnswer> {
+    return postToIntake(() => ({
+        url: `${cdpApi.nextUrl()}/api/projects/${unit.teamId}/hog_flows/${unit.flowId}/transactional_email`,
+        headers: { authorization: `Bearer ${cdpApi.jwt.mint({ team_id: unit.teamId, hog_flow_id: unit.flowId })}` },
+        body: request,
+    }))
+}
+
+type IntakeRequest = { url: string; headers: Record<string, string>; body: object }
+
+async function postToIntake(requestOf: () => IntakeRequest): Promise<IntakeAnswer> {
     try {
-        const response = await internalFetch(
-            `${cdpApi.url}/api/projects/${unit.teamId}/hog_flows/${unit.flowId}/transactional_email`,
-            {
-                method: 'POST',
-                headers: {
-                    'content-type': 'application/json',
-                    authorization: `Bearer ${cdpApi.jwt.mint({ team_id: unit.teamId, hog_flow_id: unit.flowId })}`,
-                },
-                body: JSON.stringify({ to: unitAddress(unit), distinct_id: unit.unitId, variables: {} }),
-            }
-        )
-        const body = await response.text()
+        const { url, headers, body } = requestOf()
+        const response = await internalFetch(url, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', ...headers },
+            body: JSON.stringify(body),
+        })
+        const text = await response.text()
         return response.status >= 200 && response.status < 300
             ? { accepted: true }
-            : { accepted: false, status: response.status, outcome: errorOf(body) }
+            : { accepted: false, status: response.status, outcome: errorOf(text) }
     } catch (error) {
         return { accepted: false, transportError: String(error) }
     }
 }
 
-export const TRAFFIC: TrafficKind[] = [eventEmail, eventWebhook, transactionalEmail, bounceFollowup]
+const WEBHOOK_TRIGGER_EVENT = 'scenario_webhook_trigger'
+
+const fromRequest = async (template: string): Promise<CyclotronInputType> => ({
+    value: template,
+    bytecode: await compileHog(`return f'${template}'`),
+})
+
+const webhookTrigger = async (): Promise<object> => ({
+    type: 'webhook',
+    template_id: WEBHOOK_TRIGGER_TEMPLATE,
+    inputs: {
+        event: await fromRequest(WEBHOOK_TRIGGER_EVENT),
+        distinct_id: await fromRequest('{request.body.unit_id}'),
+        properties: {
+            value: { unit_id: '{request.body.unit_id}' },
+            bytecode: { unit_id: await compileHog(`return f'{request.body.unit_id}'`) },
+        },
+        method: await fromRequest('POST'),
+    },
+})
+
+function postWebhookTrigger(unit: Unit, cdpApi: NonNullable<OfferContext['cdpApi']>): Promise<IntakeAnswer> {
+    return postToIntake(() => ({
+        url: `${cdpApi.nextUrl()}/public/webhooks/${unit.flowId}`,
+        headers: { 'idempotency-key': unit.unitId },
+        body: { unit_id: unit.unitId },
+    }))
+}
+
+export const workflowWebhook: TrafficKind = {
+    name: 'workflow_webhook',
+    params: z.object({}).strict(),
+    profile: Shape,
+    intake: 'webhook',
+    deliveries: [WEBHOOK_ACTION],
+    needsLocal: true,
+    unitLoad: (parks) => ({ claims: { hogflow: 1 + parks, email: 0 }, newJobs: 1 }),
+    flow: async (teamId, _emailIntegrationId, parks) =>
+        parkedFlow(teamId, {
+            name: 'Scenario workflow webhook',
+            trigger: await webhookTrigger(),
+            actionId: WEBHOOK_ACTION,
+            step: await webhookStep(),
+            parks,
+        }),
+    offer: (unit, { cdpApi }, signal) => {
+        const api = localOnly(cdpApi, 'CDP API')
+        return sendWithRetries(() => postWebhookTrigger(unit, api), api.clock ?? REAL_CLOCK, signal)
+    },
+}
+
+const CAPTURE_EVENT = 'scenario_offer'
+
+export const captureWebhook: TrafficKind = {
+    name: 'capture_webhook',
+    params: z.object({}).strict(),
+    profile: Shape,
+    intake: 'capture',
+    deliveries: [WEBHOOK_ACTION],
+    flow: () => Promise.reject(new Error('capture_webhook drives a workflow a person made once on the target')),
+    offer: (unit, { emit }) => emit(unit, CAPTURE_EVENT, { unit_id: unit.unitId }),
+}
+
+export const TRAFFIC: TrafficKind[] = [
+    eventEmail,
+    eventWebhook,
+    transactionalEmail,
+    bounceFollowup,
+    captureWebhook,
+    workflowWebhook,
+]

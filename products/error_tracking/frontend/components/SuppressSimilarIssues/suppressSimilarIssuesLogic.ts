@@ -10,11 +10,13 @@ import { pluralize } from 'lib/utils/strings'
 import { teamLogic } from 'scenes/teamLogic'
 import { urls } from 'scenes/urls'
 
+import type { ErrorTrackingIssueStatus } from '~/queries/schema/schema-general'
 import { EventsQuery, NodeKind, ProductKey } from '~/queries/schema/schema-general'
 import { PropertyGroupFilterValue } from '~/types'
 
 import { errorTrackingSuppressionRulesCreate } from '../../generated/api'
 import type { ErrorTrackingSuppressionRuleApi } from '../../generated/api.schemas'
+import type { ResolvedUntilEnumApi } from '../../generated/api.schemas'
 import { issueActionsLogic } from '../IssueActions/issueActionsLogic'
 import {
     ScopeImpact,
@@ -101,10 +103,12 @@ export interface suppressSimilarIssuesLogicActions {
     } // issueActionsLogic
     updateIssueStatus: (
         id: string,
-        status: import('~/queries/schema').ErrorTrackingIssueStatus
+        status: ErrorTrackingIssueStatus,
+        resolvedUntil?: ResolvedUntilEnumApi | undefined
     ) => {
         id: string
-        status: import('~/queries/schema').ErrorTrackingIssueStatus
+        resolvedUntil: ResolvedUntilEnumApi | undefined
+        status: ErrorTrackingIssueStatus
     } // issueActionsLogic
     closeSuggestion: () => {
         value: true

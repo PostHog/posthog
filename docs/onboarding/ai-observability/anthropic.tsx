@@ -31,14 +31,14 @@ export const getAnthropicSteps = (ctx: OnboardingComponentsContext): StepDefinit
                                 language: 'bash',
                                 file: 'Python',
                                 code: dedent`
-                                    pip install "posthog<8" anthropic
+                                    pip install posthog~=8.0 anthropic
                                 `,
                             },
                             {
                                 language: 'bash',
                                 file: 'Node',
                                 code: dedent`
-                                    npm install @posthog/ai@8 posthog-node@5 @anthropic-ai/sdk
+                                    npm install @posthog/ai@8 posthog-node@6 @anthropic-ai/sdk
                                 `,
                             },
                             GO_OTEL_TAB,
@@ -194,7 +194,7 @@ export const getAnthropicSteps = (ctx: OnboardingComponentsContext): StepDefinit
                                         start = time.time()
                                         result = run_tool(block.name, block.input)
 
-                                        posthog.capture(
+                                        posthog.capture_ai(
                                             distinct_id="user_123",
                                             event="$ai_span",
                                             properties={
@@ -219,7 +219,7 @@ export const getAnthropicSteps = (ctx: OnboardingComponentsContext): StepDefinit
                                       const start = Date.now()
                                       const result = await runTool(block.name, block.input)
 
-                                      posthog.capture({
+                                      posthog.captureAi({
                                         distinctId: 'user_123',
                                         event: '$ai_span',
                                         properties: {

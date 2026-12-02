@@ -1,5 +1,6 @@
 import re
 import errno
+import asyncio
 import contextlib
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -18,6 +19,7 @@ import psycopg
 import botocore.exceptions
 import deltalake.exceptions
 from parameterized import parameterized
+from s3fs import S3FileSystem
 
 from posthog.temporal.common.errors import NonReportableError
 
@@ -31,6 +33,7 @@ from products.warehouse_sources.backend.temporal.data_imports.util import (
     NonRetryableException,
     S3OperationError,
     _is_transient_s3_connection_error,
+    _list_query_folder_files,
     prepare_s3_files_for_querying,
     retry_internal_db_operation,
     with_internal_db_retries,
@@ -50,6 +53,11 @@ _THROTTLING_ERRORS = [
 
 _UTIL_MODULE = "products.warehouse_sources.backend.temporal.data_imports.util"
 
+# Captured before any test patches asyncio.sleep, so a test can force a real cooperative yield
+# between concurrent copies without waiting out a real exponential backoff if its own assertion
+# fails and the code under test retries.
+_REAL_ASYNCIO_SLEEP = asyncio.sleep
+
 
 def test_non_retryable_exception_is_non_reportable_error():
     # Every NonRetryableException raise site (handle_non_retryable_error, custom-source config
@@ -65,7 +73,7 @@ def _fake_s3(**kwargs):
         "invalidate_cache": lambda: None,
         "_ls": AsyncMock(return_value=[]),
         "_exists": AsyncMock(return_value=False),
-        "_find": AsyncMock(return_value={}),
+        "_lsdir": AsyncMock(return_value=[]),
         "_cp_file": AsyncMock(),
         "_copy_basic": AsyncMock(),
         "_copy": AsyncMock(),
@@ -270,9 +278,20 @@ class TestPrepareS3FilesForQuerying:
             # fail the whole sync on the first attempt instead of retrying, unlike the identical
             # ambiguity _purge_s3_prefix already retries.
             ("credential_resolution_race", PermissionError("Forbidden")),
+            # aiobotocore raises this directly from its own exhausted retries when the destination
+            # endpoint refuses the connection. It does not subclass OSError, so the copy loop must
+            # catch it by type to retry the (idempotent) copy batch instead of failing the sync.
+            (
+                "endpoint_connection_refused",
+                botocore.exceptions.EndpointConnectionError(endpoint_url="http://example-bucket:8333/job/my_table"),
+            ),
+            # A response body that breaks off mid-read raises this HTTPClientError subclass, also
+            # not an OSError. is_transient_object_store_error already treats every HTTPClientError
+            # as transient, so the copy loop must catch the type to reach that check.
+            ("response_streaming_error", botocore.exceptions.ResponseStreamingError(error=OSError("mid-read"))),
         ]
     )
-    async def test_retries_transient_s3_error_during_copy(self, name: str, transient_error: OSError):
+    async def test_retries_transient_s3_error_during_copy(self, name: str, transient_error: BaseException):
         # Regression for these surfacing straight through the activity instead of retrying the
         # (idempotent) copy batch.
         cp_file = AsyncMock(side_effect=[transient_error, None])
@@ -286,6 +305,97 @@ class TestPrepareS3FilesForQuerying:
                 folder_path="job",
                 table_name="my_table",
                 file_uris=["s3://bucket/job/my_table/part-0.parquet"],
+                delete_existing=False,
+            )
+
+        assert cp_file.await_count == 2
+
+    async def test_does_not_recopy_a_file_that_already_succeeded(self):
+        # A retry must copy only the files the failed attempt left uncopied, not the whole batch
+        # again, or a transient failure on one file re-copies every file the batch already finished.
+        calls: list[str] = []
+
+        async def _cp_file(source: str, destination: str) -> None:
+            calls.append(source)
+            if source.endswith("part-1.parquet") and calls.count(source) == 1:
+                raise botocore.exceptions.EndpointConnectionError(endpoint_url="http://example-bucket:8333")
+
+        s3 = _fake_s3(_cp_file=AsyncMock(side_effect=_cp_file))
+
+        with (
+            patch.object(util_module, "aget_s3_client", return_value=_FakeS3CM(s3)),
+            patch("asyncio.sleep", new_callable=AsyncMock),
+        ):
+            await prepare_s3_files_for_querying(
+                folder_path="job",
+                table_name="my_table",
+                file_uris=[
+                    "s3://bucket/job/my_table/part-0.parquet",
+                    "s3://bucket/job/my_table/part-1.parquet",
+                ],
+                delete_existing=False,
+            )
+
+        assert calls.count("s3://bucket/job/my_table/part-0.parquet") == 1
+        assert calls.count("s3://bucket/job/my_table/part-1.parquet") == 2
+
+    async def test_does_not_start_a_copy_once_another_copy_in_the_attempt_has_failed(self):
+        # A copy that has not yet started skips its own network call once another copy in the same
+        # attempt already failed, so a connection outage does not pay for every file's own
+        # botocore-level retry budget before the batch backs off.
+        calls: list[str] = []
+
+        async def _cp_file(source: str, destination: str) -> None:
+            calls.append(source)
+            raise botocore.exceptions.EndpointConnectionError(endpoint_url="http://example-bucket:8333")
+
+        s3 = _fake_s3(_cp_file=AsyncMock(side_effect=_cp_file))
+
+        with (
+            patch.object(util_module, "aget_s3_client", return_value=_FakeS3CM(s3)),
+            patch("asyncio.sleep", new_callable=AsyncMock),
+            pytest.raises(S3OperationError),
+        ):
+            await prepare_s3_files_for_querying(
+                folder_path="job",
+                table_name="my_table",
+                file_uris=[
+                    "s3://bucket/job/my_table/part-0.parquet",
+                    "s3://bucket/job/my_table/part-1.parquet",
+                ],
+                delete_existing=False,
+            )
+
+        assert "s3://bucket/job/my_table/part-1.parquet" not in calls
+        assert calls.count("s3://bucket/job/my_table/part-0.parquet") == util_module._COPY_FILES_MAX_ATTEMPTS
+
+    async def test_a_permission_denial_fails_immediately_despite_a_concurrent_transient_failure(self):
+        # A batch can mix error kinds across its files. A permission denial must still fail the
+        # sync on the first attempt, the same as it would alone, even when another file in that
+        # same attempt failed with a merely transient error.
+        async def _cp_file(source: str, destination: str) -> None:
+            # A real yield, so both copies start before either one fails: this needs both
+            # exceptions collected in the same attempt, not one short-circuited by the other.
+            await _REAL_ASYNCIO_SLEEP(0)
+            if source.endswith("part-0.parquet"):
+                raise botocore.exceptions.EndpointConnectionError(endpoint_url="http://example-bucket:8333")
+            raise PermissionError("Access Denied: s3://example-bucket/job/my_table/part-1.parquet")
+
+        cp_file = AsyncMock(side_effect=_cp_file)
+        s3 = _fake_s3(_cp_file=cp_file)
+
+        with (
+            patch.object(util_module, "aget_s3_client", return_value=_FakeS3CM(s3)),
+            patch("asyncio.sleep", new_callable=AsyncMock),
+            pytest.raises(S3OperationError),
+        ):
+            await prepare_s3_files_for_querying(
+                folder_path="job",
+                table_name="my_table",
+                file_uris=[
+                    "s3://bucket/job/my_table/part-0.parquet",
+                    "s3://bucket/job/my_table/part-1.parquet",
+                ],
                 delete_existing=False,
             )
 
@@ -510,12 +620,13 @@ def _rotation(
     return config
 
 
-def _find_returning(listings: dict[str, dict[str, dict]]) -> AsyncMock:
-    async def _find(path: str, prefix: str = "", detail: bool = True) -> dict[str, dict]:
+def _lsdir_returning(listings: dict[str, dict[str, dict]]) -> AsyncMock:
+    async def _lsdir(path: str, delimiter: str = "/", prefix: str = "") -> list[dict]:
         assert path == _JOB_URI
-        return listings.get(prefix.rstrip("/"), {})
+        assert delimiter == ""
+        return list(listings.get(prefix.rstrip("/"), {}).values())
 
-    return AsyncMock(side_effect=_find)
+    return AsyncMock(side_effect=_lsdir)
 
 
 async def _prepare_double_buffered(
@@ -537,6 +648,42 @@ async def _prepare_double_buffered(
             double_buffer=True,
             pointer_history=history,
         )
+
+
+class TestListQueryFolderFiles:
+    @parameterized.expand(
+        [
+            ("empty_slot", [], set()),
+            ("flat_table", ["a.parquet", "b.parquet"], {"a.parquet", "b.parquet"}),
+            (
+                "partitioned_table",
+                [f"_ph_partition_key={i}/part-0.parquet" for i in range(500)],
+                {f"_ph_partition_key={i}/part-0.parquet" for i in range(500)},
+            ),
+        ]
+    )
+    async def test_lists_the_slot_without_the_quadratic_find(self, _name, slot_files, expected):
+        bucket, _, job_key = _JOB_KEY.partition("/")
+        objects = [f"{job_key}/{_SLOT_A}/{name}" for name in slot_files]
+        objects += [f"{job_key}/{_SLOT_B}/other.parquet", f"{job_key}/{_SLOT_A}_old/other.parquet"]
+
+        async def list_objects(self, bucket_name, max_items=None, delimiter="/", prefix="", versions=False):
+            assert bucket_name == bucket
+            for key in objects:
+                if key.startswith(prefix):
+                    entry = {"Key": key, "Size": 1, "type": "file"}
+                    S3FileSystem._fill_info(entry, bucket_name)
+                    yield entry
+
+        s3 = S3FileSystem(anon=True, skip_instance_cache=True)
+        with (
+            patch.object(S3FileSystem, "_iterdir", list_objects),
+            patch.object(S3FileSystem, "_find", side_effect=AssertionError("_find is quadratic in the folders")),
+        ):
+            files = await _list_query_folder_files(s3, f"{_JOB_URI}/{_SLOT_A}")
+
+        assert set(files) == expected
+        assert all(uri == f"s3://{_JOB_KEY}/{_SLOT_A}/{name}" for name, uri in files.items())
 
 
 class TestDoubleBufferedQueryFolders:
@@ -571,7 +718,7 @@ class TestDoubleBufferedQueryFolders:
     async def test_fills_the_least_recently_used_empty_slot_in_full(
         self, _name: str, existing: str | None, history: QueryFolderPointerHistory | None, expected: str
     ):
-        s3 = _fake_s3(_find=_find_returning({}))
+        s3 = _fake_s3(_lsdir=_lsdir_returning({}))
 
         folder = await _prepare_double_buffered(s3, existing=existing, history=history, file_uris=_live("p0", "p1"))
 
@@ -585,7 +732,7 @@ class TestDoubleBufferedQueryFolders:
         # pays for the files that changed, not for every live file, and a file that stopped being live
         # leaves the slot before readers are pointed at it, or the glob returns its rows twice.
         s3 = _fake_s3(
-            _find=_find_returning(
+            _lsdir=_lsdir_returning(
                 {_SLOT_A: _standby_listing(_SLOT_A, "p1", "stale"), _SLOT_B: _standby_listing(_SLOT_B, "p1")}
             )
         )
@@ -610,7 +757,9 @@ class TestDoubleBufferedQueryFolders:
         # not when it became the pointer: a reader that started just before the flip may still be
         # globbing it for up to the buffer.
         s3 = _fake_s3(
-            _find=_find_returning({_SLOT_A: _standby_listing(_SLOT_A, "p1"), _SLOT_B: _standby_listing(_SLOT_B, "p1")})
+            _lsdir=_lsdir_returning(
+                {_SLOT_A: _standby_listing(_SLOT_A, "p1"), _SLOT_B: _standby_listing(_SLOT_B, "p1")}
+            )
         )
         a_stopped = datetime.now(UTC) - timedelta(seconds=seconds_since_a_stopped)
         history = _history(_SLOT_C, inactive={_SLOT_A: a_stopped, _SLOT_B: _MOMENTS_AGO})
@@ -621,17 +770,17 @@ class TestDoubleBufferedQueryFolders:
             assert _TIMESTAMPED_FOLDER.match(folder)
             assert self._copied(s3) == {f"{_JOB_URI}/{folder}/p1", f"{_JOB_URI}/{folder}/p2"}
             # Both slots are on record as read within the buffer, so a listing cannot make one usable.
-            s3._find.assert_not_awaited()
+            s3._lsdir.assert_not_awaited()
         else:
             assert folder == expected_slot
             assert self._copied(s3) == {f"{_JOB_URI}/{expected_slot}/p2"}
-            assert s3._find.await_count == 1
+            assert s3._lsdir.await_count == 1
 
     async def test_skips_a_recently_read_populated_slot_for_an_empty_one(self):
         # After an unrecorded pointer move the history restarts, so a populated slot with no record
         # is as suspect as one read moments ago. An empty slot has no prefix in S3 and nothing can be
         # reading it, so it is still usable even when it sorts behind the suspect one.
-        s3 = _fake_s3(_find=_find_returning({_SLOT_B: _standby_listing(_SLOT_B, "p1")}))
+        s3 = _fake_s3(_lsdir=_lsdir_returning({_SLOT_B: _standby_listing(_SLOT_B, "p1")}))
         history = _history(_SLOT_A, inactive={_SLOT_B: _MOMENTS_AGO}, history_since=_MOMENTS_AGO)
 
         folder = await _prepare_double_buffered(s3, existing=_SLOT_A, history=history, file_uris=_live("p1"))
@@ -644,7 +793,7 @@ class TestDoubleBufferedQueryFolders:
         # diff the fresh listing against the standby again, otherwise it copies the vanished file
         # forever or leaves the compacted file behind.
         cp_file = AsyncMock(side_effect=[FileNotFoundError("p2"), None])
-        s3 = _fake_s3(_cp_file=cp_file, _find=_find_returning({_SLOT_A: _standby_listing(_SLOT_A, "p1")}))
+        s3 = _fake_s3(_cp_file=cp_file, _lsdir=_lsdir_returning({_SLOT_A: _standby_listing(_SLOT_A, "p1")}))
         refresh = AsyncMock(return_value=_live("p1", "compacted"))
 
         with (
@@ -684,7 +833,7 @@ class TestDoubleBufferedQueryFolders:
         self, _name: str, existing: str | None, history: QueryFolderPointerHistory | None
     ):
         s3 = _fake_s3(
-            _find=_find_returning({slot: _standby_listing(slot, "p1") for slot in (_SLOT_A, _SLOT_B, _SLOT_C)})
+            _lsdir=_lsdir_returning({slot: _standby_listing(slot, "p1") for slot in (_SLOT_A, _SLOT_B, _SLOT_C)})
         )
 
         folder = await _prepare_double_buffered(s3, existing=existing, history=history, file_uris=_live("p1", "p2"))
@@ -700,7 +849,7 @@ class TestDoubleBufferedQueryFolders:
         stale = f"my_table__query_{_stale_epoch()}_0badf00d"
         s3 = _fake_s3(
             _ls=AsyncMock(return_value=_job_folder_listing(_SLOT_A, _SLOT_B, _SLOT_C, stale)),
-            _find=_find_returning({}),
+            _lsdir=_lsdir_returning({}),
         )
 
         folder = await _prepare_double_buffered(s3, existing=_SLOT_A, history=_history(_SLOT_A), file_uris=_live("p1"))
@@ -748,7 +897,7 @@ class TestDoubleBufferedQueryFolders:
         # it on each publish, and a table that fell back must not keep its full copy forever.
         history = QueryFolderPointerHistory.from_config(config, "my_table__query")
         existing = existing or (history.active if history is not None else None)
-        s3 = _fake_s3(_find=_find_returning({}))
+        s3 = _fake_s3(_lsdir=_lsdir_returning({}))
 
         folder = await _prepare_double_buffered(s3, existing=existing, history=history, file_uris=_live("p1"))
 
@@ -778,7 +927,7 @@ class TestDoubleBufferedQueryFolders:
         # file left in the standby is different: the caller flips readers to it next, so swallowing
         # the failure would publish duplicate rows. Raising keeps the pointer where it is.
         s3 = _fake_s3(
-            _find=_find_returning({_SLOT_A: _standby_listing(_SLOT_A, "p1", "stale")}),
+            _lsdir=_lsdir_returning({_SLOT_A: _standby_listing(_SLOT_A, "p1", "stale")}),
             _rm=AsyncMock(side_effect=PermissionError("Access Denied")),
         )
         history = _history(_SLOT_C, inactive={_SLOT_A: _LONG_AGO, _SLOT_B: _MOMENTS_AGO})

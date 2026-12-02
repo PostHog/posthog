@@ -1,5 +1,6 @@
 ---
 name: signals-scout-conversations
+disable-model-invocation: true
 scout-display-name: Conversations
 description: >
   Signals scout for PostHog Conversations (support inbox). Watches `$conversation_*` ticket-
@@ -13,6 +14,7 @@ allowed_tools:
   - emit_report
   - edit_report
 metadata:
+  audience: scout
   owner_team: signals
   scope: conversations
 scout-precheck-query: |

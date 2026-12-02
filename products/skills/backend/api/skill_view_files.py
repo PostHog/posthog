@@ -15,16 +15,16 @@ from rest_framework.response import Response
 from posthog.api.monitoring import monitor
 from posthog.models import User
 
-from products.ai_observability.backend.api.metrics import llma_track_latency
+from products.skills.backend.api.metrics import skills_track_latency
 
 from ..models.skills import LLMSkillFile
 from .archive_guards import SkillPublishRefused
 from .skill_analytics import file_extension, record_skill_event, skill_analytics_props
 from .skill_error_responses import skill_write_error_response
 from .skill_serializers import (
-    LLMSkillFetchQuerySerializer,
     LLMSkillFileCreateSerializer,
     LLMSkillFileDeleteQuerySerializer,
+    LLMSkillFileFetchQuerySerializer,
     LLMSkillFileRenameSerializer,
     LLMSkillFileSerializer,
     LLMSkillSerializer,
@@ -55,7 +55,7 @@ def _safe_file_path(file_path: str) -> str | None:
 
 class SkillFileActionsMixin(SkillAccessMixin):
     @extend_schema(
-        parameters=[LLMSkillFetchQuerySerializer],
+        parameters=[LLMSkillFileFetchQuerySerializer],
         responses={200: LLMSkillFileSerializer},
     )
     # NOTE: `required_scopes` is intentionally not set on @action here. delete_file is registered
@@ -68,10 +68,10 @@ class SkillFileActionsMixin(SkillAccessMixin):
         detail=False,
         url_path=r"name/(?P<skill_name>[^/]+)/files/(?P<file_path>.+)",
     )
-    @llma_track_latency("llma_skills_get_file")
+    @skills_track_latency("llma_skills_get_file")
     @monitor(feature=None, endpoint="llma_skills_get_file", method="GET")
     def get_file(self, request: Request, skill_name: str = "", file_path: str = "", **kwargs) -> Response:
-        version_params = self._validated_query(LLMSkillFetchQuerySerializer, request)
+        version_params = self._validated_query(LLMSkillFileFetchQuerySerializer, request)
         version = cast(int | None, version_params.get("version"))
         skill = self._load_skill_with_object_access(request, skill_name, version)
         if skill is None:
@@ -88,7 +88,11 @@ class SkillFileActionsMixin(SkillAccessMixin):
                 status=status.HTTP_404_NOT_FOUND,
             )
 
-        return Response(LLMSkillFileSerializer(skill_file).data)
+        context = {
+            "content_offset": version_params.get("content_offset"),
+            "content_length": version_params.get("content_length"),
+        }
+        return Response(LLMSkillFileSerializer(skill_file, context=context).data)
 
     @extend_schema(request=LLMSkillFileCreateSerializer, responses={201: LLMSkillSerializer})
     @action(
@@ -97,7 +101,7 @@ class SkillFileActionsMixin(SkillAccessMixin):
         url_path=r"name/(?P<skill_name>[^/]+)/files",
         required_scopes=["llm_skill:write"],
     )
-    @llma_track_latency("llma_skills_create_file")
+    @skills_track_latency("llma_skills_create_file")
     @monitor(feature=None, endpoint="llma_skills_create_file", method="POST")
     def create_file(self, request: Request, skill_name: str = "", **kwargs) -> Response:
         guard_error = self._guard_write(request, skill_name)
@@ -156,7 +160,7 @@ class SkillFileActionsMixin(SkillAccessMixin):
 
     @extend_schema(parameters=[LLMSkillFileDeleteQuerySerializer], responses={200: LLMSkillSerializer})
     @get_file.mapping.delete
-    @llma_track_latency("llma_skills_delete_file")
+    @skills_track_latency("llma_skills_delete_file")
     @monitor(feature=None, endpoint="llma_skills_delete_file", method="DELETE")
     def delete_file(self, request: Request, skill_name: str = "", file_path: str = "", **kwargs) -> Response:
         guard_error = self._guard_write(request, skill_name)
@@ -219,7 +223,7 @@ class SkillFileActionsMixin(SkillAccessMixin):
         url_path=r"name/(?P<skill_name>[^/]+)/files-rename",
         required_scopes=["llm_skill:write"],
     )
-    @llma_track_latency("llma_skills_rename_file")
+    @skills_track_latency("llma_skills_rename_file")
     @monitor(feature=None, endpoint="llma_skills_rename_file", method="POST")
     def rename_file(self, request: Request, skill_name: str = "", **kwargs) -> Response:
         guard_error = self._guard_write(request, skill_name)

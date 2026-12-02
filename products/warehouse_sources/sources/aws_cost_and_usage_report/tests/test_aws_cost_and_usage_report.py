@@ -2,7 +2,7 @@ import io
 import gzip
 import datetime as dt
 from collections.abc import Callable, Mapping, Sequence
-from typing import Any, Literal
+from typing import Any
 from urllib.parse import unquote
 
 import pytest
@@ -16,9 +16,11 @@ from products.warehouse_sources.sources.aws_cost_and_usage_report.aws_cost_and_u
     VALIDATION_ERROR_MESSAGES,
     WRONG_REGION_MESSAGE,
     CostAndUsageReportResumeConfig,
-    validate_credentials,
 )
-from products.warehouse_sources.sources.aws_cost_and_usage_report.source import AwsCostAndUsageReportSource
+from products.warehouse_sources.sources.aws_cost_and_usage_report.source import (
+    MISSING_EXPORT_NAME_MESSAGES,
+    AwsCostAndUsageReportSource,
+)
 from products.warehouse_sources.sources.sdk.testing import (
     RecordedRequest,
     ScriptedResponse,
@@ -46,7 +48,7 @@ def config(**overrides: Any) -> AwsCostAndUsageReportSourceConfig:
         "first_billing_period": "2024-03",
     }
     values.update(overrides)
-    return AwsCostAndUsageReportSourceConfig(**values)
+    return AwsCostAndUsageReportSourceConfig.from_dict(values)
 
 
 def listing(
@@ -76,12 +78,7 @@ def s3_error(code: str, status: int, headers: Mapping[str, str] | None = None) -
     )
 
 
-ParquetCompression = Literal["gzip", "bz2", "brotli", "lz4", "zstd", "snappy", "none"]
-
-
-def parquet_file(
-    rows: list[dict[str, Any]], compression: ParquetCompression | dict[str, ParquetCompression] = "snappy"
-) -> ScriptedResponse:
+def parquet_file(rows: list[dict[str, Any]]) -> ScriptedResponse:
     table = pa.table(
         {
             "identity_line_item_id": [row["id"] for row in rows],
@@ -90,7 +87,13 @@ def parquet_file(
         }
     )
     buffer = io.BytesIO()
-    pq.write_table(table, buffer, compression=compression)
+    pq.write_table(table, buffer)
+    return ScriptedResponse(body=buffer.getvalue(), headers={"Content-Type": "application/octet-stream"})
+
+
+def parquet_columns(columns: Mapping[str, pa.Array | list[Any]]) -> ScriptedResponse:
+    buffer = io.BytesIO()
+    pq.write_table(pa.table(dict(columns)), buffer)
     return ScriptedResponse(body=buffer.getvalue(), headers={"Content-Type": "application/octet-stream"})
 
 
@@ -317,29 +320,6 @@ class TestSync:
         assert download.headers["if-unmodified-since"] == manifest_written
         assert str(result.raised).startswith("AWS Cost and Usage Report request failed: DeliveryInProgress")
 
-    def test_a_parquet_file_with_a_brotli_column_stops_the_run_before_any_row_is_yielded(self) -> None:
-        key = f"{BASE}/data/BILLING_PERIOD=2024-03/my-export-00001.snappy.parquet"
-        result = SourceDriver(AwsCostAndUsageReportSource(), config()).run(
-            "cost_and_usage",
-            s3(
-                {f"{BASE}/data/": [listing(prefixes=[f"{BASE}/data/BILLING_PERIOD=2024-03/"])]},
-                {
-                    f"{BASE}/metadata/BILLING_PERIOD=2024-03/my-export-Manifest.json": ScriptedResponse(
-                        json={"dataFiles": [key]}
-                    ),
-                    key: parquet_file(
-                        [{"id": "x", "cost": 1.0, "tags": None}], compression={"line_item_unblended_cost": "brotli"}
-                    ),
-                },
-            ),
-        )
-
-        assert str(result.raised).startswith("AWS Cost and Usage Report request failed: UnsupportedCompression")
-        assert table_rows(result.items) == []
-        assert any(
-            str(result.raised).startswith(prefix) for prefix in AwsCostAndUsageReportSource().get_non_retryable_errors()
-        )
-
     def test_a_run_mixing_parquet_and_csv_periods_yields_arrow_tables_only(self) -> None:
         march = f"{BASE}/data/BILLING_PERIOD=2024-03/my-export-00001.csv.gz"
         april = f"{BASE}/data/BILLING_PERIOD=2024-04/my-export-00001.snappy.parquet"
@@ -406,16 +386,7 @@ class TestSync:
 
 
 def probe(c: AwsCostAndUsageReportSourceConfig) -> tuple[bool, str | None]:
-    return validate_credentials(
-        c.aws_access_key_id,
-        c.aws_secret_access_key,
-        c.aws_session_token,
-        c.aws_region,
-        c.bucket,
-        c.prefix,
-        c.export_name,
-        c.first_billing_period,
-    )
+    return AwsCostAndUsageReportSource().validate_credentials(c, team_id=1)
 
 
 class TestDeliveries:
@@ -503,7 +474,7 @@ class TestValidateCredentials:
     @pytest.mark.parametrize(
         ("overrides", "expected"),
         [
-            ({"aws_secret_access_key": ""}, "AWS access key ID and secret access key are required"),
+            ({"aws_secret_access_key": ""}, "Enter both an AWS access key ID and a secret access key."),
             ({"aws_region": "Frankfurt"}, "Enter an AWS region code, for example us-east-1."),
             ({"bucket": "s3://billing-exports/cur"}, "Enter the bucket name only, without s3:// or a path."),
             ({"export_name": " / "}, "Enter the name of the data export."),
@@ -555,3 +526,148 @@ class TestValidateCredentials:
 
         request = network.requests_log[0]
         assert (request.origin, request.path) == (origin, path)
+
+
+CARBON = "cur/my-carbon"
+RECOMMENDATIONS = "cur/my-recommendations"
+
+
+class TestOtherExportTables:
+    @pytest.mark.parametrize("new_model_complete", [True, False])
+    def test_carbon_emissions_read_each_month_once_from_its_newest_complete_model(
+        self, new_model_complete: bool
+    ) -> None:
+        data = f"{CARBON}/data/"
+        old, new = f"{data}model_version=v2.0.0/", f"{data}model_version=v10.0.0/"
+
+        def month(directory: str, account: str) -> tuple[str, ScriptedResponse, str, ScriptedResponse]:
+            key = f"{CARBON}/data/{directory}/my-carbon-00001.snappy.parquet"
+            return (
+                f"{CARBON}/metadata/{directory}/my-carbon-Manifest.json",
+                ScriptedResponse(json={"dataFiles": [f"s3://{BUCKET}/{key}"]}),
+                key,
+                parquet_columns({"usage_account_id": [account], "total_mbm_emissions_value": [0.5]}),
+            )
+
+        objects: dict[str, ScriptedResponse] = {}
+        for directory, account in [
+            # January predates the first billing period, which limits only the cost and usage table.
+            ("model_version=v2.0.0/usage_period=2024-01", "january"),
+            ("model_version=v2.0.0/usage_period=2024-04", "april-old-model"),
+            ("model_version=v10.0.0/usage_period=2024-04", "april-new-model"),
+        ]:
+            manifest_key, manifest, key, body = month(directory, account)
+            if new_model_complete or account != "april-new-model":
+                objects[manifest_key] = manifest
+            objects[key] = body
+
+        result = SourceDriver(AwsCostAndUsageReportSource(), config(carbon_emissions_export_name="my-carbon")).run(
+            "carbon_emissions",
+            s3(
+                {
+                    data: [listing(prefixes=[old, new])],
+                    old: [listing(prefixes=[f"{old}usage_period=2024-01/", f"{old}usage_period=2024-04/"])],
+                    new: [listing(prefixes=[f"{new}usage_period=2024-04/"])],
+                },
+                objects,
+            ),
+        )
+
+        assert result.raised is None
+        assert table_rows(result.items) == [
+            {
+                "usage_account_id": "january",
+                "total_mbm_emissions_value": 0.5,
+                "usage_period": dt.datetime(2024, 1, 1, tzinfo=dt.UTC),
+            },
+            {
+                "usage_account_id": "april-new-model" if new_model_complete else "april-old-model",
+                "total_mbm_emissions_value": 0.5,
+                "usage_period": APRIL,
+            },
+        ]
+
+    @pytest.mark.parametrize(
+        ("manifest_dates", "resume_date", "expected", "raised", "keep_resume_state"),
+        [
+            # The newest snapshot has no manifest yet, so the one before it is the latest finished one.
+            (["2025-01-30"], None, ["2025-01-30"], None, False),
+            (["2025-01-30", "2025-01-31"], None, ["2025-01-31"], None, False),
+            # A resumed run finishes the snapshot it started, so its rows never mix two days.
+            (["2025-01-30", "2025-01-31"], "2025-01-30", ["2025-01-30"], None, False),
+            (["2025-01-31"], "2025-01-30", [], "DeliveryInProgress", True),
+            (["2025-01-30", "2025-01-31"], "2025-01-29", [], "DeliveryInProgress", False),
+        ],
+    )
+    def test_cost_optimization_recommendations_read_one_finished_daily_snapshot(
+        self,
+        manifest_dates: list[str],
+        resume_date: str | None,
+        expected: list[str],
+        raised: str | None,
+        keep_resume_state: bool,
+    ) -> None:
+        data = f"{RECOMMENDATIONS}/data/"
+        objects: dict[str, ScriptedResponse] = {}
+        for day in manifest_dates:
+            key = f"{data}date={day}/{day}T10:00:00Z-execution-id/my-recommendations-00001.snappy.parquet"
+            objects[f"{RECOMMENDATIONS}/metadata/date={day}/Manifest.json"] = ScriptedResponse(
+                json={"dataFiles": [key]}, headers={"Last-Modified": "Fri, 31 Jan 2025 10:00:00 GMT"}
+            )
+            objects[key] = parquet_columns(
+                {
+                    "recommendation_id": [day],
+                    "tags": pa.array([[("team", "web")]], type=pa.map_(pa.string(), pa.string())),
+                }
+            )
+        resume_state = (
+            CostAndUsageReportResumeConfig(
+                billing_period=resume_date,
+                manifest_last_modified="Fri, 31 Jan 2025 10:00:00 GMT",
+                file_index=0,
+                batch_index=0,
+            )
+            if resume_date
+            else None
+        )
+
+        result = SourceDriver(
+            AwsCostAndUsageReportSource(), config(cost_optimization_recommendations_export_name="my-recommendations")
+        ).run(
+            "cost_optimization_recommendations",
+            s3({data: [listing(prefixes=[f"{data}date=2025-01-30/", f"{data}date=2025-01-31/"])]}, objects),
+            resume_state=resume_state,
+        )
+
+        assert [
+            (row["recommendation_id"], row["export_date"].date().isoformat(), row["tags"])
+            for row in table_rows(result.items)
+        ] == [(day, day, '{"team":"web"}') for day in expected]
+        if raised is None:
+            assert result.raised is None
+        else:
+            assert raised in str(result.raised)
+        assert result.final_state == (resume_state if keep_resume_state else None)
+
+    @pytest.mark.parametrize("schema_name", ["carbon_emissions", "cost_optimization_recommendations"])
+    def test_a_table_without_its_export_name_is_reported_before_any_request(self, schema_name: str) -> None:
+        source = AwsCostAndUsageReportSource()
+        result = SourceDriver(source, config()).run(schema_name, s3({}, {}))
+
+        assert "NoExportName" in str(result.raised)
+        assert result.requests == []
+        assert source.get_endpoint_permissions(config(), team_id=1, endpoints=["cost_and_usage", schema_name]) == {
+            "cost_and_usage": None,
+            schema_name: MISSING_EXPORT_NAME_MESSAGES[schema_name],
+        }
+        with scripted_network([]) as network:
+            assert source.validate_credentials(config(), team_id=1, schema_name=schema_name) == (
+                False,
+                MISSING_EXPORT_NAME_MESSAGES[schema_name],
+            )
+        assert network.requests == 0
+
+        named = config(first_billing_period="2024-13", **{f"{schema_name}_export_name": "other-export"})
+        with scripted_network([listing(prefixes=["x/"])]) as network:
+            assert source.validate_credentials(named, team_id=1, schema_name=schema_name) == (True, None)
+        assert network.requests_log[0].param("prefix") == "cur/other-export/data/"

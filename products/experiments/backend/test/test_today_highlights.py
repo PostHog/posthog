@@ -14,7 +14,7 @@ from products.experiments.backend.facade.contracts import (
     StoredPrimaryResult,
 )
 from products.experiments.backend.facade.today_highlights import HIGHLIGHT_SOURCES
-from products.today.backend.facade.contracts import HighlightExperimentResult, HighlightFindings
+from products.highlights.backend.facade.contracts import HighlightExperimentResult, HighlightFindings
 from products.today.backend.facade.testing import highlight_context
 
 MONDAY = date(2026, 10, 12)
@@ -126,9 +126,10 @@ class TestExperiments(BaseTest):
 
     def test_the_number_skips_ignored_experiments_and_results_without_a_change(self) -> None:
         results = MagicMock(
-            side_effect=lambda *, team_id, experiment_id: {12: stored(arm("test", None)), 13: stored(arm("test", 0.1))}[
-                experiment_id
-            ]
+            side_effect=lambda *, team_id, experiment_id, user_id: {
+                12: stored(arm("test", None)),
+                13: stored(arm("test", 0.1)),
+            }[experiment_id]
         )
 
         found = self._find(

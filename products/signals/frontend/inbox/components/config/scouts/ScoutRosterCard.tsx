@@ -6,6 +6,7 @@ import { Link } from '@posthog/lemon-ui'
 import { FlaggedFeature } from 'lib/components/FlaggedFeature'
 import { FEATURE_FLAGS } from 'lib/constants'
 import { cn } from 'lib/utils/css-classes'
+import { pluralize } from 'lib/utils/strings'
 import { teamLogic } from 'scenes/teamLogic'
 import { urls } from 'scenes/urls'
 
@@ -18,6 +19,7 @@ import { ScoutDeprecationBadge, ScoutExemptionBadge, ScoutLifecycleBadge } from 
 import { ScoutCadenceLabel } from './ScoutCadenceLabel'
 import { ScoutEnabledSwitch } from './ScoutConfigControls'
 import { ScoutNextRunLabel } from './ScoutNextRunLabel'
+import { ScoutReportActionsTag } from './ScoutReportActionsTag'
 import { ScoutRosterRunBoxes } from './ScoutRosterRunBoxes'
 import { ScoutStatusDot } from './ScoutStatusDot'
 import { ScoutToolsTag } from './ScoutToolsTag'
@@ -50,6 +52,8 @@ export const ScoutRosterCard = memo(function ScoutRosterCard({ row }: { row: Sco
     const now = new Date()
     const rollup = rollups.get(config.skill_name)
     const runs = rollup?.runs ?? []
+    // Over the same recent runs as the strip, so the count and the boxes describe one window.
+    const sentMessageCount = rollup?.sentMessageCount ?? 0
     const subtitle = scoutSubtitle(config, rollup, now)
     // Only enabled scouts have a next run; a paused one would otherwise carry an empty dash.
     const hasNextRun = nextRunAt(config, currentTeam?.timezone ?? 'UTC', now) !== null
@@ -70,6 +74,7 @@ export const ScoutRosterCard = memo(function ScoutRosterCard({ row }: { row: Sco
                             {scoutDisplayName(config)}
                         </span>
                         <ScoutWriteAccessTag writeScopes={config.write_scopes} emit={config.emit} />
+                        <ScoutReportActionsTag reportActions={config.report_actions} emit={config.emit} />
                         <ScoutToolsTag allowedTools={config.allowed_mcp_tools} />
                         <ScoutExemptionBadge config={config} group={group} />
                         <ScoutLifecycleBadge config={config} />
@@ -92,6 +97,12 @@ export const ScoutRosterCard = memo(function ScoutRosterCard({ row }: { row: Sco
                                 <span className="tabular-nums">
                                     Next run <ScoutNextRunLabel config={config} />
                                 </span>
+                            </>
+                        )}
+                        {sentMessageCount > 0 && (
+                            <>
+                                <MetaSeparator />
+                                <span className="tabular-nums">{pluralize(sentMessageCount, 'message')} sent</span>
                             </>
                         )}
                     </div>

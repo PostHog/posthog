@@ -2,7 +2,7 @@
 
 The goal step asks "what should the scanner find out?" and this turns the answer into a ready-to-review
 scanner draft: the scanner type, a name, a description, the type-specific config (prompt, tag vocabulary,
-score scale, or summary length), the session targeting, and the sampling dials solved from the budget.
+score scale, or summary length), the session targeting, and the sampling rate solved from the budget.
 The draft is grounded in the team's real pages, events, and saved entities, the
 scanners the caller already has (so a goal can say "like the checkout scanner but for onboarding"), and the
 company's business context (Max's core memory), so the prompt talks about THEIR product. It then lands in
@@ -28,7 +28,7 @@ from django.db import connections
 from django.db.models import Q
 
 import structlog
-from google.genai.types import FinishReason, GenerateContentConfig, GenerateContentResponse, ThinkingConfig
+from google.genai.types import GenerateContentResponse, ThinkingConfig
 from pydantic import BaseModel, Field
 
 from posthog.schema import RecordingsQuery
@@ -45,20 +45,29 @@ from posthog.hogql_queries.utils.parallel import run_in_parallel_threads
 from posthog.llm.semantic_enrichment import get_team_business_context
 from posthog.models.team import Team
 from posthog.models.user import User
-from posthog.scopes import APIScopeObject
+from posthog.scopes.catalog import APIScopeObject
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
 from products.event_definitions.backend.models import EventDefinition
 from products.experiments.backend.facade.replay import targetable_experiments
 from products.replay_vision.backend.billing import observation_credits_for_model
-from products.replay_vision.backend.gemini_client import gemini_text_models
+from products.replay_vision.backend.core.scanners.stored_config import (
+    ClassifierConfig,
+    parse_experiment_config,
+    parse_scanner_config,
+)
+from products.replay_vision.backend.gemini_client import (
+    REASONING_TEXT_MODEL,
+    StructuredOutputError,
+    gemini_text_models,
+    json_output_config,
+    parse_json_output,
+)
 from products.replay_vision.backend.models.replay_scanner import (
     ReplayScanner,
-    SamplingMode,
     ScannerModel,
     ScannerType,
     apply_experiment_targeting,
-    config_experiment_scope,
 )
 from products.replay_vision.backend.queries.action_volume import recent_action_sessions
 from products.replay_vision.backend.queries.event_volume import recent_event_sessions
@@ -80,7 +89,7 @@ from ee.hogai.utils.untrusted import as_untrusted_data
 logger = structlog.get_logger(__name__)
 
 # Interactive request path, but drafting a whole scanner well needs more model than the tag helper.
-_DRAFT_MODEL = "gemini-3.8-flash"
+_DRAFT_MODEL = REASONING_TEXT_MODEL
 _MODEL_CALL_TIMEOUT_MS = 90_000
 # A slower failure already cost most of a draft's wait, so a retry would double it.
 _MAX_RETRYABLE_FAILURE_S = 10
@@ -289,10 +298,8 @@ class ScannerDraft:
     scanner_config: dict[str, Any]
     rationale: str
     query: dict[str, Any] | None
-    # The quality pre-filter the model chose for the goal, the random rate solved from the stated
-    # budget, and the resulting monthly projection. None when the costing estimate failed, so the
-    # wizard keeps its defaults.
-    sampling_mode: str | None = None
+    # The random rate solved from the stated budget and the resulting monthly projection; None when
+    # the costing estimate failed, so the wizard keeps its defaults.
     sampling_rate: float | None = None
     estimated_monthly_observations: int | None = None
     # The observation model the draft chose, and the monthly credit cap set to the stated budget so a
@@ -389,13 +396,13 @@ def _existing_scanners(team: Team, user_access_control: UserAccessControl) -> li
         qs = user_access_control.filter_queryset_by_access_level(qs)
         rows = qs.order_by("-created_at").values_list("name", "scanner_type", "description", "scanner_config")
         for name, scanner_type, description, config in rows[:_MAX_EXISTING_SCANNERS]:
-            prompt = str(config.get("prompt", "")) if isinstance(config, dict) else ""
-            gist = (description or prompt).strip()[:_SCANNER_GIST_CHARS]
+            stored = parse_scanner_config(scanner_type, config)
+            gist = (description or stored.prompt).strip()[:_SCANNER_GIST_CHARS]
             tags: tuple[str, ...] = ()
-            if scanner_type == ScannerType.CLASSIFIER and isinstance(config, dict):
+            if isinstance(stored, ClassifierConfig):
                 # Sibling vocabularies keep a drafted classifier's tags stylistically consistent
                 # and let the model avoid re-covering a dimension that's already scanned.
-                tags = tuple(str(t) for t in config.get("tags", []))[:_MAX_DRAFT_TAGS]
+                tags = stored.tags[:_MAX_DRAFT_TAGS]
             out.append(_ExistingScanner(name=name, scanner_type=scanner_type, gist=gist, tags=tags))
     except Exception:
         logger.warning("replay_vision.scanner_draft.existing_scanners_failed", team_id=team.id, exc_info=True)
@@ -617,10 +624,6 @@ class _LlmDraft(BaseModel):
         "rather than surveys in general. Only use a property and value the briefing showed; anything else is "
         "dropped. Leave empty when the event alone is what the goal means.",
     )
-    sampling_mode: Literal["comprehensive", "balanced", "focused"] = Field(
-        default="comprehensive",
-        description="Which sessions deserve the budget when it cannot cover everything; see the drafting rules.",
-    )
     model: Literal["gemini-3.5-flash-lite", "gemini-3-flash-preview", "gemini-3.8-flash"] = Field(
         default="gemini-3-flash-preview",
         description="The model that watches each recording. Pick by how much judgment the goal needs: "
@@ -755,15 +758,6 @@ Pick the single type that best fits the goal, then draft the scanner:
   audience, so use one when the goal is about WHO the user is ('what do power users struggle with')
   rather than what they did. Copy the name exactly; anything not in the list is discarded. Usually
   one cohort; it ANDs with every other filter.
-- sampling_mode: who deserves the budget when it cannot cover every matching session. Each session
-  carries a score of how eventful it looks; the mode drops the lowest-scoring sessions before random
-  sampling. Choose by what the goal hunts:
-  - comprehensive: no filter. The default, and REQUIRED when the goal is about ordinary, quiet, or
-    unremarkable behavior: giving up, drifting away, missing a feature, not converting. Those sessions
-    look boring, and a tighter mode would silently discard the scanner's own answers.
-  - balanced: drops only the least eventful sessions. For general questions tilted toward engaged usage.
-  - focused: keeps only clearly eventful sessions. Only when the goal explicitly hunts intense moments:
-    rage, frustration, heavy usage, power users.
 - model: which model watches each recording, chosen by how much judgment the goal needs, NOT by budget
   (the budget is spent by watching fewer recordings, never by dropping to a weaker model):
   - gemini-3.5-flash-lite (cheapest): a simple, unambiguous yes/no monitor where the answer is obvious
@@ -1306,7 +1300,6 @@ def _draft_query(
 
 @dataclass(frozen=True, kw_only=True)
 class _BudgetSolution:
-    sampling_mode: str
     sampling_rate: float
     estimated_monthly_observations: int
 
@@ -1323,20 +1316,15 @@ def _solve_budget(
     query: dict[str, Any] | None,
     monthly_credit_budget: int,
     credits_per_observation: int,
-    model_mode: str,
     experiment_targeting: dict[str, Any] | None = None,
 ) -> _BudgetSolution:
-    """Set the two dials from the stated credit budget.
+    """Solve the random sampling rate from the stated credit budget.
 
     The budget is credits, so the number of recordings it buys depends on the chosen model's price:
     a pricier model buys fewer recordings. Convert to an observation budget first, then solve.
 
-    Budget covers everything: watch everything. No quality filter, no sampling — a filter would only
-    hide sessions the budget could have paid for.
-
-    Budget below the matched volume: keep the model's quality mode (it read the goal; a formula
-    cannot tell "find where people give up" from "find the most frustrated users"), then solve the
-    random rate so the projection lands on the budget.
+    Budget covers everything: watch everything. Budget below the matched volume: solve the random
+    rate so the projection lands on the budget.
 
     Raises on estimate failure; the caller degrades to an uncosted draft.
     """
@@ -1348,38 +1336,15 @@ def _solve_budget(
     recordings_query = apply_experiment_targeting(
         RecordingsQuery.model_validate(query or {"kind": "RecordingsQuery"}), experiment_targeting
     )
-    comprehensive = estimate_scanner_session_volume(
+    estimate = estimate_scanner_session_volume(
         team=team,
         query=recordings_query,
         user=user,
-        sampling_mode=SamplingMode.COMPREHENSIVE,
         budget=PREVIEW_ESTIMATE_BUDGET,
     )
-    monthly_all = project_monthly_observations(comprehensive, 1.0)
-    if monthly_all <= monthly_scan_budget:
-        return _BudgetSolution(
-            sampling_mode=SamplingMode.COMPREHENSIVE, sampling_rate=1.0, estimated_monthly_observations=monthly_all
-        )
-
-    if model_mode == SamplingMode.COMPREHENSIVE:
-        monthly_mode = monthly_all
-    else:
-        under_mode = estimate_scanner_session_volume(
-            team=team,
-            query=recordings_query,
-            user=user,
-            sampling_mode=model_mode,
-            budget=PREVIEW_ESTIMATE_BUDGET,
-        )
-        monthly_mode = project_monthly_observations(under_mode, 1.0)
-    if monthly_mode <= monthly_scan_budget:
-        return _BudgetSolution(sampling_mode=model_mode, sampling_rate=1.0, estimated_monthly_observations=monthly_mode)
-    rate = _floor_to_precision(monthly_scan_budget / monthly_mode)
-    return _BudgetSolution(
-        sampling_mode=model_mode,
-        sampling_rate=rate,
-        estimated_monthly_observations=round(monthly_mode * rate),
-    )
+    monthly_all = project_monthly_observations(estimate, 1.0)
+    rate = 1.0 if monthly_all <= monthly_scan_budget else _floor_to_precision(monthly_scan_budget / monthly_all)
+    return _BudgetSolution(sampling_rate=rate, estimated_monthly_observations=round(monthly_all * rate))
 
 
 def _grounded_event_properties(
@@ -1583,17 +1548,8 @@ def _finalize(
         scanner_config=scanner_config,
         rationale=parsed.rationale.strip()[:_MAX_RATIONALE_LENGTH],
         query=query,
-        sampling_mode=parsed.sampling_mode,
         model=parsed.model,
     )
-
-
-def _hit_output_cap(response: GenerateContentResponse) -> bool:
-    """Whether the model stopped because it ran out of output budget, leaving the JSON unfinished."""
-    for candidate in response.candidates or []:
-        if candidate.finish_reason == FinishReason.MAX_TOKENS:
-            return True
-    return False
 
 
 def _generate(
@@ -1610,10 +1566,9 @@ def _generate(
         # A missing gateway config raises at construction. Wrap it so the API returns
         # the friendly 503 instead of a 500.
         raise DraftError("model_client_unavailable") from e
-    config = GenerateContentConfig(
+    config = json_output_config(
+        _LlmDraft,
         system_instruction=_SYSTEM_PROMPT,
-        response_mime_type="application/json",
-        response_json_schema=_LlmDraft.model_json_schema(),
         max_output_tokens=_MAX_OUTPUT_TOKENS,
         thinking_config=ThinkingConfig(thinking_budget=thinking_budget) if thinking_budget is not None else None,
     )
@@ -1649,17 +1604,12 @@ def _generate(
             logger.exception("replay_vision.scanner_draft.generate_failed", team_id=team_id)
             raise DraftError("model_call_failed") from e
 
-    if _hit_output_cap(response):
-        # Truncated JSON parses as invalid, but the cause is our budget rather than the model
-        # writing nonsense — keep the two apart so a recurrence is recognizable.
-        logger.warning("replay_vision.scanner_draft.output_truncated", team_id=team_id)
-        raise DraftError("output_truncated")
-    if not response.text:
-        raise DraftError("empty_response")
     try:
-        return _LlmDraft.model_validate_json(response.text)
-    except Exception as e:
-        raise DraftError("invalid_response") from e
+        return parse_json_output(response, _LlmDraft)
+    except StructuredOutputError as e:
+        if e.reason == "output_truncated":
+            logger.warning("replay_vision.scanner_draft.output_truncated", team_id=team_id)
+        raise DraftError(e.reason) from e
 
 
 def _normalized_config(parsed: _LlmDraft) -> dict[str, Any]:
@@ -1784,7 +1734,7 @@ def draft_scanner_from_goal(
     chosen_query: dict[str, Any] | None = None,
 ) -> ScannerDraft:
     """Ground the goal in the team's real pages, draft the whole scanner in one
-    model call, then solve the sampling dials from the stated monthly credit budget.
+    model call, then solve the sampling rate from the stated monthly credit budget.
 
     `chosen_query` is a recording filter the user already chose, already cleaned by
     `clean_scanner_query`. The draft starts from it and never widens it: see `_settle_chosen_scope`.
@@ -1945,10 +1895,9 @@ def draft_scanner_from_goal(
             # Targeting survives the page fallback: the goal named the experiment, so a population
             # that ignores it answers a different question, and unlike an event filter it cannot be
             # the dead part — the exposure read is resolved from the experiment itself.
-            experiment_targeting=config_experiment_scope(draft.scanner_config),
+            experiment_targeting=parse_experiment_config(draft.scanner_config).experiment_scope(),
             monthly_credit_budget=monthly_credit_budget,
             credits_per_observation=observation_credits_for_model(draft.model or ScannerModel.GEMINI_3_FLASH_PREVIEW),
-            model_mode=draft.sampling_mode or SamplingMode.COMPREHENSIVE,
         )
 
     if chosen_query is not None:
@@ -1959,11 +1908,9 @@ def draft_scanner_from_goal(
                 team=team,
                 user=user,
                 query=apply_experiment_targeting(
-                    RecordingsQuery.model_validate(query), config_experiment_scope(draft.scanner_config)
+                    RecordingsQuery.model_validate(query),
+                    parse_experiment_config(draft.scanner_config).experiment_scope(),
                 ),
-                # The solver keeps either every recording or the model's mode, and the model's mode is
-                # the narrower one, so a match there holds for whichever the solver picks.
-                sampling_mode=draft.sampling_mode or SamplingMode.COMPREHENSIVE,
             )
 
         return _settle_chosen_scope(draft, chosen=chosen_query, solve=solve, has_match=has_match, team_id=team.id)
@@ -2061,12 +2008,11 @@ def _solve_or_none(
 
 
 def _costed(draft: ScannerDraft, solution: _BudgetSolution | None) -> ScannerDraft:
-    """The draft with its sampling dials solved, or left empty for the wizard's defaults when counting failed."""
+    """The draft with its sampling rate solved, or left empty for the wizard's defaults when counting failed."""
     if solution is None:
-        return replace(draft, sampling_mode=None, sampling_rate=None, estimated_monthly_observations=None)
+        return replace(draft, sampling_rate=None, estimated_monthly_observations=None)
     return replace(
         draft,
-        sampling_mode=solution.sampling_mode,
         sampling_rate=solution.sampling_rate,
         estimated_monthly_observations=solution.estimated_monthly_observations,
     )

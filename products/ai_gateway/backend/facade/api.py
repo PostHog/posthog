@@ -8,6 +8,7 @@ dataclasses. Never return ORM instances or import DRF.
 
 from __future__ import annotations
 
+from datetime import date
 from decimal import Decimal
 
 from posthog.models.user import User
@@ -21,8 +22,10 @@ def eligibility_refusal(user: User) -> contracts.DevTokenRefused | None:
     return logic.eligibility_refusal(user)
 
 
-def mint_dev_token(user: User, client: DevTokenClient) -> contracts.MintedDevToken:
-    return logic.mint(user, client)
+def mint_dev_token(
+    user: User, client: DevTokenClient, request: contracts.DevTokenRequest | None = None
+) -> contracts.MintedDevToken:
+    return logic.mint(user, client, request)
 
 
 def dev_token_usage(user: User) -> contracts.DevTokenUsage:
@@ -41,8 +44,22 @@ def revoke_dev_tokens(user: User, token_id: str | None) -> int:
     return logic.revoke(user, token_id)
 
 
-def authorize_cli(user: User, code_challenge: str) -> str:
-    return logic.authorize_cli(user, code_challenge)
+def revoke_dev_tokens_for_ineligible_owner(user_id: int) -> int:
+    """Raises `contracts.DevTokenRefused` when the gateway fails."""
+    return logic.revoke_for_ineligible_owner(user_id)
+
+
+def revoke_dev_token_hashes(token_hashes: list[str]) -> None:
+    """Raises `contracts.DevTokenRefused` when the gateway fails."""
+    logic.revoke_hashes(token_hashes)
+
+
+def sweep_ineligible_dev_token_owners() -> int:
+    return logic.sweep_ineligible_owners()
+
+
+def authorize_cli(user: User, code_challenge: str, request: contracts.DevTokenRequest | None = None) -> str:
+    return logic.authorize_cli(user, code_challenge, request)
 
 
 def exchange_cli_code(code: str, code_verifier: str) -> contracts.MintedDevToken:
@@ -67,3 +84,17 @@ def recent_team_credits(team_id: int, limit: int) -> list[contracts.TeamCreditTo
 def team_wallet(team_id: int) -> contracts.TeamWallet:
     """Reads the balance and recent ledger from the gateway. Raises `contracts.TeamWalletUnavailable`."""
     return logic.team_wallet(team_id)
+
+
+def control_plane_enabled(user: User) -> bool:
+    """Whether this staff member sees the AI gateway control plane views in the admin console."""
+    return logic.control_plane_enabled(user)
+
+
+def organization_access(org_id: str) -> contracts.OrganizationAccess:
+    return logic.organization_access(org_id)
+
+
+def organization_wallet(org_id: str, start: date, end: date) -> contracts.OrganizationWallet:
+    """Reads the balance and the spend on the UTC days [start, end). Raises `contracts.OrganizationWalletUnavailable`."""
+    return logic.organization_wallet(org_id, start, end)

@@ -1,4 +1,3 @@
-import { mockFeatureFlags } from '@playwright-utils/mockApi'
 import { PlaywrightWorkspaceSetupResult, expect, test } from '@playwright-utils/workspace-test-base'
 import { Locator, Page } from '@playwright/test'
 
@@ -201,9 +200,6 @@ test.describe('Billing usage and spend', () => {
     })
 
     test.beforeEach(async ({ page, playwrightSetup }) => {
-        // The pages read the organization billing API only where its flag is on. These cases mock
-        // that API, so they turn the flag on rather than take it from the environment.
-        await mockFeatureFlags(page, { 'organization-billing-api': true })
         await playwrightSetup.login(page, workspace)
     })
 
@@ -301,7 +297,7 @@ test.describe('Billing usage and spend', () => {
             ])
 
             const params = new URL(download.url()).searchParams
-            expect(download.url()).toContain('/api/organizations/@current/billing/usage/export/')
+            expect(download.url()).toContain(`/api/organizations/${workspace.organization_id}/billing/usage/export/`)
             expect(params.get('breakdowns')).toBe('["type"]')
             expect(params.get('start_date')).toMatch(DATE)
             expect(params.get('end_date')).toMatch(DATE)

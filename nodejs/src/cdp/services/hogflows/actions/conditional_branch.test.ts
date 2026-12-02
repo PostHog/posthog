@@ -5,7 +5,8 @@ import { HOG_FILTERS_EXAMPLES } from '~/cdp/_tests/examples'
 import { createExampleHogFlowInvocation } from '~/cdp/_tests/fixtures-hogflows'
 import { HogFlow, HogFlowAction } from '~/cdp/schema/hogflow'
 import { CohortMembershipRepository, StoredCohortMembership } from '~/cdp/services/cohorts/cohort-membership-repository'
-import { CyclotronJobInvocationHogFlow } from '~/cdp/types'
+import { CyclotronJobInvocationHogFlow, CyclotronJobInvocationResult } from '~/cdp/types'
+import { convertToHogFunctionFilterGlobal } from '~/cdp/utils/hog-function-filtering'
 import { createInvocationResult } from '~/cdp/utils/invocation-utils'
 
 import { findActionById, findActionByType } from '../hogflow-utils'
@@ -187,19 +188,19 @@ describe('action.conditional_branch', () => {
         const COHORT_ID = 42
 
         class FakeCohortMembershipRepository implements CohortMembershipRepository {
-            public calls: { teamId: number; personUuid: string }[] = []
+            public calls: { teamId: number; personUuid: string; cohortIds?: number[] }[] = []
 
             constructor(
                 private memberCohortIds: number[],
                 private error?: Error
             ) {}
 
-            getMemberCohortIds(teamId: number, personUuid: string): Promise<number[]> {
-                this.calls.push({ teamId, personUuid })
+            getMemberCohortIds(teamId: number, personUuid: string, cohortIds?: number[]): Promise<number[]> {
+                this.calls.push({ teamId, personUuid, cohortIds })
                 if (this.error) {
                     return Promise.reject(this.error)
                 }
-                return Promise.resolve(this.memberCohortIds)
+                return Promise.resolve(this.memberCohortIds.filter((id) => !cohortIds || cohortIds.includes(id)))
             }
 
             getCohortMembership(): Promise<StoredCohortMembership | null> {
@@ -210,9 +211,12 @@ describe('action.conditional_branch', () => {
         // Same shape the Python serializer emits: the authored properties plus compiled bytecode.
         // Keeping the properties key matters: filters holding ONLY bytecode short-circuit to an
         // unconditional match in filterFunctionInstrumented and never execute the VM.
-        const cohortConditionFilters = (fn: 'inCohort' | 'notInCohort'): Record<string, any> => ({
-            bytecode: ['_H', 1, 33, COHORT_ID, 32, 'cohort_ids', 1, 1, 2, fn, 2],
-            properties: [{ key: 'id', type: 'cohort', value: COHORT_ID }],
+        const cohortConditionFilters = (
+            fn: 'inCohort' | 'notInCohort',
+            cohortId: number = COHORT_ID
+        ): Record<string, any> => ({
+            bytecode: ['_H', 1, 33, cohortId, 32, 'cohort_ids', 1, 1, 2, fn, 2],
+            properties: [{ key: 'id', type: 'cohort', value: cohortId }],
         })
 
         const executeWithRepository = async (
@@ -243,9 +247,101 @@ describe('action.conditional_branch', () => {
             const nextAction = await executeWithRepository(repository, fn)
 
             expect(nextAction).toEqual(findActionById(invocation.hogFlow, expectedActionId))
-            expect(repository.calls).toEqual([
-                { teamId: invocation.hogFlow.team_id, personUuid: invocation.person!.id },
-            ])
+            expect(repository.calls).toHaveLength(1)
+        })
+
+        it('reads membership of every cohort the step tests', async () => {
+            const repository = new FakeCohortMembershipRepository([COHORT_ID])
+            action.config.conditions = [7, COHORT_ID].map((cohortId) => ({
+                filters: cohortConditionFilters('inCohort', cohortId),
+            }))
+
+            const result = await new ConditionalBranchHandler(repository).execute({
+                invocation,
+                action,
+                result: createInvocationResult(invocation),
+            })
+
+            expect(result.nextAction).toEqual(findActionById(invocation.hogFlow, 'condition_2'))
+            expect(repository.calls[0].cohortIds).toEqual([7, COHORT_ID])
+        })
+
+        it.each([
+            [
+                'a precalculated-cohort property',
+                { properties: [{ key: 'id', type: 'precalculated-cohort', value: COHORT_ID }] },
+            ],
+            [
+                'a cohort property on an event filter',
+                { events: [{ id: '$pageview', properties: [{ key: 'id', type: 'cohort', value: COHORT_ID }] }] },
+            ],
+        ])('scopes the lookup to a cohort named by %s', async (_name, cohortFilters) => {
+            const repository = new FakeCohortMembershipRepository([COHORT_ID])
+            action.config.conditions = [
+                {
+                    filters: {
+                        bytecode: cohortConditionFilters('inCohort').bytecode,
+                        properties: [],
+                        ...cohortFilters,
+                    },
+                },
+            ]
+
+            const result = await new ConditionalBranchHandler(repository).execute({
+                invocation,
+                action,
+                result: createInvocationResult(invocation),
+            })
+
+            expect(result.nextAction).toEqual(findActionById(invocation.hogFlow, 'condition_1'))
+            expect(repository.calls[0].cohortIds).toEqual([COHORT_ID])
+        })
+
+        it.each([
+            ['a property value that is not an id', COHORT_ID, { toString: null }],
+            ['an id past the safe integer range', 2 ** 53 + 2, String(2 ** 53 + 2)],
+        ])('reads every cohort for %s', async (_name, cohortId, value) => {
+            const repository = new FakeCohortMembershipRepository([cohortId])
+            action.config.conditions = [
+                {
+                    filters: {
+                        ...cohortConditionFilters('inCohort', cohortId),
+                        properties: [{ key: 'id', type: 'cohort', value }],
+                    },
+                },
+            ]
+
+            const result = await new ConditionalBranchHandler(repository).execute({
+                invocation,
+                action,
+                result: createInvocationResult(invocation),
+            })
+
+            expect(result.nextAction).toEqual(findActionById(invocation.hogFlow, 'condition_1'))
+            expect(repository.calls[0].cohortIds).toBeUndefined()
+        })
+
+        it('reads every cohort when a scanned id is not one the properties name', async () => {
+            const repository = new FakeCohortMembershipRepository([1])
+            action.config.conditions = [
+                {
+                    // Compiled from `[33, person.id IN COHORT true][2]`: the literal 33 sits where an INTEGER op would
+                    filters: {
+                        bytecode: ['_H', 1, 33, 33, 29, 32, 'cohort_ids', 1, 1, 2, 'inCohort', 2, 43, 2, 33, 2, 45],
+                        properties: [{ key: 'id', type: 'cohort', value: 1 }],
+                    },
+                },
+                { filters: HOG_FILTERS_EXAMPLES.no_filters.filters },
+            ]
+
+            const result = await new ConditionalBranchHandler(repository).execute({
+                invocation,
+                action,
+                result: createInvocationResult(invocation),
+            })
+
+            expect(result.nextAction).toEqual(findActionById(invocation.hogFlow, 'condition_1'))
+            expect(repository.calls[0].cohortIds).toBeUndefined()
         })
 
         it('does not query membership when an earlier non-cohort condition matches', async () => {
@@ -329,6 +425,69 @@ describe('action.conditional_branch', () => {
 
             await expect(executeWithRepository(repository, 'inCohort')).rejects.toThrow('lookup timed out')
             expect(invocation.state.currentAction!.cohortLookupFailed).toBe(true)
+        })
+    })
+
+    describe('person property the dequeue read does not have', () => {
+        const CHROME = { id: 'person_id', name: 'John Doe', url: '', properties: { $browser: 'Chrome' } }
+        let stepResult: CyclotronJobInvocationResult<CyclotronJobInvocationHogFlow>
+
+        const execute = async (
+            loadPersonProperties: CyclotronJobInvocationHogFlow['loadPersonProperties']
+        ): Promise<HogFlowAction | undefined> => {
+            action.config.conditions = [
+                {
+                    filters: {
+                        bytecode: ['_H', 1, 32, 'Chrome', 32, '$browser', 32, 'properties', 32, 'person', 1, 3, 11],
+                        properties: [{ key: '$browser', type: 'person', value: 'Chrome', operator: 'exact' }],
+                    },
+                },
+                { filters: HOG_FILTERS_EXAMPLES.no_filters.filters },
+            ]
+            invocation.loadPersonProperties = loadPersonProperties
+            const handler = new ConditionalBranchHandler({
+                getMemberCohortIds: () => Promise.resolve([]),
+                getCohortMembership: () => Promise.resolve(null),
+            })
+
+            stepResult = createInvocationResult(invocation)
+            const result = await handler.execute({ invocation, action, result: stepResult })
+            return result.nextAction
+        }
+
+        const loaded = (
+            person: typeof CHROME
+        ): Awaited<ReturnType<NonNullable<CyclotronJobInvocationHogFlow['loadPersonProperties']>>> => ({
+            person,
+            filterGlobals: convertToHogFunctionFilterGlobal({
+                event: invocation.state.event,
+                person,
+                groups: {},
+                variables: {},
+            }),
+        })
+
+        it('routes on the property once it is loaded', async () => {
+            const nextAction = await execute(() => Promise.resolve(loaded(CHROME)))
+
+            expect(nextAction).toEqual(findActionById(invocation.hogFlow, 'condition_1'))
+            expect(stepResult.invocation.person).toEqual(CHROME)
+        })
+
+        it('routes on the person it has when that person already has the property', async () => {
+            const safari = { ...CHROME, properties: { $browser: 'Safari' } }
+            invocation.person = safari
+            invocation.filterGlobals = loaded(safari).filterGlobals
+
+            const nextAction = await execute(() => Promise.resolve(loaded(CHROME)))
+
+            expect(nextAction).toEqual(findActionById(invocation.hogFlow, 'condition_2'))
+        })
+
+        it('routes on the person it has when the load fails', async () => {
+            const nextAction = await execute(() => Promise.reject(new Error('person read failed')))
+
+            expect(nextAction).toEqual(findActionById(invocation.hogFlow, 'condition_2'))
         })
     })
 
@@ -582,6 +741,63 @@ describe('action.conditional_branch', () => {
 
             expect(result.nextAction).toEqual(findActionById(waitInvocation.hogFlow, 'matched_target'))
             expect(await lateAdvanceCount()).toBe(0)
+        })
+
+        it.each([
+            {
+                name: 'does not count a match on a condition the author added after the run parked',
+                parked: { filters: null },
+                current: { properties: [{ key: 'plan', type: 'person', value: 'pro' }], bytecode: ['_H', 1, 29] },
+                expected: 0,
+            },
+            {
+                name: 'does not count a match on a condition the author changed after the run parked',
+                parked: {
+                    filters: {
+                        properties: [{ key: 'plan', type: 'person', value: 'team' }],
+                        bytecode: ['_H', 1, 30],
+                    },
+                },
+                current: { properties: [{ key: 'plan', type: 'person', value: 'pro' }], bytecode: ['_H', 1, 29] },
+                expected: 0,
+            },
+            {
+                name: 'counts a match on an unchanged condition whose derived fields Django rewrote',
+                parked: {
+                    filters: {
+                        properties: [{ key: 'plan', type: 'person', value: 'pro' }],
+                        bytecode: ['_H', 1, 30],
+                        bytecode_contract: 'old',
+                    },
+                },
+                current: {
+                    properties: [{ key: 'plan', type: 'person', value: 'pro' }],
+                    bytecode: ['_H', 1, 29],
+                    bytecode_contract: 'new',
+                    source: 'events',
+                },
+                expected: 1,
+            },
+        ])('$name', async ({ parked, current, expected }) => {
+            waitAction.config.condition = parked as typeof waitAction.config.condition
+            waitAction.config.max_wait_duration = '4h'
+            const parkResult = await handler.execute({
+                invocation: waitInvocation,
+                action: waitAction,
+                result: createInvocationResult(waitInvocation),
+            })
+            expect(parkResult.scheduledAt).toEqual(DateTime.utc().plus({ hours: 4 }))
+
+            waitAction.config.condition = { filters: current }
+            waitInvocation.state.currentAction!.startedAtTimestamp = DateTime.utc().minus({ hours: 5 }).toMillis()
+            const result = await handler.execute({
+                invocation: waitInvocation,
+                action: waitAction,
+                result: createInvocationResult(waitInvocation),
+            })
+
+            expect(result.nextAction).toEqual(findActionById(waitInvocation.hogFlow, 'matched_target'))
+            expect(await lateAdvanceCount()).toBe(expected)
         })
 
         it('does not count a timeout, which takes the continue edge rather than matching', async () => {
