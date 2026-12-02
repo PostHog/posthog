@@ -1,6 +1,6 @@
 import './FieldSearch.css'
 
-import { type ReactNode, useState } from 'react'
+import { useState } from 'react'
 
 import {
     Autocomplete,
@@ -26,8 +26,6 @@ export type FieldSearchProps<Option extends FieldOption> = {
     load: OptionsLoader<Option>
     onPick: (option: Option) => void
     placeholder?: string
-    controls?: ReactNode
-    filterOption?: (option: Option) => boolean
     groupOf?: (option: Option) => string
 }
 
@@ -53,13 +51,10 @@ export function FieldSearch<Option extends FieldOption>({
     load,
     onPick,
     placeholder = 'Search fields',
-    controls,
-    filterOption,
     groupOf,
 }: FieldSearchProps<Option>): JSX.Element {
     const [search, setSearch] = useState('')
     const { options, loading, failed, retry } = useSearchedOptions(load, search)
-    const visibleOptions = filterOption ? options.filter(filterOption) : options
     const [highlighted, setHighlighted] = useState<Option | undefined>()
 
     const renderOption = (option: Option): JSX.Element => (
@@ -80,7 +75,7 @@ export function FieldSearch<Option extends FieldOption>({
             <Autocomplete
                 inline
                 mode="none"
-                items={groupOf ? grouped(visibleOptions, groupOf) : visibleOptions}
+                items={groupOf ? grouped(options, groupOf) : options}
                 value={search}
                 onValueChange={setSearch}
                 itemToStringValue={(option: Option) => option.label}
@@ -91,17 +86,16 @@ export function FieldSearch<Option extends FieldOption>({
                     autoFocus
                     onKeyDown={(event) => {
                         // Enter on a highlighted row already clicks it, so picking it here too would add it twice.
-                        if (event.key !== 'Enter' || (highlighted && visibleOptions.includes(highlighted))) {
+                        if (event.key !== 'Enter' || (highlighted && options.includes(highlighted))) {
                             return
                         }
                         // With nothing highlighted, Enter takes the top match, as typing a name then Enter expects.
-                        if (visibleOptions[0]) {
+                        if (options[0]) {
                             event.preventDefault()
-                            onPick(visibleOptions[0])
+                            onPick(options[0])
                         }
                     }}
                 />
-                {controls}
                 {failed ? (
                     <div className="FieldSearch__failed">
                         Couldn't load fields.

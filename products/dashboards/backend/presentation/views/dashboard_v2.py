@@ -98,9 +98,20 @@ class QueryBatchTimeSerializer(serializers.Serializer):
 
 
 class QueryBatchPropertySerializer(serializers.Serializer):
-    key = serializers.CharField(max_length=400, help_text="The property's name, such as `$browser`.")
+    key = serializers.CharField(
+        max_length=400, help_text="The property's name, such as `$browser`. `id` for a cohort filter."
+    )
     type = serializers.ChoiceField(
-        choices=QueryBatchPropertyType.choices, help_text="Whether `key` is an event or a person property."
+        choices=QueryBatchPropertyType.choices,
+        help_text=(
+            "What `key` reads: an event, person, session or group property, or `cohort` to keep people in a cohort."
+        ),
+    )
+    group_type_index = serializers.IntegerField(
+        min_value=0,
+        max_value=4,
+        required=False,
+        help_text="The group type a `group` property belongs to. Required for `group`, and ignored otherwise.",
     )
     operator = serializers.CharField(
         max_length=40, help_text="A PostHog property operator, such as `exact`, `is_not` or `icontains`."
@@ -117,6 +128,28 @@ class QueryBatchPropertySerializer(serializers.Serializer):
         if value not in {operator.value for operator in PropertyOperator}:
             raise serializers.ValidationError(f"Unknown property operator: {value!r}.")
         return value
+
+    def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
+        kind = attrs["type"]
+        if kind == QueryBatchPropertyType.GROUP:
+            if "group_type_index" not in attrs:
+                raise serializers.ValidationError({"group_type_index": "A group property needs its group type."})
+            return attrs
+        attrs.pop("group_type_index", None)
+        if kind != QueryBatchPropertyType.COHORT:
+            return attrs
+        values = attrs.get("value") or []
+        if (
+            attrs["key"] != "id"
+            or attrs["operator"] not in (PropertyOperator.IN_, PropertyOperator.NOT_IN)
+            or len(values) != 1
+            or not values[0].isdigit()
+        ):
+            raise serializers.ValidationError(
+                "A cohort filter has key `id`, operator `in` or `not_in`, and one cohort id as its value."
+            )
+        # Cohort filters compare a cohort id, which HogQL reads as a number rather than a list of strings.
+        return {**attrs, "value": int(values[0])}
 
 
 class QueryBatchQuerySerializer(serializers.Serializer):

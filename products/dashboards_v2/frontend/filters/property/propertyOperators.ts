@@ -52,6 +52,12 @@ const DATE = [option(PropertyOperator.IsDateAfter, 'after'), option(PropertyOper
 
 const BOOLEAN = [option(PropertyOperator.Exact, 'is'), ...SET]
 
+// A cohort condition compares the cohort the filter names, so it takes no value.
+export const COHORT_OPERATORS: OperatorOption[] = [
+    { operator: PropertyOperator.In, label: 'in cohort', input: 'none' },
+    { operator: PropertyOperator.NotIn, label: 'not in cohort', input: 'none' },
+]
+
 /** An unknown type is treated as text. */
 export function operatorsFor(type: PropertyType | null | undefined): OperatorOption[] {
     switch (type) {
@@ -81,7 +87,11 @@ function valuesOf(value: PropertyCondition['value']): string[] {
 }
 
 export function isCompleteCondition(condition: PropertyCondition): boolean {
-    return isOperatorFlag(condition.operator) || valuesOf(condition.value).length > 0
+    return (
+        isOperatorFlag(condition.operator) ||
+        COHORT_OPERATORS.some(({ operator }) => operator === condition.operator) ||
+        valuesOf(condition.value).length > 0
+    )
 }
 
 export function describeCondition(

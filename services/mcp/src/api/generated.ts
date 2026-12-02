@@ -111329,6 +111329,9 @@ export namespace Schemas {
     /**
      * * `event` - Event
      * * `person` - Person
+     * * `session` - Session
+     * * `group` - Group
+     * * `cohort` - Cohort
      */
     export type QueryBatchPropertyTypeEnum = typeof QueryBatchPropertyTypeEnum[keyof typeof QueryBatchPropertyTypeEnum];
 
@@ -111336,19 +111339,31 @@ export namespace Schemas {
     export const QueryBatchPropertyTypeEnum = {
       Event: 'event',
       Person: 'person',
+      Session: 'session',
+      Group: 'group',
+      Cohort: 'cohort',
     } as const;
 
     export interface QueryBatchProperty {
       /**
-         * The property's name, such as `$browser`.
+         * The property's name, such as `$browser`. `id` for a cohort filter.
          * @maxLength 400
          */
       key: string;
-      /** Whether `key` is an event or a person property.
+      /** What `key` reads: an event, person, session or group property, or `cohort` to keep people in a cohort.
        *
        * * `event` - Event
-       * * `person` - Person */
+       * * `person` - Person
+       * * `session` - Session
+       * * `group` - Group
+       * * `cohort` - Cohort */
       type: QueryBatchPropertyTypeEnum;
+      /**
+         * The group type a `group` property belongs to. Required for `group`, and ignored otherwise.
+         * @minimum 0
+         * @maximum 4
+         */
+      group_type_index?: number;
       /**
          * A PostHog property operator, such as `exact`, `is_not` or `icontains`.
          * @maxLength 40

@@ -447,6 +447,9 @@ export const dashboardV2QueryBatchCreateBodyQueriesItemTileMax = 64
 
 export const dashboardV2QueryBatchCreateBodyQueriesItemPropertiesItemKeyMax = 400
 
+export const dashboardV2QueryBatchCreateBodyQueriesItemPropertiesItemGroupTypeIndexMin = 0
+export const dashboardV2QueryBatchCreateBodyQueriesItemPropertiesItemGroupTypeIndexMax = 4
+
 export const dashboardV2QueryBatchCreateBodyQueriesItemPropertiesItemOperatorMax = 40
 
 export const dashboardV2QueryBatchCreateBodyQueriesItemPropertiesItemValueItemMax = 1000
@@ -564,12 +567,22 @@ export const DashboardV2QueryBatchCreateBody = /* @__PURE__ */ zod.object({
                             key: zod
                                 .string()
                                 .max(dashboardV2QueryBatchCreateBodyQueriesItemPropertiesItemKeyMax)
-                                .describe("The property's name, such as `$browser`."),
+                                .describe("The property's name, such as `$browser`. `id` for a cohort filter."),
                             type: zod
-                                .enum(['event', 'person'])
-                                .describe('\* `event` - Event\n\* `person` - Person')
+                                .enum(['event', 'person', 'session', 'group', 'cohort'])
                                 .describe(
-                                    'Whether `key` is an event or a person property.\n\n\* `event` - Event\n\* `person` - Person'
+                                    '\* `event` - Event\n\* `person` - Person\n\* `session` - Session\n\* `group` - Group\n\* `cohort` - Cohort'
+                                )
+                                .describe(
+                                    'What `key` reads: an event, person, session or group property, or `cohort` to keep people in a cohort.\n\n\* `event` - Event\n\* `person` - Person\n\* `session` - Session\n\* `group` - Group\n\* `cohort` - Cohort'
+                                ),
+                            group_type_index: zod
+                                .number()
+                                .min(dashboardV2QueryBatchCreateBodyQueriesItemPropertiesItemGroupTypeIndexMin)
+                                .max(dashboardV2QueryBatchCreateBodyQueriesItemPropertiesItemGroupTypeIndexMax)
+                                .optional()
+                                .describe(
+                                    'The group type a `group` property belongs to. Required for `group`, and ignored otherwise.'
                                 ),
                             operator: zod
                                 .string()

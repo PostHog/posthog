@@ -101,6 +101,15 @@ export function useViewFilters(
             id = `view-filter-${++nextId.current}`
         } while (dashboardFilters.some((existing) => existing.id === id))
         setDefinitions((current) => [...current, { ...filter, id }])
+        const kind = findFilterKind(availableKinds, filter.type)
+        const initial = kind?.defaultValue?.(kind.configSchema.parse(filter.config))
+        const parsed = initial === undefined ? undefined : kind?.valueSchema.safeParse(initial)
+        if (parsed?.success) {
+            setValues((current) => ({
+                ...current,
+                [id]: { id, type: filter.type, config: filter.config, value: parsed.data },
+            }))
+        }
         return id
     }
     return { kinds: availableKinds, definitions: available, values, applied, add, remove, clear, change }

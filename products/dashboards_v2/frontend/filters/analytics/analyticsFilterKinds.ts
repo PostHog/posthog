@@ -1,11 +1,8 @@
 import { ApiConfig } from 'lib/api'
-import { TaxonomicFilterGroupType } from 'lib/components/TaxonomicFilter/types'
 
-import { eventsValuesRetrieve, propertyDefinitionsList } from '~/generated/core/api'
-import { PropertyDefinitionsListType } from '~/generated/core/api.schemas'
+import { eventsValuesRetrieve } from '~/generated/core/api'
 import { performQuery } from '~/queries/query'
 import { type HogQLQuery, NodeKind } from '~/queries/schema/schema-general'
-import { getCoreFilterDefinition } from '~/taxonomy/helpers'
 
 import { BreakdownFilter } from '../breakdown/BreakdownFilter'
 import {
@@ -15,10 +12,11 @@ import {
 } from '../breakdown/breakdownFilterSpec'
 import { type FilterDefinition, defineFilter } from '../filterDefinition'
 import { createPropertyFilter } from '../property/createPropertyFilter'
-import type { FeaturedProperty, PropertyValues } from '../property/propertyFilterSpec'
+import type { PropertyValues } from '../property/propertyFilterSpec'
 import { createTimeFilter } from '../time/createTimeFilter'
 import { createVariableFilter } from '../variable/createVariableFilter'
 import type { VariableOptionsLoader } from '../variable/VariableFilter'
+import { searchAnalyticsProperties } from './searchAnalyticsProperties'
 
 /**
  * Recent values of an event property, most common first. Person properties get no suggestions, so they are typed. The
@@ -39,44 +37,6 @@ const eventPropertyValues: PropertyValues = async ({ key, source }, search, sign
     }
 }
 
-const LIMIT = 30
-
-/** The project's event and person properties whose name matches, preserving distinct event and person keys. */
-async function searchProjectProperties(search: string, signal: AbortSignal): Promise<FeaturedProperty[]> {
-    const projectId = String(ApiConfig.getCurrentProjectId())
-    const [events, persons] = await Promise.all(
-        [PropertyDefinitionsListType.Event, PropertyDefinitionsListType.Person].map((type) =>
-            propertyDefinitionsList(projectId, { type, search, limit: LIMIT, exclude_hidden: true }, { signal })
-        )
-    )
-    const seen = new Set<string>()
-    const pick = (
-        names: string[],
-        source: FeaturedProperty['source'],
-        group: TaxonomicFilterGroupType
-    ): FeaturedProperty[] =>
-        names.flatMap((key) => {
-            const id = `${source}:${key}`
-            if (seen.has(id)) {
-                return []
-            }
-            seen.add(id)
-            return [{ key, source, label: getCoreFilterDefinition(key, group)?.label ?? key }]
-        })
-    return [
-        ...pick(
-            events.results.map((property) => property.name),
-            'event',
-            TaxonomicFilterGroupType.EventProperties
-        ),
-        ...pick(
-            persons.results.map((property) => property.name),
-            'person',
-            TaxonomicFilterGroupType.PersonProperties
-        ),
-    ]
-}
-
 const PROPERTY_FILTER = createPropertyFilter({
     featured: [
         { key: '$browser', label: 'Browser' },
@@ -84,7 +44,7 @@ const PROPERTY_FILTER = createPropertyFilter({
         { key: '$device_type', label: 'Device type' },
         { key: '$geoip_country_name', label: 'Country' },
     ],
-    search: { label: 'More properties', load: searchProjectProperties },
+    search: { label: 'More properties', load: searchAnalyticsProperties },
     values: eventPropertyValues,
 })
 

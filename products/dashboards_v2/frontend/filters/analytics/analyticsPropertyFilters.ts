@@ -1,6 +1,14 @@
 import type { BreakdownFilter } from '~/queries/schema/schema-general'
 import type { BreakdownType } from '~/types'
-import { type EventPropertyFilter, type PersonPropertyFilter, PropertyFilterType, PropertyOperator } from '~/types'
+import {
+    type CohortPropertyFilter,
+    type EventPropertyFilter,
+    type GroupPropertyFilter,
+    type PersonPropertyFilter,
+    PropertyFilterType,
+    PropertyOperator,
+    type SessionPropertyFilter,
+} from '~/types'
 
 import {
     BREAKDOWN_FILTER_TYPE,
@@ -23,7 +31,31 @@ function isSelectFilter(filter: AppliedFilter): filter is AppliedFilter<SelectFi
     return filter.type === SELECT_FILTER_TYPE && Array.isArray(filter.value)
 }
 
-export type AnalyticsPropertyFilter = EventPropertyFilter | PersonPropertyFilter
+export type AnalyticsPropertyFilter =
+    | EventPropertyFilter
+    | PersonPropertyFilter
+    | SessionPropertyFilter
+    | GroupPropertyFilter
+    | CohortPropertyFilter
+
+function analyticsCondition(
+    { key, source, groupTypeIndex }: PropertyFilterConfig,
+    { operator, value }: PropertyFilterValue[number]
+): AnalyticsPropertyFilter {
+    const condition = { key, operator, value: value ?? operator }
+    switch (source) {
+        case 'person':
+            return { ...condition, type: PropertyFilterType.Person }
+        case 'session':
+            return { ...condition, type: PropertyFilterType.Session }
+        case 'group':
+            return { ...condition, type: PropertyFilterType.Group, group_type_index: groupTypeIndex }
+        case 'cohort':
+            return { type: PropertyFilterType.Cohort, key: 'id', operator, value: Number(key) }
+        default:
+            return { ...condition, type: PropertyFilterType.Event }
+    }
+}
 
 /**
  * The applied filters an analytics query understands, as property filters to add to its `properties`. A query runner
@@ -33,13 +65,7 @@ export type AnalyticsPropertyFilter = EventPropertyFilter | PersonPropertyFilter
 export function analyticsPropertyFilters(filters: AppliedFilter[]): AnalyticsPropertyFilter[] {
     return filters.flatMap((filter): AnalyticsPropertyFilter[] => {
         if (isPropertyFilter(filter)) {
-            const { key, source } = filter.config
-            return filter.value.map(({ operator, value }) => {
-                const condition = { key, operator, value: value ?? operator }
-                return source === 'person'
-                    ? { ...condition, type: PropertyFilterType.Person }
-                    : { ...condition, type: PropertyFilterType.Event }
-            })
+            return filter.value.map((condition) => analyticsCondition(filter.config, condition))
         }
         if (isSelectFilter(filter)) {
             return [

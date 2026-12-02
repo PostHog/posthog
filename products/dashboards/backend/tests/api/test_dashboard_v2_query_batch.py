@@ -30,6 +30,8 @@ from parameterized import parameterized
 from prometheus_client import REGISTRY
 from rest_framework import status
 
+from posthog.schema import HogQLFilters
+
 from posthog.hogql.database.database import Database
 
 from posthog.api.services.query import process_query_dict, run_planned_query
@@ -48,6 +50,7 @@ from products.access_control.backend.property_access_control import PropertyAcce
 from products.dashboards.backend.facade.api import query_batch_stream
 from products.dashboards.backend.facade.contracts import QueryBatchInput, QueryBatchTarget
 from products.dashboards.backend.facade.enums import QueryBatchEngine, QueryBatchLanguage
+from products.dashboards.backend.presentation.views.dashboard_v2 import QueryBatchPropertySerializer
 from products.dashboards.backend.v2 import (
     observability,
     query_batch as query_batch_module,
@@ -1458,6 +1461,39 @@ class TestQueryBatchTelemetryTargets(_QueryBatchMixin, NonAtomicAPIBaseTest):
 
         self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
         request.assert_not_called()
+
+
+class TestQueryBatchPropertySerializer(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("session", {"key": "$entry_current_url", "type": "session", "operator": "icontains", "value": ["/docs"]}),
+            (
+                "group",
+                {"key": "plan", "type": "group", "group_type_index": 1, "operator": "exact", "value": ["enterprise"]},
+            ),
+            ("cohort", {"key": "id", "type": "cohort", "operator": "in", "value": ["42"]}),
+            (
+                "event_drops_group_type",
+                {"key": "$browser", "type": "event", "group_type_index": 2, "operator": "is_set"},
+            ),
+        ]
+    )
+    def test_accepts_a_property_that_hogql_filters_can_read(self, _name: str, data: dict[str, Any]) -> None:
+        serializer = QueryBatchPropertySerializer(data=data)
+
+        self.assertTrue(serializer.is_valid(), serializer.errors)
+        HogQLFilters(properties=[serializer.validated_data])
+
+    @parameterized.expand(
+        [
+            ("group_without_type", {"key": "plan", "type": "group", "operator": "exact", "value": ["pro"]}),
+            ("cohort_with_a_name", {"key": "id", "type": "cohort", "operator": "in", "value": ["paying"]}),
+            ("cohort_with_two_ids", {"key": "id", "type": "cohort", "operator": "in", "value": ["1", "2"]}),
+            ("cohort_with_another_operator", {"key": "id", "type": "cohort", "operator": "exact", "value": ["1"]}),
+        ]
+    )
+    def test_rejects_a_property_it_cannot_apply(self, _name: str, data: dict[str, Any]) -> None:
+        self.assertFalse(QueryBatchPropertySerializer(data=data).is_valid())
 
 
 class TestResolveQuery(SimpleTestCase):

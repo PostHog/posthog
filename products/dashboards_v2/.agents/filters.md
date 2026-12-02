@@ -89,6 +89,8 @@ The time range follows its own order: the chart's `timeOverride`, then the picke
 `filters/analytics/` is the set for PostHog's own event queries:
 
 - `analyticsFilterKinds({ timezone })` gives the time, property and breakdown kinds, with the common web properties featured. Pass the project's timezone, and keep the result stable between renders.
+- A property filter's `source` is `event`, `person`, `session`, `group` or `cohort`. A `group` config also holds `groupTypeIndex`, and a `cohort` config's `key` is the cohort's id, with `in cohort` as its default value.
+- `searchAnalyticsProperties` finds what the add filter search lists: a few suggested properties, then each source's properties with the most queried first, then cohorts. With nothing typed it leaves out PostHog's bookkeeping properties, which stay findable by name.
 - `analyticsPropertyFilters(filters)` turns applied property and select filters into `properties` entries for a `QuerySchema` node.
 - `analyticsBreakdownFilter(filters, kind)` turns the breakdown into a `breakdownFilter`.
 

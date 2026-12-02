@@ -158,6 +158,9 @@ class QueryBatchPropertyType(LabeledStrEnum):
 
     EVENT = "event", "Event"
     PERSON = "person", "Person"
+    SESSION = "session", "Session"
+    GROUP = "group", "Group"
+    COHORT = "cohort", "Cohort"
 
 
 class CachedTileStatus(LabeledStrEnum):

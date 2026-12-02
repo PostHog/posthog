@@ -13,8 +13,14 @@ import { FilterActionButtons } from '../bar/FilterActionButtons'
 import { FilterPillContent } from '../bar/FilterPillContent'
 import { type FilterControlProps, INCOMPLETE_LABEL } from '../filterDefinition'
 import { ConditionEditor } from './ConditionEditor'
-import type { PropertyFilterConfig, PropertyFilterValue, PropertyValues } from './propertyFilterSpec'
+import type {
+    PropertyFilterConfig,
+    PropertyFilterSource,
+    PropertyFilterValue,
+    PropertyValues,
+} from './propertyFilterSpec'
 import {
+    COHORT_OPERATORS,
     type OperatorOption,
     type PropertyCondition,
     describeCondition,
@@ -22,6 +28,13 @@ import {
     operatorsFor,
 } from './propertyOperators'
 import { useConditionDrafts } from './useConditionDrafts'
+
+const DEFINITION_TYPES: Record<Exclude<PropertyFilterSource, 'cohort'>, PropertyDefinitionType> = {
+    event: PropertyDefinitionType.Event,
+    person: PropertyDefinitionType.Person,
+    session: PropertyDefinitionType.Session,
+    group: PropertyDefinitionType.Group,
+}
 
 function summary(conditions: PropertyCondition[], options: OperatorOption[]): JSX.Element | undefined {
     if (conditions.length === 0) {
@@ -48,14 +61,15 @@ export function PropertyFilter({
     actions,
 }: FilterControlProps<PropertyFilterConfig, PropertyFilterValue> & { values?: PropertyValues }): JSX.Element {
     const { describeProperty } = useValues(propertyDefinitionsModel)
-    const { key, source } = filter.config
+    const { key, source, groupTypeIndex } = filter.config
     const loadValues = useMemo(
-        () => (values ? (search: string, signal: AbortSignal) => values({ key, source }, search, signal) : undefined),
-        [values, key, source]
+        () => (values ? (search: string, signal: AbortSignal) => values(filter.config, search, signal) : undefined),
+        [values, filter.config]
     )
-    const options = operatorsFor(
-        describeProperty(key, source === 'person' ? PropertyDefinitionType.Person : PropertyDefinitionType.Event)
-    )
+    const options =
+        source === 'cohort'
+            ? COHORT_OPERATORS
+            : operatorsFor(describeProperty(key, DEFINITION_TYPES[source], groupTypeIndex))
     const { drafts, editing, edit, editFirstIncomplete, change, add, remove } = useConditionDrafts(
         value,
         options[0].operator,
@@ -116,15 +130,19 @@ export function PropertyFilter({
                     </div>
                 ))}
                 <div className="PropertyFilter__footer">
-                    <Button
-                        size="sm"
-                        data-attr="dashboard-v2-filter-add-condition"
-                        disabledReason={drafts.every(isCompleteCondition) ? undefined : 'Finish this condition first'}
-                        onClick={add}
-                    >
-                        <IconPlus />
-                        And
-                    </Button>
+                    {source !== 'cohort' && (
+                        <Button
+                            size="sm"
+                            data-attr="dashboard-v2-filter-add-condition"
+                            disabledReason={
+                                drafts.every(isCompleteCondition) ? undefined : 'Finish this condition first'
+                            }
+                            onClick={add}
+                        >
+                            <IconPlus />
+                            And
+                        </Button>
+                    )}
                     <span className="PropertyFilter__actions">
                         <FilterActionButtons actions={actions} onClose={() => changeOpen(false)} />
                         <Button

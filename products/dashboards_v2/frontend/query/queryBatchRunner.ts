@@ -1,6 +1,6 @@
 import { getCookie } from 'lib/api'
 
-import { PropertyOperator } from '~/types'
+import { PropertyFilterType, PropertyOperator } from '~/types'
 
 import { getDashboardV2QueryBatchCreateUrl } from 'products/dashboards/frontend/generated/api'
 import type { QueryBatchRequestApi } from 'products/dashboards/frontend/generated/api.schemas'
@@ -78,13 +78,16 @@ const NO_VALUE_OPERATORS: string[] = [PropertyOperator.IsSet, PropertyOperator.I
 function batchProperties({
     filters = [],
 }: QueryRequest): NonNullable<QueryBatchRequestApi['queries'][number]['properties']> {
-    return analyticsPropertyFilters(filters).map(({ key, type, operator, value }) => ({
-        key,
-        type: type === 'person' ? 'person' : 'event',
-        operator,
-        ...(NO_VALUE_OPERATORS.includes(operator)
+    return analyticsPropertyFilters(filters).map((filter) => ({
+        key: filter.key,
+        type: filter.type,
+        operator: filter.operator,
+        ...(filter.type === PropertyFilterType.Group && filter.group_type_index != null
+            ? { group_type_index: filter.group_type_index }
+            : {}),
+        ...(NO_VALUE_OPERATORS.includes(filter.operator)
             ? {}
-            : { value: (Array.isArray(value) ? value : [value]).map(String) }),
+            : { value: (Array.isArray(filter.value) ? filter.value : [filter.value]).map(String) }),
     }))
 }
 

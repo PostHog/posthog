@@ -2,33 +2,43 @@ import { fireEvent, render, screen, within } from '@testing-library/react'
 
 import { PropertyFilterPicker } from './PropertyFilterPicker'
 
-it('lists same-name event and person properties under their own sections and picks from the selected type', async () => {
-    const onPick = jest.fn()
-    render(
-        <PropertyFilterPicker
-            filters={[]}
-            onPick={onPick}
-            onClose={jest.fn()}
-            search={{
-                label: 'More properties',
-                load: async () => [
-                    { key: 'plan', label: 'Plan', source: 'event' },
-                    { key: 'plan', label: 'Plan', source: 'person' },
-                ],
-            }}
-        />
-    )
+describe('PropertyFilterPicker', () => {
+    it('lists each source under its own section and picks the config of the row chosen', async () => {
+        const onPick = jest.fn()
+        render(
+            <PropertyFilterPicker
+                filters={[]}
+                onPick={onPick}
+                onClose={jest.fn()}
+                search={{
+                    label: 'More properties',
+                    load: async () => [
+                        { key: 'plan', label: 'Plan', source: 'event' },
+                        { key: 'plan', label: 'Plan', source: 'person' },
+                        {
+                            key: 'plan',
+                            label: 'Plan',
+                            source: 'group',
+                            groupTypeIndex: 1,
+                            section: 'Account properties',
+                        },
+                        { key: '42', label: 'Paying customers', source: 'cohort' },
+                    ],
+                }}
+            />
+        )
 
-    const search = screen.getByPlaceholderText('Search properties')
-    fireEvent.change(search, { target: { value: 'Plan' } })
-    const events = await screen.findByRole('group', { name: 'Event properties' })
-    expect(within(events).getByText('Plan')).toBeTruthy()
-    expect(within(screen.getByRole('group', { name: 'Person properties' })).getByText('Plan')).toBeTruthy()
+        fireEvent.change(screen.getByPlaceholderText('Search properties and cohorts'), { target: { value: 'P' } })
+        const events = await screen.findByRole('group', { name: 'Event properties' })
+        expect(within(events).getByText('Plan')).toBeTruthy()
+        fireEvent.click(within(screen.getByRole('group', { name: 'Person properties' })).getByText('Plan'))
+        fireEvent.click(within(screen.getByRole('group', { name: 'Account properties' })).getByText('Plan'))
+        fireEvent.click(within(screen.getByRole('group', { name: 'Cohorts' })).getByText('Paying customers'))
 
-    fireEvent.click(screen.getByRole('button', { name: 'Person' }))
-    expect((search as HTMLInputElement).value).toBe('Plan')
-    expect(screen.queryByRole('group', { name: 'Event properties' })).toBeNull()
-    fireEvent.keyDown(search, { key: 'Enter' })
-
-    expect(onPick).toHaveBeenCalledWith({ type: 'property', label: 'Plan', config: { key: 'plan', source: 'person' } })
+        expect(onPick.mock.calls.map(([filter]) => filter)).toEqual([
+            { type: 'property', label: 'Plan', config: { key: 'plan', source: 'person' } },
+            { type: 'property', label: 'Plan', config: { key: 'plan', source: 'group', groupTypeIndex: 1 } },
+            { type: 'property', label: 'Paying customers', config: { key: '42', source: 'cohort' } },
+        ])
+    })
 })

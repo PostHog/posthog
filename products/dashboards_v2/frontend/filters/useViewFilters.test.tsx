@@ -70,6 +70,16 @@ describe('temporary dashboard filters', () => {
         expect(result.current.applied).toEqual([])
     })
 
+    it('applies a filter whose kind has a default value as soon as it is added', () => {
+        const cohort = defineFilter({ ...property, type: 'cohort', defaultValue: () => 'in' })
+        const { result } = renderHook(() => useViewFilters(undefined, [cohort], ['cohort']))
+        let id: string | undefined
+        act(() => {
+            id = result.current.add({ type: 'cohort', label: 'Paying', config: { key: '42' } })
+        })
+        expect(result.current.applied).toEqual([{ id, type: 'cohort', config: { key: '42' }, value: 'in' }])
+    })
+
     it('does not accept kinds the host has not opted into', () => {
         const { result } = renderHook(() => useViewFilters(undefined, kinds, undefined))
         expect(result.current.kinds).toEqual([])
