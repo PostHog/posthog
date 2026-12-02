@@ -365,6 +365,16 @@ class TestScrubUrlForLogs(SimpleTestCase):
             ("posthog_key_inside_bearer", "sent Bearer abc.phx_fakeSecret123.rest0123 ok", "sent [REDACTED] ok"),
             ("bearer_token_with_underscore", "sent Bearer abc_def_ghi_jkl_0123 ok", "sent [REDACTED] ok"),
             (
+                "lowercase_bearer_token_in_a_header",
+                "Authorization: Bearer abcdefghijklmnopqrstuvwxyz",
+                "Authorization: [REDACTED]",
+            ),
+            (
+                "short_bearer_token_in_a_json_header",
+                'headers {"authorization": "Bearer abcdefgh"} sent',
+                'headers {"authorization": "[REDACTED]"} sent',
+            ),
+            (
                 "credentials_in_fragment",
                 "redirect to https://example.com/cb#access_token=fake&state=s&next=https://u:pw@example.com/x done",
                 "redirect to https://example.com/cb#access_token=[REDACTED]&state=s&next=https://example.com/x done",
@@ -388,6 +398,11 @@ class TestScrubUrlForLogs(SimpleTestCase):
                 "bearer_in_url_without_digit",
                 "GET https://example.com/?h=Bearer%20onlyletterstoken done",
                 "GET https://example.com/?h=[REDACTED] done",
+            ),
+            (
+                "short_bearer_token_in_an_authorization_parameter",
+                "GET https://example.com/?authorization=Bearer%20OnlyLetters&page=2 failed",
+                "GET https://example.com/?authorization=[REDACTED]&page=2 failed",
             ),
             ("backslash_user_info", "GET https:\\\\user:pw@example.com/a failed", "GET https:\\\\example.com/a failed"),
             *[

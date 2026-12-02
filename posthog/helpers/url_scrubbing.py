@@ -34,6 +34,7 @@ CREDENTIAL_QUERY_PARAMS = frozenset(
         "api-key",
         "appid",
         "auth",
+        "authorization",
         "auth_token",
         "code_verifier",
         "client_assertion",
@@ -77,6 +78,10 @@ _SECRET_SHAPES = re.compile(
     r")"
 )
 _BEARER_TOKEN = re.compile(rf"(?=[Bb]){_START}(?i:bearer)(?:\s+|%20|\+)({_body('A-Za-z0-9._~+/=-', _ESCAPE)}+)")
+_AUTHORIZATION_BEARER = re.compile(
+    rf"(?=[Aa]){_START}((?i:authorization)[\"']?\s*+[:=]\s*+(?:[\"']\s*+)?)(?i:bearer)(?:\s++|%20|\+)"
+    rf"{_body('A-Za-z0-9._~+/=-', _ESCAPE)}++"
+)
 _BEARER_TOKEN_IN_URL = re.compile(rf"(?=[Bb]){_START}(?i:bearer)(?:\s|%20|\+)+({_body('A-Za-z0-9._~/=-', _ESCAPE)}+)")
 _DIGIT = re.compile(r"[0-9]")
 _TOKEN_PUNCTUATION = re.compile(r"[._~/=-]")
@@ -148,7 +153,7 @@ def scrub_log_text(text: _Text) -> _Text:
 
 
 def _redact_prose(text: str) -> str:
-    return _redact_secret_shapes(text, _BEARER_TOKEN, _looks_like_token)
+    return _redact_secret_shapes(_AUTHORIZATION_BEARER.sub(rf"\1{REDACTED}", text), _BEARER_TOKEN, _looks_like_token)
 
 
 def scrub_log_event(
