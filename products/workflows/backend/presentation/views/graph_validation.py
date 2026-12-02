@@ -3,11 +3,13 @@ from typing import Optional
 
 from rest_framework import serializers
 
+from products.workflows.backend.facade.ab_tests import AB_TEST_ARM_COUNT
+
 # Action types that fan out via `branch` edges, and the config array each branch `index` points into.
 # A branch edge's `index` must fall in [0, branch_count). Types not listed support no branch edges.
 # Mirrors the frontend branch-edge model (getBranchLabel / StepConditionalBranch / StepRandomCohortBranch
 # in products/workflows/frontend/Workflows/hogflows): conditional_branch has one branch per condition,
-# random_cohort_branch one per cohort, ab_test one per arm, wait_until_condition exactly one (the condition-met path, index 0),
+# random_cohort_branch one per cohort, ab_test two (control and the challenger), wait_until_condition exactly one (the condition-met path, index 0),
 # each alongside a single `continue` fall-through/timeout edge.
 
 
@@ -17,14 +19,19 @@ def _branch_slot_count(action: dict) -> int:
         config = {}
     action_type = action.get("type")
     if action_type == "conditional_branch":
-        return len(config.get("conditions") or [])
+        return _list_length(config.get("conditions"))
     if action_type == "random_cohort_branch":
-        return len(config.get("cohorts") or [])
+        return _list_length(config.get("cohorts"))
     if action_type == "wait_until_condition":
         return 1
     if action_type == "ab_test":
-        return len(config.get("arms") or [])
+        # A published step keeps only its experiment id, so the arm count can't come from its config.
+        return AB_TEST_ARM_COUNT
     return 0
+
+
+def _list_length(value: object) -> int:
+    return len(value) if isinstance(value, list) else 0
 
 
 def validate_graph(actions: list[dict], edges: list[dict], abort_action: Optional[str] = None) -> list[str]:

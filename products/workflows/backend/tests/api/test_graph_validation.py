@@ -63,7 +63,8 @@ class TestValidateGraph(TestCase):
     @parameterized.expand(
         [
             ("function", _fn("a")),
-            ("ab_test_with_a_list_config", {"id": "a", "name": "a", "type": "ab_test", "config": ["boom"]}),
+            ("branch_with_a_list_config", {"id": "a", "name": "a", "type": "conditional_branch", "config": ["boom"]}),
+            ("branch_with_a_number_of_conditions", _cond("a", 0) | {"config": {"conditions": 5}}),
         ]
     )
     def test_branch_edge_on_non_branching_action_raises(self, _name, action):
