@@ -1414,14 +1414,14 @@ def get_teams_with_heatmap_count_in_period(begin: datetime, end: datetime) -> li
 @retry(tries=QUERY_RETRIES, delay=QUERY_RETRY_DELAY, backoff=QUERY_RETRY_BACKOFF)
 def get_teams_with_replay_vision_credits_used_in_period(begin: datetime, end: datetime) -> list[tuple[int, int]]:
     # Billed from the ReplayObservationUsage receipt ledger, the same source the in-product quota meter reads.
-    return replay_vision_api.credits_used_by_team(begin, end)
+    return [(row.team_id, row.total) for row in replay_vision_api.credits_used_by_team(begin, end)]
 
 
 @timed_log()
 @retry(tries=QUERY_RETRIES, delay=QUERY_RETRY_DELAY, backoff=QUERY_RETRY_BACKOFF)
 def get_teams_with_replay_vision_observation_count_in_period(begin: datetime, end: datetime) -> list[tuple[int, int]]:
     # Counted from the same ReplayObservationUsage receipt ledger the credits sum over, so it stays consistent.
-    return replay_vision_api.observations_billed_by_team(begin, end)
+    return [(row.team_id, row.total) for row in replay_vision_api.observations_billed_by_team(begin, end)]
 
 
 @timed_log()

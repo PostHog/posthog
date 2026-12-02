@@ -17,6 +17,7 @@ from products.replay_vision.backend.facade.contracts import (
     NoteWriteRejection,
     ObservationRequestRejected,
     StartedObservationRequest,
+    TeamTotal,
     UnreportedSpend,
     WorkflowInlineScan,
 )
@@ -406,14 +407,20 @@ def scanner_ids_created_by(*, team_id: int, user_id: int, scanner_ids: frozenset
     return frozenset(str(scanner_id) for scanner_id in scanners.values_list("id", flat=True))
 
 
-def credits_used_by_team(begin: datetime, end: datetime) -> list[tuple[int, int]]:
+def credits_used_by_team(begin: datetime, end: datetime) -> list[TeamTotal]:
     """Billed credits per team, from the usage receipts written in [begin, end)."""
-    return billing.get_replay_vision_credits_by_team(begin, end)
+    return [
+        TeamTotal(team_id=team_id, total=total)
+        for team_id, total in billing.get_replay_vision_credits_by_team(begin, end)
+    ]
 
 
-def observations_billed_by_team(begin: datetime, end: datetime) -> list[tuple[int, int]]:
+def observations_billed_by_team(begin: datetime, end: datetime) -> list[TeamTotal]:
     """Billed observations per team, counted over the same receipts as `credits_used_by_team`."""
-    return billing.get_replay_vision_observations_by_team(begin, end)
+    return [
+        TeamTotal(team_id=team_id, total=total)
+        for team_id, total in billing.get_replay_vision_observations_by_team(begin, end)
+    ]
 
 
 def unreported_spend_by_org(report_cutoff: datetime) -> dict[UUID, UnreportedSpend]:

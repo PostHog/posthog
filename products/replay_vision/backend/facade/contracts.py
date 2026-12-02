@@ -40,6 +40,12 @@ class ObservationRequestRejected(Exception):
 
 
 @frozen
+class TeamTotal:
+    team_id: int
+    total: int
+
+
+@frozen
 class UnreportedSpend:
     """An org's spend that a usage report has not counted yet, through to the period end."""
 
