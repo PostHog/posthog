@@ -114,20 +114,19 @@ def new_events_schema_for_request(enabled: bool = True) -> Iterator[None]:
 # id and region. Both cloud regions evaluate the same flag definitions, so a share for one region needs a
 # condition on region.
 EVENTS_TABLE_ROLLOUT_FLAG = "new-events-table-rollout"
-# The browser also evaluates this flag, to show the setting. It hashes a different project key and sends no region.
-# Open the flag to every project or to projects listed by id, never to a percentage or a region, or the browser and
-# the API disagree.
+# The browser also evaluates this flag, to show the setting, and it hashes a different project key. Open it to
+# every project or to projects listed by id, never to a percentage, or the browser and the API disagree. The
+# browser sends no region, so this flag gets none here either, and a condition on region matches nowhere.
 EVENTS_TABLE_SELF_SERVE_FLAG = "new-events-table-self-serve"
 
 
-def _flag_enabled_for_project(flag: str, team_id: int) -> bool:
+def _flag_enabled_for_project(flag: str, team_id: int, region: str | None = None) -> bool:
     # The flag is evaluated in this process and keyed on the project id, so the query path makes no network call.
     # Local evaluation does not fetch stored group properties, so a release condition can filter only on the
     # properties passed here and on the `$group_key` that the SDK adds.
     if not is_cloud():
         return False
     properties = {"id": str(team_id)}
-    region = get_instance_region()
     if region:
         properties["region"] = region
     return bool(
@@ -151,7 +150,9 @@ def project_moved_to_new_events_table(team_id: int | None) -> bool:
         return True
     if team_id is None:
         return False
-    return team_id in _allowlisted_team_ids() or _flag_enabled_for_project(EVENTS_TABLE_ROLLOUT_FLAG, team_id)
+    return team_id in _allowlisted_team_ids() or _flag_enabled_for_project(
+        EVENTS_TABLE_ROLLOUT_FLAG, team_id, region=get_instance_region()
+    )
 
 
 def can_move_any_project_to_new_events_table() -> bool:
