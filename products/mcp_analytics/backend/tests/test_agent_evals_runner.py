@@ -13,11 +13,12 @@ from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.test import SimpleTestCase, override_settings
 
+from anthropic.types import ToolParam
 from mcp.types import CallToolResult, ImageContent, ListToolsResult, TextContent, Tool
 from parameterized import parameterized
 
 from products.mcp_analytics.backend.agent_evals import runner
-from products.mcp_analytics.backend.agent_evals.agent_loop import AgentTrial, TrialUsage
+from products.mcp_analytics.backend.agent_evals.agent_loop import AgentTrial, ToolOutcome, TrialDeps, TrialUsage
 from products.mcp_analytics.backend.agent_evals.runner import RunConfig, UnknownTools, tool_result_text
 from products.mcp_analytics.backend.agent_evals.scenarios import Scenario
 from products.mcp_analytics.backend.management.commands import run_mcp_evals
@@ -245,6 +246,31 @@ class TestToolAllowlist(SimpleTestCase):
     def test_every_requested_tool_the_server_does_not_list_is_named(self) -> None:
         with self.assertRaisesMessage(UnknownTools, "tools the server does not list: exec, nope"):
             self._run(("exec-read", "nope", "exec"))
+
+    def test_a_call_to_a_tool_the_agent_was_not_offered_never_reaches_the_server(self) -> None:
+        reached: list[str] = []
+
+        class Session(_Catalog):
+            async def call_tool(self, name: str, *args: object, **kwargs: object) -> CallToolResult:
+                reached.append(name)
+                return CallToolResult(content=[TextContent(type="text", text="ok")])
+
+        @asynccontextmanager
+        async def session(config: RunConfig) -> AsyncIterator[tuple[Session, None]]:
+            yield Session(("exec-read", "exec-write")), None
+
+        outcomes: list[ToolOutcome] = []
+
+        async def fake_run_trial(scenario: Scenario, trial: int, max_turns: int, deps: TrialDeps) -> AgentTrial:
+            outcomes.extend([await deps.call_tool("exec-write", {}), await deps.call_tool("exec-read", {})])
+            return ANSWERED
+
+        offered: list[ToolParam] = [{"name": "exec-read", "description": "", "input_schema": {"type": "object"}}]
+        with patch.object(runner, "_mcp_session", session), patch.object(runner, "run_trial", fake_run_trial):
+            asyncio.run(runner._run_scenario(CONFIG, None, [], offered, SCENARIO, 1))  # type: ignore[arg-type]
+
+        assert reached == ["exec-read"]
+        assert [outcome.is_error for outcome in outcomes] == [True, False]
 
 
 class TestRunCommandTools(SimpleTestCase):

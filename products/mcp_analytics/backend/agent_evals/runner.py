@@ -153,6 +153,8 @@ async def _run_scenario(
         ) as stream:
             return await stream.get_final_message()
 
+    # A model can name a tool it was never offered, and the server would still run it.
+    offered = {tool["name"] for tool in tools}
     finished: AgentTrial | None = None
     try:
         # A session per trial, so state a server keeps per session cannot leak between trials.
@@ -161,6 +163,8 @@ async def _run_scenario(
             await _list_all_tools(session)
 
             async def call_tool(name: str, tool_input: object) -> ToolOutcome:
+                if name not in offered:
+                    return ToolOutcome(text=f"No tool named {name} is available.", is_error=True)
                 if not isinstance(tool_input, dict):
                     return ToolOutcome(text="Tool input must be a JSON object.", is_error=True)
                 try:
