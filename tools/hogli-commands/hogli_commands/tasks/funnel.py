@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import ssl
 import json
 import time
 import signal
@@ -13,10 +14,12 @@ from pathlib import Path
 from typing import Any, Literal, NoReturn
 
 import click
+import requests
 from hogli.manifest import REPO_ROOT
 
 from hogli_commands import env_file
 from hogli_commands.devbox import coder, secrets_lend
+from hogli_commands.devbox.cli import _local_port_is_available, _skip_startup_wait, resolve_workspace_name
 from hogli_commands.tasks import _shared
 from hogli_commands.tasks._shared import ENV, ENV_LOCAL, TOKEN_KEY
 
@@ -33,6 +36,11 @@ REMOTE_SETUP_TIMEOUT_SECONDS = 180
 FORWARD_READY_SECONDS = 30
 FORWARD_STOP_SECONDS = 5
 PROBE_TIMEOUT_SECONDS = 10
+PUBLIC_DNS_URL = "https://cloudflare-dns.com/dns-query"
+PUBLIC_READY_SECONDS = 300
+PUBLIC_READY_ROUNDS = 3
+PUBLIC_PROBE_INTERVAL_SECONDS = 2
+PUBLIC_PROBE_TIMEOUT_SECONDS = 5
 PROBE_AUTHORIZATION = "Bearer hogli-tasks-funnel-probe"
 
 TAILSCALE_STEP = "Tailscale: install, join the PostHog tailnet, enable Funnel"
@@ -41,6 +49,7 @@ GATE_STEP = "Gate on 8011 not answering: hogli up -d (on the devbox with --devbo
 MODAL_STEP = "No Modal token on the laptop: hogli tasks:setup"
 LENT_RESTART_COMMAND = "hogli stop && devbox-secrets run -- hogli up -d"
 LEND_HOURS = 12
+PUBLIC_STEP = "Funnel relays not public yet: retry hogli tasks:funnel up"
 SSH_STEP = "No ssh to the devbox: hogli devbox:setup"
 
 Ownership = Literal["free", "ours", "stale", "same", "foreign"]
@@ -130,14 +139,17 @@ def up(devbox_target: str | None, dry_run: bool, non_interactive: bool) -> None:
         forward_pid = _start_forward(devbox)
         _save_state(State(devbox=devbox, forward_pid=forward_pid, funnels=state.funnels))
     owned = dict(state.funnels)
-    for funnel in funnels:
-        if funnel.ownership in ("free", "stale"):
-            _tailscale(["funnel", "--bg", "--yes", f"--https={funnel.port}", funnel.target])
-            owned[funnel.port] = funnel.target
-            _save_state(State(devbox=devbox, forward_pid=forward_pid, funnels=owned))
+    added = [funnel for funnel in funnels if funnel.ownership in ("free", "stale")]
+    for funnel in added:
+        _tailscale(["funnel", "--bg", "--yes", f"--https={funnel.port}", funnel.target])
+        owned[funnel.port] = funnel.target
+        _save_state(State(devbox=devbox, forward_pid=forward_pid, funnels=owned))
+    public = not added or _wait_until_public(dns, sorted(targets))
     _shared.print_done(f"Funnel up: https://{dns}")
 
     remaining = _laptop_env_steps(dns) if devbox is None else _sync_devbox(devbox_target, devbox, dns, non_interactive)
+    if not public:
+        remaining["public"] = PUBLIC_STEP
     if not _probe(_checks_for("gate", targets[API_PUBLIC_PORT])[0]).ok:
         remaining["gate"] = GATE_STEP
     if remaining:
@@ -215,10 +227,6 @@ def status(as_json: bool) -> None:
 
 
 def _resolve_devbox(target: str) -> str:
-    from hogli_commands.devbox.cli import resolve_workspace_name
-
-    if any(workspace.get("name") == target for workspace in coder.list_user_workspaces()):
-        return target
     return resolve_workspace_name(target)[0]
 
 
@@ -371,14 +379,14 @@ def _forward_alive(pid: int | None, devbox: str | None) -> bool:
 
 def _start_forward(devbox: str) -> int:
     for port in (DEVBOX_API_PORT, DEVBOX_MCP_PORT):
-        if _port_open(port):
+        if not _local_port_is_available(port):
             raise click.ClickException(f"Port {port} in use: free it and retry")
     args = coder.port_forward_args(devbox, [(DEVBOX_API_PORT, GATE_PORT), (DEVBOX_MCP_PORT, MCP_PORT)])
     FORWARD_LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
     with FORWARD_LOG_PATH.open("a") as log:
         process = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
     deadline = time.monotonic() + FORWARD_READY_SECONDS
-    while not (_port_open(DEVBOX_API_PORT) and _port_open(DEVBOX_MCP_PORT)):
+    while _local_port_is_available(DEVBOX_API_PORT) or _local_port_is_available(DEVBOX_MCP_PORT):
         if process.poll() is not None or time.monotonic() > deadline:
             process.terminate()
             raise click.ClickException(f"Port forward failed: see {FORWARD_LOG_PATH}")
@@ -405,12 +413,6 @@ def _stop_forward(pid: int) -> None:
         return
 
 
-def _port_open(port: int) -> bool:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
-        probe.settimeout(1)
-        return probe.connect_ex(("127.0.0.1", port)) == 0
-
-
 def _laptop_env_steps(dns: str) -> dict[str, str]:
     parsed = _shared.parsed_env(_shared.read_env(Path(REPO_ROOT)))
     wanted = {"SANDBOX_API_URL": f"https://{dns}", "SANDBOX_MCP_URL": f"https://{dns}:{MCP_PUBLIC_PORT}/mcp"}
@@ -434,16 +436,17 @@ def _sync_devbox(target: str, devbox: str, dns: str, non_interactive: bool) -> d
     _shared.print_done(f"Lent {', '.join(names)} to {devbox} for {LEND_HOURS}h")
     setup = ["tasks:setup", "--yes", "--json", "--funnel-host", dns]
     _shared.echo(f"Running tasks:setup on {devbox}")
+    _skip_startup_wait()
     try:
         completed = coder.run_in_workspace(
             devbox,
-            coder.remote_hogli(setup, runner=secrets_lend.LENT_RUNNER),
+            [*secrets_lend.LENT_RUNNER, "./bin/hogli", *setup],
             timeout=REMOTE_SETUP_TIMEOUT_SECONDS,
-            env={**os.environ, "CODER_SSH_WAIT": "no"},
+            in_flox=True,
         )
     except subprocess.TimeoutExpired:
         return {"devbox": f"tasks:setup timed out on {devbox}: run it there"}
-    report = _remote_report(completed)
+    report = coder.remote_json(completed.stdout) if completed.returncode == 0 else None
     if report is None:
         return {"devbox": _remote_failure_step(devbox, dns, completed.stderr.replace(token, "…"))}
     for write in report.get("writes", []):
@@ -479,20 +482,6 @@ def _ensure_local_token(root: Path, non_interactive: bool) -> tuple[str | None, 
     assign[ENV if TOKEN_KEY in parsed[ENV] else ENV_LOCAL][TOKEN_KEY] = minted
     _shared.write_env(root, texts, assign, {ENV: set(), ENV_LOCAL: set()}, on_write=_shared.print_write)
     return minted, remaining
-
-
-def _remote_report(completed: subprocess.CompletedProcess[str]) -> dict[str, Any] | None:
-    if completed.returncode != 0:
-        return None
-    lines = completed.stdout.splitlines()
-    starts = [index for index, line in enumerate(lines) if line.startswith("{")]
-    if not starts:
-        return None
-    try:
-        report = json.loads("\n".join(lines[starts[-1] :]))
-    except ValueError:
-        return None
-    return report if isinstance(report, dict) else None
 
 
 def _remote_failure_step(devbox: str, dns: str, stderr: str) -> str:
@@ -562,3 +551,47 @@ def _print_status(
 def _exit_with_steps(remaining: Mapping[str, str]) -> NoReturn:
     _shared.print_remaining(remaining)
     raise SystemExit(1)
+
+
+def _wait_until_public(dns: str, ports: list[int]) -> bool:
+    try:
+        ips = _public_ips(dns)
+    except (requests.RequestException, ValueError, KeyError):
+        return True
+    if not ips:
+        return True
+    _shared.echo("Waiting for the Funnel relays to go public")
+    deadline = time.monotonic() + PUBLIC_READY_SECONDS
+    clean_rounds = 0
+    while clean_rounds < PUBLIC_READY_ROUNDS:
+        failing = [(ip, port) for ip in ips for port in ports if not _relay_answers(ip, dns, port)]
+        clean_rounds = 0 if failing else clean_rounds + 1
+        if clean_rounds < PUBLIC_READY_ROUNDS:
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(PUBLIC_PROBE_INTERVAL_SECONDS)
+    return True
+
+
+def _public_ips(host: str) -> list[str]:
+    response = requests.get(
+        PUBLIC_DNS_URL,
+        params={"name": host, "type": "A"},
+        headers={"accept": "application/dns-json"},
+        timeout=PUBLIC_PROBE_TIMEOUT_SECONDS,
+    )
+    response.raise_for_status()
+    return sorted({answer["data"] for answer in response.json().get("Answer", []) if answer.get("type") == 1})
+
+
+def _relay_answers(ip: str, host: str, port: int) -> bool:
+    context = ssl.create_default_context()
+    try:
+        with (
+            socket.create_connection((ip, port), timeout=PUBLIC_PROBE_TIMEOUT_SECONDS) as raw,
+            context.wrap_socket(raw, server_hostname=host) as connection,
+        ):
+            connection.sendall(f"HEAD / HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n".encode())
+            return connection.recv(16).startswith(b"HTTP/")
+    except (OSError, ssl.SSLError):
+        return False
