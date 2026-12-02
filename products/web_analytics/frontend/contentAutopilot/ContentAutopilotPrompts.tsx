@@ -166,7 +166,7 @@ const PromptLimitChip = (): JSX.Element | null => {
                 data-attr="content-autopilot-prompt-limit"
             >
                 <AiVisibilityLabelledChip label="Prompt limit">
-                    {`${setupContext.active_prompts} / ${setupContext.max_active_prompts}`}
+                    <span translate="no">{`${setupContext.active_prompts} / ${setupContext.max_active_prompts}`}</span>
                 </AiVisibilityLabelledChip>
             </TooltipTrigger>
             <TooltipContent className="max-w-80">
