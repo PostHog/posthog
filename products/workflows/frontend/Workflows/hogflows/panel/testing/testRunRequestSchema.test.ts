@@ -9,6 +9,7 @@ const savedWorkflowWithoutWarnings = {
         uuid: '0190c1b2-5678-7abc-8def-0123456789ab',
         email: 'author@example.com',
         hedgehog_config: null,
+        type: 'human',
     },
     updated_at: '2026-01-01T00:00:00Z',
     name: 'Welcome series',

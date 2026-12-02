@@ -218,12 +218,10 @@ const businessKnowledgeNeedsSetup = productEmptyStateStory(businessKnowledgeEmpt
         },
     },
 })
-// With the flag on, the setup card also shows the step that connects a customer's own agent.
 export const BusinessKnowledgeNeedsSetup: ProductEmptyStateStory = {
     ...businessKnowledgeNeedsSetup,
     parameters: {
         ...businessKnowledgeNeedsSetup.parameters,
-        featureFlags: [FEATURE_FLAGS.BUSINESS_KNOWLEDGE_MCP],
         testOptions: {
             ...businessKnowledgeNeedsSetup.parameters?.testOptions,
             // The suggested address comes from a mocked query after the first render.

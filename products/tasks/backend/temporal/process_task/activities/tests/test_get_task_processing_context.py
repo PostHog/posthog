@@ -828,6 +828,34 @@ class TestGetTaskProcessingContextActivity:
         assert "Check the product intent." in run.state["agent_instructions"]
         assert "Open draft PRs." not in run.state["agent_instructions"]
 
+    @pytest.mark.parametrize(
+        "access_repositories,expects_paragraph",
+        [
+            (["posthog/posthog-js", "posthog/pr-assets"], True),
+            (["posthog/posthog-js"], False),
+            (None, False),
+        ],
+    )
+    @pytest.mark.django_db(transaction=True)
+    def test_client_started_run_is_told_about_its_extra_repositories(
+        self,
+        activity_environment: ActivityEnvironment,
+        test_task: Task,
+        access_repositories: list[str] | None,
+        expects_paragraph: bool,
+    ) -> None:
+        test_task.origin_product = Task.OriginProduct.SIGNAL_REPORT
+        test_task.save(update_fields=["origin_product"])
+        extra_state: dict[str, Any] = {"pending_user_message": "Fix the bug the report describes."}
+        if access_repositories is not None:
+            extra_state["github_access_repositories"] = access_repositories
+        run = test_task.create_run(extra_state=extra_state)
+        async_to_sync(_run_context)(activity_environment, GetTaskProcessingContextInput(run_id=str(run.id)))
+        run.refresh_from_db()
+        instructions = run.state.get("agent_instructions") or ""
+        assert ("Your GitHub credentials also cover `posthog/pr-assets`" in instructions) is expects_paragraph
+        assert "`posthog/posthog-js`, " not in instructions
+
     def _create_task_with_repo(self, team, user, github_integration, repo_config):
         return Task.objects.create(
             team=team,

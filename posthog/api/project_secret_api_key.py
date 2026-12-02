@@ -306,10 +306,14 @@ def roll_project_secret_api_key_and_notify(project_secret_api_key: ProjectSecret
             # legacy team tokens into SigningSecret, so a never-rotated team still holds it there.
             retirement = retire_leaked_signing_secret(team_id, old_secure_value, old_mask_value)
             # Recorded so a rerun of the #63111 backfill cannot re-mint a mirror row for a
-            # plaintext column value whose rolled PSAK no longer carries its hash.
-            RevokedTeamSecretToken.objects.for_team(team_id).get_or_create(
-                team_id=team_id, secure_value=old_secure_value
-            )
+            # plaintext column value whose rolled PSAK no longer carries its hash. Only the
+            # backfill creates keys without a creator, so created_by marks the migrated
+            # mirrors; an ordinary PSAK's hash never matches a column value, and recording
+            # it would fill the table with rows the backfill rerun can never match.
+            if project_secret_api_key.created_by_id is None:
+                RevokedTeamSecretToken.objects.for_team(team_id).get_or_create(
+                    team_id=team_id, secure_value=old_secure_value
+                )
     send_project_secret_api_key_exposed(
         project_secret_api_key.team_id,
         project_secret_api_key.id,
