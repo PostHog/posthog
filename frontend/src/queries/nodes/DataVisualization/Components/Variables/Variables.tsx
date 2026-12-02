@@ -14,8 +14,8 @@ import {
     lemonToast,
 } from '@posthog/lemon-ui'
 
-import { useQuillSurface } from 'lib/components/QuillSurface/quillSurfaceContext'
 import { LemonField } from 'lib/lemon-ui/LemonField'
+import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
 import { copyToClipboard } from 'lib/utils/copyToClipboard'
 import { dashboardLogic } from 'scenes/dashboard/dashboardLogic'
 

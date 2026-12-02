@@ -30,6 +30,7 @@ interface QuillVariableDateFieldProps {
 export function QuillVariableDateField({ value, onChange, onApply }: QuillVariableDateFieldProps): JSX.Element {
     const isRelative = isRelativeDateValue(value)
     const relativeValue = parseRelativeDateValue(value) ?? { amount: 0, unit: 'd' as RelativeDateUnit }
+    const fixedDate = dayjs(value)
 
     return (
         <div className="flex grow flex-col gap-2">
@@ -91,7 +92,7 @@ export function QuillVariableDateField({ value, onChange, onApply }: QuillVariab
                 </>
             ) : (
                 <VariableCalendar
-                    value={dayjs(value)}
+                    value={fixedDate.isValid() ? fixedDate : null}
                     rawValue={value}
                     updateVariable={(date) => {
                         onChange(date)
