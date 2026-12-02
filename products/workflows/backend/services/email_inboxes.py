@@ -18,7 +18,7 @@ def create_inbox(*, team_id: int, name: str, created_by_id: int | None) -> Email
 def _local_part(name: str) -> str:
     # The name makes the address readable. The random suffix keeps it unguessable, since the address is what lets mail in.
     slug = slugify(name)[:40].strip("-")
-    return f"{slug}-{secrets.token_hex(6)}" if slug else generate_local_part()
+    return f"{slug}-{secrets.token_hex(8)}" if slug else generate_local_part()
 
 
 def delete_inbox(*, team_id: int, inbox_id: UUID) -> bool:

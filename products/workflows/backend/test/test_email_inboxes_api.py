@@ -38,7 +38,7 @@ class TestEmailInboxesApi(APIBaseTest):
         self.base = f"/api/projects/{self.team.id}/email_inboxes"
 
     @parameterized.expand(
-        [("named", "Invoices & Bills", r"invoices-bills-[0-9a-f]{12}"), ("unnamed", "", r"[0-9a-f]{32}")]
+        [("named", "Invoices & Bills", r"invoices-bills-[0-9a-f]{16}"), ("unnamed", "", r"[0-9a-f]{32}")]
     )
     def test_creates_an_inbox_on_the_inbound_domain(self, _name: str, name: str, local_part: str) -> None:
         response = self.client.post(self.base, {"name": name})
