@@ -143,7 +143,6 @@ def get_postgres_source_location_for_schema_model(
 
 class _PostgresReconcileHooks(SqlReconcileHooks[PostgresSourceLocation]):
     engine = "postgres"
-    sorts_by_row_id = True
 
     def __init__(self, source: ExternalDataSource) -> None:
         super().__init__(source)

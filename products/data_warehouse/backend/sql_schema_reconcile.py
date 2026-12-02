@@ -37,7 +37,6 @@ class SqlReconcileHooks[Location: Hashable](ABC):
 
     # Prefix of this engine's log events.
     engine: str
-    sorts_by_row_id: bool = False
     keeps_location_matched_rows: bool = False
 
     def __init__(self, source: ExternalDataSource) -> None:
@@ -165,8 +164,7 @@ def reconcile_sql_schemas[Location: Hashable](
     # source database's own (unordered) catalog query. Two concurrent refreshes updating an
     # overlapping set of these rows could otherwise take their row locks in different sequences
     # and deadlock; a consistent order makes one call simply wait behind the other.
-    if hooks.sorts_by_row_id:
-        resolved.sort(key=lambda entry: entry[1].id)
+    resolved.sort(key=lambda entry: entry[1].id)
 
     for source_schema, matched, location in resolved:
         # Metadata holds the full column list (column-picker UI); projection lives on `enabled_columns`.
