@@ -126,6 +126,7 @@ Every column table below is generated from the live HogQL catalog, so it lists e
 - [Data Warehouse](./references/models-data-warehouse.md)
 - [Data Modeling Endpoints](./references/models-endpoints.md)
 - [Error Tracking](./references/models-error-tracking.md)
+- [Event & property definitions, and how often queries use them (`system.event_definition_usage`, `system.property_definition_usage`)](./references/models-taxonomy.md)
 - [Flags, flag calls (`$feature_flag_called`, `posthog.flag_evaluations`) & Experiments](./references/models-flags-experiments.md)
 - [Heatmaps (`heatmaps` data + `system.heatmaps_saved`)](./references/models-heatmaps.md)
 - [Hog Flows](./references/models-hog-flows.md)
