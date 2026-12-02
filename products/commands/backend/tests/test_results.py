@@ -107,11 +107,11 @@ class TestDocsCheckResult(SimpleTestCase):
             ("writer_not_set_up", "no_docs", MergeCheckFailure.NO_DOCS_GITHUB, None, "isn't fully set up"),
             ("check_capped", "no_docs", MergeCheckFailure.CHECK_CAPPED, None, "hit its docs check limit"),
             (
-                "waiting_for_other_pull_requests",
-                "waiting",
+                "queued",
+                "queued",
                 None,
                 None,
-                "once other pull requests on the same docs pages close",
+                "once its earlier runs finish",
             ),
         ]
     )

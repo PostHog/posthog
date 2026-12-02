@@ -1,7 +1,9 @@
 import os
 import hmac
 import json
+import uuid
 import asyncio
+import threading
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -32,14 +34,22 @@ from posthog.token_bucket import Budget
 
 from products.knowledge_writer.backend.adapters.repo_merge import pull_request_dedupe_id
 from products.knowledge_writer.backend.facade import finished_check_hooks
-from products.knowledge_writer.backend.facade.contracts import DocsCommandRequest, IntakeOutcome, IntakeStatus
+from products.knowledge_writer.backend.facade.contracts import DocsCommandRequest, IntakeOutcome
 from products.knowledge_writer.backend.facade.enums import DocsRequestSource, MergeCheckFailure
 from products.knowledge_writer.backend.facade.finished_check_hooks import FinishedDocsCheck
-from products.knowledge_writer.backend.temporal import pending_request_workflow
+from products.knowledge_writer.backend.logic.intake import WriterLaunchDeferred
+from products.knowledge_writer.backend.temporal import docs_queue_workflow
 from products.knowledge_writer.backend.temporal.client import (
     docs_check_id,
     merge_check_workflow_id,
     start_command_check_workflow,
+)
+from products.knowledge_writer.backend.temporal.docs_queue_workflow import (
+    DocsQueueWorkflow,
+    QueuedRequest,
+    docs_queue_workflow_id,
+    launch_queued_request_activity,
+    start_docs_queue,
 )
 from products.knowledge_writer.backend.temporal.merge_workflow import (
     MergeCheckInputs,
@@ -48,14 +58,6 @@ from products.knowledge_writer.backend.temporal.merge_workflow import (
     check_merge,
     merge_check_budget_key,
     tell_docs_check_waiters_activity,
-)
-from products.knowledge_writer.backend.temporal.pending_request_workflow import (
-    PendingRequestInputs,
-    PendingRequestWorkflow,
-    launch_pending_request_activity,
-    pending_request_workflow_id,
-    poll_pending_request_activity,
-    start_pending_request_workflow,
 )
 from products.knowledge_writer.backend.temporal.reconcile_workflow import (
     PULL_REQUESTS_PER_PAGE,
@@ -76,7 +78,6 @@ START_MERGE_CHECK = "products.knowledge_writer.backend.temporal.client.start_mer
 KNOWLEDGE_WRITER_ENABLED = "products.knowledge_writer.backend.settings.is_writer_enabled"
 RECONCILE_MODULE = "products.knowledge_writer.backend.temporal.reconcile_workflow"
 MERGE_WORKFLOW_MODULE = "products.knowledge_writer.backend.temporal.merge_workflow"
-PENDING_REQUEST_MODULE = "products.knowledge_writer.backend.temporal.pending_request_workflow"
 TEMPORAL_CONNECT = "products.knowledge_writer.backend.temporal.client.async_connect"
 SIGNAL_PULL_REQUEST_CLOSED = "products.knowledge_writer.backend.temporal.client.signal_pull_request_closed"
 WRITER_BRANCH = "knowledge-writer/0123456789ab"
@@ -289,7 +290,7 @@ def test_a_merge_check_reads_github_only_for_a_numbered_pull_request_of_the_link
     with (
         patch(KNOWLEDGE_WRITER_ENABLED, return_value=is_writer_enabled),
         patch(f"{MERGE_WORKFLOW_MODULE}.docs_github", return_value=None) as docs_github,
-        patch(f"{MERGE_WORKFLOW_MODULE}.intake.submit") as submit,
+        patch(f"{MERGE_WORKFLOW_MODULE}.intake.submit_to_queue") as submit,
     ):
         check_merge(inputs, is_final_attempt=True)
 
@@ -331,7 +332,9 @@ def test_a_docs_command_check_judges_the_merge_its_pull_request_names_and_return
         patch(
             f"{MERGE_WORKFLOW_MODULE}.run_merge_check", return_value=no_docs_report(LANDED, title="", reason="judge")
         ) as run_merge_check,
-        patch(f"{MERGE_WORKFLOW_MODULE}.intake.submit", return_value=IntakeOutcome(status="no_docs")) as submit,
+        patch(
+            f"{MERGE_WORKFLOW_MODULE}.intake.submit_to_queue", return_value=IntakeOutcome(status="no_docs")
+        ) as submit,
     ):
         finished = check_merge(inputs, is_final_attempt=True)
 
@@ -347,49 +350,40 @@ def test_a_docs_command_check_judges_the_merge_its_pull_request_names_and_return
     )
 
 
-@pytest.mark.parametrize(
-    "scripted_outcomes, expected_can_wait",
-    [
-        pytest.param(["waiting", "waiting", "waiting", "started"], [True, True, True, False], id="wait_runs_out"),
-        pytest.param(["waiting", "capped", "started"], [True, True, True], id="cap_clears_while_waiting"),
-        pytest.param(
-            ["waiting", "waiting", "waiting", ConnectionError("GitHub blip"), "started"],
-            [True, True, True, False, False],
-            id="final_launch_retries_a_github_blip",
-        ),
-    ],
-)
-async def test_a_waiting_request_polls_until_it_launches(
-    monkeypatch, scripted_outcomes: list[IntakeStatus | Exception], expected_can_wait: list[bool]
-) -> None:
-    monkeypatch.setattr(pending_request_workflow, "MAX_POLLS", 3)
-    remaining_outcomes = iter(scripted_outcomes)
-    polled_can_wait: list[bool] = []
+async def test_the_docs_queue_launches_one_request_per_run_and_drops_a_repeated_one(monkeypatch) -> None:
+    launched_request_jsons: list[str] = []
+    first_launched = threading.Event()
+    outage_attempts = iter(range(docs_queue_workflow.LAUNCH_ATTEMPTS))
 
-    def launch_pending_request(serialized_request: str, *, team_id: int, can_wait: bool) -> IntakeOutcome:
-        polled_can_wait.append(can_wait)
-        outcome = next(remaining_outcomes)
-        if isinstance(outcome, Exception):
-            raise outcome
-        return IntakeOutcome(status=outcome)
+    def launch_queued_request(serialized_request: str, *, team_id: int, replacing_task_id=None) -> uuid.UUID:
+        if next(outage_attempts, None) is not None:
+            raise WriterLaunchDeferred("GitHub is down")
+        launched_request_jsons.append(serialized_request)
+        first_launched.set()
+        return uuid.UUID(int=len(launched_request_jsons))
 
-    monkeypatch.setattr(pending_request_workflow, "launch_pending_request", launch_pending_request)
-    inputs = PendingRequestInputs(team_id=1, dedupe_id="repo_merge:PostHog/posthog#7", request_json="{}")
+    monkeypatch.setattr(docs_queue_workflow, "launch_queued_request", launch_queued_request)
+    monkeypatch.setattr(docs_queue_workflow, "LAUNCH_RETRY_INTERVAL", timedelta(milliseconds=1))
     async with await WorkflowEnvironment.start_time_skipping() as env:
         async with Worker(
             env.client,
             task_queue=settings.VIDEO_EXPORT_TASK_QUEUE,
-            workflows=[PendingRequestWorkflow],
-            activities=[poll_pending_request_activity, launch_pending_request_activity],
+            workflows=[DocsQueueWorkflow],
+            activities=[launch_queued_request_activity],
             workflow_runner=UnsandboxedWorkflowRunner(),
         ):
-            with patch(f"{PENDING_REQUEST_MODULE}.async_connect", new=AsyncMock(return_value=env.client)):
-                for _redelivery in range(2):
-                    await start_pending_request_workflow(inputs)
-            await env.sleep(pending_request_workflow.POLL_INTERVAL * 4)
-            await env.client.get_workflow_handle(pending_request_workflow_id(inputs.dedupe_id)).result()
+            for dedupe_id in ("first", "second", "second"):
+                queued = QueuedRequest(dedupe_id=dedupe_id, request_json=dedupe_id)
+                await start_docs_queue(queued, team_id=1, docs_repository="PostHog/posthog.com", client=env.client)
+            assert await asyncio.to_thread(first_launched.wait, 10)
+            await env.sleep(timedelta(days=1))
+            launched_before_the_run_ended = list(launched_request_jsons)
+            handle = env.client.get_workflow_handle(docs_queue_workflow_id("PostHog/posthog.com"))
+            for task_number in (1, 2):
+                await handle.signal(DocsQueueWorkflow.run_ended, str(uuid.UUID(int=task_number)))
+            await handle.result()
 
-    assert polled_can_wait == expected_can_wait
+    assert (launched_before_the_run_ended, launched_request_jsons) == (["first"], ["first", "second"])
 
 
 @pytest.mark.parametrize(
@@ -459,7 +453,7 @@ def test_a_team_past_its_check_budget_records_capped_merges_without_reading_gith
         patch(f"{MERGE_WORKFLOW_MODULE}.docs_github", side_effect=[MagicMock(), None]) as docs_github,
         patch(f"{MERGE_WORKFLOW_MODULE}.judge_client", return_value=MagicMock()),
         patch(f"{MERGE_WORKFLOW_MODULE}.run_merge_check", side_effect=CheckDeadlineExceeded()),
-        patch(f"{MERGE_WORKFLOW_MODULE}.intake.submit") as submit,
+        patch(f"{MERGE_WORKFLOW_MODULE}.intake.submit_to_queue") as submit,
     ):
         with pytest.raises(CheckDeadlineExceeded):
             check_merge(inputs, is_final_attempt=False)

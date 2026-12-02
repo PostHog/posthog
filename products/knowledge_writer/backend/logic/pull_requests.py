@@ -357,12 +357,10 @@ class JoinedEdits:
 
 @frozen
 class PageClaim:
-    is_busy: bool
     joined: JoinedPullRequest | None = None
 
 
-FREE_PAGES = PageClaim(is_busy=False)
-BUSY_PAGES = PageClaim(is_busy=True)
+FREE_PAGES = PageClaim()
 
 
 def open_docs_pull_requests(writer: WriterSettings) -> list[OpenDocsPullRequest] | None:
@@ -517,9 +515,8 @@ def open_pull_request_page_claim(
         or only_overlapping.has_unlisted_paths
         or any(is_rules_file(path) for path in only_overlapping.changed_paths)
     ):
-        return BUSY_PAGES
+        return FREE_PAGES
     return PageClaim(
-        is_busy=False,
         joined=JoinedPullRequest(pull_request=only_overlapping.writer_pull_request, head_sha=only_overlapping.head_sha),
     )
 

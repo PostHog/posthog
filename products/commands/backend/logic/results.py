@@ -5,7 +5,6 @@ from fixed text and values PostHog produced, never from the review text, so a pu
 make the bot post its words.
 """
 
-from products.knowledge_writer.backend.facade.contracts import PENDING_REQUEST_MAX_WAIT
 from products.knowledge_writer.backend.facade.enums import MergeCheckFailure
 from products.knowledge_writer.backend.facade.finished_check_hooks import FinishedDocsCheck
 from products.review_hog.backend.facade.finished_review_hooks import FinishedReview
@@ -76,7 +75,7 @@ def docs_result(finished: FinishedDocsCheck, follow_up: FollowUp) -> str:
         return f"The docs check couldn't run on {subject} because the knowledge writer isn't fully set up."
     message_by_status = {
         "started": f"The docs check found docs to change for {subject}. The knowledge writer will open a docs pull request.",
-        "waiting": f"The docs check found docs to change for {subject}. The knowledge writer will update them once other pull requests on the same docs pages close. It can add to its own open docs pull request instead, and it waits {PENDING_REQUEST_MAX_WAIT.days} days at most.",
+        "queued": f"The docs check found docs to change for {subject}. The knowledge writer queued them and will start on them once its earlier runs finish, unless it's at its run limit.",
         "duplicate": f"The knowledge writer already picked up {subject}, so it won't run on it again.",
         "no_docs": f"The docs check found nothing in {subject} that changes the docs, so the knowledge writer won't run.",
         "shadow": f"The docs check finished on {subject}, but the knowledge writer isn't starting runs yet.",

@@ -504,15 +504,15 @@ def run_from_merge(
         raise CommandError(f"The merge check for {commit_sha} returned no result; check the workflow")
     failure = f" ({finished.failure_reason})" if finished.failure_reason else ""
     announce(f"merge check: {finished.status}{failure}: {finished.reason}")
-    task = tasks_facade.get_task_by_origin_key(team.id, dedupe_id, include_latest_run=False)
-    if finished.status != "started" or task is None:
+    if finished.status != "queued":
         return MergeRun(commit_sha=commit_sha, finished=finished, page_keys=(), opened=None)
-    head_branch = issued_head_branch(task.id, team.id)
+    deadline = time.monotonic() + timeout_minutes * 60
+    task_id = wait_for_queued_task(team.id, dedupe_id, deadline)
+    head_branch = issued_head_branch(task_id, team.id)
     if head_branch is not None:
         branches.append(head_branch)
-    page_keys = tasks_facade.read_task_state_entry(task.id, team.id, ROUTED_PAGE_KEYS_STATE_KEY)
-    deadline = time.monotonic() + timeout_minutes * 60
-    opened = wait_for_pull_request(task.id, team.id, deadline, announce)
+    page_keys = tasks_facade.read_task_state_entry(task_id, team.id, ROUTED_PAGE_KEYS_STATE_KEY)
+    opened = wait_for_pull_request(task_id, team.id, deadline, announce)
     return MergeRun(
         commit_sha=commit_sha,
         finished=finished,
@@ -769,6 +769,15 @@ def issued_head_branch(task_id: UUID, team_id: int) -> str | None:
         return None
     head_branch = tasks_facade.read_task_state_entry(task_id, team_id, HEAD_BRANCH_STATE_KEY)
     return head_branch if isinstance(head_branch, str) else None
+
+
+def wait_for_queued_task(team_id: int, dedupe_id: str, deadline: float) -> UUID:
+    while time.monotonic() < deadline:
+        task = tasks_facade.get_task_by_origin_key(team_id, dedupe_id, include_latest_run=False)
+        if task is not None:
+            return task.id
+        time.sleep(AGENT_POLL_INTERVAL_SECONDS)
+    raise CommandError(f"Timed out waiting for the docs queue to start a writer task for {dedupe_id}")
 
 
 def wait_for_pull_request(

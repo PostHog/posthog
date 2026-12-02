@@ -1,5 +1,6 @@
 import json
 import dataclasses
+from collections.abc import Callable
 from uuid import UUID
 
 from django.db import IntegrityError, connection
@@ -16,24 +17,12 @@ from products.tasks.backend.facade import api as tasks_facade
 from ..facade.contracts import AdapterVerdict, IntakeOutcome, InvalidAdapterVerdict
 from ..feature_flags import is_agent_launch_enabled
 from ..settings import WriterSettings, writer_settings
-from .caps import (
-    OPEN_PULL_REQUEST_CAP,
-    PageBusy,
-    WriterCapReached,
-    alert_cap_reached,
-    daily_run_cap_reached,
-    in_flight_head_branches,
-    in_flight_routed_page_keys,
-    in_flight_task_ids,
-)
+from .caps import OPEN_PULL_REQUEST_CAP, WriterCapReached, alert_cap_reached, daily_run_cap_reached, in_flight_task_ids
 from .grounding import read_source_diff
 from .launch import docs_url_path_of, routed_page_keys_of, rules_file_paths, start_writer
 from .pull_requests import (
-    BUSY_PAGES,
     GITHUB_READ_ERRORS,
-    OpenDocsPullRequest,
     OpenPullRequestsUnavailable,
-    PageClaim,
     capture_writer_event,
     docs_github,
     open_docs_pull_requests,
@@ -71,9 +60,30 @@ def parse_verdict(payload: object) -> AdapterVerdict:
         raise InvalidAdapterVerdict(str(error)) from error
 
 
-def submit(payload: object, *, team_id: int, can_wait: bool = False) -> IntakeOutcome:
+def submit(payload: object, *, team_id: int) -> IntakeOutcome:
     verdict = parse_verdict(payload)
-    outcome = intake_outcome(verdict, team_id=team_id, can_wait=can_wait)
+    outcome = intake_outcome(verdict, team_id=team_id, decide=launch_outcome)
+    log_intake_outcome(verdict, outcome, team_id=team_id)
+    return outcome
+
+
+def submit_to_queue(payload: object, *, team_id: int, enqueue: Callable[[DocsRequest], None]) -> IntakeOutcome:
+    def queued_outcome(verdict: AdapterVerdict, writer: WriterSettings, team_id: int) -> IntakeOutcome:
+        if verdict.request is None:
+            return IntakeOutcome(status="no_docs")
+        refusal = launch_refusal(verdict.request, writer, Team.objects.get(id=team_id))
+        if refusal is not None:
+            return refusal
+        enqueue(verdict.request)
+        return IntakeOutcome(status="queued")
+
+    verdict = parse_verdict(payload)
+    outcome = intake_outcome(verdict, team_id=team_id, decide=queued_outcome)
+    log_intake_outcome(verdict, outcome, team_id=team_id)
+    return outcome
+
+
+def log_intake_outcome(verdict: AdapterVerdict, outcome: IntakeOutcome, *, team_id: int) -> None:
     logger.info(
         "knowledge_writer_intake_outcome",
         source=verdict.source,
@@ -84,34 +94,37 @@ def submit(payload: object, *, team_id: int, can_wait: bool = False) -> IntakeOu
         status=outcome.status,
         task_id=str(outcome.task_id) if outcome.task_id else None,
     )
-    return outcome
 
 
 class WriterLaunchDeferred(Exception):
     pass
 
 
-def intake_outcome(verdict: AdapterVerdict, *, team_id: int, can_wait: bool) -> IntakeOutcome:
+def intake_outcome(
+    verdict: AdapterVerdict, *, team_id: int, decide: Callable[[AdapterVerdict, WriterSettings, int], IntakeOutcome]
+) -> IntakeOutcome:
     writer = writer_settings()
     if writer is None or writer.team_id != team_id:
         return IntakeOutcome(status="unconfigured")
-    outcome = launch_outcome(verdict, writer, team_id=team_id, can_wait=can_wait)
+    outcome = decide(verdict, writer, team_id)
     capture_verdict(verdict, team_id=team_id)
     return outcome
 
 
-def launch_outcome(verdict: AdapterVerdict, writer: WriterSettings, *, team_id: int, can_wait: bool) -> IntakeOutcome:
+def launch_outcome(verdict: AdapterVerdict, writer: WriterSettings, team_id: int) -> IntakeOutcome:
     if verdict.request is None:
         return IntakeOutcome(status="no_docs")
-    return launch_request(verdict.request, writer, team_id=team_id, can_wait=can_wait)
+    return launch_request(verdict.request, writer, team_id=team_id)
 
 
-def launch_pending_request(serialized_request: str, *, team_id: int, can_wait: bool) -> IntakeOutcome:
+def launch_queued_request(
+    serialized_request: str, *, team_id: int, replacing_task_id: UUID | None = None
+) -> UUID | None:
     writer = writer_settings()
     if writer is None or writer.team_id != team_id:
-        return IntakeOutcome(status="unconfigured")
+        return None
     request = stored_request(json.loads(serialized_request))
-    outcome = launch_request(request, writer, team_id=team_id, can_wait=can_wait)
+    outcome = launch_request(request, writer, team_id=team_id, replacing_task_id=replacing_task_id)
     logger.info(
         "knowledge_writer_intake_outcome",
         source=request.source,
@@ -119,9 +132,29 @@ def launch_pending_request(serialized_request: str, *, team_id: int, can_wait: b
         dedupe_id=request.dedupe_id,
         status=outcome.status,
         task_id=str(outcome.task_id) if outcome.task_id else None,
-        is_final_attempt=not can_wait,
     )
-    return outcome
+    if outcome.status == "duplicate":
+        return in_flight_task_id(request, writer)
+    return outcome.task_id if outcome.status == "started" else None
+
+
+def in_flight_task_id(request: DocsRequest, writer: WriterSettings) -> UUID | None:
+    task = tasks_facade.get_task_by_origin_key(writer.team_id, request.dedupe_id)
+    return task.id if task is not None and task.id in in_flight_task_ids(writer) else None
+
+
+def launch_refusal(
+    request: DocsRequest, writer: WriterSettings, team: Team, *, replacing_task_id: UUID | None = None
+) -> IntakeOutcome | None:
+    existing_task = tasks_facade.get_task_by_origin_key(team.id, request.dedupe_id)
+    if existing_task is not None and existing_task.id != replacing_task_id:
+        return IntakeOutcome(status="duplicate", task_id=existing_task.id)
+    if not is_agent_launch_enabled(team):
+        return IntakeOutcome(status="shadow")
+    if daily_run_cap_reached(writer):
+        alert_cap_reached("daily_run", team_id=team.id, dedupe_id=request.dedupe_id)
+        return IntakeOutcome(status="capped")
+    return None
 
 
 def launch_request(
@@ -130,17 +163,11 @@ def launch_request(
     *,
     team_id: int,
     replacing_task_id: UUID | None = None,
-    can_wait: bool = False,
 ) -> IntakeOutcome:
-    existing_task = tasks_facade.get_task_by_origin_key(team_id, request.dedupe_id)
-    if existing_task is not None and existing_task.id != replacing_task_id:
-        return IntakeOutcome(status="duplicate", task_id=existing_task.id)
     team = Team.objects.get(id=team_id)
-    if not is_agent_launch_enabled(team):
-        return IntakeOutcome(status="shadow")
-    if daily_run_cap_reached(writer):
-        alert_cap_reached("daily_run", team_id=team_id, dedupe_id=request.dedupe_id)
-        return IntakeOutcome(status="capped")
+    refusal = launch_refusal(request, writer, team, replacing_task_id=replacing_task_id)
+    if refusal is not None:
+        return refusal
     routing = route_request(request, team_id=team_id, github=source_repository_github(team_id))
     if routing.is_every_page_in_source_repository:
         return IntakeOutcome(status="docs_in_source_repo")
@@ -159,17 +186,13 @@ def launch_request(
         return IntakeOutcome(status="capped")
     routed_page_keys = routed_page_keys_of(routing, docs_url_path_of(writer))
     docs_folders = docs_folders_of(writer, request.docs_content_root)
-    claim = claim_pages(writer, routed_page_keys, open_pull_requests, docs_folders)
-    if can_wait and claim.is_busy:
-        logger.info("knowledge_writer_page_busy", dedupe_id=request.dedupe_id, team_id=team_id)
-        return IntakeOutcome(status="waiting")
+    claim = open_pull_request_page_claim(routed_page_keys, open_pull_requests, docs_folders)
     writer_base_sha = claim.joined.head_sha if claim.joined is not None else base_sha
     try:
         rules_text_by_path = docs_rules_texts(writer, writer_base_sha, rules_file_paths(request, routing, writer))
     except DOCS_READ_ERRORS as error:
         raise WriterLaunchDeferred("the docs repository could not be read") from error
     listed_open_count = sum(1 for listed in open_pull_requests if listed.writer_pull_request is not None)
-    waiting_page_keys = routed_page_keys if can_wait else frozenset()
     source_change = source_change_of(request)
     try:
         task_id = start_writer(
@@ -185,14 +208,10 @@ def launch_request(
                 listed_open_count,
                 request,
                 replacing_task_id,
-                waiting_page_keys,
                 joined_head_branch=claim.joined.pull_request.head_branch if claim.joined is not None else None,
             ),
             joined_pull_request=claim.joined.pull_request if claim.joined is not None else None,
         )
-    except PageBusy:
-        logger.info("knowledge_writer_page_busy", dedupe_id=request.dedupe_id, team_id=team_id)
-        return IntakeOutcome(status="waiting")
     except WriterCapReached:
         alert_cap_reached("open_pull_request", team_id=team_id, dedupe_id=request.dedupe_id)
         return IntakeOutcome(status="capped")
@@ -201,19 +220,11 @@ def launch_request(
     return IntakeOutcome(status="started", task_id=task_id)
 
 
-def claim_pages(
-    writer: WriterSettings,
-    routed_page_keys: frozenset[str],
-    open_pull_requests: list[OpenDocsPullRequest],
-    docs_folders: tuple[str, ...],
-) -> PageClaim:
-    task_ids = in_flight_task_ids(writer)
-    if routed_page_keys & in_flight_routed_page_keys(writer, task_ids):
-        return BUSY_PAGES
-    claim = open_pull_request_page_claim(routed_page_keys, open_pull_requests, docs_folders)
-    if claim.joined is not None and claim.joined.pull_request.head_branch in in_flight_head_branches(writer, task_ids):
-        return BUSY_PAGES
-    return claim
+def task_id_of_run(task_run_id: UUID, *, team_id: int) -> UUID | None:
+    run = tasks_facade.get_task_run(task_run_id, team_id)
+    if run is None or run.task_origin_product != tasks_facade.TaskOriginProduct.KNOWLEDGE_WRITER:
+        return None
+    return run.task_id
 
 
 def relaunch_run_without_base(task_run_id: UUID, *, team_id: int) -> bool:
@@ -297,7 +308,6 @@ def admit_launch(
     open_pull_request_count: int,
     request: DocsRequest,
     replacing_task_id: UUID | None,
-    waiting_page_keys: frozenset[str],
     *,
     joined_head_branch: str | None = None,
 ) -> None:
@@ -307,10 +317,6 @@ def admit_launch(
             [f"knowledge-writer-open-pull-request-cap:{writer.team_id}:{writer.user_id}"],
         )
     task_ids = in_flight_task_ids(writer)
-    if waiting_page_keys & in_flight_routed_page_keys(writer, task_ids):
-        raise PageBusy("a writer run that has not published holds a routed page")
-    if joined_head_branch is not None and joined_head_branch in in_flight_head_branches(writer, task_ids):
-        raise PageBusy("a writer run that has not published holds the joined pull request")
     if joined_head_branch is None and open_pull_request_count + len(task_ids) >= OPEN_PULL_REQUEST_CAP:
         raise WriterCapReached("open_pull_request")
     if replacing_task_id is not None:

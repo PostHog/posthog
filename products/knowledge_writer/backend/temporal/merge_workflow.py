@@ -1,5 +1,6 @@
 from dataclasses import dataclass, replace
 from datetime import timedelta
+from functools import partial
 
 from django.core.cache import cache
 from django.db import DatabaseError
@@ -39,7 +40,7 @@ from ..facade.finished_check_hooks import FinishedDocsCheck, get_finished_docs_c
 from ..logic import intake
 from ..logic.pull_requests import GITHUB_READ_ERRORS, docs_github, github_app_login
 from ..settings import docs_source, writer_settings
-from .pending_request_workflow import start_pending_request
+from .docs_queue_workflow import enqueue_docs_request
 
 logger = structlog.get_logger(__name__)
 
@@ -50,6 +51,7 @@ MERGE_CHECK_BUDGET = Budget(burst=200, per_hour=34)
 MERGE_CHECK_ATTEMPTS = 3
 MERGE_CHECK_RETRY_INTERVAL = timedelta(minutes=1)
 ADD_DOCS_CHECK_WAITER_SIGNAL = "add_docs_check_waiter"
+TELL_WAITERS_ATTEMPTS = 10
 DOCS_CHECK_WAITERS_PER_TELL = 50
 DEFERRED_REPORT_TTL = timedelta(minutes=30)
 MERGE_CHECK_RETRYABLE_ERRORS = (
@@ -151,9 +153,11 @@ def record_judged_merge_check_failed(
 
 
 def submit_verdict(inputs: MergeCheckInputs, verdict: AdapterVerdict) -> FinishedDocsCheck:
-    outcome = intake.submit(replace(verdict, check_id=inputs.check_id), team_id=inputs.team_id, can_wait=True)
-    if verdict.request is not None and outcome.status == "waiting":
-        start_pending_request(verdict.request, team_id=inputs.team_id)
+    outcome = intake.submit_to_queue(
+        replace(verdict, check_id=inputs.check_id),
+        team_id=inputs.team_id,
+        enqueue=partial(enqueue_docs_request, team_id=inputs.team_id),
+    )
     return FinishedDocsCheck(
         status=outcome.status,
         failure_reason=verdict.failure_reason,
@@ -356,5 +360,5 @@ class MergeCheckWorkflow:
                 tell_docs_check_waiters_activity,
                 replace(finished, waiter_ids=waiter_ids),
                 start_to_close_timeout=timedelta(minutes=1),
-                retry_policy=RetryPolicy(maximum_attempts=3),
+                retry_policy=RetryPolicy(maximum_attempts=TELL_WAITERS_ATTEMPTS),
             )
