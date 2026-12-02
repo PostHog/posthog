@@ -553,6 +553,31 @@ class TestComparePrecomputedValues(SimpleTestCase):
 
     @parameterized.expand(
         [
+            ("late_events_on_an_older_day", [6, 2, 3], 3, (1, 0, 1.0, 1 / 6, 48)),
+            ("stored_above_a_live_zero_on_the_newest_day", [6, 2, 0], 2, (2, 1, 2.0, 2.0, 0)),
+        ]
+    )
+    def test_a_mismatch_records_the_size_and_age_of_its_differences(
+        self, _name: str, live_values: list[int], stored_newest: int, expected: tuple[int, int, float, float, int]
+    ) -> None:
+        precomputed = PrecomputedSeriesValues(
+            values={datetime(2024, 1, 13): 5, datetime(2024, 1, 14): 2, datetime(2024, 1, 15): stored_newest}
+        )
+        live = [{"days": ["2024-01-13", "2024-01-14", "2024-01-15"], "data": live_values}]
+
+        comparison = compare_precomputed_values(precomputed, live)
+
+        assert comparison.outcome == "mismatch"
+        assert (
+            comparison.buckets_differing,
+            comparison.buckets_live_below_stored,
+            comparison.max_abs_difference,
+            comparison.max_rel_difference,
+            comparison.newest_difference_hours_back,
+        ) == expected
+
+    @parameterized.expand(
+        [
             ("query_not_served", SeriesValuesUnavailable(reason=SeriesValuesBlocker.BREAKDOWN), "breakdown", 0),
             (
                 "no_shared_day",

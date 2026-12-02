@@ -52,7 +52,11 @@ class ShadowComparison:
     reason: str | None = None
     buckets_compared: int = 0
     buckets_missing: int = 0
+    buckets_differing: int = 0
+    buckets_live_below_stored: int = 0
     max_abs_difference: float = 0.0
+    max_rel_difference: float = 0.0
+    newest_difference_hours_back: int | None = None
     freshly_built: bool = False
     features: tuple[str, ...] = ()
 
@@ -104,13 +108,13 @@ def compare_precomputed_values(
     features = tuple(sorted(feature.value for feature in precomputed.features))
     series = live[0]
     live_by_bucket = {datetime.fromisoformat(day): value for day, value in zip(series["days"], series["data"])}
-    differences = [
-        abs(float(live_by_bucket[bucket]) - stored)
+    compared = {
+        bucket: (float(live_by_bucket[bucket]), stored)
         for bucket, stored in precomputed.values.items()
         if bucket in live_by_bucket
-    ]
-    missing = len(precomputed.values) - len(differences)
-    if not differences:
+    }
+    missing = len(precomputed.values) - len(compared)
+    if not compared:
         return ShadowComparison(
             outcome="unavailable",
             reason="no_overlapping_buckets",
@@ -118,9 +122,9 @@ def compare_precomputed_values(
             freshly_built=precomputed.freshly_built,
             features=features,
         )
-    largest = max(differences)
+    differing = {bucket: (live, stored) for bucket, (live, stored) in compared.items() if live != stored}
     outcome: ShadowOutcome
-    if largest != 0:
+    if differing:
         outcome = "mismatch"
     elif missing:
         outcome = "partial"
@@ -128,9 +132,17 @@ def compare_precomputed_values(
         outcome = "match"
     return ShadowComparison(
         outcome=outcome,
-        buckets_compared=len(differences),
+        buckets_compared=len(compared),
         buckets_missing=missing,
-        max_abs_difference=largest,
+        buckets_differing=len(differing),
+        buckets_live_below_stored=sum(1 for live, stored in differing.values() if live < stored),
+        max_abs_difference=max((abs(live - stored) for live, stored in differing.values()), default=0.0),
+        max_rel_difference=max(
+            (abs(live - stored) / max(abs(live), 1.0) for live, stored in differing.values()), default=0.0
+        ),
+        newest_difference_hours_back=round((max(compared) - max(differing)).total_seconds() / 3600)
+        if differing
+        else None,
         freshly_built=precomputed.freshly_built,
         features=features,
     )
@@ -332,7 +344,11 @@ def _record(
                 "reason": comparison.reason,
                 "buckets_compared": comparison.buckets_compared,
                 "buckets_missing": comparison.buckets_missing,
+                "buckets_differing": comparison.buckets_differing,
+                "buckets_live_below_stored": comparison.buckets_live_below_stored,
                 "max_abs_difference": comparison.max_abs_difference,
+                "max_rel_difference": comparison.max_rel_difference,
+                "newest_difference_hours_back": comparison.newest_difference_hours_back,
                 "features": list(comparison.features),
                 "alert_id": alert_id,
                 "calculation_interval": calculation_interval,
