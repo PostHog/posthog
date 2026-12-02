@@ -1451,6 +1451,8 @@ def validate_stored_cohort_references(
     if detect_config_format(flag.filters).kind != "v1":
         return
     values = [prop.get("value") for prop in _cohort_properties(flag.conditions)]
+    if not values:
+        return
     cohorts_by_id = _load_condition_cohort_objects(values, flag.team.project_id)
     viewable_ids = _viewable_cohort_ids(cohorts_by_id.values(), request)
     for value in values:
@@ -2770,6 +2772,8 @@ class FeatureFlagSerializer(
         self, cohort_conditions: list[_FlagFilterProperty], merged: Mapping[str, Any], stored_filters: Mapping[str, Any]
     ) -> list[Cohort]:
         """Return the cohort each cohort condition targets, or raise if a condition can't be saved."""
+        if not cohort_conditions:
+            return []
         cohorts_by_id = _load_condition_cohort_objects(
             [located.prop.get("value") for located in cohort_conditions], self.context["project_id"]
         )
