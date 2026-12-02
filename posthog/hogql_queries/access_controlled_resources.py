@@ -318,7 +318,9 @@ def _may_read_cohort_membership(value: object, test_account_filters: object = No
     if isinstance(value, BaseModel):
         value = value.__dict__
     if isinstance(value, str):
-        lowered = value.lower()
+        # HogQL drops a `\0` escape from a quoted name, so `co\0hort` names `cohort`. Every other escape decodes to a
+        # character that is not a letter.
+        lowered = value.replace("\\0", "").lower()
         return "cohort" in lowered or "matchesaction" in lowered
     if isinstance(value, (list, tuple)):
         return any(_may_read_cohort_membership(item, test_account_filters) for item in value)

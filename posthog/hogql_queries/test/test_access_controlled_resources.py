@@ -84,6 +84,8 @@ class TestQueriedAccessControlledResources(BaseTest):
             ("in_cohort", "select id from persons where id in cohort 1", {"cohort"}),
             ("cohort_function", "select id from persons where id in cohort(1)", {"cohort"}),
             ("cohort_membership_table", "select person_id from static_cohort_people", {"cohort"}),
+            ("escaped_membership_table", "select person_id from `static_co\\0hort_people`", {"cohort"}),
+            ("escaped_cohort_function", "select id from persons where id in `co\\0hort`(1)", {"cohort"}),
             (
                 "account_email_threads_lazy_join",
                 "select accounts.email_threads.count from system.accounts as accounts",
@@ -181,6 +183,14 @@ class TestQueriedAccessControlledResources(BaseTest):
                 {
                     "properties": [
                         {"type": "event", "key": "$pathname", "operator": "regex", "value": "^/checkout(/.*)?$"}
+                    ]
+                },
+            ),
+            (
+                "escaped_regex",
+                {
+                    "properties": [
+                        {"type": "event", "key": "$pathname", "operator": "regex", "value": "^/checkout\\.html$"}
                     ]
                 },
             ),

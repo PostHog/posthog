@@ -6,7 +6,7 @@ from django.utils import timezone
 import posthoganalytics
 
 from posthog.hogql import ast
-from posthog.hogql.cohort_access import can_read_cohort
+from posthog.hogql.cohort_access import can_read_cohort, readable_cohorts
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.errors import QueryError
 from posthog.hogql.escape_sql import escape_clickhouse_string
@@ -17,6 +17,8 @@ from posthog.schema_enums import InlineCohortCalculation
 
 if TYPE_CHECKING:
     from posthog.models import Team
+
+    from products.cohorts.backend.models.cohort import Cohort
 
 INLINE_COHORT_THRESHOLD_SECONDS = 10
 
@@ -104,6 +106,8 @@ def inline_cohort_query(
         return None
 
     cohort = Cohort.objects.get(id=cohort_id, team__project_id=context.project_id)
+    if not _nested_cohorts_readable(cohort, context):
+        return None
     query = HogQLCohortQuery(cohort=cohort, team=context.team).get_query()
     if not read_flag_calls_from_union:
         return query
@@ -111,6 +115,25 @@ def inline_cohort_query(
     from posthog.hogql.transforms.flag_calls_union import read_flag_calls_in_inline_cohort  # noqa: PLC0415
 
     return read_flag_calls_in_inline_cohort(query, context)
+
+
+def _nested_cohorts_readable(cohort: "Cohort", context: HogQLContext) -> bool:
+    """Whether the user can read every cohort the definition references, at any depth. The inlined definition
+    expands a nested cohort into its own filters, so the membership guard can't drop that cohort's rows."""
+    from products.cohorts.backend.models.cohort import Cohort
+    from products.cohorts.backend.models.util import get_nested_cohort_ids
+
+    if not readable_cohorts(context).restricts:
+        return True
+    seen = {cohort.pk}
+    pending = get_nested_cohort_ids(cohort) - seen
+    while pending:
+        if not all(can_read_cohort(context, cohort_id) for cohort_id in pending):
+            return False
+        seen |= pending
+        nested = Cohort.objects.filter(pk__in=pending, team__project_id=context.project_id)
+        pending = set().union(*(get_nested_cohort_ids(c) for c in nested)) - seen
+    return True
 
 
 def cohort_subquery(cohort_id, is_static, version: Optional[int] = None) -> ast.Expr:

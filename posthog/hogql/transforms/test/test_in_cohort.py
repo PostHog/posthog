@@ -502,6 +502,28 @@ class TestInCohortAccessControl(BaseTest):
             assert self._names(query, user=self.user, modifiers=modifiers) == ["visible"]
             assert self._names(query, user=None, modifiers=modifiers) == ["hidden", "visible"]
 
+    @parameterized.expand([("calculated", True), ("uncalculated", False)])
+    def test_inlined_cohort_drops_a_hidden_nested_cohort(self, _name, nested_calculated):
+        if nested_calculated:
+            nested = self.dynamic_hidden
+        else:
+            nested = Cohort.objects.create(
+                team=self.team,
+                name="Uncalculated hidden",
+                groups=[{"properties": [{"key": "name", "value": "hidden", "type": "person"}]}],
+            )
+            AccessControl.objects.create(
+                team=self.team, resource="cohort", resource_id=str(nested.pk), access_level="none"
+            )
+        outer = Cohort.objects.create(
+            team=self.team,
+            name="Visible outer",
+            groups=[{"properties": [{"key": "id", "value": nested.pk, "type": "cohort"}]}],
+        )
+        modifiers = HogQLQueryModifiers(inlineCohortCalculation=InlineCohortCalculation.ALWAYS)
+
+        assert self._names(f"id IN COHORT {outer.pk}", user=self.user, modifiers=modifiers) == []
+
     def test_not_in_hidden_cohort_excludes_nobody(self):
         query = f"id NOT IN COHORT {self.static_hidden.pk}"
         assert self._names(query, user=self.user) == ["hidden", "visible"]
