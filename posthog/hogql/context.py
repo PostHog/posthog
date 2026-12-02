@@ -20,6 +20,7 @@ if TYPE_CHECKING:
     from posthog.hogql.observability import HogQLTypeObservability
     from posthog.hogql.property_metadata import PropertyMetadata
     from posthog.hogql.transforms.flag_calls_from_flag_evaluations import FlagCallPropertyMetadata
+    from posthog.hogql.transforms.flag_calls_in_compiled_query import ViewSources
     from posthog.hogql.transforms.property_types import PropertySwapper
 
     from posthog.clickhouse.client.execute import ClickHouseExternalTable
@@ -195,6 +196,9 @@ class HogQLContext:
     # Per-query event property definitions that transform loads. The transform runs once for the query and once for
     # each saved view the query inlines, so this loads each property's definition once per query.
     flag_call_property_metadata: Optional["FlagCallPropertyMetadata"] = field(default=None, compare=False, repr=False)
+    # Per-query: what each output column of a materialized view reads, by the view's saved query id.
+    # transforms/flag_calls_in_compiled_query.py compiles each view once and shares this with the view's own compile.
+    flag_call_view_sources: dict[str, "ViewSources"] = field(default_factory=dict, compare=False, repr=False)
     # The (start, end) of each `$feature_flag_called` literal in the query text that the flag-call union reads.
     # `_resolve_with_swaps` in transforms/flag_calls_from_flag_evaluations.py fills it when the swap succeeds, and the
     # SQL editor's notices read it.

@@ -21,6 +21,7 @@ from posthog.hogql.transforms.flag_calls_from_flag_evaluations import (
     filter_conjuncts,
     flag_calls_only_in_flag_evaluations_error,
     is_flag_called,
+    negated_operand,
     pins_flag_calls,
     swap_database,
     swap_flag_calls,
@@ -186,15 +187,6 @@ _POSITIVE_OF_NEGATED = {
 }
 
 
-def _negated_operand(expr: ast.Expr) -> ast.Expr | None:
-    if isinstance(expr, ast.Not):
-        return expr.expr
-    # The parser emits the NOT keyword as a call named "NOT". HogQL matches function names without case.
-    if isinstance(expr, ast.Call) and expr.name.lower() == "not" and len(expr.args) == 1:
-        return expr.args[0]
-    return None
-
-
 _AS_WRITTEN = frozenset({True})
 _NEGATED = frozenset({False})
 _EITHER = frozenset({True, False})
@@ -220,7 +212,7 @@ class _JoinEventComparisonFinder(SyntaxVisitor):
 
     def visit_call(self, node: ast.Call) -> None:
         name = node.name.lower()
-        if _negated_operand(node) is not None:
+        if negated_operand(node) is not None:
             self._visit_with(frozenset(not p for p in self.polarities), node.args)
         elif name in ("and", "or"):
             super().visit_call(node)

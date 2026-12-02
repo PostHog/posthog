@@ -3014,8 +3014,8 @@ class Database(BaseModel):
         self_managed_warehouse_tables: TableNode = TableNode()
         views: TableNode = TableNode()
         warehouse_tables_to_process: list[tuple[Table, DataWarehouseTable]] = []
-        saved_query_ids_by_table = {
-            saved_query.table_id: str(saved_query.pk)
+        saved_queries_by_table = {
+            saved_query.table_id: saved_query
             for saved_query in sources.saved_queries
             if saved_query.table_id is not None
         }
@@ -3131,8 +3131,10 @@ class Database(BaseModel):
 
                     with timings.measure(f"table_{table.name}"):
                         s3_table = table.hogql_definition(modifiers)
-                        if isinstance(s3_table, S3Table):
-                            s3_table.saved_query_id = saved_query_ids_by_table.get(table.pk)
+                        materialized_by = saved_queries_by_table.get(table.pk)
+                        if isinstance(s3_table, S3Table) and materialized_by is not None:
+                            s3_table.saved_query_id = str(materialized_by.pk)
+                            s3_table.saved_query_sql = materialized_by.sql_or_none
 
                         sync_warnings = get_warehouse_sync_warnings(table, now=sync_warnings_now)
                         if sync_warnings:

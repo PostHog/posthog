@@ -55,7 +55,7 @@ from posthog.hogql.parser import parse_select
 from posthog.hogql.printer.utils import prepare_and_print_ast
 from posthog.hogql.property import property_to_expr
 from posthog.hogql.property_metadata import load_property_metadata
-from posthog.hogql.query import execute_hogql_query
+from posthog.hogql.query import HogQLQueryExecutor, execute_hogql_query
 from posthog.hogql.transforms.flag_calls_from_flag_evaluations import swap_flag_calls
 from posthog.hogql.utils import is_json_verbatim
 from posthog.hogql.visitor import clear_locations, clone_expr
@@ -87,6 +87,7 @@ from products.data_tools.backend.models.expression import DataWarehouseExpressio
 from products.event_definitions.backend.models import PropertyDefinition
 from products.feature_flags.backend.facade.enums import FlagEvaluationsMode
 from products.feature_flags.backend.models.organization_feature_flags_config import OrganizationFeatureFlagsConfig
+from products.warehouse_sources.backend.facade.models import DataWarehouseCredential, DataWarehouseTable
 
 from ee.clickhouse.materialized_columns.columns import materialize
 
@@ -94,6 +95,17 @@ EVENT_PROBE = "from-event-properties"
 
 # The sessions tables join only on a UUIDv7 session id.
 SESSION_ID = str(uuid7())
+
+PAGEVIEWS = "FROM events WHERE event = '$pageview'"
+MATERIALIZED_VIEW_COLUMNS = dict.fromkeys(
+    ("distinct_id", "name", "wanted", "label", "is_call", "kept", "lower(event)"), "String"
+)
+NAMES_FROM_BOTH_TABLES = (
+    "(SELECT '$feature_flag_called' AS name FROM posthog.flag_evaluations UNION ALL SELECT event AS name FROM events)"
+)
+COMPILED_QUERY_CHECK = "posthog.hogql.transforms.flag_calls_in_compiled_query"
+EVENT_ROWS_FLAG_CALLS = "SELECT count() FROM event_rows WHERE event = '$feature_flag_called'"
+KEPT_EXCLUSION = "(SELECT distinct_id, event != '$feature_flag_called' AS kept FROM events)"
 
 FLAG_CALL_CONJUNCTS = (
     "event = '$feature_flag_called' AND properties.$feature_flag = 'probe-flag' AND timestamp >= now() - INTERVAL 7 DAY"
@@ -1388,20 +1400,12 @@ class TestFlagEvaluationsTable(ClickhouseTestMixin, BaseTest):
         with override_instance_config("FLAG_EVALUATIONS_UNION_DISABLED", union_disabled):
             assert self._query_events(query).clickhouse == self._query_events(query, rewrite=False).clickhouse
 
-    @parameterized.expand(
-        [
-            ("saved_expression", _create_flag_calls_expression),
-            # The inline cohort mixes flag calls with other events, so it reads the union unless the union is disabled.
-            ("inline_cohort_with_the_union_disabled", _create_flag_calls_cohort, True),
-        ]
-    )
-    def test_scan_that_the_resolver_adds_reads_events_once_events_gets_no_flag_calls(
-        self, _name: str, create_query: Callable[[Team], str], union_disabled: bool = False
-    ):
-        query = create_query(self.team)
+    # The inline cohort mixes flag calls with other events, so it reads the union unless the union is disabled.
+    def test_scan_that_the_resolver_adds_reads_events_once_events_gets_no_flag_calls(self):
+        query = _create_flag_calls_cohort(self.team)
         modifiers = HogQLQueryModifiers(inlineCohortCalculation=InlineCohortCalculation.ALWAYS)
 
-        with override_instance_config("FLAG_EVALUATIONS_UNION_DISABLED", union_disabled):
+        with override_instance_config("FLAG_EVALUATIONS_UNION_DISABLED", True):
             assert (
                 self._query_events(query, modifiers=modifiers).clickhouse
                 == self._query_events(query, rewrite=False, modifiers=modifiers).clickhouse
@@ -1414,6 +1418,320 @@ class TestFlagEvaluationsTable(ClickhouseTestMixin, BaseTest):
         )
         with self.assertRaisesRegex(QueryError, "Ambiguous query"):
             self._query_events(query)
+
+    def _create_event_name_sources(self) -> None:
+        _create_event(team=self.team, event="$pageview", distinct_id="probe-distinct-id", timestamp=self.occurred_at)
+        self._create_events_only_flag_call()
+        self._create_view("event_names", "SELECT distinct_id, event AS name FROM events", ("distinct_id", "name"))
+        self._create_view("event_kinds", "SELECT event AS name, event AS category FROM events", ("name", "category"))
+        self._create_view("event_rows", "SELECT distinct_id, event FROM events", ("distinct_id", "event"))
+        self._create_view(
+            "labels",
+            "SELECT distinct_id, '$feature_flag_called' AS label FROM events WHERE event = '$pageview'",
+            ("distinct_id", "label"),
+        )
+        for source, field, view, source_key, view_key in [
+            ("events", "related", "event_names", "distinct_id", "distinct_id"),
+            ("event_names", "kind", "event_kinds", "name", "name"),
+            ("events", "keyed", "event_names", "if(event = '$feature_flag_called', distinct_id, '')", "distinct_id"),
+            ("events", "labeled", "labels", "distinct_id", "distinct_id"),
+        ]:
+            DataWarehouseJoin.objects.create(
+                team=self.team,
+                source_table_name=source,
+                source_table_key=source_key,
+                joining_table_name=view,
+                joining_table_key=view_key,
+                field_name=field,
+            )
+        for field_name, expression in [("wanted_name", "'$feature_flag_called'"), ("event_name", "event")]:
+            DataWarehouseExpression.objects.for_team(self.team.pk).create(
+                team=self.team, table_name="events", field_name=field_name, expression=expression
+            )
+        _create_flag_calls_expression(self.team)
+        credential = DataWarehouseCredential.objects.create(team=self.team, access_key="key", access_secret="secret")
+        for name, query in [
+            (
+                "materialized_event_names",
+                "SELECT distinct_id, event AS name, '$feature_flag_called' AS wanted FROM events",
+            ),
+            (
+                "materialized_unreadable",
+                "SELECT distinct_id, event AS name FROM no_such_table WHERE event = '$feature_flag_called'",
+            ),
+            ("materialized_labels", "SELECT distinct_id, label FROM labels"),
+            ("materialized_wanted_names", "SELECT distinct_id, event AS name, wanted_name AS wanted FROM events"),
+            (
+                "materialized_call_flags",
+                "SELECT distinct_id, event = '$feature_flag_called' AS is_call FROM (SELECT distinct_id, event FROM events)",
+            ),
+            (
+                "materialized_kept_flags",
+                "SELECT distinct_id, event != '$feature_flag_called' AS kept FROM (SELECT distinct_id, event FROM events)",
+            ),
+            ("materialized_call_rows", "SELECT * FROM events WHERE event = '$feature_flag_called'"),
+            ("materialized_lowered_names", "SELECT distinct_id, lower(event) FROM events"),
+            ("materialized_self", "SELECT distinct_id, name FROM materialized_self"),
+        ]:
+            table = DataWarehouseTable.objects.create(
+                team=self.team,
+                name=f"{name}_table",
+                format="Parquet",
+                url_pattern=f"https://bucket.example.com/{name}/*",
+                credential=credential,
+                columns=MATERIALIZED_VIEW_COLUMNS,
+            )
+            DataWarehouseSavedQuery.objects.create(
+                team=self.team,
+                name=name,
+                query={"kind": "HogQLQuery", "query": query},
+                columns=MATERIALIZED_VIEW_COLUMNS,
+                table=table,
+                is_materialized=True,
+                status=DataWarehouseSavedQuery.Status.COMPLETED,
+            )
+
+    @parameterized.expand(
+        [
+            ("subquery", "SELECT count() FROM (SELECT event FROM events) WHERE event = '$feature_flag_called'"),
+            ("view", "SELECT count() FROM event_rows WHERE event = '$feature_flag_called'"),
+            (
+                "cte",
+                "WITH e AS (SELECT event FROM events) SELECT count() FROM e WHERE event = '$feature_flag_called'",
+            ),
+            ("expression_naming_flag_calls", "SELECT count() FROM events WHERE event = wanted_name"),
+            ("expression_reading_event", "SELECT countIf(event_name = '$feature_flag_called') FROM events"),
+            ("expression_reading_flag_calls_after_a_join", "SELECT flag_calls FROM events"),
+            ("join_to_a_view", f"SELECT countIf(related.name = '$feature_flag_called') {PAGEVIEWS}"),
+            (
+                "join_to_a_view_compared_with_a_with_alias",
+                f"WITH '$feature_flag_called' AS target SELECT countIf(related.name = target) {PAGEVIEWS}",
+            ),
+            (
+                "join_to_a_view_in_a_lambda",
+                f"SELECT countIf(arrayExists(n -> n = '$feature_flag_called', [related.name])) {PAGEVIEWS}",
+            ),
+            (
+                "join_to_a_view_in_a_subquery_of_names",
+                f"SELECT countIf(related.name IN (SELECT '$feature_flag_called')) {PAGEVIEWS}",
+            ),
+            (
+                "join_to_a_view_in_a_function",
+                f"SELECT countIf(toString(related.name) = '$feature_flag_called') {PAGEVIEWS}",
+            ),
+            (
+                "join_to_a_view_in_json",
+                "SELECT countIf(JSONExtractString(toJSONString(map('kind', related.name)), 'kind') = "
+                f"'$feature_flag_called') {PAGEVIEWS}",
+            ),
+            ("join_to_a_view_in_has", f"SELECT countIf(has([related.name], '$feature_flag_called')) {PAGEVIEWS}"),
+            (
+                "exclusion_compared_with_false",
+                f"SELECT countIf((related.name != '$feature_flag_called') = false) {PAGEVIEWS}",
+            ),
+            ("select_column", f"SELECT related.name = '$feature_flag_called' {PAGEVIEWS}"),
+            ("negated_exclusion", "SELECT count() FROM event_rows WHERE NOT (event != '$feature_flag_called')"),
+            (
+                "on_clause_of_a_join",
+                "SELECT count() FROM events AS a JOIN events AS b "
+                "ON a.uuid = b.uuid AND b.related.name = '$feature_flag_called' WHERE a.event = '$pageview'",
+            ),
+            ("two_joins", f"SELECT countIf(related.kind.category = '$feature_flag_called') {PAGEVIEWS}"),
+            ("join_key", "SELECT count() FROM events WHERE keyed.name != ''"),
+            ("materialized_view", "SELECT count() FROM materialized_event_names WHERE name = '$feature_flag_called'"),
+            ("materialized_view_naming_flag_calls", "SELECT count() FROM materialized_event_names WHERE name = wanted"),
+            (
+                "materialized_view_reading_an_expression_field",
+                "SELECT count() FROM materialized_wanted_names WHERE name = wanted",
+            ),
+            ("materialized_view_of_a_flag_call_comparison", "SELECT countIf(is_call) FROM materialized_call_flags"),
+            (
+                "materialized_view_column_without_an_alias",
+                "SELECT count() FROM materialized_lowered_names WHERE `lower(event)` = '$feature_flag_called'",
+            ),
+            (
+                "materialized_view_reading_itself",
+                "SELECT count() FROM materialized_self WHERE name = '$feature_flag_called'",
+            ),
+            (
+                "materialized_view_that_does_not_compile",
+                "SELECT count() FROM materialized_unreadable WHERE name = '$feature_flag_called'",
+            ),
+            ("column_alias", "SELECT count() FROM events AS e(u, name) WHERE e.name = '$feature_flag_called'"),
+            (
+                "cte_under_an_alias",
+                "WITH e AS (SELECT event FROM events) SELECT count() FROM e AS x WHERE x.event = '$feature_flag_called'",
+            ),
+            ("exclusion_as_an_output", "SELECT event != '$feature_flag_called' FROM event_rows"),
+            ("named_exclusion_negated", f"SELECT countIf(NOT kept) FROM {KEPT_EXCLUSION}"),
+            ("named_exclusion_inverted_by_a_function", f"SELECT countIf(if(kept, 0, 1)) FROM {KEPT_EXCLUSION}"),
+            ("named_exclusion_in_a_group_by", f"SELECT count() FROM {KEPT_EXCLUSION} GROUP BY kept"),
+            (
+                "negated_or_with_an_exclusion",
+                "SELECT count() FROM event_rows WHERE NOT (distinct_id = '' OR event != '$feature_flag_called')",
+            ),
+            (
+                "output_of_a_nested_union",
+                "SELECT 0 UNION ALL (SELECT event = '$feature_flag_called' FROM (SELECT event FROM events) UNION ALL SELECT 1)",
+            ),
+            (
+                "union_all_subquery",
+                "SELECT count() FROM (SELECT '$pageview' AS event UNION ALL SELECT event FROM events) "
+                "WHERE event = '$feature_flag_called'",
+            ),
+        ]
+    )
+    def test_query_comparing_an_event_name_from_events_with_flag_calls_raises_once_events_gets_no_flag_calls(
+        self, _name: str, query: str
+    ):
+        self._create_event_name_sources()
+
+        with self.assertRaisesRegex(
+            QueryError,
+            re.escape(
+                "because it compares an event name from the events table with $feature_flag_called in a way that can "
+                "select those events"
+            ),
+        ):
+            self._query_events(query, modifiers=HogQLQueryModifiers(useMaterializedViews=True))
+
+    @parameterized.expand(
+        [
+            ("exclusion_in_a_view", "SELECT count() FROM event_rows WHERE event != '$feature_flag_called'", 1),
+            (
+                "names_from_both_tables_under_an_alias",
+                f"SELECT count(kind) FROM (SELECT name AS kind FROM {NAMES_FROM_BOTH_TABLES})",
+                3,
+            ),
+            (
+                "names_from_both_tables_filtered",
+                f"SELECT count() FROM {NAMES_FROM_BOTH_TABLES} WHERE name = '$pageview'",
+                1,
+            ),
+            ("negated_comparison", "SELECT count() FROM event_rows WHERE NOT (event = '$feature_flag_called')", 1),
+            (
+                "exclusion_in_an_aggregate_condition",
+                f"SELECT countIf(related.name NOT IN ('$feature_flag_called')) {PAGEVIEWS}",
+                1,
+            ),
+            (
+                "exclusion_over_a_subquery",
+                "SELECT countIf(event != '$feature_flag_called') FROM (SELECT event FROM events)",
+                1,
+            ),
+            (
+                "subquery_of_other_events",
+                "SELECT count() FROM (SELECT event FROM events WHERE event = '$pageview') "
+                "WHERE event = '$feature_flag_called'",
+                0,
+            ),
+            (
+                "subquery_without_flag_calls",
+                "SELECT count() FROM (SELECT event FROM events WHERE event != '$feature_flag_called') "
+                "WHERE event = '$feature_flag_called'",
+                0,
+            ),
+            (
+                "exclusion_in_an_on_clause",
+                "SELECT count() FROM events AS a JOIN events AS b "
+                "ON a.uuid = b.uuid AND b.related.name != '$feature_flag_called' WHERE a.event = '$pageview'",
+                1,
+            ),
+            (
+                "label_compared_with_another_column",
+                "SELECT count() FROM labels WHERE label IN (SELECT distinct_id FROM event_rows)",
+                0,
+            ),
+            ("named_exclusion_in_a_filter", f"SELECT count() FROM {KEPT_EXCLUSION} WHERE kept", 1),
+            ("named_exclusion_in_an_aggregate_condition", f"SELECT countIf(kept) FROM {KEPT_EXCLUSION}", 1),
+            (
+                "named_exclusion_through_max_and_an_or",
+                f"SELECT countIf(kept OR distinct_id = '') FROM (SELECT distinct_id, max(kept) AS kept "
+                f"FROM {KEPT_EXCLUSION} GROUP BY distinct_id)",
+                1,
+            ),
+            ("constant_label_in_a_view", "SELECT count() FROM labels WHERE label = '$feature_flag_called'", 1),
+            ("constant_label_in_a_join", f"SELECT countIf(labeled.label = '$feature_flag_called') {PAGEVIEWS}", 1),
+            (
+                "view_on_mode_0",
+                EVENT_ROWS_FLAG_CALLS,
+                1,
+                FlagEvaluationsMode.EVENTS,
+            ),
+            (
+                "view_on_mode_1",
+                EVENT_ROWS_FLAG_CALLS,
+                1,
+                FlagEvaluationsMode.READ_FLAG_EVALUATIONS,
+            ),
+            (
+                "view_on_mode_1_with_the_union",
+                EVENT_ROWS_FLAG_CALLS,
+                1,
+                FlagEvaluationsMode.READ_FLAG_EVALUATIONS,
+                True,
+            ),
+        ]
+    )
+    @override_settings(CLICKHOUSE_HOGQL_USE_NEW_EVENTS_SCHEMA=False)
+    def test_query_reading_event_names_from_events_runs_when_it_cannot_select_flag_calls_from_events(
+        self,
+        _name: str,
+        query: str,
+        expected: int,
+        mode: FlagEvaluationsMode = FlagEvaluationsMode.FLAG_EVALUATIONS_ONLY,
+        union: bool | None = None,
+    ):
+        self._create_event_name_sources()
+
+        assert self._query_events(query, mode=mode, union=union).results == [(expected,)]
+
+    def _compile_with_materialized_views(self, query: str) -> HogQLQueryExecutor:
+        self._create_event_name_sources()
+        OrganizationFeatureFlagsConfig.objects.update_or_create(
+            organization=self.organization,
+            defaults={"flag_evaluations_mode": FlagEvaluationsMode.FLAG_EVALUATIONS_ONLY},
+        )
+        # The local ClickHouse cannot read the S3 table, so the query is compiled without running it.
+        executor = HogQLQueryExecutor(
+            query=query, team=self.team, modifiers=HogQLQueryModifiers(useMaterializedViews=True)
+        )
+        executor.generate_clickhouse_sql()
+        return executor
+
+    @parameterized.expand(
+        [
+            ("constant_label", "materialized_labels", "WHERE label = '$feature_flag_called'"),
+            ("exclusion", "materialized_kept_flags", "WHERE kept"),
+        ]
+    )
+    @override_settings(CLICKHOUSE_HOGQL_USE_NEW_EVENTS_SCHEMA=False)
+    def test_materialized_view_that_cannot_select_flag_calls_compiles_and_counts_only_itself_as_read(
+        self, _name: str, view_name: str, filter: str
+    ):
+        executor = self._compile_with_materialized_views(f"SELECT count() FROM {view_name} {filter}")
+
+        view = DataWarehouseSavedQuery.objects.get(team=self.team, name=view_name)
+        assert executor.context.directly_read_ids == {str(view.id)}
+
+    @override_settings(CLICKHOUSE_HOGQL_USE_NEW_EVENTS_SCHEMA=False)
+    def test_read_of_a_materialized_view_whose_saved_query_cannot_read_flag_calls_raises(self):
+        with self.assertRaisesRegex(
+            QueryError, "it reads the materialized view materialized_call_rows_table, whose saved query can't read them"
+        ):
+            self._compile_with_materialized_views("SELECT distinct_id FROM materialized_call_rows")
+
+    @override_settings(CLICKHOUSE_HOGQL_USE_NEW_EVENTS_SCHEMA=False)
+    def test_materialized_view_whose_compile_fails_unexpectedly_counts_as_an_event_name(self):
+        with (
+            patch(f"{COMPILED_QUERY_CHECK}._compile_view", side_effect=RuntimeError("compile failed")),
+            patch(f"{COMPILED_QUERY_CHECK}.capture_exception") as capture,
+            self.assertRaisesRegex(QueryError, "compares an event name from the events table"),
+        ):
+            self._compile_with_materialized_views(
+                "SELECT count() FROM materialized_labels WHERE label = '$feature_flag_called'"
+            )
+        capture.assert_called_once()
 
     @parameterized.expand(
         [

@@ -502,9 +502,16 @@ class DataWarehouseSavedQuery(CreatedMetaFields, UUIDTModel, UpdatedMetaFields, 
     def sql(self) -> str:
         """The stored SQL as every reader outside a materialization run sees it: the incremental
         window start bound to NULL. A run binds the real window start on the parsed query instead."""
+        sql = self.sql_or_none
+        if sql is None:
+            raise Exception("Saved query is missing a query definition")
+        return sql
+
+    @property
+    def sql_or_none(self) -> str | None:
         query = self.query or {}
         if not isinstance(query, dict) or "query" not in query:
-            raise Exception("Saved query is missing a query definition")
+            return None
         return bind_window_start_sql(query["query"])
 
     @tracer.start_as_current_span("saved_query.infer_columns")
@@ -640,6 +647,7 @@ class DataWarehouseSavedQuery(CreatedMetaFields, UUIDTModel, UpdatedMetaFields, 
             table = self.table.hogql_definition(modifiers)
             if isinstance(table, S3Table):
                 table.saved_query_id = str(self.id)
+                table.saved_query_sql = self.sql_or_none
             return table
 
         query = self.query or {}

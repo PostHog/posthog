@@ -37,6 +37,7 @@ from posthog.hogql.transforms.events_predicate_pushdown import apply_events_pred
 from posthog.hogql.transforms.events_read_in_order import order_events_reads_by_sort_key
 from posthog.hogql.transforms.fast_property_filters_first import put_fast_property_filters_first
 from posthog.hogql.transforms.flag_calls_from_flag_evaluations import resolve_flag_calls_from_flag_evaluations
+from posthog.hogql.transforms.flag_calls_in_compiled_query import refuse_flag_calls_read_from_events
 from posthog.hogql.transforms.in_cohort import resolve_in_cohorts, resolve_in_cohorts_conjoined
 from posthog.hogql.transforms.json_property_pushdown import (
     has_rewritable_json_extract,
@@ -196,6 +197,7 @@ def prepare_ast_for_printing(
     resolver_factory: ResolverFactory | None = None,
     *,
     _finalize_trino: bool = True,
+    _checks_flag_call_reads: bool = True,
 ) -> _T_AST | None:
     if context.database is None:
         with context.timings.measure("create_hogql_database"):  # Legacy name to keep backwards compatibility
@@ -426,6 +428,12 @@ def prepare_ast_for_printing(
 
         with context.timings.measure("resolve_lazy_tables"):
             resolve_lazy_tables(node, dialect, stack, context, resolver_factory=resolver_factory)
+
+        # Lazy tables put each view body, expression field and join into the tree. The property passes below replace
+        # the property types that the check follows.
+        if _checks_flag_call_reads:
+            with context.timings.measure("refuse_flag_calls_read_from_events"):
+                refuse_flag_calls_read_from_events(node, context)
 
         # Sibling aggregating LEFT JOINs over federated Postgres tables execute their scans
         # sequentially; merging them into one UNION ALL join overlaps the per-scan latency.

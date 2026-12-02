@@ -417,9 +417,15 @@ def _event_property_metadata(context: HogQLContext, names: set[str]) -> Property
     return loaded
 
 
-def flag_calls_only_in_flag_evaluations_error(reason: str, scope: FlagCallScope | None = None) -> QueryError:
+class FlagCallsOnlyInFlagEvaluationsError(QueryError):
+    pass
+
+
+def flag_calls_only_in_flag_evaluations_error(
+    reason: str, scope: FlagCallScope | None = None
+) -> FlagCallsOnlyInFlagEvaluationsError:
     subject, part = (scope.subject, scope.part) if scope is not None else ("this query", "query")
-    return QueryError(
+    return FlagCallsOnlyInFlagEvaluationsError(
         f"Your organization reads {FLAG_CALLED_EVENT} events only from posthog.flag_evaluations, and {subject} "
         f"can't read them there because {reason}. Change that part of the {part}, or query "
         "posthog.flag_evaluations directly."
@@ -818,7 +824,17 @@ def filter_conjuncts(node: ast.SelectQuery) -> list[ast.Expr]:
 
 def names_flag_called_event(node: ast.AST) -> bool:
     """Whether `$feature_flag_called` appears as a constant anywhere in `node`."""
-    return _has_constant(node, _names_flag_called_to_swap)
+    return _has_constant(node, names_flag_called_to_swap)
+
+
+def negated_operand(expr: ast.Expr) -> ast.Expr | None:
+    """The operand of a NOT, in its node or its call form, or None for any other expression."""
+    if isinstance(expr, ast.Not):
+        return expr.expr
+    # The parser emits the NOT keyword as a call named "NOT". HogQL matches function names without case.
+    if isinstance(expr, ast.Call) and expr.name.lower() == "not" and len(expr.args) == 1:
+        return expr.args[0]
+    return None
 
 
 def boolean_operands(expr: ast.Expr, operator: type[ast.And] | type[ast.Or]) -> list[ast.Expr] | None:
@@ -1064,12 +1080,12 @@ class EventsOnlyNames(list[str]):
     `$experiment_exposure` copies of flag calls, and a scan of these names reads only those copies."""
 
 
-def _names_flag_called_to_swap(value: object) -> bool:
+def names_flag_called_to_swap(value: object) -> bool:
     return not isinstance(value, EventsOnlyNames) and names_flag_called(value)
 
 
 def _is_flag_called_list(value: object) -> bool:
-    return isinstance(value, (list, tuple)) and _names_flag_called_to_swap(value)
+    return isinstance(value, (list, tuple)) and names_flag_called_to_swap(value)
 
 
 def _flag_called_lists_as_arrays(node: _T_AST) -> _T_AST:
