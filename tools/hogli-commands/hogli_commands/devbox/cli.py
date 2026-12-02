@@ -95,6 +95,7 @@ from .coder import (
     print_setup_summary,
     region_from_workspace_name,
     remote_hogli,
+    remote_json,
     restart_workspace,
     run_in_workspace,
     run_with_capacity_fallback,
@@ -194,7 +195,7 @@ def resolve_workspace_name(
         # responsibility -- skip it here.
         if workspace.startswith("@"):
             return target_name, None
-        return _resolve_own_label(target_name)
+        return _resolve_own_label(target_name, exact=workspace)
 
     record = current_worktree_box()
     if record is None:
@@ -287,7 +288,7 @@ def _targets_own_box(workspace: str | None) -> bool:
     return workspace is None or not workspace.startswith("@") or is_own_default_target(workspace)
 
 
-def _resolve_own_label(target_name: str) -> tuple[str, list[dict[str, Any]] | None]:
+def _resolve_own_label(target_name: str, exact: str | None = None) -> tuple[str, list[dict[str, Any]] | None]:
     """Return ``(name, workspaces)`` for an own-label target, falling back across regions.
 
     If ``target_name`` matches an existing workspace, return it directly.
@@ -296,6 +297,8 @@ def _resolve_own_label(target_name: str) -> tuple[str, list[dict[str, Any]] | No
     downstream "not found" path runs with a stable name.
     """
     workspaces = list_user_workspaces()
+    if exact is not None and any(ws.get("name") == exact for ws in workspaces):
+        return exact, workspaces
     if any(ws.get("name") == target_name for ws in workspaces):
         return target_name, workspaces
     label = extract_workspace_label(target_name)
@@ -1228,15 +1231,9 @@ def _read_claude_login(name: str, *, stored_only: bool = False) -> ClaudeLogin |
     except subprocess.TimeoutExpired:
         return None
     # `claude auth status` exits 1 when nobody is logged in, so the JSON on stdout decides, not the exit code.
-    # The login shell's profile can print before it, so parse from the first brace.
-    start = result.stdout.find("{")
-    if start == -1:
-        return None
-    try:
-        payload = json.loads(result.stdout[start:])
-    except json.JSONDecodeError:
-        return None
-    if not isinstance(payload, dict):
+    # The login shell's profile can print before it.
+    payload = remote_json(result.stdout)
+    if payload is None:
         return None
     return ClaudeLogin(
         logged_in=payload.get("loggedIn") is True,
