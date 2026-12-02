@@ -1,9 +1,9 @@
 from products.wizard.backend.facade.contracts import (
     WizardDiscoveredProject,
-    WizardDiscoverySelection,
     WizardProjectDiscovery,
+    WizardProjectDiscoverySelection,
     WizardProjectOption,
-    WizardTraitSourceAnswer,
+    WizardProjectTraitSourceAnswer,
 )
 
 
@@ -41,14 +41,14 @@ def _project_to_mapping(project: WizardDiscoveredProject) -> dict[str, object]:
     }
 
 
-def _source_answer_to_mapping(answer: WizardTraitSourceAnswer) -> dict[str, object]:
+def _source_answer_to_mapping(answer: WizardProjectTraitSourceAnswer) -> dict[str, object]:
     mapping: dict[str, object] = {"source": answer.source.value, "value": answer.value}
     if answer.confidence is not None:
         mapping["confidence"] = answer.confidence
     return mapping
 
 
-def _selection_to_mapping(selection: WizardDiscoverySelection) -> dict[str, object]:
+def _selection_to_mapping(selection: WizardProjectDiscoverySelection) -> dict[str, object]:
     return {
         "program_id": selection.program_id,
         "projects": [project_option_to_mapping(option) for option in selection.projects],
