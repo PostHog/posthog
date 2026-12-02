@@ -44,7 +44,7 @@ export function AddPropertyRuleModal({
             description={
                 scopeType === 'default'
                     ? "Set everyone's access to a specific property."
-                    : `Set this ${scopeType === 'role' ? 'role' : 'member'}'s access to a specific property.`
+                    : `Set this ${scopeType === 'service_account' ? 'service account' : scopeType}'s access to a specific property.`
             }
             footer={
                 <>

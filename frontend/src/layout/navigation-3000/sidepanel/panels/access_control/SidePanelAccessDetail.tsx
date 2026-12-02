@@ -70,7 +70,14 @@ function SidePanelAccessDetailForProject({ projectId }: { projectId: string }): 
                         ) : panelEntryLoading ? (
                             <LemonSkeleton className="h-24 w-full" />
                         ) : (
-                            <p className="text-secondary">{scopeType === 'role' ? 'Role' : 'Member'} not found.</p>
+                            <p className="text-secondary">
+                                {scopeType === 'role'
+                                    ? 'Role'
+                                    : scopeType === 'service_account'
+                                      ? 'Service account'
+                                      : 'Member'}{' '}
+                                not found.
+                            </p>
                         )}
                     </div>
                 )}
