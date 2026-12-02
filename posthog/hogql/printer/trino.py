@@ -464,8 +464,11 @@ def _type_shape(constant_type: ast.ConstantType) -> tuple[type, ...]:
 
 def _truncated_decimal_cast(value: str, source_type: ast.ConstantType | None, scale: int, trino_type: str) -> str:
     if isinstance(source_type, ast.FloatType):
-        scaled = f"TRY_CAST(truncate({value} * DOUBLE '1e{scale}') AS DECIMAL({TRINO_DECIMAL_MAX_PRECISION}, 0))"
-        return f"TRY_CAST({scaled} * DECIMAL '{Decimal(1).scaleb(-scale):f}' AS {trino_type})"
+        scaled = (
+            f"IF(typeof({value}) = 'real', CAST({value} AS REAL) * REAL '1e{scale}', "
+            f"CAST({value} AS DOUBLE) * DOUBLE '1e{scale}')"
+        )
+        return f"TRY_CAST(TRY_CAST(truncate({scaled}) AS BIGINT) * DECIMAL '{Decimal(1).scaleb(-scale):f}' AS {trino_type})"
     exact = f"TRY_CAST({value} AS DECIMAL({TRINO_DECIMAL_MAX_PRECISION}, {CLICKHOUSE_DECIMAL_MAX_SCALE[64]}))"
     return f"TRY_CAST(truncate({exact}, {scale}) AS {trino_type})"
 
