@@ -32,7 +32,7 @@
         "@types/react": "*",
         "@types/react-dom": "*",
         "clsx": "*",
-        "cva": "1.0.0-beta.3",
+        "cva": "1.0.0-beta.12",
         "d3": "*",
         "fast-equals": "catalog:",
         "fuse.js": "*",
