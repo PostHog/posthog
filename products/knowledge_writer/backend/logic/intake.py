@@ -8,6 +8,7 @@ from django.db import IntegrityError, connection
 import structlog
 from pydantic import TypeAdapter, ValidationError
 
+from posthog.dataclasses import frozen
 from posthog.egress.limiter.policies import Priority
 from posthog.exceptions_capture import capture_exception
 from posthog.models.team import Team
@@ -220,11 +221,20 @@ def launch_request(
     return IntakeOutcome(status="started", task_id=task_id)
 
 
-def task_id_of_run(task_run_id: UUID, *, team_id: int) -> UUID | None:
+@frozen
+class WriterRunTask:
+    task_id: UUID
+    docs_repository: str
+
+
+def writer_task_of_run(task_run_id: UUID, *, team_id: int) -> WriterRunTask | None:
     run = tasks_facade.get_task_run(task_run_id, team_id)
     if run is None or run.task_origin_product != tasks_facade.TaskOriginProduct.KNOWLEDGE_WRITER:
         return None
-    return run.task_id
+    launched_on = tasks_facade.get_task_repository_state(run.task_id, team_id, run.created_by_id)
+    if launched_on is None or not launched_on.repository:
+        return None
+    return WriterRunTask(task_id=run.task_id, docs_repository=launched_on.repository)
 
 
 def relaunch_run_without_base(task_run_id: UUID, *, team_id: int) -> bool:

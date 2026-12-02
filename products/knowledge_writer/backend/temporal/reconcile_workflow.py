@@ -22,6 +22,7 @@ from ..logic.intake import drain_legacy_held_requests
 from ..logic.pull_requests import OpenPullRequestsUnavailable, docs_github, open_writer_pull_requests
 from ..settings import writer_settings
 from .client import start_merge_check_workflow
+from .docs_queue_workflow import recheck_docs_queue
 from .merge_workflow import GITHUB_READ_ERRORS
 from .publish_workflow import run_legacy_held_requests_activity
 from .pull_request_workflow import PullRequestInputs, start_pull_request_workflow
@@ -122,6 +123,7 @@ async def reconcile_merged_pull_requests_activity() -> None:
     if merges is None:
         return
     client = await async_connect()
+    await recheck_docs_queue(client)
     for change in merges.changes:
         await start_merge_check_workflow(change, team_id=merges.team_id, client=client)
     await database_sync_to_async(save_reconciled_at, thread_sensitive=False)(merges.reconciled_at_by_repository)
