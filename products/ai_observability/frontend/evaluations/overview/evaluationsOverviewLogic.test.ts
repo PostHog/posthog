@@ -253,19 +253,6 @@ describe('evaluationsOverviewLogic', () => {
 
     test.each([
         {
-            name: 'scope change sends the picked evaluations',
-            act: () => logic.actions.setPickedIds(['eval-a']),
-            expected: [`${PERIOD}&evaluation_ids=eval-a`],
-        },
-        {
-            name: 'several scope picks in a row read once',
-            act: () => {
-                logic.actions.setPickedIds(['eval-a'])
-                logic.actions.setPickedIds(['eval-a', 'eval-b'])
-            },
-            expected: [`${PERIOD}&evaluation_ids=eval-a,eval-b`],
-        },
-        {
             name: 'date change sends the new period',
             act: () => llmEvaluationsLogic.actions.setDates('2026-09-01', '2026-09-30'),
             expected: ['date_from=2026-09-01&date_to=2026-09-30'],
@@ -335,22 +322,14 @@ describe('evaluationsOverviewLogic', () => {
             act: async () => {
                 logic.actions.setAttentionFilter('worse')
                 await expectLogic(logic).toFinishAllListeners()
-                logic.actions.setPickedIds(['eval-a'])
+                llmEvaluationsLogic.actions.selectDirectory('dir-1')
             },
-            expected: [`${PERIOD}&attention=worse`, `${PERIOD}&evaluation_ids=eval-a&attention=worse`],
+            expected: [`${PERIOD}&attention=worse`, `${PERIOD}&evaluation_ids=eval-b,eval-c&attention=worse`],
         },
         {
             name: 'opening a directory sends only its evaluations',
             act: () => llmEvaluationsLogic.actions.selectDirectory('dir-1'),
             expected: [`${PERIOD}&evaluation_ids=eval-b,eval-c`],
-        },
-        {
-            name: 'a pick inside a directory narrows it',
-            act: () => {
-                llmEvaluationsLogic.actions.selectDirectory('dir-1')
-                logic.actions.setPickedIds(['eval-c'])
-            },
-            expected: [`${PERIOD}&evaluation_ids=eval-b,eval-c`, `${PERIOD}&evaluation_ids=eval-c`],
         },
         {
             name: 'several edits in a row reload once past the cache',
@@ -432,10 +411,9 @@ describe('evaluationsOverviewLogic', () => {
             ],
         },
         {
-            name: 'browser back from a directory drops the picks made in it',
+            name: 'browser back from a directory reads every evaluation again',
             act: () => {
                 llmEvaluationsLogic.actions.selectDirectory('dir-1')
-                logic.actions.setPickedIds(['eval-c'])
                 router.actions.push(router.values.location.pathname, {
                     ...router.values.searchParams,
                     directory: undefined,
