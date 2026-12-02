@@ -121,7 +121,7 @@ Keep shared code minimal to avoid tight coupling.
 
 Beyond `backend/` + `frontend/` + `manifest.tsx` + `package.json`, most products also carry:
 
-- `mcp/` — MCP tool definitions (`tools.yaml`) and UI apps (the majority of products expose these)
+- `mcp/` — MCP tool definitions (`tools.yaml`), UI apps, and the product's [sections of the MCP server instructions](../services/mcp/CONTRIBUTING.md#product-instruction-sections) (`instructions/`) (the majority of products expose these)
 - `skills/` — published agent skills for the product (many products). A skill that needs a repository checkout goes in `.agents/skills/` (see `/writing-skills`)
 
 And anything else attributable to a single product — nest it here rather than in a top-level dir:
@@ -143,7 +143,7 @@ See [monorepo-layout.md](/docs/internal/monorepo-layout.md) → "What a product 
   - `package.json` - describes the frontend dependencies. Ideally they should all be `peerDependencies` of whatever is in `frontend/package.json`
   - `__init__.py` - allows imports like `products.<product>.backend.*` (only if backend exists)
     - `backend/__init__.py` - marks the backend directory as a Python package/Django app (only if backend exists).
-    - `frontend/` - React frontend code. We run oxfmt/eslint only on files in the `frontend` folder on commit.
+    - `frontend/` - React frontend code. We run oxfmt/oxlint only on files in the `frontend` folder on commit.
     - `backend/` - Python backend code. It's treated as a separate django app.
 
 ## Adding a new product

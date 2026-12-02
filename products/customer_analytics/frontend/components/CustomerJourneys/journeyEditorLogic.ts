@@ -239,11 +239,14 @@ export const journeyEditorLogic = kea<journeyEditorLogicType>([
         ],
     }),
 
-    listeners(({ actions, values }) => ({
+    listeners(({ actions, values, cache }) => ({
         stagePathNode: ({ eventName, expansion }) => {
             actions.reportCustomerJourneyStepAddedFromPath(eventName, expansion.pathType, expansion.stepIndex)
         },
         saveChanges: async () => {
+            // Leaving the Journeys tab unmounts this logic. If a person comes back before the request ends,
+            // the logic mounts again with new staged steps that this save must not clear.
+            const saveMountDisposables = cache.disposables
             try {
                 const { activeInsight, activeJourney } = customerJourneysLogic.values
                 if (!activeInsight?.query || !isInsightVizNode(activeInsight.query)) {
@@ -267,12 +270,16 @@ export const journeyEditorLogic = kea<journeyEditorLogicType>([
 
                 await insightsApi.update(activeInsight.id, { query: updatedQuery })
                 customerJourneysLogic.actions.loadActiveInsight()
-                actions.saveChangesSuccess()
+                if (!saveMountDisposables.isDisposed) {
+                    actions.saveChangesSuccess()
+                }
                 actions.reportCustomerJourneyStepsSavedFromEditor(stepsAdded, activeJourney?.id ?? null)
                 lemonToast.success(`Added ${stepsAdded} step${stepsAdded > 1 ? 's' : ''} to funnel`)
             } catch (e) {
                 const message = e instanceof Error ? e.message : 'Failed to save changes'
-                actions.saveChangesFailure(message)
+                if (!saveMountDisposables.isDisposed) {
+                    actions.saveChangesFailure(message)
+                }
                 lemonToast.error(message)
             }
         },

@@ -18,7 +18,7 @@ from django.conf import settings
 import requests
 from prometheus_client import Counter
 
-from posthog.llm.gateway_client import GatewayNotConfiguredError
+from posthog.llm.gateway_client import GatewayNotConfiguredError, resolve_https_ai_gateway_config
 from posthog.security.outbound_proxy import internal_requests
 
 from products.tasks.backend.exceptions import GatewayTokenUnavailableError, ProcessTaskTransientError
@@ -381,12 +381,16 @@ def revoke_scoped_token(token: str, *, gateway_config: "AIGatewayConfig | None" 
 
 
 def revoke_scoped_token_hashes(token_hashes: list[str]) -> bool:
-    base_url = sandbox_ai_gateway_worker_url().rstrip("/").removesuffix("/v1")
+    sandbox_url = sandbox_ai_gateway_worker_url()
+    gateway = None if sandbox_url else resolve_https_ai_gateway_config()
+    gateway_url = sandbox_url or (gateway.url if gateway is not None else "")
+    base_url = gateway_url.rstrip("/").removesuffix("/v1")
     mint_key = settings.SANDBOX_AI_GATEWAY_MINT_KEY
     if not base_url or not mint_key or not token_hashes:
         return False
+    post = requests.post if sandbox_url else internal_requests.post
     try:
-        response = requests.post(
+        response = post(
             f"{base_url}/v1/tokens/revoke",
             json={"token_hashes": token_hashes},
             headers={"Authorization": f"Bearer {mint_key}"},

@@ -1,3 +1,5 @@
+import './ActionContextMenu.css'
+
 import {
     type ComponentProps,
     type MouseEvent,
@@ -123,7 +125,7 @@ export function ActionContextMenu({ actions, children }: { actions: MenuAction[]
                     // A tile inside a section has its own menu, so its right-click must not also open the section's.
                     <div
                         ref={trigger}
-                        className="ActionContextMenu__trigger contents"
+                        className="ActionContextMenu__trigger"
                         onContextMenu={(event) => event.stopPropagation()}
                     />
                 }
@@ -165,7 +167,7 @@ export function ActionContextMenuButton({ className }: { className?: string }): 
             onClick={openMenu}
         >
             {/* Quill draws an extra small button's icon at 10px, too small to read as a menu on a tile. */}
-            <IconEllipsis className="size-3.5" />
+            <IconEllipsis className="ActionContextMenu__icon size-3.5" />
         </Button>
     )
 }

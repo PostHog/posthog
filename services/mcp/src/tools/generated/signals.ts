@@ -2007,7 +2007,10 @@ const ScoutConfigRetrieveSchema = () => {
     return SignalsScoutConfigRetrieveParams.omit({ project_id: true })
 }
 
-const scoutConfigRetrieve = (): ToolBase<ReturnType<typeof ScoutConfigRetrieveSchema>, Schemas.SignalScoutConfig> => ({
+const scoutConfigRetrieve = (): ToolBase<
+    ReturnType<typeof ScoutConfigRetrieveSchema>,
+    WithPostHogUrl<Schemas.SignalScoutConfig>
+> => ({
     name: 'scout-config-retrieve',
     schema: ScoutConfigRetrieveSchema(),
     handler: async (context: Context, params: z.infer<ReturnType<typeof ScoutConfigRetrieveSchema>>) => {
@@ -2016,7 +2019,7 @@ const scoutConfigRetrieve = (): ToolBase<ReturnType<typeof ScoutConfigRetrieveSc
             method: 'GET',
             path: `/api/projects/${encodeURIComponent(String(projectId))}/signals/scout/configs/${encodeURIComponent(String(params.id))}/`,
         })
-        return result
+        return await withPostHogUrl(context, result, `/inbox/scouts/${result.skill_name}`)
     },
 })
 
@@ -2133,7 +2136,7 @@ const scoutConfigUpdate = (): ToolBase<
             path: `/api/projects/${encodeURIComponent(String(projectId))}/signals/scout/configs/${encodeURIComponent(String(params.id))}/`,
             body,
         })
-        return await withPostHogUrl(context, result, `/inbox/${result.id}`)
+        return await withPostHogUrl(context, result, `/inbox/scouts/${result.skill_name}`)
     },
 })
 
@@ -3310,6 +3313,50 @@ const scoutSendMessage = (): ToolBase<ReturnType<typeof ScoutSendMessageSchema>,
     },
 })
 
+const ScoutSlackChannelCreateSchema = () => {
+    const SignalsSlackChannelScoutsCreateBody = orvalSchemas.SignalsSlackChannelScoutsCreateBody()
+    return SignalsSlackChannelScoutsCreateBody
+}
+
+const scoutSlackChannelCreate = (): ToolBase<
+    ReturnType<typeof ScoutSlackChannelCreateSchema>,
+    Schemas.SlackChannelScoutCreateResponse
+> => ({
+    name: 'scout-slack-channel-create',
+    schema: ScoutSlackChannelCreateSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof ScoutSlackChannelCreateSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const body: Record<string, unknown> = {}
+        if (params.display_name !== undefined) {
+            body['display_name'] = params.display_name
+        }
+        if (params.source_id !== undefined) {
+            body['source_id'] = params.source_id
+        }
+        if (params.channel_ids !== undefined) {
+            body['channel_ids'] = params.channel_ids
+        }
+        if (params.steer !== undefined) {
+            body['steer'] = params.steer
+        }
+        if (params.instructions !== undefined) {
+            body['instructions'] = params.instructions
+        }
+        if (params.description !== undefined) {
+            body['description'] = params.description
+        }
+        if (params.run_cron_schedule !== undefined) {
+            body['run_cron_schedule'] = params.run_cron_schedule
+        }
+        const result = await context.api.request<Schemas.SlackChannelScoutCreateResponse>({
+            method: 'POST',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/signals/slack_channel_scouts/`,
+            body,
+        })
+        return result
+    },
+})
+
 const ScoutTrialArchiveSchema = () => {
     const SignalsScoutConfigTrialComparisonArchiveBody = orvalSchemas.SignalsScoutConfigTrialComparisonArchiveBody()
     const SignalsScoutConfigTrialComparisonArchiveParams = orvalSchemas.SignalsScoutConfigTrialComparisonArchiveParams()
@@ -3895,7 +3942,7 @@ const signalsScoutConfigUpdate = (): ToolBase<
             path: `/api/projects/${encodeURIComponent(String(projectId))}/signals/scout/configs/${encodeURIComponent(String(params.id))}/`,
             body,
         })
-        return await withPostHogUrl(context, result, `/inbox/${result.id}`)
+        return await withPostHogUrl(context, result, `/inbox/scouts/${result.skill_name}`)
     },
 })
 
@@ -4516,6 +4563,7 @@ export const GENERATED_TOOLS: Record<string, () => ToolBase<ZodObjectAny>> = {
     'scout-scratchpad-remember': scoutScratchpadRemember,
     'scout-scratchpad-search': scoutScratchpadSearch,
     'scout-send-message': scoutSendMessage,
+    'scout-slack-channel-create': scoutSlackChannelCreate,
     'scout-trial-archive': scoutTrialArchive,
     'scout-trial-create': scoutTrialCreate,
     'scout-trial-get': scoutTrialGet,

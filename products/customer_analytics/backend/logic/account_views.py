@@ -1,7 +1,7 @@
 import re
 import json
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from functools import cache, cached_property
 from time import monotonic
 from typing import TYPE_CHECKING, Any
@@ -79,87 +79,19 @@ ACCOUNT_VIEW_NATIVE_PROPERTY_KEYS = {
 ACCOUNT_VIEW_MAX_PROPERTIES = 50
 
 
-def is_account_sql_query_filter(
-    expression: ast.Expr | None, aliases: set[str], allowed_fields: set[tuple[str | int, ...]] | None = None
-) -> bool:
-    if isinstance(expression, ast.And):
-        return any(is_account_sql_query_filter(item, aliases, allowed_fields) for item in expression.exprs)
-    if isinstance(expression, ast.Or):
-        return bool(expression.exprs) and all(
-            is_account_sql_query_filter(item, aliases, allowed_fields) for item in expression.exprs
-        )
-    if isinstance(expression, ast.CompareOperation) and expression.op == ast.CompareOperationOp.Eq:
-        for field, placeholder in [(expression.left, expression.right), (expression.right, expression.left)]:
-            if (
-                isinstance(field, ast.Field)
-                and (allowed_fields is None or tuple(field.chain) in allowed_fields)
-                and not any(
-                    ".".join(str(part) for part in field.chain[:length]) in aliases
-                    for length in range(1, len(field.chain) + 1)
-                )
-                and isinstance(placeholder, ast.Placeholder)
-                and placeholder.chain == ["account_external_id"]
-            ):
-                return True
-    return False
-
-
-class AccountSqlQueryAliasCollector(TraversingVisitor):
+# Table functions such as numbers() and query tags such as <HogQLQuery /> can make every viewer of a saved
+# tile run a large scan. Query tags also expand only at compile time, so validation never sees their SQL.
+class AccountSqlQueryUnsupportedSourceFinder(TraversingVisitor):
     def __init__(self) -> None:
         super().__init__()
-        self.aliases: set[str] = set()
-
-    def visit_alias(self, node: ast.Alias) -> None:
-        self.aliases.add(node.alias)
-        super().visit_alias(node)
-
-    def visit_select_query(self, node: ast.SelectQuery) -> None:
-        self.aliases.update(node.ctes or {})
-        super().visit_select_query(node)
-
-
-class AccountSqlQueryScopeValidator(TraversingVisitor):
-    def __init__(self, aliases: set[str]) -> None:
-        super().__init__()
-        self.aliases = aliases
-
-    def visit_select_query(self, node: ast.SelectQuery) -> None:
-        if node.select_from and node.select_from.next_join:
-            raise InvalidAccountViewContent(
-                ["SQL account widgets do not support joins. Use a single table per SELECT."]
-            )
-        allowed_fields: set[tuple[str | int, ...]] | None = None
-        if (
-            node.select_from
-            and isinstance(node.select_from.table, ast.Field)
-            and ".".join(str(part) for part in node.select_from.table.chain) == "system.accounts"
-        ):
-            allowed_fields = {("external_id",), ("accounts", "external_id"), ("system", "accounts", "external_id")}
-            if node.select_from.alias:
-                allowed_fields.add((node.select_from.alias, "external_id"))
-        reads_validated_subquery = node.select_from is not None and isinstance(
-            node.select_from.table, ast.SelectQuery | ast.SelectSetQuery
-        )
-        if not node.select_from or (
-            not reads_validated_subquery and not is_account_sql_query_filter(node.where, self.aliases, allowed_fields)
-        ):
-            if allowed_fields is not None:
-                raise InvalidAccountViewContent(
-                    ["SQL queries on system.accounts must filter external_id by {account_external_id}."]
-                )
-            raise InvalidAccountViewContent(["SQL query must filter by {account_external_id} in every SELECT's WHERE."])
-        super().visit_select_query(node)
-
-    def visit_placeholder(self, node: ast.Placeholder) -> None:
-        if not isinstance(node.expr, ast.Field) or node.expr.chain != ["account_external_id"]:
-            raise InvalidAccountViewContent(["SQL account widgets only support the {account_external_id} placeholder."])
+        self.found = False
 
     def visit_join_expr(self, node: ast.JoinExpr) -> None:
-        if node.column_aliases:
-            raise InvalidAccountViewContent(["SQL account widgets do not support table column aliases."])
-        if not isinstance(node.table, ast.Field | ast.SelectQuery | ast.SelectSetQuery) or node.table_args:
-            raise InvalidAccountViewContent(["SQL account widgets require a table name or scoped subquery in FROM."])
+        self.found = self.found or bool(node.table_args)
         super().visit_join_expr(node)
+
+    def visit_hogqlx_tag(self, node: ast.HogQLXTag) -> None:
+        self.found = True
 
 
 class InvalidAccountViewContent(ValueError):
@@ -319,9 +251,26 @@ def get_account_sql_formatting_bytecodes() -> dict[str, str]:
     }
 
 
+def validate_sql_query_connection_config(config: Mapping[str, object]) -> list[str]:
+    if "connectionId" not in config:
+        return []
+    connection_id = config["connectionId"]
+    if isinstance(connection_id, str):
+        try:
+            if str(UUID(connection_id)) == connection_id.lower():
+                return []
+        except ValueError:
+            pass
+    return ["SQL connectionId must be a UUID string. Choose a connection again."]
+
+
 def validate_sql_query_widget_config(config: dict[str, Any]) -> list[str]:
-    if not set(config) <= {"query", "visualization"}:
-        return ["SQL query config must contain only a query and optional visualization settings."]
+    if not set(config) <= {"query", "visualization", "connectionId"}:
+        return [
+            "SQL query config must contain only a query, an optional connection, and optional visualization settings."
+        ]
+    if connection_errors := validate_sql_query_connection_config(config):
+        return connection_errors
     query = config.get("query")
     if not isinstance(query, str) or not query.strip():
         return ["SQL query config needs a query."]
@@ -329,12 +278,23 @@ def validate_sql_query_widget_config(config: dict[str, Any]) -> list[str]:
         select = parse_select(query)
     except ExposedHogQLError:
         return ["Enter a valid SQL query."]
-    try:
-        aliases = AccountSqlQueryAliasCollector()
-        aliases.visit(select)
-        AccountSqlQueryScopeValidator(aliases.aliases).visit(select)
-    except InvalidAccountViewContent as error:
-        return error.errors
+    from posthog.hogql.placeholders import find_placeholders  # noqa: PLC0415 -- keep the HogVM stdlib off startup
+
+    placeholders = find_placeholders(select)
+    # Placeholder expressions run at save time against an empty value and at view time against the real one,
+    # so they could make the authorized query differ from the one viewers run.
+    if (
+        placeholders.has_filters
+        or placeholders.placeholder_expressions
+        or any(field != ["account_external_id"] for field in placeholders.placeholder_fields)
+    ):
+        return ["SQL account widgets only support the {account_external_id} placeholder."]
+    if not placeholders.placeholder_fields:
+        return ["SQL query must use {account_external_id} to filter results to the current account."]
+    unsupported_sources = AccountSqlQueryUnsupportedSourceFinder()
+    unsupported_sources.visit(select)
+    if unsupported_sources.found:
+        return ["SQL account widgets do not support table functions or query tags."]
     if "visualization" in config:
         from pydantic import ValidationError
 
@@ -380,12 +340,14 @@ class AccountViewQueryAccess:
         self.user = user
         self.can_query = can_query
         self.deadline = monotonic() + ACCOUNT_VIEW_SQL_VALIDATION_SECONDS
-        self.authorized_queries: set[str] = set()
+        self.authorized_queries: set[tuple[str | None, str]] = set()
+        self.connection_databases: dict[str, Database] = {}
 
     @cached_property
     def database(self) -> "Database":
         from posthog.hogql.database.database import Database  # noqa: PLC0415 -- load the catalog only for SQL writes
 
+        self.check_deadline()
         database = Database.create_for(team=self.team, user=self.user, trigger="metadata")
         self.check_deadline()
         return database
@@ -394,12 +356,48 @@ class AccountViewQueryAccess:
         if monotonic() >= self.deadline:
             raise InvalidAccountViewContent(["SQL validation took too long. Try fewer or simpler SQL widgets."])
 
-    def authorize_query(self, query: str) -> None:
+    def get_connection_database(self, connection_id: str) -> "Database":
+        from posthog.hogql.database.database import Database  # noqa: PLC0415 -- load the catalog only for SQL writes
+
+        self.check_deadline()
+        connection_id = str(UUID(connection_id))
+        if connection_id not in self.connection_databases:
+            database = Database.create_for(
+                team=self.team,
+                user=self.user,
+                connection_id=connection_id,
+                use_cached_sources=False,
+                trigger="metadata",
+            )
+            self.check_deadline()
+            self.connection_databases[connection_id] = database
+        return self.connection_databases[connection_id]
+
+    def authorize_query(self, query: str, connection_id: str | None = None) -> None:
         if not self.can_query:
             raise AccountViewPermissionDenied("Saving SQL widgets requires the query:read API scope.")
-        if query in self.authorized_queries:
-            return
         self.check_deadline()
+        query_key = (connection_id, query)
+        if query_key in self.authorized_queries:
+            return
+
+        if connection_id is not None:
+            from posthog.hogql.direct_connection import (  # noqa: PLC0415 -- keep direct-query imports off startup
+                get_direct_connection_source_none_or_raise,
+            )
+            from posthog.hogql.direct_sql.capability import (  # noqa: PLC0415 -- keep drivers off startup
+                direct_supports_hogql,
+            )
+
+            source = get_direct_connection_source_none_or_raise(
+                self.team, connection_id, user=self.user, error_factory=AccountViewPermissionDenied
+            )
+            self.check_deadline()
+            if source is None or not direct_supports_hogql(source):
+                raise AccountViewPermissionDenied(
+                    "SQL account widgets require a connection with HogQL support. Choose another connection."
+                )
+            self.check_deadline()
 
         from posthog.schema import HogLanguage, HogQLMetadata  # noqa: PLC0415 -- load query schemas only for SQL writes
 
@@ -407,25 +405,28 @@ class AccountViewQueryAccess:
             get_hogql_metadata,  # noqa: PLC0415 -- load the query engine only for SQL writes
         )
 
+        database = self.get_connection_database(connection_id) if connection_id else self.database
+        self.check_deadline()
         metadata = get_hogql_metadata(
             HogQLMetadata(
                 language=HogLanguage.HOG_QL,
                 query=query,
                 globals={"account_external_id": ""},
                 freshSources=True,
+                connectionId=connection_id,
             ),
             team=self.team,
             user=self.user,
-            database=self.database,
+            database=database,
         )
         self.check_deadline()
         if not metadata.isValid:
             raise AccountViewPermissionDenied("The SQL query must be valid and accessible to the person saving it.")
-        self.authorized_queries.add(query)
+        self.authorized_queries.add(query_key)
 
 
 def authorize_sql_query_widget_config(config: dict[str, Any], access: AccountViewQueryAccess) -> None:
-    access.authorize_query(config["query"])
+    access.authorize_query(config["query"], config.get("connectionId"))
 
 
 ACCOUNT_VIEW_CONFIG_AUTHORIZERS: dict[str, Callable[[dict[str, Any], AccountViewQueryAccess], None]] = {

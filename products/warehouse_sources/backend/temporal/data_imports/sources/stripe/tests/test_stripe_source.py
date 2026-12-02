@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from typing import Any, Optional, cast
 
 import pytest
+import time_machine
 from unittest import mock
 from unittest.mock import MagicMock, patch
 
@@ -126,6 +127,7 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.stripe.set
 )
 from products.warehouse_sources.backend.temporal.data_imports.sources.stripe.source import (
     PERMISSIONS,
+    STRIPE_OAUTH_MISSING_SCOPE_ERROR,
     STRIPE_OAUTH_RECONNECT_ERROR,
     STRIPE_OAUTH_REFRESH_FAILED_ERROR,
     StripeSource,
@@ -431,7 +433,12 @@ class TestStripeApiVersionDispatch:
 
 
 class TestStripeLatestObjectsOldestFirst:
-    def _sync(self, resource: str, objects: list[dict[str, Any]], field: str, watermark: int) -> DriveResult:
+    @pytest.fixture(autouse=True)
+    def _clock_past_every_object(self):
+        with time_machine.travel(NOW + 3600, tick=False):
+            yield
+
+    def _sync(self, resource: str, objects: list[dict[str, Any]], field: str, watermark: int | None) -> DriveResult:
         result = SourceDriver(
             StripeSource(),
             StripeSourceConfig(auth_method=StripeAuthMethodConfig(selection="api_key", stripe_secret_key="sk_test")),
@@ -471,18 +478,60 @@ class TestStripeLatestObjectsOldestFirst:
             for i, timestamp in enumerate(timestamps)
         ]
         loaded: list[str] = []
-        runs = 0
-        with patch.object(stripe_module, "INCREMENTAL_RUN_SECONDS", run_seconds):
+        stopped_early: list[bool] = []
+        with (
+            patch.object(stripe_module, "INCREMENTAL_RUN_SECONDS", run_seconds),
+            patch.object(WebhookSourceManager, "record_catch_up_incomplete", autospec=True) as record_incomplete,
+        ):
             while rows := [
                 row for table in self._sync(resource, objects, field, watermark).items for row in table.to_pylist()
             ]:
-                runs += 1
+                stopped_early.append(record_incomplete.call_count > 0)
+                record_incomplete.reset_mock()
                 loaded.extend(row["id"] for row in rows)
                 # The pipeline stages the newest value a desc source read as the run's watermark.
                 watermark = max(row[field] for row in rows)
 
         assert sorted(loaded) == sorted(obj["id"] for obj in objects[2:])
-        assert (runs > 1) is several_runs
+        assert (len(stopped_early) > 1) is several_runs
+        # A catch-up poll that stops at its budget must say so, or the webhook takes over with rows still unread.
+        assert stopped_early == [True] * (len(stopped_early) - 1) + [False]
+
+    @pytest.mark.parametrize("watermark", [None, NOW - 86_400], ids=["first_sync", "from_watermark"])
+    def test_an_object_listed_late_in_its_second_loads_once(self, watermark: int | None) -> None:
+        earlier = {"id": "ch_0", "object": "charge", "created": NOW - 3600}
+        listed = {"id": "ch_1", "object": "charge", "created": NOW}
+        late = {"id": "ch_2", "object": "charge", "created": NOW}
+        loaded: list[str] = []
+        for clock, charges in ((NOW + 5, [earlier, listed]), (NOW + 300, [earlier, listed, late])):
+            with time_machine.travel(clock, tick=False):
+                result = self._sync(CHARGE_RESOURCE_NAME, charges, "created", watermark)
+            rows = [row for table in result.items for row in table.to_pylist()]
+            loaded.extend(row["id"] for row in rows)
+            watermark = max((row["created"] for row in rows), default=watermark)
+
+        assert sorted(loaded) == ["ch_0", "ch_1", "ch_2"]
+
+    def test_a_watermark_newer_than_the_bound_sends_no_request(self) -> None:
+        charge = {"id": "ch_1", "object": "charge", "created": NOW + 1}
+        with time_machine.travel(NOW + 5, tick=False):
+            result = self._sync(CHARGE_RESOURCE_NAME, [charge], "created", NOW)
+
+        assert result.requests == []
+        assert result.items == []
+
+    def test_an_initial_webhook_sync_loads_an_object_created_seconds_ago(self) -> None:
+        async def schema_is_webhook(_manager: WebhookSourceManager) -> bool:
+            return True
+
+        charge = {"id": "ch_1", "object": "charge", "created": NOW}
+        with (
+            patch.object(WebhookSourceManager, "schema_is_webhook", schema_is_webhook),
+            time_machine.travel(NOW + 5, tick=False),
+        ):
+            result = self._sync(CHARGE_RESOURCE_NAME, [charge], "created", None)
+
+        assert [row["id"] for table in result.items for row in table.to_pylist()] == ["ch_1"]
 
     def test_a_backlog_with_nothing_at_or_before_the_watermark_loads_in_one_run(self) -> None:
         charges: list[dict[str, Any]] = [
@@ -650,6 +699,14 @@ class TestStripeSource:
                 "PermissionError: Request req_abc123: Full access secret keys aren't allowed for this API. "
                 "Create a new key with limited access permissions instead.",
                 "OutboundPayment",
+            ),
+            # An OAuth token whose app permissions don't cover the endpoint (seen on Event). Stripe's
+            # text names an app scope the user can't grant on the token.
+            (
+                "PermissionError: Request req_abc123: This application does not have the required permissions for "
+                "this endpoint on account 'acct_example'. Having the 'read_only' scope would allow this "
+                "request to continue.",
+                "syncing for it was turned off",
             ),
         ],
     )
@@ -884,9 +941,10 @@ class TestStripeSource:
         assert "validation failed" not in message.lower()
 
     @pytest.mark.parametrize(
-        "missing_permissions,expected_message",
+        "selection,missing_permissions,expected_message",
         [
             (
+                "api_key",
                 {
                     "Event": "The provided key 'rk_live_***abc' does not have the required permissions for this "
                     "endpoint on account 'acct_123'. Having the 'rak_event_read' permission would allow this "
@@ -896,6 +954,7 @@ class TestStripeSource:
                 "restricted API key: rak_event_read.",
             ),
             (
+                "api_key",
                 {
                     "Quote": "Having the 'rak_quote_read' permission would allow this request to continue.",
                     "Event": "Having the 'rak_event_read' permission would allow this request to continue.",
@@ -907,24 +966,100 @@ class TestStripeSource:
                 "rak_subscription_read.",
             ),
             (
+                "api_key",
                 {"Event": "This application does not have the required permissions for this endpoint."},
                 "Stripe credentials lack permissions for Event.",
             ),
+            (
+                "oauth",
+                {
+                    "Event": "This application does not have the required permissions for this endpoint on account "
+                    "'acct_123'. Having the 'read_only' scope would allow this request to continue."
+                },
+                "The PostHog Stripe app doesn't have access to Event. "
+                "Connect Stripe with a restricted API key that has read access instead.",
+            ),
+            (
+                "oauth",
+                {
+                    "Event": "The provided key 'sk_live_***abc' does not have access to account 'acct_123' (or that "
+                    "account does not exist). Application access may have been revoked."
+                },
+                "Stripe rejected the request because your API key isn't authorized for the configured Stripe account. "
+                "Remove or correct the 'Account id' in your source settings if your key belongs directly to the "
+                "account. If you connected via OAuth, the application access may have been revoked — reconnect your "
+                "Stripe account.",
+            ),
+            (
+                "oauth",
+                {"Event": "This application does not have the required permissions for this endpoint."},
+                "Stripe credentials lack permissions for Event.",
+            ),
+            (
+                "api_key",
+                {
+                    "OutboundPayment": "Request req_abc123: Full access secret keys aren't allowed for this API. "
+                    "Create a new key with limited access permissions instead."
+                },
+                "Stripe credentials lack permissions for OutboundPayment.",
+            ),
         ],
     )
-    def test_validate_credentials_permission_error_names_stripe_scopes(self, missing_permissions, expected_message):
+    def test_validate_credentials_permission_error_names_stripe_scopes(
+        self, selection, missing_permissions, expected_message
+    ):
         config = StripeSourceConfig(
-            auth_method=StripeAuthMethodConfig(selection="api_key", stripe_secret_key="rk_live_x")
+            auth_method=StripeAuthMethodConfig(
+                selection=selection, stripe_secret_key="rk_live_x", stripe_integration_id=1
+            )
         )
 
-        with mock.patch(
-            "products.warehouse_sources.backend.temporal.data_imports.sources.stripe.source.validate_stripe_credentials",
-            side_effect=StripePermissionError(missing_permissions),
+        with (
+            mock.patch.object(self.source, "_get_api_key", return_value="rk_live_x"),
+            mock.patch(
+                "products.warehouse_sources.backend.temporal.data_imports.sources.stripe.source.validate_stripe_credentials",
+                side_effect=StripePermissionError(missing_permissions),
+            ),
         ):
             ok, message = self.source.validate_credentials(config, team_id=1)
 
         assert ok is False
         assert message == expected_message
+
+    @pytest.mark.parametrize("selection,shows_oauth_guidance", [("oauth", True), ("api_key", False)])
+    def test_endpoint_permissions_explain_oauth_missing_scope(self, selection, shows_oauth_guidance):
+        config = StripeSourceConfig(
+            auth_method=StripeAuthMethodConfig(
+                selection=selection, stripe_secret_key="rk_live_x", stripe_integration_id=1
+            )
+        )
+
+        def stripe(request: RecordedRequest) -> ScriptedResponse:
+            if request.path == "/v1/events":
+                return ScriptedResponse(
+                    status=403,
+                    json={
+                        "error": {
+                            "type": "invalid_request_error",
+                            "message": "This application does not have the required permissions for this endpoint "
+                            "on account 'acct_example'. Having the 'read_only' scope would allow this request "
+                            "to continue.",
+                        }
+                    },
+                )
+            return ScriptedResponse(json={"object": "list", "data": [], "has_more": False, "url": request.path})
+
+        with (
+            mock.patch.object(self.source, "_get_api_key", return_value="rk_live_x"),
+            scripted_network(stripe),
+        ):
+            result = self.source.get_endpoint_permissions(config, team_id=1, endpoints=["Customer", "Event"])
+
+        assert result["Customer"] is None
+        if shows_oauth_guidance:
+            assert result["Event"] == STRIPE_OAUTH_MISSING_SCOPE_ERROR
+        else:
+            assert "Having the 'read_only' scope" in (result["Event"] or "")
 
     @pytest.mark.parametrize(
         "stripe_error,expected_start",

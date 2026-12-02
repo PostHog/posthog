@@ -9,8 +9,6 @@ from uuid import UUID
 from posthog.dataclasses import frozen
 
 from products.workflows.backend.facade.enums import (
-    AdventCalendarDay,
-    AdventCalendarOption,
     EmailDomainSetupRecordKind,
     EmailDomainSetupRecordStatus,
     EmailDomainSetupRecordType,
@@ -870,8 +868,6 @@ class WorkflowRef:
     has_email_step: bool
 
 
-EMAIL_FROM_CODE_FLAG: Final[str] = "workflows-email-from-code"
-
 # Engagement tracking and message assets key on this id, so it stays stable across versions.
 TRANSACTIONAL_EMAIL_ACTION_ID: Final[str] = "transactional_email"
 
@@ -1448,6 +1444,26 @@ class RehostedWorkflow:
     notes: tuple[ImportNote, ...]
 
 
+@frozen
+class EmailImageSource:
+    """An email tool that hosts the images of the emails built in it."""
+
+    # Starts the file name of every copy, so importing again finds it.
+    key: str
+    label: str
+    hosts: tuple[str, ...] = ()
+    # Every subdomain of these is an image host too.
+    host_suffixes: tuple[str, ...] = ()
+
+
+@frozen
+class CopiedImages:
+    """Source URL to media library URL, for every image that is in the library now."""
+
+    copies: Mapping[str, str]
+    downloads: int
+
+
 @dataclass(frozen=False)
 class ImageBudget:
     """How many more email images one import request may copy, and until when, shared by every automation in it."""
@@ -1531,24 +1547,3 @@ class ConversionGoalBackfill:
     workflows_read: int
     revisions_read: int
     goals_found: int
-
-
-@frozen
-class AdventCalendarShare:
-    option: AdventCalendarOption
-    share: int
-
-
-@frozen
-class AdventCalendarDoorOpenResult:
-    day: int
-    opened_at: datetime
-    ticket_days: tuple[int, ...]
-    ticket_earned: bool
-
-
-@frozen
-class AdventCalendarQuestionResult:
-    day: AdventCalendarDay
-    answer: AdventCalendarOption | None
-    shares: tuple[AdventCalendarShare, ...]

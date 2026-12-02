@@ -61,6 +61,7 @@ from posthog.hogql import ast
 from posthog.hogql.constants import LimitContext
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.database.database import Database
+from posthog.hogql.database.request_scope import SharedDatabases, sharing_databases
 from posthog.hogql.errors import QueryError, ResolutionError
 from posthog.hogql.parser import parse_select
 from posthog.hogql.query_stats import get_active, notify_query_started, record
@@ -667,11 +668,15 @@ class TestQueryRunner(BaseTest):
         assert first_snapshot is not second_snapshot
         assert second_database.user_access_control is second_snapshot
 
-    def test_shared_database_kill_switch_disables_sharing(self):
+    @parameterized.expand([("alone", False), ("inside_a_batch_sharing_scope", True)])
+    def test_shared_database_kill_switch_disables_sharing(self, _name: str, in_batch: bool):
         TestQueryRunner = self.setup_test_query_runner_class()
         runner = TestQueryRunner(query={"some_attr": "bla"}, team=self.team)
 
-        with override_instance_config("HOGQL_SHARED_INSIGHT_DATABASE_ENABLED", False):
+        with (
+            override_instance_config("HOGQL_SHARED_INSIGHT_DATABASE_ENABLED", False),
+            sharing_databases(SharedDatabases()) if in_batch else nullcontext(),
+        ):
             first = runner.shared_database
             second = runner.shared_database
 
@@ -1973,6 +1978,25 @@ class TestSharedInsightsExecutionMode(BaseTest):
         expected = sharing_configuration.pk if is_shared_viewer else None
         assert mock_enqueue.call_args.kwargs["sharing_configuration_id"] == expected
 
+    @parameterized.expand([("shared_link_viewer", True), ("member", False)])
+    @mock.patch("posthog.hogql_queries.query_runner.get_query_status")
+    @mock.patch("posthog.hogql_queries.query_runner.enqueue_process_query_task")
+    def test_a_shared_link_viewer_enqueues_and_polls_its_own_run(
+        self, _name: str, is_shared_viewer: bool, mock_enqueue: mock.MagicMock, mock_get_status: mock.MagicMock
+    ) -> None:
+        sharing_configuration = SharingConfiguration.objects.create(team=self.team, enabled=True)
+        user = SharedLinkUser(sharing_configuration) if is_shared_viewer else self.user
+        runner = setup_test_query_runner_class()(query={"some_attr": "bla"}, team=self.team)
+        cache_manager = mock.MagicMock(cache_key="the_cache_key")
+
+        runner.enqueue_async_calculation(cache_manager=cache_manager, user=user)
+        runner.get_async_query_status(cache_key="the_cache_key", user=user)
+
+        expected = f"the_cache_key-shared-link:{sharing_configuration.pk}" if is_shared_viewer else "the_cache_key"
+        # The run it starts and the run it looks up are the same one, never a member's run of the query.
+        assert mock_enqueue.call_args.kwargs["query_id"] == expected
+        assert mock_get_status.call_args.kwargs["query_id"] == expected
+
     @mock.patch("posthog.hogql_queries.query_runner.enqueue_process_query_task")
     def test_async_payload_pins_the_resolved_events_table(self, mock_enqueue: mock.MagicMock) -> None:
         with override_settings(CLICKHOUSE_HOGQL_USE_NEW_EVENTS_SCHEMA=True):
@@ -2207,15 +2231,15 @@ class TestQueryRunnerAccessControlFingerprint(BaseTest):
         shared_key = self._runner(self.user, base, queried_resources=set()).get_cache_key()
         assert self._runner(None, base, queried_resources=set()).get_cache_key() == shared_key
 
-    def test_no_access_controlled_tables_skips_the_preload(self):
-        # The point of the branch: a query that reads no access-controlled table must not even
-        # load access control
+    def test_no_access_controlled_tables_reads_access_control_once(self):
+        # A query that reads no access-controlled table skips the object preload. It still reads the rules
+        # once, because a member's missing product access (logs, tracing, metrics) is always in the key.
         self._ac(resource="notebook", access_level="none")
         runner = self._runner(self.user, AnalyticsQueryRunner, queried_resources=set())
         with CaptureQueriesContext(connection) as ctx:
             runner.get_cache_key()
         ac_queries = [q["sql"] for q in ctx.captured_queries if "ee_accesscontrol" in q["sql"]]
-        assert ac_queries == [], ac_queries
+        assert len(ac_queries) == 1, ac_queries
 
     @parameterized.expand(
         [

@@ -43,6 +43,20 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "options": "The crawler options used for this crawl.",
         },
     },
+    "agent_runs": {
+        "description": "History of your team's agent runs (agentic data extraction jobs), one row per run.",
+        "docs_url": "https://docs.firecrawl.dev/api-reference/endpoint/agent-list",
+        "columns": {
+            "id": "The unique identifier of the agent run.",
+            "created_at": "When the agent run was created.",
+            "target_hint": "Short hint describing the run's target (the first URL or the prompt).",
+            "origin": "Origin of the run, for example api.",
+            "integration": "Integration identifier, if the run was started with one.",
+            "settings": "Run settings from the dashboard (hidden, starred, label).",
+            "status": "Run status (processing, completed, failed).",
+            "options": "Options the run was started with (urls, prompt, schema, model, effort, safe).",
+        },
+    },
     "monitors": {
         "description": "Change-detection monitors that periodically re-scrape targets and report what changed.",
         "docs_url": "https://docs.firecrawl.dev/api-reference/endpoint/monitor-list",

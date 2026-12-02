@@ -1,11 +1,14 @@
 import time
 import threading
 from contextlib import nullcontext
+from io import StringIO
+from typing import Any
 
 import pytest
 from unittest.mock import Mock, patch
 
 from django.core.cache import cache
+from django.core.management import call_command
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
 
@@ -22,6 +25,7 @@ from posthog.redis import get_client
 
 from products.aeo.backend import credits, keyword_suggestions, run_stop
 from products.aeo.backend.facade.api import get_prompt_set_overview
+from products.aeo.backend.facade.contracts import CitationRunSummary
 from products.aeo.backend.models import AEOCitationCheck, AEOPrompt
 from products.aeo.backend.tasks import tasks
 from products.aeo.backend.tasks.tasks import (
@@ -199,13 +203,15 @@ def test_refresh_fills_checks_from_before_the_stored_values_and_then_stores_the_
 
     with (
         patch.object(tasks.recompute_aeo_own_citations_task, "delay", tasks.recompute_aeo_own_citations_task),
+        patch.object(tasks.backfill_aeo_answer_snippets_task, "delay", tasks.backfill_aeo_answer_snippets_task),
         patch.object(
             tasks.refresh_aeo_stored_results_for_team_task, "delay", tasks.refresh_aeo_stored_results_for_team_task
         ),
     ):
         tasks.refresh_aeo_stored_results_for_team_task(team.id)
 
-    assert AEOCitationCheck.objects.for_team(team.id).get(id=check_id).prompt_branded is True
+    check = AEOCitationCheck.objects.for_team(team.id).get(id=check_id)
+    assert (check.prompt_branded, check.answer_truncated) == (True, False)
     with CaptureQueriesContext(connection) as queries:
         overview = get_prompt_set_overview(team.id, timezone_name=team.timezone)
     assert overview.current.checks == 1
@@ -254,6 +260,31 @@ def test_a_queued_pending_pass_starts_only_while_the_team_still_passes_the_gate(
         tasks.start_pending_aeo_passes_for_team_task(team.id)
 
     assert [call.args for call in reconcile.call_args_list] == ([(team.id,)] if state == "enabled" else [])
+
+
+def test_a_command_line_run_holds_the_run_lease_so_the_sweep_sees_it_live(team: Team) -> None:
+    live_during_run: list[bool] = []
+
+    def run(team: Team, **kwargs: Any) -> Any:
+        live_during_run.append(run_stop.checks_running(team.id))
+        summary = CitationRunSummary(
+            team_id=team.id,
+            run_id=None,
+            prompts=0,
+            engines=(),
+            checks=0,
+            engine_failures=0,
+            cited=0,
+            rows_written=0,
+            write_failures=0,
+        )
+        return summary, []
+
+    with patch("products.aeo.backend.management.commands.run_aeo_citation_checks.run_citation_checks", run):
+        call_command("run_aeo_citation_checks", "--team-id", str(team.id), stdout=StringIO())
+
+    assert live_during_run == [True]
+    assert not run_stop.checks_running(team.id)
 
 
 def test_lease_renewal_survives_a_redis_blip_and_stops_the_run_once_the_lease_is_lost(monkeypatch) -> None:

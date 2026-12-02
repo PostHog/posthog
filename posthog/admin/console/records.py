@@ -33,7 +33,7 @@ class RecordLink:
 
 @frozen
 class Relation:
-    """Records related to a record, for example the teams of an organization.
+    """Records related to a record, for example the projects of an organization.
 
     The shell shows the first few under the record's header and lists all of them on a page of their own, so every
     record page links to its relatives in the same place and in the same way. Declare the way back on the other
@@ -65,14 +65,14 @@ class Relation:
 
 
 class RecordType:
-    """A kind of record the console has pages for, for example a team.
+    """A kind of record the console has pages for, for example a project.
 
     The shell owns the record types. A panel names one by `key`, and the console builds the record's page,
     its operation pages and their URLs from it.
     """
 
     key: ClassVar[str]
-    # The URL segment, for example "teams" in /admin/console/teams/7/.
+    # The URL segment, for example "projects" in /admin/console/projects/7/.
     plural: ClassVar[str]
     label: ClassVar[str]
     # A Django path converter for the primary key, so a malformed key is a 404 before any query runs.
@@ -175,9 +175,15 @@ class Memberships:
 
 
 class TeamRecord(RecordType):
+    """A team, which staff and the app call a project.
+
+    A project once held several teams, one per environment. PostHog no longer creates more than one, so the console
+    shows a team and its project as one record, at the team's ID. The first team of a project has the project's ID.
+    """
+
     key = "team"
-    plural = "teams"
-    label = "Team"
+    plural = "projects"
+    label = "Project"
     pk_converter = "int"
 
     def queryset(self) -> QuerySet:
@@ -193,10 +199,7 @@ class TeamRecord(RecordType):
 
     def parents(self, obj: Model) -> list[RecordLink]:
         assert isinstance(obj, Team)
-        return [
-            RecordLink(label=obj.organization.name, href=RECORD_TYPES["organization"].url(obj.organization)),
-            RecordLink(label=obj.project.name, href=RECORD_TYPES["project"].url(obj.project)),
-        ]
+        return [RecordLink(label=obj.organization.name, href=RECORD_TYPES["organization"].url(obj.organization))]
 
     def links(self, obj: Model) -> list[RecordLink]:
         return [
@@ -215,16 +218,21 @@ class TeamRecord(RecordType):
                 label="Organization",
                 target="organization",
                 rows=lambda pk: Organization.objects.filter(team=pk),
-                inverse="teams",
+                inverse="projects",
             ),
+            # Only projects made before PostHog stopped adding environments have more than one team.
             Relation(
-                key="project",
-                label="Project",
-                target="project",
-                rows=lambda pk: Project.objects.filter(team=pk),
-                inverse="teams",
+                key="environments",
+                label="Other environments",
+                target="team",
+                rows=lambda pk: (
+                    Team.objects.filter(project_id__in=Team.objects.filter(pk=pk).values("project_id"))
+                    .exclude(pk=pk)
+                    .order_by("id")
+                ),
+                inverse="environments",
             ),
-            # Members belong to the organization, not to the team, so the label says whose members they are.
+            # Members belong to the organization, not to the project, so the label says whose members they are.
             Memberships.members(
                 lambda pk: organization_memberships(Organization.objects.filter(team=pk).values("id")[:1]),
                 label="Organization members",
@@ -259,72 +267,11 @@ class OrganizationRecord(RecordType):
             Relation(
                 key="projects",
                 label="Projects",
-                target="project",
-                rows=lambda pk: Project.objects.filter(organization_id=pk).order_by("id"),
-                inverse="organization",
-            ),
-            Relation(
-                key="teams",
-                label="Teams",
                 target="team",
                 rows=lambda pk: Team.objects.filter(organization_id=pk).order_by("id"),
                 inverse="organization",
             ),
             Memberships.members(organization_memberships, label="Members", inverse="organizations"),
-        )
-
-
-class ProjectRecord(RecordType):
-    key = "project"
-    plural = "projects"
-    label = "Project"
-    pk_converter = "int"
-
-    def queryset(self) -> QuerySet:
-        return Project.objects.select_related("organization")
-
-    def title(self, obj: Model) -> str:
-        assert isinstance(obj, Project)
-        return obj.name
-
-    def subtitle(self, obj: Model) -> str:
-        assert isinstance(obj, Project)
-        return obj.organization.name
-
-    def parents(self, obj: Model) -> list[RecordLink]:
-        assert isinstance(obj, Project)
-        return [RecordLink(label=obj.organization.name, href=RECORD_TYPES["organization"].url(obj.organization))]
-
-    def links(self, obj: Model) -> list[RecordLink]:
-        return [
-            RecordLink(
-                label="Raw record",
-                href=reverse("admin:posthog_project_change", args=[obj.pk]),
-                title="The raw Project row, with every field",
-            ),
-            RecordLink(label="Open in app ↗", href=f"/project/{obj.pk}"),
-        ]
-
-    def relations(self) -> tuple[Relation, ...]:
-        return (
-            Relation(
-                key="organization",
-                label="Organization",
-                target="organization",
-                rows=lambda pk: Organization.objects.filter(project=pk),
-                inverse="projects",
-            ),
-            Relation(
-                key="teams",
-                label="Teams",
-                target="team",
-                rows=lambda pk: Team.objects.filter(project_id=pk).order_by("id"),
-                inverse="project",
-            ),
-            Memberships.members(
-                lambda pk: organization_memberships(Organization.objects.filter(project=pk).values("id")[:1]),
-                label="Organization members",
-            ),
         )
 
 
@@ -397,11 +344,11 @@ class DeletionRequestRecord(RecordType):
 
     def subtitle(self, obj: Model) -> str:
         assert isinstance(obj, DataDeletionRequest)
-        return f"Team {obj.team_id}"
+        return f"Project {obj.team_id}"
 
     def parents(self, obj: Model) -> list[RecordLink]:
         assert isinstance(obj, DataDeletionRequest)
-        # The request keeps a bare team ID, and the team may be gone by now.
+        # The request keeps a bare team ID, and the project may be gone by now.
         team = Team.objects.select_related("organization").filter(pk=obj.team_id).first()
         if team is None:
             return []
@@ -463,7 +410,6 @@ RECORD_TYPES: dict[str, RecordType] = {
     for record in (
         TeamRecord(),
         OrganizationRecord(),
-        ProjectRecord(),
         UserRecord(),
         DeletionRequestRecord(),
         OAuthApplicationRecord(),
@@ -483,7 +429,12 @@ def record_fact(label: str, obj: Model) -> Fact:
 def console_url_for(obj: Model) -> str | None:
     """The console page of a record, for the Django admin change form of the same row. None when the console has
     no page for its model."""
+    if obj.pk is None:
+        return None
+    # A project's page is the page of its first team, which has the project's ID.
+    if isinstance(obj, Project):
+        return reverse(RECORD_TYPES["team"].url_name, kwargs={"pk": obj.pk})
     for record_type in RECORD_TYPES.values():
-        if isinstance(obj, record_type.queryset().model) and obj.pk is not None:
+        if isinstance(obj, record_type.queryset().model):
             return record_type.url(obj)
     return None

@@ -122,3 +122,6 @@ export function answerMentions(
         })),
     }
 }
+
+/** Whether something an answer's brand list needs has loaded: the brand catalog, or the answer's whole text. */
+export type MentionSourceState = 'loading' | 'failed' | 'ready'

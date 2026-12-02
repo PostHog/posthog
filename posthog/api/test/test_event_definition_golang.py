@@ -11,6 +11,7 @@ from rest_framework import status
 
 from posthog.api.event_definition_generators.golang import GO_SDK_IMPORT_PATHS, GolangGenerator, GoSDK
 
+from products.event_definitions.backend.facade.api import copy_definition_metadata
 from products.event_definitions.backend.models import (
     EventDefinition,
     EventSchema,
@@ -708,9 +709,12 @@ func main() {
         self.assertIn("UserSignedUpCapture", code)
 
     def test_includes_verified_events_without_schema(self):
-        EnterpriseEventDefinition.objects.create(
+        definition = EnterpriseEventDefinition.objects.create(
             team=self.team, project=self.project, name="verified_no_schema", verified=True
         )
+        copy_definition_metadata("event", [definition.pk])
+        # A stale ee row makes the test fail if the generator reads the ee table again
+        EnterpriseEventDefinition.objects.filter(team=self.team, pk=definition.pk).update(verified=False)
 
         response = self.client.get(f"/api/projects/{self.project.id}/event_definitions/golang")
         code = response.json()["content"]
