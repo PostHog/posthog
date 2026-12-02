@@ -289,7 +289,7 @@ tasks:
         description: Set up env for local Modal runs
     tasks:funnel:
         click: hogli_commands.tasks.funnel:tasks_funnel
-        description: Expose your dev stack to Modal task sandboxes through a token-gated Tailscale Funnel (up, down, status)
+        description: Expose dev stack to sandboxes
 devenv:
     dev:setup:
         click: hogli_commands.devenv.cli:dev_setup

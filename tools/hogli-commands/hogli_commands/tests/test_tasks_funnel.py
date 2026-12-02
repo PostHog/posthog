@@ -176,7 +176,7 @@ def test_up_refuses_to_clobber_foreign_funnels(system: System, serve: dict[str, 
     result = system.run("up", *args)
 
     assert result.exit_code == 1
-    assert "Refusing to change Funnels" in result.stderr
+    assert "Not ours, left alone" in result.stderr
     assert system.serve == serve
     assert system.mutating() == []
     assert system.spawned == []
@@ -315,7 +315,7 @@ def test_devbox_setup_steps_and_restart_come_back_as_remaining_steps(system: Sys
     output = " ".join(result.stdout.split())
     assert result.exit_code == 1
     assert f"On {_BOX}: Fill in the Modal token." in output
-    assert f"On {_BOX}: re-activate flox, then run `hogli stop && hogli up -d`." in output
+    assert f"On {_BOX}: re-activate flox, then hogli stop && hogli up -d" in output
 
 
 @pytest.mark.parametrize("stderr", ["Error: No such option: --json\n", "Error: No such command 'tasks:setup'.\n"])
@@ -326,7 +326,7 @@ def test_devbox_with_an_outdated_checkout_asks_to_update_it(system: System, stde
     result = system.run("up", "--devbox", _BOX)
 
     assert result.exit_code == 1
-    assert "predates `tasks:setup --token-stdin`" in " ".join(result.stdout.split())
+    assert "checkout is too old" in " ".join(result.stdout.split())
 
 
 def test_up_asks_to_restart_the_stack_when_the_gate_does_not_answer(system: System) -> None:
