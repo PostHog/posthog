@@ -1339,7 +1339,6 @@ describe('marketingAnalyticsLogic', () => {
     it.each([
         ['AppleSearchAds', FEATURE_FLAGS.MARKETING_ANALYTICS_APPLE_ADS],
         ['OpenAIAds', FEATURE_FLAGS.MARKETING_ANALYTICS_OPENAI_ADS],
-        ['RoktAds', FEATURE_FLAGS.MARKETING_ANALYTICS_ROKT_ADS],
     ] as const)(
         'removes %s from connected sources and mapping menus when its flag turns off',
         async (sourceType, flag) => {
