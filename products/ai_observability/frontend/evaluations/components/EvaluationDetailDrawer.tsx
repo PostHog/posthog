@@ -64,7 +64,7 @@ export function EvaluationDetailDrawer({
             aria-label={ariaLabel}
             data-attr={dataAttr}
             rect={mainContentRect}
-            width={desiredSize ?? Math.min(960, Math.round((mainContentRect.width * 2) / 3))}
+            width={desiredSize ?? 960}
             containerRef={containerRef}
             resizer={isDetailPanelFullWidth(mainContentRect.width) ? null : <Resizer {...resizerProps} />}
             toolbar={
