@@ -117,8 +117,9 @@ from products.approvals.backend.ownership import scope_by_owner_enabled
 from products.approvals.backend.policies import lock_approval_policies
 from products.approvals.backend.presentation.mixins import ApprovalHandlingMixin
 from products.authorization.backend.facade import api as authorization
-from products.authorization.backend.facade.contracts import CheckRequest, Resource
-from products.authorization.backend.facade.enums import Action, ResourceType
+from products.authorization.backend.facade.contracts import CheckRequest
+from products.authorization.backend.facade.enums import Action
+from products.authorization.backend.presentation.resources import resource_for_object
 from products.cohorts.backend.models.cohort import Cohort, CohortType
 from products.cohorts.backend.models.util import get_all_cohort_dependencies
 from products.dashboards.backend.facade import api as dashboards_api
@@ -1335,28 +1336,29 @@ def _condition_cohort_id(value: Any) -> int | None:
     return None
 
 
-# The fields of a condition group and of its properties that the flag evaluator reads. The
-# others, such as a cohort condition's `cohort_name` or a group's `sort_key`, only label them.
-_MATCHING_GROUP_KEYS = ("properties", "rollout_percentage", "variant", "aggregation_group_type_index")
-_MATCHING_PROPERTY_KEYS = ("key", "value", "operator", "type", "negation", "group_type_index")
+# Keys that only label a condition group or a property. The flag API adds the cohort keys to its
+# responses, and some clients drop `sort_key` or `label` when they save. Any other key counts, so a
+# key the evaluator starts to read makes a group count as changed.
+_LABEL_GROUP_KEYS = frozenset({"sort_key", "description"})
+_LABEL_PROPERTY_KEYS = frozenset({"label", "cohort_name", "cohort_deleted", "cohort_missing", "group_key_names"})
 
 
-def _matching_fields(value: Any, keys: tuple[str, ...]) -> Any:
+def _without_labels(value: Any, label_keys: frozenset[str]) -> Any:
     if not isinstance(value, dict):
         return value
-    return {key: value[key] for key in keys if value.get(key) is not None}
+    return {key: item for key, item in value.items() if key not in label_keys and item is not None}
 
 
 def _condition_group_key(group: Any) -> str:
     """Return a key that is equal for two condition groups that match the same people."""
-    matching = _matching_fields(group, _MATCHING_GROUP_KEYS)
-    if isinstance(matching, dict) and isinstance(matching.get("properties"), list):
-        properties = [_matching_fields(prop, _MATCHING_PROPERTY_KEYS) for prop in matching["properties"]]
+    group = _without_labels(group, _LABEL_GROUP_KEYS)
+    if isinstance(group, dict) and isinstance(group.get("properties"), list):
+        properties = [_without_labels(prop, _LABEL_PROPERTY_KEYS) for prop in group["properties"]]
         for prop in properties:
             if isinstance(prop, dict) and prop.get("type") == "cohort":
                 prop["value"] = _condition_cohort_id(prop.get("value"))
-        matching["properties"] = properties
-    return json.dumps(matching, sort_keys=True, default=str)
+        group["properties"] = properties
+    return json.dumps(group, sort_keys=True, default=str)
 
 
 def _load_condition_cohort_objects(values: Iterable[Any], project_id: int) -> dict[int, Cohort]:
@@ -1375,19 +1377,7 @@ def _viewable_cohort_ids(cohorts: Iterable[Cohort], request: Any) -> set[int]:
         return {cohort.pk for cohort in cohorts}
     subject = request_subject(request)
     viewable = authorization.check(
-        [
-            CheckRequest(
-                resource=Resource(
-                    type=ResourceType.COHORT,
-                    id=str(cohort.pk),
-                    project_id=cohort.team_id,
-                    created_by_id=cohort.created_by_id,
-                ),
-                action=Action.VIEW,
-                subject=subject,
-            )
-            for cohort in cohorts
-        ]
+        [CheckRequest(resource=resource_for_object(cohort), action=Action.VIEW, subject=subject) for cohort in cohorts]
     )
     return {cohort.pk for cohort, ok in zip(cohorts, viewable, strict=True) if ok}
 
@@ -1452,8 +1442,6 @@ def validate_stored_cohort_references(
     if detect_config_format(flag.filters).kind != "v1":
         return
     values = [prop.get("value") for prop in _cohort_properties(flag.conditions)]
-    if not values:
-        return
     cohorts_by_id = _load_condition_cohort_objects(values, flag.team.project_id)
     viewable_ids = _viewable_cohort_ids(cohorts_by_id.values(), request)
     for value in values:
@@ -1888,7 +1876,7 @@ class FeatureFlagSerializer(
         returning = (self.instance.deleted or self.instance.archived) and not (
             attrs.get("deleted", self.instance.deleted) or attrs.get("archived", self.instance.archived)
         )
-        restoring = self.instance.deleted and attrs.get("deleted") is False
+        restoring = self._restores_deleted_flag()
         if not (enabling or returning or restoring):
             return
 
@@ -2750,10 +2738,10 @@ class FeatureFlagSerializer(
         return deleted is not None and deleted in serializers.BooleanField.FALSE_VALUES
 
     def _stored_condition_group_keys(self, stored_filters: Mapping[str, Any]) -> set[str]:
-        # Incoming filters reach the comparison normalized, and a flag saved before a normalization
-        # rule stores the older form. Both forms of the stored groups count as unchanged. Only the
-        # groups are normalized, because a fault elsewhere, such as an encrypted payload, would
-        # fail the whole document.
+        # Incoming filters reach the comparison normalized. A flag saved before a normalization rule
+        # stores the older form, so both forms of the stored groups count as unchanged. Only the
+        # groups are normalized, because an encrypted payload or another fault elsewhere would fail
+        # the whole document.
         groups = list(stored_filters.get("groups") or [])
         structural = FeatureFlagFiltersSerializer(
             data={"groups": copy.deepcopy(groups)},
@@ -2770,16 +2758,15 @@ class FeatureFlagSerializer(
         self, cohort_conditions: list[_FlagFilterProperty], merged: Mapping[str, Any], stored_filters: Mapping[str, Any]
     ) -> list[Cohort]:
         """Return the cohort each cohort condition targets, or raise if a condition can't be saved."""
-        if not cohort_conditions:
-            return []
         cohorts_by_id = _load_condition_cohort_objects(
             [located.prop.get("value") for located in cohort_conditions], self.context["project_id"]
         )
         viewable_ids = _viewable_cohort_ids(cohorts_by_id.values(), self.context.get("request"))
+        hidden_ids = cohorts_by_id.keys() - viewable_ids
         hidden_group_indexes = {
             located.group_index
             for located in cohort_conditions
-            if _condition_cohort_id(located.prop.get("value")) in cohorts_by_id.keys() - viewable_ids
+            if _condition_cohort_id(located.prop.get("value")) in hidden_ids
         }
         # Resending a condition group that the flag already stores matches no new people, so it
         # needs no view check. Restoring a deleted flag checks every group.

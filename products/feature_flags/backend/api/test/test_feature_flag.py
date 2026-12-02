@@ -5368,7 +5368,7 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
         flag.refresh_from_db()
         self.assertFalse(flag.deleted)
 
-    def _cohort_hidden_from_member(self, *, deleted: bool = False, hidden: bool = True) -> Cohort:
+    def _cohort_of_another_member(self, *, deleted: bool = False, hidden: bool = True) -> Cohort:
         self.organization.available_product_features = [
             {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL},
         ]
@@ -5419,7 +5419,7 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
     def test_targeting_a_cohort_requires_view_access(
         self, _name: str, save: str, hidden: bool, expected_status: int, filters_rules_enforced: bool = True
     ) -> None:
-        cohort = self._cohort_hidden_from_member(hidden=hidden)
+        cohort = self._cohort_of_another_member(hidden=hidden)
         cohort_condition = {"key": "id", "type": "cohort", "value": cohort.pk}
         email_condition = {"key": "email", "type": "person", "value": "@example.com", "operator": "icontains"}
         cohort_group = {"properties": [cohort_condition, email_condition], "rollout_percentage": 100}
@@ -5499,7 +5499,7 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
 
     @parameterized.expand([("unchanged_group",), ("dependency",)])
     def test_event_based_cohort_error_hides_name_of_cohort_the_member_cannot_view(self, reached_through: str) -> None:
-        hidden = self._cohort_hidden_from_member()
+        hidden = self._cohort_of_another_member()
         hidden.filters = {
             "properties": {
                 "type": "AND",
@@ -5539,7 +5539,7 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
         )
 
     def test_system_write_targets_a_cohort_without_a_view_check(self) -> None:
-        cohort = self._cohort_hidden_from_member()
+        cohort = self._cohort_of_another_member()
 
         flag = create_flag(
             {"key": "system-flag", "filters": self._cohort_condition_filters(cohort.pk)}, team=self.team, user=None
@@ -5548,7 +5548,7 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
         self.assertEqual(flag.filters["groups"][0]["properties"][0]["value"], cohort.pk)
 
     def test_deleted_cohort_error_hides_name_of_cohort_the_member_cannot_view(self) -> None:
-        cohort = self._cohort_hidden_from_member(deleted=True)
+        cohort = self._cohort_of_another_member(deleted=True)
         filters = self._cohort_condition_filters(cohort.pk)
         flag = FeatureFlag.objects.create(team=self.team, created_by=self.user, key="cohort-flag", filters=filters)
 

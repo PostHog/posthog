@@ -240,9 +240,7 @@ def validate_flag_restorable(flag_id: int, *, team_id: int, user: User | None = 
     """
     flag = FeatureFlag.objects_including_soft_deleted.filter(pk=flag_id, team_id=team_id).first()
     if flag is not None:
-        _validate_stored_cohort_references(
-            flag, ServiceRequest(user) if user is not None else None, require_view=user is not None
-        )
+        _validate_stored_cohort_references(flag, ServiceRequest(user), require_view=True)
 
 
 def clear_feature_enrollment(flag_id: int, *, team: Team) -> None:
