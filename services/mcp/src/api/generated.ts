@@ -64168,6 +64168,7 @@ export namespace Schemas {
      * * `task_model` - task_model
      * * `task_repository` - task_repository
      * * `task_mcp_installations` - task_mcp_installations
+     * * `task_sandbox_environment` - task_sandbox_environment
      * * `signals_scout` - signals_scout
      * * `posthog_survey` - posthog_survey
      * * `task_skills` - task_skills
@@ -64197,6 +64198,7 @@ export namespace Schemas {
       TaskModel: 'task_model',
       TaskRepository: 'task_repository',
       TaskMcpInstallations: 'task_mcp_installations',
+      TaskSandboxEnvironment: 'task_sandbox_environment',
       SignalsScout: 'signals_scout',
       PosthogSurvey: 'posthog_survey',
       TaskSkills: 'task_skills',
@@ -116183,6 +116185,191 @@ export namespace Schemas {
          * @maxItems 50
          */
       signals: WizardScanSignal[];
+      /**
+         * Path of the app that uses the tool, from the workspace root. `.` is that root.
+         * @maxLength 512
+         * @nullable
+         */
+      app?: string | null;
+    }
+
+    /**
+     * * `monorepo` - monorepo
+     * * `single` - single
+     */
+    export type WizardRepoTypeEnum = typeof WizardRepoTypeEnum[keyof typeof WizardRepoTypeEnum];
+
+
+    export const WizardRepoTypeEnum = {
+      Monorepo: 'monorepo',
+      Single: 'single',
+    } as const;
+
+    /**
+     * * `static` - static
+     * * `decisions` - decisions
+     * * `agentic` - agentic
+     * * `person` - person
+     */
+    export type WizardAppTraitSourceEnum = typeof WizardAppTraitSourceEnum[keyof typeof WizardAppTraitSourceEnum];
+
+
+    export const WizardAppTraitSourceEnum = {
+      Static: 'static',
+      Decisions: 'decisions',
+      Agentic: 'agentic',
+      Person: 'person',
+    } as const;
+
+    export interface WizardAppTraitSourceAnswer {
+      /** The trait source: static rules, the Decisions model, an agent, or a person.
+       *
+       * * `static` - static
+       * * `decisions` - decisions
+       * * `agentic` - agentic
+       * * `person` - person */
+      source: WizardAppTraitSourceEnum;
+      /** The value this source gave the trait. */
+      value: unknown;
+      /**
+         * How sure a model source is of its answer, from 0 to 1. Null for the other sources.
+         * @minimum 0
+         * @maximum 1
+         * @nullable
+         */
+      confidence?: number | null;
+    }
+
+    /**
+     * The settled value of each trait, an attribute of the app such as `framework`, keyed by trait name.
+     */
+    export type WizardDiscoveredAppTraits = {[key: string]: unknown};
+
+    /**
+     * The value each trait source gave, keyed by trait name.
+     */
+    export type WizardDiscoveredAppSources = {[key: string]: WizardAppTraitSourceAnswer[]};
+
+    export interface WizardDiscoveredApp {
+      /**
+         * Path of the app from the repository root, such as `apps/web`. `.` is that root.
+         * @maxLength 512
+         */
+      path: string;
+      /** The settled value of each trait, an attribute of the app such as `framework`, keyed by trait name. */
+      traits: WizardDiscoveredAppTraits;
+      /** The value each trait source gave, keyed by trait name. */
+      sources: WizardDiscoveredAppSources;
+      /**
+         * Names of the traits whose sources disagree.
+         * @maxItems 64
+         * @items.maxLength 64
+         */
+      unsettled: string[];
+    }
+
+    export interface WizardAppOption {
+      /**
+         * Path of the app from the repository root, such as `apps/web`. `.` is that root.
+         * @maxLength 512
+         */
+      path: string;
+      /**
+         * The framework the setup agent detected in the app, such as `nextjs`. Null when it found none.
+         * @maxLength 64
+         * @nullable
+         */
+      framework?: string | null;
+      /**
+         * Display name of the framework, such as `Next.js`.
+         * @maxLength 128
+         * @nullable
+         */
+      framework_name?: string | null;
+      /** Whether the program can run in this app. */
+      eligible: boolean;
+      /**
+         * Why the program cannot run in this app, such as `has-posthog` or `library`. Null for an eligible app.
+         * @maxLength 50
+         * @nullable
+         * @pattern ^[a-z0-9]+(?:-[a-z0-9]+)*$
+         */
+      exclusion_reason?: string | null;
+      /** Whether a source named this app the repository's main app. */
+      is_main_app: boolean;
+    }
+
+    /**
+     * * `person` - person
+     * * `caller` - caller
+     * * `default` - default
+     */
+    export type WizardAppPickedByEnum = typeof WizardAppPickedByEnum[keyof typeof WizardAppPickedByEnum];
+
+
+    export const WizardAppPickedByEnum = {
+      Person: 'person',
+      Caller: 'caller',
+      Default: 'default',
+    } as const;
+
+    export interface WizardAppDiscoverySelection {
+      /**
+         * The program whose app selection this is, such as `posthog-integration`.
+         * @maxLength 50
+         * @pattern ^[a-z0-9]+(?:-[a-z0-9]+)*$
+         */
+      program_id: string;
+      /**
+         * The options: each app as this program sees it, eligible or not.
+         * @maxItems 25
+         */
+      apps: WizardAppOption[];
+      /**
+         * Path of the app the run takes when nobody picks another.
+         * @maxLength 512
+         */
+      default_app: string;
+      /**
+         * Path of the app the run works in.
+         * @maxLength 512
+         */
+      selected_app: string;
+      /** Who picked the app: `person` in the terminal, `caller` with a flag, or `default` when nobody picked.
+       *
+       * * `person` - person
+       * * `caller` - caller
+       * * `default` - default */
+      picked_by: WizardAppPickedByEnum;
+    }
+
+    export interface WizardAppDiscovery {
+      /** Whether the repository holds several apps or one.
+       *
+       * * `monorepo` - monorepo
+       * * `single` - single */
+      repo_type: WizardRepoTypeEnum;
+      /**
+         * The workspace tool of a monorepo, such as `turbo` or `pnpm`. Null when there is none.
+         * @maxLength 64
+         * @nullable
+         */
+      workspace_tool?: string | null;
+      /** False when the setup agent could not look at the whole repository, so apps can be missing. */
+      complete: boolean;
+      /**
+         * How many apps the setup agent found. This can be more than the number of apps listed.
+         * @minimum 0
+         * @maximum 100000
+         */
+      app_count: number;
+      /**
+         * The apps the setup agent found, with their traits.
+         * @maxItems 25
+         */
+      apps: WizardDiscoveredApp[];
+      /** The selection: the options, the default and the app picked. Null for a program that picks no app. */
+      selection?: WizardAppDiscoverySelection | null;
     }
 
     export interface RecordWizardScanRequest {
@@ -116216,6 +116403,8 @@ export namespace Schemas {
       tools: WizardScanTool[];
       /** False when the scan could not read the whole workspace. Tools it did not find are then kept. */
       complete?: boolean;
+      /** The apps the scan found, their traits, and the app the run works in. */
+      discovery?: WizardAppDiscovery | null;
     }
 
     /**
@@ -149167,6 +149356,10 @@ export namespace Schemas {
      * Optional. Match against dashboard `name`, `description`, and tag names. Returns exact (case-insensitive substring) matches only; if no exact match exists, returns similar (fuzzy trigram — typos, transpositions, prefix-as-you-type) matches instead. Results are then ordered by relevance, then pinned status, then name; each result's `search_match_type` is `exact` or `similar`. When omitted, dashboards are ordered by pinned status then alphabetical name. Capped at 200 characters; longer queries return a 400 error.
      */
     search?: string;
+    /**
+     * Optional. Return only dashboards with at least one of these tags, as a JSON array, e.g. `["a","b"]`.
+     */
+    tags?: string;
     };
 
     export type DashboardsListFormat = typeof DashboardsListFormat[keyof typeof DashboardsListFormat];
@@ -163026,6 +163219,13 @@ export namespace Schemas {
 
     export type WebVitalsRetrieve200 = { [key: string]: unknown };
 
+    export type WizardDiscoveryDetectedSourcesRetrieveParams = {
+    /**
+     * Only return sources a scan found at or after this time, such as the start of a wizard run.
+     */
+    seen_since?: string;
+    };
+
     export type WizardRegistryListParams = {
     /**
      * Number of results to return per page.
@@ -163083,13 +163283,6 @@ export namespace Schemas {
      * The initial index from which to return the results.
      */
     offset?: number;
-    };
-
-    export type WizardScansDetectedSourcesRetrieveParams = {
-    /**
-     * Only return sources a scan found at or after this time, such as the start of a wizard run.
-     */
-    seen_since?: string;
     };
 
     export type WizardSessionsListParams = {
