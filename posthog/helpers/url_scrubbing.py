@@ -286,14 +286,16 @@ def _scrub_urls_in_text(text: str) -> str:
     parts = []
     position = 0
     while (match := _URL_IN_TEXT.search(text, position)) is not None:
-        end = _end_of_url(text, match.end())
+        end = _end_of_url(text, match.start(), match.end())
         parts += [_redact_prose(text[position : match.start()]), _scrub_url(text[match.start() : end], in_text=True)]
         position = end
     parts.append(_redact_prose(text[position:]))
     return "".join(parts)
 
 
-def _end_of_url(text: str, end: int) -> int:
+def _end_of_url(text: str, start: int, end: int) -> int:
+    if text.find("?", start, end) < 0 and text.find("#", start, end) < 0:
+        return end
     while (field := _CREDENTIAL_FIELD_AHEAD.match(text, end)) is not None and _is_credential_name(field[1]):
         end = cast(re.Match[str], _URL_CONTINUES.match(text, field.end())).end()
     return end
@@ -305,7 +307,7 @@ def _scrub_url(text: str, in_text: bool, nesting: int = 0) -> str:
     params = separator + _redact_credential_params(query, nesting, in_text)
     if (in_text or nesting) and hash_sign:
         params += hash_sign + _redact_credential_params(fragment, nesting, in_text)
-    is_token = _url_token if in_text else _any_token
+    is_token = _url_token if in_text or nesting else _any_token
     return _redact_secret_shapes(_NESTED_USER_INFO.sub(r"\1", head), _BEARER_TOKEN, is_token) + _redact_secret_shapes(
         params, _BEARER_TOKEN_IN_URL, is_token
     )
