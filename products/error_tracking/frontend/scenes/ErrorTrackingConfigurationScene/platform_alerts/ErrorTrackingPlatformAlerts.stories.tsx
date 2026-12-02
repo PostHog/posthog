@@ -64,7 +64,7 @@ export const NewAlertQuill: Story = {
     ],
     parameters: {
         msw: { mocks: { get: { [ALERTS_ENDPOINT]: { count: 0, next: null, previous: null, results: [] } } } },
-        testOptions: { waitForSelector: '[role="dialog"]' },
+        testOptions: { waitForSelector: '[role="dialog"]', snapshotTargetSelector: '[role="dialog"]' },
     },
     play: async ({ canvasElement }) => {
         const canvas = within(canvasElement)

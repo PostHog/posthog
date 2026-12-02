@@ -231,6 +231,7 @@ export const SettingsEnvironmentErrorTrackingConfiguration: Story = {
     decorators: [
         mswDecorator({
             get: {
+                '/api/projects/:id/platform_alerts/': { count: 0, next: null, previous: null, results: [] },
                 '/api/projects/:id/error_tracking/settings/retrieve_settings/': {
                     project_rate_limit_value: null,
                     project_rate_limit_bucket_size_minutes: null,
