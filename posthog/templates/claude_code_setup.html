@@ -10,41 +10,31 @@
               type="image/png"
               sizes="32x32"
               href="/static/icons/favicon-32x32.png">
-        {# The colors and sizes copy the sign-in screens (AuthScene.scss and LemonButton.scss), because this page doesn't load the app's stylesheet. #}
+        {# The colors and sizes copy the app's tokens and the sign-in card and buttons (base.scss, AuthScene.scss and LemonButton.scss), because this page doesn't load the app's stylesheet. #}
         <style>
             :root {
-                --backdrop-top: #eef4fa;
-                --backdrop-mid: #dbe8f4;
-                --backdrop-bottom: #c4d8ea;
-                --backdrop-glow: rgb(255 255 255 / 55%);
-                --card-bg: #f6f5f0;
-                --card-border: #e3e0d4;
-                --card-shadow: rgb(20 44 72 / 18%);
+                --backdrop: #eeefe9;
+                --card-bg: #fff;
+                --card-border: hsl(78deg 13% 85%);
+                --card-shadow: rgb(40 38 30 / 35%);
                 --ink: hsl(0deg 0% 5%);
                 --ink-muted: hsl(0deg 0% 25%);
-                --secondary-border: hsl(78deg 13% 85%);
-                --secondary-border-hover: hsl(69deg 8% 65%);
+                --secondary-border: #ccc;
+                --secondary-border-hover: #aaa;
                 --secondary-frame: #e1dddd;
             }
 
             @media (prefers-color-scheme: dark) {
                 :root {
-                    --backdrop-top: #16232f;
-                    --backdrop-mid: #101a24;
-                    --backdrop-bottom: #0a1119;
-                    --backdrop-glow: rgb(150 185 220 / 12%);
+                    --backdrop: hsl(240deg 8% 8%);
                     --card-bg: hsl(235deg 8% 15%);
                     --card-border: hsl(230deg 8% 20%);
                     --card-shadow: rgb(0 0 0 / 45%);
                     --ink: hsl(0deg 0% 90%);
                     --ink-muted: hsl(0deg 0% 65%);
-                    --secondary-border: hsl(230deg 8% 20%);
-                    --secondary-border-hover: hsl(230deg 8% 40%);
+                    --secondary-border: #4a4c52;
+                    --secondary-border-hover: #5e6064;
                     --secondary-frame: #323232;
-                }
-
-                .logo {
-                    filter: brightness(0) invert(1);
                 }
             }
 
@@ -63,17 +53,17 @@
                 box-sizing: border-box;
                 min-height: 100vh;
                 padding: 4.5rem 1rem;
-                background-color: var(--backdrop-mid);
-                background-image:
-                    radial-gradient(80% 70% at 50% 30%, var(--backdrop-glow), transparent 70%),
-                    linear-gradient(180deg, var(--backdrop-top) 0%, var(--backdrop-mid) 55%, var(--backdrop-bottom) 100%);
+                background: var(--backdrop);
             }
 
             .logo {
+                margin-bottom: 1rem;
+            }
+
+            .logo img {
                 display: block;
                 width: auto;
                 height: 28px;
-                margin-bottom: 1rem;
             }
 
             .card {
@@ -85,7 +75,9 @@
                 background: var(--card-bg);
                 border: 1px solid var(--card-border);
                 border-radius: 1rem;
-                box-shadow: 0 16px 40px var(--card-shadow);
+                box-shadow:
+                    0 20px 44px -26px var(--card-shadow),
+                    0 3px 0 var(--card-border);
             }
 
             h1 {
@@ -165,7 +157,7 @@
             }
 
             @media (min-width: 576px) {
-                .logo {
+                .logo img {
                     height: 40px;
                 }
             }
@@ -183,7 +175,11 @@
     </head>
     <body>
         <main>
-            <img class="logo" src="/static/posthog-logo.svg" alt="PostHog">
+            <picture class="logo">
+                <source media="(prefers-color-scheme: dark)"
+                        srcset="/static/posthog-logo-white.svg">
+                <img src="/static/posthog-logo.svg" alt="PostHog">
+            </picture>
             <div class="card">
                 <h1>Set up PostHog with Claude Code</h1>
                 <p>Claude Code installs PostHog in your app and checks that events arrive.</p>
