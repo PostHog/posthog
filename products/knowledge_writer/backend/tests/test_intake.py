@@ -1701,6 +1701,9 @@ REPEATED_ITEM_PAGE = f"Exports:\n\n{REPEATED_LIST_ITEM}\n\nImports:\n\n{REPEATED
 REPEATED_ITEM_PAGE_MODIFIED = [{"filename": "repeated.mdx", "status": "modified"}]
 SYNCED_LIST_ITEM = REPEATED_LIST_ITEM.replace("Runs every", "Syncs every")
 BACKFILLED_LIST_ITEM = REPEATED_LIST_ITEM.replace("Runs every", "Backfills every")
+SHORT_SERVERS_PARAGRAPH = "Servers need v2.0.0 or v2.1.0 of the client library when you evaluate flags locally."
+PAGE_COPY = f"{DENSE_PAGE}\n{SHORT_SERVERS_PARAGRAPH}\n"
+PAGE_COPY_MODIFIED = [{"filename": "copy.mdx", "status": "modified"}]
 
 
 @pytest.mark.parametrize(
@@ -1764,6 +1767,15 @@ BACKFILLED_LIST_ITEM = REPEATED_LIST_ITEM.replace("Runs every", "Backfills every
             f"{DENSE_PAGE}\n{SYNCED_LIST_ITEM}\n\n{BACKFILLED_LIST_ITEM}\n",
             ["page.mdx line 11", "page.mdx line 13"],
         ),
+        ([*PAGE_COPY_MODIFIED, *DENSE_PAGE_MODIFIED], DENSE_PAGE.replace("Works in", "Runs in"), []),
+        (
+            [*PAGE_COPY_MODIFIED, *DENSE_PAGE_MODIFIED],
+            DENSE_PAGE.replace(
+                "Servers need v2.0.0, v2.1.0 or v2.2.0 of the client library when you evaluate flags locally.",
+                f"{SHORT_SERVERS_PARAGRAPH} Also v2.2.0.",
+            ),
+            ["page.mdx line 9"],
+        ),
     ],
 )
 def test_the_sandbox_check_flags_only_blocks_the_change_makes_dense(
@@ -1771,8 +1783,12 @@ def test_the_sandbox_check_flags_only_blocks_the_change_makes_dense(
 ) -> None:
     problems = dense_block_problems(
         changed_files,
-        {"page.mdx": DENSE_PAGE, "repeated.mdx": REPEATED_ITEM_PAGE},
-        {"repeated.mdx": f"Exports:\n\n{SYNCED_LIST_ITEM}\n\nImports:\n", changed_files[-1]["filename"]: head_text},
+        {"page.mdx": DENSE_PAGE, "repeated.mdx": REPEATED_ITEM_PAGE, "copy.mdx": PAGE_COPY},
+        {
+            "repeated.mdx": f"Exports:\n\n{SYNCED_LIST_ITEM}\n\nImports:\n",
+            "copy.mdx": PAGE_COPY,
+            changed_files[-1]["filename"]: head_text,
+        },
     )
 
     assert [problem.partition(":")[0] for problem in problems] == expected_problem_lines

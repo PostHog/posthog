@@ -957,6 +957,7 @@ def is_page_structure(line: str) -> bool:
 class ProseBlock:
     first_line: int
     text: str
+    word_counter: Counter[str]
     word_count: int
     version_count: int
 
@@ -987,13 +988,12 @@ def dense_block_problems(
     ]
     if not changed_blocks:
         return []
-    base_word_counters_by_page = {
-        path: [Counter(block.text.split()) for block in base_blocks]
-        for path, base_blocks in base_blocks_by_page.items()
-    }
+    base_candidates = [(path, block) for path, base_blocks in base_blocks_by_page.items() for block in base_blocks]
+    dense_candidates = [
+        (path, block) for path, block in base_candidates if dense_block_problem(path, block, None) is not None
+    ]
     sources = [
-        best_source(path, changed_block, base_blocks_by_page, base_word_counters_by_page)
-        for path, changed_block in changed_blocks
+        best_source(path, changed_block, base_candidates, dense_candidates) for path, changed_block in changed_blocks
     ]
     departed_copy_count_by_source = Counter(
         {
@@ -1027,18 +1027,19 @@ def dense_block_problems(
 def best_source(
     path: str,
     changed_block: ProseBlock,
-    base_blocks_by_page: Mapping[str, list[ProseBlock]],
-    base_word_counters_by_page: Mapping[str, list[Counter[str]]],
+    base_candidates: list[tuple[str, ProseBlock]],
+    dense_candidates: list[tuple[str, ProseBlock]],
 ) -> tuple[str, ProseBlock] | None:
-    candidate_paths = [path, *(other_path for other_path in base_blocks_by_page if other_path != path)]
-    candidates = [
-        (candidate_path, block) for candidate_path in candidate_paths for block in base_blocks_by_page[candidate_path]
+    dense_shared_word_count = max(shared_word_counts(changed_block, dense_candidates, 0).values(), default=None)
+    if dense_shared_word_count is None:
+        return None
+    shared_word_count_by_index = shared_word_counts(changed_block, base_candidates, dense_shared_word_count)
+    return base_candidates[
+        max(
+            shared_word_count_by_index,
+            key=lambda index: (shared_word_count_by_index[index], base_candidates[index][0] == path),
+        )
     ]
-    source_index = source_base_index(
-        Counter(changed_block.text.split()),
-        [counter for candidate_path in candidate_paths for counter in base_word_counters_by_page[candidate_path]],
-    )
-    return None if source_index is None else candidates[source_index]
 
 
 def allowed_source_block(
@@ -1056,14 +1057,16 @@ def allowed_source_block(
     return source_block if claim_count_by_key[source_key] <= departed_copy_count_by_source[source_key] else None
 
 
-def source_base_index(head_word_counter: Counter[str], base_word_counters: list[Counter[str]]) -> int | None:
-    shared_word_count_by_index = {
+def shared_word_counts(
+    changed_block: ProseBlock, base_candidates: list[tuple[str, ProseBlock]], min_word_count: int
+) -> dict[int, int]:
+    return {
         index: shared_word_count
-        for index, base_word_counter in enumerate(base_word_counters)
-        if (shared_word_count := sum((head_word_counter & base_word_counter).values())) * 2
-        > sum(base_word_counter.values())
+        for index, (_, base_block) in enumerate(base_candidates)
+        if min_word_count <= base_block.word_count < 2 * changed_block.word_count
+        and (shared_word_count := sum((changed_block.word_counter & base_block.word_counter).values())) * 2
+        > base_block.word_count
     }
-    return max(shared_word_count_by_index, key=shared_word_count_by_index.__getitem__, default=None)
 
 
 def dense_block_problem(path: str, block: ProseBlock, edited_base_block: ProseBlock | None) -> str | None:
@@ -1142,6 +1145,7 @@ def prose_block(lines: list[str], first_line: int, end_line: int) -> ProseBlock:
     return ProseBlock(
         first_line=first_line,
         text=text,
+        word_counter=Counter(words),
         word_count=len(words),
         version_count=len(VERSION_PATTERN.findall(text)),
     )
