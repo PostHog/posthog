@@ -22,13 +22,13 @@ const SEGMENTS: { value: BrandedSegmentEnumApi; label: string; selectedLabel: st
         value: BrandedSegmentEnumApi.NonBranded,
         label: 'Non-branded prompts',
         selectedLabel: 'Prompts: Non-branded',
-        tooltip: "Prompts that don't name your brand. Use them to judge how visible you are.",
+        tooltip: "Prompts that don't name your brand.",
     },
     {
         value: BrandedSegmentEnumApi.Branded,
         label: 'Branded prompts only',
         selectedLabel: 'Prompts: Branded only',
-        tooltip: 'Prompts that name your brand. Answers to them almost always mention you.',
+        tooltip: 'Prompts that name your brand. Answers almost always mention you.',
     },
     {
         value: BrandedSegmentEnumApi.All,
@@ -48,24 +48,15 @@ export const ContentAutopilotBrandedFilter = ({ tab }: { tab: AiVisibilityFilter
             value={brandedSegment}
             onValueChange={(value) => value !== null && setBrandedSegment(value, tab)}
         >
-            <Tooltip>
-                <TooltipTrigger
-                    render={
-                        <SelectTrigger
-                            aria-label="Branded prompts"
-                            data-attr={`content-autopilot-${tab}-branded-segment`}
-                        />
-                    }
-                >
-                    <SelectValue>{() => selected?.selectedLabel}</SelectValue>
-                </TooltipTrigger>
-                {selected ? <TooltipContent>{selected.tooltip}</TooltipContent> : null}
-            </Tooltip>
+            <SelectTrigger aria-label="Branded prompts" data-attr={`content-autopilot-${tab}-branded-segment`}>
+                <SelectValue>{() => selected?.selectedLabel}</SelectValue>
+            </SelectTrigger>
             <SelectContent>
-                {SEGMENTS.map(({ value, label }) => (
-                    <SelectItem key={value} value={value}>
-                        {label}
-                    </SelectItem>
+                {SEGMENTS.map(({ value, label, tooltip }) => (
+                    <Tooltip key={value}>
+                        <TooltipTrigger render={<SelectItem value={value} />}>{label}</TooltipTrigger>
+                        <TooltipContent side="right">{tooltip}</TooltipContent>
+                    </Tooltip>
                 ))}
             </SelectContent>
         </Select>

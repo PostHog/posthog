@@ -48,9 +48,12 @@ const FilterSelect = ({
 export const ContentAutopilotFilterBar = ({
     tab,
     filters,
+    showFreshness = true,
 }: {
     tab: AiVisibilityFilterTab
     filters: readonly AiVisibilityFilter[]
+    /** Off where the page shows when the data was updated elsewhere, such as the workspace tab row. */
+    showFreshness?: boolean
 }): JSX.Element => {
     const { engine } = useValues(contentAutopilotFiltersLogic)
     const { setEngine, setTopic } = useActions(contentAutopilotFiltersLogic)
@@ -97,7 +100,7 @@ export const ContentAutopilotFilterBar = ({
                 )
             ) : null}
             {filters.includes('branded') ? <ContentAutopilotBrandedFilter tab={tab} /> : null}
-            <ContentAutopilotDataFreshness />
+            {showFreshness ? <ContentAutopilotDataFreshness /> : null}
         </div>
     )
 }
