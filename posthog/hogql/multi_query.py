@@ -188,28 +188,48 @@ def _without_table_alias(query: ast.SelectQuery, output_columns: tuple[str, ...]
     return rewritten
 
 
+_GROUP_BY_COPY_BUDGET = 2_000
+
+
 def _with_resolved_group_by(query: ast.SelectQuery) -> ast.SelectQuery:
     """Replace each GROUP BY entry that names a SELECT alias with the aliased expression.
 
     HogQL resolves an unqualified name to a SELECT alias before a column, so `GROUP BY day` groups by the aliased
     expression. An expression that itself names a SELECT alias would bind differently once copied, so it stays.
+    The query stays as written when the copies would exceed a node budget, because this runs on every query
+    before any sharing rule can refuse it.
     """
     aliases = _select_aliases(query)
     if not query.group_by or not aliases:
         return query
+    # The size of each aliased expression, or None when it names a SELECT alias and so cannot be copied.
+    sizes: dict[str, int | None] = {}
+    copied = 0
     group_by: list[ast.Expr] = []
     for entry in query.group_by:
-        expr = (
-            aliases.get(entry.chain[0])
+        name = (
+            entry.chain[0]
             if isinstance(entry, ast.Field) and len(entry.chain) == 1 and isinstance(entry.chain[0], str)
             else None
         )
-        if expr is None or any(
-            isinstance(node, ast.Field) and node.chain and node.chain[0] in aliases for node in ast_nodes(expr)
-        ):
+        if name is None or name not in aliases:
             group_by.append(entry)
-        else:
-            group_by.append(clone_expr(expr))
+            continue
+        if name not in sizes:
+            nodes = list(ast_nodes(aliases[name]))
+            names_an_alias = any(
+                isinstance(node, ast.Field) and node.chain and node.chain[0] in aliases for node in nodes
+            )
+            sizes[name] = None if names_an_alias else len(nodes)
+        size = sizes[name]
+        if size is None:
+            group_by.append(entry)
+            continue
+        # Every reference copies the whole expression, so many references to a large one multiply its size.
+        copied += size
+        if copied > _GROUP_BY_COPY_BUDGET:
+            return query
+        group_by.append(clone_expr(aliases[name]))
     return replace(query, group_by=group_by)
 
 

@@ -242,6 +242,11 @@ class TestMultiQueryPlanner(SimpleTestCase):
                 None,
             ),
             (
+                "group_by_copies_over_budget",
+                f"SELECT [{', '.join(['event'] * 300)}] AS k, count() AS n FROM events GROUP BY {', '.join(['k'] * 300)}",
+                None,
+            ),
+            (
                 "duplicate_aliases",
                 "SELECT toDate(timestamp) AS day, toStartOfMonth(timestamp) AS day, count() AS n FROM events GROUP BY day",
                 None,
