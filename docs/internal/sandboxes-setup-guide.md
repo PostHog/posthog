@@ -280,6 +280,9 @@ A run reaches the Go gateway only when its `ai_product` is listed in
 worker mints, it also injects `AI_GATEWAY_PRODUCT` and `AI_GATEWAY_AI_STAGE`, naming
 the product the token is pinned to, and the agent routes on those in preference to
 what it derives itself. Both are reserved keys: a sandbox environment cannot set them.
+With `DEBUG` on, a `*` entry in `SANDBOX_AI_GATEWAY_PRODUCTS` routes every product, so local development needs no list.
+Outside `DEBUG` the worker ignores `*`.
+The mint checks still apply to every product it routes.
 
 Account audit runs use the reserved `account_audit` origin and AI product, and must
 carry the server-set `internal` flag before they can mint a token. Add

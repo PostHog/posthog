@@ -99,6 +99,7 @@ from products.tasks.backend.temporal.process_task.ai_gateway_token import (
     posthog_code_limit_tier,
     resolve_sandbox_ai_product,
     sandbox_product_routed,
+    sandbox_routed_products,
     token_cap_usd,
 )
 
@@ -1965,7 +1966,7 @@ def ai_gateway_env_vars(
         raise gateway_token_unavailable("mint_failed", team_id, ai_product)
     env_vars = {
         "AI_GATEWAY_URL": settings.SANDBOX_AI_GATEWAY_URL,
-        "AI_GATEWAY_PRODUCTS": settings.SANDBOX_AI_GATEWAY_PRODUCTS,
+        "AI_GATEWAY_PRODUCTS": sandbox_routed_products(ai_product, settings.SANDBOX_AI_GATEWAY_PRODUCTS),
         "AI_GATEWAY_TOKEN": token,
         "AI_GATEWAY_TOKEN_CAP_USD": token_cap_usd(team_id, ai_product),
         "AI_GATEWAY_PRODUCT": ai_product,

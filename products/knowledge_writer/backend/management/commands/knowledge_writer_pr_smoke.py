@@ -390,7 +390,12 @@ def missing_ai_gateway_settings() -> list[MissingPrerequisite]:
         if not getattr(settings, name)
     ]
     routed_products = {entry.strip() for entry in (settings.SANDBOX_AI_GATEWAY_PRODUCTS or "").split(",")}
-    if settings.SANDBOX_AI_GATEWAY_PRODUCTS and WRITER_GATEWAY_PRODUCT not in routed_products:
+    routes_every_product = settings.DEBUG and "*" in routed_products
+    if (
+        settings.SANDBOX_AI_GATEWAY_PRODUCTS
+        and WRITER_GATEWAY_PRODUCT not in routed_products
+        and not routes_every_product
+    ):
         missing.append(
             MissingPrerequisite(
                 name="SANDBOX_AI_GATEWAY_PRODUCTS",
