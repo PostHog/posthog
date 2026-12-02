@@ -19,6 +19,7 @@ from posthog.taxonomy.query_usage import QueryUsageFieldMixin
 
 from products.event_definitions.backend.facade.api import update_definition_metadata
 from products.event_definitions.backend.facade.contracts import DefinitionMetadataChange
+from products.event_definitions.backend.facade.enums import SchemaEnforcementMode
 from products.event_definitions.backend.models import EventDefinition
 
 # The serializer fields that live in the metadata table, with the metadata field each one writes
@@ -83,7 +84,18 @@ class DefinitionListSerializer(serializers.ListSerializer):
 
 
 class DefinitionMetadataFieldsSerializer(serializers.Serializer):
-    """The metadata fields both definition serializers show, which the definition carries as attributes."""
+    """The metadata fields both definition serializers show, which the definition carries as attributes.
+
+    The serializers read the definition and its metadata as attributes rather than as a model, and show
+    their fields in the order of `Meta.fields`.
+    """
+
+    class Meta:
+        fields: tuple[str, ...] = ()
+
+    def get_fields(self) -> dict[str, serializers.Field]:
+        fields = super().get_fields()
+        return {name: fields[name] for name in self.Meta.fields}
 
     description = serializers.CharField(
         allow_blank=True, allow_null=True, required=False, style={"base_template": "textarea.html"}
@@ -98,8 +110,15 @@ class DefinitionMetadataFieldsSerializer(serializers.Serializer):
 
 
 class EnterpriseEventDefinitionSerializer(
-    QueryUsageFieldMixin, TaggedItemSerializerMixin, DefinitionMetadataFieldsSerializer, serializers.ModelSerializer
+    QueryUsageFieldMixin, TaggedItemSerializerMixin, DefinitionMetadataFieldsSerializer
 ):
+    id = serializers.UUIDField(read_only=True)
+    # Set on create only, see get_fields
+    name = serializers.CharField(max_length=400)
+    created_at = serializers.DateTimeField(allow_null=True, read_only=True)
+    last_seen_at = serializers.DateTimeField(allow_null=True, read_only=True)
+    scheduled_deletion_at = serializers.DateTimeField(allow_null=True, read_only=True)
+    enforcement_mode = serializers.ChoiceField(choices=SchemaEnforcementMode.choices, required=False)
     owner = serializers.IntegerField(
         allow_null=True,
         required=False,
@@ -128,7 +147,6 @@ class EnterpriseEventDefinitionSerializer(
     )
 
     class Meta:
-        model = EventDefinition
         list_serializer_class = DefinitionListSerializer
         fields = (
             "id",
@@ -159,29 +177,12 @@ class EnterpriseEventDefinitionSerializer(
             "media_preview_urls",
             "query_usage",
         )
-        read_only_fields = [
-            "id",
-            "name",
-            "created_at",
-            "last_seen_at",
-            "last_updated_at",
-            "scheduled_deletion_at",
-            # Action fields
-            "is_action",
-            "action_id",
-            "is_calculating",
-            "last_calculated_at",
-            "created_by",
-        ]
 
-    def get_extra_kwargs(self):
-        extra_kwargs = super().get_extra_kwargs()
-
-        # Allow name to be writable during creation, read-only during updates
-        if self.instance is None:  # Creation
-            extra_kwargs["name"] = {"read_only": False}
-
-        return extra_kwargs
+    def get_fields(self) -> dict[str, serializers.Field]:
+        fields = super().get_fields()
+        if self.instance is not None:
+            fields["name"] = serializers.CharField(read_only=True)
+        return fields
 
     def validate_owner(self, value: int | None) -> User | None:
         if value is None:

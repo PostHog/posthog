@@ -44,13 +44,8 @@ from posthog.models.tagged_item_registry import content_type_for
 from posthog.models.utils import UUIDT
 from posthog.permissions import request_subject
 from posthog.settings import EE_AVAILABLE
-from posthog.taxonomy.definition_listing import (
-    DEFINITION_LIST_STATEMENT_TIMEOUT_MS,
-    DefinitionListTimedOut,
-    definition_list_select,
-    definition_read_db_alias,
-)
-from posthog.taxonomy.definition_metadata_view import with_metadata
+from posthog.taxonomy.definition_listing import DEFINITION_LIST_STATEMENT_TIMEOUT_MS, DefinitionListTimedOut
+from posthog.taxonomy.definition_metadata_view import METADATA_FIELDS, with_metadata
 from posthog.taxonomy.definition_search import search_plan
 from posthog.taxonomy.property_examples import (
     EXAMPLE_VALUES_CONTEXT_KEY,
@@ -85,7 +80,12 @@ from products.access_control.backend.facade import api as access_control_api
 from products.authorization.backend.facade import api as authorization
 from products.authorization.backend.facade.contracts import Resource
 from products.authorization.backend.facade.enums import Action, ResourceType
-from products.event_definitions.backend.facade.api import get_definition_metadata, lock_definition_for_delete
+from products.event_definitions.backend.facade.api import (
+    definition_list_columns,
+    definition_list_db_alias,
+    get_definition_metadata,
+    lock_definition_for_delete,
+)
 from products.event_definitions.backend.models import EventProperty, PropertyDefinition, PropertyDefinitionMetadata
 from products.event_definitions.backend.models.property_definition import effective_project_id_expr
 
@@ -116,7 +116,7 @@ _LIST_REPLICA_OPT_IN = "EnterprisePropertyDefinition"
 
 
 def read_db_alias() -> str:
-    return definition_read_db_alias(PropertyDefinition, _LIST_REPLICA_OPT_IN if EE_AVAILABLE else None)
+    return definition_list_db_alias("property", _LIST_REPLICA_OPT_IN if EE_AVAILABLE else None)
 
 
 class SeenTogetherQuerySerializer(serializers.Serializer):
@@ -932,10 +932,8 @@ class PropertyDefinitionViewSet(
 
             order_by_verified = False
             if EE_AVAILABLE:
-                property_definition_fields = ", ".join(
-                    definition_list_select(PropertyDefinition, "property", _METADATA_TABLE)
-                )
-                queryset = PropertyDefinition.objects.db_manager(read_db_alias())
+                property_definition_fields = ", ".join(definition_list_columns("property", METADATA_FIELDS["property"]))
+                queryset = queryset.using(read_db_alias())
 
                 order_by_verified = True
 
@@ -1163,8 +1161,8 @@ class PropertyDefinitionViewSet(
             self.team, PROPERTY_USAGE_APP_SOURCE, instance_ids, with_previous=with_previous
         )
 
-    def get_serializer_class(self) -> type[serializers.ModelSerializer]:
-        serializer_class: type[serializers.ModelSerializer] = self.serializer_class
+    def get_serializer_class(self) -> type[serializers.Serializer]:
+        serializer_class: type[serializers.Serializer] = self.serializer_class
         if EE_AVAILABLE:
             from ee.api.ee_property_definition import EnterprisePropertyDefinitionSerializer
 

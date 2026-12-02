@@ -11,6 +11,7 @@ from posthog.taxonomy.property_examples import ExampleValuesFieldMixin
 from posthog.taxonomy.query_usage import QueryUsageFieldMixin
 
 from products.event_definitions.backend.facade.api import update_definition_metadata
+from products.event_definitions.backend.facade.enums import PropertyType
 from products.event_definitions.backend.models import PropertyDefinition
 
 from ee.api.ee_event_definition import (
@@ -26,8 +27,13 @@ class EnterprisePropertyDefinitionSerializer(
     ExampleValuesFieldMixin,
     TaggedItemSerializerMixin,
     DefinitionMetadataFieldsSerializer,
-    serializers.ModelSerializer,
 ):
+    id = serializers.UUIDField(read_only=True)
+    name = serializers.CharField(read_only=True)
+    is_numerical = serializers.BooleanField(read_only=True)
+    property_type = serializers.ChoiceField(
+        choices=PropertyType.choices, allow_blank=True, allow_null=True, required=False
+    )
     is_seen_on_filtered_events = serializers.BooleanField(allow_null=True, read_only=True)
     warehouse_origin = serializers.JSONField(
         read_only=True,
@@ -38,7 +44,6 @@ class EnterprisePropertyDefinitionSerializer(
     )
 
     class Meta:
-        model = PropertyDefinition
         list_serializer_class = DefinitionListSerializer
         fields = (
             "id",
@@ -60,13 +65,6 @@ class EnterprisePropertyDefinitionSerializer(
             "query_usage",
             "example_values",
         )
-        read_only_fields = [
-            "id",
-            "name",
-            "is_numerical",
-            "is_seen_on_filtered_events",
-            "warehouse_origin",
-        ]
 
     def validate(self, data):
         validated_data = super().validate(data)

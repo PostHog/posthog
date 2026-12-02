@@ -26,14 +26,6 @@ METADATA_FIELDS: dict[DefinitionKind, tuple[str, ...]] = {
 _USER_FIELDS = ("owner", "updated_by", "verified_by")
 
 
-def metadata_select_columns(kind: DefinitionKind, metadata_table: str) -> list[str]:
-    """The metadata columns a list query selects, which a raw query sets as attributes of each row.
-
-    A definition nobody edited has no metadata row, so its columns are null.
-    """
-    return [f'{metadata_table}."{name}"' for name in METADATA_FIELDS[kind]]
-
-
 def with_metadata(kind: DefinitionKind, definition: D, metadata: DefinitionMetadata | None) -> D:
     """Set the metadata on the definition, and the users it names. A definition nobody edited gets the defaults."""
     values = metadata or DefinitionMetadata(definition_id=definition.pk, description="")

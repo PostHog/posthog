@@ -9,7 +9,14 @@ from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from uuid import UUID
 
-from ..logic import definition_metadata, event_definitions, event_property_purge, placeholder, property_definitions
+from ..logic import (
+    definition_listing,
+    definition_metadata,
+    event_definitions,
+    event_property_purge,
+    placeholder,
+    property_definitions,
+)
 from . import contracts
 from .enums import PropertyDefinitionType, PropertyType
 
@@ -112,6 +119,24 @@ def update_definition_metadata(
     return definition_metadata.update_definition_metadata(
         kind, definition_ids, change, updated_by_id=updated_by_id, update_definitions=update_definitions
     )
+
+
+def definition_list_columns(kind: contracts.DefinitionKind, metadata_fields: Sequence[str]) -> list[str]:
+    """The columns a definition list selects, qualified by table and sorted: every column of the definition, and these of its metadata.
+
+    Sorted, so every caller emits the same statement text and pg_stat_statements keeps the list's load
+    under one fingerprint.
+    """
+    return definition_listing.list_select_columns(kind, metadata_fields)
+
+
+def definition_list_db_alias(kind: contracts.DefinitionKind, replica_opt_in: str | None = None) -> str:
+    """The connection a definition list reads from.
+
+    `replica_opt_in` is a name in READ_REPLICA_OPT_IN that sends the list to the replica without opting in
+    every read of the definitions.
+    """
+    return definition_listing.list_read_db_alias(kind, replica_opt_in)
 
 
 def delete_retained_ee_rows(kind: contracts.DefinitionKind, definition_ids: Sequence[UUID | str]) -> None:

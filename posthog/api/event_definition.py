@@ -11,7 +11,7 @@ from typing import Any, Literal, Optional, cast
 from django.core.cache import cache
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import DEFAULT_DB_ALIAS, connections, transaction
-from django.db.models import Manager
+from django.db.models import QuerySet
 from django.http import Http404
 from django.utils import timezone
 
@@ -72,13 +72,8 @@ from posthog.models.utils import UUIDT
 from posthog.permissions import is_scout_sandbox_request, is_service_auth
 from posthog.rate_limit import PersonalApiKeyOrUserRateThrottle
 from posthog.settings import EE_AVAILABLE
-from posthog.taxonomy.definition_listing import (
-    DEFINITION_LIST_STATEMENT_TIMEOUT_MS,
-    DefinitionListTimedOut,
-    definition_list_select,
-    definition_read_db_alias,
-)
-from posthog.taxonomy.definition_metadata_view import with_metadata
+from posthog.taxonomy.definition_listing import DEFINITION_LIST_STATEMENT_TIMEOUT_MS, DefinitionListTimedOut
+from posthog.taxonomy.definition_metadata_view import METADATA_FIELDS, with_metadata
 from posthog.taxonomy.definition_search import (
     LARGE_PROJECT_COUNT_CAP,
     NAME_ORDER_MIN_DEFINITIONS,
@@ -101,6 +96,8 @@ from posthog.utils import get_safe_cache, relative_date_parse
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
 from products.event_definitions.backend.facade.api import (
+    definition_list_columns,
+    definition_list_db_alias,
     get_definition_metadata,
     lock_definition_for_delete,
     update_definition_metadata,
@@ -138,7 +135,7 @@ _LIST_REPLICA_OPT_IN = "EnterpriseEventDefinition"
 
 
 def read_db_alias() -> str:
-    return definition_read_db_alias(EventDefinition, _LIST_REPLICA_OPT_IN if EE_AVAILABLE else None)
+    return definition_list_db_alias("event", _LIST_REPLICA_OPT_IN if EE_AVAILABLE else None)
 
 
 _METADATA_TABLE = EventDefinitionMetadata._meta.db_table
@@ -211,7 +208,7 @@ def create_event_definitions_sql(
     # Django defers a model field that is missing from a raw result and loads it later with one query
     # per row, so the select keeps every field.
     selected_fields = (
-        definition_list_select(EventDefinition, "event", _METADATA_TABLE)
+        definition_list_columns("event", METADATA_FIELDS["event"])
         if is_enterprise
         else sorted(f'posthog_eventdefinition."{f.column}"' for f in EventDefinition._meta.concrete_fields)
     )
@@ -564,7 +561,7 @@ class EventDefinitionViewSet(
         # Only `event_custom` and `event_posthog` change the rows, in `_event_definitions_source_sql`.
         event_type = self._requested_event_type()
 
-        event_definition_object_manager: Manager = EventDefinition.objects.db_manager(read_db_alias())
+        event_definition_queryset: QuerySet[EventDefinition] = self.queryset.using(read_db_alias())
 
         search = self.request.GET.get("search", None)
         has_search_terms = bool(search and search.strip())
@@ -589,7 +586,7 @@ class EventDefinitionViewSet(
         # The project's size picks the search index and the bounded path, so a request that neither searches
         # nor can take that path skips the size check and its cache round trip.
         scale = (
-            project_definition_scale("posthog_eventdefinition", self.project_id, event_definition_object_manager.db)
+            project_definition_scale("posthog_eventdefinition", self.project_id, event_definition_queryset.db)
             if has_search_terms or not sparse_filter
             else None
         )
@@ -719,7 +716,7 @@ class EventDefinitionViewSet(
             conditions=conditions,
             order_expressions=order_expressions,
         )
-        return event_definition_object_manager.raw(sql, params=params)
+        return event_definition_queryset.raw(sql, params=params)
 
     def _tags_filter_from_request(self) -> list[str]:
         tags = self.request.GET.get("tags")
@@ -985,12 +982,12 @@ class EventDefinitionViewSet(
         if request.method not in SAFE_METHODS:
             check_scout_event_definition_write(is_scout_sandbox_request(request), action=self.action, data=request.data)
 
-    def get_serializer_class(self) -> type[serializers.ModelSerializer]:
-        serializer_class = self.serializer_class
+    def get_serializer_class(self) -> type[serializers.Serializer]:
+        serializer_class: type[serializers.Serializer] = self.serializer_class
         if EE_AVAILABLE:
             from ee.api.ee_event_definition import EnterpriseEventDefinitionSerializer
 
-            serializer_class = EnterpriseEventDefinitionSerializer  # type: ignore
+            serializer_class = EnterpriseEventDefinitionSerializer
         return serializer_class
 
     @extend_schema(
