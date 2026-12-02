@@ -437,7 +437,11 @@ class Pipeline:
         if not self.pr.author_is_bot:
             return ()
         return next(
-            (bot.attestations for bot in POLICY.bot_authors if bot.login == self.pr.author and bot.id == self.pr.author_id),
+            (
+                bot.attestations
+                for bot in POLICY.bot_authors
+                if bot.login == self.pr.author and bot.id == self.pr.author_id
+            ),
             (),
         )
 
