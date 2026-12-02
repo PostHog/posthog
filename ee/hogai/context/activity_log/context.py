@@ -16,8 +16,6 @@ from posthog.models.activity_logging.activity_log import (
 from posthog.models.activity_logging.retention import get_activity_log_lookback_restriction
 from posthog.sync import database_sync_to_async
 
-from products.access_control.backend.facade.user_access_control import UserAccessControl
-
 from ee.hogai.context.activity_log.prompts import (
     ACTIVITY_LOG_CONTEXT_TEMPLATE,
     ACTIVITY_LOG_ENTRY_TEMPLATE,
@@ -133,9 +131,7 @@ class ActivityLogContext:
             queryset = queryset.filter(created_at__gte=lookback_date)
 
         queryset = apply_activity_visibility_restrictions(queryset, self._user)
-        queryset = restrict_dashboard_v2_activity(
-            queryset, self._team.id, self._user, UserAccessControl(user=self._user, team=self._team)
-        )
+        queryset = restrict_dashboard_v2_activity(queryset, self._team.id, self._user)
 
         if scope:
             queryset = queryset.filter(scope=scope)

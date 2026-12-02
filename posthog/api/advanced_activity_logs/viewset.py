@@ -87,26 +87,33 @@ def restrict_canvas_activity(queryset: QuerySet[ActivityLog], team_id: int, user
     return queryset.exclude(Q(scope="Canvas") & ~Q(item_id__in=visible_ids))
 
 
-def restrict_dashboard_v2_activity(
-    queryset: QuerySet[ActivityLog], team_id: int, user, user_access_control
-) -> QuerySet[ActivityLog]:
+def restrict_dashboard_v2_activity(queryset: QuerySet[ActivityLog], team_id: int, user) -> QuerySet[ActivityLog]:
     """Hide activity of v2 boards that the viewer's `dashboard` object rules keep them from opening.
 
-    Lazy import keeps the dashboards product off this module's path.
+    Lazy imports keep the dashboards and authorization products off this module's path.
     """
+    from products.authorization.backend.facade import api as authorization_api  # noqa: PLC0415
+    from products.authorization.backend.facade.contracts import Resource, Subject  # noqa: PLC0415
+    from products.authorization.backend.facade.enums import Action, ResourceType  # noqa: PLC0415
     from products.dashboards.backend.facade import api as dashboards_api  # noqa: PLC0415
     from products.dashboards.backend.facade.contracts import BoardListAccess  # noqa: PLC0415
 
-    access = user_access_control.list_access_filter("dashboard", include_all_if_admin=True)
-    if access is None:
+    # QUERY keeps every board for an org admin, as the board list does.
+    visible = authorization_api.list_objects(
+        resource=Resource(type=ResourceType.DASHBOARD, project_id=team_id),
+        action=Action.QUERY,
+        subject=Subject(user_id=user.id),
+    )
+    if visible.excluded and not visible.ids:
         return queryset
+    # A capped list is neither excluded nor holds ids, so it hides every board but the viewer's own.
     hidden_ids = dashboards_api.hidden_board_ids(
         team_id,
         BoardListAccess(
             viewer_id=user.id,
-            only_allowed=access.only_allowed,
-            allowed_ids=access.allowed_ids,
-            blocked_ids=access.blocked_ids,
+            only_allowed=not visible.excluded,
+            allowed_ids=frozenset() if visible.excluded else visible.ids,
+            blocked_ids=visible.ids if visible.excluded else frozenset(),
         ),
     )
     if not hidden_ids:
@@ -473,7 +480,7 @@ class ActivityLogViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet, mixins
         queryset = apply_activity_visibility_restrictions(queryset, self.request.user)
         queryset = exclude_loop_activity(queryset)
         queryset = restrict_canvas_activity(queryset, self.team_id, self.request.user)
-        queryset = restrict_dashboard_v2_activity(queryset, self.team_id, self.request.user, self.user_access_control)
+        queryset = restrict_dashboard_v2_activity(queryset, self.team_id, self.request.user)
 
         return queryset
 
@@ -776,7 +783,7 @@ class AdvancedActivityLogsViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSe
         queryset = apply_activity_visibility_restrictions(queryset, self.request.user)
         queryset = exclude_loop_activity(queryset)
         queryset = restrict_canvas_activity(queryset, self.team_id, self.request.user)
-        queryset = restrict_dashboard_v2_activity(queryset, self.team_id, self.request.user, self.user_access_control)
+        queryset = restrict_dashboard_v2_activity(queryset, self.team_id, self.request.user)
 
         return queryset.order_by(*activity_log_ordering(self.request))
 
