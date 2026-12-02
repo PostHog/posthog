@@ -297,6 +297,9 @@ class TestMCPDashboardQueryRunner(_MCPAnalyticsTeamScopedTestMixin, ClickhouseTe
         self, _name: str, section: MCPDashboardSection, sql: str, spans_comparison_window: bool
     ) -> None:
         self._seed()
+        with self.captureOnCommitCallbacks(execute=True):
+            MCPCustomHarness.objects.create(team=self.team, name="Acme Agent", match_pattern="codex")
+            invalidate_custom_harness_rules(self.team)
         date_range = (
             DateRange(date_from=COMPARISON.dateFrom, date_to=DATE_RANGE.date_to)
             if spans_comparison_window
