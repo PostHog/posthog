@@ -675,12 +675,16 @@ describe('action.conditional_branch', () => {
             // true earlier and no stream woke the run. That is the signal that replaces the poll.
             {
                 name: 'counts a wait whose condition only matched once max_wait_duration elapsed',
-                late: { seconds: 5 },
+                late: { seconds: 59 },
                 expected: 1,
             },
-            // A backed-up queue ran the ceiling minutes late, and the condition may have turned true in
-            // that gap, so the match is not evidence of a missed wake.
-            { name: 'does not count a match evaluated minutes after the ceiling', late: { minutes: 5 }, expected: 0 },
+            // A backed-up queue ran the ceiling late, and the condition may have turned true in that gap,
+            // so the match is not evidence of a missed wake.
+            {
+                name: 'does not count a match evaluated over a minute after the ceiling',
+                late: { seconds: 61 },
+                expected: 0,
+            },
         ])('$name', async ({ late, expected }) => {
             waitAction.config.condition = {
                 filters: {
@@ -702,13 +706,12 @@ describe('action.conditional_branch', () => {
 
             expect(result.nextAction).toEqual(findActionById(waitInvocation.hogFlow, 'matched_target'))
             expect(await lateAdvanceCount()).toBe(expected)
-            if (expected) {
-                // Must name the flow, not the run: attributing the residual is the counter's whole job.
-                expect(await lateAdvanceLabels()).toEqual({
-                    team_id: waitInvocation.hogFlow.team_id,
-                    hog_flow_id: waitInvocation.hogFlow.id,
-                })
-            }
+            // Must name the flow, not the run: attributing the residual is the counter's whole job.
+            expect(await lateAdvanceLabels()).toEqual(
+                expected
+                    ? { team_id: waitInvocation.hogFlow.team_id, hog_flow_id: waitInvocation.hogFlow.id }
+                    : undefined
+            )
         })
 
         it('does not count a wait that matched before its ceiling', async () => {

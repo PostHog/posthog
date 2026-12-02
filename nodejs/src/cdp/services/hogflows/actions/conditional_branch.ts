@@ -346,7 +346,7 @@ function hashCondition(condition: { filters?: object | null } | undefined): stri
 
 const MAX_WAIT_MATCH_TOLERANCE_MS = 60_000
 
-// True when this wait is being evaluated at the max_wait_duration it parked against, within a minute.
+// True when this wait is being evaluated just after the max_wait_duration it parked against.
 // calculatedScheduledAt returns null once that instant has passed, which is the same test the
 // timeout path uses. A wait that never parked, or that parked against a ceiling or a condition the
 // flow has since changed, reads false: none of these is a wake the streams missed.
