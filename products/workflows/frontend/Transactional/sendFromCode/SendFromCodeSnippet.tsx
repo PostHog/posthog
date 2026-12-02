@@ -4,11 +4,10 @@ import { useState } from 'react'
 import { LemonSegmentedButton, Link } from '@posthog/lemon-ui'
 
 import { CodeSnippet, Language } from 'lib/components/CodeSnippet'
-import { urls } from 'scenes/urls'
 
 import { SendFromCodeSurface } from './firstCodeSendLogic'
 import { SendFromCodeSdk, sendFromCodeSnippet } from './sendFromCodeSnippets'
-import { useSendFromCodeTarget } from './useSendFromCodeTarget'
+import { transactionalEmailKeyUrl, useSendFromCodeTarget } from './useSendFromCodeTarget'
 
 const SDK_OPTIONS: { value: SendFromCodeSdk; label: string; 'data-attr': string }[] = [
     { value: 'node', label: 'Node.js', 'data-attr': 'send-from-code-snippet-node' },
@@ -68,7 +67,7 @@ export function SendFromCodeSnippet({
                 {snippet.code}
             </CodeSnippet>
             <p className="m-0 text-xs text-secondary">
-                Use a <Link to={urls.settings('environment-secret-api-keys')}>project secret API key</Link> with the{' '}
+                Use a <Link to={transactionalEmailKeyUrl}>project secret API key</Link> with the{' '}
                 <code>transactional_email:write</code> scope, and keep it on your server. The template key names the
                 email: each key shows up in Transactional emails with its own metrics. The idempotency key stops one
                 email from going out twice. Use a new key for each email. Once PostHog accepts a send, it retries

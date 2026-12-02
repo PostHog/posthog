@@ -3,6 +3,8 @@ import { MOCK_DEFAULT_TEAM } from 'lib/api.mock'
 import '@testing-library/jest-dom'
 
 import { cleanup, render, screen } from '@testing-library/react'
+import { router } from 'kea-router'
+import { expectLogic } from 'kea-test-utils'
 
 import { LemonDialog } from '@posthog/lemon-ui'
 
@@ -11,6 +13,7 @@ import { ApiError } from 'lib/api-error'
 import { OrganizationMembershipLevel } from 'lib/constants'
 import { lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
 import { teamLogic } from 'scenes/teamLogic'
+import { urls } from 'scenes/urls'
 
 import { ProjectSecretAPIKeyApi } from '~/generated/core/api.schemas'
 import { initKeaTests } from '~/test/init'
@@ -44,7 +47,7 @@ const createKeys = (count: number): ProjectSecretAPIKeyApi[] =>
     }))
 
 describe('<ProjectSecretAPIKeys />', () => {
-    const logic = projectSecretAPIKeysLogic()
+    let logic: ReturnType<typeof projectSecretAPIKeysLogic.build>
 
     beforeEach(() => {
         initKeaTests()
@@ -53,6 +56,7 @@ describe('<ProjectSecretAPIKeys />', () => {
             ...MOCK_DEFAULT_TEAM,
             effective_membership_level: OrganizationMembershipLevel.Admin,
         })
+        logic = projectSecretAPIKeysLogic()
         logic.mount()
     })
 
@@ -181,6 +185,55 @@ describe('<ProjectSecretAPIKeys />', () => {
             expect(button).toHaveAttribute('aria-disabled', 'true')
         } else {
             expect(button).not.toHaveAttribute('aria-disabled', 'true')
+        }
+    })
+
+    it.each([
+        {
+            description: 'opens the create dialog on a known preset for an admin',
+            preset: 'transactional_email',
+            level: OrganizationMembershipLevel.Admin,
+            keyCount: 0,
+            expectedDialog: { label: 'Send transactional email', scopes: ['transactional_email:write'] },
+        },
+        {
+            description: 'ignores an unknown preset',
+            preset: 'not_a_preset',
+            level: OrganizationMembershipLevel.Admin,
+            keyCount: 0,
+            expectedDialog: null,
+        },
+        {
+            description: 'leaves the page as it is for a member',
+            preset: 'transactional_email',
+            level: OrganizationMembershipLevel.Member,
+            keyCount: 0,
+            expectedDialog: null,
+        },
+        {
+            description: 'leaves the page as it is at the key limit',
+            preset: 'transactional_email',
+            level: OrganizationMembershipLevel.Admin,
+            keyCount: MAX_PROJECT_API_KEYS_PER_PROJECT,
+            expectedDialog: null,
+        },
+    ])('$description from a ?preset= link', async ({ preset, level, keyCount, expectedDialog }) => {
+        logic.unmount()
+        teamLogic.actions.loadCurrentTeamSuccess({ ...MOCK_DEFAULT_TEAM, effective_membership_level: level })
+        jest.spyOn(api.projectSecretApiKeys, 'list').mockResolvedValue(createKeys(keyCount))
+        router.actions.push(urls.settings('project-secret-api-keys'), { preset })
+        logic.mount()
+        await expectLogic(logic).toDispatchActions(['loadKeysSuccess'])
+        render(<ProjectSecretAPIKeys />)
+
+        if (expectedDialog) {
+            expect(screen.getByText('Create project secret API key', { selector: 'h3' })).toBeInTheDocument()
+            expect(screen.getByDisplayValue(expectedDialog.label)).toBeInTheDocument()
+            expect(logic.values.editingKey.scopes).toEqual(expectedDialog.scopes)
+            expect(router.values.searchParams).not.toHaveProperty('preset')
+        } else {
+            expect(screen.queryByText('Create project secret API key', { selector: 'h3' })).not.toBeInTheDocument()
+            expect(logic.values.editingKeyId).toBeNull()
         }
     })
 })

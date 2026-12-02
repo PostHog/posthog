@@ -1,9 +1,14 @@
 import { useValues } from 'kea'
+import { combineUrl } from 'kea-router'
 
 import { apiHostOrigin } from 'lib/utils/apiHost'
 import { getBackendHost } from 'lib/utils/oauthClient'
 import { teamLogic } from 'scenes/teamLogic'
 import { urls } from 'scenes/urls'
+
+export const transactionalEmailKeyUrl = combineUrl(urls.settings('project-secret-api-keys'), {
+    preset: 'transactional_email',
+}).url
 
 export interface SendFromCodeTarget {
     projectToken: string | null
@@ -23,9 +28,6 @@ export function useSendFromCodeTarget(): SendFromCodeTarget {
         host,
         appHost: host === appOrigin ? host : null,
         sendUrl: `${appOrigin}/api/projects/${currentTeamIdStrict}/messaging/send/email/`,
-        secretKeysUrl: new URL(
-            urls.project(currentTeamIdStrict, urls.settings('environment-secret-api-keys')),
-            appOrigin
-        ).href,
+        secretKeysUrl: new URL(urls.project(currentTeamIdStrict, transactionalEmailKeyUrl), appOrigin).href,
     }
 }
