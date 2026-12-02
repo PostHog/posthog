@@ -1737,6 +1737,7 @@ def _get_analytics_report(
     pins: dict[str, str] = {}
     pin_cutoffs: dict[str, str] = {}
     found_pins: set[str] = set()
+    absent_snapshots: set[str] = set()
     for app_id in app_ids:
         report_requests = _list_report_requests(session, token_provider, logger, app_id)
         request_id, created_now = _ensure_report_request(session, token_provider, logger, app_id, report_requests)
@@ -1777,6 +1778,8 @@ def _get_analytics_report(
 
         if snapshot_plan is None:
             continue
+        if snapshot_plan.state == "absent":
+            absent_snapshots.add(app_id)
         if pinned_plan is not None:
             pinned_instance_id = pinned_plan.snapshot_instances.get(app_id)
             snapshot_instances = [
@@ -1841,12 +1844,13 @@ def _get_analytics_report(
     )
 
     if history_cursor is not None and history_plan is not None and pinned_plan is None:
-        unpinned_apps = sorted(set(history_plan.boundaries) - set(pins))
+        unpinned_apps = sorted(set(history_plan.boundaries) - set(pins) - absent_snapshots)
         if unpinned_apps:
             logger.warning(
-                f"App Store Connect: no historical snapshot to backfill for some apps. "
-                f"endpoint={config.name}, app_ids={unpinned_apps}"
+                f"App Store Connect: the history backfill waits for apps whose historical snapshot this sync "
+                f"can't reach. endpoint={config.name}, app_ids={unpinned_apps}"
             )
+            return
         history_cursor.stage(
             dataclasses.replace(history_plan, pinned=True, snapshot_instances=pins, boundaries=pin_cutoffs)
         )

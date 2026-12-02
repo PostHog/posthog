@@ -1583,6 +1583,31 @@ class TestAnalyticsSnapshotBackfill:
 
     @parameterized.expand(
         [
+            ("planned_app_no_longer_read", "A1", False),
+            ("planned_app_snapshot_forbidden", None, True),
+        ]
+    )
+    def test_pin_run_waits_while_a_planned_app_has_no_snapshot_to_pin(
+        self, _case: str, app_ids: str | None, snapshot_forbidden: bool
+    ) -> None:
+        plan = AppStoreConnectHistoryCursor(plan_id="plan-1", boundaries={"A1": "2026-06-10", "A2": "2026-05-01"})
+        api = self._two_app_backfill_api([("IS-NEW", "2026-08-02")])
+        if snapshot_forbidden:
+            api.bodies[f"{BASE_URL}/v1/apps/A2/analyticsReportRequests"] = _page(
+                [_resource("analyticsReportRequests", "REQ-A2", accessType="ONGOING")]
+            )
+            api.forbidden_access_types = ("ONE_TIME_SNAPSHOT",)
+        pin_run = _history_manager(plan)
+
+        rows = _collect_analytics(
+            api, _FakeManager(), should_use_incremental_field=True, app_ids=app_ids, history_cursor=pin_run
+        )
+
+        assert rows == []
+        assert pin_run.staged is None
+
+    @parameterized.expand(
+        [
             ("no_plan", None, False),
             ("pending_plan", AppStoreConnectHistoryCursor(plan_id="plan-1"), True),
             ("completed_plan", AppStoreConnectHistoryCursor(plan_id="plan-1", completed=True), False),
