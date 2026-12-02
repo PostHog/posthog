@@ -98,9 +98,11 @@ import type {
     PatchedProductIntroSeenApi,
     PatchedProjectBackwardCompatApi,
     PatchedProjectSecretAPIKeyApi,
+    PatchedServiceAccountAPIKeyWriteApi,
     PatchedServiceAccountWriteApi,
     PatchedUserApi,
     PatchedWorkloadTrustPolicyApi,
+    PersonalAPIKeyRollApi,
     ProductEnablementApi,
     ProductEnablementResultApi,
     ProjectApi,
@@ -118,6 +120,9 @@ import type {
     SCIMTokenResponseApi,
     SearchIntentRequestApi,
     SearchIntentResponseApi,
+    ServiceAccountAPIKeyApi,
+    ServiceAccountAPIKeyCreateApi,
+    ServiceAccountAPIKeyCreatedApi,
     ServiceAccountApi,
     ServiceAccountWriteApi,
     ServiceAccountsListParams,
@@ -1606,6 +1611,93 @@ export const serviceAccountsPartialUpdate = async (
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json', ...options?.headers },
         body: JSON.stringify(patchedServiceAccountWriteApi),
+    })
+}
+
+export const getServiceAccountsApiKeysListUrl = (organizationId: string, id: string) => {
+    return `/api/organizations/${organizationId}/service_accounts/${id}/api_keys/`
+}
+
+export const serviceAccountsApiKeysList = async (
+    organizationId: string,
+    id: string,
+    options?: RequestInit
+): Promise<ServiceAccountAPIKeyApi[]> => {
+    return apiMutator<ServiceAccountAPIKeyApi[]>(getServiceAccountsApiKeysListUrl(organizationId, id), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getServiceAccountsApiKeysCreateUrl = (organizationId: string, id: string) => {
+    return `/api/organizations/${organizationId}/service_accounts/${id}/api_keys/`
+}
+
+export const serviceAccountsApiKeysCreate = async (
+    organizationId: string,
+    id: string,
+    serviceAccountAPIKeyCreateApi: ServiceAccountAPIKeyCreateApi,
+    options?: RequestInit
+): Promise<ServiceAccountAPIKeyCreatedApi> => {
+    return apiMutator<ServiceAccountAPIKeyCreatedApi>(getServiceAccountsApiKeysCreateUrl(organizationId, id), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(serviceAccountAPIKeyCreateApi),
+    })
+}
+
+export const getServiceAccountsApiKeysPartialUpdateUrl = (organizationId: string, id: string, keyId: string) => {
+    return `/api/organizations/${organizationId}/service_accounts/${id}/api_keys/${keyId}/`
+}
+
+export const serviceAccountsApiKeysPartialUpdate = async (
+    organizationId: string,
+    id: string,
+    keyId: string,
+    patchedServiceAccountAPIKeyWriteApi?: PatchedServiceAccountAPIKeyWriteApi,
+    options?: RequestInit
+): Promise<ServiceAccountAPIKeyApi> => {
+    return apiMutator<ServiceAccountAPIKeyApi>(getServiceAccountsApiKeysPartialUpdateUrl(organizationId, id, keyId), {
+        ...options,
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(patchedServiceAccountAPIKeyWriteApi),
+    })
+}
+
+export const getServiceAccountsApiKeysDestroyUrl = (organizationId: string, id: string, keyId: string) => {
+    return `/api/organizations/${organizationId}/service_accounts/${id}/api_keys/${keyId}/`
+}
+
+export const serviceAccountsApiKeysDestroy = async (
+    organizationId: string,
+    id: string,
+    keyId: string,
+    options?: RequestInit
+): Promise<void> => {
+    return apiMutator<void>(getServiceAccountsApiKeysDestroyUrl(organizationId, id, keyId), {
+        ...options,
+        method: 'DELETE',
+    })
+}
+
+export const getServiceAccountsApiKeysRollUrl = (organizationId: string, id: string, keyId: string) => {
+    return `/api/organizations/${organizationId}/service_accounts/${id}/api_keys/${keyId}/roll/`
+}
+
+export const serviceAccountsApiKeysRoll = async (
+    organizationId: string,
+    id: string,
+    keyId: string,
+    personalAPIKeyRollApi?: PersonalAPIKeyRollApi,
+    options?: RequestInit
+): Promise<ServiceAccountAPIKeyCreatedApi> => {
+    return apiMutator<ServiceAccountAPIKeyCreatedApi>(getServiceAccountsApiKeysRollUrl(organizationId, id, keyId), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(personalAPIKeyRollApi),
     })
 }
 

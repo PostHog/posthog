@@ -28,20 +28,32 @@ function cellOf(value: unknown): Cell {
     return value !== null && typeof value === 'object' ? JSON.stringify(value) : value
 }
 
-function hasRepeatedKeys(frame: DataFrame): boolean {
-    const keyField = keyFieldOf(frame)
-    const keys = keyField ? rowKeys(keyField) : []
-    return new Set(keys).size !== keys.length
+type KeyedFrame = { frame: DataFrame; keyField: Field }
+
+// The frames to join, or null when one has no key or repeats one, since its rows could not line up with the others.
+function keyedFrames(frames: DataFrame[]): KeyedFrame[] | null {
+    const keyed: KeyedFrame[] = []
+    for (const frame of frames) {
+        const keyField = keyFieldOf(frame)
+        if (!keyField) {
+            return null
+        }
+        const keys = rowKeys(keyField)
+        if (new Set(keys).size !== keys.length) {
+            return null
+        }
+        keyed.push({ frame, keyField })
+    }
+    return keyed
 }
 
 // Frames that share few keys join into a table that is mostly empty cells. Past this many, the export freezes the page.
 const MAX_WIDE_CELLS = 1_000_000
 
-function wideCells(frames: DataFrame[]): number {
+function wideCells(frames: KeyedFrame[]): number {
     const keys = new Set<string>()
     let columns = 1
-    for (const frame of frames) {
-        const keyField = keyFieldOf(frame)!
+    for (const { frame, keyField } of frames) {
         rowKeys(keyField).forEach((key) => keys.add(key))
         columns += frame.fields.length - 1
     }
@@ -49,12 +61,11 @@ function wideCells(frames: DataFrame[]): number {
 }
 
 // One column per series, joined on the shared key, which is how a time series reads in a spreadsheet.
-function wideRows(frames: DataFrame[]): Cell[][] {
+function wideRows(frames: KeyedFrame[]): Cell[][] {
     // Each key's row is labelled with the first value seen for it.
     const labels = new Map<string, Cell>()
     const columns: { name: string; byKey: Map<string, Cell> }[] = []
-    for (const frame of frames) {
-        const keyField = keyFieldOf(frame)!
+    for (const { frame, keyField } of frames) {
         const valueFields = frame.fields.filter((field) => field !== keyField)
         const frameKeys = rowKeys(keyField)
         frameKeys.forEach((key, row) => {
@@ -69,7 +80,7 @@ function wideRows(frames: DataFrame[]): Cell[][] {
             })
         }
     }
-    const header = [keyFieldOf(frames[0])!.name, ...columns.map((column) => column.name)]
+    const header = [frames[0].keyField.name, ...columns.map((column) => column.name)]
     return [
         header,
         ...[...labels].map(([key, label]) => [label, ...columns.map((column) => column.byKey.get(key) ?? '')]),
@@ -109,13 +120,11 @@ function flattenForPaste(rows: Cell[][]): Cell[][] {
  */
 export function framesToCsv(frames: DataFrame[], delimiter: ',' | '\t' = ','): string {
     const withFields = frames.filter((frame) => frame.fields.length > 0)
-    const joinable =
-        withFields.length > 0 &&
-        withFields.every((frame) => keyFieldOf(frame) && !hasRepeatedKeys(frame)) &&
-        wideCells(withFields) <= MAX_WIDE_CELLS
+    const keyed = withFields.length > 0 ? keyedFrames(withFields) : null
+    const joinable = keyed !== null && wideCells(keyed) <= MAX_WIDE_CELLS
     // A cell that starts with `=` would run as a formula when the file opens in a spreadsheet. Papa's own pattern
     // needs the whole value on one line, so a value with a line break would slip past it.
-    const rows = joinable ? wideRows(withFields) : longRows(withFields)
+    const rows = joinable ? wideRows(keyed) : longRows(withFields)
     return Papa.unparse(delimiter === '\t' ? flattenForPaste(rows) : rows, {
         delimiter,
         escapeFormulae: /^[=+\-@\t\r]/,

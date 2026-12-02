@@ -1,7 +1,16 @@
-import { type Dashboard, type Tile, isGridTab, isSection } from './dashboardTypes'
+import { inReadingOrder } from '../../grid/layout/gridTiles'
+import type { SavedPanel } from '../../panels/core/panelSchema'
+import { type Dashboard, type Tile, isGridTab, isSection, isSectionPanel } from './dashboardTypes'
 
 export function everyTile(tiles: Tile[]): Tile[] {
     return tiles.flatMap((tile) => (isSection(tile) ? [tile, ...everyTile(tile.panel.tiles)] : [tile]))
+}
+
+/** The tiles a slideshow steps through: every content tile in reading order, with a section's tiles in its place. */
+export function contentTilesInOrder(tiles: Tile[]): { id: string; panel: SavedPanel }[] {
+    return inReadingOrder(tiles).flatMap(({ id, panel }) =>
+        isSectionPanel(panel) ? contentTilesInOrder(panel.tiles) : [{ id, panel }]
+    )
 }
 
 export function allTiles(dashboard: Dashboard): Tile[] {
