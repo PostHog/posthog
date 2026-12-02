@@ -1,3 +1,4 @@
+import threading
 from collections.abc import Callable
 from typing import Any
 
@@ -5,12 +6,16 @@ import pytest
 from unittest.mock import patch
 
 from django.core.management import CommandError, call_command
+from django.db import connection
 from django.utils import timezone
 
 import posthoganalytics
 
 from posthog.models import Organization, Team
+from posthog.test.waiting import wait_until
 
+from products.wizard.backend.facade import api as wizard_facade
+from products.wizard.backend.facade.contracts import RecordWizardScanInput, WizardScanSignal, WizardScanTool
 from products.wizard.backend.models import WizardDetectedTool
 
 COMMAND = "fill_organization_email_providers"
@@ -87,28 +92,74 @@ def test_sends_the_stored_email_providers_of_each_organization(
         assert FakeClient.sent == {key: organizations[key] for key in sorted(organizations)[:sent]}
 
 
-@pytest.mark.django_db
-def test_sends_a_list_again_when_a_scan_changes_it_during_the_send(organizations: dict[str, list[str]]) -> None:
+@pytest.mark.django_db(transaction=True)
+def test_a_scan_during_the_send_publishes_its_newer_list_after_the_fill(organizations: dict[str, list[str]]) -> None:
     organization_id = sorted(organizations)[0]
+    team = Team.objects.filter(organization_id=organization_id).first()
+    assert team is not None
+    arrived: list[tuple[str, list[str]]] = []
+    group_identify = FakeClient.group_identify
     flush = FakeClient.flush
 
-    def flush_after_a_scan(client: FakeClient, timeout_seconds: float | None) -> None:
-        flush(client, timeout_seconds)
-        if not WizardDetectedTool.objects.unscoped().filter(kind="Mailgun").exists():
-            team = Team.objects.filter(organization_id=organization_id).first()
-            assert team is not None
-            now = timezone.now()
-            WizardDetectedTool.objects.for_team(team.id).create(
-                team=team, workspace_fingerprint="w", kind="Mailgun", first_seen_at=now, last_seen_at=now
+    def scan() -> None:
+        try:
+            wizard_facade.record_scan(
+                RecordWizardScanInput(
+                    team_id=team.id,
+                    created_by_id=None,
+                    session_id="concurrent",
+                    program="posthog-integration",
+                    wizard_version="2.0.0",
+                    workspace_fingerprint="w",
+                    scanned_at=timezone.now(),
+                    tools=(
+                        WizardScanTool(
+                            kind="Mailgun", signals=(WizardScanSignal(source="npm", name="mailgun", file=None),)
+                        ),
+                    ),
+                )
             )
+        finally:
+            connection.close()
+
+    scan_thread = threading.Thread(target=scan)
+
+    def group_identify_then_scan(
+        client: FakeClient, group_type: str, group_key: str, properties: dict[str, Any]
+    ) -> str:
+        event = group_identify(client, group_type, group_key, properties)
+        if group_key == organization_id and scan_thread.ident is None:
+            scan_thread.start()
+            wait_until(lambda: not scan_thread.is_alive() or _waiting_on_an_advisory_lock())
+        return event
+
+    def flush_and_record(client: FakeClient, timeout_seconds: float | None) -> None:
+        arrived.extend(client.queued.items())
+        flush(client, timeout_seconds)
 
     with (
         patch.object(posthoganalytics, "Client", FakeClient),
         patch.object(posthoganalytics, "disabled", False),
         patch.object(FakeClient, "sent", {}),
         patch.object(FakeClient, "failing_from", None),
-        patch.object(FakeClient, "flush", flush_after_a_scan),
+        patch.object(FakeClient, "group_identify", group_identify_then_scan),
+        patch.object(FakeClient, "flush", flush_and_record),
+        patch("posthoganalytics.capture"),
+        patch(
+            "posthoganalytics.group_identify",
+            side_effect=lambda _type, key, properties: arrived.append((key, properties["email_providers"])),
+        ),
     ):
         call_command(COMMAND, "--apply")
+        scan_thread.join()
 
-        assert FakeClient.sent[organization_id] == sorted([*organizations[organization_id], "Mailgun"])
+    assert [providers for key, providers in arrived if key == organization_id] == [
+        organizations[organization_id],
+        sorted([*organizations[organization_id], "Mailgun"]),
+    ]
+
+
+def _waiting_on_an_advisory_lock() -> bool:
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted")
+        return cursor.fetchone()[0] > 0

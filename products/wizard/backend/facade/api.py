@@ -9,7 +9,7 @@ dataclasses. Never return ORM instances or import DRF.
 from __future__ import annotations
 
 from collections.abc import AsyncIterator, Collection, Iterator
-from contextlib import asynccontextmanager
+from contextlib import AbstractContextManager, asynccontextmanager
 from datetime import datetime
 from typing import Any
 from uuid import UUID
@@ -86,6 +86,11 @@ def organization_ids_with_email_providers(
 
 def organization_email_providers(organization_id: str) -> list[str]:
     return scans.organization_email_providers(organization_id)
+
+
+def organization_email_providers_lock(organization_ids: Collection[str]) -> AbstractContextManager[None]:
+    """Hold it across reading and sending an organization's list, and until the send reached capture."""
+    return scans.organization_email_providers_lock(organization_ids)
 
 
 def send_organization_email_providers(

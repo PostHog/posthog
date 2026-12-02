@@ -10,6 +10,7 @@ Usage:
 
 from argparse import ArgumentParser
 from collections import Counter
+from contextlib import nullcontext
 from typing import Any
 from uuid import UUID
 
@@ -21,6 +22,7 @@ from posthog.ph_client import self_hosted_capture_reaches_posthog
 
 from products.wizard.backend.facade.api import (
     organization_email_providers,
+    organization_email_providers_lock,
     organization_ids_with_email_providers,
     send_organization_email_providers,
 )
@@ -45,31 +47,19 @@ class Command(BaseCommand):
         organizations_per_provider: Counter[str] = Counter()
         try:
             for batch in organization_ids_with_email_providers(limit=limit, organization_id=options["organization_id"]):
-                queued: dict[str, list[str]] = {}
-                for organization_id in batch:
-                    providers = organization_email_providers(organization_id)
-                    if not providers:
-                        # The replica can still list rows that the writer has deleted.
-                        continue
+                # Scans of these organizations wait until the batch reached capture, so their newer lists arrive last.
+                with organization_email_providers_lock(batch) if client else nullcontext():
+                    for organization_id in batch:
+                        providers = organization_email_providers(organization_id)
+                        if not providers:
+                            # The replica can still list rows that the writer has deleted.
+                            continue
+                        if client:
+                            self._send(client, organization_id, providers)
+                        organizations += 1
+                        organizations_per_provider.update(providers)
                     if client:
-                        self._send(client, organization_id, providers)
-                    queued[organization_id] = providers
-                    organizations += 1
-                    organizations_per_provider.update(providers)
-                if client:
-                    self._flush(client, errors, organizations)
-                    # A scan between the read and the flush sends a newer list that this batch can overwrite.
-                    # Sending the current list again after the flush leaves the newer list last.
-                    changed = {
-                        organization_id: current
-                        for organization_id, providers in queued.items()
-                        if (current := organization_email_providers(organization_id)) != providers
-                    }
-                    for organization_id, providers in changed.items():
-                        self._send(client, organization_id, providers)
-                    if changed:
                         self._flush(client, errors, organizations)
-                        self.stdout.write(f"Sent {len(changed)} organizations again, a scan changed their list")
                 self.stdout.write(f"{'Sent' if client else 'Counted'} {organizations} organizations so far")
         finally:
             if client:

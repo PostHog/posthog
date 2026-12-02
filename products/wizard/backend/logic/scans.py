@@ -1,9 +1,10 @@
 from collections.abc import Collection, Iterator
+from contextlib import contextmanager
 from datetime import datetime
 from uuid import UUID
 
 from django.conf import settings
-from django.db import connection, transaction
+from django.db import connection, connections, transaction
 
 import posthoganalytics
 
@@ -238,7 +239,22 @@ def _report_posthog_alternative_changes(scan: WizardScan, changes: _ScanChanges)
 
 
 def _set_organization_email_providers(organization_id: str) -> None:
-    send_organization_email_providers(organization_id, organization_email_providers(organization_id))
+    with organization_email_providers_lock([organization_id]):
+        send_organization_email_providers(organization_id, organization_email_providers(organization_id))
+
+
+@contextmanager
+def organization_email_providers_lock(organization_ids: Collection[str]) -> Iterator[None]:
+    # Every publisher sends the whole list, and ingestion keeps the list that arrives last. The fill command holds
+    # the lock until its events reached capture, so a scan that waits for the lock reads the newer list and sends it
+    # after them. Sorted, so that two holders of several locks cannot deadlock.
+    with transaction.atomic(using="default"), connections["default"].cursor() as cursor:
+        for organization_id in sorted(organization_ids):
+            cursor.execute(
+                "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+                [f"wizard-email-providers:{organization_id}"],
+            )
+        yield
 
 
 def organization_email_providers(organization_id: str) -> list[str]:
