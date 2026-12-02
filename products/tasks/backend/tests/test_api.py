@@ -10386,11 +10386,7 @@ class TestTaskRunAPI(BaseTaskAPITest):
             task=task, team=self.team, status=run_status, environment=TaskRun.Environment.LOCAL
         )
 
-        with patch(
-            "products.tasks.backend.task_run_sync.posthoganalytics.get_feature_flag_payload",
-            return_value={"user": "enforce"},
-        ):
-            response = self.client.post(f"/api/projects/@current/tasks/{task.id}/runs/{run.id}/heartbeat/")
+        response = self.client.post(f"/api/projects/@current/tasks/{task.id}/runs/{run.id}/heartbeat/")
 
         self.assertEqual(response.status_code, status.HTTP_409_CONFLICT)
         run.refresh_from_db()
@@ -13218,10 +13214,6 @@ class TestTaskRunCancelAPI(BaseTaskAPITest):
         with (
             override_settings(
                 SANDBOX_AI_GATEWAY_URL="https://ai-gateway.example.com", SANDBOX_AI_GATEWAY_MINT_KEY="phs_test_mint"
-            ),
-            patch(
-                "products.tasks.backend.stale_runs.posthoganalytics.get_feature_flag_payload",
-                return_value={task.profile or "none": "enforce"},
             ),
             patch(
                 "products.tasks.backend.temporal.process_task.activities.cleanup_sandbox.get_sandbox_class_for_sandbox_id",
@@ -16222,7 +16214,6 @@ class TestTaskRunCommandAPI(BaseTaskAPITest):
             ),
         ]
     )
-    @patch("products.tasks.backend.task_run_sync.posthoganalytics.get_feature_flag_payload")
     @patch("products.tasks.backend.presentation.views.api.http_requests.post")
     def test_command_that_starts_a_turn_is_refused_on_a_done_task(
         self,
@@ -16231,9 +16222,7 @@ class TestTaskRunCommandAPI(BaseTaskAPITest):
         method: str,
         params: dict,
         mock_post: MagicMock,
-        mock_payload: MagicMock,
     ) -> None:
-        mock_payload.return_value = {"user": "enforce"}
         task = self.create_task(runtime=runtime)
         run = self._create_run_with_sandbox(task)
         Task.objects.filter(pk=task.pk).update(
@@ -16250,11 +16239,7 @@ class TestTaskRunCommandAPI(BaseTaskAPITest):
         mock_post.assert_not_called()
 
     @parameterized.expand([("run", "run/", {}), ("bootstrap", "runs/", {"environment": "cloud"})])
-    @patch("products.tasks.backend.task_run_sync.posthoganalytics.get_feature_flag_payload")
-    def test_run_and_bootstrap_return_conflict_on_a_done_task(
-        self, _name: str, path: str, body: dict, mock_payload: MagicMock
-    ) -> None:
-        mock_payload.return_value = {"user": "enforce"}
+    def test_run_and_bootstrap_return_conflict_on_a_done_task(self, _name: str, path: str, body: dict) -> None:
         task = self.create_task()
         Task.objects.filter(pk=task.pk).update(
             profile="user", status=Task.Status.DONE, status_reason=Task.StatusReason.CLOSED
