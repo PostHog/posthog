@@ -256,6 +256,26 @@ export const HogFlowActionSchema = z.discriminatedUnion('type', [
     }),
     z.object({
         ..._commonActionFields,
+        type: z.literal('ab_test'),
+        // Keep in sync with ABTestConfigSerializer in products/workflows/backend/services/ab_tests.py.
+        config: z.object({
+            arms: z
+                .tuple([
+                    z.object({ key: z.literal('control'), weight: z.number().int().min(1).max(99) }),
+                    z.object({
+                        key: z.string().regex(/^[a-z0-9_-]{1,64}$/),
+                        weight: z.number().int().min(1).max(99),
+                        holdout: z.boolean().optional(),
+                    }),
+                ])
+                .refine(([control, challenger]) => control.weight + challenger.weight === 100, {
+                    message: 'Arm weights must add up to 100',
+                }),
+            metric: z.enum(['conversion', 'clicks']),
+        }),
+    }),
+    z.object({
+        ..._commonActionFields,
         type: z.literal('random_cohort_branch'),
         config: z.object({
             cohorts: z.array(

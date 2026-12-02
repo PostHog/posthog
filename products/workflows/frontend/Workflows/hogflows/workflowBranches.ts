@@ -1,6 +1,11 @@
 import type { HogFlowAction, HogFlowEdge } from './types'
 
-const BRANCHING_ACTION_TYPES = ['conditional_branch', 'random_cohort_branch', 'wait_until_condition'] as const
+const BRANCHING_ACTION_TYPES = [
+    'conditional_branch',
+    'random_cohort_branch',
+    'wait_until_condition',
+    'ab_test',
+] as const
 
 // A wait can run without a timeout, and the duration field keeps a unit-only value such as "m"
 // while its number input is empty. Neither names a window, so accept only the complete duration
@@ -16,6 +21,13 @@ const MAX_WAIT_AMOUNT_FOR_UNIT: Record<string, number> = {
     h: 24,
     m: 60,
     s: 60,
+}
+
+export function abTestArmLabel(action: Extract<HogFlowAction, { type: 'ab_test' }>, index: number): string {
+    if (index === 0) {
+        return 'Control'
+    }
+    return action.config.arms?.[1]?.holdout ? 'Holdout' : 'Challenger'
 }
 
 export function isBranchingAction(action: Pick<HogFlowAction, 'type'>): boolean {
@@ -71,6 +83,8 @@ export function getWorkflowBranchLabel(action: HogFlowAction | undefined, edge: 
     }
 
     switch (action.type) {
+        case 'ab_test':
+            return abTestArmLabel(action, edge.index ?? 0)
         case 'random_cohort_branch':
             return action.config.cohorts?.[edge.index ?? 0]?.name || `If cohort #${(edge.index ?? 0) + 1} matches`
         case 'conditional_branch':

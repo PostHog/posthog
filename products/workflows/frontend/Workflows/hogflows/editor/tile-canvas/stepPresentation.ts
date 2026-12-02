@@ -2,6 +2,7 @@ import { prettifyScoutSkillName } from '@posthog/agent-contracts/scout-names'
 
 import { parseDelayExpression, parseDelayOffset } from '../../steps/stepDelayLogic'
 import type { HogFlowAction, HogFlowEdge } from '../../types'
+import { abTestArmLabel } from '../../workflowBranches'
 import {
     ActionOf,
     asRecord,
@@ -96,6 +97,22 @@ function conditionalSplit(action: ActionOf<'conditional_branch'>): StepPresentat
             })),
             { name: 'No match', rule: 'Everyone else', edge: { type: 'continue' } },
         ],
+    }
+}
+
+function abTestSplit(action: ActionOf<'ab_test'>): StepPresentation {
+    return {
+        kind: 'branch',
+        split: 'random',
+        paths: (action.config.arms ?? []).map((arm, index) => ({
+            name: abTestArmLabel(action, index),
+            rule:
+                index === 1 && action.config.arms[1].holdout
+                    ? `${arm.weight}% of people, sent nothing`
+                    : `${arm.weight}% of people`,
+            edge: branchEdge(index),
+            share: arm.weight,
+        })),
     }
 }
 
@@ -292,6 +309,8 @@ export function stepPresentation(action: HogFlowAction): StepPresentation {
             return conditionalSplit(action)
         case 'random_cohort_branch':
             return randomSplit(action)
+        case 'ab_test':
+            return abTestSplit(action)
         case 'delay':
             return { kind: 'wait', wait: delayWait(action) }
         case 'wait_until_condition':

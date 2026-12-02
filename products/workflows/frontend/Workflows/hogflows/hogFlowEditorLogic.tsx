@@ -151,6 +151,7 @@ const BRANCHING_STEP_TYPES: HogFlowAction['type'][] = [
     'conditional_branch',
     'random_cohort_branch',
     'wait_until_condition',
+    'ab_test',
 ]
 
 /** A step moves on its own when it has one next step and no paths of its own to carry along. */

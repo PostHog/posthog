@@ -62,6 +62,15 @@ describe('workflowStepCatalog', () => {
         expect(listed(context).AI).toEqual(ai)
     })
 
+    it.each([
+        { isRowScopedTrigger: false, split: ['Conditional branch', 'Cohort branch', 'A/B test'] },
+        { isRowScopedTrigger: true, split: ['Conditional branch'] },
+    ])('adds the A/B test step behind its flag when runs have a person: %o', ({ isRowScopedTrigger, split }) => {
+        const featureFlags = { [FEATURE_FLAGS.WORKFLOWS_AB_TESTS]: true }
+
+        expect(listed({ featureFlags, isRowScopedTrigger })['Audience split']).toEqual(split)
+    })
+
     it('offers no step that needs a person to a workflow that runs on warehouse rows', () => {
         const sections = listed({ isRowScopedTrigger: true })
 

@@ -10,6 +10,7 @@ import {
     IconDecisionTree,
     IconEye,
     IconFilter,
+    IconFlask,
     IconHourglass,
     IconLeave,
     IconLetter,
@@ -30,6 +31,7 @@ import { workflowLogic } from '../../workflowLogic'
 import { HogFlowAction } from '../types'
 import { sandboxRecipient } from './email/emailStepVariants'
 import { StepEmailSandboxConfiguration } from './email/StepEmailSandboxConfiguration'
+import { StepABTestConfiguration } from './StepABTest'
 import { StepConditionalBranchConfiguration } from './StepConditionalBranch'
 import { StepDelayConfiguration } from './StepDelay'
 import { getDelayDescription } from './stepDelayLogic'
@@ -125,6 +127,17 @@ function getFunctionPreviews(
 const HogFlowStepConfigs: Partial<{
     [K in HogFlowAction['type']]: HogFlowStepBuilder<K>
 }> = {
+    ab_test: {
+        type: 'ab_test',
+        icon: () => <IconFlask />,
+        color: (_, isDarkModeOn) => (isDarkModeOn ? '#D6247B' : '#9a004d'),
+        getPreviews: (action) => {
+            const [control, challenger] = action.config.arms ?? []
+            const split = control && challenger ? `${control.weight}/${challenger.weight}` : 'A/B test'
+            return [{ label: challenger?.holdout ? `${split} · holdout` : split }]
+        },
+        renderConfiguration: (node) => <StepABTestConfiguration key={node.id} node={node} />,
+    },
     conditional_branch: {
         type: 'conditional_branch',
         icon: () => <IconDecisionTree />,
