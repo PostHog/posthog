@@ -40,20 +40,10 @@ export interface ViolinSummary {
     max: number
 }
 
-/** A laid-out violin for a single (series, x) slot — pre-computed pixel coordinates so the draw
- *  functions don't touch scales. */
-export interface ViolinRect {
-    /** Left edge of the slot the violin sits in. */
-    x: number
-    /** Width of the slot the violin sits in. */
-    width: number
-    centerX: number
-    /** The mirrored outline, ordered from the lowest value to the highest. `halfWidth` is the
-     *  distance from `centerX` to either edge at that `y`. */
-    outline: { y: number; halfWidth: number }[]
-    medianY: number
-    mean: { x: number; y: number }
-    /** One marker per observation, jittered sideways so they do not overlap. */
-    points: { x: number; y: number }[]
-    dataIndex: number
+export interface ViolinShape {
+    /** Ascending by value. `width` is the density as a share of the violin's widest point. */
+    outline: { value: number; width: number }[]
+    median: number
+    mean: number
+    markers: number[]
 }

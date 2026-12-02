@@ -2,7 +2,7 @@ import React, { useCallback, useMemo } from 'react'
 
 import { ChartLegend } from '../../components/Legend/ChartLegend'
 import { useChartLegend } from '../../components/Legend/useChartLegend'
-import { seriesKeysAtCursor } from '../../core/band-slot'
+import { computeBandSlot, seriesKeysAtCursor } from '../../core/band-slot'
 import { drawAxes, drawGrid, resolveAxisLineColor, type DrawContext } from '../../core/canvas-renderer'
 import { Chart } from '../../core/Chart'
 import { applyChartDefaults } from '../../core/chart-config'
@@ -23,19 +23,15 @@ import type {
     Series,
     TooltipContext,
 } from '../../core/types'
-import { computeSeriesViolins, summarizeViolin } from './computeViolinLayout'
-import { drawViolinHighlight, drawViolins } from './draw-violins'
-import type { ViolinPlotDatum, ViolinPlotSeries, ViolinRect } from './types'
+import { computeViolinShapes, summarizeViolin } from './computeViolinLayout'
+import { drawViolinHighlight, drawViolins, type PlacedViolin } from './draw-violins'
+import type { ViolinPlotDatum, ViolinPlotSeries } from './types'
 import { ViolinPlotTooltip } from './ViolinPlotTooltip'
 
-/** Stash slot — survives a render via `ChartScales._private` so drawStatic/drawHover can read the
- *  d3 scales and the per-series datums lookup without recomputing them. */
+/** The draw functions need the band and group scales to place each violin, and `ChartScales` has
+ *  no typed way to carry them until #123088 item 19 replaces `_private`. */
 interface ViolinPlotPrivate {
-    __violinPlot: {
-        scales: BarScaleSet
-        violinsByKey: Map<string, (ViolinRect | null)[]>
-        grouped: boolean
-    }
+    __violinPlot: { scales: BarScaleSet }
 }
 
 /** Meta attached to the inner adapter `Series` handed to the `Chart` base — carries the original
@@ -70,15 +66,6 @@ export interface ViolinPlotProps<Meta = unknown> {
     dataAttr?: string
     children?: React.ReactNode
     onError?: (error: Error, info: React.ErrorInfo) => void
-}
-
-/** Places each laid-out violin at its x position so the hover path can look one up by index. */
-function violinsByDataIndex(violins: ViolinRect[], length: number): (ViolinRect | null)[] {
-    const out: (ViolinRect | null)[] = Array.from({ length }, () => null)
-    for (const violin of violins) {
-        out[violin.dataIndex] = violin
-    }
-    return out
 }
 
 export function ViolinPlot<Meta = unknown>({ onError, ...rest }: ViolinPlotProps<Meta>): React.ReactElement {
@@ -151,7 +138,7 @@ function ViolinPlotInner<Meta = unknown>({
         return out
     }, [visibleSeries, logScale])
 
-    const datumsByKey = useMemo(() => new Map(series.map((s) => [s.key, s.data])), [series])
+    const shapesByKey = useMemo(() => computeViolinShapes(series, logScale, showPoints), [series, logScale, showPoints])
 
     const createScales: CreateScalesFn = useCallback(
         (coloredSeries: ResolvedSeries[], scaleLabels: string[], dimensions: ChartDimensions): ChartScales => {
@@ -163,31 +150,7 @@ function ViolinPlotInner<Meta = unknown>({
             })
 
             const yTickCount = yTickCountForHeight(dimensions.plotHeight)
-            const violinsByKey = new Map<string, (ViolinRect | null)[]>()
-            for (const s of coloredSeries) {
-                const datums = datumsByKey.get(s.key)
-                if (s.visibility?.excluded || !datums) {
-                    continue
-                }
-                violinsByKey.set(
-                    s.key,
-                    violinsByDataIndex(
-                        computeSeriesViolins({
-                            seriesKey: s.key,
-                            data: datums,
-                            labels: scaleLabels,
-                            scales: d3Scales,
-                            grouped,
-                            logScale,
-                            showPoints,
-                        }),
-                        scaleLabels.length
-                    )
-                )
-            }
-            const priv: ViolinPlotPrivate = {
-                __violinPlot: { scales: d3Scales, violinsByKey, grouped },
-            }
+            const priv: ViolinPlotPrivate = { __violinPlot: { scales: d3Scales } }
 
             return {
                 x: (label: string, seriesKey?: string) => {
@@ -209,7 +172,7 @@ function ViolinPlotInner<Meta = unknown>({
                 _private: priv,
             }
         },
-        [grouped, yScaleType, valueRangeSeries, datumsByKey, logScale, showPoints]
+        [grouped, yScaleType, valueRangeSeries]
     )
 
     const drawStatic = useCallback(
@@ -240,14 +203,19 @@ function ViolinPlotInner<Meta = unknown>({
             }
 
             for (const s of coloredSeries) {
-                if (s.visibility?.excluded) {
+                const shapes = shapesByKey.get(s.key)
+                if (s.visibility?.excluded || !shapes) {
                     continue
                 }
-                const violins = priv.violinsByKey.get(s.key)?.filter((violin): violin is ViolinRect => violin != null)
-                if (!violins) {
-                    continue
-                }
-                drawViolins(ctx, violins, {
+                const violins: PlacedViolin[] = []
+                drawLabels.forEach((label, i) => {
+                    const shape = shapes[i]
+                    const slot = shape ? computeBandSlot(s.key, label, priv.scales, grouped) : null
+                    if (shape && slot) {
+                        violins.push({ shape, slot })
+                    }
+                })
+                drawViolins(ctx, violins, priv.scales.value, dimensions, {
                     color: s.color,
                     fillColor: dimColor(s.color, 0.35),
                     medianColor: theme.axisColor ?? s.color,
@@ -265,12 +233,13 @@ function ViolinPlotInner<Meta = unknown>({
                 })
             }
         },
-        [showGrid, xAxisLine, yAxisLine]
+        [showGrid, xAxisLine, yAxisLine, shapesByKey, grouped]
     )
 
     const drawHover = useCallback(
         ({
             ctx,
+            dimensions,
             scales,
             series: coloredSeries,
             labels: drawLabels,
@@ -288,22 +257,23 @@ function ViolinPlotInner<Meta = unknown>({
                 dataIndex: hoverIndex,
                 cursor: hoverPosition,
                 scales: priv.scales,
-                grouped: priv.grouped,
+                grouped,
             })
             let drewAny = false
             for (const s of coloredSeries) {
-                const violin = priv.violinsByKey.get(s.key)?.[hoverIndex]
                 if (s.visibility?.excluded || !hits.has(s.key)) {
                     continue
                 }
-                if (violin) {
-                    drawViolinHighlight(ctx, violin, dimColor(s.color, 0.25))
+                const shape = shapesByKey.get(s.key)?.[hoverIndex]
+                const slot = shape ? computeBandSlot(s.key, hoveredLabel, priv.scales, grouped) : null
+                if (shape && slot) {
+                    drawViolinHighlight(ctx, shape, slot, priv.scales.value, dimensions, dimColor(s.color, 0.25))
                     drewAny = true
                 }
             }
             return drewAny
         },
-        [series]
+        [series, shapesByKey, grouped]
     )
 
     const renderTooltip = (ctx: TooltipContext<ViolinPlotAdaptedMeta<Meta>>): React.ReactNode => (
