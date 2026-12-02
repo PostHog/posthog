@@ -3880,26 +3880,7 @@ email@example.org,
         private = Cohort.objects.create(
             team=self.team,
             name="Private cohort",
-            filters={
-                "properties": {
-                    "type": "AND",
-                    "values": [
-                        {
-                            "type": "AND",
-                            "values": [
-                                {
-                                    "type": "behavioral",
-                                    "key": "$pageview",
-                                    "value": "performed_event",
-                                    "event_type": "events",
-                                    "time_value": 1,
-                                    "time_interval": "day",
-                                }
-                            ],
-                        }
-                    ],
-                }
-            },
+            filters={"properties": {"type": "AND", "values": [{"type": "AND", "values": [_PAGEVIEW_CRITERION]}]}},
             created_by=self._create_user("cohort-owner@example.com"),
         )
         create_access_control(
@@ -3928,7 +3909,7 @@ email@example.org,
         )
 
         self.assertEqual(response.status_code, 400, response.content)
-        self.assertNotIn("Private cohort", response.content.decode())
+        self.assertIn(f"It includes cohort with id {private.pk}, which has event criteria", response.json()["detail"])
 
     @parameterized.expand(
         [
@@ -4530,7 +4511,7 @@ email@example.org,
                 "type": "validation_error",
                 "code": "behavioral_cohort_found",
                 "detail": "This cohort is used in 1 active feature flag(s): This is a cohort-based flag. "
-                "It includes cohort 'cohort XX', which has event criteria, so this cohort's criteria can't change while these flags use it. "
+                f"It includes cohort 'cohort XX' (ID {second_cohort_pk}), which has event criteria, so this cohort's criteria can't change while these flags use it. "
                 "Remove this cohort, or the cohort that includes it, from these flags, then save again. You can add it back once feature flags can target it.",
                 "attr": "filters",
             }.items(),
