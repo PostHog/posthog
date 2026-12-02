@@ -40,9 +40,6 @@ import {
 
 const WORKFLOWS_DIR = path.join(REPO_ROOT, '.github/workflows')
 const workflowFiles = readdirSync(WORKFLOWS_DIR).filter((file) => file.endsWith('.yml') || file.endsWith('.yaml'))
-const depotWorkflowFiles = readdirSync(path.join(REPO_ROOT, '.depot/workflows'))
-    .filter((file) => file.endsWith('.yml') || file.endsWith('.yaml'))
-    .map((file) => `.depot/workflows/${file}`)
 // A bare file name lives under .github/workflows; a repo-relative path names a Depot CI workflow.
 const workflowKey = (file: string): string => (file.includes('/') ? file : `.github/workflows/${file}`)
 const cache = new Map<string, Workflow>()
@@ -2252,7 +2249,7 @@ describe('run-ci label removal', () => {
         )
         expect(removalSteps(file, label)).toHaveLength(1)
         expect(
-            [...workflowFiles, ...depotWorkflowFiles].filter((other) => removalSteps(other, label).length > 0)
+            [...workflowFiles, DEPOT_BACKEND].filter((other) => removalSteps(other, label).length > 0)
         ).toEqual([file])
     })
 

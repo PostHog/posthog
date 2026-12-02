@@ -515,7 +515,7 @@ A push that runs the `jest` matrix but renders no stories removes the label, so 
 One workflow removes each label, so two runs for one push cannot both delete it.
 A re-run never removes a label, because its payload can predate a label someone added again.
 The removal runs right after `changes`, not in the gate, because a push that supersedes a run cancels its later jobs, and a label left in place forces the full matrix on every following push.
-A run that is superseded, or that cancels itself on a deterministic failure, has still used the label.
+A run that removed the label and is then superseded, or cancels itself on a deterministic failure, has still used it.
 Add the label again for another full run.
 A `labeled` event is not a usable one-shot signal here, for the reasons below.
 
