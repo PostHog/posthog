@@ -22,10 +22,12 @@ from hogli import telemetry
 from .telemetry_props import invocation_identity_properties
 
 STAMP_PATH = Path.home() / ".config" / "posthog" / "main-checkout-refresh.stamp"
+EVENT_STAMP_PATH = Path.home() / ".config" / "posthog" / "main-checkout-event.stamp"
 EVENT = "main_checkout_checked"
 FALLBACK_DEFAULT_BRANCH = "master"
 LOCKFILES = ("pnpm-lock.yaml", "uv.lock")
 DAY_SECONDS = 24 * 60 * 60
+REFRESH_INTERVAL_SECONDS = 20 * 60
 FETCH_TIMEOUT_SECONDS = 5 * 60
 INSTALL_TIMEOUT_SECONDS = 30 * 60
 TELEMETRY_WAIT_SECONDS = 5.0
@@ -253,20 +255,24 @@ def track(state: CheckoutState, outcome: Outcome) -> None:
         pass
 
 
+def _older_than(stamp: Path, seconds: float) -> bool:
+    try:
+        return time.time() - stamp.stat().st_mtime >= seconds
+    except FileNotFoundError:
+        return True
+
+
 class MainCheckoutRefresh:
-    """Runs `refresh` and reports the checkout's state once a day."""
+    """Runs `refresh` every 20 minutes and reports the checkout's state once a day."""
 
     def __init__(self, start: Path) -> None:
         self.start = start
         self.last_attempt: float | None = None
 
     def is_due(self) -> bool:
-        if self.last_attempt is not None and time.time() - self.last_attempt < DAY_SECONDS:
+        if self.last_attempt is not None and time.time() - self.last_attempt < REFRESH_INTERVAL_SECONDS:
             return False
-        try:
-            return time.time() - STAMP_PATH.stat().st_mtime >= DAY_SECONDS
-        except FileNotFoundError:
-            return True
+        return _older_than(STAMP_PATH, REFRESH_INTERVAL_SECONDS)
 
     def run(self, log: Callable[[str], None]) -> None:
         self.last_attempt = time.time()
@@ -276,5 +282,8 @@ class MainCheckoutRefresh:
         STAMP_PATH.parent.mkdir(parents=True, exist_ok=True)
         STAMP_PATH.touch()
         state, outcome = refresh(root, cwds=_other_process_cwds())
-        log(f"main checkout {root}: {outcome}, {state.behind_commits} commit(s) behind before the check")
-        track(state, outcome)
+        if outcome != Outcome.UP_TO_DATE:
+            log(f"main checkout {root}: {outcome}, {state.behind_commits} commit(s) behind before the check")
+        if _older_than(EVENT_STAMP_PATH, DAY_SECONDS):
+            EVENT_STAMP_PATH.touch()
+            track(state, outcome)

@@ -1,7 +1,7 @@
 """`hogli watch`: one background process for dev-environment housekeeping.
 
 Flox activation and the pytest harness start it. A lock file keeps one copy per machine. It runs
-the daily worktree cleanup and the daily main checkout refresh, and it stops the local ClickHouse
+the daily worktree cleanup and the main checkout refresh, and it stops the local ClickHouse
 after a stretch with no use. It exits
 when no job has anything left to watch, so it is not a permanent daemon.
 """
@@ -351,7 +351,7 @@ def _print_status() -> None:
     click.echo(f"Worktree cleanup: {'due' if cleanup.is_due() else 'ran in the last 24 h or turned off'}")
     main_refresh = MainCheckoutRefresh(REPO_ROOT)
     refresh_state = (
-        "turned off" if not refresh_enabled() else ("due" if main_refresh.is_due() else "ran in the last 24 h")
+        "turned off" if not refresh_enabled() else ("due" if main_refresh.is_due() else "ran in the last 20 min")
     )
     click.echo(f"Main checkout refresh: {refresh_state}")
     if not watch_enabled():
