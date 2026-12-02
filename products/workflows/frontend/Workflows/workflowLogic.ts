@@ -253,6 +253,15 @@ export const PERSON_DEPENDENT_ACTION_TYPES = new Set(['wait_until_condition', 'r
 // the backend's ROW_SCOPED_TRIGGER_TYPES, which is the authoritative check.
 export const ROW_SCOPED_TRIGGER_TYPES = new Set(['data-warehouse-table', 'data-warehouse-view', 'internal-event'])
 
+// An A/B test keys each arm on the person, so every run needs one. Keep in sync with the backend's
+// ab_test_trigger_has_person, which is the authoritative check.
+export function triggerAlwaysHasPerson(config: TriggerAction['config'] | undefined): boolean {
+    if (config?.type === 'batch') {
+        return [undefined, null, 'persons'].includes(config.filters?.audience_type)
+    }
+    return config?.type === 'event' || config?.type === 'cohort'
+}
+
 type EmailTemplateCopy = {
     template: MessageTemplateApi | null
     outcome: 'copied' | 'sensitive' | 'not_transactional' | 'marketing_category' | 'load_failed'
@@ -734,6 +743,53 @@ export interface workflowLogicActions {
             | {
                   abort_action?: string | undefined
                   actions: (
+                      | {
+                            config: {
+                                arms: [
+                                    {
+                                        key: 'control'
+                                        weight: number
+                                    },
+                                    {
+                                        holdout?: boolean | undefined
+                                        key: string
+                                        weight: number
+                                    },
+                                ]
+                                goal?: any
+                                metric: 'clicks' | 'conversion'
+                            }
+                            created_at?: number | undefined
+                            description: string
+                            filters?:
+                                | {
+                                      actions?: any[] | undefined
+                                      events?: any[] | undefined
+                                      properties?: any[] | undefined
+                                  }
+                                | null
+                                | undefined
+                            id: string
+                            name: string
+                            on_error?: 'abort' | 'continue' | null | undefined
+                            output_variable?:
+                                | {
+                                      key: string
+                                      label?: string | null | undefined
+                                      result_path?: string | null | undefined
+                                      spread?: boolean | null | undefined
+                                  }
+                                | {
+                                      key: string
+                                      label?: string | null | undefined
+                                      result_path?: string | null | undefined
+                                      spread?: boolean | null | undefined
+                                  }[]
+                                | null
+                                | undefined
+                            type: 'ab_test'
+                            updated_at?: number | undefined
+                        }
                       | {
                             config: {
                                 conditions: {
@@ -1692,6 +1748,53 @@ export interface workflowLogicActions {
             | {
                   abort_action?: string | undefined
                   actions: (
+                      | {
+                            config: {
+                                arms: [
+                                    {
+                                        key: 'control'
+                                        weight: number
+                                    },
+                                    {
+                                        holdout?: boolean | undefined
+                                        key: string
+                                        weight: number
+                                    },
+                                ]
+                                goal?: any
+                                metric: 'clicks' | 'conversion'
+                            }
+                            created_at?: number | undefined
+                            description: string
+                            filters?:
+                                | {
+                                      actions?: any[] | undefined
+                                      events?: any[] | undefined
+                                      properties?: any[] | undefined
+                                  }
+                                | null
+                                | undefined
+                            id: string
+                            name: string
+                            on_error?: 'abort' | 'continue' | null | undefined
+                            output_variable?:
+                                | {
+                                      key: string
+                                      label?: string | null | undefined
+                                      result_path?: string | null | undefined
+                                      spread?: boolean | null | undefined
+                                  }
+                                | {
+                                      key: string
+                                      label?: string | null | undefined
+                                      result_path?: string | null | undefined
+                                      spread?: boolean | null | undefined
+                                  }[]
+                                | null
+                                | undefined
+                            type: 'ab_test'
+                            updated_at?: number | undefined
+                        }
                       | {
                             config: {
                                 conditions: {
@@ -2723,6 +2826,21 @@ export interface workflowLogicActions {
                   type: 'internal-event'
               }
             | {
+                  arms: [
+                      {
+                          key: 'control'
+                          weight: number
+                      },
+                      {
+                          holdout?: boolean | undefined
+                          key: string
+                          weight: number
+                      },
+                  ]
+                  goal?: any
+                  metric: 'clicks' | 'conversion'
+              }
+            | {
                   condition: {
                       filters?:
                           | {
@@ -3178,6 +3296,21 @@ export interface workflowLogicActions {
                       source: 'internal-events'
                   }
                   type: 'internal-event'
+              }
+            | {
+                  arms: [
+                      {
+                          key: 'control'
+                          weight: number
+                      },
+                      {
+                          holdout?: boolean | undefined
+                          key: string
+                          weight: number
+                      },
+                  ]
+                  goal?: any
+                  metric: 'clicks' | 'conversion'
               }
             | {
                   condition: {
@@ -4718,6 +4851,19 @@ export const workflowLogic = kea<workflowLogicType>([
                             result.errors = {
                                 _action:
                                     'This step relies on person data, which is not available for data warehouse table triggers',
+                            }
+                            acc[action.id] = result
+                            return acc
+                        }
+
+                        if (
+                            action.type === 'ab_test' &&
+                            !triggerAlwaysHasPerson((triggerAction as TriggerAction | undefined)?.config)
+                        ) {
+                            result.valid = false
+                            result.errors = {
+                                _action:
+                                    'An A/B test needs a trigger whose runs always have a person: an event, a cohort, or a batch of persons.',
                             }
                             acc[action.id] = result
                             return acc

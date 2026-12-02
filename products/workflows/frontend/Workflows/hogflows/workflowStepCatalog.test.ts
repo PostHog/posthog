@@ -19,6 +19,7 @@ const listed = (context: Partial<StepCatalogContext>): Record<string, string[]> 
             featureFlags: {},
             currentTeam: mainEnvironment,
             isRowScopedTrigger: false,
+            trigger: { type: 'event', filters: {} },
             ...context,
         }).map((section) => [section.title, section.steps.map((step) => step.name)])
     )
@@ -63,13 +64,18 @@ describe('workflowStepCatalog', () => {
     })
 
     it.each([
-        { isRowScopedTrigger: false, split: ['Conditional branch', 'Cohort branch', 'A/B test'] },
-        { isRowScopedTrigger: true, split: ['Conditional branch'] },
-    ])('adds the A/B test step behind its flag when runs have a person: %o', ({ isRowScopedTrigger, split }) => {
-        const featureFlags = { [FEATURE_FLAGS.WORKFLOWS_AB_TESTS]: true }
+        { trigger: { type: 'event', filters: {} }, abTest: true },
+        { trigger: { type: 'batch', filters: { audience_type: 'persons' } }, abTest: true },
+        { trigger: { type: 'batch', filters: { audience_type: 'accounts' } }, abTest: false },
+        { trigger: { type: 'schedule' }, abTest: false },
+    ] as { trigger: StepCatalogContext['trigger']; abTest: boolean }[])(
+        'adds the A/B test step behind its flag only when every run has a person: %o',
+        ({ trigger, abTest }) => {
+            const featureFlags = { [FEATURE_FLAGS.WORKFLOWS_AB_TESTS]: true }
 
-        expect(listed({ featureFlags, isRowScopedTrigger })['Audience split']).toEqual(split)
-    })
+            expect(listed({ featureFlags, trigger })['Audience split'].includes('A/B test')).toBe(abTest)
+        }
+    )
 
     it('offers no step that needs a person to a workflow that runs on warehouse rows', () => {
         const sections = listed({ isRowScopedTrigger: true })

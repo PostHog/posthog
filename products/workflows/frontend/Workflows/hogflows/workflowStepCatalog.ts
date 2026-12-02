@@ -6,7 +6,7 @@ import type { FeatureFlagsSet } from 'lib/logic/featureFlagLogic'
 
 import type { HogFunctionTemplateType, TeamPublicType, TeamType } from '~/types'
 
-import { PERSON_DEPENDENT_ACTION_TYPES } from '../workflowLogic'
+import { PERSON_DEPENDENT_ACTION_TYPES, TriggerAction, triggerAlwaysHasPerson } from '../workflowLogic'
 import type { CreateActionType } from './hogFlowEditorLogic'
 import { destinationPickerFilter } from './panel/destinationPickerFilter'
 import { getRegisteredActionNodeCategories } from './registry/actions/actionNodeRegistry'
@@ -226,6 +226,7 @@ export interface StepCatalogContext {
     featureFlags: FeatureFlagsSet
     currentTeam: Pick<TeamPublicType | TeamType, 'id' | 'project_id'> | null
     isRowScopedTrigger: boolean
+    trigger: TriggerAction['config'] | undefined
 }
 
 export interface StepCatalogSection {
@@ -285,7 +286,10 @@ export function workflowStepSections(context: StepCatalogContext): StepCatalogSe
             steps: forTrigger(
                 [
                     ...LOGIC_NODES_TO_SHOW,
-                    ...(context.featureFlags[FEATURE_FLAGS.WORKFLOWS_AB_TESTS] ? [AB_TEST_NODE] : []),
+                    ...(context.featureFlags[FEATURE_FLAGS.WORKFLOWS_AB_TESTS] &&
+                    triggerAlwaysHasPerson(context.trigger)
+                        ? [AB_TEST_NODE]
+                        : []),
                 ],
                 context.isRowScopedTrigger
             ),

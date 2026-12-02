@@ -239,6 +239,7 @@ export interface hogFlowEditorNotificationTestLogicActions {
         actionType?: HogFlowAction['type'] | null
     ) => {
         actionType:
+            | 'ab_test'
             | 'conditional_branch'
             | 'delay'
             | 'email_sandbox'
