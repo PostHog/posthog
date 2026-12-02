@@ -55,6 +55,7 @@ describe('reports api', () => {
         ...[
             { id: '' },
             { title: {} },
+            { summary_lead: {} },
             { status: null },
             { source_products: null },
             { source_products: [42] },

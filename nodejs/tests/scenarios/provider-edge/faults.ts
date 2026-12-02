@@ -76,6 +76,12 @@ export const CardFault = z.discriminatedUnion('name', [
             for: Duration.optional(),
         })
         .strict(),
+    z
+        .object({
+            name: z.literal('pg.writer_down'),
+            for: Duration.optional(),
+        })
+        .strict(),
 ])
 export type CardFault = z.infer<typeof CardFault>
 
@@ -88,6 +94,7 @@ export type SesAnswer =
     | { kind: 'no-answer' }
     | { kind: 'stalled-body' }
     | { kind: 'ambiguous'; accepted: boolean }
+    | { kind: 'accepted-then-status'; answer: SesStatusAnswer }
     | { kind: 'hold-answer' }
 
 export type WebhookAnswer =
@@ -96,7 +103,7 @@ export type WebhookAnswer =
 
 // Postgres itself refuses the insert, so its error, the transaction it fails and the rest of the client's pipeline
 // are the server's own.
-export type PgAnswer = { kind: 'pg-refuse' } | { kind: 'pg-commit-reply-lost' }
+export type PgAnswer = { kind: 'pg-refuse' } | { kind: 'pg-commit-reply-lost' } | { kind: 'pg-writer-down' }
 
 type Answer = SesAnswer | WebhookAnswer | PgAnswer
 
@@ -112,7 +119,7 @@ export type FaultRule = {
 type FaultedRequest =
     | { channel: 'ses'; recipients: string[] }
     | { channel: 'webhook'; host: string }
-    | { channel: 'pg'; at: 'enqueue' | 'commit' }
+    | { channel: 'pg'; at: 'enqueue' | 'commit' | 'message' }
 
 export type Hit = { unitId?: string; pickKey: string }
 
@@ -143,13 +150,15 @@ export function ruleOf(fault: CardFault): FaultRule {
             return { ...fault, answer: { kind: 'pg-refuse' } }
         case 'pg.commit_reply_lost':
             return { ...fault, answer: { kind: 'pg-commit-reply-lost' } }
+        case 'pg.writer_down':
+            return { ...fault, dose: { share: 1 }, answer: { kind: 'pg-writer-down' } }
     }
 }
 
-export const heldAnswerRule = (): FaultRule => ({
+export const heldAnswerRule = (share?: number): FaultRule => ({
     name: 'edge.accepted',
     answer: { kind: 'hold-answer' },
-    dose: { count: 1 },
+    dose: share === undefined ? { count: 1 } : { share },
 })
 
 type ActiveFault = {
@@ -188,27 +197,35 @@ const PG_HIT: Hit = { pickKey: 'pg' }
 const isWebhookAnswer = (answer: Answer): answer is WebhookAnswer =>
     answer.kind === 'webhook-status' || answer.kind === 'webhook-ambiguous'
 
-const isPgAnswer = (answer: Answer): answer is PgAnswer =>
-    answer.kind === 'pg-refuse' || answer.kind === 'pg-commit-reply-lost'
+const PG_ANSWER_AT = {
+    enqueue: 'pg-refuse',
+    commit: 'pg-commit-reply-lost',
+    message: 'pg-writer-down',
+} as const satisfies Record<string, PgAnswer['kind']>
+
+const isPgAnswer = (answer: Answer): answer is PgAnswer => Object.values<string>(PG_ANSWER_AT).includes(answer.kind)
 
 const isSesAnswer = (answer: Answer): answer is SesAnswer => !isWebhookAnswer(answer) && !isPgAnswer(answer)
 
 const reachesSes = (answer: Answer): boolean =>
-    answer.kind === 'bounce' || answer.kind === 'hold-answer' || (answer.kind === 'ambiguous' && answer.accepted)
+    answer.kind === 'bounce' ||
+    answer.kind === 'hold-answer' ||
+    answer.kind === 'accepted-then-status' ||
+    (answer.kind === 'ambiguous' && answer.accepted)
 
 function matches({ answer, match }: FaultRule, request: FaultedRequest): boolean {
     if (request.channel === 'webhook') {
         return isWebhookAnswer(answer) && (match?.host === undefined || match.host === request.host)
     }
     if (request.channel === 'pg') {
-        return answer.kind === (request.at === 'enqueue' ? 'pg-refuse' : 'pg-commit-reply-lost')
+        return answer.kind === PG_ANSWER_AT[request.at]
     }
     return isSesAnswer(answer) && (match?.recipient === undefined || request.recipients.includes(match.recipient))
 }
 
 function doseTakes(fault: ActiveFault, now: number, { unitId, pickKey }: Hit): boolean {
     const {
-        rule: { dose, pick },
+        rule: { answer, dose, pick },
         matched,
         applied,
     } = fault
@@ -218,6 +235,9 @@ function doseTakes(fault: ActiveFault, now: number, { unitId, pickKey }: Hit): b
     }
     if ('count' in dose) {
         return applied < dose.count
+    }
+    if (answer.kind === 'hold-answer' && (applied > 0 || unitId === undefined)) {
+        return false
     }
     if (pick !== undefined) {
         const attempt = fault.attempts.get(unitId ?? pickKey) ?? 0
@@ -300,6 +320,10 @@ export class FaultList {
     // The proxy cuts the client as soon as this answers, so the fault is observed when it takes its dose.
     losePgCommitReply(): boolean {
         return this.take({ channel: 'pg', at: 'commit' }, PG_HIT) !== undefined
+    }
+
+    pgWriterDown(): boolean {
+        return this.take({ channel: 'pg', at: 'message' }, PG_HIT) !== undefined
     }
 
     private take(request: FaultedRequest, hit: Hit, { appliesNow = true } = {}): ActiveFault | undefined {

@@ -9,7 +9,7 @@ export type SelectFilterConfig = {
     options: string[]
 }
 
-/** Picked values. A widget keeps rows whose `key` equals any of them. */
+/** Picked values. A panel keeps rows whose `key` equals any of them. */
 export type SelectFilterValue = string[]
 
 export type SelectFilterField = {
@@ -28,6 +28,7 @@ export function selectFilterSpec(fields: SelectFilterField[]): FilterSpec<Select
             create: () => ({ type: SELECT_FILTER_TYPE, label, config: { key, options } }),
         })),
         configSchema: z.strictObject({ key: z.string().min(1), options: z.array(z.string()) }),
+        valueSchema: z.array(z.string()).min(1),
         fieldOf: (config) => config.key,
     }
 }

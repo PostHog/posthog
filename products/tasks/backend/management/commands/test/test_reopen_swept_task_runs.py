@@ -24,12 +24,9 @@ from products.tasks.backend.models import (
     Task,
     TaskRun,
 )
+from products.tasks.backend.stale_runs import WorkflowLiveness
 from products.tasks.backend.task_profiles import USER
-from products.tasks.backend.task_run_sync import DoneMode
 
-SWEEP_FLAG_PAYLOAD = "products.tasks.backend.stale_runs.posthoganalytics.get_feature_flag_payload"
-SWEEP_FLAG_RESULT = "products.tasks.backend.stale_runs.posthoganalytics.get_feature_flag_result"
-DONE_MODE = "products.tasks.backend.task_done.done_mode"
 WORKFLOW_RUNNING = SimpleNamespace(status=WorkflowExecutionStatus.RUNNING)
 WORKFLOW_NOT_FOUND = RPCError("workflow not found", RPCStatusCode.NOT_FOUND, b"")
 TEMPORAL_DOWN = RPCError("unavailable", RPCStatusCode.UNAVAILABLE, b"")
@@ -37,16 +34,11 @@ SWEPT = {ENDED_BY_STALE_SWEEP_STATE_KEY: "heartbeat"}
 REOPENED_ONE = [ReopenedSweptRunsRow(outcome="reopened", count=1)]
 
 
-def _flag(payload: dict[str, str] | None = None, *, enabled: bool = True) -> SimpleNamespace:
-    return SimpleNamespace(enabled=enabled, payload=payload)
-
-
 class TestReopenSweptTaskRuns(TestCase):
     def setUp(self) -> None:
         super().setUp()
         self.team = Team.objects.create(organization=Organization.objects.create(name="Org"), name="Team")
         connect = patch("posthog.temporal.common.client.sync_connect").start()
-        self.flag_result = patch(SWEEP_FLAG_RESULT, return_value=_flag({})).start()
         self.addCleanup(patch.stopall)
         self.describe_workflow = AsyncMock(return_value=WORKFLOW_RUNNING)
         connect.return_value.get_workflow_handle.return_value.describe = self.describe_workflow
@@ -98,31 +90,6 @@ class TestReopenSweptTaskRuns(TestCase):
 
     @parameterized.expand(
         [
-            ("is_disabled", _flag(enabled=False)),
-            ("has_no_payload", _flag()),
-            ("does_not_name_the_profile", _flag({"other": "enforce"})),
-            ("sets_the_profile_to_off", _flag({USER.key: "off"})),
-            ("sets_the_profile_to_shadow", _flag({USER.key: "shadow"})),
-        ]
-    )
-    def test_reopens_when_the_sweep_flag(self, _name: str, flag: SimpleNamespace) -> None:
-        run = self._failed_run()
-        self.flag_result.return_value = flag
-
-        rows = tasks_facade.reopen_swept_task_runs(profile=USER.key)
-
-        run.refresh_from_db()
-        self.assertEqual((rows, run.status), (REOPENED_ONE, TaskRun.Status.IN_PROGRESS))
-
-    @parameterized.expand(
-        [
-            (
-                "of_a_profile_that_still_enforces",
-                {"flag": {"return_value": _flag({USER.key: "enforce"})}},
-                "still_enforced",
-            ),
-            ("of_a_flag_that_gave_no_result", {"flag": {"return_value": None}}, "mode_unknown"),
-            ("of_a_flag_that_could_not_be_read", {"flag": {"side_effect": RuntimeError("down")}}, "mode_unknown"),
             ("whose_workflow_is_gone", {"workflow": WORKFLOW_NOT_FOUND}, "workflow_gone"),
             ("whose_task_has_a_newer_run", {"other_run": {"status": TaskRun.Status.COMPLETED}}, "moved_on"),
             (
@@ -149,12 +116,10 @@ class TestReopenSweptTaskRuns(TestCase):
                 created_at=timezone.now() - other_run.get("created_ago", timedelta()),
             )
         Task.objects.filter(id=run.task_id).update(**scenario.get("task", {}))
-        self.flag_result.configure_mock(**scenario.get("flag", {}))
         if "workflow" in scenario:
             self.describe_workflow.side_effect = scenario["workflow"]
 
-        with patch(DONE_MODE, return_value=DoneMode.ENFORCE):
-            rows = tasks_facade.reopen_swept_task_runs(profile=USER.key)
+        rows = tasks_facade.reopen_swept_task_runs(profile=USER.key)
 
         run.refresh_from_db()
         self.assertEqual(rows, [ReopenedSweptRunsRow(outcome=outcome, count=1)] if outcome else [])
@@ -175,13 +140,12 @@ class TestReopenSweptTaskRuns(TestCase):
     ) -> None:
         run = self._failed_run()
 
-        def flag_while_the_run_moves_on(*args: Any, **kwargs: Any) -> SimpleNamespace:
+        def running_while_the_run_moves_on(workflow_id: str) -> bool:
             move_on(run)
-            return _flag({})
+            return True
 
-        self.flag_result.side_effect = flag_while_the_run_moves_on
-
-        rows = tasks_facade.reopen_swept_task_runs(profile=USER.key)
+        with patch.object(WorkflowLiveness, "is_running", side_effect=running_while_the_run_moves_on):
+            rows = tasks_facade.reopen_swept_task_runs(profile=USER.key)
 
         self.assertEqual(rows, [ReopenedSweptRunsRow(outcome="moved_on", count=1)])
         self.assertEqual(TaskRun.objects.filter(id=run.id).values_list("status", flat=True).first(), status_after)
@@ -257,8 +221,7 @@ class TestReopenSweptTaskRuns(TestCase):
     ) -> None:
         run = self._quiet_live_run(last_written_ago)
         self.describe_workflow.side_effect = workflow_at_sweep
-        with patch(SWEEP_FLAG_PAYLOAD, return_value={USER.key: "enforce"}):
-            tasks_facade.sweep_stale_live_task_runs()
+        tasks_facade.sweep_stale_live_task_runs()
         run.refresh_from_db()
         self.assertEqual(run.status, TaskRun.Status.FAILED)
         self.describe_workflow.side_effect = None
@@ -271,10 +234,7 @@ class TestReopenSweptTaskRuns(TestCase):
 
     def test_reopens_a_run_whose_end_was_interrupted(self) -> None:
         run = self._quiet_live_run(timedelta(hours=25))
-        with (
-            patch(SWEEP_FLAG_PAYLOAD, return_value={USER.key: "enforce"}),
-            patch("products.tasks.backend.models.TaskRun.mark_failed", side_effect=RuntimeError("worker exit")),
-        ):
+        with patch("products.tasks.backend.models.TaskRun.mark_failed", side_effect=RuntimeError("worker exit")):
             tasks_facade.sweep_stale_live_task_runs()
 
         rows = tasks_facade.reopen_swept_task_runs(profile=USER.key)

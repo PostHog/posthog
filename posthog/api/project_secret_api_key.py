@@ -1,5 +1,5 @@
 from collections.abc import Iterable
-from typing import TYPE_CHECKING, cast
+from typing import cast
 
 from django.db import IntegrityError, transaction
 from django.db.models import QuerySet
@@ -21,6 +21,7 @@ from posthog.llm.wizard_blocklist import WIZARD_BLOCKED_DETAIL
 from posthog.models import Organization, Team, User
 from posthog.models.project_secret_api_key import ProjectSecretAPIKey, RevokedTeamSecretToken
 from posthog.models.utils import ai_credential_value, generate_random_token_secret, hash_key_value, mask_key_value
+from posthog.oauth_provenance import is_id_jag_origin_request
 from posthog.permissions import (
     TeamMemberStrictManagementPermission,
     TimeSensitiveActionPermission,
@@ -31,7 +32,7 @@ from posthog.scopes.catalog import API_SCOPE_ACTIONS, API_SCOPE_OBJECTS
 from posthog.scopes.exposure import INTERNAL_API_SCOPE_OBJECTS
 from posthog.scopes.project_secret_api_key import PROJECT_SECRET_API_KEY_ALLOWED_API_SCOPE_ACTION
 from posthog.settings import EE_AVAILABLE
-from posthog.tasks.email import send_feature_flags_secure_api_key_exposed, send_project_secret_api_key_exposed
+from posthog.tasks.email import send_project_secret_api_key_exposed
 from posthog.utils import get_trusted_client_ip
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
@@ -41,9 +42,6 @@ from products.authorization.backend.facade.enums import Action, ResourceType
 from products.security.backend.facade.api import access_refused as security_access_refused
 from products.security.backend.facade.contracts import SubjectInput as SecuritySubject
 from products.security.backend.facade.enums import Surface as SecuritySurface
-
-if TYPE_CHECKING:
-    from products.conversations.backend.services.signing_secrets import SigningSecretRetirement
 
 if EE_AVAILABLE:
     from ee.billing.grants import BillingEntitlement, effective_billing_grants
@@ -100,13 +98,17 @@ def _enforce_caller_may_grant_business_knowledge_read(request: Request, team: Te
         )
 
 
-def _mirrors_legacy_team_token(key: ProjectSecretAPIKey) -> bool:
-    team = key.team
-    tokens = (team.secret_api_token, team.secret_api_token_backup)
-    return any(token and key.secure_value == hash_key_value(token) for token in tokens)
+ID_JAG_CANNOT_ISSUE_KEYS = (
+    "ID-JAG tokens can't create or roll project secret API keys, because a key outlives the token. "
+    "Sign in to PostHog with OAuth to manage keys."
+)
 
 
 def _enforce_caller_may_grant_scopes(request: Request, view: "ProjectSecretAPIKeyViewSet", scopes: list[str]) -> None:
+    # A key has no expiry and no owner, so it keeps working after the identity provider revokes the agent or
+    # deprovisions the person. Every route that creates, rolls or widens a key calls this function.
+    if is_id_jag_origin_request(request):
+        raise PermissionDenied(ID_JAG_CANNOT_ISSUE_KEYS)
     _enforce_caller_holds_scopes(request, scopes)
     _enforce_caller_may_grant_billing_read(request, view.team.organization, scopes)
     _enforce_caller_may_grant_business_knowledge_read(request, view.team, scopes)
@@ -223,23 +225,6 @@ class ProjectSecretAPIKeySerializer(serializers.ModelSerializer):
         existing = set(self.instance.scopes or []) if self.instance is not None else set()
         added = [scope for scope in scopes if scope not in existing]
         _enforce_caller_may_grant_scopes(self.context["request"], self.context["view"], added)
-        # Every project member can read the legacy secret token, so the check on the person who grants
-        # the scope does not limit who ends up holding this key.
-        restricted_legacy_scopes = set(added) & {
-            "business_knowledge:read",
-            "person:write",
-            "dataset:read",
-            "dataset:write",
-            "evaluation:read",
-            "evaluation:write",
-            "llm_analytics:read",
-            "llm_analytics:write",
-        }
-        if restricted_legacy_scopes and self.instance is not None and _mirrors_legacy_team_token(self.instance):
-            raise serializers.ValidationError(
-                "This key is the project's legacy secret token, which every project member can read. "
-                f"Create a new key for these scopes: {', '.join(sorted(restricted_legacy_scopes))}."
-            )
         if "llm_gateway:read" in added:
             _enforce_gateway_bans(self.context["request"], self.context["view"].team)
         return scopes
@@ -292,60 +277,51 @@ class ProjectSecretAPIKeySerializer(serializers.ModelSerializer):
 
 
 def roll_project_secret_api_key_and_notify(project_secret_api_key: ProjectSecretAPIKey, more_info: str) -> None:
-    """Single entry point for exposure-driven rolls (GitHub secret scanning, Django admin).
+    """Single entry point for exposure-driven rolls: GitHub secret scanning, the public
+    leaked-key report, and the Django admin console.
 
     The key is rolled even when no admin can be emailed: invalidating the leaked value
-    takes priority over notification delivery.
+    takes priority over notification delivery. A value that also serves as the team's
+    conversations widget signing secret gets that secret replaced too, and the old hash
+    is recorded in RevokedTeamSecretToken, so this is only for exposures, not for a
+    routine roll.
     """
-    old_mask_value = project_secret_api_key.mask_value
-    serializer = ProjectSecretAPIKeySerializer(instance=project_secret_api_key)
-    serializer.roll(project_secret_api_key)
-    send_project_secret_api_key_exposed(
-        project_secret_api_key.team_id, project_secret_api_key.id, old_mask_value, more_info
+    # Lazy: conversations imports posthog.api modules at load time.
+    from products.conversations.backend.services.signing_secrets import (
+        SigningSecretRetirement,
+        retire_leaked_signing_secret,
     )
 
-
-def retire_leaked_team_secret_token(team_id: int, token: str) -> "SigningSecretRetirement":
-    """Record a leaked legacy token's hash and replace a widget signing secret still
-    carrying it. The hash keeps the pre-drop rerun of the #63111 backfill from minting a
-    fresh mirror row for the value. Returns what changed on the signing secret row."""
-    # Lazy: conversations imports posthog.api modules at load time.
-    from products.conversations.backend.services.signing_secrets import retire_leaked_signing_secret
-
-    # One transaction: the revoked hash and the signing secret change commit together.
+    old_mask_value = project_secret_api_key.mask_value or ""
+    old_secure_value = project_secret_api_key.secure_value
+    retirement = SigningSecretRetirement(replaced=False, grace_window_ended=False)
+    # One transaction: once the roll commits, the old hash is gone from the PSAK, so a
+    # retried report could never retire a signing secret still carrying the leaked value.
     with transaction.atomic():
-        RevokedTeamSecretToken.objects.for_team(team_id).get_or_create(
-            team_id=team_id, secure_value=hash_key_value(token)
-        )
-        return retire_leaked_signing_secret(team_id, token)
-
-
-def revoke_exposed_project_secret_api_key(project_secret_api_key: ProjectSecretAPIKey, more_info: str) -> bool:
-    """Revoke an exposed key the right way for what it actually is, and return whether it
-    was a mirrored legacy team token.
-
-    A backfilled PSAK (#63111) mirrors the team's legacy secret token: deleting the row
-    is the revocation (rolling would leave a new live key the team never asked for).
-    Any other key gets the ordinary roll-and-notify.
-    """
-    team = project_secret_api_key.team
-    for token in (team.secret_api_token, team.secret_api_token_backup):
-        if token and project_secret_api_key.secure_value == hash_key_value(token):
-            with transaction.atomic():
-                project_secret_api_key.delete()
-                # In the same transaction: once the row is gone a retried report finds no
-                # PSAK and would never retire a signing secret still mirroring the value.
-                retirement = retire_leaked_team_secret_token(team.id, token)
-            send_feature_flags_secure_api_key_exposed(
-                team.id,
-                mask_key_value(token),
-                more_info,
-                signing_secret_replaced=retirement.replaced,
-                grace_window_ended=retirement.grace_window_ended,
-            )
-            return True
-    roll_project_secret_api_key_and_notify(project_secret_api_key, more_info)
-    return False
+        serializer = ProjectSecretAPIKeySerializer(instance=project_secret_api_key)
+        serializer.roll(project_secret_api_key)
+        if old_secure_value is not None:
+            team_id = project_secret_api_key.team_id
+            # The leaked value must stop verifying widget identity too: migration 0056 copied
+            # legacy team tokens into SigningSecret, so a never-rotated team still holds it there.
+            retirement = retire_leaked_signing_secret(team_id, old_secure_value, old_mask_value)
+            # Recorded so a rerun of the #63111 backfill cannot re-mint a mirror row for a
+            # plaintext column value whose rolled PSAK no longer carries its hash. Only the
+            # backfill creates keys without a creator, so created_by marks the migrated
+            # mirrors; an ordinary PSAK's hash never matches a column value, and recording
+            # it would fill the table with rows the backfill rerun can never match.
+            if project_secret_api_key.created_by_id is None:
+                RevokedTeamSecretToken.objects.for_team(team_id).get_or_create(
+                    team_id=team_id, secure_value=old_secure_value
+                )
+    send_project_secret_api_key_exposed(
+        project_secret_api_key.team_id,
+        project_secret_api_key.id,
+        old_mask_value,
+        more_info,
+        signing_secret_replaced=retirement.replaced,
+        grace_window_ended=retirement.grace_window_ended,
+    )
 
 
 @extend_schema(extensions={"x-product": "core"})

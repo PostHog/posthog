@@ -1,9 +1,11 @@
+import { fileSystemBaseType, isAnalyticsType } from 'scenes/analytics/analyticsUtils'
+
 import { iconForType } from '~/layout/panel-layout/ProjectTree/defaultTree'
 import { pinKey } from '~/layout/today/sidebar/sidebarPinsLogic'
 import { TodayRecordType, todayRecordType } from '~/layout/today/todayRecordTypes'
 import { FileSystemEntry } from '~/queries/schema/schema-general'
 
-import { railEntryMatchesPane, railPreviewItem } from '../rail/todayRailPreviewItems'
+import { localRecentEntry, railEntryMatchesPane, railPreviewItem } from '../rail/todayRailPreviewItems'
 
 export const HOME_LIST_PAGE_SIZE = 5
 
@@ -41,4 +43,37 @@ export function homeObjectRows(entries: FileSystemEntry[]): HomeObjectRow[] {
         }
     }
     return [...rows.values()]
+}
+
+/** Home pins only what a person reads or watches. Every other pin shows in its own pane and in the Pinned pane. */
+export function homePinnedRows(shortcuts: FileSystemEntry[]): HomeObjectRow[] {
+    return homeObjectRows(shortcuts).filter((row) => isAnalyticsType(fileSystemBaseType(row.type)))
+}
+
+function viewedAt(entry: Pick<FileSystemEntry, 'last_viewed_at'>): number {
+    return Date.parse(entry.last_viewed_at ?? '') || 0
+}
+
+/**
+ * The server's recents with the Automate recents it keeps no views for, newest first. Workflows, broadcasts,
+ * subscriptions and scouts have no file system rows, so only the browser knows they were opened. The server lists
+ * destinations itself.
+ */
+export function homeRecentEntries(
+    serverEntries: FileSystemEntry[],
+    serverHasMore: boolean,
+    automateRecents: { type: string; name: string; href: string; viewedAt?: number }[]
+): FileSystemEntry[] {
+    // The server sends its newest views only. A recent older than all of them can be behind views it did not send.
+    const oldestServerView = serverHasMore ? Math.min(...serverEntries.map(viewedAt)) : 0
+    const localEntries = automateRecents
+        .filter((recent) => recent.type !== 'hog_function/destination')
+        .map(
+            (recent): FileSystemEntry => ({
+                ...localRecentEntry(recent),
+                last_viewed_at: recent.viewedAt ? new Date(recent.viewedAt).toISOString() : null,
+            })
+        )
+        .filter((entry) => viewedAt(entry) >= oldestServerView)
+    return [...serverEntries, ...localEntries].sort((a, b) => viewedAt(b) - viewedAt(a))
 }

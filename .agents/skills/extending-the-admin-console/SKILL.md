@@ -1,6 +1,6 @@
 ---
 name: extending-the-admin-console
-description: Add or change what staff see and do in PostHog Admin, the staff console at /admin/console/. Use when adding a panel to a team page, a staff action (an operation), or a cross-team report (a tool) in a `console.py`, when moving a button, view or page out of Django admin into the console, or when asked to "add an admin action", "add a staff tool", "show X to support in admin", or to touch `posthog/admin/console/` or `posthog/templates/admin_console/`. Covers choosing panel vs tool vs Django admin, the data-only contract, copy, danger operations, replacing the old Django admin entry point, and the checks before calling it done.
+description: Add or change what staff see and do in PostHog Admin, the staff console at /admin/console/. Use when adding a panel to a project page, a staff action (an operation), or a cross-project report (a tool) in a `console.py`, when moving a button, view or page out of Django admin into the console, or when asked to "add an admin action", "add a staff tool", "show X to support in admin", or to touch `posthog/admin/console/` or `posthog/templates/admin_console/`. Covers choosing panel vs tool vs Django admin, the data-only contract, copy, danger operations, replacing the old Django admin entry point, and the checks before calling it done.
 ---
 
 # Extending the admin console
@@ -17,8 +17,8 @@ Read [`posthog/admin/console/AGENTS.md`](../../../posthog/admin/console/AGENTS.m
   It calls `self.log_change(request, obj, ...)` for each row, because an action leaves no admin history.
   Any other action is a console operation: classify it with section 4.
   Before you move an action for a reason or a gate, make its field read-only in Django admin too, or the move protects nothing.
-- **Facts and actions about one team or one organization** go in a panel on that record's page. One panel per product concern, owned by the team that owns the data.
-- **A report across many teams, or an action that is not about one record** (a backfill, a re-save across teams, an incident replay) is a tool. An action on one team from a tool row links to that team's page instead of becoming a tool operation.
+- **Facts and actions about one project or one organization** go in a panel on that record's page. One panel per product concern, owned by the team that owns the data.
+- **A report across many projects, or an action that is not about one record** (a backfill, a re-save across projects, an incident replay) is a tool. An action on one project from a tool row links to that project's page instead of becoming a tool operation.
 - **A staff page your product already has in the app** (a DRF staff endpoint and scene) is legacy. Do not extend it and do not bridge to it. Ask the user whether to move it into the console as its own change.
 - **Anything else** (a new record type such as a user or project page, a new block kind, a new tool group, a template change) is a shell change. Stop and ask the user: those need a review by the console owners (team-devex), not a product team alone.
 
@@ -27,7 +27,7 @@ Read [`posthog/admin/console/AGENTS.md`](../../../posthog/admin/console/AGENTS.m
 - Return `Fact`, `Operation` and tool blocks only. The contract rejects markup, unknown blocks and bad keys at import or render time, so fix the contribution, not the check.
 - Keep the logic out of `console.py`. Facts and handlers call your product's facade or a service function, even when the product is not isolated yet. `console.py` is an adapter, like a view: no ORM queries, no `.delay()` calls, no cache clients. A small dataclass the facade returns goes where [products/architecture.md](../../../products/architecture.md) puts facade contracts.
 - Show at most `MAX_FACTS_PER_PANEL` facts. Pick the ones that answer the questions staff ask in a ticket. History and long lists belong in a tool.
-- Do not repeat facts another panel shows (team ID, organization, API token are in Overview).
+- Do not repeat facts another panel shows (project ID, organization, API token are in Overview).
 
 ## 3. Copy
 
@@ -36,7 +36,7 @@ Invoke `/writing-user-facing-copy`. In the console that means:
 - Sentence case for titles, labels and buttons. Keep proper nouns and acronyms as they are (API, AI, ClickHouse).
 - An operation label starts with a verb and names the effect: "Suspend email sending", not "Email" or "Submit".
 - Use the words staff see in the app, not field names. "Revoked" beats `llm_gateway_revoked_at`.
-- An `Operation.description` says what happens to the customer, for example "The team gets an email".
+- An `Operation.description` says what happens to the customer, for example "The customer gets an email".
 
 ## 4. Classify every operation
 
@@ -61,5 +61,5 @@ Invoke `/writing-user-facing-copy`. In the console that means:
 
 - Test your operations in `products/<product>/backend/tests/test_console.py`: a parameterized case for each new operation's success and refusal. The shell tests in `posthog/admin/test_admin_console.py` already check from the registry that every panel renders and every moved URL reaches a registered panel or tool, so do not add cases there. A move with a `resolver` needs a product test that its lookup lands on the right record.
 - Run `pnpm --filter=@posthog/frontend build:admin-console` when you add an owner crest. Commit the output.
-- Open the record page (`/admin/console/teams/<id>/` or `/admin/console/organizations/<uuid>/`) on the local stack (log in as `test@posthog.com`) and look at the page at a narrow and a wide window. A panel that reads wrong in the browser is not done, whatever the tests say.
+- Open the record page (`/admin/console/projects/<id>/` or `/admin/console/organizations/<uuid>/`) on the local stack (log in as `test@posthog.com`) and look at the page at a narrow and a wide window. A panel that reads wrong in the browser is not done, whatever the tests say.
 - Put a screenshot of the panel in the PR description.

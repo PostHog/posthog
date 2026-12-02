@@ -4,7 +4,8 @@ Read this before changing a workflow listed in `.github/workflows/actions.lock`,
 
 The lockfile's `workflows` section lists the onboarded workflows.
 Onboard another workflow in its own change.
-Action bumps are manual, and Renovate does not bump actions.
+Renovate bumps actions in a weekly PR and regenerates the lockfile in the same PR.
+The `ghActionsLock` constraint in `.github/renovate.json5` must name the same `gh-actions-lock` version as `ci-lint-workflows.yml`.
 
 ## Update and verify
 
@@ -20,11 +21,18 @@ gh actions-lock --verify .github/workflows/<workflow>.yml
 
 Commit the workflow and the generated lockfile together.
 
-Keep the rule-specific `nosemgrep` annotation on each locked tag reference.
+Add or keep the rule-specific `nosemgrep` annotation above each locked tag or branch-name reference.
 Semgrep's mutable-action-tag rule does not read `actions.lock`.
+A full-commit reference needs no annotation.
+
+At the pinned `gh-actions-lock` version (`v0.4.0`), regenerating a workflow rewrites a full-commit reference to the branch name when the commit is the tip of a branch in the action's repository, as observed with and without a trailing comment, and keeps a commit behind that tip.
+The tool keys the lock entry by that branch name and records the exact commit, and `--verify` passes.
+When the runner accepts the pin, it uses the recorded commit, and a push to that branch does not change the lock entry.
+Once that branch has a later commit, change the workflow's reference back to the recorded 40-character commit, regenerate and verify the workflow, read the workflow's `uses:` lines, and drop the `nosemgrep` annotation only from a reference the tool left as a commit.
 
 Review the generated diff:
 
+- Read the workflow's `uses:` lines as well as the lockfile diff, so you catch any ref rewrite by `gh actions-lock` and add the needed `nosemgrep` annotation.
 - Confirm that changed commits match the intended dependency update, and investigate changed repository or owner IDs.
 - Confirm that the run onboarded no other workflow and rewrote no shared action.
 

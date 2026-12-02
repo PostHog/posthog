@@ -185,6 +185,30 @@ class TestFanOut:
             {"service_integration_id": "i1", "project_name": "p1", "service_name": "graf1"},
         ]
 
+    def test_service_backups_skips_service_whose_backups_return_404(self) -> None:
+        result = _driver().run(
+            "service_backups",
+            route(
+                {
+                    "/project": [ScriptedResponse(json={"projects": [{"project_name": "p1"}]})],
+                    "/project/p1/service": [
+                        ScriptedResponse(json={"services": [{"service_name": "gone"}, {"service_name": "pg1"}]})
+                    ],
+                    "/project/p1/service/gone/backups": [
+                        ScriptedResponse(status=404, json={"message": "Service not found"})
+                    ],
+                    "/project/p1/service/pg1/backups": [
+                        ScriptedResponse(json={"backups": [{"backup_name": "backup-0001", "data_size": 1024}]})
+                    ],
+                }
+            ),
+        )
+
+        assert result.raised is None
+        assert result.rows == [
+            {"backup_name": "backup-0001", "data_size": 1024, "project_name": "p1", "service_name": "pg1"}
+        ]
+
     def test_service_plans_flattens_plans_across_service_types(self) -> None:
         # The response is keyed by service type; each plan must become its own row.
         result = _driver().run(

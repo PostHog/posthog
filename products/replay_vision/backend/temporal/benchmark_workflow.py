@@ -29,6 +29,7 @@ with wf.unsafe.imports_passed_through():
     )
 
     from products.replay_vision.backend.benchmark.layout import BenchmarkCase
+    from products.replay_vision.backend.core.constants import BUILD_BENCHMARK_WORKFLOW_NAME
     from products.replay_vision.backend.temporal.activities.benchmark import (
         load_benchmark_cases_activity,
         prepare_benchmark_case_activity,
@@ -50,7 +51,6 @@ with wf.unsafe.imports_passed_through():
         SnapshotBenchmarkOutput,
         WriteBenchmarkManifestInputs,
     )
-    from products.replay_vision.backend.temporal.constants import BUILD_BENCHMARK_WORKFLOW_NAME
 
 # Cases per run before continue-as-new. Each case adds about a dozen history events.
 CASES_PER_RUN = 200

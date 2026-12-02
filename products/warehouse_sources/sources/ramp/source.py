@@ -80,7 +80,7 @@ class RampSource(ResumableSource[RampSourceConfig, RampResumeConfig]):
 
 A Ramp admin can create a developer app under Settings > Developer API. Grant it the `transactions:read`, `reimbursements:read`, `users:read`, `cards:read`, and `departments:read` scopes (scopes are fixed at app creation) and enable client credentials, then enter the app's client ID and secret here.
 
-To also sync billing statements, vendors, merchants, bills, general ledger accounts, locations, business entities, transfers, or statements, grant `billing_statements:read`, `vendors:read`, `merchants:read`, `bills:read`, `accounting:read`, `locations:read`, `entities:read`, `transfers:read`, or `statements:read` as well.""",
+To also sync billing statements, vendors, merchants, bills, general ledger accounts and custom accounting fields, locations, business entities, transfers, statements, cashbacks, receipts, item receipts, or spend programs, grant `billing_statements:read`, `vendors:read`, `merchants:read`, `bills:read`, `accounting:read`, `locations:read`, `entities:read`, `transfers:read`, `statements:read`, `cashbacks:read`, `receipts:read`, `item_receipts:read`, or `spend_programs:read` as well.""",
             iconPath="/static/services/ramp.png",
             docsUrl="https://posthog.com/docs/cdp/sources/ramp",
             releaseStatus=ReleaseStatus.GA,

@@ -6,7 +6,7 @@ its module source and the SQL its operations would run. A snapshot is used only 
 migration it recorded has the same fingerprint in the checkout; `migrate_clickhouse` then applies
 the checkout's extra migrations on top. Anything else is a miss and migrates from scratch.
 
-The snapshot is a ClickHouse BACKUP of the test database, which keeps dictionary credentials,
+The snapshot is a ClickHouse BACKUP of one database (`--database`, default the test database), which keeps dictionary credentials,
 dependency order and seed rows, plus the SQL user-defined functions, which live outside it.
 `save` only writes the snapshot directory after restoring it and finding the schema identical to the one
 the full migrate built.
@@ -49,6 +49,7 @@ SHARED_INPUTS = (
     "docker/clickhouse/user_defined_function.xml",
     "uv.lock",
 )
+# Set from --database. The test database is the default; a job that does not set TEST=1 uses `default`.
 DATABASE = "posthog_test"
 BACKUP_DISK = "ci_schema_cache"  # .github/clickhouse-schema-cache/backup-disk.xml
 BACKUP_DIR = "/var/lib/clickhouse/ci_schema_cache"
@@ -73,6 +74,121 @@ SNAPSHOT_QUERIES = (
     "SELECT 'dictionary', database, name, status FROM system.dictionaries ORDER BY ALL",
     "SELECT 'function', name, create_query FROM system.functions WHERE origin = 'SQLUserDefined' ORDER BY ALL",
 )
+
+
+# RESTORE re-parses the backed-up DDL and drops the redundant outer parentheses of a column
+# expression, such as `version UInt64 MATERIALIZED (a + b)`, while the migrated table keeps them.
+# formatQuery keeps them too, so the snapshot strips exactly one pair that wraps a whole expression.
+# Anything else in the DDL still has to match.
+EXPRESSION_KEYWORD = re.compile(r"\b(?:MATERIALIZED|DEFAULT|ALIAS|EPHEMERAL) (?=\()")
+EXPRESSION_END = (",", ")", " CODEC(", " COMMENT ", " TTL ")
+
+
+def _walk(text: str, start: int = 0):
+    """Yield (index, char, quoted) for text[start:]. Quoted covers string literals, identifiers and comments.
+
+    A backslash escapes the next character only inside quotes.
+    """
+    quote = ""
+    index = start
+    while index < len(text):
+        char = text[index]
+        if quote:
+            yield index, char, True
+            if char == "\\" and index + 1 < len(text):
+                index += 1
+                yield index, text[index], True
+            elif char == quote:
+                quote = ""
+        elif text.startswith(("--", "/*"), index):
+            end = text.find("\n" if text[index] == "-" else "*/", index)
+            end = len(text) if end == -1 else end + (0 if text[index] == "-" else 2)
+            for position in range(index, end):
+                yield position, text[position], True
+            index = end - 1
+        else:
+            if char in "'`\"":
+                quote = char
+            yield index, char, bool(quote)
+        index += 1
+
+
+def _closing_paren(text: str, start: int) -> int:
+    """Index of the parenthesis closing text[start], or -1."""
+    depth = 0
+    for index, char, quoted in _walk(text, start):
+        if quoted:
+            continue
+        if char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+            if depth == 0:
+                return index
+    return -1
+
+
+def _has_top_level_comma(text: str) -> bool:
+    depth = 0
+    for _, char, quoted in _walk(text):
+        if quoted:
+            continue
+        if char in "([":
+            depth += 1
+        elif char in ")]":
+            depth -= 1
+        elif char == "," and depth == 0:
+            return True
+    return False
+
+
+def strip_enclosing_parens(expression: str) -> str:
+    """Drop one pair of parentheses that wraps the whole expression, unless it makes a tuple."""
+    if expression.startswith("(") and _closing_paren(expression, 0) == len(expression) - 1:
+        inner = expression[1:-1]
+        if not _has_top_level_comma(inner):
+            return inner
+    return expression
+
+
+def normalize_ddl(ddl: str) -> str:
+    """strip_enclosing_parens for every column expression inside a CREATE statement."""
+    result, position = [], 0
+    quoted = {index for index, _, inside in _walk(ddl) if inside}
+    for match in EXPRESSION_KEYWORD.finditer(ddl):
+        start = match.end()
+        if start < position or match.start() in quoted:
+            continue
+        end = _closing_paren(ddl, start)
+        if end == -1 or not ddl.startswith(EXPRESSION_END, end + 1):
+            continue
+        result.append(ddl[position:start] + strip_enclosing_parens(ddl[start : end + 1]))
+        position = end + 1
+    return "".join(result) + ddl[position:]
+
+
+TSV_ESCAPES = {"\\": "\\", "t": "\t", "n": "\n", "r": "\r", "'": "'", "0": "\0", "b": "\b", "f": "\f"}
+TSV_UNESCAPED = {value: f"\\{key}" for key, value in TSV_ESCAPES.items()}
+
+
+def _tsv_unescape(field: str) -> str:
+    return re.sub(r"\\(.)", lambda m: TSV_ESCAPES.get(m.group(1), m.group(0)), field)
+
+
+def _tsv_escape(field: str) -> str:
+    return "".join(TSV_UNESCAPED.get(char, char) for char in field)
+
+
+def normalize_snapshot(text: str) -> str:
+    lines = []
+    for line in text.splitlines(keepends=True):
+        row = line.rstrip("\n").split("\t")
+        if row[0] == "table" and len(row) > 4:
+            row[4] = _tsv_escape(normalize_ddl(_tsv_unescape(row[4])))
+        elif row[0] == "column" and len(row) > 7:
+            row[7] = _tsv_escape(strip_enclosing_parens(_tsv_unescape(row[7])))
+        lines.append("\t".join(row) + ("\n" if line.endswith("\n") else ""))
+    return "".join(lines)
 
 
 class SnapshotError(Exception):
@@ -162,7 +278,8 @@ def _copy(source: str, destination: str) -> None:
 
 
 def _query(sql: str) -> str:
-    return _container("clickhouse-client", "--query", sql).decode()
+    # Connect to `system`: the snapshot database can be `default`, which `reset` drops.
+    return _container("clickhouse-client", "--database", "system", "--query", sql).decode()
 
 
 def snapshot() -> str:
@@ -170,27 +287,37 @@ def snapshot() -> str:
         _query("SYSTEM RELOAD DICTIONARIES")
     except SnapshotError:
         pass  # A dictionary that fails to load shows as FAILED below.
-    return "".join(_query(f"{sql} FORMAT TSV") for sql in SNAPSHOT_QUERIES)
+    return normalize_snapshot("".join(_query(f"{sql} FORMAT TSV") for sql in SNAPSHOT_QUERIES))
 
 
 def _sql_functions() -> list[str]:
     return _query("SELECT name FROM system.functions WHERE origin = 'SQLUserDefined' FORMAT TSV").split()
 
 
-def reset() -> None:
+def _drop() -> None:
     _query(f"DROP DATABASE IF EXISTS {DATABASE} SYNC")
     for name in _sql_functions():
         _query(f"DROP FUNCTION IF EXISTS `{name}`")
 
 
+def reset() -> None:
+    _drop()
+    if DATABASE == "default":
+        # Clients and migrate_clickhouse connect to `default` before they create anything.
+        _query(f"CREATE DATABASE IF NOT EXISTS {DATABASE}")
+
+
 def _restore(directory: Path) -> None:
     _container("sh", "-c", f"rm -rf {BACKUP_DIR}/{BACKUP_NAME} && mkdir -p {BACKUP_DIR}", user="root")
+    if DATABASE == "default":
+        # RESTORE creates the database, so the empty `default` that reset recreated has to go first.
+        _drop()
     _copy(str(directory / BACKUP_NAME), f"{SERVICE}:{BACKUP_DIR}/{BACKUP_NAME}")
     _container("chown", "-R", "clickhouse:clickhouse", BACKUP_DIR, user="root")
     # Tables can call SQL functions, so the functions go first.
     functions = (directory / "functions.sql").read_text()
     if functions.strip():
-        _container("clickhouse-client", "--multiquery", stdin=functions.encode())
+        _container("clickhouse-client", "--database", "system", "--multiquery", stdin=functions.encode())
     _query(f"RESTORE DATABASE {DATABASE} FROM Disk('{BACKUP_DISK}', '{BACKUP_NAME}')")
     # Restored dictionaries load lazily, and SYSTEM RELOAD DICTIONARIES skips those never loaded.
     # Load the ones the migrations loaded, so a broken one fails here rather than in a test.
@@ -290,7 +417,9 @@ def _rebuild() -> None:
 
 
 def main() -> None:
+    global DATABASE
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument("--database", default=DATABASE, help="The database to snapshot")
     commands = parser.add_subparsers(dest="command", required=True)
     fp = commands.add_parser("fingerprint", help="Write the checkout's fingerprint and print its digest")
     fp.add_argument("--epoch", required=True)
@@ -310,6 +439,7 @@ def main() -> None:
     sv.add_argument("--out", type=Path, required=True)
     commands.add_parser("reset", help="Drop the test database and SQL functions")
     args = parser.parse_args()
+    DATABASE = args.database
 
     if args.command == "fingerprint":
         payload = json.dumps(fingerprint(Path.cwd(), args.epoch, args.image), indent=1, sort_keys=True)

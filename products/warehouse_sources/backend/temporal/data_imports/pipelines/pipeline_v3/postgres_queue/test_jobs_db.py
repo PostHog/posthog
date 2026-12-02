@@ -724,6 +724,9 @@ class TestVerifyGroupLeaseSync:
             (300, OWNER_B, False),  # live lease held by someone else
             (None, OWNER_A, False),  # no lease row at all
         ],
+        # The owners are uuid4 values, so the default ids change per process and the
+        # quarantine rerun, which matches failures by node id, could not find them.
+        ids=["live_lease_right_owner", "expired_lease", "other_owner", "no_lease"],
     )
     async def test_matches_lease_state(self, conn, _db_url, lease_expires_in, checked_owner, expected):
         if lease_expires_in is not None:
@@ -2082,18 +2085,29 @@ class TestStateDualWrite:
         assert (await _batch_state(conn, live))[0] == "executing"
         assert (await _batch_state(conn, stalled))[0] == "failed"
 
+    @pytest.mark.parametrize(
+        "exclude_sync_types,expected_states",
+        [
+            (None, ("failed", "failed")),
+            # The job finalizer leaves a failed job's incremental batches for the loader to drain.
+            (["incremental"], ("pending", "failed")),
+        ],
+    )
     @pytest.mark.asyncio
-    async def test_fail_batches_for_job_fails_columns_across_runs(self, conn, sync_conn):
+    async def test_fail_batches_for_job_fails_columns_across_runs(
+        self, conn, sync_conn, exclude_sync_types, expected_states
+    ):
         # The takeover path writes through this site; drift here leaves stale
         # claimable columns exactly when a job was force-failed.
-        first = await _insert_batch(conn, batch_index=0, run_uuid="run-tk1", job_id="job-tk")
-        second = await _insert_batch(conn, batch_index=1, run_uuid="run-tk2", job_id="job-tk")
+        first = await _insert_batch(conn, batch_index=0, run_uuid="run-tk1", job_id="job-tk", sync_type="incremental")
+        second = await _insert_batch(conn, batch_index=1, run_uuid="run-tk2", job_id="job-tk", sync_type="full_refresh")
 
-        failed = BatchQueue.fail_batches_for_job_sync(sync_conn, job_id="job-tk", reason="takeover")
+        failed = BatchQueue.fail_batches_for_job_sync(
+            sync_conn, job_id="job-tk", reason="takeover", exclude_sync_types=exclude_sync_types
+        )
 
-        assert failed == 2
-        assert (await _batch_state(conn, first))[0] == "failed"
-        assert (await _batch_state(conn, second))[0] == "failed"
+        assert failed == expected_states.count("failed")
+        assert ((await _batch_state(conn, first))[0], (await _batch_state(conn, second))[0]) == expected_states
 
 
 @pytest.mark.django_db(transaction=True)

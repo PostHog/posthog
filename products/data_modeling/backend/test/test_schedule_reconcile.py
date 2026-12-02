@@ -29,7 +29,7 @@ from products.data_modeling.backend.logic.node_frequency import (
     set_declared_pin,
     set_declared_target,
 )
-from products.data_modeling.backend.logic.saved_query_dag_sync import promote_dag_view_nodes_to_matview
+from products.data_modeling.backend.logic.saved_query_dag_sync import promote_view_nodes_to_matview
 from products.data_modeling.backend.logic.schedule_reconcile import (
     DagScheduleTeardown,
     TeamScheduleTeardownError,
@@ -37,7 +37,6 @@ from products.data_modeling.backend.logic.schedule_reconcile import (
     apply_saved_query_frequency_target,
     bootstrap_dag_to_tiers,
     clamp_dag_targets_to_plan_floor,
-    convert_dag_to_tiers,
     delete_dag_schedules,
     delete_team_data_modeling_schedules,
     maybe_reconcile_dag,
@@ -50,7 +49,6 @@ from products.data_modeling.backend.models.edge import Edge
 from products.data_modeling.backend.models.node import Node, NodeType
 from products.data_modeling.backend.schedule import DATA_MODELING_EXECUTE_DAG_WORKFLOW
 from products.data_modeling.backend.test.helpers import (
-    no_existing_schedules,
     saved_query_node as _saved_query_node,
     table_node as _table_node,
     temporal_listing,
@@ -785,7 +783,7 @@ class TestMaybeReconcileDag(BaseTest):
 
 
 @pytest.mark.django_db
-class TestPromoteDagViewNodesToMatview(BaseTest):
+class TestPromoteViewNodesToMatview(BaseTest):
     def _backed(
         self, dag: DAG, name: str, node_type: str, *, with_table: bool = True, origin: str | None = None
     ) -> Node:
@@ -800,6 +798,13 @@ class TestPromoteDagViewNodesToMatview(BaseTest):
         saved_query.save()
         return node
 
+    def _promote(self, *nodes: Node) -> int:
+        promoted = 0
+        for node in nodes:
+            assert node.saved_query is not None
+            promoted += promote_view_nodes_to_matview(node.saved_query)
+        return promoted
+
     def test_retypes_only_the_view_nodes_that_materialize(self) -> None:
         dag = DAG.get_or_create_default(self.team)
         stranded = self._backed(dag, "stranded", NodeType.VIEW)
@@ -809,7 +814,7 @@ class TestPromoteDagViewNodesToMatview(BaseTest):
         # node that used to stay a view forever, so it could never get its table back.
         lost_its_table = self._backed(dag, "lost_its_table", NodeType.VIEW, with_table=False)
 
-        assert promote_dag_view_nodes_to_matview(dag) == 2
+        assert self._promote(stranded, endpoint, ephemeral, lost_its_table) == 2
 
         for node in (stranded, endpoint, ephemeral, lost_its_table):
             node.refresh_from_db()
@@ -834,26 +839,12 @@ class TestPromoteDagViewNodesToMatview(BaseTest):
             dag, "managed_has_run", NodeType.VIEW, origin=DataWarehouseSavedQuery.Origin.MANAGED_VIEWSET
         )
 
-        assert promote_dag_view_nodes_to_matview(dag) == 1
+        assert self._promote(never_ran, has_run) == 1
 
         never_ran.refresh_from_db()
         has_run.refresh_from_db()
         assert never_ran.type == NodeType.VIEW
         assert has_run.type == NodeType.MAT_VIEW
-
-    def test_conversion_to_tiers_repairs_stranded_nodes(self):
-        dag = DAG.get_or_create_default(self.team)
-        stranded = self._backed(dag, "stranded", NodeType.VIEW)
-        set_declared_target(stranded, M15)
-
-        with (
-            mock.patch(f"{RECONCILE}.async_connect", return_value=no_existing_schedules()),
-            mock.patch(f"{RECONCILE}.a_create_schedule"),
-        ):
-            convert_dag_to_tiers(dag)
-
-        stranded.refresh_from_db()
-        assert stranded.type == NodeType.MAT_VIEW
 
 
 class TestDeleteDagSchedules(SimpleTestCase):

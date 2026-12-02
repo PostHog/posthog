@@ -143,11 +143,21 @@ class EgressActivities:
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "outcome",
-    ["completed", "cancelled", "renewal_failed", "publication_failed", "publication_conflict", "authority_lost"],
+    [
+        "completed",
+        "slow_publication",
+        "worker_lost",
+        "cancelled",
+        "renewal_failed",
+        "publication_failed",
+        "publication_conflict",
+        "authority_lost",
+    ],
 )
 async def test_delayed_git_publication_keeps_lease_live_and_obeys_termination(outcome: str) -> None:
     activities = EgressActivities("completed", cleanup_fails=False)
     publishing = asyncio.Event()
+    release_publication = asyncio.Event()
     lease_expires_at = 0.0
     first_lease_expires_at = 0.0
     published = False
@@ -182,9 +192,18 @@ async def test_delayed_git_publication_keeps_lease_live_and_obeys_termination(ou
             raise ApplicationError(
                 "Git credential mint unavailable", type="GitGrantUnavailable", next_retry_delay=timedelta(seconds=35)
             )
-        if activity.info().attempt == 1:
+        if outcome == "slow_publication":
+            async with Heartbeater(factor=5):
+                await release_publication.wait()
+        elif outcome == "worker_lost":
+            if activity.info().attempt == 1:
+                await activities.closed.wait()
+        elif activity.info().attempt == 1:
             raise ApplicationError("GitHub temporarily unavailable", next_retry_delay=timedelta(seconds=35))
-        assert first_lease_expires_at < (await environment.get_current_time()).timestamp() < lease_expires_at
+        now = (await environment.get_current_time()).timestamp()
+        assert now < lease_expires_at
+        if outcome != "worker_lost":
+            assert first_lease_expires_at < now
         published = True
 
     queue = f"agent-egress-publication-test-{uuid4()}"
@@ -209,13 +228,29 @@ async def test_delayed_git_publication_keeps_lease_live_and_obeys_termination(ou
             )
             await asyncio.wait_for(publishing.wait(), timeout=15)
             assert not activities.probing.is_set()
-            if outcome in ("completed", "publication_failed", "publication_conflict"):
+            if outcome == "slow_publication":
+                for _ in range(10):
+                    await environment.sleep(7)
+                release_publication.set()
+            if outcome in (
+                "completed",
+                "slow_publication",
+                "worker_lost",
+                "publication_failed",
+                "publication_conflict",
+            ):
                 assert await asyncio.wait_for(handle.result(), timeout=15) == {204: 3}
                 assert activities.renewal_attempts >= 3
-                assert published is (outcome == "completed")
+                assert published is (outcome in ("completed", "slow_publication", "worker_lost"))
                 assert (
                     publication_attempts
-                    == {"completed": 2, "publication_failed": 3, "publication_conflict": 1}[outcome]
+                    == {
+                        "completed": 2,
+                        "slow_publication": 1,
+                        "worker_lost": 2,
+                        "publication_failed": 3,
+                        "publication_conflict": 1,
+                    }[outcome]
                 )
             else:
                 if outcome == "cancelled":

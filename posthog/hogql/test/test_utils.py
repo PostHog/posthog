@@ -1,5 +1,7 @@
 import time
+from datetime import UTC, datetime
 
+import time_machine
 from posthog.test.base import BaseTest
 from unittest import TestCase
 
@@ -10,7 +12,7 @@ from parameterized import parameterized
 from posthog.hogql import ast
 from posthog.hogql.query import execute_hogql_query
 from posthog.hogql.test.utils import pretty_print_in_tests
-from posthog.hogql.utils import deserialize_hx_ast, ilike_matches, like_matches
+from posthog.hogql.utils import deserialize_hx_ast, ilike_matches, is_integer_timezone, like_matches
 
 
 class TestIlikeMatches(BaseTest):
@@ -649,3 +651,29 @@ class TestPrettyPrintInTests(TestCase):
 
     def test_none_query_returns_empty_string(self) -> None:
         self.assertEqual(pretty_print_in_tests(None, 1), "")
+
+
+class TestIsIntegerTimezone(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("utc", "UTC", None, True),
+            ("kathmandu_quarter_hour", "Asia/Kathmandu", None, False),
+            ("kolkata_half_hour", "Asia/Kolkata", None, False),
+            ("unknown", "Not/A Timezone", None, False),
+            ("new_york_ambiguous", "America/New_York", datetime(2026, 11, 1, 1, 30, tzinfo=UTC), True),
+            ("new_york_nonexistent", "America/New_York", datetime(2026, 3, 8, 2, 30, tzinfo=UTC), True),
+            ("london_ambiguous", "Europe/London", datetime(2026, 10, 25, 1, 30, tzinfo=UTC), True),
+            ("london_nonexistent", "Europe/London", datetime(2026, 3, 29, 1, 30, tzinfo=UTC), True),
+            ("sydney_ambiguous", "Australia/Sydney", datetime(2026, 4, 5, 2, 30, tzinfo=UTC), True),
+            ("sydney_nonexistent", "Australia/Sydney", datetime(2026, 10, 4, 2, 30, tzinfo=UTC), True),
+            ("adelaide_ambiguous", "Australia/Adelaide", datetime(2026, 4, 5, 2, 30, tzinfo=UTC), False),
+            ("lord_howe_daylight_time_utc_plus_11", "Australia/Lord_Howe", datetime(2026, 1, 15, tzinfo=UTC), False),
+            ("lord_howe_standard_time_utc_plus_1030", "Australia/Lord_Howe", datetime(2026, 7, 15, tzinfo=UTC), False),
+        ]
+    )
+    def test_is_integer_timezone(self, _name: str, timezone: str, instant: datetime | None, expected: bool) -> None:
+        if instant is None:
+            assert is_integer_timezone(timezone) is expected
+            return
+        with time_machine.travel(instant, tick=False):
+            assert is_integer_timezone(timezone) is expected

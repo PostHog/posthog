@@ -23,6 +23,7 @@ import {
     PlatformAlertDestinationTypeEnumApi,
 } from 'products/alerts_platform/frontend/generated/api.schemas'
 
+import { platformAlertsLogic } from '../platformAlertsLogic'
 import {
     AlertDestinationEntry,
     AlertDestinationsApi,
@@ -381,6 +382,10 @@ export const platformAlertDestinationsLogic = kea<platformAlertDestinationsLogic
     })),
 
     listeners(({ actions, values, props }) => ({
+        // The alerts list shows each alert's destination types, so an edit from its drawer must refresh it.
+        destinationsChanged: () => {
+            platformAlertsLogic.findMounted()?.actions.loadConfigurations()
+        },
         addSelectedDestination: () => {
             if (values.addDisabledReason) {
                 return

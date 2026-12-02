@@ -28,7 +28,11 @@ from posthog.schema_migrations.upgrade_manager import upgrade_insight
 from posthog.scopes.catalog import APIScopeObject
 
 from products.access_control.backend.facade.user_access_control import AccessControlLevel
-from products.alerts.backend.evaluation.validation import THRESHOLD_BOUNDS_REQUIRED_MESSAGE, validate_alert_config
+from products.alerts.backend.evaluation.validation import (
+    THRESHOLD_BOUNDS_REQUIRED_MESSAGE,
+    config_without_refused_ongoing_flag,
+    validate_alert_config,
+)
 from products.alerts.backend.facade.api import LLMAlertWrite, admit_llm_alert_write
 from products.alerts.backend.facade.contracts import PlatformCannotOwn
 from products.alerts.backend.insight_alert_state_machine import apply_disable, apply_enable, apply_threshold_change
@@ -224,9 +228,25 @@ def _config_refusal(
     return None
 
 
+def _cleared_ongoing_config(
+    insight: Insight,
+    *,
+    condition: dict | None,
+    config: dict | None,
+    threshold: dict | None,
+    calculation_interval: str | None,
+    detector_config: dict | None,
+) -> dict | None:
+    """The alert's config with a stale ``check_ongoing_interval`` cleared, as the insight API clears it, or None."""
+    with upgrade_insight(insight):
+        return config_without_refused_ongoing_flag(
+            insight.query or {}, condition, config, threshold, calculation_interval, detector_config
+        )
+
+
 def _native_alert(*, team_id: int, alert_id: str) -> AlertConfiguration | None:
     """The team's insight alert with no insight row under `alert_id`, as the insight API presents it, or None."""
-    from products.alerts.backend.platform_insight_alert import native_insight_alert_view  # noqa: PLC0415
+    from products.alerts.backend.platform_insight_alert import rowless_insight_alert_view  # noqa: PLC0415
 
     try:
         public_id = UUID(alert_id)
@@ -234,7 +254,7 @@ def _native_alert(*, team_id: int, alert_id: str) -> AlertConfiguration | None:
         return None
     # The platform's tables refuse reads outside a team scope, which the insight API's request sets.
     with team_scope(team_id):
-        view = native_insight_alert_view(team_id, public_id)
+        view = rowless_insight_alert_view(team_id, public_id)
         return AlertConfiguration.from_platform_view(view, team_id=team_id) if view is not None else None
 
 
@@ -526,6 +546,17 @@ class UpsertAlertTool(MaxTool):
                     update_fields.extend(self._update_threshold(alert, action, save=not moved))
                 except ValidationError as e:
                     return _SaveRefusal(message=str(e), error_code="validation_failed")
+            if cleared := _cleared_ongoing_config(
+                alert.insight,
+                condition=alert.condition,
+                config=alert.config,
+                threshold=alert.threshold.configuration if alert.threshold else None,
+                calculation_interval=alert.calculation_interval,
+                detector_config=alert.detector_config,
+            ):
+                alert.config = cleared
+                if "config" not in update_fields:
+                    update_fields.append("config")
             if conditions_or_threshold_changed:
                 update_fields.extend(apply_threshold_change(alert))
             if schedule_reset_required:
@@ -602,7 +633,7 @@ class UpsertAlertTool(MaxTool):
     def _save_native_alert(self, alert: AlertConfiguration, action: UpdateAlertAction) -> _SaveRefusal | None:
         """`_save_alert` for an alert with no insight row: the same checks under the insight API's lock
         order, then the edit written to the platform, which keeps the alert."""
-        from products.alerts.backend.platform_insight_alert import native_insight_alert_view  # noqa: PLC0415
+        from products.alerts.backend.platform_insight_alert import rowless_insight_alert_view  # noqa: PLC0415
         from products.alerts.backend.platform_ownership import write_native_alert_edit  # noqa: PLC0415
 
         with team_scope(alert.team_id), transaction.atomic():
@@ -610,7 +641,7 @@ class UpsertAlertTool(MaxTool):
                 return _SaveRefusal(
                     message="The insight no longer exists. Refresh the alert.", error_code="validation_failed"
                 )
-            view = native_insight_alert_view(alert.team_id, alert.id, lock=True)
+            view = rowless_insight_alert_view(alert.team_id, alert.id, lock=True)
             locked = AlertConfiguration.from_platform_view(view, team_id=alert.team_id) if view is not None else None
             if locked is None:
                 return _SaveRefusal(message=f"Alert '{alert.id}' not found.", error_code="alert_not_found")
@@ -657,6 +688,15 @@ class UpsertAlertTool(MaxTool):
             )
             if rescheduled:
                 changes["next_check_at"] = timezone.now()
+            if cleared := _cleared_ongoing_config(
+                locked.insight,
+                condition=changes.get("condition", locked.condition),
+                config=changes.get("config", locked.config),
+                threshold=self._proposed_threshold_configuration(locked, action),
+                calculation_interval=new_interval,
+                detector_config=locked.detector_config,
+            ):
+                changes["config"] = cleared
             try:
                 write_native_alert_edit(
                     team_id=locked.team_id,

@@ -10,11 +10,15 @@ ENDPOINTS = (
     "Groups",
     "UserHistory",
     "Analytics",
+    "Projects",
+    "SSOApplications",
+    "ThirdPartyApplications",
+    "ThirdPartyConsents",
 )
 
 # Users and Audit support real server-side timestamp filters (verified against the official
-# descope/python-sdk and descope/node-sdk management clients). Every other endpoint is an
-# unpaginated full list with no timestamp filter, so they're full-refresh only (omitted here).
+# descope/python-sdk and descope/node-sdk management clients). No other endpoint takes a
+# timestamp filter, so they're full-refresh only (omitted here).
 INCREMENTAL_FIELDS: dict[str, list[IncrementalField]] = {
     "Users": [
         {
@@ -62,11 +66,16 @@ PRIMARY_KEYS: dict[str, list[str]] = {
     # a synthetic one derived from the fields that make the row unique — see descope.py.
     "UserHistory": ["id"],
     "Analytics": ["id"],
+    "Projects": ["id"],
+    "SSOApplications": ["id"],
+    "ThirdPartyApplications": ["id"],
+    "ThirdPartyConsents": ["id"],
 }
 
 # A stable field to partition on — never the incremental cursor a user could pick (e.g. modifiedTime),
 # since that changes over time and would rewrite partitions on every sync. Endpoints absent here
-# carry no timestamp at all: permissions, groups and the analytics aggregate sync unpartitioned.
+# carry no timestamp at all: permissions, groups, the analytics aggregate and projects sync
+# unpartitioned.
 PARTITION_KEYS: dict[str, str] = {
     "Users": "createdTime",
     "Audit": "occurred",
@@ -74,6 +83,9 @@ PARTITION_KEYS: dict[str, str] = {
     "Roles": "createdTime",
     "AccessKeys": "createdTime",
     "UserHistory": "loginTime",
+    "SSOApplications": "createdTime",
+    "ThirdPartyApplications": "createdTime",
+    "ThirdPartyConsents": "createdTime",
 }
 
 # `POST /v1/mgmt/analytics/search` rejects a `from` further back than 12 months. Ask for a day

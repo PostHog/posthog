@@ -14,6 +14,21 @@ ESCAPED_X = '{{ variables.x | join: "," }}'
 RENDER_CASES = json.loads((Path(__file__).parent / "fixtures" / "mailgun_template_renders.json").read_text())
 
 
+def _recipient(passed: str, person: str, path: str = "variables.x") -> str:
+    return f'{{% if event.event == "$transactional_email" or {path} != nil %}}{passed}{{% else %}}{person}{{% endif %}}'
+
+
+def _recipient_x(printed: str) -> str:
+    return _recipient(printed, printed.replace("variables.x", "person.properties.x"))
+
+
+PLAIN_X = '{{ variables.x | join: "," }}'
+
+
+def _recipient_in_query(passed: str) -> str:
+    return _recipient(passed, '{{ person.properties.x | join: "," | url_encode }}').replace('"', "&quot;")
+
+
 class TestMailgunTemplateConversion(SimpleTestCase):
     @parameterized.expand([(case["name"], case) for case in RENDER_CASES])
     def test_converted_templates_match_the_rendered_fixture(self, _name: str, case: dict) -> None:
@@ -40,10 +55,52 @@ class TestMailgunTemplateConversion(SimpleTestCase):
                 '{% if text1 == &quot;y&quot; %}a">{% else %}b">{% endif %}',
             ),
             (
-                "recipient_variable_in_a_link",
+                "recipient_variable_as_a_whole_link",
                 "handlebars",
                 '<a href="%recipient.x%" title="z">',
-                '<a href="{{ variables.x | join: &quot;,&quot; }}" title="z">',
+                f'<a href="{PLAIN_X.replace(chr(34), "&quot;")}" title="z">',
+            ),
+            (
+                "recipient_variable_as_an_image",
+                "handlebars",
+                "<img src='%recipient.x%'>",
+                f"<img src='{PLAIN_X}'>",
+            ),
+            (
+                "recipient_variable_in_an_unknown_attribute",
+                "handlebars",
+                '<a xml:base="%recipient.x%" href="/a">',
+                f'<a xml:base="{PLAIN_X.replace(chr(34), "&quot;")}" href="/a">',
+            ),
+            (
+                "recipient_variable_as_a_ping_target",
+                "handlebars",
+                '<a ping="%recipient.x%">',
+                f'<a ping="{PLAIN_X.replace(chr(34), "&quot;")}">',
+            ),
+            (
+                "recipient_variable_in_a_meta_refresh",
+                "handlebars",
+                '<meta http-equiv="refresh" content="0;url=%recipient.x%">',
+                f'<meta http-equiv="refresh" content="0;url={PLAIN_X.replace(chr(34), "&quot;")}">',
+            ),
+            (
+                "hyphenated_recipient_variable_in_a_single_quoted_attribute",
+                "handlebars",
+                "<a title='%recipient.home-city%'>",
+                "<a title='"
+                + _recipient(
+                    '{{ variables.home-city | join: "," }}',
+                    '{{ person.properties["home-city"] | join: "," }}',
+                    "variables.home-city",
+                )
+                + "'>",
+            ),
+            (
+                "recipient_variable_in_a_link_query",
+                "handlebars",
+                '<a href="https://example.com/?c=%recipient.x%">',
+                f'<a href="https://example.com/?c={_recipient_in_query(PLAIN_X)}">',
             ),
             (
                 "after_a_style",
@@ -55,7 +112,7 @@ class TestMailgunTemplateConversion(SimpleTestCase):
                 "whole_unquoted_attributes",
                 "handlebars",
                 "<a href={{x}} title=%recipient.x%><a href=%unsubscribe_url%>",
-                '<a href="{{ variables.x | join: &quot;,&quot; }}" title="{{ variables.x | join: &quot;,&quot; }}">'
+                f'<a href="{PLAIN_X.replace(chr(34), "&quot;")}" title="{_recipient_x(PLAIN_X).replace(chr(34), "&quot;")}">'
                 '<a href="{{ unsubscribe_url }}">',
             ),
             (
@@ -68,7 +125,7 @@ class TestMailgunTemplateConversion(SimpleTestCase):
                 "recipient_variable_in_a_go_link",
                 "go",
                 '<a href="https://example.com/?%recipient.x%">',
-                f'<a href="https://example.com/?{ESCAPED_X.replace(chr(34), "&quot;")}">',
+                f'<a href="https://example.com/?{_recipient_in_query(ESCAPED_X)}">',
             ),
             ("after_a_stray_less_than", "handlebars", "a<3 {{x}}", f"a<3 {ESCAPED_X}"),
             ("brace_before_a_value", "handlebars", "{ {{x}}", f"{{ {ESCAPED_X}"),
@@ -180,9 +237,46 @@ class TestMailgunTemplateConversion(SimpleTestCase):
 
     @parameterized.expand(
         [
-            ("fixed", "%recipient_email%", True, ESCAPED_X.replace("variables.x", "variables.recipient_email")),
-            ("custom", "%recipient.first-name%", True, ESCAPED_X.replace("variables.x", "variables.first-name")),
-            ("custom_text", "%recipient.city%", False, '{{ variables.city | join: "," }}'),
+            (
+                "fixed",
+                "%recipient_email%",
+                True,
+                _recipient(
+                    ESCAPED_X.replace("variables.x", "variables.recipient_email"),
+                    ESCAPED_X.replace("variables.x", "person.properties.email"),
+                    "variables.recipient_email",
+                ),
+            ),
+            (
+                "custom",
+                "%recipient.first-name%",
+                True,
+                _recipient(
+                    ESCAPED_X.replace("variables.x", "variables.first-name"),
+                    ESCAPED_X.replace("variables.x", "person.properties['first-name']"),
+                    "variables.first-name",
+                ),
+            ),
+            (
+                "custom_text",
+                "%recipient.city%",
+                False,
+                _recipient(
+                    '{{ variables.city | join: "," }}', '{{ person.properties.city | join: "," }}', "variables.city"
+                ),
+            ),
+            (
+                "an_address_under_another_name",
+                "%recipient.Email%",
+                True,
+                _recipient(
+                    ESCAPED_X.replace("variables.x", "variables.Email"),
+                    ESCAPED_X.replace("variables.x", "person.properties.email"),
+                    "variables.Email",
+                ),
+            ),
+            ("an_id", "%recipient.id%", False, '{{ variables.id | join: "," }}'),
+            ("a_first_name", "%recipient_fname%", False, '{{ variables.recipient_fname | join: "," }}'),
             ("custom_with_space_stays", "%recipient.a b%", True, "%recipient.a b%"),
             ("unsubscribe_in_a_link", 'href="%unsubscribe_url%"', True, 'href="{{ unsubscribe_url }}"'),
             ("percent_signs_alone", "100% of 50%", True, "100% of 50%"),
@@ -192,7 +286,8 @@ class TestMailgunTemplateConversion(SimpleTestCase):
                 "after_raw_html",
                 "{{{a}}}%recipient.x%",
                 True,
-                '{{ variables.a | join: "," | raw }}{{ variables.x | join: "," | escape | replace: "=", "&amp;#x3D;" | replace: "`", "&amp;#x60;" | raw }}',
+                '{{ variables.a | join: "," | raw }}'
+                '{{ variables.x | join: "," | escape | replace: "=", "&amp;#x3D;" | replace: "`", "&amp;#x60;" | raw }}',
             ),
         ]
     )
@@ -212,10 +307,87 @@ class TestMailgunTemplateConversion(SimpleTestCase):
                 "isn't valid Handlebars, so it appears as plain text",
             ),
             ("go", {"template": "{{.x}}", "engine": "go"}, "maps may print their keys in a different order"),
+            (
+                "unknown_variable",
+                {"template": "<p>{{name}} %tag_name%</p>"},
+                "can't convert %tag_name%, so the email shows it as written",
+            ),
+            (
+                "unknown_variable_joined_to_text",
+                {"template": '<a href="https://example.com/?id=ref%tracking_ref%">x</a>'},
+                "can't convert %tracking_ref%, so the email shows it as written",
+            ),
+            (
+                "browser_link_text_with_entities",
+                {"template": '<a href="https://example.com/m">View&nbsp;in&nbsp;your&nbsp;browser</a>'},
+                "no view in browser link, so the link to https://example.com/m isn't a PostHog page",
+            ),
+            (
+                "unknown_variable_right_after_a_known_one",
+                {"template": "<p>%recipient.a%%tag_name%</p>"},
+                "can't convert %tag_name%, so the email shows it as written",
+            ),
+            (
+                "unknown_variable_in_a_go_subject",
+                {"template": "{{.x}}", "engine": "go", "headers": {"Subject": "Hi %first%"}},
+                "can't convert %first%, so the email shows it as written",
+            ),
+            (
+                "browser_link_by_text",
+                {"template": '<a href="https://example.com/e/{{id}}"><b>View this email in your browser</b></a>'},
+                "no view in browser link, so the link to https://example.com/e/{{id}} isn't a PostHog page",
+            ),
+            (
+                "browser_link_opened_in_a_browser",
+                {"template": '<p>Trouble reading? <a href="https://example.com/m/1">Open it in your browser</a></p>'},
+                "no view in browser link, so the link to https://example.com/m/1 isn't a PostHog page",
+            ),
+            (
+                "browser_link_by_variable",
+                {"template": "<a href=%recipient.web_version_url%>Here</a>", "engine": "go"},
+                "no view in browser link, so the link to %recipient.web_version_url% isn't a PostHog page",
+            ),
         ]
     )
     def test_notes_name_what_to_review(self, _name: str, version: dict, expected: str) -> None:
         assert any(expected in note for note in convert_version(version).notes)
+
+    @parameterized.expand(
+        [
+            ("encoded_characters_in_a_link", "handlebars", '<a href="https://example.com/caf%C3%A9%20bar">x</a>'),
+            ("percent_signs_in_text", "handlebars", "100% of 50%off% today"),
+            ("link_to_a_website", "handlebars", '<a href="https://example.com">See our website</a>'),
+            ("link_to_something_online", "handlebars", '<a href="https://example.com/o/1">View your order online</a>'),
+            (
+                "link_to_continue_in_a_browser",
+                "handlebars",
+                '<a href="https://example.com/m">Continue in your browser</a>',
+            ),
+            (
+                "address_with_view_inside_a_word",
+                "handlebars",
+                '<a href="https://example.com/preview-online">x</a>',
+            ),
+            ("printf_verbs_in_a_go_template", "go", '{{printf "%s%d" .x}}'),
+            (
+                "commented_out_browser_link",
+                "handlebars",
+                '<!-- <a href="https://example.com/m">View in browser</a> -->',
+            ),
+        ]
+    )
+    def test_text_that_only_looks_like_a_tag_or_browser_link_gets_no_note(
+        self, _name: str, engine: str, template: str
+    ) -> None:
+        notes = convert_version({"template": template, "engine": engine, "headers": {"Subject": "Hi"}}).notes
+
+        assert [note for note in notes if "Go templates" not in note and "whole template" not in note] == []
+
+    def test_a_browser_link_with_a_nul_byte_leaves_it_out_of_the_note(self) -> None:
+        notes = convert_version({"template": '<a href="https://example.com/\x00m">View in browser</a>'}).notes
+
+        assert any("the link to https://example.com/m isn't a PostHog page" in note for note in notes)
+        assert not any("\x00" in note for note in notes)
 
     def test_a_go_value_prints_lists_and_maps_the_go_way(self) -> None:
         converted = convert_text("<p>{{.x}}</p>", engine="go").text
@@ -228,6 +400,36 @@ class TestMailgunTemplateConversion(SimpleTestCase):
 
         assert converted.count("variables.x | json") == 1
         assert converted.count("variables.y | json") == 1
+
+    @parameterized.expand(
+        [
+            (
+                "person",
+                '<a title="%recipient.city%">{{plan}}',
+                ["Mailgun fills %recipient.city% for each", "Your app passes plan when"],
+            ),
+            (
+                "whole_link",
+                '<a href="%recipient.site%">',
+                ["Your app passes site when"],
+            ),
+            (
+                "loop_kept_as_text",
+                "<p>{{#each items}}%recipient.city%<a {{/each}}</p>",
+                [],
+            ),
+            (
+                "app_only",
+                "%recipient_fname%",
+                ["Your app passes recipient_fname when"],
+            ),
+            ("kept_as_text", "<script>{{x}}</script>%unsubscribe_url% variables.foo", []),
+        ]
+    )
+    def test_notes_say_which_values_a_broadcast_lacks(self, _name: str, html: str, expected: list[str]) -> None:
+        notes = convert_version({"template": html, "headers": {"Subject": "Hi"}}).send_notes
+
+        assert [note[: len(start)] for note, start in zip(notes, expected, strict=True)] == expected
 
     def test_a_go_value_used_first_through_a_mailgun_variable_still_reads_its_kind(self) -> None:
         converted = convert_text("%recipient.x% {{.x}}", engine="go").text

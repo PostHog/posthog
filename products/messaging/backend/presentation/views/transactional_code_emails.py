@@ -32,7 +32,6 @@ from products.messaging.backend.facade.contracts import (
     CodeManagedEmail,
     CodeManagedEmailNotFound,
 )
-from products.messaging.backend.presentation.views.message_templates import require_email_status_read
 from products.workflows.backend.facade.api import (
     WorkflowAccessDenied,
     WorkflowNotFound,
@@ -57,7 +56,8 @@ class CodeEmailSerializer(serializers.Serializer):
     description = serializers.CharField(help_text="What the email is for. Empty when nobody added one.")
     tags = serializers.ListField(child=serializers.CharField(), help_text="Tags for organizing transactional emails.")
     sensitive = serializers.BooleanField(
-        help_text="True when PostHog keeps no copy of each sent email's body and records only the site address of a clicked link."
+        help_text="True when PostHog keeps no copy of each sent email's body, turns click tracking off by default, "
+        "and records only the site address of a clicked link when click tracking is on."
     )
     source_url = serializers.CharField(
         allow_null=True, help_text="A link to the file in your repository that sends this email. Null when unlinked."
@@ -141,14 +141,11 @@ class CodeEmailSourceSearchUnavailableError(exceptions.APIException):
     default_code = "source_search_unavailable"
 
 
+@extend_schema(extensions={"x-swagger-tag": "transactional_email"})
 class TransactionalCodeEmailViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
     scope_object = "hog_flow"
     scope_object_read_actions = ["list", "retrieve"]
     scope_object_write_actions = ["partial_update"]
-
-    def initial(self, request: Request, *args: Any, **kwargs: Any) -> None:
-        super().initial(request, *args, **kwargs)
-        require_email_status_read(self.team)
 
     def _viewable_workflow_ids(self, workflow_ids: Collection[str]) -> set[str]:
         # A code email inherits the access rules of its hidden workflow.

@@ -20,7 +20,12 @@ from products.data_catalog.backend.logic.metric_embeddings import (
     refresh_metric_embedding,
     search_text_hash,
 )
-from products.data_catalog.backend.logic.metric_search import search_metrics, split_search
+from products.data_catalog.backend.logic.metric_search import (
+    SemanticSkipReason,
+    query_embedding_text,
+    search_metrics,
+    split_search,
+)
 from products.data_catalog.backend.logic.metrics import metrics_for_team, update_metric, upsert_metric
 from products.data_catalog.backend.models import Metric
 from products.data_catalog.evals.metric_search_cases import LEXICAL_CASE_TYPES, SEARCH_CASES, CaseType, SearchCase
@@ -28,6 +33,8 @@ from products.data_catalog.evals.metric_search_runner import LEXICAL, run_case, 
 
 _GENERATE_EMBEDDING = "products.data_catalog.backend.logic.metric_embeddings.generate_embedding"
 _FLAG = "products.data_catalog.backend.logic.metric_embeddings.posthoganalytics.feature_enabled"
+_MAX_CANDIDATES = "products.data_catalog.backend.logic.metric_search.SEMANTIC_MAX_CANDIDATES"
+_CAPTURE = "posthog.event_usage.posthoganalytics.capture"
 
 
 def _cases(*case_types: CaseType) -> list[tuple[str, SearchCase]]:
@@ -88,8 +95,42 @@ class TestMetricSearchFixtureCatalog(BaseTest):
         assert all(hit.match_reason.startswith("similar meaning") for hit in hybrid.hits)
         assert hybrid.confident_match is True
         assert hybrid.search_mode == "hybrid"
+        assert hybrid.semantic_skip_reason is None
         assert fallback.hits == []
         assert fallback.search_mode == "lexical"
+        assert fallback.semantic_skip_reason == SemanticSkipReason.QUERY_EMBEDDING_FAILED
+
+    @parameterized.expand(
+        [
+            ("no_vectors", [], ["loyalty"], 2000, SemanticSkipReason.NO_EMBEDDED_METRICS),
+            (
+                "more_vectors_than_the_lane_scores",
+                ["nps_score", "mrr"],
+                ["loyalty"],
+                1,
+                SemanticSkipReason.LARGE_CATALOG,
+            ),
+            ("only_stop_words", ["nps_score"], ["the of"], 2000, SemanticSkipReason.ONLY_STOP_WORDS),
+        ]
+    )
+    def test_semantic_lane_skips_without_embedding_the_query(
+        self, _name: str, embedded: list[str], queries: list[str], max_candidates: int, reason: SemanticSkipReason
+    ) -> None:
+        embedded_texts: list[str] = []
+
+        def embed(text: str) -> list[float]:
+            embedded_texts.append(text)
+            return [1.0, 0.0]
+
+        with team_scope(self.team.id), patch(_MAX_CANDIDATES, max_candidates):
+            candidates = Metric.objects.for_team(self.team.id).filter(deleted=False)
+            for name in embedded:
+                _store_vector(candidates, name, [1.0, 0.0])
+            result = search_metrics(candidates, queries, embed_query=embed)
+
+        assert embedded_texts == []
+        assert result.search_mode == "lexical"
+        assert result.semantic_skip_reason == reason
 
     def test_weak_word_matches_in_both_lanes_do_not_push_down_the_closest_semantic_hit(self) -> None:
         with team_scope(self.team.id):
@@ -212,24 +253,16 @@ class TestSplitSearch(SimpleTestCase):
 class TestSemanticQueryText(SimpleTestCase):
     @parameterized.expand(
         [
-            ("drops_stop_words", ["what is the MRR"], ["MRR"]),
-            ("keeps_non_ascii_words", ["the 收入 of café"], ["收入 café"]),
-            ("keeps_contractions_whole", ["users who don't convert"], ["users don't convert"]),
-            ("keeps_negations", ["users who did not convert"], ["users not convert"]),
-            ("joins_phrasings", ["the churn", "lost clients"], ["churn; lost clients"]),
-            ("skips_embedding_for_only_stop_words", ["what is it"], []),
+            ("drops_stop_words", ["what is the MRR"], "MRR"),
+            ("keeps_non_ascii_words", ["the 收入 of café"], "收入 café"),
+            ("keeps_contractions_whole", ["users who don't convert"], "users don't convert"),
+            ("keeps_negations", ["users who did not convert"], "users not convert"),
+            ("joins_phrasings", ["the churn", "lost clients"], "churn; lost clients"),
+            ("only_stop_words_leave_no_text", ["what is it"], ""),
         ]
     )
-    def test_query_embedding_text(self, _name: str, queries: list[str], expected: list[str]) -> None:
-        sent: list[str] = []
-
-        def embed_query(text: str) -> list[float] | None:
-            sent.append(text)
-            return None
-
-        search_metrics(Metric.objects.unscoped().none(), queries, embed_query=embed_query)
-
-        assert sent == expected
+    def test_query_embedding_text(self, _name: str, queries: list[str], expected: str) -> None:
+        assert query_embedding_text(queries) == expected
 
 
 class TestScoreCase(SimpleTestCase):
@@ -380,6 +413,38 @@ class TestMetricListSearch(APIBaseTest):
 
         assert (meaning[0]["name"], meaning[0]["match_reason"]) == ("nps_score", "similar meaning (1.00)")
         assert [(row["name"], row["match_reason"]) for row in fallback] == [("mrr", "all words in the description")]
+
+    @parameterized.expand(
+        [
+            ("ai_data_processing_not_approved", False, True, "ai_data_processing_not_approved"),
+            ("flag_off", True, False, "flag_off"),
+            ("no_embedded_metrics", True, True, "no_embedded_metrics"),
+        ]
+    )
+    def test_search_event_says_why_the_semantic_lane_did_not_run(
+        self, flag: MagicMock, _name: str, ai_approved: bool, flag_on: bool, reason: str
+    ) -> None:
+        flag.return_value = flag_on
+        self.organization.is_ai_data_processing_approved = ai_approved
+        self.organization.save()
+        with team_scope(self.team.id):
+            Metric.objects.for_team(self.team.id).create(
+                team=self.team, name="nps_score", description="Net promoter score."
+            )
+
+        with (
+            patch(_GENERATE_EMBEDDING, side_effect=AssertionError("a search with no vectors must not embed")),
+            patch(_CAPTURE) as capture,
+        ):
+            response = self.client.get(self.url, {"search": "loyalty"})
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        searched = [
+            c.kwargs["properties"]
+            for c in capture.call_args_list
+            if c.kwargs.get("event") == "data catalog metric searched"
+        ]
+        assert [(props["search_mode"], props["semantic_skip_reason"]) for props in searched] == [("lexical", reason)]
 
     @parameterized.expand(
         [

@@ -112,7 +112,7 @@ jobs:
         # Merge-queue runs use Depot because GitHub-hosted runners queue for minutes at busy hours
         # and this job sits on the queue's required-check path. Other runs stay on free GitHub-hosted runners.
         runs-on: ${{ startsWith(github.head_ref, 'trunk-merge/') && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
-        # 7 not 5: the debounce step below sleeps up to 60s, so widen the budget to
+        # 7 not 5: the debounce step below sleeps up to 15s, so widen the budget to
         # keep ample headroom. A timeout here skips Playwright, which the aggregator
         # would count as a pass.
         timeout-minutes: 7
@@ -310,12 +310,19 @@ jobs:
             - name: Debounce rapid PR pushes
               # A burst of pushes to one branch each dispatches a run; cancel-in-progress
               # kills the superseded ones, but only after they've begun booting the 8-core
-              # stack. Hold here on the cheap 1x runner through the likely-supersession
-              # window — if a newer push cancels this run mid-wait, the expensive job never
-              # launches. After the wait, if the PR head has already moved past this run's
-              # SHA, skip: the newer run is the real gate (and always runs, since the tip
+              # stack. Hold here on the cheap 1x runner for 120s from the run's creation —
+              # not from job start, so a fast runner pickup cannot shrink the window — through
+              # the likely-supersession window. If a newer push cancels this run mid-wait, the
+              # expensive job never launches. After the wait, skip if the PR head has moved past
+              # this run's SHA: the newer run is the real gate (and always runs, since the tip
               # is never stale against itself). Single pushes just pay the short wait.
               # Trunk rarely re-pushes a merge-queue branch, and the concurrency group cancels the older run.
+              #
+              # The window is short because a burst is rare: over 200 recent pull-request runs
+              # (100 branches), only 1% of pushes followed the previous push to the same branch
+              # within 60s; the 5th percentile gap is 222s and the median 993s. The old 60s
+              # window therefore bought that 1% of cases at 60s of wall clock on the lane of
+              # every other run, and this gate is 65s of the E2E lane before it does any work.
               #
               # The window is measured from the run's created_at, not from when this step
               # got a runner. A burst push arrives within seconds of the push that started
@@ -333,7 +340,7 @@ jobs:
                   RUN_ID: ${{ github.run_id }}
                   PR: ${{ github.event.pull_request.number }}
                   HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-                  WINDOW_SECONDS: '60'
+                  WINDOW_SECONDS: '15'
               run: |
                   # Sets `tip` to the PR's current head so the caller can report it.
                   head_moved() {
@@ -485,7 +492,8 @@ jobs:
             && github.event.pull_request.draft != true
             && !startsWith(github.head_ref, 'trunk-merge/')
             && github.event.pull_request.head.repo.full_name == github.repository
-        runs-on: ubuntu-24.04
+        # Depot: the Playwright job waits on this selector. See "Runners" in /authoring-ci-workflows.
+        runs-on: depot-ubuntu-24.04
         timeout-minutes: 5
         outputs:
             mode: ${{ steps.classify.outputs.mode }}
@@ -725,7 +733,8 @@ jobs:
             - name: Set up Python
               uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
               with:
-                  python-version: 3.14.7
+                  # The PR head can pin a different Python than this workflow.
+                  python-version-file: pyproject.toml
                   token: ${{ steps.setup-gh-token.outputs.token || github.token }}
 
             # Direct install: Tests run the explicit PR head, which may predate the local action.
@@ -733,7 +742,7 @@ jobs:
               id: setup-uv
               uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
               with:
-                  version: '0.13.4'
+                  version: '0.13.10'
                   enable-cache: true
                   cache-dependency-glob: uv.lock
                   save-cache: ${{ github.ref == 'refs/heads/master' }}
@@ -1290,6 +1299,7 @@ jobs:
               env:
                   CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
                   CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+                  WRANGLER_SEND_METRICS: 'false'
               run: |
                   BRANCH="${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.number) || 'master' }}"
                   # Cloudflare Pages rejects any single file over 25 MiB, which fails the whole
@@ -1340,7 +1350,8 @@ jobs:
     # hogli-lint: not-a-required-gate - records telemetry and emits no required check.
     capture-run-time:
         name: Capture run time
-        runs-on: ubuntu-24.04
+        # Depot: chained behind the gate. See "Runners" in /authoring-ci-workflows.
+        runs-on: depot-ubuntu-24.04
         timeout-minutes: 5
         needs: [changes, select-specs, playwright, playwright_tests]
         if: # Run on pull requests to PostHog/posthog + on PostHog/posthog outside of PRs - but never on forks or Dependabot (no secrets access)

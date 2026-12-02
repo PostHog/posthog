@@ -589,6 +589,7 @@ _UNMOUNTED_REASON_NOTICES: dict[UnmountedInstallationReason, str] = {
     "revoked": "a project admin turned this server off for you",
     "not_shared": "share it with this agent in the MCP Store",
     "owner_only": "only the person who connected it can use it",
+    "owner_left": "the person who connected it no longer has access to this project",
 }
 
 
@@ -1744,7 +1745,6 @@ def run_gateway_env_vars(ctx: TaskProcessingContext, task: Task) -> dict[str, st
             revoke_private_gateway_token(token)
             raise
         return {
-            "LLM_GATEWAY_URL": "",
             "AI_GATEWAY_URL": gateway_url,
             "AI_GATEWAY_PRODUCTS": "signals_scout",
             "AI_GATEWAY_TOKEN": token,
