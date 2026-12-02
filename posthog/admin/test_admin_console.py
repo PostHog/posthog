@@ -1531,6 +1531,7 @@ class TestAdminConsoleViews(BaseTest):
             ("starts_the_workflow", True, False, None, None, False, 302, True),
             ("staff_outside_the_deletion_group", False, False, None, None, False, 403, False),
             ("clickhouse_staff", True, False, None, None, False, 302, True),
+            ("data_deletion_staff", True, False, None, None, False, 302, True),
             ("bulk_deletes_paused", True, True, None, None, False, 503, False),
             ("workflow_start_fails", True, False, RuntimeError("temporal down"), None, False, 500, False),
             (
@@ -1563,7 +1564,10 @@ class TestAdminConsoleViews(BaseTest):
         report_deleted: MagicMock,
     ) -> None:
         if in_group:
-            group_name = "ClickHouse Team" if _name == "clickhouse_staff" else "Platform Features Team"
+            group_name = {
+                "clickhouse_staff": "ClickHouse Team",
+                "data_deletion_staff": "Data Deletion",
+            }.get(_name, "Platform Features Team")
             Group.objects.get_or_create(name=group_name)[0].user_set.add(self.user)
         start.side_effect = start_error
         report_deleted.side_effect = report_error
@@ -2115,6 +2119,7 @@ class TestAdminConsoleProjectDeletion(BaseTest):
             ("with_ingested_data", "Platform Features Team", True, timedelta(hours=48)),
             ("without_ingested_data", "Platform Features Team", False, None),
             ("clickhouse_staff", "ClickHouse Team", True, timedelta(hours=48)),
+            ("data_deletion_staff", "Data Deletion", True, timedelta(hours=48)),
         ]
     )
     def test_deleting_a_project_starts_the_workflow_and_marks_it_pending(
@@ -2188,7 +2193,13 @@ class TestAdminConsoleProjectDeletion(BaseTest):
 
         assert f"{self.team.name} ({self.team.pk})" in content
 
-    @parameterized.expand([("platform_features", "Platform Features Team"), ("clickhouse", "ClickHouse Team")])
+    @parameterized.expand(
+        [
+            ("platform_features", "Platform Features Team"),
+            ("clickhouse", "ClickHouse Team"),
+            ("data_deletion", "Data Deletion"),
+        ]
+    )
     def test_delete_now_cancels_the_wait_and_starts_the_workflow(self, _name: str, group_name: str) -> None:
         self.user.groups.set([Group.objects.get_or_create(name=group_name)[0]])
         self._mark_pending(hours=48)
