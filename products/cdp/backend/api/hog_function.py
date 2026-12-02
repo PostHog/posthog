@@ -357,7 +357,7 @@ def _draft_with_entered_secrets(draft: dict, entered: Optional[dict], held_secre
         if key not in secret_keys or not held:
             errors[key] = "Only a secret the draft already holds can be entered when publishing."
         elif _is_blank_secret(item["value"]):
-            errors[key] = "Enter a value for the secret, and for every entry of a dictionary secret."
+            errors[key] = "Enter a value for the secret."
         elif not _has_held_shape(item["value"], held.get("value") if isinstance(held, dict) else None):
             errors[key] = "Enter the same entries the secret holds, so publishing adds or drops none."
     if errors:
@@ -375,8 +375,9 @@ def _has_held_shape(value: str | dict[str, str], held_value: Any) -> bool:
 
 
 def _is_blank_secret(value: str | dict[str, str]) -> bool:
+    # A stored dictionary can hold empty entries, such as an optional header, so its entries may be entered empty.
     if isinstance(value, dict):
-        return not value or any(not entry.strip() for entry in value.values())
+        return not value
     return not value.strip()
 
 
