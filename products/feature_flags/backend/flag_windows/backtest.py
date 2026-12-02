@@ -86,9 +86,9 @@ class BacktestParameters:
     min_label_errors: int
     # New errors stopped when the people with them after the rollback are at most this share of those before it.
     stopped_share: float
-    # The error rate of the team dropped when its excess over the same hours of earlier weeks drops with a one-sided z
-    # of at least `drop_z`, and by at least `min_relative_drop` of the rate before the rollback. The raw rate follows
-    # the time of day, and on a large team that pattern alone reaches any z.
+    # The error rate of the team dropped when it was above the same hours of earlier weeks before the rollback, and
+    # that excess drops with a one-sided z of at least `drop_z`, and by at least `min_relative_drop` of the rate before
+    # the rollback. The raw rate follows the time of day, and on a large team that pattern alone reaches any z.
     drop_z: float
     min_relative_drop: float
     # An hour with fewer active people than this, or without two earlier weeks that have them, has no excess.
@@ -602,7 +602,7 @@ def label_window(
     )
     rate_dropped = (
         evidence.drop_z >= parameters.drop_z
-        and evidence.rate_before > 0
+        and evidence.excess_before > 0
         and evidence.excess_before - evidence.excess_after >= parameters.min_relative_drop * evidence.rate_before
     )
     if new_errors_stopped or rate_dropped:

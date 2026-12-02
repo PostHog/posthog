@@ -315,26 +315,25 @@ class TestLabelWindow(SimpleTestCase):
 
     @parameterized.expand(
         [
-            param("same_drop_in_earlier_weeks", earlier_weeks_drop=True, expected=Label.NOT_BAD),
-            param("drop_back_to_earlier_weeks", earlier_weeks_drop=False, expected=Label.BAD),
+            param("same_drop_in_earlier_weeks", errors=(100, 50), earlier=(100, 50), expected=Label.NOT_BAD),
+            param("drop_back_to_earlier_weeks", errors=(100, 50), earlier=(50, 50), expected=Label.BAD),
+            param("smaller_rise_than_earlier_weeks", errors=(50, 60), earlier=(100, 200), expected=Label.NOT_BAD),
         ]
     )
     def test_a_team_rate_drop_counts_against_the_same_hours_of_earlier_weeks(
-        self, _: str, earlier_weeks_drop: bool, expected: Label
+        self, _: str, errors: tuple[int, int], earlier: tuple[int, int], expected: Label
     ) -> None:
         rollback_hour = EDITED_AT + int((ROLLBACK_AT - EDITED_AT) / HOUR) * HOUR
         starts = [EDITED_AT + hour * HOUR for hour in range(14)]
-        errors = {start: 100 if start < rollback_hour else 50 for start in starts}
-        earlier = {start: errors[start] if earlier_weeks_drop else 50 for start in starts}
         actor = ActorHours(
             group_type_index=None,
-            hours={start: HourErrors(active=PEOPLE, with_errors=errors[start]) for start in starts},
+            hours={start: HourErrors(active=PEOPLE, with_errors=errors[start >= rollback_hour]) for start in starts},
             baseline={
                 start: BaselineHour(
                     start=start,
                     weeks=(
-                        HourErrors(active=PEOPLE, with_errors=earlier[start]),
-                        HourErrors(active=PEOPLE, with_errors=earlier[start] + 5),
+                        HourErrors(active=PEOPLE, with_errors=earlier[start >= rollback_hour]),
+                        HourErrors(active=PEOPLE, with_errors=earlier[start >= rollback_hour] + 5),
                     ),
                 )
                 for start in starts
