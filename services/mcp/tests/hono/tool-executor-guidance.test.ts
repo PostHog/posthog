@@ -184,7 +184,8 @@ describe('ToolExecutor guidance notices', () => {
         type CohortCall = { result: SqlResult; properties: Record<string, unknown> | undefined }
         const cohort = {
             name: 'Churned',
-            filters: { properties: { type: 'OR', values: [{ key: 'plan', type: 'person', value: ['free'] }] } },
+            is_static: true,
+            query: { kind: 'HogQLQuery', query: 'select person_id from events limit 10' },
         }
 
         async function callCohortsCreate(
@@ -196,7 +197,11 @@ describe('ToolExecutor guidance notices', () => {
             const tools = [
                 {
                     ...makeTool('cohorts-create', () => ({ id: 7, name: 'Churned' })),
-                    schema: z.object({ name: z.string(), filters: z.record(z.string(), z.unknown()) }),
+                    schema: z.object({
+                        name: z.string(),
+                        is_static: z.boolean(),
+                        query: z.record(z.string(), z.unknown()),
+                    }),
                 },
                 makeTool('broadcasts-create', () => ({})),
             ]

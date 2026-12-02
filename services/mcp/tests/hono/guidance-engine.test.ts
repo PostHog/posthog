@@ -555,6 +555,7 @@ describe('GuidanceEngine', () => {
 
     describe('the cohorts-create messaging experiment', () => {
         const messagingRule = GUIDANCE_RULES.find((r) => r.id === 'cohorts-create-messaging')!
+        const staticQuery = { kind: 'HogQLQuery', query: 'select person_id from events limit 10' }
         const personFilters = {
             properties: {
                 type: 'OR',
@@ -565,28 +566,8 @@ describe('GuidanceEngine', () => {
         }
         const cohortsCreate: GuidanceCall = {
             toolName: 'cohorts-create',
-            args: { name: 'Churned', filters: personFilters },
+            args: { name: 'Churned', is_static: true, query: staticQuery },
             isError: false,
-        }
-        const behavioralFilters = {
-            properties: {
-                type: 'OR',
-                values: [
-                    {
-                        type: 'OR',
-                        values: [
-                            {
-                                key: '$pageview',
-                                type: 'behavioral',
-                                value: 'performed_event',
-                                event_type: 'events',
-                                time_value: 30,
-                                time_interval: 'day',
-                            },
-                        ],
-                    },
-                ],
-            },
         }
         let exposures: string[] = []
         const messagingState = (
@@ -624,21 +605,8 @@ describe('GuidanceEngine', () => {
             })
         })
 
-        it.each([
-            ['a static cohort that filters on event behavior', { is_static: true, filters: behavioralFilters }],
-            [
-                'a person property whose value holds a type key',
-                {
-                    filters: {
-                        properties: {
-                            type: 'OR',
-                            values: [{ key: 'plan', type: 'person', operator: 'exact', value: { type: 'behavioral' } }],
-                        },
-                    },
-                },
-            ],
-        ])('offers the broadcast for %s', async (_label, args) => {
-            const call = { ...cohortsCreate, args: { name: 'Active', ...args } }
+        it('offers the broadcast for a static cohort whose flag uses the camelCase name exec accepts', async () => {
+            const call = { ...cohortsCreate, args: { name: 'Churned', isStatic: true, query: staticQuery } }
             await expect(
                 new GuidanceEngine(makeGuidanceRedis(), [messagingRule]).evaluate(
                     messagingState('after_cohorts_create'),
@@ -655,77 +623,17 @@ describe('GuidanceEngine', () => {
                 { ...cohortsCreate, isError: true },
             ],
             [
-                'a dynamic cohort that filters on event behavior',
+                'a dynamic cohort on person properties',
                 [{ name: 'cohorts-create' }, { name: 'broadcasts-create' }],
-                { ...cohortsCreate, args: { name: 'Active', filters: behavioralFilters } },
+                { ...cohortsCreate, args: { name: 'Free plan', filters: personFilters } },
             ],
             [
-                'a dynamic cohort that references another cohort',
+                'a cohort whose canonical static flag is false',
                 [{ name: 'cohorts-create' }, { name: 'broadcasts-create' }],
                 {
                     ...cohortsCreate,
-                    args: {
-                        name: 'Wrapper',
-                        filters: {
-                            properties: {
-                                type: 'OR',
-                                values: [{ type: 'OR', values: [{ key: 'id', type: 'cohort', value: 3 }] }],
-                            },
-                        },
-                    },
+                    args: { name: 'Free plan', is_static: false, isStatic: true, filters: personFilters },
                 },
-            ],
-            [
-                'a dynamic cohort whose canonical static flag is false',
-                [{ name: 'cohorts-create' }, { name: 'broadcasts-create' }],
-                {
-                    ...cohortsCreate,
-                    args: { name: 'Active', is_static: false, isStatic: true, filters: behavioralFilters },
-                },
-            ],
-            [
-                'a behavioral cohort whose static flag is spelled another way',
-                [{ name: 'cohorts-create' }, { name: 'broadcasts-create' }],
-                { ...cohortsCreate, args: { name: 'Active', isStatic: true, filters: behavioralFilters } },
-            ],
-            [
-                'a behavioral cohort whose filters are spelled another way',
-                [{ name: 'cohorts-create' }, { name: 'broadcasts-create' }],
-                { ...cohortsCreate, args: { name: 'Active', Filters: behavioralFilters } },
-            ],
-            [
-                'a dynamic cohort with no filters, which a batch audience reads as everyone',
-                [{ name: 'cohorts-create' }, { name: 'broadcasts-create' }],
-                { ...cohortsCreate, args: { name: 'Everyone' } },
-            ],
-            [
-                'a dynamic cohort that excludes test accounts, which a batch audience drops',
-                [{ name: 'cohorts-create' }, { name: 'broadcasts-create' }],
-                { ...cohortsCreate, args: { name: 'Real', filters: { ...personFilters, filterTestAccounts: true } } },
-            ],
-            [
-                'a behavioral leaf that also carries an empty values list',
-                [{ name: 'cohorts-create' }, { name: 'broadcasts-create' }],
-                {
-                    ...cohortsCreate,
-                    args: {
-                        name: 'Active',
-                        filters: {
-                            properties: {
-                                type: 'OR',
-                                values: [
-                                    { key: 'plan', type: 'person', value: ['free'] },
-                                    { key: '$pageview', type: 'behavioral', value: 'performed_event', values: [] },
-                                ],
-                            },
-                        },
-                    },
-                },
-            ],
-            [
-                'a dynamic cohort defined by a query',
-                [{ name: 'cohorts-create' }, { name: 'broadcasts-create' }],
-                { ...cohortsCreate, args: { name: 'Active', query: { kind: 'HogQLQuery', query: 'select 1' } } },
             ],
             [
                 'a call whose arguments did not parse',
