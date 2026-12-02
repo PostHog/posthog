@@ -10,10 +10,7 @@ import { Sparkline } from 'lib/components/Sparkline'
 import { cn } from 'lib/utils/css-classes'
 import { humanFriendlyLargeNumber, humanFriendlyNumber } from 'lib/utils/numbers'
 
-import {
-    useCanViewServiceMetrics,
-    ViewServiceMetricsButton,
-} from 'products/metrics/frontend/components/ViewServiceMetricsButton'
+import { ViewServiceMetricsButton } from 'products/metrics/frontend/components/ViewServiceMetricsButton'
 
 import { NO_SERVICE_LABEL, ServiceRow } from './logsServicesLogic'
 import { copyServiceDeepLink, serviceViewerUrl } from './serviceViewerUrl'
@@ -26,16 +23,12 @@ const SUBTITLE_HEIGHT = 24
 const HEADER_HEIGHT = 28
 
 /** Shared by the header and every row so the columns line up either side of the scroller. */
-const COLUMN_TEMPLATE = 'grid grid-cols-[minmax(0,1fr)_7rem_5rem_5rem_10rem] items-center gap-4'
+const COLUMN_TEMPLATE = 'grid grid-cols-[5rem_minmax(0,1fr)_6rem_6rem_10rem] items-center gap-2'
 /** The scroller's scrollbar takes width from its rows, so the header reserves the same gutter. */
 const SCROLLBAR_GUTTER = 'overflow-hidden [scrollbar-gutter:stable]'
 
-/**
- * Width the row actions reserve, so the header and the no-service placeholder line up with a
- * normal row. The metrics link is flag-gated, so it changes the count — and two buttons also sit
- * either side of the row's `gap-2`, which the reservation has to include.
- */
-const actionsWidthClass = (withMetricsLink: boolean): string => (withMetricsLink ? 'w-14' : 'w-6')
+/** A fixed width, so the header and rows without every action keep the same grid width as a full row. */
+const ROW_ACTIONS_CLASS = 'w-14 shrink-0 flex items-center justify-end gap-2'
 
 interface ServicesListProps {
     services: ServiceRow[]
@@ -66,10 +59,9 @@ export function ServicesList({
     sparklineByService,
     onVisibleServicesChange,
 }: ServicesListProps): JSX.Element {
-    const withMetricsLink = useCanViewServiceMetrics()
     const rowProps = useMemo(
-        () => ({ services, withMetricsLink, dateFrom, sparklineByService }),
-        [services, withMetricsLink, dateFrom, sparklineByService]
+        () => ({ services, dateFrom, sparklineByService }),
+        [services, dateFrom, sparklineByService]
     )
     const highErrorCount = useMemo(
         () => services.filter((service) => service.error_rate * 100 > HIGH_ERROR_RATE_PERCENT).length,
@@ -114,7 +106,7 @@ export function ServicesList({
                                 </span>
                             )}
                         </div>
-                        <ServicesListHeader withMetricsLink={withMetricsLink} />
+                        <ServicesListHeader />
                         <List<ServicesListRowProps>
                             className="[scrollbar-gutter:stable]"
                             // eslint-disable-next-line react/forbid-dom-props
@@ -142,7 +134,7 @@ function countLabel(serviceCount: number, searching: boolean): string {
     return `${humanFriendlyNumber(serviceCount)} ${searching ? 'matching ' : ''}${noun}`
 }
 
-function ServicesListHeader({ withMetricsLink }: { withMetricsLink: boolean }): JSX.Element {
+function ServicesListHeader(): JSX.Element {
     return (
         <div
             className={cn(
@@ -151,21 +143,20 @@ function ServicesListHeader({ withMetricsLink }: { withMetricsLink: boolean }): 
             )}
         >
             <div className={cn(COLUMN_TEMPLATE, 'flex-1 min-w-0 pl-2')}>
+                <span>Trend</span>
                 <span>Service</span>
-                <span>Volume trend</span>
                 <span className="text-right">Logs</span>
                 <span className="text-right">Error rate</span>
-                <span>Rules</span>
+                <span className="pl-2">Rules</span>
             </div>
             {/* Matches the row actions, which have no column title of their own. */}
-            <span className={cn('shrink-0', actionsWidthClass(withMetricsLink))} />
+            <span className={ROW_ACTIONS_CLASS} />
         </div>
     )
 }
 
 interface ServicesListRowProps {
     services: ServiceRow[]
-    withMetricsLink: boolean
     dateFrom: string
     sparklineByService: Record<string, ServiceSparklineData>
 }
@@ -175,7 +166,6 @@ function ServicesListRow({
     index,
     style,
     services,
-    withMetricsLink,
     dateFrom,
     sparklineByService,
 }: {
@@ -189,13 +179,15 @@ function ServicesListRow({
     const deepLinkable = service.service_name !== NO_SERVICE_LABEL
     const cells = (
         <>
-            <span className="truncate font-medium">{service.service_name}</span>
             <ServiceSparkline sparkline={sparklineByService[service.service_name]} />
+            <span className="truncate font-medium">{service.service_name}</span>
             <span className="text-right tabular-nums">{humanFriendlyLargeNumber(service.log_count)}</span>
             <span className="text-right">
                 <ErrorRateTag errorRate={service.error_rate} />
             </span>
-            <ServiceRulesSummary rules={service.active_rules ?? []} />
+            <span className="pl-2 min-w-0">
+                <ServiceRulesSummary rules={service.active_rules ?? []} />
+            </span>
         </>
     )
     const cellsClassName = cn(COLUMN_TEMPLATE, 'flex-1 min-w-0 h-full pl-2')
@@ -217,30 +209,29 @@ function ServicesListRow({
                     <div className={cellsClassName}>{cells}</div>
                 </Tooltip>
             )}
-            {deepLinkable ? (
-                <>
-                    <ViewServiceMetricsButton
-                        serviceName={service.service_name}
-                        dateFrom={dateFrom}
-                        size="xsmall"
-                        noPadding
-                        iconOnly
-                        data-attr="logs-services-row-metrics"
-                    />
-                    <Tooltip title="Copy a link to the viewer filtered to this service">
-                        <LemonButton
+            <span className={ROW_ACTIONS_CLASS}>
+                {deepLinkable && (
+                    <>
+                        <ViewServiceMetricsButton
+                            serviceName={service.service_name}
+                            dateFrom={dateFrom}
                             size="xsmall"
                             noPadding
-                            icon={<IconShare />}
-                            onClick={() => copyServiceDeepLink(service.service_name)}
-                            data-attr="logs-services-row-share"
+                            iconOnly
+                            data-attr="logs-services-row-metrics"
                         />
-                    </Tooltip>
-                </>
-            ) : (
-                /* Holds the row actions' width so the columns line up across every row. */
-                <span className={cn('shrink-0', actionsWidthClass(withMetricsLink))} />
-            )}
+                        <Tooltip title="Copy a link to the viewer filtered to this service">
+                            <LemonButton
+                                size="xsmall"
+                                noPadding
+                                icon={<IconShare />}
+                                onClick={() => copyServiceDeepLink(service.service_name)}
+                                data-attr="logs-services-row-share"
+                            />
+                        </Tooltip>
+                    </>
+                )}
+            </span>
         </div>
     )
 }
