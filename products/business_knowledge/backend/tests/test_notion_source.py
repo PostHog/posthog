@@ -5,6 +5,7 @@ import time_machine
 from posthog.test.base import APIBaseTest
 from unittest.mock import patch
 
+from django.core.cache import cache
 from django.test import SimpleTestCase
 
 import responses
@@ -493,6 +494,17 @@ class TestNotionSourceAPI(APIBaseTest):
         response = self._create()
 
         assert response.status_code == 409, response.content
+        assert len(self.fake.tokens) == 1
+
+    def test_session_requests_to_create_a_notion_source_are_rate_limited(self, _start_ingest: Any, _ff: Any) -> None:
+        cache.clear()
+        self.addCleanup(cache.clear)
+
+        with patch("posthog.rate_limit.is_rate_limit_enabled", return_value=True):
+            statuses = [self._create().status_code for _ in range(11)]
+
+        assert 429 not in statuses[:10]
+        assert statuses[10] == 429
         assert len(self.fake.tokens) == 1
 
     def test_notion_source_cannot_be_turned_into_a_web_crawl(self, _start_ingest: Any, _ff: Any) -> None:
