@@ -18,6 +18,7 @@ from rest_framework.exceptions import ErrorDetail, PermissionDenied
 from rest_framework.test import APIRequestFactory
 
 from posthog.auth import (
+    CONNECTION_MARKER_HEADER,
     CONNECTION_SCOPES_HEADER,
     DelegatedPersonalAPIKeyAuthentication,
     ExportRendererAuthentication,
@@ -810,28 +811,65 @@ class TestOAuthAccessTokenAPIScopePermission(BaseTest):
 
     @parameterized.expand(
         [
-            ("no_limit", "feature_flag:read", None, "GET", 200),
-            ("limit_keeps_the_scope", "feature_flag:read", "feature_flag:read", "GET", 200),
-            ("limit_drops_the_scope", "feature_flag:read", "insight:read", "GET", 403),
-            ("empty_limit", "feature_flag:read", "", "GET", 403),
-            ("limit_keeps_read_of_a_write_token", "feature_flag:write", "feature_flag:read", "GET", 200),
-            ("limit_drops_write_of_a_write_token", "feature_flag:write", "feature_flag:read", "POST", 403),
-            ("limit_applies_to_a_wildcard_token", "*", "insight:read", "GET", 403),
+            ("no_limit", "feature_flag:read", {}, "flags_get", 200),
+            (
+                "limit_keeps_the_scope",
+                "feature_flag:read",
+                {CONNECTION_SCOPES_HEADER: "feature_flag:read"},
+                "flags_get",
+                200,
+            ),
+            (
+                "limit_drops_the_scope",
+                "feature_flag:read",
+                {CONNECTION_SCOPES_HEADER: "insight:read"},
+                "flags_get",
+                403,
+            ),
+            ("empty_limit", "feature_flag:read", {CONNECTION_SCOPES_HEADER: ""}, "flags_get", 403),
+            ("forward_without_limit", "feature_flag:read", {CONNECTION_MARKER_HEADER: "1"}, "flags_get", 403),
+            (
+                "limit_keeps_read_of_a_write_token",
+                "feature_flag:write",
+                {CONNECTION_SCOPES_HEADER: "feature_flag:read"},
+                "flags_get",
+                200,
+            ),
+            (
+                "limit_drops_write_of_a_write_token",
+                "feature_flag:write",
+                {CONNECTION_SCOPES_HEADER: "feature_flag:read"},
+                "flags_post",
+                403,
+            ),
+            ("limit_skips_a_wildcard_token", "*", {CONNECTION_SCOPES_HEADER: "insight:read"}, "flags_get", 200),
+            (
+                "limit_keeps_internal_markers",
+                "signal_scratchpad_internal:write",
+                {CONNECTION_SCOPES_HEADER: "insight:read"},
+                "scratchpad_forget",
+                200,
+            ),
         ]
     )
     def test_connection_scopes_header_limits_the_token(
-        self, _name: str, token_scope: str, scope_limit: str | None, method: str, expected_status: int
+        self, _name: str, token_scope: str, extra_headers: dict[str, str], request_kind: str, expected_status: int
     ):
         self.access_token.scope = token_scope
         self.access_token.save()
-        headers = {"authorization": f"Bearer {self.access_token.token}"}
-        if scope_limit is not None:
-            headers[CONNECTION_SCOPES_HEADER] = scope_limit
-        url = f"/api/projects/{self.team.id}/feature_flags/"
-        if method == "GET":
-            response = self.client.get(url, headers=headers)
+        headers = {"authorization": f"Bearer {self.access_token.token}", **extra_headers}
+        flags_url = f"/api/projects/{self.team.id}/feature_flags/"
+        if request_kind == "flags_get":
+            response = self.client.get(flags_url, headers=headers)
+        elif request_kind == "flags_post":
+            response = self.client.post(flags_url, {"key": "limited-flag"}, format="json", headers=headers)
         else:
-            response = self.client.post(url, {"key": "limited-flag"}, format="json", headers=headers)
+            response = self.client.post(
+                f"/api/projects/{self.team.id}/signals/scout/scratchpad/forget/",
+                {"key": "noop"},
+                format="json",
+                headers=headers,
+            )
         assert response.status_code == expected_status, response.content
 
     def test_denies_token_with_no_scopes(self):

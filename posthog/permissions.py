@@ -774,10 +774,15 @@ def _stored_authenticator_scopes(authenticator) -> list[str] | None:
         return list(authenticator.personal_api_key.scopes or [])
     if isinstance(authenticator, OAuthAccessTokenAuthentication):
         token_scopes = str(authenticator.access_token.scope or "").split()
-        if authenticator.scope_limit is None:
+        # A connection is never granted `*`, and `*` is not the union of explicit scopes, so the limit skips it.
+        if authenticator.scope_limit is None or "*" in token_scopes:
             return token_scopes
-        return scopes_held_by_both(
-            translate_renamed_scopes(token_scopes), translate_renamed_scopes(authenticator.scope_limit)
+        token_scopes = translate_renamed_scopes(token_scopes)
+        # Internal scopes are server-minted markers that some checks read to restrict a token, such as a
+        # scout's. A connection is never granted one, so the limit keeps them rather than hide the marker.
+        markers = {scope for scope in token_scopes if scope.partition(":")[0] in INTERNAL_API_SCOPE_OBJECTS}
+        return sorted(
+            markers | set(scopes_held_by_both(token_scopes, translate_renamed_scopes(authenticator.scope_limit)))
         )
     if isinstance(authenticator, IDJagAccessTokenAuthentication | WorkloadAccessTokenAuthentication):
         return list(authenticator.scopes or [])

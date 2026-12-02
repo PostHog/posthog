@@ -33,6 +33,7 @@ from rest_framework.throttling import BaseThrottle
 
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.auth import (
+    CONNECTION_MARKER_HEADER,
     CONNECTION_SCOPES_HEADER,
     MCP_USER_AGENT_MARKER,
     OAuthAccessTokenAuthentication,
@@ -65,9 +66,6 @@ CONNECTION_MAX_INFLIGHT_PER_CONNECTION = 10
 # Read at most this much of the target's response into memory. The proxy holds the whole body to
 # re-serialize it, so cap it to keep an oversized upstream response from exhausting a worker.
 CONNECTION_MAX_RESPONSE_BYTES = 5 * 1024 * 1024
-# Header stamped on every forwarded request so the target (and this endpoint) can tell a request came
-# through a connection — used here to refuse a forwarded request being forwarded again.
-CONNECTION_MARKER_HEADER = "X-PostHog-Connection"
 _METHODS_WITH_BODY = ("POST", "PUT", "PATCH", "DELETE")
 _ALLOWED_METHODS = ("GET", *_METHODS_WITH_BODY)
 # A relative API path on the target, e.g. `api/projects/2/insights/`. The host comes from the fixed
@@ -107,6 +105,11 @@ class CallerScopeLimit:
     scopes: list[str] | None
 
 
+# The `target` action reads only who and where the connection points, which its own `integration:read`
+# scope already covers, so those fixed reads are not limited to the caller's scopes on the target.
+_IDENTITY_READ = CallerScopeLimit(scopes=None)
+
+
 def _compact_scopes(scopes: list[str]) -> list[str]:
     """Drop each `x:read` that an `x:write` in the list covers, so the header stays short."""
     held = set(scopes)
@@ -136,7 +139,14 @@ def _validate_target_path(path: str) -> str:
     stripped = raw.lstrip("/")
     # Reject a leading `//` (protocol-relative-looking) even though the fixed base URL already fixes
     # the host — it's never a legitimate API path, so refuse it rather than silently normalizing.
-    if not stripped or raw.startswith("//") or "://" in stripped or ".." in stripped or not _SAFE_PATH.match(stripped):
+    # Only API routes: the OAuth routes check the token's own scopes, so a forward there would skip the limit.
+    if (
+        not stripped.startswith("api/")
+        or raw.startswith("//")
+        or "://" in stripped
+        or ".." in stripped
+        or not _SAFE_PATH.match(stripped)
+    ):
         raise ValidationError("path must be a relative target API path, e.g. `api/projects/2/insights/`.")
     return stripped
 
@@ -271,8 +281,7 @@ def _forward_through_connection(
     token = _connection_access_token(integration)
     base = posthog_connect_base_url(integration.config.get("region"))
     headers = {"Authorization": f"Bearer {token}", CONNECTION_MARKER_HEADER: "1"}
-    if scope_limit.scopes is not None:
-        headers[CONNECTION_SCOPES_HEADER] = " ".join(scope_limit.scopes)
+    headers[CONNECTION_SCOPES_HEADER] = " ".join(scope_limit.scopes) if scope_limit.scopes is not None else "*"
     if sandbox_origin:
         headers[SANDBOX_ORIGIN_HEADER] = "1"
     if id_jag_origin:
@@ -320,7 +329,7 @@ class ConnectedProject:
 
 
 def _lookup_connected_project(
-    integration: IntegrationRecord, team_id: int, me: dict[str, Any], scope_limit: CallerScopeLimit
+    integration: IntegrationRecord, team_id: int, me: dict[str, Any]
 ) -> ConnectedProject | None:
     """Find the name and organization of a project on the far side that is not the user's current
     one. The current organization's team list is free, as `api/users/@me/` already returned it. A
@@ -336,7 +345,7 @@ def _lookup_connected_project(
                 organization_name=organization.get("name") or "",
             )
 
-    result = _forward_through_connection(integration, "GET", f"api/projects/{team_id}/", scope_limit=scope_limit)
+    result = _forward_through_connection(integration, "GET", f"api/projects/{team_id}/", scope_limit=_IDENTITY_READ)
     project = result.data if isinstance(result.data, dict) else {}
     if result.status != status.HTTP_200_OK or project.get("id") != team_id:
         return None
@@ -474,7 +483,7 @@ class PostHogConnectionViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
     )
     @action(detail=True, methods=["get"], url_path="target", required_scopes=["integration:read"])
     def target(self, request: Request, pk: str | None = None, **kwargs: Any) -> Response:
-        integration, scope_limit = self._authorized_connection(request, pk)
+        integration, _ = self._authorized_connection(request, pk)
 
         # A reconnect writes a new `refreshed_at` (a token refresh does too), so a new consent gets a new
         # key and takes effect at once instead of after the cache expires.
@@ -486,7 +495,7 @@ class PostHogConnectionViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         if cached:
             return Response(cached)
 
-        result = _forward_through_connection(integration, "GET", "api/users/@me/", scope_limit=scope_limit)
+        result = _forward_through_connection(integration, "GET", "api/users/@me/", scope_limit=_IDENTITY_READ)
         me = result.data if isinstance(result.data, dict) else {}
         team = me.get("team") or {}
         organization = me.get("organization") or {}
@@ -521,7 +530,7 @@ class PostHogConnectionViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
                     },
                     status=status.HTTP_502_BAD_GATEWAY,
                 )
-            found = _lookup_connected_project(integration, scoped_team_ids[0], me, scope_limit)
+            found = _lookup_connected_project(integration, scoped_team_ids[0], me)
             if found is None:
                 return Response(
                     {

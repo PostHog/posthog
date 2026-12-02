@@ -130,7 +130,7 @@ class TestPostHogConnectionForward:
         assert mock_request.call_args[1]["headers"]["Authorization"] == "Bearer AT"
         assert mock_request.call_args[1]["params"] == {"limit": "5"}
         assert mock_request.call_args[1]["allow_redirects"] is False
-        assert CONNECTION_SCOPES_HEADER not in mock_request.call_args[1]["headers"]
+        assert mock_request.call_args[1]["headers"][CONNECTION_SCOPES_HEADER] == "*"
 
     def test_forward_marks_the_target_as_mcp_only_for_mcp_origin(self, client: HttpClient):
         from posthog.auth import MCP_USER_AGENT_MARKER
@@ -225,7 +225,9 @@ class TestPostHogConnectionForward:
         assert response.status_code == status.HTTP_200_OK
         assert response.json() == {"status": 403, "data": {"detail": "nope"}}
 
-    @pytest.mark.parametrize("bad_path", ["../etc", "https://evil.com/x", "api/../../secret", "//evil.com"])
+    @pytest.mark.parametrize(
+        "bad_path", ["../etc", "https://evil.com/x", "api/../../secret", "//evil.com", "oauth/userinfo/"]
+    )
     def test_forward_rejects_unsafe_path(self, client: HttpClient, bad_path):
         client.force_login(self.user)
         with patch(FORWARD_PATH) as mock_request:
@@ -452,6 +454,25 @@ class TestPostHogConnectionForward:
             "base_url": "https://eu.posthog.com",
             "granted_scopes": expected_scopes,
         }
+
+    def test_target_reads_identity_without_the_caller_limit(self, client: HttpClient):
+        self.integration.config["granted_scopes"] = ["query:read", "user:read"]
+        self.integration.save()
+        client.force_login(self.user)
+        me = {"team": {"id": 4242, "name": "EU Team"}, "organization": {"id": "org-uuid", "name": "EU Org"}}
+        responses = {ME_URL: _mock_response(200, me), INTROSPECT_URL: _introspection([])}
+        with (
+            patch(
+                "posthog.api.posthog_connection.get_authenticator_scopes",
+                return_value=["integration:read", "query:read"],
+            ),
+            patch(FORWARD_PATH, side_effect=_target_side(responses)) as mock_request,
+        ):
+            response = client.get(self._target_url())
+
+        assert response.status_code == status.HTTP_200_OK, response.content
+        me_call = next(call for call in mock_request.call_args_list if call.args[1] == ME_URL)
+        assert me_call.kwargs["headers"][CONNECTION_SCOPES_HEADER] == "*"
 
     @pytest.mark.parametrize(
         "introspection,project_response,expected",

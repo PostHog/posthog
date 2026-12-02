@@ -1213,6 +1213,9 @@ def _record_agent_attribution(request: Union[HttpRequest, Request], access_token
 # space-separated, and the request then holds only the scopes that both the token and the list cover.
 # The header can only remove scopes, so a client that sets it itself only limits its own request.
 CONNECTION_SCOPES_HEADER = "X-PostHog-Connection-Scopes"
+# Stamped on every request a PostHog connection forwards. A forwarded request always carries
+# CONNECTION_SCOPES_HEADER as well, so the target treats a missing limit as an empty one.
+CONNECTION_MARKER_HEADER = "X-PostHog-Connection"
 
 
 class OAuthAccessTokenAuthentication(ActivityCredentialMixin, authentication.BaseAuthentication):
@@ -1267,7 +1270,12 @@ class OAuthAccessTokenAuthentication(ActivityCredentialMixin, authentication.Bas
 
         self.access_token = access_token
         scope_limit = request.headers.get(CONNECTION_SCOPES_HEADER)
-        self.scope_limit = scope_limit.split() if scope_limit is not None else None
+        if scope_limit is not None:
+            self.scope_limit = scope_limit.split()
+        elif request.headers.get(CONNECTION_MARKER_HEADER):
+            self.scope_limit = []
+        else:
+            self.scope_limit = None
 
         # The delegated query rejects missing users, but the nullable relation needs a type guard.
         user = access_token.user
