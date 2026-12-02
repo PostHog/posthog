@@ -1,8 +1,10 @@
 import { describe, expect, test } from 'bun:test'
+import { createHash } from 'node:crypto'
 
 import { fakeRuntime } from '@/testing'
 
 import { toDetectors } from './catalog'
+import { workspaceFingerprint } from './fingerprint'
 import { FIXTURE_CATALOG } from './fixture-catalog'
 import { MANIFEST_PARSERS } from './manifests'
 import { discoverTools, toWarehouseSources } from './match'
@@ -148,5 +150,26 @@ describe('warehouse source detection', () => {
             'Supabase',
         ])
         expect(() => toDetectors({ ...FIXTURE_CATALOG, schema_version: 2 })).toThrow('not a version 1 tool catalog')
+    })
+
+    const REPOSITORY = {
+        '/repo/.git/config': '[core]\n\tbare = false\n[remote "origin"]\n\turl = git@GitHub.com:Acme/Shop.git\n',
+        '/repo/apps/web/package.json': '{}',
+        '/wt/.git': 'gitdir: /repo/.git/worktrees/wt\n',
+        '/repo/.git/worktrees/wt/commondir': '../..\n',
+        '/wt/package.json': '{}',
+        '/app/package.json': '{}',
+    }
+
+    // The Wizard hashes the same string, so both programs update one scan record for a codebase.
+    test.each([
+        ['a folder below the repository root', '/repo/apps/web', 'github.com/acme/shop:apps/web'],
+        ['the repository root', '/repo', 'github.com/acme/shop:.'],
+        ['a worktree whose git folder is outside it', '/wt', '/wt'],
+        ['a folder outside any repository', '/app', '/app'],
+    ])('fingerprints %s like the Wizard', async (_case, folder, workspace) => {
+        const expected = createHash('sha256').update(`7:${workspace}`).digest('hex')
+
+        expect(await workspaceFingerprint(fakeRuntime({ files: REPOSITORY }), 7, folder)).toBe(expected)
     })
 })

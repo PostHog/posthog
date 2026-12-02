@@ -95,6 +95,9 @@ export interface Runtime {
     exists: (path: string) => Promise<boolean>
     readFile: (path: string) => Promise<string>
     isDirectory: (path: string) => Promise<boolean>
+    // The size in bytes of a regular file, following links. Undefined for a folder, a FIFO, a device
+    // or a missing path, so a caller can check a path before a read that could block.
+    fileSize: (path: string) => Promise<number | undefined>
     // The names of the files directly in a folder, sorted. Folders inside it are left out.
     listFiles: (folder: string) => Promise<string[]>
     // The names of the folders directly in a folder, sorted. A link to a folder is left out.
@@ -396,6 +399,11 @@ export function processRuntime(): Runtime {
             stat(path).then(
                 (stats) => stats.isDirectory(),
                 () => false
+            ),
+        fileSize: (path) =>
+            stat(path).then(
+                (stats) => (stats.isFile() ? stats.size : undefined),
+                () => undefined
             ),
         listFiles: async (folder) => {
             const entries = await readdir(folder, { withFileTypes: true })

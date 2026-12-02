@@ -23,6 +23,7 @@ import { LOGIN_SCOPES } from '@/posthog/device-auth'
 import { AGENTS_FILE, writeBlock } from '@/setup/agents-md'
 import { FIXTURE_CATALOG } from '@/setup/sources/fixture-catalog'
 import { fakeRuntime, readJson, runHog, type HogRun } from '@/testing'
+import { VERSION } from '@/version'
 
 const EU = 'https://eu.posthog.com'
 const TELEMETRY = 'https://us.i.posthog.com/batch/'
@@ -100,6 +101,7 @@ interface World {
     catalog: CatalogSkill[]
     // What PostHog serves as its tool catalog, or null for a catalog no host can serve.
     toolCatalog: unknown
+    scanStatus: number
 }
 
 // One machine across several hog runs: files and the keychain carry over, and PostHog answers the
@@ -114,6 +116,7 @@ function world(files: Record<string, string> = {}, cwd = '/work'): World {
         login: 'approved',
         catalog: CATALOG,
         toolCatalog: FIXTURE_CATALOG,
+        scanStatus: 201,
         async run(argv, extra = {}) {
             const respond = (url: string, body: unknown): { status: number; body: unknown } => {
                 const origin = new URL(url).origin
@@ -155,6 +158,9 @@ function world(files: Record<string, string> = {}, cwd = '/work'): World {
                             scoped_organizations: [],
                         },
                     }
+                }
+                if (url.endsWith('/api/projects/42/wizard/scans/')) {
+                    return { status: state.scanStatus, body: state.scanStatus === 201 ? { created: true } : {} }
                 }
                 if (url.endsWith('/api/projects/42/product_enablement/')) {
                     return { status: 200, body: { results: { session_replay: 'enabled' } } }
@@ -475,9 +481,13 @@ describe('hog setup', () => {
         expect(finished.stdout).toContain(
             'Tools in this app whose data PostHog can import. Open a link to connect one:\n  Stripe: https://us.posthog.com/project/42/data-warehouse/new-source?kind=Stripe'
         )
+        // Telemetry is off here, and the scan goes to PostHog only while it is on.
+        expect(finished.requests.map((request) => request.url)).not.toContainEqual(
+            'https://us.posthog.com/api/projects/42/wizard/scans/'
+        )
     })
 
-    test.each<[string, Record<string, string>, unknown, unknown, string | null]>([
+    test.each<[string, Record<string, string>, unknown, number, unknown, unknown[], string | null]>([
         [
             'links the sources the app uses, without a Postgres that Supabase hosts',
             {
@@ -487,6 +497,7 @@ describe('hog setup', () => {
                 '/work/.env': 'STRIPE_SECRET_KEY=sk_live_example_secret\n',
             },
             FIXTURE_CATALOG,
+            201,
             [
                 {
                     kind: 'Stripe',
@@ -503,12 +514,29 @@ describe('hog setup', () => {
                     url: 'https://us.posthog.com/project/42/data-warehouse/new-source?kind=Supabase',
                 },
             ],
+            // The scan reports every tool it found, also a source another one supersedes.
+            [
+                { kind: 'Postgres', signals: [{ source: 'npm', name: 'pg', file: 'package.json' }] },
+                {
+                    kind: 'Stripe',
+                    signals: [
+                        { source: 'npm', name: 'stripe', file: 'package.json' },
+                        { source: 'env_key', name: 'STRIPE_SECRET_KEY', file: '.env' },
+                    ],
+                },
+                {
+                    kind: 'Supabase',
+                    signals: [{ source: 'npm', name: '@supabase/supabase-js', file: 'package.json' }],
+                },
+            ],
             'PostHog can import data from tools this app uses, so you can analyze it next to your events. Open a link to connect one:\n- Stripe: https://us.posthog.com/project/42/data-warehouse/new-source?kind=Stripe\n- Supabase: https://us.posthog.com/project/42/data-warehouse/new-source?kind=Supabase\n\nIf you want, I can also:',
         ],
         [
-            'links nothing for an app without a source',
+            'links nothing for an app without a source, and finishes when PostHog refuses its scan',
             { '/work/package.json': '{"dependencies": {"next": "15"}}' },
             FIXTURE_CATALOG,
+            403,
+            [],
             [],
             null,
         ],
@@ -516,12 +544,15 @@ describe('hog setup', () => {
             'finishes with a warning when no host serves the catalog',
             { '/work/package.json': '{"dependencies": {"stripe": "1"}}' },
             null,
+            201,
             undefined,
+            [],
             null,
         ],
-    ])('the sources step %s', async (_case, files, toolCatalog, sources, block) => {
+    ])('the sources step %s', async (_case, files, toolCatalog, scanStatus, sources, reported, block) => {
         const machine = world(files)
         machine.toolCatalog = toolCatalog
+        machine.scanStatus = scanStatus
         await machine.run(['setup', ...ONE_PRODUCT])
         await machine.run(['setup'])
         await machine.run(['skills', 'read', 'instrument-integration'])
@@ -536,6 +567,8 @@ describe('hog setup', () => {
         expect(result.done.map((step: { step: string }) => step.step)).toContain('sources')
         expect(result.context.sources).toEqual(sources)
         expect(finished.stdout).not.toContain('sk_live_example_secret')
+        const scans = finished.requests.filter((request) => request.url.endsWith('/api/projects/42/wizard/scans/'))
+        expect(JSON.stringify(scans)).not.toContain('sk_live_example_secret')
         const events = telemetryEvents(finished)
         const detected = events.find((event) => event.event === 'wizard: warehouse sources detected')
         if (sources === undefined) {
@@ -548,8 +581,24 @@ describe('hog setup', () => {
             ).toMatchObject({
                 failures: { us: 'HTTP 503', eu: 'HTTP 503' },
             })
+            expect(scans).toEqual([])
         } else {
             const kinds = (sources as { kind: string }[]).map((source) => source.kind)
+            expect(scans).toEqual([
+                {
+                    method: 'POST',
+                    url: 'https://us.posthog.com/api/projects/42/wizard/scans/',
+                    body: {
+                        session_id: expect.stringMatching(/^[0-9a-f-]{36}$/),
+                        program: 'hog-setup',
+                        wizard_version: VERSION,
+                        workspace_fingerprint: createHash('sha256').update('42:/work').digest('hex'),
+                        scanned_at: expect.any(String),
+                        complete: true,
+                        tools: reported,
+                    },
+                },
+            ])
             expect(detected?.properties).toMatchObject({
                 warehouse_source_count: kinds.length,
                 warehouse_source_kinds: kinds,

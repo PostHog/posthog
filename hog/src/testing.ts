@@ -254,6 +254,13 @@ export function fakeRuntime(options: FakeRuntimeOptions = {}): FakeRuntime {
             options.useDisk
                 ? existsSync(path) && statSync(path).isDirectory()
                 : Object.keys(files).some((file) => file.startsWith(`${path.replace(/\/$/, '')}/`)),
+        fileSize: async (path) => {
+            if (options.useDisk) {
+                return existsSync(path) && statSync(path).isFile() ? statSync(path).size : undefined
+            }
+            const contents = files[path]
+            return contents === undefined ? undefined : Buffer.byteLength(contents, 'utf8')
+        },
         listFiles: async (folder) => {
             const prefix = `${folder.replace(/\/$/, '')}/`
             return Object.keys(files)

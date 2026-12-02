@@ -6,7 +6,7 @@ A step is either done, does its work, or stops with the next action: what you or
 
 Before any step, `commands/setup.ts` checks that this is the latest hog with `requireLatestForSetup` in `src/updates/check.ts`. A newer release, even one patch newer, stops setup with `hog_outdated`, and the hint names the update command for how hog was installed. For an install that a package manager updates, setup stops only once the release is a day old, because Homebrew and npm get a release after the manifest names it. The check reads the release manifest fresh, accepting an answer up to 10 minutes old. It lets setup go on when the manifest can't be read, and skips runs from source and local builds. The result carries `hog: { version, channel, latest, updateAvailable, command }`.
 
-The sources step is the one place hog looks at the code for what a project uses. It matches PostHog's tool catalog, the same one the Wizard downloads, and only for data warehouse sources. It reads package names, `.env*` key names and the hosts `<script>` tags load from, and never a `.env` value.
+The sources step is the one place hog looks at the code for what a project uses. It matches PostHog's tool catalog, the same one the Wizard downloads, and only for data warehouse sources. It reads package names, `.env*` key names and the hosts `<script>` tags load from, and never a `.env` value. With telemetry on, it records what it found with `POST /api/projects/:id/wizard/scans/`, as the Wizard does, and `sources/fingerprint.ts` gives the folder the same workspace hash the Wizard gives it. A failed record changes nothing about setup.
 
 The rule for every step: an option counts as an answer as soon as it is given, and a prompt at a terminal asks only for the answers the options left out.
 The install step has no option, so it ends only on a `hog setup` that started on it, which means the agent always reads its instructions first.
@@ -66,6 +66,7 @@ sequenceDiagram
     Note over You,PH: 8. sources
     hog->>PH: Get the tool catalog
     hog->>hog: Look for tools in manifests, .env key names and templates
+    hog->>PH: Record the scan, with telemetry on
 
     Note over You,PH: 9. products, 10. mcp, 11. connected
     hog->>hog: Check whether your agent has PostHog's MCP server
@@ -127,6 +128,7 @@ sequenceDiagram
     Note over You,PH: 8. sources
     hog->>PH: Get the tool catalog
     hog->>hog: Look for tools in manifests, .env key names and templates
+    hog->>PH: Record the scan, with telemetry on
 
     Note over You,PH: 9. products, 10. mcp, 11. connected
     hog->>hog: Check whether the agent has PostHog's MCP server
