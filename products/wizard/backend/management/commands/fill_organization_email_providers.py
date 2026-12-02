@@ -47,7 +47,6 @@ class Command(BaseCommand):
         organizations_per_provider: Counter[str] = Counter()
         try:
             for batch in organization_ids_with_email_providers(limit=limit, organization_id=options["organization_id"]):
-                # Scans of these organizations wait until the batch reached capture, so their newer lists arrive last.
                 with organization_email_providers_lock(batch) if client else nullcontext():
                     for organization_id in batch:
                         providers = organization_email_providers(organization_id)
