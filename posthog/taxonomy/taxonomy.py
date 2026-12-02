@@ -2455,7 +2455,7 @@ CORE_FILTER_DEFINITIONS_BY_GROUP: dict[str, dict[str, CoreFilterDefinition]] = {
         },
         "$ai_event_bytes_before_removal": {
             "label": "AI event size before content removal (LLM)",
-            "description": "Size in bytes of the event before its content was removed for being over the size limit. Measured by whichever side removed the content (the SDK or PostHog), so it is not directly comparable to the project's size limit.",
+            "description": "Size in bytes of the event's properties before its content was removed for being over the size limit. Measured the same way as the limit.",
             "examples": [31000000],
             "type": "Numeric",
         },
