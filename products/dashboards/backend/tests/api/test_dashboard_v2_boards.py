@@ -110,10 +110,12 @@ class TestDashboardV2Boards(APIBaseTest):
 
         rows = ActivityLog.objects.filter(team_id=self.team.pk, scope="Dashboard").order_by("created_at")
         assert [row.activity for row in rows] == ["created", "updated", "deleted"]
-        renamed = {change["field"]: change for change in rows[1].detail["changes"]}
+        updated = rows[1].detail
+        assert updated is not None
+        renamed = {change["field"]: change for change in updated["changes"]}
         assert "spec" not in renamed
         assert (renamed["name"]["before"], renamed["name"]["after"]) == ("First", "Second")
-        assert (rows[1].detail["type"], rows[1].detail["short_id"]) == ("dashboard_v2", uid)
+        assert (updated["type"], updated["short_id"]) == ("dashboard_v2", uid)
         assert rows[2].user == self.user
 
     def test_a_save_outside_a_request_is_logged(self) -> None:
