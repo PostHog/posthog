@@ -835,6 +835,16 @@ class TestDeniedTableError(BaseTest):
             ("system_notebooks_viewer", "notebook", "viewer", False, "system.notebooks"),
             # A live read is narrowed to the grant, but the stored rows were narrowed to whoever submitted them.
             ("system_dashboards_object_grant_only", "dashboard", "none", True, "system.dashboards", "dash-granted"),
+            # A live read drops the blocked dashboard's rows; the stored rows may still hold them.
+            (
+                "system_dashboards_object_blocked",
+                "dashboard",
+                "viewer",
+                True,
+                "system.dashboards",
+                "dash-blocked",
+                "none",
+            ),
         ]
     )
     def test_stored_result_follows_access_to_what_it_read(
@@ -845,6 +855,7 @@ class TestDeniedTableError(BaseTest):
         denied: bool,
         read: str | None = None,
         granted_object_id: str | None = None,
+        object_access_level: str = "viewer",
     ) -> None:
         from rest_framework.exceptions import PermissionDenied
 
@@ -858,7 +869,7 @@ class TestDeniedTableError(BaseTest):
                 team=self.team,
                 resource=resource,
                 resource_id=granted_object_id,
-                access_level="viewer",
+                access_level=object_access_level,
                 organization_member=OrganizationMembership.objects.get(user=self.user, organization=self.organization),
             )
         read_scopes = {read or resource}

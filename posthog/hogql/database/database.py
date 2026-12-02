@@ -920,6 +920,21 @@ def system_table_read_names(table: PostgresTable | ScopedLazyTable) -> list[str]
     return sorted(system_table_reads_under({cast(str, table.access_scope)}))
 
 
+def all_system_table_reads() -> set[str]:
+    """What reads of every scoped system table record, for a stored result whose reads are unknown."""
+    return {f"{SYSTEM_TABLE_READ_PREFIX}{name}" for name in _scoped_system_tables()}
+
+
+def system_table_reads(table_names: Collection[str]) -> set[str]:
+    """The scoped `system.<name>` tables among these qualified table names, as a read of each records."""
+    return {
+        name
+        for name in table_names
+        if name.startswith(SYSTEM_TABLE_READ_PREFIX)
+        and name.removeprefix(SYSTEM_TABLE_READ_PREFIX) in _scoped_system_tables()
+    }
+
+
 def system_table_reads_under(scopes: Collection[str]) -> set[str]:
     """What reads of every scoped system table under these resources record."""
     return {
@@ -987,12 +1002,7 @@ def materialized_view_read_scopes(
     read_products = {
         resource for resource, names in PRODUCT_RESOURCE_TABLES.items() if not catalog.read_names.isdisjoint(names)
     }
-    system_reads = {
-        name
-        for name in catalog.system_read_names
-        if name.removeprefix(SYSTEM_TABLE_READ_PREFIX) in _scoped_system_tables()
-    }
-    return frozenset((scopes & gated) | read_products | system_reads)
+    return frozenset((scopes & gated) | read_products | system_table_reads(catalog.system_read_names))
 
 
 def _saved_query_definition(saved_query_id: str, team_id: int) -> str | None:
@@ -1181,6 +1191,11 @@ def denied_read_scopes(
 
 
 def _system_tables_without_resource_access(user_access_control: Optional[UserAccessControl]) -> set[str]:
+    """Scoped system tables whose stored rows may hold more than this principal reads live.
+
+    A live read narrows rows to the principal's object grants and drops its blocked objects; stored rows were
+    narrowed for whoever ran the query, so a table needs resource-level access and no blocked objects.
+    """
     # A principal without a UserAccessControl was decided by its scopes, which grant whole resources.
     if user_access_control is None:
         return set()
@@ -1192,11 +1207,15 @@ def _system_tables_without_resource_access(user_access_control: Optional[UserAcc
     membership = user_access_control._organization_membership
     if membership and membership.effective_level >= OrganizationMembership.Level.ADMIN:
         return set()
+    team = user_access_control.team
     without_access: set[str] = set()
     for name, table in _scoped_system_tables().items():
         access = user_access_control.access_level_for_resource(cast(APIScopeObject, table.access_scope))
         if not access or access.access_level == NO_ACCESS_LEVEL:
             without_access.add(name)
+        elif isinstance(table, PostgresTable) and table.access_control_id is not None:
+            if table.blocked_object_ids(user_access_control, team.id if team is not None else None):
+                without_access.add(name)
     return without_access
 
 

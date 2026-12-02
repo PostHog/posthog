@@ -28,7 +28,7 @@ from posthog.redis import get_client
 from products.notebooks.backend.compute_pricing import get_default_compute_preset
 from products.notebooks.backend.kernel_sandbox_usage import record_sandbox_ended, record_sandbox_started
 from products.notebooks.backend.models import KernelRuntime, Notebook
-from products.notebooks.backend.sql_v2_runs import add_kernel_read_scopes
+from products.notebooks.backend.sql_v2_runs import KERNEL_SYSTEM_READS_MARKER, add_kernel_read_scopes
 from products.tasks.backend.facade.sandbox import (
     SandboxBase,
     SandboxClass,
@@ -709,7 +709,7 @@ class KernelRuntimeService:
             user=user if isinstance(user, User) else None,
             status=KernelRuntime.Status.STARTING,
             backend=backend,
-            read_scopes=[],
+            read_scopes=[KERNEL_SYSTEM_READS_MARKER],
         )
 
     def _discard_active_runtime(self, notebook: Notebook, user: User | None, backend: str) -> None:

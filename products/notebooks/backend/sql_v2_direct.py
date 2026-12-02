@@ -47,7 +47,11 @@ from products.notebooks.backend.models import NotebookNodeRun
 from products.notebooks.backend.sandbox.kernel import envelope as kernel_envelope
 from products.notebooks.backend.sql_v2 import DELIVERY_DIRECT, DISPLAY_PAGE_LIMIT, RESULT_CACHE_ROWS
 from products.notebooks.backend.sql_v2_metrics import OUTCOME_TIMED_OUT
-from products.notebooks.backend.sql_v2_runs import finish_node_run
+from products.notebooks.backend.sql_v2_runs import (
+    SYSTEM_READS_RECORDED_ENVELOPE_KEY,
+    finish_node_run,
+    system_table_reads_open_to,
+)
 
 if TYPE_CHECKING:
     from posthog.models import Team, User
@@ -282,20 +286,20 @@ def _query_status_timings(status: Any) -> dict[str, float]:
     return timings
 
 
-SYSTEM_READS_RECORDED_ENVELOPE_KEY = "system_reads_recorded"
-
-
 def stored_run_read_scopes(run: NotebookNodeRun, team: Team) -> list[str]:
     """The gated product resources a run's rows were read from, for runs stored before they were recorded too."""
     envelope = run.envelope or {}
     recorded = envelope.get("read_scopes")
     if recorded is not None:
-        if run.node_type == NotebookNodeRun.NodeType.HOGQL and not envelope.get(SYSTEM_READS_RECORDED_ENVELOPE_KEY):
-            # Recorded before `system.*` reads were, so those are judged from the query.
+        if envelope.get(SYSTEM_READS_RECORDED_ENVELOPE_KEY):
+            return list(recorded)
+        # Recorded before `system.*` reads were: a query is judged from its text, and a kernel may have read any table its user could.
+        if run.node_type == NotebookNodeRun.NodeType.HOGQL:
             return sorted(set(recorded) | set(legacy_result_read_scopes(HogQLQuery(query=run.code), team)))
-        return list(recorded)
-    gated = set(access_controlled_posthog_tables().values())
+        return sorted(set(recorded) | system_table_reads_open_to(team.id, run.user_id))
+    gated: set[str] = set(access_controlled_posthog_tables().values())
     if run.node_type != NotebookNodeRun.NodeType.HOGQL:
+        gated |= system_table_reads_open_to(team.id, run.user_id)
         # The callback stamps every kernel envelope, so one without the key predates recording,
         # and the kernel that produced it may have held any gated rows.
         return sorted(gated) if run.envelope is not None else []
