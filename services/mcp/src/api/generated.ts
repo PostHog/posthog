@@ -30993,7 +30993,7 @@ export namespace Schemas {
          */
       kmeans_max_k?: number;
       /**
-         * Optional label/tag for the clustering run (used as suffix in run_id for tracking experiments)
+         * Optional label/tag for the clustering run, used as the suffix of its run_id. Defaults to `manual`.
          * @maxLength 50
          */
       run_label?: string;
