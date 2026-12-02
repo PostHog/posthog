@@ -10,13 +10,21 @@ from unittest.mock import AsyncMock, MagicMock, PropertyMock, patch
 import modal
 from grpclib import GRPCError, Status
 from modal.client import _Client
-from modal.exception import AuthError, NotFoundError, PermissionDeniedError, ResourceExhaustedError, ServiceError
+from modal.exception import (
+    AuthError,
+    LogsFetchError,
+    NotFoundError,
+    PermissionDeniedError,
+    ResourceExhaustedError,
+    ServiceError,
+)
 from modal.types import BillingReportItem, WorkspaceBillingSummary
 from modal_proto import api_pb2
 
 from products.warehouse_sources.sources.modal._config import ModalSourceConfig
 from products.warehouse_sources.sources.modal.modal import (
     MAX_REPORT_RETRY_ATTEMPTS,
+    AppTarget,
     ModalAuthenticationError,
     ModalPermissionError,
     ModalResumeConfig,
@@ -805,6 +813,10 @@ def single_app_list(app: api_pb2.AppListResponse.AppListItem) -> AsyncMock:
     )
 
 
+def request_window(request: api_pb2.FunctionGetTimeRangeStatsRequest | api_pb2.AppCountLogsRequest) -> tuple:
+    return request.since.ToDatetime(tzinfo=UTC), request.until.ToDatetime(tzinfo=UTC)
+
+
 @pytest.mark.parametrize(
     ("incremental", "watermark", "expected_start", "expected_windows"),
     [
@@ -812,7 +824,8 @@ def single_app_list(app: api_pb2.AppListResponse.AppListItem) -> AsyncMock:
         (True, None, datetime(2026, 3, 8, tzinfo=UTC), 8),
         (True, "2026-03-14T06:00:00Z", datetime(2026, 3, 14, tzinfo=UTC), 2),
         (False, "2026-03-14T06:00:00Z", datetime(2026, 3, 8, tzinfo=UTC), 8),
-        (True, "2026-01-01T00:00:00Z", datetime(2026, 2, 13, tzinfo=UTC), 31),
+        # Midnight before the 30-day limit is too old, so the sweep starts at the next midnight.
+        (True, "2026-01-01T00:00:00Z", datetime(2026, 2, 14, tzinfo=UTC), 30),
     ],
 )
 def test_function_stats_request_daily_windows_up_to_now(
@@ -840,17 +853,22 @@ def test_function_stats_request_daily_windows_up_to_now(
     rows = [row for batch in source_items(modal_source(config, inputs, manager)) for row in batch]
 
     requests = [call.args[0] for call in stub.FunctionGetTimeRangeStats.call_args_list]
-    windows = [(request.since.ToDatetime(tzinfo=UTC), request.until.ToDatetime(tzinfo=UTC)) for request in requests]
+    windows = [request_window(request) for request in requests]
     assert len(windows) == expected_windows
     assert windows[0][0] == expected_start
+    assert windows[0][0] >= NOW - timedelta(days=30)
     assert windows[-1][1] == NOW
     assert all(earlier[1] == later[0] for earlier, later in zip(windows, windows[1:]))
     assert all(until - since <= timedelta(days=1) for since, until in windows)
-    assert all(request.function_id == "fu-one" and not request.rollup for request in requests)
+    assert all(request.function_id == "fu-one" and request.rollup for request in requests)
+    assert all(call.kwargs["retry"].total_timeout for call in stub.FunctionGetTimeRangeStats.call_args_list)
     assert [(row["interval_start"], row["interval_end"]) for row in rows] == windows
+    assert [call.args[0].next_window_start for call in manager.save_state.call_args_list] == [
+        since.isoformat() for since, _ in windows
+    ]
 
 
-def test_function_stats_rows_skip_idle_days_and_unavailable_apps(
+def test_function_stats_rows_skip_idle_days_and_unavailable_objects(
     config: ModalSourceConfig, inputs: SourceInputs, manager: MagicMock, real_client: modal.Client, stub: MagicMock
 ) -> None:
     inputs.schema_name = "function_stats"
@@ -867,20 +885,34 @@ def test_function_stats_rows_skip_idle_days_and_unavailable_apps(
         )
     )
 
-    def app_info(request: api_pb2.AppGetInfoRequest) -> api_pb2.AppGetInfoResponse:
+    def app_info(request: api_pb2.AppGetInfoRequest, **_: object) -> api_pb2.AppGetInfoResponse:
         if request.app_id == "ap-deleted":
             raise NotFoundError("App not found")
-        return api_pb2.AppGetInfoResponse(info=api_pb2.AppHandleMetadata(functions={"embed": "fu-one"}))
+        return api_pb2.AppGetInfoResponse(
+            info=api_pb2.AppHandleMetadata(functions={"embed": "fu-one", "gone": "fu-gone"})
+        )
+
+    def function_stats(
+        request: api_pb2.FunctionGetTimeRangeStatsRequest, **_: object
+    ) -> api_pb2.FunctionGetTimeRangeStatsResponse:
+        if request.function_id == "fu-gone":
+            raise NotFoundError("Function not found")
+        # The first day is idle, the second (partial) day has activity.
+        if request_window(request)[0] == datetime(2026, 3, 14, tzinfo=UTC):
+            return function_stats_response()
+        return function_stats_response(success=5, containers=2)
 
     stub.AppGetInfo = AsyncMock(side_effect=app_info)
-    # The first day is idle, the second (partial) day has activity.
-    stub.FunctionGetTimeRangeStats = AsyncMock(
-        side_effect=[function_stats_response(), function_stats_response(success=5, containers=2)]
-    )
+    stub.FunctionGetTimeRangeStats = AsyncMock(side_effect=function_stats)
 
     batches = list(source_items(modal_source(config, inputs, manager)))
 
     assert [call.args[0].app_id for call in stub.AppGetInfo.call_args_list] == ["ap-live", "ap-deleted"]
+    assert [call.args[0].function_id for call in stub.FunctionGetTimeRangeStats.call_args_list] == [
+        "fu-one",
+        "fu-gone",
+        "fu-one",
+    ]
     assert batches == [
         [
             {
@@ -913,6 +945,12 @@ def log_batch(*items: api_pb2.TaskLogs, task_id: str = "ta-one") -> api_pb2.Task
     return api_pb2.TaskLogsBatch(task_id=task_id, function_id="fu-one", input_id="in-batch", items=list(items))
 
 
+def count_response(since: datetime, lines: int) -> api_pb2.AppCountLogsResponse:
+    bucket = api_pb2.AppCountLogsResponse.LogBucket(stdout_logs=lines)
+    bucket.bucket_start_at.FromDatetime(since)
+    return api_pb2.AppCountLogsResponse(buckets=[bucket])
+
+
 def test_app_logs_fetch_hourly_windows_through_the_sdk(
     config: ModalSourceConfig, inputs: SourceInputs, manager: MagicMock, real_client: modal.Client, stub: MagicMock
 ) -> None:
@@ -933,11 +971,8 @@ def test_app_logs_fetch_hourly_windows_through_the_sdk(
         if request.app_id == "ap-deleted":
             raise NotFoundError("App not found")
         # Only the 11:00 window has logs.
-        if request.since.ToDatetime(tzinfo=UTC) != datetime(2026, 3, 15, 11, tzinfo=UTC):
-            return api_pb2.AppCountLogsResponse()
-        bucket = api_pb2.AppCountLogsResponse.LogBucket(stdout_logs=3, stderr_logs=1)
-        bucket.bucket_start_at.FromDatetime(datetime(2026, 3, 15, 11, tzinfo=UTC))
-        return api_pb2.AppCountLogsResponse(buckets=[bucket])
+        since = request_window(request)[0]
+        return count_response(since, 4) if since == datetime(2026, 3, 15, 11, tzinfo=UTC) else count_response(since, 0)
 
     line_time = NOW.replace(hour=11, minute=5, second=0)
     stub.AppCountLogs = AsyncMock(side_effect=count_logs)
@@ -971,27 +1006,22 @@ def test_app_logs_fetch_hourly_windows_through_the_sdk(
 
     rows = [row for batch in source_items(modal_source(config, inputs, manager)) for row in batch]
 
-    counted = [
-        (call.args[0].app_id, call.args[0].since.ToDatetime(tzinfo=UTC), call.args[0].until.ToDatetime(tzinfo=UTC))
-        for call in stub.AppCountLogs.call_args_list
-    ]
+    counted = [(call.args[0].app_id, *request_window(call.args[0])) for call in stub.AppCountLogs.call_args_list]
     hours = [datetime(2026, 3, 15, hour, tzinfo=UTC) for hour in (10, 11, 12)]
     assert counted == [
         ("ap-live", hours[0], hours[1]),
+        ("ap-deleted", hours[0], hours[1]),
         ("ap-live", hours[1], hours[2]),
         ("ap-live", hours[2], NOW),
-        ("ap-deleted", hours[0], hours[1]),
     ]
     assert stub.AppFetchLogs.call_args.args[0].app_id == "ap-live"
+    common = {"app_id": "ap-live", "app_name": "name-ap-live", "environment_name": "main", "function_id": "fu-one"}
     assert [{k: v for k, v in row.items() if k != "id"} for row in rows] == [
         {
+            **common,
             "timestamp": line_time,
             "source": "stdout",
             "message": "starting\n",
-            "app_id": "ap-live",
-            "app_name": "name-ap-live",
-            "environment_name": "main",
-            "function_id": "fu-one",
             "function_call_id": "fc-one",
             "input_id": "in-item",
             "task_id": "ta-one",
@@ -999,13 +1029,10 @@ def test_app_logs_fetch_hourly_windows_through_the_sdk(
             "sandbox_id": None,
         },
         {
+            **common,
             "timestamp": line_time + timedelta(seconds=1),
             "source": "stderr",
             "message": "Traceback\n",
-            "app_id": "ap-live",
-            "app_name": "name-ap-live",
-            "environment_name": "main",
-            "function_id": "fu-one",
             "function_call_id": None,
             "input_id": "in-batch",
             "task_id": "ta-one",
@@ -1013,13 +1040,10 @@ def test_app_logs_fetch_hourly_windows_through_the_sdk(
             "sandbox_id": None,
         },
         {
+            **common,
             "timestamp": line_time + timedelta(seconds=2),
             "source": "system",
             "message": "Container started\n",
-            "app_id": "ap-live",
-            "app_name": "name-ap-live",
-            "environment_name": "main",
-            "function_id": "fu-one",
             "function_call_id": None,
             "input_id": "in-batch",
             "task_id": "ta-one",
@@ -1028,6 +1052,55 @@ def test_app_logs_fetch_hourly_windows_through_the_sdk(
         },
     ]
     assert len({row["id"] for row in rows}) == 3
+
+
+@pytest.mark.parametrize(
+    ("dense_bucket_secs", "expected_fetches"),
+    [
+        # The SDK refines an hour down to 12-second buckets and a 5-minute window down to 2-second buckets.
+        (12, [datetime(2026, 3, 15, 11, minute, tzinfo=UTC) for minute in range(0, 60, 5)]),
+        (2, None),
+    ],
+)
+def test_app_logs_split_windows_the_sdk_refuses_as_too_dense(
+    config: ModalSourceConfig,
+    inputs: SourceInputs,
+    manager: MagicMock,
+    real_client: modal.Client,
+    stub: MagicMock,
+    dense_bucket_secs: int,
+    expected_fetches: list[datetime] | None,
+) -> None:
+    inputs.schema_name = "app_logs"
+    manager.can_resume.return_value = True
+    manager.load_state.return_value = ModalResumeConfig(
+        next_window_start="2026-03-15T11:00:00+00:00", end="2026-03-15T12:00:00+00:00"
+    )
+    stub.AppList = single_app_list(app_item("ap-one"))
+    stub.AppCountLogs = AsyncMock(
+        side_effect=lambda request: count_response(
+            request_window(request)[0], 30_000 if request.bucket_secs >= dense_bucket_secs else 10
+        )
+    )
+    stub.AppFetchLogs = AsyncMock(
+        side_effect=lambda request: api_pb2.AppFetchLogsResponse(
+            batches=[log_batch(api_pb2.TaskLogs(data="line\n", timestamp=request.since.seconds))]
+        )
+    )
+
+    if expected_fetches is None:
+        with pytest.raises(LogsFetchError):
+            list(source_items(modal_source(config, inputs, manager)))
+        return
+
+    rows = [row for batch in source_items(modal_source(config, inputs, manager)) for row in batch]
+
+    counted = [request_window(call.args[0]) for call in stub.AppCountLogs.call_args_list]
+    assert counted[0] == (datetime(2026, 3, 15, 11, tzinfo=UTC), datetime(2026, 3, 15, 12, tzinfo=UTC))
+    fetched = [request_window(call.args[0])[0] for call in stub.AppFetchLogs.call_args_list]
+    assert fetched == expected_fetches
+    assert len(rows) == len(expected_fetches)
+    assert [call.args[0] for call in manager.save_state.call_args_list] == [manager.load_state.return_value]
 
 
 @pytest.mark.parametrize(
@@ -1041,7 +1114,7 @@ def test_app_logs_fetch_hourly_windows_through_the_sdk(
     ],
 )
 def test_app_log_id_is_stable_and_tells_lines_apart(field: str | None, value: object, same_id: bool) -> None:
-    app = app_item("ap-one")
+    target = AppTarget(app=app_item("ap-one"), environment_name="main")
     base = api_pb2.TaskLogs(
         data="hello\n",
         timestamp_ns=1_000_000_000,
@@ -1052,7 +1125,7 @@ def test_app_log_id_is_stable_and_tells_lines_apart(field: str | None, value: ob
     changed.CopyFrom(base)
     if field:
         setattr(changed, field, value)
-    (first,) = log_rows(log_batch(base), app, "main")
-    (second,) = log_rows(log_batch(changed), app, "main")
+    (first,) = log_rows(log_batch(base), target)
+    (second,) = log_rows(log_batch(changed), target)
 
     assert (first["id"] == second["id"]) is same_id

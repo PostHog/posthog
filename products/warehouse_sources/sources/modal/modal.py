@@ -1,5 +1,6 @@
+import asyncio
 import hashlib
-from collections.abc import AsyncGenerator, Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
@@ -12,9 +13,10 @@ from google.protobuf.timestamp_pb2 import Timestamp
 from grpclib import GRPCError, Status
 from modal._logs import fetch_logs
 from modal._utils.async_utils import synchronizer
+from modal._utils.grpc_utils import Retry
 from modal.client import _Client
 from modal.environments import list_environments
-from modal.exception import AuthError, NotFoundError, PermissionDeniedError, ResourceExhaustedError
+from modal.exception import AuthError, LogsFetchError, NotFoundError, PermissionDeniedError, ResourceExhaustedError
 from modal.types import BillingReportItem
 from modal_proto import api_pb2
 
@@ -22,6 +24,7 @@ from products.warehouse_sources.sources.modal.settings import (
     APP_DEPLOYMENTS,
     APP_LOGS,
     APP_LOGS_DEFAULT_LOOKBACK,
+    APP_LOGS_MIN_WINDOW,
     APP_LOGS_WINDOW,
     APPS,
     BILLING_REPORT_PARTITION_KEY,
@@ -123,26 +126,34 @@ async def _list_workspace_members(client: _Client) -> list[api_pb2.WorkspaceMemb
     return list(response.members)
 
 
+# The SDK's default retry has no deadline, so a stalled response would hold the worker.
+BOUNDED_RETRY = Retry(attempt_timeout=60, total_timeout=240)
+LOG_WINDOW_TIMEOUT_SECONDS = 240
+
+
 async def _list_app_functions(client: _Client, app_id: str) -> dict[str, str]:
-    response = await client.stub.AppGetInfo(api_pb2.AppGetInfoRequest(app_id=app_id))
+    response = await client.stub.AppGetInfo(api_pb2.AppGetInfoRequest(app_id=app_id), retry=BOUNDED_RETRY)
     return dict(response.info.functions)
 
 
 async def _get_function_stats(
     client: _Client, function_id: str, since: datetime, until: datetime
 ) -> api_pb2.FunctionGetTimeRangeStatsResponse:
+    # Rollup adds the variant pools of parameterized Functions, which `AppGetInfo` does not list.
     request = api_pb2.FunctionGetTimeRangeStatsRequest(
-        function_id=function_id, since=_timestamp(since), until=_timestamp(until)
+        function_id=function_id, since=_timestamp(since), until=_timestamp(until), rollup=True
     )
-    return await client.stub.FunctionGetTimeRangeStats(request)
+    return await client.stub.FunctionGetTimeRangeStats(request, retry=BOUNDED_RETRY)
 
 
 async def _fetch_app_logs(
     client: _Client, app_id: str, since: datetime, until: datetime
-) -> AsyncGenerator[api_pb2.TaskLogsBatch]:
+) -> list[api_pb2.TaskLogsBatch]:
     # The SDK counts logs per time bucket first, then fetches the dense buckets in parts under its limit.
-    async for batch in fetch_logs(client, app_id, since, until):
-        yield batch
+    async def collect() -> list[api_pb2.TaskLogsBatch]:
+        return [batch async for batch in fetch_logs(client, app_id, since, until)]
+
+    return await asyncio.wait_for(collect(), timeout=LOG_WINDOW_TIMEOUT_SECONDS)
 
 
 _list_apps_blocking = synchronizer.create_blocking(_list_apps)
@@ -182,9 +193,7 @@ def get_function_stats(
     return _get_function_stats_blocking(client, function_id, since, until)
 
 
-def fetch_app_logs(
-    client: modal.Client, app_id: str, since: datetime, until: datetime
-) -> Iterator[api_pb2.TaskLogsBatch]:
+def fetch_app_logs(client: modal.Client, app_id: str, since: datetime, until: datetime) -> list[api_pb2.TaskLogsBatch]:
     return _fetch_app_logs_blocking(client, app_id, since, until)
 
 
@@ -633,23 +642,61 @@ def workspace_members_source(config: ModalSourceConfig, inputs: SourceInputs) ->
     )
 
 
-def history_start(inputs: SourceInputs, default_lookback: timedelta, now: datetime) -> datetime:
+@frozen
+class TimeWindow:
+    start: datetime
+    end: datetime
+
+
+@frozen
+class FunctionTarget:
+    function_id: str
+    function_name: str
+    app: api_pb2.AppListResponse.AppListItem
+    environment_name: str
+
+
+@frozen
+class AppTarget:
+    app: api_pb2.AppListResponse.AppListItem
+    environment_name: str
+
+
+def floor_to(value: datetime, size: timedelta) -> datetime:
+    seconds = int(size.total_seconds())
+    return datetime.fromtimestamp(int(value.timestamp()) // seconds * seconds, UTC)
+
+
+def sweep_range(
+    inputs: SourceInputs,
+    resumable_source_manager: ResumableSourceManager[ModalResumeConfig],
+    default_lookback: timedelta,
+    window: timedelta,
+) -> TimeWindow:
+    resume = resumable_source_manager.load_state() if resumable_source_manager.can_resume() else None
+    if resume:
+        return TimeWindow(start=as_utc(resume.next_window_start), end=as_utc(resume.end))
+    now = datetime.now(UTC)
+    oldest = now - MAX_HISTORY
     watermark = inputs.db_incremental_field_last_value if inputs.should_use_incremental_field else None
-    start = as_utc(watermark) if watermark is not None else now - default_lookback
-    return max(start, now - MAX_HISTORY)
+    start = floor_to(max(as_utc(watermark) if watermark is not None else now - default_lookback, oldest), window)
+    # Aligning can move the start before the history limit, which Modal rejects.
+    if start < oldest:
+        start += window
+    return TimeWindow(start=start, end=now)
 
 
-def time_windows(start: datetime, end: datetime, size: timedelta) -> Iterator[tuple[datetime, datetime]]:
+def time_windows(start: datetime, end: datetime, size: timedelta) -> Iterator[TimeWindow]:
     while start < end:
         window_end = min(start + size, end)
-        yield start, window_end
+        yield TimeWindow(start=start, end=window_end)
         start = window_end
 
 
-def app_was_alive(app: api_pb2.AppListResponse.AppListItem, start: datetime, end: datetime) -> bool:
+def app_was_alive(app: api_pb2.AppListResponse.AppListItem, window: TimeWindow) -> bool:
     created_at = from_epoch(app.created_at)
     stopped_at = from_epoch(app.stopped_at)
-    return (created_at is None or created_at < end) and (stopped_at is None or stopped_at >= start)
+    return (created_at is None or created_at < window.end) and (stopped_at is None or stopped_at >= window.start)
 
 
 def percentile_stats(stats: Mapping[str, api_pb2.StatsPercentileDistribution]) -> dict[str, object]:
@@ -665,14 +712,7 @@ def percentile_stats(stats: Mapping[str, api_pb2.StatsPercentileDistribution]) -
 
 
 def function_stats_row(
-    stats: api_pb2.FunctionGetTimeRangeStatsResponse,
-    *,
-    function_id: str,
-    function_name: str,
-    app: api_pb2.AppListResponse.AppListItem,
-    environment_name: str,
-    interval_start: datetime,
-    interval_end: datetime,
+    stats: api_pb2.FunctionGetTimeRangeStatsResponse, target: FunctionTarget, window: TimeWindow
 ) -> dict[str, object] | None:
     counts = {
         "input_success_count": stats.input_success_count,
@@ -688,18 +728,41 @@ def function_stats_row(
     if not any(counts.values()):
         return None
     return {
-        "function_id": function_id,
-        "function_name": function_name,
-        "app_id": app.app_id,
-        "app_name": app.name or None,
-        "environment_name": environment_name,
-        "interval_start": interval_start,
-        "interval_end": interval_end,
+        "function_id": target.function_id,
+        "function_name": target.function_name,
+        "app_id": target.app.app_id,
+        "app_name": target.app.name or None,
+        "environment_name": target.environment_name,
+        "interval_start": window.start,
+        "interval_end": window.end,
         **counts,
         "variant_count": stats.variant_count,
         "input_percentile_stats": percentile_stats(stats.input_percentile_stats),
         "container_percentile_stats": percentile_stats(stats.container_percentile_stats),
     }
+
+
+def list_function_targets(
+    client: modal.Client,
+    sweep: TimeWindow,
+    resumable_source_manager: ResumableSourceManager[ModalResumeConfig],
+) -> list[FunctionTarget]:
+    targets: list[FunctionTarget] = []
+    for environment in list_environments(client=client):
+        for app in list_apps(client, environment.name):
+            if not app_was_alive(app, sweep):
+                continue
+            try:
+                functions = list_app_functions(client, app.app_id)
+            except NotFoundError:
+                # The App can be deleted after the listing.
+                functions = {}
+            resumable_source_manager.safe_point()
+            targets.extend(
+                FunctionTarget(function_id=function_id, function_name=name, app=app, environment_name=environment.name)
+                for name, function_id in sorted(functions.items())
+            )
+    return targets
 
 
 def function_stats_source(
@@ -708,40 +771,32 @@ def function_stats_source(
     resumable_source_manager: ResumableSourceManager[ModalResumeConfig],
 ) -> SourceResponse:
     def get_rows() -> Iterator[list[dict[str, object]]]:
-        now = datetime.now(UTC)
         # Days start at midnight UTC, and the partial current day is read again on the next sync.
-        start = history_start(inputs, FUNCTION_STATS_DEFAULT_LOOKBACK, now).replace(
-            hour=0, minute=0, second=0, microsecond=0
-        )
+        sweep = sweep_range(inputs, resumable_source_manager, FUNCTION_STATS_DEFAULT_LOOKBACK, FUNCTION_STATS_WINDOW)
+        if sweep.start >= sweep.end:
+            return
         with billing_client(config) as client:
-            for environment in list_environments(client=client):
-                for app in list_apps(client, environment.name):
-                    if not app_was_alive(app, start, now):
+            targets = list_function_targets(client, sweep, resumable_source_manager)
+            deleted: set[str] = set()
+            for window in time_windows(sweep.start, sweep.end, FUNCTION_STATS_WINDOW):
+                # A handoff reads the whole window again, and merge dedupes its rows.
+                resumable_source_manager.save_state(
+                    ModalResumeConfig(next_window_start=window.start.isoformat(), end=sweep.end.isoformat())
+                )
+                resumable_source_manager.safe_point()
+                for target in targets:
+                    if target.function_id in deleted or not app_was_alive(target.app, window):
                         continue
                     try:
-                        functions = list_app_functions(client, app.app_id)
+                        stats = get_function_stats(client, target.function_id, window.start, window.end)
                     except NotFoundError:
-                        # The App can be deleted after the listing.
-                        functions = {}
-                    resumable_source_manager.safe_point()
-                    for function_name, function_id in sorted(functions.items()):
-                        for window_start, window_end in time_windows(start, now, FUNCTION_STATS_WINDOW):
-                            if not app_was_alive(app, window_start, window_end):
-                                continue
-                            stats = get_function_stats(client, function_id, window_start, window_end)
-                            row = function_stats_row(
-                                stats,
-                                function_id=function_id,
-                                function_name=function_name,
-                                app=app,
-                                environment_name=environment.name,
-                                interval_start=window_start,
-                                interval_end=window_end,
-                            )
-                            if row:
-                                yield [row]
-                            else:
-                                resumable_source_manager.safe_point()
+                        deleted.add(target.function_id)
+                        continue
+                    row = function_stats_row(stats, target, window)
+                    if row:
+                        yield [row]
+                    else:
+                        resumable_source_manager.safe_point()
 
     return SourceResponse(
         name=inputs.schema_name,
@@ -756,6 +811,7 @@ def function_stats_source(
         partition_keys=["interval_start"],
         partition_mode="datetime",
         partition_format="month",
+        on_complete=resumable_source_manager.clear_state,
     )
 
 
@@ -765,9 +821,8 @@ LOG_SOURCES = {
 }
 
 
-def log_rows(
-    batch: api_pb2.TaskLogsBatch, app: api_pb2.AppListResponse.AppListItem, environment_name: str
-) -> list[dict[str, object]]:
+def log_rows(batch: api_pb2.TaskLogsBatch, target: AppTarget) -> list[dict[str, object]]:
+    app = target.app
     rows: list[dict[str, object]] = []
     for item in batch.items:
         # Items without data only report task progress.
@@ -798,7 +853,7 @@ def log_rows(
                 "message": item.data,
                 "app_id": app.app_id,
                 "app_name": app.name or None,
-                "environment_name": environment_name,
+                "environment_name": target.environment_name,
                 "function_id": batch.function_id or None,
                 "function_call_id": item.function_call_id or None,
                 "input_id": input_id or None,
@@ -810,29 +865,55 @@ def log_rows(
     return rows
 
 
+def window_log_batches(client: modal.Client, app_id: str, window: TimeWindow) -> Iterator[list[api_pb2.TaskLogsBatch]]:
+    try:
+        batches = fetch_app_logs(client, app_id, window.start, window.end)
+    except LogsFetchError:
+        # The SDK refuses a window that stays too dense after it splits it, so read shorter windows.
+        if window.end - window.start <= APP_LOGS_MIN_WINDOW:
+            raise
+        size = max((window.end - window.start) / 12, APP_LOGS_MIN_WINDOW)
+        for part in time_windows(window.start, window.end, size):
+            yield from window_log_batches(client, app_id, part)
+        return
+    yield batches
+
+
 def app_logs_source(
     config: ModalSourceConfig,
     inputs: SourceInputs,
     resumable_source_manager: ResumableSourceManager[ModalResumeConfig],
 ) -> SourceResponse:
     def get_rows() -> Iterator[list[dict[str, object]]]:
-        now = datetime.now(UTC)
-        start = history_start(inputs, APP_LOGS_DEFAULT_LOOKBACK, now).replace(minute=0, second=0, microsecond=0)
+        sweep = sweep_range(inputs, resumable_source_manager, APP_LOGS_DEFAULT_LOOKBACK, APP_LOGS_WINDOW)
+        if sweep.start >= sweep.end:
+            return
         with billing_client(config) as client:
-            for environment in list_environments(client=client):
-                for app in list_apps(client, environment.name):
-                    for window_start, window_end in time_windows(start, now, APP_LOGS_WINDOW):
-                        if not app_was_alive(app, window_start, window_end):
-                            continue
-                        try:
-                            for batch in fetch_app_logs(client, app.app_id, window_start, window_end):
-                                rows = log_rows(batch, app, environment.name)
-                                if rows:
-                                    yield rows
-                        except NotFoundError:
-                            # The App can be deleted after the listing.
-                            break
-                        resumable_source_manager.safe_point()
+            targets = [
+                AppTarget(app=app, environment_name=environment.name)
+                for environment in list_environments(client=client)
+                for app in list_apps(client, environment.name)
+                if app_was_alive(app, sweep)
+            ]
+            deleted: set[str] = set()
+            for window in time_windows(sweep.start, sweep.end, APP_LOGS_WINDOW):
+                resumable_source_manager.save_state(
+                    ModalResumeConfig(next_window_start=window.start.isoformat(), end=sweep.end.isoformat())
+                )
+                resumable_source_manager.safe_point()
+                for target in targets:
+                    if target.app.app_id in deleted or not app_was_alive(target.app, window):
+                        continue
+                    try:
+                        for batches in window_log_batches(client, target.app.app_id, window):
+                            rows = [row for batch in batches for row in log_rows(batch, target)]
+                            if rows:
+                                yield rows
+                            else:
+                                resumable_source_manager.safe_point()
+                    except NotFoundError:
+                        # The App can be deleted after the listing.
+                        deleted.add(target.app.app_id)
 
     return SourceResponse(
         name=inputs.schema_name,
@@ -842,4 +923,5 @@ def app_logs_source(
         partition_keys=["timestamp"],
         partition_mode="datetime",
         partition_format="day",
+        on_complete=resumable_source_manager.clear_state,
     )

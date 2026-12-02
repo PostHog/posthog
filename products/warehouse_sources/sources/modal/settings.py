@@ -59,6 +59,7 @@ FUNCTION_STATS_WINDOW = timedelta(days=1)
 APP_LOGS_DEFAULT_LOOKBACK = timedelta(days=7)
 # The SDK splits a fetch by log density, and a short window keeps that split under its fetch limits.
 APP_LOGS_WINDOW = timedelta(hours=1)
+APP_LOGS_MIN_WINDOW = timedelta(minutes=1)
 # Modal keeps stats and logs for about 30 days and rejects older ranges.
 MAX_HISTORY = timedelta(days=30)
 
