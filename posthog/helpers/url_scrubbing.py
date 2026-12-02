@@ -119,7 +119,8 @@ def _redact_bearer(match: re.Match[str]) -> str:
 
 
 def _walk(key: object, value: object, depth: int) -> object:
-    if isinstance(key, str) and is_credential_name(key):
+    name = key.decode(errors="replace") if isinstance(key, bytes) else key
+    if isinstance(name, str) and is_credential_name(name):
         return REDACTED
     if depth > _MAX_DEPTH:
         return REDACTED

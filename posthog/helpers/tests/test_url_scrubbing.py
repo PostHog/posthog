@@ -94,6 +94,7 @@ class TestScrubLogEvent(SimpleTestCase):
                 httpx.Headers({"Proxy-Authorization": "Basic ZmFrZTpmYWtl", "Accept": "text/plain"}),
                 {"proxy-authorization": REDACTED, "accept": "text/plain"},
             ),
+            ("bytes_key", {b"Authorization": b"Basic ZmFrZTpmYWtl"}, {"b'Authorization'": REDACTED}),
             (
                 "tuple_key",
                 ChainMap({("team", 2): "https://user:pw@example.com/a"}),

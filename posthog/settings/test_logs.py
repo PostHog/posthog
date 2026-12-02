@@ -120,6 +120,7 @@ def test_formatters_scrub_credential_urls(formatter_name: str, get_logger: Calla
 
     output = stream.getvalue()
     assert "fetching https://example.com/a?api_key=[REDACTED]" in output
+    assert "404 for url: https://example.com/a?api_key=[REDACTED]" in output
     assert "api_key=abc" not in output
     assert "user:pw" not in output
     assert "token=abc" not in output
