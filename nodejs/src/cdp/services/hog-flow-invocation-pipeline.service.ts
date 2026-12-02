@@ -100,7 +100,7 @@ export class HogFlowInvocationPipeline {
         invocations: CyclotronJobInvocation[]
         release: (persisted?: CyclotronJobInvocation[]) => Promise<void>
     }> {
-        await this.deps.organizationAdmission.count(
+        this.deps.organizationAdmission.count(
             invocationGlobals.map((x) => x.project.id),
             'hog_flow_trigger'
         )

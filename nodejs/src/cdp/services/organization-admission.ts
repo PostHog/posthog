@@ -23,6 +23,8 @@ export function parseDeactivatedOrganizationsMode(value: string): DeactivatedOrg
 }
 
 export class OrganizationAdmission {
+    private pending = new Set<Promise<void>>()
+
     constructor(
         public readonly mode: DeactivatedOrganizationsMode,
         private teamManager: Pick<TeamManager, 'getTeams'>
@@ -34,10 +36,19 @@ export class OrganizationAdmission {
         }
     }
 
-    public async count(teamIds: number[], stage: AdmissionStage): Promise<void> {
+    public count(teamIds: number[], stage: AdmissionStage): void {
         if (this.mode === 'off' || !teamIds.length) {
             return
         }
+        const counting = this.countLoaded(teamIds, stage).finally(() => this.pending.delete(counting))
+        this.pending.add(counting)
+    }
+
+    public async settled(): Promise<void> {
+        await Promise.all(this.pending)
+    }
+
+    private async countLoaded(teamIds: number[], stage: AdmissionStage): Promise<void> {
         try {
             const teams = await this.teamManager.getTeams([...new Set(teamIds)])
             teamIds.forEach((teamId) => this.countTeam(teams[String(teamId)] ?? null, stage))

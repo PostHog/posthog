@@ -295,11 +295,11 @@ describe('CdpEventsConsumer', () => {
 
             it.each<[string, boolean | null, number]>([
                 ['off', false, 0],
-                ['shadow', false, 2],
+                ['shadow', false, 1],
                 ['shadow', true, 0],
                 ['shadow', null, 0],
             ])(
-                'in %s mode, for an organization with is_active %s, creates every invocation and counts %s',
+                'in %s mode, for an organization with is_active %s, creates every invocation and counts %s per trigger stage',
                 async (mode, isActive, counted) => {
                     const hogFlow = await _insertHogFlow(
                         hub.postgres,
@@ -315,15 +315,18 @@ describe('CdpEventsConsumer', () => {
                         [isActive, team.organization_id],
                         'setOrganizationActive'
                     )
-                    const deactivatedWorkCount = async (): Promise<number> => {
+                    const deactivatedWorkCounts = async (): Promise<Record<string, number>> => {
                         const values = (
                             await register.getSingleMetric('cdp_deactivated_organization_work_total')?.get()
                         )?.values
-                        return (values ?? [])
-                            .filter((v) => v.labels.stage?.toString().endsWith('_trigger'))
-                            .reduce((sum, v) => sum + v.value, 0)
+                        const countOf = (stage: string): number =>
+                            values?.find((v) => v.labels.stage === stage)?.value ?? 0
+                        return {
+                            hog_function_trigger: countOf('hog_function_trigger'),
+                            hog_flow_trigger: countOf('hog_flow_trigger'),
+                        }
                     }
-                    const countBefore = await deactivatedWorkCount()
+                    const countsBefore = await deactivatedWorkCounts()
                     const jobQueue = createMockJobQueue()
                     const consumer = new CdpEventsConsumer(
                         { ...hub, CDP_DEACTIVATED_ORGANIZATIONS_MODE: mode },
@@ -332,11 +335,16 @@ describe('CdpEventsConsumer', () => {
                     )
 
                     const { invocations } = await consumer.processBatch([globals])
+                    await consumer.organizationAdmission.settled()
 
                     expect(invocations.map((x) => x.functionId).sort()).toEqual(
                         [fnFetchNoFilters.id, fnPrinterPageviewFilters.id, hogFlow.id].sort()
                     )
-                    expect((await deactivatedWorkCount()) - countBefore).toEqual(counted)
+                    const countsAfter = await deactivatedWorkCounts()
+                    expect({
+                        hog_function_trigger: countsAfter.hog_function_trigger - countsBefore.hog_function_trigger,
+                        hog_flow_trigger: countsAfter.hog_flow_trigger - countsBefore.hog_flow_trigger,
+                    }).toEqual({ hog_function_trigger: counted, hog_flow_trigger: counted })
                 }
             )
 

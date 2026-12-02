@@ -669,14 +669,41 @@ describe('CdpCyclotronWorker', () => {
             const countBefore = await deactivatedWorkCount()
             const { hogFunction: _unloaded, ...rest } = createExampleInvocation(fn, globals)
 
-            const results = await workerIn(mode).processInvocations([
+            const worker = workerIn(mode)
+
+            const results = await worker.processInvocations([
                 { ...rest, queueSource: 'postgres' } as CyclotronJobInvocationHogFunction,
             ])
+            await worker.organizationAdmission.settled()
 
             expect(results).toMatchObject([{ finished: true }])
             expect(results[0].error).toBeUndefined()
             expect(mockFetch).toHaveBeenCalledWith('https://posthog.com', expect.anything())
             expect((await deactivatedWorkCount()) - countBefore).toEqual(counted)
+        })
+
+        it('runs it in shadow mode while the team lookup for the count hangs', async () => {
+            await setOrganizationActive(false)
+            const deps = createCdpConsumerDeps(hub)
+            const lookup = jest.spyOn(deps.teamManager, 'getTeams').mockReturnValue(new Promise(() => {}))
+            const worker = new CdpCyclotronWorker(
+                { ...hub, HOG_INVOCATION_RESULTS_ENABLED: true, CDP_DEACTIVATED_ORGANIZATIONS_MODE: 'shadow' },
+                deps,
+                jobQueue
+            )
+            const { hogFunction: _unloaded, ...rest } = createExampleInvocation(fn, globals)
+
+            let lookups = 0
+            const results = await worker
+                .processInvocations([{ ...rest, queueSource: 'postgres' } as CyclotronJobInvocationHogFunction])
+                .finally(() => {
+                    lookups = lookup.mock.calls.length
+                    lookup.mockRestore()
+                })
+
+            expect(lookups).toBeGreaterThan(0)
+            expect(results).toMatchObject([{ finished: true }])
+            expect(mockFetch).toHaveBeenCalledWith('https://posthog.com', expect.anything())
         })
 
         it.each<[string, { id?: string; enabled?: boolean }, string]>([
@@ -700,7 +727,9 @@ describe('CdpCyclotronWorker', () => {
                 const { hogFunction: _unloaded, ...rest } = createExampleInvocation(changed, globals)
                 const invocation = { ...rest, functionId: change.id ?? changed.id } as CyclotronJobInvocationHogFunction
 
-                const results = await workerIn('shadow').processInvocations([invocation])
+                const worker = workerIn('shadow')
+                const results = await worker.processInvocations([invocation])
+                await worker.organizationAdmission.settled()
 
                 expect(results).toEqual([])
                 expect(

@@ -178,7 +178,7 @@ export class CdpCyclotronWorker<
             })
         )
 
-        await this.organizationAdmission.count(
+        this.organizationAdmission.count(
             loadedInvocations.map((x) => x.teamId),
             'hog_function_dispatch'
         )
