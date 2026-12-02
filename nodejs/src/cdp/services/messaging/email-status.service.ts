@@ -320,7 +320,7 @@ export class EmailStatusService {
     }
 
     // A job whose workflow or team is gone is dropped without a result, so nothing else records it.
-    queueUnavailableRun(job: CyclotronJobInvocation, reason: EmailStatusReason = 'workflow_unavailable'): void {
+    queueUnavailableRun(job: CyclotronJobInvocation): void {
         if (!isTransactionalEmailJob(job)) {
             return
         }
@@ -328,7 +328,7 @@ export class EmailStatusService {
             teamId: job.teamId,
             messageId: job.id,
             status: 'failed',
-            reason,
+            reason: 'workflow_unavailable',
             runOutcome: true,
             messageCreatedAt: messageCreatedAtOf(jobTriggerEvent(job)),
         })

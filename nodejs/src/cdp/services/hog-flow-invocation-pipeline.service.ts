@@ -100,18 +100,17 @@ export class HogFlowInvocationPipeline {
         invocations: CyclotronJobInvocation[]
         release: (persisted?: CyclotronJobInvocation[]) => Promise<void>
     }> {
-        const admittedGlobals = await this.deps.organizationAdmission.admitted(
-            invocationGlobals,
-            (globals) => globals.project.id,
+        await this.deps.organizationAdmission.count(
+            invocationGlobals.map((x) => x.project.id),
             'hog_flow_trigger'
         )
-        const teamsToLoad = [...new Set(admittedGlobals.map((x) => x.project.id))]
+        const teamsToLoad = [...new Set(invocationGlobals.map((x) => x.project.id))]
         const hogFlowsByTeam = await this.deps.hogFlowManager.getHogFlowsForTeams(teamsToLoad)
         const eligibilityFn = options?.eligibilityFn
 
         const possibleInvocations = (
             await Promise.all(
-                admittedGlobals.map(async (globals) => {
+                invocationGlobals.map(async (globals) => {
                     const teamHogFlows = hogFlowsByTeam[globals.project.id]
                     const eligibleFlows = eligibilityFn
                         ? teamHogFlows.filter((flow) => eligibilityFn(flow, globals))

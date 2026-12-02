@@ -21,7 +21,6 @@ import {
     createHogFunction,
     insertHogFunction,
 } from '../_tests/fixtures'
-import { decodeInvocationGlobals } from '../services/monitoring/hog-invocation-results.service'
 import { compileHog } from '../templates/compiler'
 import { CyclotronJobInvocationHogFunction, HogFunctionInvocationGlobalsWithInputs, HogFunctionType } from '../types'
 import { destinationE2eLagMsSummary } from '../utils'
@@ -645,20 +644,9 @@ describe('CdpCyclotronWorker', () => {
                 jobQueue
             )
 
-        const queued = (): CyclotronJobInvocationHogFunction => {
-            const { hogFunction: _unloaded, ...rest } = createExampleInvocation(fn, globals)
-            return { ...rest, queueSource: 'postgres' } as CyclotronJobInvocationHogFunction
-        }
-
-        const deactivatedRows = (): Record<string, any>[] =>
-            mockProducerObserver
-                .getProducedKafkaMessagesForTopic(KAFKA_HOG_INVOCATION_RESULTS)
-                .map((x) => x.value)
-                .filter((row) => row.error_kind === 'organization_deactivated')
-
-        const deactivatedWorkCount = async (mode: string): Promise<number> => {
+        const deactivatedWorkCount = async (): Promise<number> => {
             const values = (await register.getSingleMetric('cdp_deactivated_organization_work_total')?.get())?.values
-            return values?.find((v) => v.labels.stage === 'hog_function_dispatch' && v.labels.mode === mode)?.value ?? 0
+            return values?.find((v) => v.labels.stage === 'hog_function_dispatch')?.value ?? 0
         }
 
         beforeEach(() => {
@@ -674,44 +662,21 @@ describe('CdpCyclotronWorker', () => {
         it.each<[string, boolean | null, number]>([
             ['off', false, 0],
             ['shadow', false, 1],
-            ['enforce', true, 0],
-            ['enforce', null, 0],
+            ['shadow', true, 0],
+            ['shadow', null, 0],
         ])('runs it in %s mode when the organization has is_active %s', async (mode, isActive, counted) => {
             await setOrganizationActive(isActive)
-            const countBefore = await deactivatedWorkCount(mode)
+            const countBefore = await deactivatedWorkCount()
+            const { hogFunction: _unloaded, ...rest } = createExampleInvocation(fn, globals)
 
-            const results = await workerIn(mode).processInvocations([queued()])
+            const results = await workerIn(mode).processInvocations([
+                { ...rest, queueSource: 'postgres' } as CyclotronJobInvocationHogFunction,
+            ])
 
             expect(results).toMatchObject([{ finished: true }])
             expect(results[0].error).toBeUndefined()
             expect(mockFetch).toHaveBeenCalledWith('https://posthog.com', expect.anything())
-            expect(deactivatedRows()).toEqual([])
-            expect((await deactivatedWorkCount(mode)) - countBefore).toEqual(counted)
-        })
-
-        it('ends it in enforce mode as a failed run that keeps its globals, and sends nothing', async () => {
-            await setOrganizationActive(false)
-            const invocation = queued()
-
-            const results = await workerIn('enforce').processInvocations([invocation])
-
-            expect(results).toEqual([])
-            expect(mockFetch).not.toHaveBeenCalled()
-            const rows = deactivatedRows()
-            expect(rows).toEqual([
-                expect.objectContaining({
-                    invocation_id: invocation.id,
-                    function_kind: 'hog_function',
-                    function_id: fn.id,
-                    team_id: team.id,
-                    status: 'failed',
-                }),
-            ])
-            expect(await decodeInvocationGlobals(rows[0].invocation_globals)).toMatchObject({
-                event: globals.event,
-                project: globals.project,
-            })
-            expect(jobQueue.dequeueInvocations).toHaveBeenCalledWith([expect.objectContaining({ id: invocation.id })])
+            expect((await deactivatedWorkCount()) - countBefore).toEqual(counted)
         })
 
         it.each<[string, { id?: string; enabled?: boolean }, string]>([
@@ -721,7 +686,7 @@ describe('CdpCyclotronWorker', () => {
             'skips it in shadow mode as before when its function is %s, and does not count it',
             async (_name, change, errorKind) => {
                 await setOrganizationActive(false)
-                const countBefore = await deactivatedWorkCount('shadow')
+                const countBefore = await deactivatedWorkCount()
                 const changed = await insertHogFunction(
                     hub.postgres,
                     team.id,
@@ -745,38 +710,12 @@ describe('CdpCyclotronWorker', () => {
                         .filter((row) => row.invocation_id === invocation.id)
                         .map((row) => row.error_kind)
                 ).toEqual([errorKind])
-                expect((await deactivatedWorkCount('shadow')) - countBefore).toEqual(0)
+                expect((await deactivatedWorkCount()) - countBefore).toEqual(0)
             }
         )
 
-        it('refuses to start in enforce mode without invocation results', () => {
-            expect(
-                () =>
-                    new CdpCyclotronWorker(
-                        {
-                            ...hub,
-                            HOG_INVOCATION_RESULTS_ENABLED: false,
-                            CDP_DEACTIVATED_ORGANIZATIONS_MODE: 'enforce',
-                        },
-                        createCdpConsumerDeps(hub),
-                        jobQueue
-                    )
-            ).toThrow('HOG_INVOCATION_RESULTS_ENABLED')
-        })
-
-        it('runs the next invocation once the organization is active again', async () => {
-            const worker = workerIn('enforce')
-            await setOrganizationActive(false)
-            await worker.processInvocations([queued()])
-            await setOrganizationActive(true)
-            const teamCacheExpired = Date.now() + 10 * 60 * 1000
-            const clock = jest.spyOn(Date, 'now').mockReturnValue(teamCacheExpired)
-
-            const results = await worker.processInvocations([queued()]).finally(() => clock.mockRestore())
-
-            expect(results).toMatchObject([{ finished: true }])
-            expect(results[0].error).toBeUndefined()
-            expect(mockFetch).toHaveBeenCalledTimes(1)
+        it.each(['enforce', 'on', ''])('refuses to start in mode "%s"', (mode) => {
+            expect(() => workerIn(mode)).toThrow('CDP_DEACTIVATED_ORGANIZATIONS_MODE must be off or shadow')
         })
     })
 })

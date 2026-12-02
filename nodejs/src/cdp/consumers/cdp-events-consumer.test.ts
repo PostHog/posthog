@@ -293,14 +293,14 @@ describe('CdpEventsConsumer', () => {
                 }
             })
 
-            it.each<[string, boolean | null, number, number]>([
-                ['off', false, 3, 0],
-                ['shadow', false, 3, 2],
-                ['enforce', false, 0, 2],
-                ['enforce', null, 3, 0],
+            it.each<[string, boolean | null, number]>([
+                ['off', false, 0],
+                ['shadow', false, 2],
+                ['shadow', true, 0],
+                ['shadow', null, 0],
             ])(
-                'in %s mode, for an organization with is_active %s, creates %s invocations',
-                async (mode, isActive, invocationCount, counted) => {
+                'in %s mode, for an organization with is_active %s, creates every invocation and counts %s',
+                async (mode, isActive, counted) => {
                     const hogFlow = await _insertHogFlow(
                         hub.postgres,
                         new FixtureHogFlowBuilder()
@@ -320,7 +320,7 @@ describe('CdpEventsConsumer', () => {
                             await register.getSingleMetric('cdp_deactivated_organization_work_total')?.get()
                         )?.values
                         return (values ?? [])
-                            .filter((v) => v.labels.stage?.toString().endsWith('_trigger') && v.labels.mode === mode)
+                            .filter((v) => v.labels.stage?.toString().endsWith('_trigger'))
                             .reduce((sum, v) => sum + v.value, 0)
                     }
                     const countBefore = await deactivatedWorkCount()
@@ -334,7 +334,7 @@ describe('CdpEventsConsumer', () => {
                     const { invocations } = await consumer.processBatch([globals])
 
                     expect(invocations.map((x) => x.functionId).sort()).toEqual(
-                        invocationCount ? [fnFetchNoFilters.id, fnPrinterPageviewFilters.id, hogFlow.id].sort() : []
+                        [fnFetchNoFilters.id, fnPrinterPageviewFilters.id, hogFlow.id].sort()
                     )
                     expect((await deactivatedWorkCount()) - countBefore).toEqual(counted)
                 }
