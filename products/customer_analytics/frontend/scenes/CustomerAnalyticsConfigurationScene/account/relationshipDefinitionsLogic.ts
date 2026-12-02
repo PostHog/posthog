@@ -150,6 +150,21 @@ export interface relationshipDefinitionsLogicActions {
     touchRelationshipDefinitionFormField: (key: string) => {
         key: string
     }
+    upsertDefinition: (saved: AccountRelationshipDefinitionApi) => AccountRelationshipDefinitionApi
+    upsertDefinitionFailure: (
+        error: string,
+        errorObject?: any
+    ) => {
+        error: string
+        errorObject?: any
+    }
+    upsertDefinitionSuccess: (
+        definitions: AccountRelationshipDefinitionApi[],
+        payload?: AccountRelationshipDefinitionApi
+    ) => {
+        definitions: AccountRelationshipDefinitionApi[]
+        payload?: AccountRelationshipDefinitionApi
+    }
 }
 
 export type relationshipDefinitionsLogicType = MakeLogicType<
@@ -223,10 +238,16 @@ export const relationshipDefinitionsLogic = kea<relationshipDefinitionsLogicType
                     await accountRelationshipDefinitionsDestroy(String(values.currentProjectId), id)
                     return values.definitions.filter((definition) => definition.id !== id)
                 },
+                // Use the saved row from the write response. A list reload right after the write can
+                // return stale rows, for example from a lagging read replica.
+                upsertDefinition: (saved: AccountRelationshipDefinitionApi): AccountRelationshipDefinitionApi[] =>
+                    [...values.definitions.filter((definition) => definition.id !== saved.id), saved].sort((a, b) =>
+                        a.name.localeCompare(b.name)
+                    ),
             },
         ],
     })),
-    forms(({ values }) => ({
+    forms(({ values, actions }) => ({
         relationshipDefinitionForm: {
             defaults: DEFAULT_FORM_VALUES,
             errors: ({ name }: RelationshipDefinitionFormValues) => ({
@@ -235,11 +256,10 @@ export const relationshipDefinitionsLogic = kea<relationshipDefinitionsLogicType
             submit: async (formValues: RelationshipDefinitionFormValues) => {
                 const projectId = String(values.currentProjectId)
                 const body = serializeDefinition(formValues)
-                if (values.editingDefinition) {
-                    await accountRelationshipDefinitionsPartialUpdate(projectId, values.editingDefinition.id, body)
-                } else {
-                    await accountRelationshipDefinitionsCreate(projectId, body)
-                }
+                const saved = values.editingDefinition
+                    ? await accountRelationshipDefinitionsPartialUpdate(projectId, values.editingDefinition.id, body)
+                    : await accountRelationshipDefinitionsCreate(projectId, body)
+                actions.upsertDefinition(saved)
             },
         },
     })),
@@ -255,7 +275,6 @@ export const relationshipDefinitionsLogic = kea<relationshipDefinitionsLogicType
         },
         submitRelationshipDefinitionFormSuccess: () => {
             lemonToast.success('Relationship saved')
-            actions.loadDefinitions()
             actions.closeModal()
         },
         submitRelationshipDefinitionFormFailure: ({ error }) => {
