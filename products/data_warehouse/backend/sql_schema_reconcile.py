@@ -26,7 +26,7 @@ from products.warehouse_sources.backend.facade.source_management import (
 )
 
 if TYPE_CHECKING:
-    from products.warehouse_sources.backend.models.external_data_schema import ExternalDataSchema
+    from products.warehouse_sources.backend.facade.models import ExternalDataSchema
 
 log = structlog.get_logger(__name__)
 

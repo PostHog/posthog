@@ -3110,8 +3110,6 @@ model-crossings	products.warehouse_sources.backend.models.external_data_schema.E
 model-crossings	products.warehouse_sources.backend.models.external_data_schema.ExternalDataSchema	posthog.hogql.database.database	in-collection	1
 model-crossings	products.warehouse_sources.backend.models.external_data_schema.ExternalDataSchema	posthog.hogql.database.database	instance-many(filter)	2
 model-crossings	products.warehouse_sources.backend.models.external_data_schema.ExternalDataSchema	products.data_modeling.backend.logic.node_frequency	instance-many(exclude)	1
-model-crossings	products.warehouse_sources.backend.models.external_data_schema.ExternalDataSchema	products.data_warehouse.backend.clickhouse_helpers	instance-many(exclude)	1
-model-crossings	products.warehouse_sources.backend.models.external_data_schema.ExternalDataSchema	products.data_warehouse.backend.clickhouse_helpers	instance-many(select_related)	1
 model-crossings	products.warehouse_sources.backend.models.external_data_schema.ExternalDataSchema	products.data_warehouse.backend.direct_virtual_tables	instance-many(order_by)	1
 model-crossings	products.warehouse_sources.backend.models.external_data_schema.ExternalDataSchema	products.data_warehouse.backend.logic.data_load.service	instance-many(exclude)	1
 model-crossings	products.warehouse_sources.backend.models.external_data_schema.ExternalDataSchema	products.data_warehouse.backend.logic.external_data_source.jobs	lock	1
@@ -3122,13 +3120,8 @@ model-crossings	products.warehouse_sources.backend.models.external_data_schema.E
 model-crossings	products.warehouse_sources.backend.models.external_data_schema.ExternalDataSchema	products.data_warehouse.backend.management.commands.migrate_sub_5min_sync_frequencies	instance-many(select_related)	1
 model-crossings	products.warehouse_sources.backend.models.external_data_schema.ExternalDataSchema	products.data_warehouse.backend.management.commands.repair_qualified_schema_duplicates	instance-many(exclude)	1
 model-crossings	products.warehouse_sources.backend.models.external_data_schema.ExternalDataSchema	products.data_warehouse.backend.management.commands.update_data_import_schedules	instance-many(filter)	1
-model-crossings	products.warehouse_sources.backend.models.external_data_schema.ExternalDataSchema	products.data_warehouse.backend.motherduck_helpers	instance-many(select_related)	2
-model-crossings	products.warehouse_sources.backend.models.external_data_schema.ExternalDataSchema	products.data_warehouse.backend.mysql_helpers	instance-many(exclude)	1
-model-crossings	products.warehouse_sources.backend.models.external_data_schema.ExternalDataSchema	products.data_warehouse.backend.postgres_helpers	instance-many(exclude)	1
 model-crossings	products.warehouse_sources.backend.models.external_data_schema.ExternalDataSchema	products.data_warehouse.backend.postgres_helpers	instance-many(select_related)	1
 model-crossings	products.warehouse_sources.backend.models.external_data_schema.ExternalDataSchema	products.data_warehouse.backend.presentation.views.data_warehouse	instance-many(select_related)	1
-model-crossings	products.warehouse_sources.backend.models.external_data_schema.ExternalDataSchema	products.data_warehouse.backend.redshift_helpers	instance-many(select_related)	2
-model-crossings	products.warehouse_sources.backend.models.external_data_schema.ExternalDataSchema	products.data_warehouse.backend.snowflake_helpers	instance-many(exclude)	1
 model-crossings	products.warehouse_sources.backend.models.external_data_schema.ExternalDataSchema	products.data_warehouse.backend.sql_warehouse_migration	instance-many(filter)	1
 model-crossings	products.warehouse_sources.backend.models.external_data_schema.ExternalDataSchema	products.data_warehouse.backend.sql_warehouse_migration	instance-many(select_related)	1
 model-crossings	products.warehouse_sources.backend.models.external_data_schema.ExternalDataSchema	products.data_warehouse.backend.sync_status	in-collection	1
