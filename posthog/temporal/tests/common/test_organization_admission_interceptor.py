@@ -268,7 +268,7 @@ async def test_an_activity_never_waits_for_a_pending_read(
 @pytest.mark.asyncio
 @pytest.mark.django_db(transaction=True)
 async def test_shadow_runs_the_activity_when_postgres_fails(
-    pydantic_client: Client, settings, reads: ReadBoundary
+    pydantic_client: Client, settings, reads: ReadBoundary, capfd: pytest.CaptureFixture
 ) -> None:
     settings.TEMPORAL_ORGANIZATION_ADMISSION_MODE = "shadow"
     reads.fail = True
@@ -279,6 +279,7 @@ async def test_shadow_runs_the_activity_when_postgres_fails(
 
     assert result == RAN
     assert checks[0] == {"unavailable": 1}
+    assert "organization_admission" not in capfd.readouterr().out
 
 
 @pytest.mark.asyncio

@@ -1,5 +1,6 @@
 import time
 import uuid
+import threading
 
 import pytest
 
@@ -158,3 +159,27 @@ def test_a_stuck_primary_read_times_out_and_reads_the_replica(monkeypatch: pytes
 
     assert time.monotonic() - started < 5
     assert admission.check(team_id=team.id) == Admission.DEACTIVATED
+
+
+@pytest.mark.django_db
+def test_a_primary_that_never_answers_the_connection_times_out(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(organization_admission, "CONNECT_TIMEOUT_SECONDS", 1)
+    admission = OrganizationAdmission(clock=FakeClock())
+    errors: list[Exception] = []
+
+    def refresh_against_an_unreachable_host() -> None:
+        connection = connections["default"]
+        connection.settings_dict = {**connection.settings_dict, "HOST": "192.0.2.1"}
+        try:
+            admission.refresh()
+        except OperationalError as error:
+            errors.append(error)
+        finally:
+            connections.close_all()
+
+    reload = threading.Thread(target=refresh_against_an_unreachable_host, daemon=True)
+    reload.start()
+    reload.join(timeout=10)
+
+    assert not reload.is_alive()
+    assert len(errors) == 1
