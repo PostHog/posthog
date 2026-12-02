@@ -33,20 +33,24 @@ from products.alerts.backend.platform_series_values_shadow_detail import (
     SeriesValuesShadowRequest,
 )
 from products.alerts_platform.backend.facade.payload import payload_bytes
-from products.product_analytics.backend.facade.contracts import PrecomputedSeriesValues, SeriesValuesUnavailable
+from products.product_analytics.backend.facade.contracts import (
+    PrecomputedSeriesValues,
+    SeriesValuesOutcome,
+    SeriesValuesUnavailable,
+)
 from products.product_analytics.backend.facade.queries import (
     TrendsQueryRunner,
+    calculate_with_series_values,
     precomputed_series_values,
-    series_values_blocker,
+    series_values_shadow_enabled,
 )
 
 logger = structlog.get_logger(__name__)
 
-SERIES_VALUES_PRECOMPUTE_FLAG = "alerts-series-values-precompute"
 SHADOW_COMPARISON_EVENT = "alert series values shadow compared"
 
 AlertKind = Literal["threshold", "detector"]
-ShadowOutcome = Literal["match", "mismatch", "partial", "unavailable", "error"]
+ShadowOutcome = Literal["match", "mismatch", "partial", "unavailable", "error", "served"]
 _CANCELLATION = (CancelledError, CHQueryErrorQueryWasCancelled)
 
 
@@ -63,31 +67,6 @@ class ShadowComparison:
     newest_difference_hours_back: int | None = None
     freshly_built: bool = False
     features: tuple[str, ...] = ()
-
-
-def is_series_values_precompute_enabled(team: Team) -> bool:
-    try:
-        return bool(
-            posthoganalytics.feature_enabled(
-                SERIES_VALUES_PRECOMPUTE_FLAG,
-                str(team.uuid),
-                groups={
-                    "organization": str(team.organization_id),
-                    "project": str(team.id),
-                },
-                group_properties={
-                    "organization": {"id": str(team.organization_id)},
-                    "project": {"id": str(team.id), "uuid": str(team.uuid)},
-                },
-                only_evaluate_locally=True,
-                send_feature_flag_events=False,
-            )
-        )
-    except _CANCELLATION:
-        raise
-    except Exception as err:
-        capture_exception(err, {"feature": "alerts", "phase": "series_values_flag_check", "team_id": team.pk})
-        return False
 
 
 def effective_trends_runner(
@@ -161,6 +140,7 @@ class ShadowComparisonRequest:
     filters_override: dict | None
     calculation_result: InsightResult
     alert_kind: AlertKind
+    outcome: SeriesValuesOutcome
 
     def deferred(self, *, live_duration_ms: int | None) -> SeriesValuesShadowRequest | None:
         """The comparison to run after the check, or None when the query or the live result alone settles it.
@@ -169,12 +149,12 @@ class ShadowComparisonRequest:
         """
         live = self.calculation_result.result
         try:
-            effective = effective_trends_runner(
-                self.alert.team, self.query.model_copy(deep=True), self.filters_override, None
-            ).query
-            blocker = series_values_blocker(effective)
-            if blocker is not None:
-                self.skip(blocker.value, live_duration_ms=live_duration_ms)
+            if self.outcome.mode == "served":
+                self._record_without_query(ShadowComparison(outcome="served"), live_duration_ms)
+                return None
+            if self.outcome.mode == "live":
+                if self.outcome.reason is not None:
+                    self.skip(self.outcome.reason.value, live_duration_ms=live_duration_ms)
                 return None
             if not live:
                 self.skip("no_live_result", live_duration_ms=live_duration_ms)
@@ -204,7 +184,13 @@ class ShadowComparisonRequest:
             comparison,
             live_cached=self.calculation_result.is_cached,
             live_duration_ms=live_duration_ms,
+            not_served_reason=self._not_served_reason,
         )
+
+    @property
+    def _not_served_reason(self) -> str | None:
+        reason = self.outcome.reason
+        return reason.value if self.outcome.mode == "shadow" and reason is not None else None
 
     def _request(self, series: dict[str, Any], live_duration_ms: int | None) -> SeriesValuesShadowRequest:
         return SeriesValuesShadowRequest(
@@ -218,6 +204,7 @@ class ShadowComparisonRequest:
             live_values=tuple(float(value) for value in series.get("data") or ()),
             live_cached=self.calculation_result.is_cached,
             live_duration_ms=live_duration_ms,
+            not_served_reason=self._not_served_reason,
         )
 
 
@@ -255,6 +242,7 @@ def compare_after_check(
         duration_ms=round((time.monotonic() - started) * 1000),
         live_cached=request.live_cached,
         live_duration_ms=request.live_duration_ms,
+        not_served_reason=request.not_served_reason,
     )
 
 
@@ -294,29 +282,48 @@ def collecting_shadow_comparisons() -> Iterator[list[ShadowComparisonRequest]]:
         _requested.reset(token)
 
 
-def compare_series_values_shadow(
-    alert: AlertConfiguration,
+def _rerun_within_attempt(calculate: Callable[[], InsightResult]) -> Callable[[], InsightResult]:
+    calls = 0
+
+    def run() -> InsightResult:
+        nonlocal calls
+        calls += 1
+        if calls > 1 and not attempt_outlasts(0):
+            raise CancelledError("The attempt has no time left to run the check again on events.")
+        return calculate()
+
+    return run
+
+
+def calculate_alert_trends(
+    alert: AlertConfiguration | None,
     query: TrendsQuery,
     filters_override: dict | None,
-    calculation_result: InsightResult,
     *,
     alert_kind: AlertKind,
-) -> None:
+    calculate: Callable[[], InsightResult],
+) -> InsightResult:
     requested = _requested.get()
-    if requested is not None and is_series_values_precompute_enabled(alert.team):
-        requested.append(
-            ShadowComparisonRequest(
-                alert=alert,
-                query=query,
-                filters_override=filters_override,
-                calculation_result=calculation_result,
-                alert_kind=alert_kind,
-            )
+    if alert is None or requested is None:
+        return calculate()
+    result, outcome = calculate_with_series_values(
+        alert.team, query, _rerun_within_attempt(calculate), filters_override=filters_override
+    )
+    requested.append(
+        ShadowComparisonRequest(
+            alert=alert,
+            query=query,
+            filters_override=filters_override,
+            calculation_result=result,
+            alert_kind=alert_kind,
+            outcome=outcome,
         )
+    )
+    return result
 
 
 def record_unsupported_insight_kind(alert: AlertConfiguration, insight_kind: str) -> None:
-    if _requested.get() is None or not is_series_values_precompute_enabled(alert.team):
+    if _requested.get() is None or not series_values_shadow_enabled(alert.team):
         return
     _record(
         alert.team,
@@ -339,6 +346,7 @@ def _record(
     duration_ms: int | None = None,
     live_cached: bool | None = None,
     live_duration_ms: int | None = None,
+    not_served_reason: str | None = None,
 ) -> None:
     try:
         posthoganalytics.capture(
@@ -363,6 +371,7 @@ def _record(
                 "freshly_built": comparison.freshly_built,
                 "live_cached": live_cached,
                 "live_duration_ms": live_duration_ms,
+                "not_served_reason": not_served_reason,
             },
             groups=groups(team.organization, team),
         )

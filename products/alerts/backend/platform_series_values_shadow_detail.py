@@ -51,6 +51,7 @@ class SeriesValuesShadowRequest:
     live_values: tuple[float, ...]
     live_cached: bool | None
     live_duration_ms: int | None
+    not_served_reason: str | None = None
 
 
 @frozen

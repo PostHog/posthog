@@ -597,6 +597,21 @@ While it builds, it holds an evaluation worker's activity slot, for up to `SHADO
 It runs once, so a worker that shuts down loses only that comparison.
 Watch the evaluation workers' activity slots when the flag widens.
 
+Serving stored series values to checks is a separate rollout, behind the `series-values-serve` flag.
+Product analytics owns both flags and decides for each check whether it is served, compared or run on events only.
+The alert code does what that decision says.
+A check is served only when the flag is on for its project and the flag's payload lists every filter kind its query uses, for example `{"kinds": ["event_name"]}`.
+A missing or unreadable payload serves nothing.
+Serving never builds stored values.
+Only a comparison builds them, so keep `alerts-series-values-precompute` on wherever serving is on.
+A served check is not compared.
+It records the outcome `served` on the comparison event.
+A check that was not served although serving is on records the reason in `not_served_reason`.
+When a served read fails, the check runs again on events, unless the query was cancelled or refused for load.
+Served results are cached apart from results on events, so turning the flag off returns checks to the events path at once.
+A served check reads a stored day as it was last built.
+Events that arrive after that build are missing from the check until the day is rebuilt.
+
 1. Copy one internal team with `--team-id`, then a small sample with `--sample-percent`, for example 5. The sample is chosen by alert id, so a rerun copies the same alerts and a larger percentage only adds alerts.
 2. Watch the parallel run's ClickHouse cost in `query_log`: its `client_query_id` starts with `alerts-platform-insight:`.
 3. Watch scheduler lag for `source=insight`, and the `capacity` skip reason on the platform's skipped-check counter. Capacity skips mean ClickHouse refused the query for load.
