@@ -61,9 +61,9 @@ and say the numbers are theirs, not measured.
 
 If a billing tool returns a permission error, read the error detail before
 deciding what to do. Stop only when it says the user does not have billing
-access. Say the current PostHog user does not have billing access for this
-organization and should ask someone with billing access to run it or update
-their role.
+access, except for self-host and build-your-own questions (see above). Say the
+current PostHog user does not have billing access for this organization and
+should ask someone with billing access to run it or update their role.
 
 If the permission error points to requested projects or `team_ids`, correct the
 project filter once if the user provided the wrong project context. Do not

@@ -18,6 +18,7 @@ If they ask only about building, compare building with staying on cloud, and do 
 Find out first which product the user wants to replace.
 The workflow is the same for each product, but the live page, the bill lines, and the defaults differ.
 For session replay and feature flags, also follow "Session replay and feature flags" below.
+For any other product, follow "Products without a page" below.
 
 Compare against a production setup, not a demo.
 A weekend build that ships events straight into ClickHouse is cheap to run, but it is not what the user would rely on for decisions.
@@ -26,6 +27,10 @@ A weekend build that ships events straight into ClickHouse is cheap to run, but 
 
 1. **Get their real numbers.**
    Call `posthog:billing-spend-get` and `posthog:billing-usage-get` for the last three months with `breakdowns: ["type"]`.
+   If a billing tool says the user does not have billing access, do not call the billing tools again in this conversation.
+   Ask the user once for the monthly volume and spend of the product they want to replace.
+   Someone with billing access, such as an organization owner, can see both on the Billing page in organization settings.
+   Then continue with their numbers, and say the numbers are theirs, not measured.
    Note which products drive spend and how much of the event volume is identified.
    The bill lines differ by product: events, identified events, and group analytics for analytics; recordings and mobile recordings for session replay; feature flag requests for feature flags.
    A build that replaces one product leaves the others on the bill.
@@ -198,7 +203,7 @@ These are rough planning judgements for a senior infrastructure engineer, not sa
 
 - Use the middle of the range, and show the result at both ends if that changes the verdict.
 - If the location is not in the table, use the closest match and say so.
-- If they don't say where the engineers are based, show the result at the US default and at the lowest-cost row, and label both as defaults.
+- If they don't say where the engineers are based, show the result at the US default and at the middle of the lowest-cost row, and label both as defaults.
   If the alternative can't win at the lowest-cost row, it can't win at any row.
   Replace them when the user answers.
 - If they would hire, use the cost where they would hire, not where the current team is.
@@ -269,6 +274,16 @@ For both products:
   Read it on the page; do not quote it from memory.
 - If the user says flag checks can't leave their infrastructure, check first whether local evaluation meets their policy, as the page says.
 
+## Products without a page
+
+Only events, session replay, and feature flags have a "What you actually get when you pay for…" page.
+For any other product, such as error tracking, logs, LLM analytics, or PostHog's data warehouse, tell the user there is no page like these for that product yet.
+
+- Read the pricing page, and the product's cutting-costs page if it has one, and look for waste first.
+- Work out the break-even headcount with the user's own estimates, the ownership floor, and the engineer cost defaults.
+- Follow the "For both products" rules under "Session replay and feature flags": ask the user for infrastructure, headcount, and one-off build cost, and read the result the same way.
+- If the user means sending events to a warehouse they already run, follow "If they already run a warehouse and BI tool" instead.
+
 ## Other things to weigh
 
 These change the verdict and are easy to miss:
@@ -306,7 +321,7 @@ Treat it as its own option, because the staffing table does not fit it.
 - Use the public pages, the user's own billing data, and the defaults in this file.
   Label each default as a default and replace it with the user's number when they give one.
 - Do not estimate PostHog's infrastructure costs, margins, or internal numbers.
-- Do not make up staffing, one-off build cost, or infrastructure figures for session replay or feature flags.
+- Do not make up staffing, one-off build cost, or infrastructure figures for any product other than events.
   Ask the user, and label what they give you.
 - Separate measured numbers (their billing data) from estimates (their ledger inputs and the defaults).
 - Lead with the break-even headcount, which rests on their bill, before any staffing default.
