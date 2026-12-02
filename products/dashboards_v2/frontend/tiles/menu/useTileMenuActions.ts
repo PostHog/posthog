@@ -1,4 +1,5 @@
 import posthog from 'posthog-js'
+import { useContext } from 'react'
 
 // TODO(2026-11-27): Replace with quill once it can; the app does not mount quill's ToastProvider yet.
 // oxlint-disable-next-line no-restricted-imports
@@ -16,9 +17,10 @@ import {
 import { everyTile } from '../../dashboard/document/tileTree'
 import type { DashboardEdit } from '../../dashboard/edits/dashboardEdits'
 import type { MenuAction } from '../../menu/menuAction'
+import { ColorThemesContext } from '../../panels/core/colorThemes'
 import { type SavedPanel } from '../../panels/core/panelSchema'
 import { findPanel } from '../../panels/core/panelSpec'
-import { backgroundColorAction, showAction } from './appearanceActions'
+import { backgroundColorAction, showAction, tileColorThemeAction } from './appearanceActions'
 
 /**
  * What a content tile does to itself: its image, parts, background and the panel type's own entries, such as a chart's
@@ -26,6 +28,7 @@ import { backgroundColorAction, showAction } from './appearanceActions'
  */
 export function useContentTileActions(id: string, panel: SavedPanel): MenuAction[] {
     const { panels, disabledReasonFor, onEdit, tileActions, refreshTile } = useDashboard()
+    const colorThemes = useContext(ColorThemesContext)
     const definition = findPanel(panels, panel.type)
     const actions = useTileImageActions(id)
     if (definition?.refreshable(panel)) {
@@ -51,6 +54,16 @@ export function useContentTileActions(id: string, panel: SavedPanel): MenuAction
     )
     if (backgroundColor) {
         actions.push(backgroundColor)
+    }
+    const colorTheme = tileColorThemeAction(
+        TILE_COLOR_THEME,
+        [{ id, panel }],
+        colorThemes,
+        disabledReasonFor('setTilesAppearance'),
+        onEdit
+    )
+    if (colorTheme) {
+        actions.push(colorTheme)
     }
     let withPanel = actions
     // It runs while the tile renders, outside any error boundary, so a throw here would break the dashboard.
@@ -164,6 +177,8 @@ function leftOutMessage(leftOut: Tile[]): string {
 
 // pinned: `dashboard-v2-tile-parts` data-attrs shipped before border joined this menu.
 const TILE_SHOW = { key: 'parts', label: 'Show', dataAttr: 'dashboard-v2-tile-parts' }
+const TILE_COLOR_THEME = { key: 'color-theme', label: 'Color theme', dataAttr: 'dashboard-v2-tile-color-theme' }
+
 const TILE_BACKGROUND_COLOR = {
     key: 'background-color',
     label: 'Background',
@@ -208,12 +223,20 @@ function autoLayoutAction(
 
 export function useSectionActions(id: string, panel: SectionPanel, onStartRename: () => void): MenuAction[] {
     const { panels, disabledReasonFor, onEdit, tileActions } = useDashboard()
+    const colorThemes = useContext(ColorThemesContext)
     const imageEntries = useTileImageActions(id)
     const show = showAction(TILE_SHOW, [{ id, panel }], panels, disabledReasonFor('setTilesAppearance'), onEdit)
     const backgroundColor = backgroundColorAction(
         TILE_BACKGROUND_COLOR,
         [{ id, panel }],
         panels,
+        disabledReasonFor('setTilesAppearance'),
+        onEdit
+    )
+    const colorTheme = tileColorThemeAction(
+        TILE_COLOR_THEME,
+        [{ id, panel }],
+        colorThemes,
         disabledReasonFor('setTilesAppearance'),
         onEdit
     )
@@ -229,6 +252,7 @@ export function useSectionActions(id: string, panel: SectionPanel, onStartRename
         autoLayoutAction(id, disabledReasonFor('autoLayout'), onEdit),
         ...(show ? [show] : []),
         ...(backgroundColor ? [backgroundColor] : []),
+        ...(colorTheme ? [colorTheme] : []),
     ]
     return tileActions ? tileActions(actions, { id, panel }) : actions
 }

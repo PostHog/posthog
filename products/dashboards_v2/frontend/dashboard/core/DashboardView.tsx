@@ -45,6 +45,7 @@ import type { DropTarget } from '../../grid/drag/dropTargets'
 import { GridDragContext, type GridDragState } from '../../grid/drag/gridDrag'
 import { stackTiles } from '../../grid/layout/gridTiles'
 import { CapturingTileContext, TileMountContext, createTileMountScheduler } from '../../grid/tileMounting'
+import { DashboardColors } from '../../panels/core/colorThemes'
 import { ErrorBoundary } from '../../panels/core/ErrorBoundary'
 import { PanelHostContext } from '../../panels/core/panelHostContext'
 import { sizeOfPanels } from '../../panels/core/panelSpec'
@@ -196,7 +197,9 @@ export function DashboardView(props: DashboardViewProps): JSX.Element {
             tag="dashboards-v2-dashboard"
             fallback={<DashboardFailed history={props.history} />}
         >
-            <DashboardViewContent {...props} />
+            <DashboardColors themes={props.colorThemes} themeId={props.dashboard.colorTheme}>
+                <DashboardViewContent {...props} />
+            </DashboardColors>
         </ErrorBoundary>
     )
 }

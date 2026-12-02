@@ -95,6 +95,9 @@ export function describeChanges(before: Dashboard, after: Dashboard): string[] {
     if (!!before.showFilterBar !== !!after.showFilterBar) {
         changes.push(after.showFilterBar ? 'Showed the filter bar to everyone' : 'Hid the filter bar')
     }
+    if (before.colorTheme !== after.colorTheme) {
+        changes.push('Changed the color theme')
+    }
     return changes
 }
 

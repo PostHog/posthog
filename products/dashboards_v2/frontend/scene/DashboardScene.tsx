@@ -9,6 +9,7 @@ import { useChartTheme } from 'lib/charts/hooks'
 import { FlaggedFeature } from 'lib/components/FlaggedFeature'
 import { NotFound } from 'lib/components/NotFound'
 import { FEATURE_FLAGS } from 'lib/constants'
+import { dataThemeLogic } from 'lib/logic/dataThemeLogic'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { copyToClipboard } from 'lib/utils/copyToClipboard'
 import { sampleDataStateLogic } from 'scenes/insights/EmptyStates/sampleDataStateLogic'
@@ -34,6 +35,8 @@ import type { MenuAction } from '../menu/menuAction'
 import type { ChartBackgroundColor } from '../panels/chart/ChartPanel'
 import { createChartPanel } from '../panels/chart/createChartPanel'
 import { ACCENT_COLORS } from '../panels/core/accentColors'
+import { BUILT_IN_COLOR_THEMES } from '../panels/core/builtInColorThemes'
+import type { ColorTheme } from '../panels/core/colorThemes'
 import { markdownPanel } from '../panels/markdown/markdownSpec'
 import { createQueryBatchRunner } from '../query/queryBatchRunner'
 import {
@@ -139,6 +142,15 @@ function DashboardV2(): JSX.Element {
     const { featureFlags } = useValues(featureFlagLogic)
     // The app theme adds the tooltip z-index above app overlays and the Storybook snapshot switch.
     const chartTheme = useChartTheme()
+    const { themes } = useValues(dataThemeLogic)
+    // PostHog's own theme is what charts draw with when nothing is picked, so "Default" already stands for it.
+    const colorThemes = useMemo(
+        (): ColorTheme[] => [
+            ...BUILT_IN_COLOR_THEMES,
+            ...(themes ?? []).filter((theme) => !theme.is_global).map(({ id, name, colors }) => ({ id, name, colors })),
+        ],
+        [themes]
+    )
     const { currentTeamId, timezone } = useValues(teamLogic)
     // With no tab in the URL the first tab shows, so queries are tagged with the tab on screen.
     const shownTabId = activeTab?.id ?? activeTabId
@@ -232,6 +244,7 @@ function DashboardV2(): JSX.Element {
         <ChartThemeProvider value={chartTheme}>
             <DashboardView
                 surface="dashboard-v2-scene"
+                colorThemes={colorThemes}
                 timezone={timezone}
                 dashboard={dashboard}
                 activeTabId={activeTabId}

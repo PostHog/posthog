@@ -9,6 +9,8 @@ import { changeTilesWhere } from '../document/tileTree'
 export type PresentationEdit =
     | { edit: 'setTilesParts'; ids: string[]; parts: ContentPanelParts }
     | { edit: 'setTilesAppearance'; ids: string[]; appearance: AppearanceChange }
+    /** Null goes back to the host's default theme. */
+    | { edit: 'setColorTheme'; themeId: number | string | null }
 
 /** A null removes the setting, so the tile goes back to its default. */
 export type AppearanceChange = { [Key in keyof TileAppearance]?: TileAppearance[Key] | null }
@@ -37,6 +39,10 @@ function changeAppearance({ panel, ...tile }: Tile, change: AppearanceChange): T
 }
 
 export function applyPresentationEdit(dashboard: Dashboard, edit: PresentationEdit): Dashboard {
+    if (edit.edit === 'setColorTheme') {
+        const { colorTheme: _, ...rest } = dashboard
+        return edit.themeId === null ? rest : { ...rest, colorTheme: edit.themeId }
+    }
     const picked = (tile: Tile): boolean => edit.ids.includes(tile.id)
     switch (edit.edit) {
         case 'setTilesParts':

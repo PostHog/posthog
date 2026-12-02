@@ -31,6 +31,7 @@ import {
 import { everyTile } from '../dashboard/document/tileTree'
 import type { OnSectionRows } from '../grid/TileGrid'
 import { ActionContextMenu, hasMenuActions } from '../menu/ActionContextMenu'
+import { ColorThemeScope } from '../panels/core/colorThemes'
 import { ErrorBoundary } from '../panels/core/ErrorBoundary'
 import { shownDescription } from '../panels/core/panelSchema'
 import { PanelMessage } from '../panels/core/PanelView'
@@ -174,14 +175,16 @@ export function SectionTile({
                             }
                         >
                             <SectionBody emptyLabel={panel.tiles.length === 0 ? emptyLabel : null}>
-                                {renderGrid({
-                                    gridId: id,
-                                    tiles: panel.tiles,
-                                    cols: layout.columns,
-                                    width: spanPx(layout.columns, layout.columnPx) - 2 * GRID.sectionInsetPx,
-                                    editable,
-                                    onLiveRows,
-                                })}
+                                <ColorThemeScope themeId={panel.appearance?.colorTheme}>
+                                    {renderGrid({
+                                        gridId: id,
+                                        tiles: panel.tiles,
+                                        cols: layout.columns,
+                                        width: spanPx(layout.columns, layout.columnPx) - 2 * GRID.sectionInsetPx,
+                                        editable,
+                                        onLiveRows,
+                                    })}
+                                </ColorThemeScope>
                             </SectionBody>
                         </ErrorBoundary>
                     )}

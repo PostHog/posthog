@@ -18,6 +18,7 @@ import {
 
 import { ActionContextMenu, hasMenuActions } from '../../menu/ActionContextMenu'
 import type { MenuAction } from '../../menu/menuAction'
+import { ColorThemeScope } from '../../panels/core/colorThemes'
 import { ErrorBoundary, PANEL_ERROR_TAG } from '../../panels/core/ErrorBoundary'
 import { type PanelType, panelSlots } from '../../panels/core/panelDefinition'
 import { type SavedPanel, shownDescription } from '../../panels/core/panelSchema'
@@ -192,7 +193,9 @@ export function ContentTile({
                     <TileBackgroundContext.Provider value={setBackgroundFromPanel}>
                         {/* A tile without a title bar has nowhere to put the icon, so its panel shows the warning. */}
                         <TileWarningContext.Provider value={showHeader ? setWarning : null}>
-                            <PanelView panel={panel} definition={definition} setConfig={setConfig} />
+                            <ColorThemeScope themeId={panel.appearance?.colorTheme}>
+                                <PanelView panel={panel} definition={definition} setConfig={setConfig} />
+                            </ColorThemeScope>
                         </TileWarningContext.Provider>
                     </TileBackgroundContext.Provider>
                 </CardContent>

@@ -2,6 +2,7 @@ import { type Tile, isSectionPanel } from '../../dashboard/document/dashboardTyp
 import type { PresentationEdit } from '../../dashboard/edits/presentationEdits'
 import type { MenuAction } from '../../menu/menuAction'
 import { ACCENT_COLOR_KEYS, ACCENT_COLORS, HEX_COLOR } from '../../panels/core/accentColors'
+import type { ColorTheme } from '../../panels/core/colorThemes'
 import { type PanelType, panelSlots } from '../../panels/core/panelDefinition'
 import { type TileDescriptionMode, shownDescription } from '../../panels/core/panelSchema'
 import { findPanel } from '../../panels/core/panelSpec'
@@ -120,6 +121,58 @@ export function backgroundColorAction(
             onSelect: () => onEdit({ edit: 'setTilesAppearance', ids, appearance: { backgroundColor: color } }),
         })),
     }
+}
+
+/**
+ * A choice of the host's saved color themes. `current` is the picked theme, undefined when nothing is picked, or null
+ * when the tiles picked different ones. `defaultLabel` names what charts use with nothing picked. Null without themes.
+ */
+export function colorThemeAction(
+    menu: MenuHead,
+    themes: ColorTheme[],
+    current: number | string | undefined | null,
+    defaultLabel: string,
+    disabledReason: string | null,
+    onPick: (themeId: number | string | null) => void
+): MenuAction | null {
+    if (themes.length === 0) {
+        return null
+    }
+    const choice = (key: string, label: string, themeId: number | string | null): MenuAction => ({
+        key,
+        label,
+        dataAttr: `${menu.dataAttr}-item`,
+        disabledReason,
+        checked: themeId === null ? current === undefined : current === themeId,
+        keepOpen: true,
+        onSelect: () => onPick(themeId),
+    })
+    return {
+        ...menu,
+        group: 'display',
+        disabledReason,
+        choice: true,
+        submenu: [
+            choice('default', defaultLabel, null),
+            ...themes.map((theme) => choice(`theme-${theme.id}`, theme.name, theme.id)),
+        ],
+    }
+}
+
+/** The color theme menu for tiles and sections, which fall back to the dashboard's theme. */
+export function tileColorThemeAction(
+    menu: MenuHead,
+    tiles: Pick<Tile, 'id' | 'panel'>[],
+    themes: ColorTheme[],
+    disabledReason: string | null,
+    onEdit: (edit: PresentationEdit) => void
+): MenuAction | null {
+    const picked = tiles.map(({ panel }) => panel.appearance?.colorTheme)
+    const current = picked.every((themeId) => themeId === picked[0]) ? picked[0] : null
+    const ids = tiles.map(({ id }) => id)
+    return colorThemeAction(menu, themes, current, 'Dashboard theme', disabledReason, (themeId) =>
+        onEdit({ edit: 'setTilesAppearance', ids, appearance: { colorTheme: themeId } })
+    )
 }
 
 const DESCRIPTION_MODES: { mode: TileDescriptionMode; label: string }[] = [
