@@ -41,14 +41,16 @@ static USER_INFO: LazyLock<Regex> = LazyLock::new(|| {
 
 static ASSIGNMENT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(
-        r"(?P<lead>{PARAMETER_START}|^|[^A-Za-z0-9_%])(?P<name>(?:[A-Za-z0-9_.-]|{NAME_ESCAPE}){{1,48}})(?P<separator>{QUOTE}(?:[=:]|%3[Dd]){QUOTE})(?P<scheme>(?i:bearer|basic|token|digest)\s+)?"
+        r"(?P<lead>{PARAMETER_START}|^|[^A-Za-z0-9_%])(?P<name>(?:[A-Za-z0-9_.-]|{NAME_ESCAPE}){{1,49}})(?P<separator>{QUOTE}(?:[=:]|%3[Dd]){QUOTE})(?P<scheme>(?i:bearer|basic|token|digest)\s+)?"
     ))
     .expect("the assignment pattern is valid")
 });
 
-static LEADING_NAME: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^([A-Za-z](?:[A-Za-z0-9_.-]|%[0-9A-Fa-f]{2}){0,48}?)(?:[:=]|%3[Dd])")
-        .expect("the leading name pattern is valid")
+static ASSIGNMENT_AT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(
+        r"^(?P<name>(?:[A-Za-z0-9_.-]|{NAME_ESCAPE}){{1,49}}){QUOTE}(?:[=:]|%3[Dd])"
+    ))
+    .expect("the anchored assignment pattern is valid")
 });
 static BEARER: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\b(?i:bearer)(?:\s+|%20|\+)").expect("the bearer pattern is valid")
@@ -196,9 +198,9 @@ fn second_word_end(text: &str, start: usize) -> usize {
     let rest = &text[start..];
     let word_start = start + rest.len() - rest.trim_start_matches([' ', '\t']).len();
     let end = value_end(text, word_start);
-    let assigns_credential = LEADING_NAME
-        .captures(&text[word_start..end])
-        .is_some_and(|name| is_credential_name(&name[1]));
+    let assigns_credential = ASSIGNMENT_AT
+        .captures(&text[word_start..])
+        .is_some_and(|found| is_credential_name(&found["name"]));
     match word_start > start && end > word_start && !assigns_credential {
         true => end,
         false => start,

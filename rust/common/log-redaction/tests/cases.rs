@@ -49,6 +49,13 @@ fn ends_each_value_where_the_scan_stops() {
     for (input, expected) in cases {
         assert_eq!(scrub_log_text(input), expected, "{input}");
     }
+    let longest = format!("x {}_token=", "a".repeat(43));
+    assert_eq!(
+        scrub_log_text(&format!("{longest}fake1")),
+        format!("{longest}[REDACTED]")
+    );
+    let too_long = format!("x {}_token=fake1", "a".repeat(44));
+    assert_eq!(scrub_log_text(&too_long), too_long);
 }
 
 #[test]

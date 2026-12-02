@@ -297,6 +297,7 @@
             "Rejected: Authorization: Api-Key password=\"fake-pw\"",
             "Rejected: Authorization: [REDACTED] password=\"[REDACTED]\""
         ],
+        ["Authorization: Api-Key password = fake-pw", "Authorization: [REDACTED] password = [REDACTED]"],
         ["Authorization: Api-Key a%3Db_token:fake-value1", "Authorization: [REDACTED]"],
         [
             "Authorization: Api-Key aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa_token=fake-value1",
