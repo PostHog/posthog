@@ -95,7 +95,7 @@ describe('createAccountSqlQueryNode', () => {
         ])('binds only the properties the query uses when the account has %s', async (_, values, expected) => {
             const result = await createAccountSqlQueryNode(query, 'org-123', undefined, values)
 
-            expect(result).toMatchObject({ kind: 'ready', usesCustomProperties: true })
+            expect(result).toMatchObject({ kind: 'ready', boundCustomPropertyValues: expect.any(Object) })
             expect(result.kind === 'ready' && result.node.source).toEqual(
                 expect.objectContaining({ values: { account_external_id: 'org-123', ...expected } })
             )
@@ -135,7 +135,7 @@ describe('custom property placeholder values', () => {
 
     it('lists keyed properties for the editor by name with the account value as the preview', () => {
         expect(createCustomPropertyPlaceholders(definitions, values)).toEqual([
-            { name: 'custom_arr', description: 'ARR', previewValue: '1200' },
+            { name: 'custom_arr', description: 'ARR', previewValue: 1200 },
             { name: 'custom_plan', description: 'Plan', previewValue: '' },
         ])
     })

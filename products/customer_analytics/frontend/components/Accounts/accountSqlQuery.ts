@@ -23,7 +23,7 @@ const CUSTOM_PROPERTY_PLACEHOLDER_PATTERN = /^custom_[a-z0-9_]+$/
 export type CustomPropertyPlaceholderValues = Record<string, CustomPropertyValueApi['value'] | null>
 
 export type AccountSqlQueryResult =
-    | { kind: 'ready'; node: DataTableNode; usesCustomProperties: boolean }
+    | { kind: 'ready'; node: DataTableNode; boundCustomPropertyValues: CustomPropertyPlaceholderValues }
     | { kind: 'invalid'; message: string }
     | { kind: 'needs-custom-property-values' }
 
@@ -101,7 +101,8 @@ export function createCustomPropertyPlaceholders(
         .map(({ key, name }) => {
             const placeholderName = `${CUSTOM_PROPERTY_PLACEHOLDER_PREFIX}${key}`
             const value = placeholderValues[placeholderName]
-            return { name: placeholderName, description: name, previewValue: value === null ? '' : String(value) }
+            // Metadata globals can't hold null, so an unset property previews as an empty string.
+            return { name: placeholderName, description: name, previewValue: value ?? '' }
         })
         .sort((first, second) => first.description.localeCompare(second.description))
 }
@@ -215,21 +216,19 @@ export async function createAccountSqlQueryNode(
             message: `{${unknownName}} doesn't match any custom property. Edit this tile and choose a placeholder from the list.`,
         }
     }
+    const boundCustomPropertyValues = Object.fromEntries(
+        customPropertyNames.map((name) => [name, customPropertyValues?.[name] ?? null])
+    )
     return {
         kind: 'ready',
-        usesCustomProperties: customPropertyNames.length > 0,
+        boundCustomPropertyValues,
         node: {
             kind: NodeKind.DataTableNode,
             source: {
                 kind: NodeKind.HogQLQuery,
                 query,
                 ...(typeof connectionId === 'string' ? { connectionId } : {}),
-                values: {
-                    [ACCOUNT_SQL_QUERY_PLACEHOLDER_NAME]: externalId,
-                    ...Object.fromEntries(
-                        customPropertyNames.map((name) => [name, customPropertyValues?.[name] ?? null])
-                    ),
-                },
+                values: { [ACCOUNT_SQL_QUERY_PLACEHOLDER_NAME]: externalId, ...boundCustomPropertyValues },
                 tags: CUSTOMER_ANALYTICS_DEFAULT_QUERY_TAGS,
             },
             showTimings: false,

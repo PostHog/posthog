@@ -4,6 +4,7 @@ import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
 
 import { accountPropertyDataLogic } from '../../scenes/CustomerAnalyticsAccountScene/accountPropertyDataLogic'
+import { accountSidebarConfigLogic } from '../../scenes/CustomerAnalyticsAccountScene/accountSidebarConfigLogic'
 import { accountSqlQueryLogic } from './accountSqlQueryLogic'
 
 let mockParseGate: Promise<void> | null = null
@@ -142,6 +143,41 @@ describe('accountSqlQueryLogic', () => {
         })
             .toDispatchActions(['loadPropertyDataSuccess', 'loadQueryResultSuccess'])
             .toFinishAllListeners()
+        expect(getSource(logic)).toMatchObject({ values: { custom_arr: 5000 } })
+        const boundKey = logic.values.queryKey
+
+        await expectLogic(logic, () => {
+            accountPropertyDataLogic({ projectId: 1, accountId: 'account-one' }).actions.loadPropertyData()
+        })
+            .toDispatchActions(['loadPropertyDataSuccess'])
+            .toFinishAllListeners()
+        expect(logic.values.queryKey).toBe(boundKey)
+    })
+
+    it('rebinds a value that changes while the first parse is still loading the parser', async () => {
+        const propertyData = accountPropertyDataLogic({ projectId: 1, accountId: 'account-one' })
+        const sidebarConfig = accountSidebarConfigLogic({ projectId: 1 })
+        propertyData.mount()
+        sidebarConfig.mount()
+        await expectLogic(sidebarConfig, () => {
+            sidebarConfig.actions.loadAvailableDefinitions()
+        }).toDispatchActions(['loadAvailableDefinitionsSuccess'])
+        await expectLogic(propertyData, () => {
+            propertyData.actions.loadPropertyData()
+        }).toDispatchActions(['loadPropertyDataSuccess'])
+        let releaseParse = (): void => {}
+        mockParseGate = new Promise((resolve) => {
+            releaseParse = resolve
+        })
+        const logic = accountSqlQueryLogic({ ...props, query: `${props.query} and arr > {custom_arr}` })
+        logic.mount()
+
+        accountValue = 5000
+        propertyData.actions.loadPropertyData()
+        await expectLogic(logic).toDispatchActions(['loadPropertyDataSuccess'])
+        releaseParse()
+
+        await expectLogic(logic).toFinishAllListeners()
         expect(getSource(logic)).toMatchObject({ values: { custom_arr: 5000 } })
     })
 

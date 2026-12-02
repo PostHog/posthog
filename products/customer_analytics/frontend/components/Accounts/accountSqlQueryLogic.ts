@@ -15,6 +15,8 @@ import {
 import { loaders } from 'kea-loaders'
 import { v4 as uuidv4 } from 'uuid'
 
+import { objectsEqual } from 'lib/utils/objects'
+
 import type { DataTableNode } from '~/queries/schema/schema-general'
 
 import { accountPropertyDataLogic } from '../../scenes/CustomerAnalyticsAccountScene/accountPropertyDataLogic'
@@ -119,6 +121,13 @@ export type accountSqlQueryLogicType = MakeLogicType<
     accountSqlQueryLogicMeta
 >
 
+function haveBoundCustomPropertyValuesChanged(
+    bound: CustomPropertyPlaceholderValues,
+    current: CustomPropertyPlaceholderValues
+): boolean {
+    return Object.entries(bound).some(([name, value]) => !(name in current) || !objectsEqual(current[name], value))
+}
+
 export const accountSqlQueryLogic: LogicWrapper<accountSqlQueryLogicType> = kea<accountSqlQueryLogicType>([
     props({} as AccountSqlQueryLogicProps),
     key(({ accountId, externalId, instanceId }) => `${accountId}:${externalId}:${instanceId ?? 'default'}`),
@@ -203,24 +212,23 @@ export const accountSqlQueryLogic: LogicWrapper<accountSqlQueryLogicType> = kea<
         ],
     }),
     listeners(({ actions, values }) => {
+        // A parse awaits a lazily loaded parser, so property values can load or change before it resolves.
         const reloadWhenCustomPropertiesChange = (): void => {
             const result = values.queryResult
+            const current = values.customPropertyPlaceholderValues
             if (
-                values.customPropertyPlaceholderValues &&
+                current &&
                 (result?.kind === 'needs-custom-property-values' ||
-                    (result?.kind === 'ready' && result.usesCustomProperties))
+                    (result?.kind === 'ready' &&
+                        haveBoundCustomPropertyValuesChanged(result.boundCustomPropertyValues, current)))
             ) {
                 actions.loadQueryResult()
             }
         }
         return {
             loadQueryResultSuccess: ({ queryResult }) => {
-                if (queryResult.kind !== 'needs-custom-property-values') {
-                    return
-                }
-                // The parse awaits a lazily loaded parser, so both loads can finish before it resolves.
-                if (values.customPropertyPlaceholderValues) {
-                    actions.loadQueryResult()
+                if (queryResult.kind !== 'needs-custom-property-values' || values.customPropertyPlaceholderValues) {
+                    reloadWhenCustomPropertiesChange()
                     return
                 }
                 if (!values.availableDefinitions && !values.availableDefinitionsLoading) {

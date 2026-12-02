@@ -120,7 +120,7 @@ describe('accountSqlQueryEditorLogic', () => {
         )
         expect(editor.values.placeholders).toEqual([
             { name: 'account_external_id', description: 'The current account', previewValue: 'example-org-one' },
-            { name: 'custom_arr', description: 'ARR', previewValue: '1200' },
+            { name: 'custom_arr', description: 'ARR', previewValue: 1200 },
         ])
         logic.actions.runPreview()
         expect(logic.values.previewConfig).toEqual(config)
@@ -250,7 +250,7 @@ describe('accountSqlQueryEditorLogic', () => {
         expect(getConnectionSelectorValue(false, editor.values.selectedConnectionId)).toBe(nextId ?? POSTHOG_WAREHOUSE)
         expect(editor.values.placeholders).toEqual([
             { name: 'account_external_id', description: 'The current account', previewValue: 'example-org-one' },
-            { name: 'custom_arr', description: 'ARR', previewValue: '1200' },
+            { name: 'custom_arr', description: 'ARR', previewValue: 1200 },
         ])
         expect(capture).toHaveBeenCalledWith(AccountsEvents.SqlQueryConnectionSelected, {
             connection_engine: nextId ? 'postgres' : 'posthog_warehouse',

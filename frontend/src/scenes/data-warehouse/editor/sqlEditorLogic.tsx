@@ -161,7 +161,7 @@ import {
     SaveTargetCycler,
 } from './SaveTargetCycler'
 import { SQLEditorMode, isEmbeddedSQLEditorMode } from './sqlEditorModes'
-import { SQLEditorPlaceholder, placeholderPreviewValues } from './sqlEditorPlaceholders'
+import { SQLEditorPlaceholder, SQLEditorPlaceholderValue, placeholderPreviewValues } from './sqlEditorPlaceholders'
 import {
     aiSuggestionOnAccept,
     aiSuggestionOnAcceptText,
@@ -731,7 +731,7 @@ export interface sqlEditorLogicValues {
     metricPrefill: MetricFormPrefill | null
     metricUpdating: boolean
     originalQueryInput: string | null | undefined
-    placeholderValues: Record<string, string> | null
+    placeholderValues: Record<string, SQLEditorPlaceholderValue> | null
     placeholders: SQLEditorPlaceholder[]
     queryInput: string | null
     queryModifiers: HogQLQueryModifiers | null
@@ -1340,7 +1340,7 @@ export interface sqlEditorLogicMeta {
     key: string
     __keaTypeGenInternalSelectorTypes: {
         editorUrl: (arg: SQLEditorMode | undefined) => string
-        placeholderValues: (placeholders: SQLEditorPlaceholder[]) => Record<string, string> | null
+        placeholderValues: (placeholders: SQLEditorPlaceholder[]) => Record<string, SQLEditorPlaceholderValue> | null
         suggestedSource: (
             suggestionPayload: SuggestionPayload | null
         ) => 'hogql_fixer' | 'max_ai' | 'query_history' | null
@@ -3896,7 +3896,7 @@ export const sqlEditorLogic = kea<sqlEditorLogicType>([
         ],
         placeholderValues: [
             (s) => [s.placeholders],
-            (placeholders: SQLEditorPlaceholder[]): Record<string, string> | null =>
+            (placeholders: SQLEditorPlaceholder[]): Record<string, SQLEditorPlaceholderValue> | null =>
                 placeholderPreviewValues(placeholders),
         ],
         suggestedSource: [
