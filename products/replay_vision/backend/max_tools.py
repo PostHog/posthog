@@ -2290,10 +2290,10 @@ class AnalyzeReplayVisionImpactTool(ReplayVisionGatesMixin, MaxTool):
             return f"Scanner {scanner_id} not found.", {"error": "not_found"}
         # Row-level too: a retargeted scanner keeps observations from experiments the user can't view.
         readable = accessible_observations(self.user_access_control, self._team.id, ReplayObservation.objects.all())
-        verdict_choice = ObservationVerdict(verdict) if verdict is not None else None
         # Raises on filter/scanner-type mismatches the description invites Max to try, and the messages
         # are written for a person, so hand them back instead of crashing the turn.
         try:
+            verdict_choice = ObservationVerdict(verdict) if verdict is not None else None
             impact = compute_scanner_impact(
                 scanner,
                 window_days,
