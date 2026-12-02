@@ -67,6 +67,11 @@ def product_entries(value: str | None) -> list[str]:
     return [entry.strip() for entry in (value or "").split(",") if entry.strip()]
 
 
+def routes_product(value: str | None, product: str) -> bool:
+    entries = product_entries(value)
+    return entries == [ALL_PRODUCTS] or product in entries
+
+
 def token_refresh_reason(current: str | None, refresh_token: bool) -> str | None:
     if refresh_token:
         return "--refresh-token was passed"
