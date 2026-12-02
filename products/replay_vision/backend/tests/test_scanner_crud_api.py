@@ -422,8 +422,6 @@ class TestReplayScannerViewSet(_VisionAPITestCase):
         self.assertEqual(enabled_on_draft.status_code, 400, enabled_on_draft.json())
         self.assertIn("hasn't launched", enabled_on_draft.json()["detail"])
 
-        # A draft cannot answer the exposure read, but it can answer this, so an unwatchable scope
-        # is still refused rather than deferred to launch.
         unknown_variant = post("scope-unknown-variant", draft.id, enabled=False, variants=["nope"])
         self.assertEqual(unknown_variant.status_code, 400, unknown_variant.json())
         self.assertIn("not a variant", unknown_variant.json()["detail"])
@@ -432,16 +430,12 @@ class TestReplayScannerViewSet(_VisionAPITestCase):
         self.assertEqual(on_launched.status_code, 201, on_launched.json())
         self.assertNotIn("start_on_launch", on_launched.json()["scope"])
 
-        # An enable leaves the scope unchanged, so the launch check inside the scope validation is
-        # skipped for that edit and has to be made again here.
         early_enable = self.client.patch(
             f"{self.scanners_url}{waiting.json()['id']}/", data={"enabled": True}, format="json"
         )
         self.assertEqual(early_enable.status_code, 400, early_enable.json())
         self.assertEqual(early_enable.json()["attr"], "enabled")
 
-        # Turning it on by hand instead has to consume the marker too, or turning the scanner off
-        # later and relaunching the experiment would start it again against its owner's intent.
         by_hand = post("scope-enabled-by-hand", launched.id, enabled=False, start_on_launch=True)
         self.assertEqual(by_hand.status_code, 201, by_hand.json())
         by_hand_id = by_hand.json()["id"]
@@ -450,8 +444,6 @@ class TestReplayScannerViewSet(_VisionAPITestCase):
         self.assertEqual(enabled.status_code, 200, enabled.json())
         self.assertNotIn("start_on_launch", ReplayScanner.objects.get(id=by_hand_id).scope)
 
-        # Accepting the save is only half of it: the receiver reads the marker out of whichever
-        # store holds the experiment, so a scope-based scanner has to start like a legacy one.
         launch = self.client.post(f"/api/projects/{self.team.id}/experiments/{draft.id}/launch/")
         self.assertEqual(launch.status_code, 200, launch.json())
         started = ReplayScanner.objects.get(id=waiting.json()["id"])
