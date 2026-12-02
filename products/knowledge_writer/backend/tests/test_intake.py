@@ -1740,7 +1740,8 @@ PAGE_COPY_MODIFIED = [{"filename": "copy.mdx", "status": "modified"}]
         ),
         (DENSE_PAGE_MODIFIED, DENSE_PAGE.replace(" need ", " require "), []),
         (DENSE_PAGE_MODIFIED, DENSE_PAGE.replace("locally.\n\nServers", "locally.\nServers"), ["page.mdx line 7"]),
-        (DENSE_PAGE_MODIFIED, f"{DENSE_PAGE}\n{' '.join(['word'] * 81)}\n", ["page.mdx line 11"]),
+        (DENSE_PAGE_MODIFIED, f"{DENSE_PAGE}\n{' '.join(['word'] * 81)}", ["page.mdx line 11"]),
+        (DENSE_PAGE_MODIFIED, f"---\ntitle: Works in v1.0.0, v2.0.0 and v3.0.0\n---\n\n{DENSE_PAGE}", []),
         (DENSE_PAGE_MODIFIED, f"{DENSE_PAGE}\n{DENSE_LIST_ITEM}\n", []),
         (DENSE_PAGE_MODIFIED, f"{DENSE_PAGE}\n> {FIFTY_WORDS}\n>\n> {FIFTY_WORDS}\n", []),
         (
