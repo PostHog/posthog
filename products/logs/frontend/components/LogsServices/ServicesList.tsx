@@ -6,6 +6,7 @@ import { LemonButton, LemonTag, Link, Spinner, Tooltip } from '@posthog/lemon-ui
 
 import { AutoSizer } from 'lib/components/AutoSizer'
 import { SizeProps } from 'lib/components/AutoSizer/AutoSizer'
+import { Sparkline } from 'lib/components/Sparkline'
 import { cn } from 'lib/utils/css-classes'
 import { humanFriendlyLargeNumber, humanFriendlyNumber } from 'lib/utils/numbers'
 
@@ -17,14 +18,17 @@ import {
 import { NO_SERVICE_LABEL, ServiceRow } from './logsServicesLogic'
 import { copyServiceDeepLink, serviceViewerUrl } from './serviceViewerUrl'
 
-const ROW_HEIGHT = 30
+const ROW_HEIGHT = 36
+const HIGH_ERROR_RATE_PERCENT = 5
 // The scroller needs an explicit pixel height, so these have to match the `h-6` and
 // `h-7` classes that actually size the subtitle and the header.
 const SUBTITLE_HEIGHT = 24
 const HEADER_HEIGHT = 28
 
 /** Shared by the header and every row so the columns line up either side of the scroller. */
-const COLUMN_TEMPLATE = 'grid grid-cols-[minmax(0,1fr)_6rem_5rem_12rem] items-center gap-2'
+const COLUMN_TEMPLATE = 'grid grid-cols-[minmax(0,1fr)_7rem_5rem_5rem_10rem] items-center gap-4'
+/** The scroller's scrollbar takes width from its rows, so the header reserves the same gutter. */
+const SCROLLBAR_GUTTER = 'overflow-hidden [scrollbar-gutter:stable]'
 
 /**
  * Width the row actions reserve, so the header and the no-service placeholder line up with a
@@ -40,15 +44,37 @@ interface ServicesListProps {
     searchTerm: string
     /** The window these counts cover, so the metrics link opens on it rather than the metrics default. */
     dateFrom: string
+    sparklineByService: Record<string, ServiceSparklineData>
+    /** Called with the services on screen, so their sparklines load as the user scrolls. */
+    onVisibleServicesChange: (serviceNames: string[]) => void
+}
+
+interface ServiceSparklineData {
+    values: number[]
+    labels: string[]
 }
 
 /**
  * Every service in the project, in one scroller. The aggregates query costs the same whether
  * it returns 25 rows or all of them, because the LIMIT lands after the GROUP BY.
  */
-export function ServicesList({ services, loading, searchTerm, dateFrom }: ServicesListProps): JSX.Element {
+export function ServicesList({
+    services,
+    loading,
+    searchTerm,
+    dateFrom,
+    sparklineByService,
+    onVisibleServicesChange,
+}: ServicesListProps): JSX.Element {
     const withMetricsLink = useCanViewServiceMetrics()
-    const rowProps = useMemo(() => ({ services, withMetricsLink, dateFrom }), [services, withMetricsLink, dateFrom])
+    const rowProps = useMemo(
+        () => ({ services, withMetricsLink, dateFrom, sparklineByService }),
+        [services, withMetricsLink, dateFrom, sparklineByService]
+    )
+    const highErrorCount = useMemo(
+        () => services.filter((service) => service.error_rate * 100 > HIGH_ERROR_RATE_PERCENT).length,
+        [services]
+    )
 
     if (loading && services.length === 0) {
         return (
@@ -79,11 +105,18 @@ export function ServicesList({ services, loading, searchTerm, dateFrom }: Servic
                         // eslint-disable-next-line react/forbid-dom-props
                         style={{ width }}
                     >
-                        <div className="h-6 shrink-0 text-xs text-muted px-2">
-                            {densitySubtitle(services.length, screenCount(services.length, listHeight), !!searchTerm)}
+                        <div className="h-6 shrink-0 text-xs px-2">
+                            <span className="font-semibold">{countLabel(services.length, !!searchTerm)}</span>
+                            {highErrorCount > 0 && (
+                                <span className="text-danger font-semibold">
+                                    {' '}
+                                    · {humanFriendlyNumber(highErrorCount)} above {HIGH_ERROR_RATE_PERCENT}% error rate
+                                </span>
+                            )}
                         </div>
                         <ServicesListHeader withMetricsLink={withMetricsLink} />
                         <List<ServicesListRowProps>
+                            className="[scrollbar-gutter:stable]"
                             // eslint-disable-next-line react/forbid-dom-props
                             style={{ width, height: listHeight }}
                             rowCount={services.length}
@@ -91,6 +124,11 @@ export function ServicesList({ services, loading, searchTerm, dateFrom }: Servic
                             overscanCount={5}
                             rowComponent={ServicesListRow}
                             rowProps={rowProps}
+                            onRowsRendered={({ startIndex, stopIndex }) =>
+                                onVisibleServicesChange(
+                                    services.slice(startIndex, stopIndex + 1).map((service) => service.service_name)
+                                )
+                            }
                         />
                     </div>
                 )
@@ -99,23 +137,23 @@ export function ServicesList({ services, loading, searchTerm, dateFrom }: Servic
     )
 }
 
-function screenCount(serviceCount: number, listHeight: number): number {
-    const rowsPerScreen = Math.max(1, Math.floor(listHeight / ROW_HEIGHT))
-    return Math.ceil(serviceCount / rowsPerScreen)
-}
-
-function densitySubtitle(serviceCount: number, screens: number, searching: boolean): string {
+function countLabel(serviceCount: number, searching: boolean): string {
     const noun = serviceCount === 1 ? 'service' : 'services'
-    const label = `${humanFriendlyNumber(serviceCount)} ${searching ? 'matching ' : ''}${noun}`
-    return screens <= 1 ? label : `${label}, about ${humanFriendlyNumber(screens)} screens`
+    return `${humanFriendlyNumber(serviceCount)} ${searching ? 'matching ' : ''}${noun}`
 }
 
 function ServicesListHeader({ withMetricsLink }: { withMetricsLink: boolean }): JSX.Element {
     return (
-        <div className="h-7 shrink-0 flex items-center gap-2 pr-2 border-b text-xs font-semibold text-secondary uppercase tracking-wide">
+        <div
+            className={cn(
+                'h-7 shrink-0 flex items-center gap-2 pr-2 border-b text-xs font-semibold text-secondary uppercase tracking-wide',
+                SCROLLBAR_GUTTER
+            )}
+        >
             <div className={cn(COLUMN_TEMPLATE, 'flex-1 min-w-0 pl-2')}>
                 <span>Service</span>
-                <span className="text-right">Log volume</span>
+                <span>Volume trend</span>
+                <span className="text-right">Logs</span>
                 <span className="text-right">Error rate</span>
                 <span>Rules</span>
             </div>
@@ -129,6 +167,7 @@ interface ServicesListRowProps {
     services: ServiceRow[]
     withMetricsLink: boolean
     dateFrom: string
+    sparklineByService: Record<string, ServiceSparklineData>
 }
 
 function ServicesListRow({
@@ -138,6 +177,7 @@ function ServicesListRow({
     services,
     withMetricsLink,
     dateFrom,
+    sparklineByService,
 }: {
     ariaAttributes: { 'aria-posinset': number; 'aria-setsize': number; role: 'listitem' }
     index: number
@@ -150,6 +190,7 @@ function ServicesListRow({
     const cells = (
         <>
             <span className="truncate font-medium">{service.service_name}</span>
+            <ServiceSparkline sparkline={sparklineByService[service.service_name]} />
             <span className="text-right tabular-nums">{humanFriendlyLargeNumber(service.log_count)}</span>
             <span className="text-right">
                 <ErrorRateTag errorRate={service.error_rate} />
@@ -204,9 +245,24 @@ function ServicesListRow({
     )
 }
 
+function ServiceSparkline({ sparkline }: { sparkline?: ServiceSparklineData }): JSX.Element {
+    if (!sparkline || sparkline.values.length === 0) {
+        return <span className="text-muted">-</span>
+    }
+    return (
+        <div className="h-6">
+            <Sparkline data={sparkline.values} labels={sparkline.labels} type="line" className="w-full h-full" />
+        </div>
+    )
+}
+
+/** Only rates worth a look get a colour, so they stand out in a long list. */
 function ErrorRateTag({ errorRate }: { errorRate: number }): JSX.Element {
-    const type = errorRate > 0.1 ? 'danger' : errorRate > 0.01 ? 'warning' : 'success'
-    return <LemonTag type={type}>{(errorRate * 100).toFixed(1)}%</LemonTag>
+    const label = `${(errorRate * 100).toFixed(1)}%`
+    if (errorRate < 0.01) {
+        return <span className="text-secondary tabular-nums">{label}</span>
+    }
+    return <LemonTag type={errorRate > 0.1 ? 'danger' : 'warning'}>{label}</LemonTag>
 }
 
 function ServiceRulesSummary({ rules }: { rules: NonNullable<ServiceRow['active_rules']> }): JSX.Element {

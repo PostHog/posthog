@@ -68,6 +68,9 @@ export interface logsServicesLogicActions {
     ensureSparklinesForPage: () => {
         value: true
     }
+    ensureSparklines: (serviceNames: string[]) => {
+        serviceNames: string[]
+    }
     loadServicesData: () => any
     loadServicesDataFailure: (
         error: string,
@@ -146,6 +149,7 @@ export const logsServicesLogic = kea<logsServicesLogicType>([
         setViewMode: (viewMode: ServicesViewMode) => ({ viewMode }),
         setSorting: (sorting: Sorting | null) => ({ sorting }),
         ensureSparklinesForPage: true,
+        ensureSparklines: (serviceNames: string[]) => ({ serviceNames }),
         markSparklineRequested: (serviceNames: string[]) => ({ serviceNames }),
         unmarkSparklineRequested: (serviceNames: string[]) => ({ serviceNames }),
         mergeSparklinePoints: (points: _LogsServicesSparklineBucketApi[]) => ({ points }),
@@ -306,9 +310,12 @@ export const logsServicesLogic = kea<logsServicesLogicType>([
         loadServicesDataSuccess: () => {
             actions.ensureSparklinesForPage()
         },
-        ensureSparklinesForPage: async () => {
-            const missing = values.pageRows
-                .map((row) => row.service_name)
+        ensureSparklinesForPage: () => {
+            actions.ensureSparklines(values.pageRows.map((row) => row.service_name))
+        },
+        ensureSparklines: async ({ serviceNames }) => {
+            const missing = serviceNames
+                .slice(0, SERVICES_PAGE_SIZE)
                 .filter((name) => !values.sparklineByService[name] && !values.sparklineRequested[name])
             if (missing.length === 0 || !values.currentTeamId) {
                 return
