@@ -2,6 +2,7 @@ import { useActions, useValues } from 'kea'
 
 import { LemonTabs } from '@posthog/lemon-ui'
 
+import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
 
 import { AccessControlDefaultSettings } from './AccessControlDefaultSettings'
@@ -21,6 +22,7 @@ export function AccessControls({
     tabsRightSlot?: React.ReactNode
 }): JSX.Element {
     const logic = accessControlsLogic({ projectId })
+    const serviceAccountsEnabled = useFeatureFlag('SERVICE_ACCOUNTS')
 
     const {
         activeTab,
@@ -76,7 +78,7 @@ export function AccessControls({
                         tooltip: !canUseRoles ? 'Requires role-based access' : undefined,
                     },
                     { key: 'members' as AccessControlsTab, label: 'Members' },
-                    { key: 'service_accounts' as AccessControlsTab, label: 'Service accounts' },
+                    ...(serviceAccountsEnabled ? [{ key: 'service_accounts' as AccessControlsTab, label: 'Service accounts', 'data-attr': 'access-control-service-accounts-tab' }] : []),
                 ]}
                 rightSlot={tabsRightSlot}
                 rightSlotClassName="pr-0"
