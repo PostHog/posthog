@@ -58,10 +58,10 @@ export function NotebookCanvasPrompt({
     return (
         <section className="mb-4 border rounded p-3" aria-label="Canvas instructions">
             <LemonLabel htmlFor={id}>{hasLayout ? 'Ask AI to change this app' : 'Build an app with AI'}</LemonLabel>
-            <div className="flex items-end flex-wrap gap-2 mt-1">
+            <div className="flex flex-col gap-2 mt-1">
                 <LemonTextArea
                     id={id}
-                    className="flex-1 min-w-48 ph-no-capture"
+                    className="w-full ph-no-capture"
                     placeholder={hasLayout ? 'What would you like to change?' : 'Describe the app you want to build…'}
                     value={prompt}
                     onChange={setPrompt}
@@ -70,31 +70,37 @@ export function NotebookCanvasPrompt({
                     maxLength={20000}
                     disabled={!!sending}
                 />
-                {improveWidget && (
+                <div className="flex flex-wrap gap-2">
+                    {improveWidget && (
+                        <LemonButton
+                            type="primary"
+                            size="small"
+                            icon={<IconSparkles />}
+                            loading={sending === 'widget'}
+                            disabledReason={
+                                disabledReason || (!prompt.trim() ? 'Describe a change to the widget.' : undefined)
+                            }
+                            onClick={() => void submit('widget')}
+                        >
+                            Improve widget
+                        </LemonButton>
+                    )}
                     <LemonButton
-                        type="primary"
+                        type="secondary"
+                        size="small"
                         icon={<IconSparkles />}
-                        loading={sending === 'widget'}
+                        loading={sending === 'agent'}
                         disabledReason={
-                            disabledReason || (!prompt.trim() ? 'Describe a change to the widget.' : undefined)
+                            disabledReason ||
+                            agentDisabledReason ||
+                            (!prompt.trim() ? 'Enter a request first.' : undefined)
                         }
-                        onClick={() => void submit('widget')}
+                        onClick={() => void submit('agent')}
+                        data-attr="notebook-canvas-send-prompt"
                     >
-                        Improve widget
+                        {improveWidget ? 'Ask AI about notebook data' : 'Send to AI'}
                     </LemonButton>
-                )}
-                <LemonButton
-                    type="secondary"
-                    icon={<IconSparkles />}
-                    loading={sending === 'agent'}
-                    disabledReason={
-                        disabledReason || agentDisabledReason || (!prompt.trim() ? 'Enter a request first.' : undefined)
-                    }
-                    onClick={() => void submit('agent')}
-                    data-attr="notebook-canvas-send-prompt"
-                >
-                    {improveWidget ? 'Ask AI about notebook data' : 'Send to AI'}
-                </LemonButton>
+                </div>
             </div>
             {improveWidget && (
                 <p className="text-secondary text-xs mt-1 mb-0">

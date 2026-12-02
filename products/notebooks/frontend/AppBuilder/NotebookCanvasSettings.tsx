@@ -1,7 +1,8 @@
 import { useActions, useMountedLogic, useValues } from 'kea'
 import { useMemo } from 'react'
 
-import { LemonBanner, LemonButton, LemonCheckbox, LemonDialog, LemonSelect } from '@posthog/lemon-ui'
+import { IconInfo } from '@posthog/icons'
+import { LemonBanner, LemonButton, LemonCheckbox, LemonDialog, LemonSelect, Tooltip } from '@posthog/lemon-ui'
 
 import type { NotebookBlockNode } from 'lib/components/MarkdownNotebook/types'
 import { notebookLogic } from 'scenes/notebooks/Notebook/notebookLogic'
@@ -121,10 +122,20 @@ export function NotebookCanvasSettings({
             {root && (
                 <div className="flex flex-wrap gap-8 mt-4">
                     <fieldset className="border-0 p-0 m-0">
-                        <legend className="font-semibold mb-1">Exported dataframes</legend>
-                        <p className="text-secondary text-xs">
-                            Each selected SQL result shares all of its output columns.
-                        </p>
+                        <legend className="font-semibold mb-1">
+                            <span className="flex items-center gap-1">
+                                Exported dataframes
+                                <Tooltip title="Each selected SQL result shares all of its output columns." openOnClick>
+                                    <button
+                                        type="button"
+                                        className="inline-flex text-secondary"
+                                        aria-label="About exported dataframes"
+                                    >
+                                        <IconInfo />
+                                    </button>
+                                </Tooltip>
+                            </span>
+                        </legend>
                         {statusLoading && <span role="status">Loading widget data…</span>}
                         {statusFailed && (
                             <LemonBanner type="error" action={{ children: 'Retry', onClick: loadStatus }}>
