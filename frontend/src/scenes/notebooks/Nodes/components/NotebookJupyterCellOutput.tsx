@@ -56,17 +56,18 @@ function OutputFooter({
     return (
         <OutputRow
             prompt={prompt}
-            className="MarkdownNotebook__jupyter-output-area--muted flex flex-wrap items-center gap-2"
+            className="MarkdownNotebook__jupyter-output-area--muted flex flex-wrap items-center gap-1.5"
         >
             {isEditable && dataframeResult && (
-                <label className="flex items-center gap-1.5 text-xxs">
-                    <span>Saved as</span>
+                <label className="flex items-center gap-1 text-xxs">
+                    <span>Dataframe</span>
                     <input
                         type="text"
-                        className="w-28 px-1 text-xxs font-mono bg-transparent rounded border border-transparent hover:border-primary focus:border-primary focus:outline-none text-secondary"
+                        className="w-24 px-1 text-xxs font-mono bg-transparent rounded border border-primary focus:outline-none focus:ring-1 focus:ring-primary text-secondary"
                         value={returnVariable}
                         onChange={(event) => onReturnVariableChange(event.target.value)}
-                        placeholder="Output dataframe name"
+                        placeholder="Optional"
+                        title="Name this dataframe to use it in later SQL or Python cells."
                         aria-label="Output dataframe name"
                         spellCheck={false}
                     />

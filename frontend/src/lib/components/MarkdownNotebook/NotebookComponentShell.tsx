@@ -13,8 +13,6 @@ import {
 } from 'react'
 
 import {
-    IconChevronDown,
-    IconChevronRight,
     IconCollapse,
     IconDatabase,
     IconEllipsis,
@@ -673,12 +671,10 @@ export function NotebookComponentShell({
             <div className="MarkdownNotebook__jupyter-visibility" onKeyDown={(event) => event.stopPropagation()}>
                 <LemonButton
                     size="xxsmall"
-                    icon={showInput ? <IconChevronDown /> : <IconChevronRight />}
                     aria-expanded={showInput}
                     aria-label={inputAction}
-                    tooltip={inputAction}
                     data-attr={showInput ? 'notebook-jupyter-toggle-input' : 'notebook-jupyter-show-input'}
-                    disabledReason={showInput && !showOutput ? 'Show results before hiding code' : undefined}
+                    disabledReason={showInput && !showOutput ? `Show results before hiding ${inputName}` : undefined}
                     onClick={() => {
                         if (canEditCells) {
                             shellRef.current?.focus({ preventScroll: true })
@@ -688,16 +684,14 @@ export function NotebookComponentShell({
                         }
                     }}
                 >
-                    {node.tagName === 'SQLV2' ? 'SQL' : 'Code'}
+                    {inputAction}
                 </LemonButton>
                 <LemonButton
                     size="xxsmall"
-                    icon={showOutput ? <IconChevronDown /> : <IconChevronRight />}
                     aria-expanded={showOutput}
                     aria-label={outputAction}
-                    tooltip={outputAction}
                     data-attr={showOutput ? 'notebook-jupyter-hide-output' : 'notebook-jupyter-show-output'}
-                    disabledReason={showOutput && !showInput ? 'Show code before hiding results' : undefined}
+                    disabledReason={showOutput && !showInput ? `Show ${inputName} before hiding results` : undefined}
                     onClick={() => {
                         if (canEditCells) {
                             shellRef.current?.focus({ preventScroll: true })
@@ -707,7 +701,7 @@ export function NotebookComponentShell({
                         }
                     }}
                 >
-                    Results
+                    {outputAction}
                 </LemonButton>
             </div>
         )

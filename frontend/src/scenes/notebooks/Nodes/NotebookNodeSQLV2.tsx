@@ -404,7 +404,7 @@ const Component = ({
                 footerExtra={sqlOutputActions(
                     cachedResults ? (
                         <LemonButton
-                            size="xsmall"
+                            size="xxsmall"
                             onClick={() =>
                                 updateAttributes({
                                     outputTab: showsChart ? OutputTab.Results : OutputTab.Visualization,
@@ -412,7 +412,7 @@ const Component = ({
                             }
                             data-attr="notebook-jupyter-sql-toggle-chart"
                         >
-                            {showsChart ? 'Show table' : 'Show chart'}
+                            {showsChart ? 'View table' : 'View chart'}
                         </LemonButton>
                     ) : null,
                     resultMenu
