@@ -899,10 +899,11 @@ export function SurveyEditQuestionGroup({ index, question }: { index: number; qu
                             </LemonField>
                         )}
                         {canHideLinkButton && (
-                            <LemonField name="skipSubmitButton" info={HIDE_LINK_BUTTON_INFO}>
+                            <LemonField name="skipSubmitButton">
                                 {({ value: hideButtonValue, onChange: onHideButtonChange }) => (
                                     <LemonCheckbox
                                         label="Hide button"
+                                        info={HIDE_LINK_BUTTON_INFO}
                                         checked={!!hideButtonValue}
                                         onChange={onHideButtonChange}
                                         disabled={!!editingLanguage}
