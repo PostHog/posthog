@@ -87,7 +87,7 @@ deny:
                 - '^posthog/settings/nextgensquash\.py$'
                 - '^posthog/test/repo_invariants/(dataclass_secret_field_exemptions\.txt|setup_import_baseline\.txt)$'
                 - '^posthog/test/repo_invariants/test_(admin_url_conf|dataclass_secret_fields|generated_files_are_registered|migration_dependencies_share_a_database|migration_run_before|model_enum_defaults|squash_partial_fallback|startup_import_budget)\.py$'
-                - '^products/(architecture\.md|isolation_baseline\.txt|readme\.md)$'
+                - '^products/(architecture\.md|readme\.md)$'
                 - '^(hoglint\.exceptions\.toml|hoglint\.toml|tools/hoglint/presets/posthog\.toml)$'
                 - '^docs/internal/django-startup-time\.md$'
                 - '^docs/published/handbook/engineering/type-system\.md$'
@@ -186,11 +186,12 @@ attestations:
     - name: migration_risk
       # Posted by ci-backend's check-migrations job with a tests-posthog token, after
       # analyze_migration_risk classified every Django migration in the PR as Safe.
+      # The marker names an __init__.py only when it is empty and sits next to an analyzed migration.
       check: 'Migration risk'
       app_id: 2492437
       lifts: [migrations]
       paths:
-          - '(?:^|/)migrations/(?!__init__\.py$)[^/]+\.py$'
+          - '(?:^|/)migrations/[^/]+\.py$'
       sibling_files: [max_migration.txt]
     - name: dependency_proof
       # The Dependency proof workflow's publish job posts this check and signs it with its OIDC token.

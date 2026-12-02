@@ -18,6 +18,7 @@ from enum import StrEnum
 from typing import Any
 from uuid import UUID
 
+from pydantic import JsonValue
 from pydantic.dataclasses import dataclass
 
 from products.product_analytics.backend.facade.enums import (
@@ -54,7 +55,8 @@ class InsightVariableDefinition:
     name: str
     code_name: str | None
     type: str
-    default_value: Any = None
+    # The variable type decides the shape, but the JSON column does not enforce it, so this takes any JSON.
+    default_value: JsonValue = None
     is_multi: bool = False
 
 
@@ -84,6 +86,8 @@ class SeriesValuesBlocker(StrEnum):
     MULTIPLE_SERIES = "multiple_series"
     ALL_TIME_RANGE = "all_time_range"
     BREAKDOWN = "breakdown"
+    COMPARE = "compare"
+    TOTAL_VALUE = "total_value"
     OTHER_AGGREGATE = "other_aggregate"
     OTHER_INTERVAL = "other_interval"
     SAMPLING = "sampling"
@@ -229,6 +233,12 @@ class ViewableInsight:
     short_id: str
     # The saved name, else the generated one. None when the insight has neither.
     name: str | None
+
+
+@dataclass(frozen=True)
+class ViewableInsightQuery:
+    short_id: str
+    query: dict[str, Any]
 
 
 @dataclass(frozen=True)

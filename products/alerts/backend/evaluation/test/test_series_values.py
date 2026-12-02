@@ -55,6 +55,7 @@ _LIVE_DURATION_MS = 25
 
 _THRESHOLD_DETECTOR = {"type": "threshold", "upper_bound": 100.0}
 _ZSCORE_DETECTOR = {"type": "zscore", "window": 24}
+_COUNT = {"kind": "EventsNode", "event": "signed_up", "math": "total"}
 _DAILY_SQL = {
     "kind": "HogQLQuery",
     "query": "SELECT toStartOfDay(timestamp) AS day, count() AS value FROM events GROUP BY day ORDER BY day",
@@ -85,7 +86,7 @@ def _platform_check(
 def _trends_query(interval: str) -> dict[str, Any]:
     return {
         "kind": "TrendsQuery",
-        "series": [{"kind": "EventsNode", "event": "signed_up", "math": "total"}],
+        "series": [_COUNT],
         "interval": interval,
         "dateRange": {"date_from": "-7d" if interval == "day" else "-24h"},
     }
@@ -381,19 +382,27 @@ class TestSeriesValuesShadowForAlerts(ClickhouseTestMixin, APIBaseTest):
         assert (properties["outcome"], properties["reason"]) == ("unavailable", "no_query_slot")
         assert self._jobs() == 0
 
-    def test_a_result_with_several_series_is_not_compared(self) -> None:
-        count = {"kind": "EventsNode", "event": "signed_up", "math": "total"}
+    @parameterized.expand(
+        [
+            ("several_series", {"series": [_COUNT, {**_COUNT, "event": "other"}]}, 1, "unavailable", "multiple_series"),
+            ("compare", {"compareFilter": {"compare": True}}, 0, "unavailable", "compare"),
+            ("all_time_insight_narrowed_by_the_alert", {"dateRange": {"date_from": "all"}}, 0, "match", None),
+        ]
+    )
+    def test_the_query_the_check_runs_decides_whether_it_is_compared(
+        self, _name: str, overrides: dict[str, Any], series_index: int, outcome: str, reason: str | None
+    ) -> None:
         alert = self._alert_on(
-            {**_trends_query("day"), "series": [count, {**count, "event": "other"}]},
-            {"type": "TrendsAlertConfig", "series_index": 1},
+            {**_trends_query("day"), **overrides},
+            {"type": "TrendsAlertConfig", "series_index": series_index},
             detector=None,
             calculation_interval="daily",
         )
 
         _, properties = self._shadowed_check(alert)
 
-        assert (properties["outcome"], properties["reason"]) == ("unavailable", "multiple_series")
-        assert self._jobs() == 0
+        assert (properties["outcome"], properties["reason"]) == (outcome, reason)
+        assert (self._jobs() > 0) is (outcome == "match")
 
     @parameterized.expand(
         [
@@ -550,6 +559,32 @@ class TestComparePrecomputedValues(SimpleTestCase):
             comparison.buckets_missing,
             comparison.max_abs_difference,
         ) == (outcome, 1, 1, max_abs_difference)
+
+    @parameterized.expand(
+        [
+            ("late_events_on_an_older_day", [6, 2, 3], 3, (1, 0, 1.0, 1 / 6, 48)),
+            ("stored_above_a_live_zero_on_the_newest_day", [6, 2, 0], 2, (2, 1, 2.0, 2.0, 0)),
+            ("age_counted_from_a_newer_live_day_without_a_stored_value", [6, 2, 3, 4], 3, (1, 0, 1.0, 1 / 6, 72)),
+        ]
+    )
+    def test_a_mismatch_records_the_size_and_age_of_its_differences(
+        self, _name: str, live_values: list[int], stored_newest: int, expected: tuple[int, int, float, float, int]
+    ) -> None:
+        precomputed = PrecomputedSeriesValues(
+            values={datetime(2024, 1, 13): 5, datetime(2024, 1, 14): 2, datetime(2024, 1, 15): stored_newest}
+        )
+        live = [{"days": [f"2024-01-{13 + day}" for day in range(len(live_values))], "data": live_values}]
+
+        comparison = compare_precomputed_values(precomputed, live)
+
+        assert comparison.outcome == "mismatch"
+        assert (
+            comparison.buckets_differing,
+            comparison.buckets_live_below_stored,
+            comparison.max_abs_difference,
+            comparison.max_rel_difference,
+            comparison.newest_difference_hours_back,
+        ) == expected
 
     @parameterized.expand(
         [

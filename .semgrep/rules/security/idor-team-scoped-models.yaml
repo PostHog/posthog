@@ -160,7 +160,9 @@ rules:
                               |CustomPropertyValue
                               |DAG
                               |TodayHighlights
+                              |TodayPlaces
                               |TodayPulsePins
+                              |TodaySeasonalProgress
                               |UserInterfaceFragment
                               |Dashboard
                               |DashboardTemplate
@@ -734,7 +736,9 @@ rules:
                         |CustomPropertyValue
                         |DAG
                         |TodayHighlights
+                        |TodayPlaces
                         |TodayPulsePins
+                        |TodaySeasonalProgress
                         |UserInterfaceFragment
                         |Dashboard
                         |DashboardTemplate
@@ -1741,8 +1745,6 @@ rules:
                       regex: |
                           (?x)(
                               AccountAuditCredential
-                              |AdventCalendarAnswer
-                              |AdventCalendarDoorOpen
                               |CommunitySkillVote
                               |GitHubInstallRequest
                               |IdentityProviderEmailVerification
@@ -1801,8 +1803,6 @@ rules:
                 regex: |
                     (?x)(
                         AccountAuditCredential
-                        |AdventCalendarAnswer
-                        |AdventCalendarDoorOpen
                         |CommunitySkillVote
                         |GitHubInstallRequest
                         |IdentityProviderEmailVerification

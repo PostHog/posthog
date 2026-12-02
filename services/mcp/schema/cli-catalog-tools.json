@@ -5839,6 +5839,7 @@
                     "effective_agent_reasoning_effort",
                     "training_phase",
                     "next_research_at",
+                    "research_backoff_failed_runs",
                     "last_scored_at",
                     "created_at",
                     "updated_at"
@@ -10285,6 +10286,10 @@
                 {
                     "param": "overwrite",
                     "key": "overwrite"
+                },
+                {
+                    "param": "expected_draft_updated_at",
+                    "key": "expected_draft_updated_at"
                 }
             ],
             "injectBody": {},
@@ -10751,6 +10756,83 @@
                 "kind": "list",
                 "baseUrl": "/code-review"
             },
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
+    "code-review-approvals-project-settings-get": {
+        "name": "code-review-approvals-project-settings-get",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "GET",
+            "path": "/api/projects/{project_id}/code_review/approvals/project_settings/",
+            "pathParams": [],
+            "fallbacks": [],
+            "query": null,
+            "body": null,
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
+    "code-review-approvals-project-settings-update": {
+        "name": "code-review-approvals-project-settings-update",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "PATCH",
+            "path": "/api/projects/{project_id}/code_review/approvals/project_settings/",
+            "pathParams": [],
+            "fallbacks": [],
+            "query": null,
+            "body": [
+                {
+                    "param": "broadcast_enabled",
+                    "key": "broadcast_enabled"
+                },
+                {
+                    "param": "broadcast_slack_channel_id",
+                    "key": "broadcast_slack_channel_id"
+                },
+                {
+                    "param": "broadcast_slack_channel_name",
+                    "key": "broadcast_slack_channel_name"
+                }
+            ],
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
             "agentNote": null,
             "informational": null,
             "textInclude": []
@@ -11677,7 +11759,17 @@
             "list": true,
             "filter": {
                 "kind": "pick",
-                "fields": ["id", "name", "description", "count", "is_static", "created_at"],
+                "fields": [
+                    "id",
+                    "name",
+                    "description",
+                    "count",
+                    "is_static",
+                    "created_at",
+                    "realtime_enabled",
+                    "realtime.state",
+                    "realtime.reason"
+                ],
                 "selectable": false
             },
             "stripNulls": false,
@@ -12937,6 +13029,57 @@
             "validators": []
         }
     },
+    "conversations-tickets-tags-list": {
+        "name": "conversations-tickets-tags-list",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "GET",
+            "path": "/api/projects/{project_id}/conversations/tickets/tags/",
+            "pathParams": [],
+            "fallbacks": [],
+            "query": [
+                {
+                    "param": "limit",
+                    "key": "limit",
+                    "csv": false
+                },
+                {
+                    "param": "offset",
+                    "key": "offset",
+                    "csv": false
+                },
+                {
+                    "param": "search",
+                    "key": "search",
+                    "csv": false
+                }
+            ],
+            "body": null,
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": true,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": {
+                "kind": "list",
+                "baseUrl": "/support/tickets"
+            },
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
     "conversations-tickets-update": {
         "name": "conversations-tickets-update",
         "kind": "http",
@@ -12973,6 +13116,10 @@
                 {
                     "param": "tags",
                     "key": "tags"
+                },
+                {
+                    "param": "tags_mode",
+                    "key": "tags_mode"
                 }
             ],
             "injectBody": {},
@@ -18883,6 +19030,10 @@
                 {
                     "param": "description",
                     "key": "description"
+                },
+                {
+                    "param": "resolved_until",
+                    "key": "resolved_until"
                 }
             ],
             "injectBody": {},
@@ -19058,6 +19209,102 @@
         "response": {
             "list": false,
             "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
+    "error-tracking-releases-list": {
+        "name": "error-tracking-releases-list",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "GET",
+            "path": "/api/projects/{project_id}/error_tracking/releases/",
+            "pathParams": [],
+            "fallbacks": [],
+            "query": [
+                {
+                    "param": "limit",
+                    "key": "limit",
+                    "csv": false
+                },
+                {
+                    "param": "offset",
+                    "key": "offset",
+                    "csv": false
+                },
+                {
+                    "param": "project",
+                    "key": "project",
+                    "csv": false
+                },
+                {
+                    "param": "version",
+                    "key": "version",
+                    "csv": false
+                }
+            ],
+            "body": null,
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": true,
+            "filter": {
+                "kind": "omit",
+                "fields": ["team_id", "metadata.git.remote_url"],
+                "expandable": []
+            },
+            "stripNulls": false,
+            "enrich": {
+                "kind": "list",
+                "baseUrl": "/error-tracking"
+            },
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
+    "error-tracking-releases-retrieve": {
+        "name": "error-tracking-releases-retrieve",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "GET",
+            "path": "/api/projects/{project_id}/error_tracking/releases/{id}/",
+            "pathParams": ["id"],
+            "fallbacks": [],
+            "query": null,
+            "body": null,
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": {
+                "kind": "omit",
+                "fields": ["team_id", "metadata.git.remote_url"],
+                "expandable": []
+            },
             "stripNulls": false,
             "enrich": null,
             "agentNote": null,
@@ -19490,7 +19737,7 @@
             "list": true,
             "filter": {
                 "kind": "pick",
-                "fields": ["id", "ref", "created_at", "last_used", "failure_reason", "has_uploaded_file", "release"],
+                "fields": ["id", "ref", "created_at", "last_used", "failure_reason", "has_uploaded_file", "release.id"],
                 "selectable": false
             },
             "stripNulls": false,
@@ -19529,7 +19776,7 @@
             "list": false,
             "filter": {
                 "kind": "pick",
-                "fields": ["id", "ref", "created_at", "last_used", "failure_reason", "has_uploaded_file", "release"],
+                "fields": ["id", "ref", "created_at", "last_used", "failure_reason", "has_uploaded_file", "release.id"],
                 "selectable": false
             },
             "stripNulls": false,
@@ -40694,6 +40941,493 @@
             "validators": []
         }
     },
+    "places-create": {
+        "name": "places-create",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "POST",
+            "path": "/api/projects/{project_id}/today/places/create/",
+            "pathParams": [],
+            "fallbacks": [],
+            "query": null,
+            "body": [
+                {
+                    "param": "name",
+                    "key": "name"
+                },
+                {
+                    "param": "icon",
+                    "key": "icon"
+                },
+                {
+                    "param": "items",
+                    "key": "items"
+                },
+                {
+                    "param": "link",
+                    "key": "link"
+                },
+                {
+                    "param": "position",
+                    "key": "position"
+                },
+                {
+                    "param": "show_pinned",
+                    "key": "show_pinned"
+                },
+                {
+                    "param": "show_recents",
+                    "key": "show_recents"
+                },
+                {
+                    "param": "all_products",
+                    "key": "all_products"
+                }
+            ],
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
+    "places-delete": {
+        "name": "places-delete",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "DELETE",
+            "path": "/api/projects/{project_id}/today/places/{place_id}/",
+            "pathParams": ["place_id"],
+            "fallbacks": [],
+            "query": null,
+            "body": null,
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
+    "places-display-update": {
+        "name": "places-display-update",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "PUT",
+            "path": "/api/projects/{project_id}/today/places/display/",
+            "pathParams": [],
+            "fallbacks": [],
+            "query": null,
+            "body": [
+                {
+                    "param": "rail_display",
+                    "key": "rail_display"
+                }
+            ],
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
+    "places-icon-update": {
+        "name": "places-icon-update",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "PUT",
+            "path": "/api/projects/{project_id}/today/places/{place_id}/icon/",
+            "pathParams": ["place_id"],
+            "fallbacks": [],
+            "query": null,
+            "body": [
+                {
+                    "param": "item_id",
+                    "key": "item_id"
+                },
+                {
+                    "param": "icon",
+                    "key": "icon"
+                }
+            ],
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
+    "places-icons-list": {
+        "name": "places-icons-list",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "GET",
+            "path": "/api/projects/{project_id}/today/places/icons/",
+            "pathParams": [],
+            "fallbacks": [],
+            "query": null,
+            "body": null,
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
+    "places-items-add": {
+        "name": "places-items-add",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "POST",
+            "path": "/api/projects/{project_id}/today/places/{place_id}/items/",
+            "pathParams": ["place_id"],
+            "fallbacks": [],
+            "query": null,
+            "body": [
+                {
+                    "param": "items",
+                    "key": "items"
+                },
+                {
+                    "param": "position",
+                    "key": "position"
+                }
+            ],
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
+    "places-items-move": {
+        "name": "places-items-move",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "POST",
+            "path": "/api/projects/{project_id}/today/places/{place_id}/items/{item_id}/move/",
+            "pathParams": ["item_id", "place_id"],
+            "fallbacks": [],
+            "query": null,
+            "body": [
+                {
+                    "param": "to_place_id",
+                    "key": "to_place_id"
+                },
+                {
+                    "param": "position",
+                    "key": "position"
+                },
+                {
+                    "param": "copy",
+                    "key": "copy"
+                }
+            ],
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
+    "places-items-remove": {
+        "name": "places-items-remove",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "DELETE",
+            "path": "/api/projects/{project_id}/today/places/{place_id}/items/{item_id}/",
+            "pathParams": ["item_id", "place_id"],
+            "fallbacks": [],
+            "query": null,
+            "body": null,
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
+    "places-items-update": {
+        "name": "places-items-update",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "PATCH",
+            "path": "/api/projects/{project_id}/today/places/{place_id}/items/{item_id}/",
+            "pathParams": ["item_id", "place_id"],
+            "fallbacks": [],
+            "query": null,
+            "body": [
+                {
+                    "param": "label",
+                    "key": "label"
+                },
+                {
+                    "param": "icon",
+                    "key": "icon"
+                }
+            ],
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
+    "places-list": {
+        "name": "places-list",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "GET",
+            "path": "/api/projects/{project_id}/today/places/",
+            "pathParams": [],
+            "fallbacks": [],
+            "query": null,
+            "body": null,
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
+    "places-reset": {
+        "name": "places-reset",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "POST",
+            "path": "/api/projects/{project_id}/today/places/reset/",
+            "pathParams": [],
+            "fallbacks": [],
+            "query": null,
+            "body": null,
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
+    "places-update": {
+        "name": "places-update",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "PATCH",
+            "path": "/api/projects/{project_id}/today/places/{place_id}/",
+            "pathParams": ["place_id"],
+            "fallbacks": [],
+            "query": null,
+            "body": [
+                {
+                    "param": "name",
+                    "key": "name"
+                },
+                {
+                    "param": "icon",
+                    "key": "icon"
+                },
+                {
+                    "param": "show_pinned",
+                    "key": "show_pinned"
+                },
+                {
+                    "param": "show_recents",
+                    "key": "show_recents"
+                },
+                {
+                    "param": "all_products",
+                    "key": "all_products"
+                },
+                {
+                    "param": "position",
+                    "key": "position"
+                }
+            ],
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
     "platform-alerts-destroy": {
         "name": "platform-alerts-destroy",
         "kind": "http",
@@ -45785,6 +46519,71 @@
                 {
                     "param": "dedupe_key",
                     "key": "dedupe_key"
+                }
+            ],
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
+    "scout-slack-channel-create": {
+        "name": "scout-slack-channel-create",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "POST",
+            "path": "/api/projects/{project_id}/signals/slack_channel_scouts/",
+            "pathParams": [],
+            "fallbacks": [],
+            "query": null,
+            "body": [
+                {
+                    "param": "display_name",
+                    "key": "display_name"
+                },
+                {
+                    "param": "source_id",
+                    "key": "source_id"
+                },
+                {
+                    "param": "channel_ids",
+                    "key": "channel_ids"
+                },
+                {
+                    "param": "goal",
+                    "key": "goal"
+                },
+                {
+                    "param": "steer",
+                    "key": "steer"
+                },
+                {
+                    "param": "instructions",
+                    "key": "instructions"
+                },
+                {
+                    "param": "description",
+                    "key": "description"
+                },
+                {
+                    "param": "run_cron_schedule",
+                    "key": "run_cron_schedule"
                 }
             ],
             "injectBody": {},

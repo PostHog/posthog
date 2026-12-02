@@ -50,6 +50,11 @@ Parent completion does not prove either succeeded. Schedule creation also does n
 ### Error tracking rollout
 
 Keep `platform-alerts-source-error-tracking` closed until the evaluation binding, ingestion change-log producers, and delivery behavior are ready.
+The same flag gates alert creation and change-log recording for user actions, automation, and ingestion lifecycle activities.
+The separate `error-tracking-issue-change-log` flag no longer controls recording.
+Target the alert flag by project group ID so local flag evaluation can enable recording.
+Disabling the flag stops new change-log writes; re-enabling it does not backfill changes from the disabled period.
+Ingestion-reopen notifications require the lifecycle workflow to record `previous_status`; manual reactivations do not depend on that producer.
 Source registration and configuration APIs alone do not evaluate alerts.
 An enabled configuration without its evaluation binding stays due and contributes to the overdue inventory.
 
@@ -627,7 +632,8 @@ The deployment's values set both for each region. Neither is a Temporal limit, s
 | Insight queries       | `ALERTS_PLATFORM_INSIGHT_MAX_INFLIGHT_EVALUATIONS`   | 10            | None of its own: a query runs inside a check's slot                               |
 | Insight chart renders | `ALERTS_PLATFORM_INSIGHT_MAX_INFLIGHT_CHART_RENDERS` | 3             | While the export workflow draws the chart, up to the export's render timeout      |
 | Logs batches          | `ALERTS_PLATFORM_LOGS_MAX_INFLIGHT_BATCHES`          | 5             | While the batch runs. The wait for a pool slot is a workflow timer and holds none |
-| Metrics batches       | `ALERTS_PLATFORM_METRICS_MAX_INFLIGHT_BATCHES`       | 5             | While the batch runs                                                              |
+| Metrics batches       | `ALERTS_PLATFORM_METRICS_MAX_INFLIGHT_BATCHES`       | 5             | While the batch runs. Slots are shared fairly between teams                       |
+| Metrics queries       | `ALERTS_PLATFORM_METRICS_MAX_INFLIGHT_QUERIES`       | 5             | None of its own: a query runs on a thread inside its batch's slot                 |
 | Traces batches        | `ALERTS_PLATFORM_TRACES_MAX_INFLIGHT_BATCHES`        | 5             | While the batch runs                                                              |
 
 Billing and warehouse checks have no pool of their own. Their keys per tick bound them.
@@ -656,7 +662,7 @@ More slots do not raise these limits:
 - **ClickHouse.** Each source queries as its own user, so the user's concurrent query limit bounds the source's query pool, whatever the slot count. Size the insight query cap from refused queries, as the rollout steps above describe.
 - **The export fleet.** A chart render runs as an export workflow on `analytics-platform-task-queue`. That fleet also runs other exports and autoscales on its own slot use, up to a maximum pod count. A larger render pool moves load there, so check its slot use at peak before raising the render pool.
 - **The render browser.** The export draws the chart in Browserless, an external browser service with its own limit on concurrent sessions.
-- **Snuffle.** Metrics checks send PromQL to Snuffle, so its capacity bounds the metrics pool.
+- **Snuffle.** Metrics checks send PromQL to Snuffle, so its capacity and the metrics ClickHouse cluster bound the metrics query pool. A batch runs up to `ALERTS_PLATFORM_METRICS_QUERIES_PER_BATCH` queries at once, each holding a query token, so the query pool and not the batch pool sets the load on ClickHouse.
 
 ### Sizing a new source
 
@@ -794,7 +800,7 @@ Two signals catch a missed check whatever held it back:
 
 The SLO, measured over 1 hour:
 
-- p90 completion lag is at most 60 seconds for logs, metrics, and traces, and at most 300 seconds for insight.
+- p90 completion lag is at most 60 seconds for logs, metrics, traces, and error tracking, and at most 300 seconds for insight.
 - `alerts_platform_configurations_overdue{owner="platform"} == 0`.
   Source-owned configurations are listed too, but their due times belong to the source's own stack.
 

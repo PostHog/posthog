@@ -9,9 +9,12 @@ from products.warehouse_sources.sources.paddle.constants import (
     ADJUSTMENT_RESOURCE_NAME,
     CUSTOMER_ADDRESS_RESOURCE_NAME,
     CUSTOMER_BUSINESS_RESOURCE_NAME,
+    CUSTOMER_CREDIT_BALANCE_RESOURCE_NAME,
+    CUSTOMER_PAYMENT_METHOD_RESOURCE_NAME,
     CUSTOMER_RESOURCE_NAME,
     DISCOUNT_GROUP_RESOURCE_NAME,
     DISCOUNT_RESOURCE_NAME,
+    EVENT_RESOURCE_NAME,
     EXPLORE_METRICS_RESOURCE_NAME,
     PRICE_RESOURCE_NAME,
     PRODUCT_RESOURCE_NAME,
@@ -222,6 +225,43 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "actor": "The actor that made the change: its type and Paddle ID.",
             "reason": "Why the change was made. Only set for some actions.",
             "detail": "Details of the change. The action field names the change, and the other fields depend on it.",
+        },
+    },
+    EVENT_RESOURCE_NAME: {
+        "description": (
+            "Event stream of the account: one row per change to a Paddle entity, such as a created customer or "
+            "a completed transaction. Paddle keeps events for 90 days, so the first sync reads only the last 90 days."
+        ),
+        "docs_url": "https://developer.paddle.com/api-reference/events/list-events",
+        "columns": {
+            "event_id": "Unique Paddle ID for the event, prefixed with evt_.",
+            "event_type": "Type of event, such as transaction.completed or subscription.updated.",
+            "occurred_at": "Time at which the event occurred (RFC 3339); the incremental cursor.",
+            "data": "The new or changed entity, in the shape of that entity.",
+        },
+    },
+    CUSTOMER_PAYMENT_METHOD_RESOURCE_NAME: {
+        "description": "Payment methods that each customer saved, active and archived customers included.",
+        "docs_url": "https://developer.paddle.com/api-reference/payment-methods/list-payment-methods",
+        "columns": {
+            "id": "Unique Paddle ID for the payment method, prefixed with paymtd_.",
+            "customer_id": "Paddle ID of the customer the payment method is saved for, prefixed with ctm_.",
+            "address_id": "Paddle ID of the address for the payment method, prefixed with add_.",
+            "type": "Type of payment method saved, such as card or paypal.",
+            "card": "Card details (card type, last four digits, expiry). Null unless type is card.",
+            "paypal": "PayPal details. Null unless type is paypal.",
+            "origin": "How the payment method was saved, such as saved_during_purchase.",
+            "saved_at": "Time at which the payment method was saved (RFC 3339).",
+            "updated_at": "Time at which the payment method was last updated (RFC 3339).",
+        },
+    },
+    CUSTOMER_CREDIT_BALANCE_RESOURCE_NAME: {
+        "description": "Current account credit of each customer, one row per customer and currency.",
+        "docs_url": "https://developer.paddle.com/api-reference/customers/list-credit-balances",
+        "columns": {
+            "customer_id": "Paddle ID of the customer the credit balance is for, prefixed with ctm_.",
+            "currency_code": "Three-letter ISO 4217 currency code of the credit balance.",
+            "balance": "Totals of the credit balance: available, reserved for billed transactions, and used.",
         },
     },
 }

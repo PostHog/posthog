@@ -334,3 +334,27 @@ class TestCascadeWithJevNeedsRepo(TestCase):
         assert len(steps) == (1 if expected_mode == "no_repo" else 2)
         if expected_mode != "no_repo":
             assert steps[1] == (outcome.reason, expected_mode != "agent_needed")
+
+    @patch("products.slack_app.backend.temporal.activities.classifiers.build_system_one_client")
+    @patch("products.slack_app.backend.api.UserGitHubIntegration")
+    def test_jev_reads_the_team_rules_for_reachable_repositories(self, mock_user_github_class, mock_build_client):
+        from posthog.models.repo_routing_rule import RepoRoutingRule
+
+        RepoRoutingRule.objects.create(
+            team=self.team, rule_text="The internal  metrics dashboard", repository="PostHog/PostHog-JS", priority=0
+        )
+        RepoRoutingRule.objects.create(
+            team=self.team, rule_text="Billing questions", repository="posthog/disconnected", priority=1
+        )
+        mock_user_github_class.return_value.list_all_cached_repositories.return_value = TWO_REPOS
+        jev = _jev_client(0.9)
+        mock_build_client.return_value = jev
+
+        with patch("products.slack_app.backend.analytics.ph_background_capture"):
+            cascade_posthog_code_repository_activity(
+                _make_inputs(self.slack_integration.id, self.user.id), "the metrics dashboard is blank", self.user.id
+            )
+
+        assert jev.decide.call_args.kwargs["state"]["routing_rules"] == [
+            "- The internal metrics dashboard → posthog/posthog-js"
+        ]

@@ -98,15 +98,7 @@ class ExperimentQuerySet[ExperimentT: "Experiment"](RootTeamQuerySet[ExperimentT
         return self.filter(feature_flag_id__in=feature_flag_ids)
 
     def not_deleted(self) -> Self:
-        """The rows that the experiments API still shows, which are the rows whose `deleted` is not true.
-
-        `deleted` is nullable, and `ExperimentService.filter_experiments_queryset` counts a NULL as not deleted, so
-        this excludes true instead of keeping false.
-        """
-        return self.exclude(deleted=True)
-
-    def deleted_is_false(self) -> Self:
-        """The rows whose `deleted` is false. Unlike `not_deleted`, this skips a row whose `deleted` is NULL."""
+        """The rows that the experiments API still shows, which are the rows whose `deleted` is false."""
         return self.filter(deleted=False)
 
 
@@ -185,7 +177,7 @@ class Experiment(Taggable, FileSystemSyncMixin, ModelActivityMixin, RootTeamMixi
     # Whether archiving this experiment also auto-archived its linked feature flag,
     # so unarchiving only undoes an archive the experiment itself performed.
     feature_flag_auto_archived = models.BooleanField(default=False, db_default=False)
-    deleted = models.BooleanField(default=False, null=True)
+    deleted = models.BooleanField(default=False, db_default=False)
     type = models.CharField(max_length=40, choices=ExperimentType, null=True, blank=True, default="product")
     variants = models.JSONField(default=dict, null=True, blank=True)
 
@@ -505,10 +497,10 @@ def _live_experiments() -> ExperimentQuerySet["Experiment"]:
     """Single source of truth for the `has_experiment` predicate: a flag has a linked
     experiment iff a non-deleted Experiment row references it. The Rust flags service
     (rust/feature-flags/src/flags/feature_flag_list.rs) mirrors this in hand-written SQL,
-    so keep the two in lockstep. That SQL tests `deleted = false`, so this reads
-    `deleted_is_false` and not `not_deleted`.
+    so keep the two in lockstep. That SQL tests `deleted = false`, which is the predicate
+    of `not_deleted`.
     """
-    return Experiment.objects.deleted_is_false()
+    return Experiment.objects.not_deleted()
 
 
 def live_experiments_for_flag(feature_flag_id: int) -> ExperimentQuerySet["Experiment"]:

@@ -121,7 +121,7 @@ class CreateExperimentTool(MaxTool):
         @database_sync_to_async
         def create_experiment() -> Experiment:
             existing_experiment = (
-                Experiment.objects.on_exact_team(self._team.id).deleted_is_false().filter(name=name).first()
+                Experiment.objects.on_exact_team(self._team.id).not_deleted().filter(name=name).first()
             )
             if existing_experiment:
                 raise ValueError(f"An experiment with name '{name}' already exists")
@@ -139,7 +139,7 @@ class CreateExperimentTool(MaxTool):
                 )
 
             existing_experiment_with_flag = (
-                Experiment.objects.for_feature_flags([feature_flag.id]).deleted_is_false().first()
+                Experiment.objects.for_feature_flags([feature_flag.id]).not_deleted().first()
             )
             if existing_experiment_with_flag:
                 raise ValueError(

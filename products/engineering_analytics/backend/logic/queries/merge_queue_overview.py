@@ -13,15 +13,12 @@ from posthog.hogql import ast
 from products.engineering_analytics.backend.logic.merge_queue import GATE_RUN_LOOKBACK, gate_attempts_sql
 from products.engineering_analytics.backend.logic.queries._curated import CuratedGitHubSource, opt_float
 from products.engineering_analytics.backend.logic.queries._workflow_filters import (
-    DECISIVE_FAILURE_CONCLUSIONS_SQL,
     date_to_filter_clause,
-    run_started_floor_constant,
     window_pair_predicates,
 )
 from products.engineering_analytics.backend.logic.views.trunk_merge_queue import TRUNK_OUT_OF_QUEUE_STATES
 
-# Three layers so that no SELECT reads an alias it defines. A cancelled gate run counts as an attempt
-# but not a failure, because an attempt evicted by a neighbor's failure is not this PR's failure.
+# Three layers so that no SELECT reads an alias it defines.
 _MERGE_QUEUE_SELECT = """
     SELECT
         countIf(__CUR__) AS merged_cur,
@@ -196,24 +193,21 @@ def query_merge_queue_overview(
 
     Each window applies ``GATE_RUN_LOOKBACK`` from its own start.
     """
-    gate_from = prev_from - GATE_RUN_LOOKBACK
     windows = window_pair_predicates("merged_at", date_to=date_to)
     placeholders: dict[str, ast.Expr] = {
         "date_from": ast.Constant(value=date_from),
         "prev_from": ast.Constant(value=prev_from),
-        "gate_from": ast.Constant(value=gate_from),
         "current_gate_from": ast.Constant(value=date_from - GATE_RUN_LOOKBACK),
-        "run_started_floor": run_started_floor_constant(gate_from),
     }
     date_to_merged_clause = date_to_filter_clause(date_to, placeholders, column="pr.merged_at")
     gate_attempts = gate_attempts_sql(
-        runs_source=curated.run_source(started_floor=True, since=gate_from),
-        pull_requests_source=curated.pr_source(),
+        curated,
+        gate_from=prev_from - GATE_RUN_LOOKBACK,
         pull_request_filter="""pr.merged_at IS NOT NULL AND (
             (pr.merged_at >= {date_from} __DATE_TO_MERGED__ AND r.run_started_at >= {current_gate_from})
             OR (pr.merged_at >= {prev_from} AND pr.merged_at < {date_from})
         )""",
-        decisive_failure_conclusions_sql=DECISIVE_FAILURE_CONCLUSIONS_SQL,
+        placeholders=placeholders,
     ).replace("__DATE_TO_MERGED__", date_to_merged_clause)
     sql = (
         _MERGE_QUEUE_SELECT.replace("__CUR__", windows.current)

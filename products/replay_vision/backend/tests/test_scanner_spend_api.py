@@ -31,6 +31,7 @@ from products.replay_vision.backend.models.replay_observation import (
 from products.replay_vision.backend.models.replay_observation_usage import ReplayObservationUsage
 from products.replay_vision.backend.models.replay_scanner import ReplayScanner, ScannerModel, ScannerType
 from products.replay_vision.backend.models.replay_scanner_backfill import ReplayScannerBackfill
+from products.replay_vision.backend.models.replay_scanner_sweep_state import ReplayScannerSweepState
 from products.replay_vision.backend.queries import ESTIMATE_STALE_AFTER, SAVE_ESTIMATE_BUDGET
 from products.replay_vision.backend.queries.scanner_volume_estimate import estimate_scanner_session_volume
 from products.replay_vision.backend.quota import BillingPeriod, _current_period_bounds
@@ -39,6 +40,7 @@ from products.replay_vision.backend.tests.helpers import (
     FROZEN_TIME,
     _VisionAPITestCase,
     create_experiment,
+    make_scanner,
     snapshot_for as _snapshot_for,
 )
 
@@ -79,7 +81,9 @@ class TestScannerEstimatePersistence(_VisionAPITestCase):
     def test_response_exposes_estimated_monthly_observations(self) -> None:
         scanner = self._create_scanner()
         estimated_at = timezone.now()
-        ReplayScanner.objects.filter(pk=scanner.pk).update(estimated_monthly_observations=42, estimated_at=estimated_at)
+        ReplayScannerSweepState.objects.unscoped().filter(pk=scanner.pk).update(
+            estimated_monthly_observations=42, estimated_at=estimated_at
+        )
         body = self.client.get(f"{self.scanners_url}{scanner.id}/").json()
         self.assertEqual(body["estimated_monthly_observations"], 42)
         self.assertEqual(body["estimated_at"], estimated_at.isoformat().replace("+00:00", "Z"))
@@ -95,8 +99,9 @@ class TestScannerEstimatePersistence(_VisionAPITestCase):
         self, _name: str, credit_limit: int | None, clamped_to: int | None
     ) -> None:
         scanner = self._create_scanner()
-        ReplayScanner.objects.filter(pk=scanner.pk).update(
-            estimated_monthly_observations=42, estimated_at=timezone.now(), credit_limit=credit_limit
+        ReplayScanner.objects.filter(pk=scanner.pk).update(credit_limit=credit_limit)
+        ReplayScannerSweepState.objects.unscoped().filter(pk=scanner.pk).update(
+            estimated_monthly_observations=42, estimated_at=timezone.now()
         )
         body = self.client.get(f"{self.scanners_url}{scanner.id}/").json()
         expected = clamped_to if clamped_to is not None else 42 * observation_credits_for_model(scanner.model)
@@ -115,7 +120,7 @@ class TestScannerEstimatePersistence(_VisionAPITestCase):
         self, _name: str, body: dict[str, Any], expect_refresh: bool
     ) -> None:
         scanner = self._create_scanner(sampling_rate=1.0)
-        ReplayScanner.objects.filter(pk=scanner.pk).update(
+        ReplayScannerSweepState.objects.unscoped().filter(pk=scanner.pk).update(
             estimated_monthly_observations=10, estimated_at=timezone.now()
         )
         self.mock_refresh_estimate.reset_mock()
@@ -135,7 +140,7 @@ class TestScannerEstimatePersistence(_VisionAPITestCase):
         self, _name: str, estimate_age: timedelta, expect_refresh: bool
     ) -> None:
         scanner = self._create_scanner(enabled=False)
-        ReplayScanner.objects.filter(pk=scanner.pk).update(
+        ReplayScannerSweepState.objects.unscoped().filter(pk=scanner.pk).update(
             estimated_monthly_observations=10, estimated_at=timezone.now() - estimate_age
         )
         self.mock_refresh_estimate.reset_mock()
@@ -323,15 +328,7 @@ class TestReplayScannerEstimateAction(ClickhouseTestMixin, _VisionAPITestCase):
         self._ingest_session(days_ago=1)
 
         def make(name: str, *, enabled: bool, estimate: int) -> ReplayScanner:
-            return ReplayScanner.objects.create(
-                team=self.team,
-                name=name,
-                scanner_type=ScannerType.MONITOR,
-                scanner_config={"prompt": "p"},
-                model=ScannerModel.GEMINI_3_8_FLASH,
-                enabled=enabled,
-                estimated_monthly_observations=estimate,
-            )
+            return make_scanner(self.team, name=name, enabled=enabled, estimated_monthly_observations=estimate)
 
         a = make("a", enabled=True, estimate=100)
         make("b", enabled=True, estimate=250)
@@ -378,12 +375,9 @@ class TestReplayScannerEstimateAction(ClickhouseTestMixin, _VisionAPITestCase):
     def test_estimate_rejects_scanner_id_outside_the_request_team(self) -> None:
         # A scanner_id from another team (even same org) must be rejected, not silently excluded from the others-sum.
         other_team = Team.objects.create(organization=self.team.organization, name="sibling")
-        other_scanner = ReplayScanner.objects.create(
-            team=other_team,
+        other_scanner = make_scanner(
+            other_team,
             name="theirs",
-            scanner_type=ScannerType.MONITOR,
-            scanner_config={"prompt": "p"},
-            model=ScannerModel.GEMINI_3_8_FLASH,
             enabled=True,
             estimated_monthly_observations=500,
         )
@@ -482,7 +476,7 @@ class TestScannerSpend(_VisionAPITestCase):
         scanner = self._create_scanner()
         hour = datetime.now(UTC).replace(minute=0, second=0, microsecond=0).isoformat()
         # Deep-pass reads have their own budget, so they must not slow the sweep the status reports.
-        ReplayScanner.objects.filter(pk=scanner.pk).update(
+        ReplayScannerSweepState.objects.unscoped().filter(pk=scanner.pk).update(
             fast_read_bytes_by_hour={hour: 3 * SWEEP_READ_BUDGET_BYTES_24H},
             deep_read_bytes_by_hour={hour: 100 * SWEEP_READ_BUDGET_BYTES_24H},
         )
@@ -502,8 +496,12 @@ class TestScannerSpend(_VisionAPITestCase):
         ReplayScanner.objects.filter(pk=free.pk).update(free_only=True)
         self._succeeded_observation(capped, "capped-spend")
 
-        resp = self.client.get(self.scanners_url)
+        with patch(
+            "products.replay_vision.backend.api.scanners.scanner_serializer.has_recent_recordings"
+        ) as recent_recordings_probe:
+            resp = self.client.get(self.scanners_url)
         self.assertEqual(resp.status_code, 200, resp.json())
+        recent_recordings_probe.assert_not_called()
         by_name = {row["name"]: row for row in resp.json()["results"]}
         self.assertIs(by_name["capped"]["limit_reached"], True)
         self.assertIs(by_name["uncapped"]["limit_reached"], False)
@@ -513,6 +511,108 @@ class TestScannerSpend(_VisionAPITestCase):
             {name: row["limit_from_free_credits"] for name, row in by_name.items()},
             {"capped": False, "uncapped": False, "free": True},
         )
+        # Replay is off for the test team, which outranks every scanner's own status.
+        self.assertEqual({row["status"] for row in by_name.values()}, {"replay_off"})
+
+        self.team.session_recording_opt_in = True
+        self.team.save()
+        with patch(
+            "products.replay_vision.backend.api.scanners.scanner_serializer.has_recent_recordings", return_value=True
+        ):
+            by_name = {row["name"]: row for row in self.client.get(self.scanners_url).json()["results"]}
+        self.assertEqual(
+            {name: (row["status"], row["status_reason"]) for name, row in by_name.items()},
+            {"capped": ("limit_reached", "credit_limit"), "uncapped": ("starting", None), "free": ("starting", None)},
+        )
+
+    @parameterized.expand(
+        [
+            ("never matched", False, None, "never_matched"),
+            ("matched before the last change", True, None, "no_matches_since_change"),
+            ("an old-version backfill still running after the edit", True, 1, "no_matches_since_change"),
+            ("a non-integer snapshot version after the edit", True, "2.0", "no_matches_since_change"),
+        ]
+    )
+    def test_a_scanner_that_matched_nothing_for_a_day_reports_no_matches(
+        self, _name: str, matched_before: bool, version_after_edit: int | str | None, reason: str
+    ) -> None:
+        self.team.session_recording_opt_in = True
+        self.team.save()
+        scanner = self._create_scanner(name="quiet")
+        quiet = self._create_scanner(name="matching")
+        edited = timezone.now() - timedelta(days=2)
+        if matched_before:
+            self._succeeded_observation(scanner, "before-edit", created_at=edited - timedelta(hours=1))
+        if version_after_edit is not None:
+            after_edit = self._succeeded_observation(scanner, "old-backfill", created_at=edited + timedelta(hours=1))
+            ReplayObservation.objects.filter(pk=after_edit.pk).update(
+                scanner_snapshot={**after_edit.scanner_snapshot, "scanner_version": version_after_edit}
+            )
+        self._succeeded_observation(quiet, "after-edit", created_at=edited + timedelta(hours=1))
+        # Every observation so far snapshots version 1, so the edit to version 2 leaves the quiet scanner unmatched.
+        ReplayScanner.all_origins.filter(pk=scanner.pk).update(scanner_version=2)
+        ReplayScanner.all_origins.filter(pk__in=[scanner.pk, quiet.pk]).update(
+            created_at=edited - timedelta(days=1), updated_at=edited, version_changed_at=edited
+        )
+        ReplayScannerSweepState.objects.unscoped().filter(pk__in=[scanner.pk, quiet.pk]).update(
+            last_swept_at=timezone.now() - timedelta(hours=1)
+        )
+
+        with patch(
+            "products.replay_vision.backend.api.scanners.scanner_serializer.has_recent_recordings", return_value=True
+        ):
+            by_name = {row["name"]: row for row in self.client.get(self.scanners_url).json()["results"]}
+
+        self.assertEqual((by_name["quiet"]["status"], by_name["quiet"]["status_reason"]), ("no_matches", reason))
+        self.assertEqual(by_name["matching"]["status"], "running")
+
+    @parameterized.expand(
+        [
+            (f"{state} for {caller}", opt_in, recent, status, caller)
+            for state, opt_in, recent, status in [
+                ("replay off", False, True, "replay_off"),
+                ("no recent recordings", True, False, "no_recordings"),
+                ("no matches", True, True, "no_matches"),
+            ]
+            for caller in ("member denied recordings", "key without the recordings scope")
+        ]
+    )
+    def test_a_caller_who_cannot_read_recordings_learns_nothing_about_them(
+        self, _name: str, opt_in: bool, recent: bool, status: str, caller: str
+    ) -> None:
+        self.team.session_recording_opt_in = opt_in
+        self.team.save()
+        scanner = self._create_scanner(name="quiet")
+        edited = timezone.now() - timedelta(days=2)
+        ReplayScanner.all_origins.filter(pk=scanner.pk).update(
+            created_at=edited - timedelta(days=1), updated_at=edited, version_changed_at=edited
+        )
+        ReplayScannerSweepState.objects.unscoped().filter(pk=scanner.pk).update(
+            last_swept_at=timezone.now() - timedelta(hours=1)
+        )
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+        ]
+        self.organization.save()
+        key = generate_random_token_personal()
+        PersonalAPIKey.objects.create(
+            label="scanner-read-only", user=self.user, secure_value=hash_key_value(key), scopes=["replay_scanner:read"]
+        )
+
+        with patch(
+            "products.replay_vision.backend.api.scanners.scanner_serializer.has_recent_recordings", return_value=recent
+        ):
+            self.assertEqual(self.client.get(self.scanners_url).json()["results"][0]["status"], status)
+            if caller == "member denied recordings":
+                AccessControl.objects.create(
+                    team=self.team, resource="session_recording", resource_id=None, access_level="none"
+                )
+                resp = self.client.get(self.scanners_url)
+            else:
+                # The key's owner can read recordings, so only the key's own scopes deny it.
+                resp = self.client.get(self.scanners_url, HTTP_AUTHORIZATION=f"Bearer {key}")
+        self.assertEqual(resp.status_code, 200, resp.json())
+        self.assertEqual(resp.json()["results"][0]["status"], "running")
 
     def test_limit_below_one_observation_reports_reached_before_any_spend(self) -> None:
         # `limit_reached` answers "can this scanner run again", not "has it spent its limit". A cap
@@ -531,15 +631,26 @@ class TestScannerSpend(_VisionAPITestCase):
         # Both spend figures are computed once per page and cached on the shared serializer context.
         # Asserting the count rather than matching SQL text keeps this from breaking on a query refactor
         # that preserves the property, and from passing on an N+1 that happens to be shaped differently.
-        one = self._create_scanner(name="scanner-0")
-        ReplayScanner.objects.filter(pk=one.pk).update(credit_limit=10_000)
+        def settled_scanner(name: str) -> ReplayScanner:
+            # Old and swept since its last edit, so the batched no-matches lookup covers it too.
+            scanner = self._create_scanner(name=name)
+            ReplayScanner.objects.filter(pk=scanner.pk).update(
+                credit_limit=10_000,
+                created_at=timezone.now() - timedelta(days=3),
+                updated_at=timezone.now() - timedelta(days=2),
+            )
+            ReplayScannerSweepState.objects.unscoped().filter(pk=scanner.pk).update(
+                last_swept_at=timezone.now() - timedelta(hours=1)
+            )
+            return scanner
+
+        one = settled_scanner("scanner-0")
         self._succeeded_observation(one, "seed-0")
         with CaptureQueriesContext(connection) as single_page:
             self.assertEqual(self.client.get(self.scanners_url).status_code, 200)
 
         for i in range(1, 5):
-            extra = self._create_scanner(name=f"scanner-{i}")
-            ReplayScanner.objects.filter(pk=extra.pk).update(credit_limit=10_000)
+            extra = settled_scanner(f"scanner-{i}")
             self._succeeded_observation(extra, f"seed-{i}")
         with CaptureQueriesContext(connection) as five_page:
             self.assertEqual(self.client.get(self.scanners_url).status_code, 200)

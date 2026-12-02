@@ -21,6 +21,18 @@ def _columns(**overrides: str) -> dict[str, str]:
 
 
 CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
+    "CouponCodes": {
+        "description": "A single-use code in a coupon set. Each code applies its parent coupon to one subscription.",
+        "docs_url": "https://apidocs.chargebee.com/docs/api/coupon_codes",
+        "columns": {
+            "code": "Unique coupon code. A code can be redeemed only once.",
+            "status": "Status of the coupon code: not_redeemed, redeemed, or archived.",
+            "coupon_id": "Identifier of the coupon whose discount the code applies.",
+            "coupon_set_id": "Identifier of the coupon set that groups the code.",
+            "coupon_set_name": "Name of the coupon set that groups the code.",
+            "object": "String describing the object's Chargebee type ('coupon_code').",
+        },
+    },
     "Coupons": {
         "description": "A coupon that defines a discount, such as a percentage or fixed amount off, that can be applied to subscriptions and invoices.",
         "docs_url": "https://apidocs.chargebee.com/docs/api/coupons",
@@ -155,6 +167,21 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             content="Snapshot of the resources affected by the event.",
         ),
     },
+    "Features": {
+        "description": "A product feature, such as user licenses or storage, that entitlements grant to items and subscriptions.",
+        "docs_url": "https://apidocs.chargebee.com/docs/api/features",
+        "columns": _columns(
+            id="Unique and immutable identifier for the feature.",
+            name="Unique, case-sensitive name of the feature.",
+            description="Short description of the feature.",
+            status="Status of the feature: active, draft, or archived.",
+            type="Type of the feature: switch, custom, quantity, or range.",
+            unit="Unit of measure for quantity and range features, in the singular form.",
+            metered="Whether the feature is a metered feature.",
+            levels="Ordered list of entitlement levels for the feature. Not used for switch features.",
+            resource_version="Version number that increments whenever the feature is modified, as a Unix timestamp in milliseconds.",
+        ),
+    },
     "Invoices": {
         "description": "A statement of charges issued to a customer for subscriptions or one-off items.",
         "docs_url": "https://apidocs.chargebee.com/docs/api/invoices",
@@ -174,6 +201,20 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             paid_at="Time at which the invoice was fully paid, as a Unix timestamp.",
             recurring="Whether the invoice was generated from a recurring subscription.",
             resource_version="Version number that increments whenever the invoice is modified, as a Unix timestamp in milliseconds.",
+        ),
+    },
+    "ItemFamilies": {
+        "description": "An item family, which groups the items of one product line. Items carry its id in item_family_id.",
+        "docs_url": "https://apidocs.chargebee.com/docs/api/item_families",
+        "columns": _columns(
+            id="Unique and immutable identifier for the item family.",
+            name="Unique display name of the item family. Shown only in Chargebee.",
+            description="Description of the item family. Shown only in Chargebee.",
+            status="Status of the item family: active or deleted.",
+            deleted="Whether the item family has been deleted.",
+            channel="Subscription channel the item family comes from: web, app_store, or play_store.",
+            business_entity_id="Identifier of the business entity the item family belongs to, when the site has several.",
+            resource_version="Version number that increments whenever the item family is modified, as a Unix timestamp in milliseconds.",
         ),
     },
     "ItemPrices": {
@@ -291,6 +332,24 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             bank_account="Bank account details of the direct debit, ACH, or NetBanking mandate.",
             resource_version="Version number that increments whenever the payment source is modified, as a Unix timestamp in milliseconds.",
             deleted="Whether the payment source has been deleted.",
+        ),
+    },
+    "PromotionalCredits": {
+        "description": "A promotional credit entry that adds credits to or deducts credits from a customer's balance. Chargebee applies the balance to new invoices.",
+        "docs_url": "https://apidocs.chargebee.com/docs/api/promotional_credits",
+        "columns": _columns(
+            id="Unique identifier for the promotional credit entry.",
+            customer_id="Identifier of the customer whose balance the entry changes.",
+            type="Direction of the entry: increment or decrement.",
+            amount="Amount of the entry, in the smallest currency unit.",
+            amount_in_decimal="Amount of the entry, as a decimal string.",
+            currency_code="Three-letter ISO currency code of the entry.",
+            credit_type="Kind of credit: referral_rewards, loyalty_credits, or general.",
+            description="Description of the entry.",
+            reference="Reason the credits were added or deducted.",
+            closing_balance="Customer's promotional credit balance after the entry, in the smallest currency unit.",
+            done_by="User who added or deducted the credits. For API requests, the name of the API key.",
+            business_entity_id="Identifier of the business entity the entry belongs to, when the site has several.",
         ),
     },
     "Subscriptions": {

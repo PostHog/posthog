@@ -54,6 +54,7 @@ from products.alerts.backend.judge import (
     LLM_DETECTOR_UNAVAILABLE_MESSAGE,
     EarlierFlag,
 )
+from products.alerts.backend.legacy_row_delete import delete_rows
 from products.alerts.backend.llm_detector_limits import count_enabled_llm_alerts
 from products.alerts.backend.models.alert import (
     AlertCheck,
@@ -108,6 +109,17 @@ from products.product_analytics.backend.facade.models import Insight
 
 def _iso(moment: datetime) -> str:
     return moment.isoformat().replace("+00:00", "Z")
+
+
+_PLATFORM_WRITES: list[tuple[str, str, str, dict[str, Any] | None]] = [
+    ("edit", "patch", "", {"name": "Renamed"}),
+    ("delete", "delete", "", None),
+    ("snooze", "post", "snooze/", {"snooze_until": None}),
+    ("group_snooze", "post", "snooze_group/", {"grouping_key": "checkout", "snooze_until": None}),
+    ("reset", "post", "reset/", None),
+    ("add_destination", "post", "destinations/", {"type": "webhook", "webhook_url": "https://example.com/a"}),
+    ("delete_destination", "post", "destinations/delete/", {"destination_ids": []}),
+]
 
 
 class TestPlatformOwnedInsightAlert(ClickhouseTestMixin, APIBaseTest):
@@ -555,6 +567,106 @@ class TestPlatformOwnedInsightAlert(ClickhouseTestMixin, APIBaseTest):
 
         assert response.json()["results"] == []
 
+    def _platform_alerts_url(self) -> str:
+        self.enterContext(patch("posthog.permissions.posthog_feature_flag_enabled", return_value=True))
+        return f"/api/projects/{self.team.id}/platform_alerts/"
+
+    def _assert_platform_reads(self, url: str, *, shown: bool) -> None:
+        listed = self.client.get(url)
+        retrieved = self.client.get(f"{url}{self.copy_id}/")
+        events = self.client.get(f"{url}{self.copy_id}/events/")
+
+        assert listed.status_code == status.HTTP_200_OK, listed.json()
+        assert [row["id"] for row in listed.json()["results"]] == ([str(self.copy_id)] if shown else [])
+        assert listed.json()["count"] == (1 if shown else 0)
+        expected = status.HTTP_200_OK if shown else status.HTTP_404_NOT_FOUND
+        assert (retrieved.status_code, events.status_code) == (expected, expected), retrieved.json()
+
+    @parameterized.expand(
+        [
+            ("member_who_can_view_the_insight", None, None, False, None, True),
+            ("member_who_cannot_view_the_insight", None, "none", False, None, False),
+            ("member_with_a_viewer_grant_on_the_insight_only", "none", "viewer", False, None, True),
+            ("creator_of_the_insight_without_insight_access", "none", None, True, None, True),
+            ("member_without_insight_access", "none", None, False, None, False),
+            ("key_with_only_the_alert_read_scope", None, None, False, ["alert:read"], True),
+        ]
+    )
+    def test_the_platform_api_shows_an_insight_alert_only_to_a_reader_of_its_insight(
+        self,
+        _name: str,
+        insights_access: str | None,
+        insight_access: str | None,
+        is_creator: bool,
+        key_scopes: list[str] | None,
+        shown: bool,
+    ) -> None:
+        url = self._platform_alerts_url()
+        if insights_access is not None or insight_access is not None:
+            self.organization.available_product_features = [
+                {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+            ]
+            self.organization.save()
+            self.organization_membership.level = OrganizationMembership.Level.MEMBER
+            self.organization_membership.save()
+        if insights_access is not None:
+            AccessControl.objects.create(resource="insight", team=self.team, access_level=insights_access)
+        if insight_access is not None:
+            AccessControl.objects.create(
+                resource="insight",
+                resource_id=str(self.alert.insight_id),
+                team=self.team,
+                access_level=insight_access,
+                organization_member=self.organization_membership if insight_access == "viewer" else None,
+            )
+        if is_creator:
+            Insight.objects.filter(id=self.alert.insight_id).update(created_by=self.user)
+        if key_scopes is not None:
+            self.client.logout()
+            self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {self.create_personal_api_key_with_scopes(key_scopes)}")
+
+        self._assert_platform_reads(url, shown=shown)
+
+    @parameterized.expand(
+        [
+            ("platform_owned_copy", PlatformAlertOwner.PLATFORM, True, True),
+            ("source_owned_copy", PlatformAlertOwner.SOURCE, True, False),
+            ("native_alert", PlatformAlertOwner.PLATFORM, False, True),
+        ]
+    )
+    def test_the_platform_api_shows_only_the_insight_alerts_the_platform_holds(
+        self, _name: str, owner: PlatformAlertOwner, has_source_row: bool, shown: bool
+    ) -> None:
+        url = self._platform_alerts_url()
+        with team_scope(self.team.id):
+            platform_testing.set_owner(self.copy_id, owner)
+            if not has_source_row:
+                platform_testing.forget_source_row(self.copy_id)
+
+        self._assert_platform_reads(url, shown=shown)
+
+    @parameterized.expand(
+        [
+            (f"{write}_{alert}", method, path, body, has_source_row)
+            for write, method, path, body in _PLATFORM_WRITES
+            for alert, has_source_row in [("copy", True), ("native_alert", False)]
+        ]
+    )
+    def test_the_platform_api_does_not_write_an_insight_alert(
+        self, _name: str, method: str, path: str, body: dict[str, Any] | None, has_source_row: bool
+    ) -> None:
+        url = f"{self._platform_alerts_url()}{self.copy_id}/{path}"
+        if not has_source_row:
+            with team_scope(self.team.id):
+                platform_testing.forget_source_row(self.copy_id)
+
+        response = getattr(self.client, method)(url, body, format="json")
+
+        assert response.status_code == status.HTTP_409_CONFLICT, response.json()
+        assert response.json()["detail"] == "This alert is managed by the insight product. Change it there."
+        copy = get_configuration(team_id=self.team.id, source_kinds=["insight"], configuration_id=self.copy_id)
+        assert copy is not None and copy.name == self.alert.name
+
     @parameterized.expand([("list",), ("retrieve",)])
     def test_a_moved_alert_reads_back_its_settings_from_the_platform_after_its_row_drifts(self, action: str) -> None:
         threshold = {"type": "absolute", "bounds": {"lower": 10.0, "upper": 50.0}}
@@ -635,15 +747,17 @@ class TestPlatformOwnedInsightAlert(ClickhouseTestMixin, APIBaseTest):
 
     @parameterized.expand(
         [
-            ("list", "list", None, False),
-            ("retrieve", "retrieve", None, False),
-            ("shared_with_an_alert_the_insight_stack_owns", "list", None, True),
-            ("threshold_insight_hidden", "list", "threshold", False),
-            ("alert_moved_to_a_hidden_insight", "list", "alert", False),
+            ("list", "list", None, False, False),
+            ("retrieve", "retrieve", None, False, False),
+            ("list_after_its_row_is_deleted", "list", None, False, True),
+            ("retrieve_after_its_row_is_deleted", "retrieve", None, False, True),
+            ("shared_with_an_alert_the_insight_stack_owns", "list", None, True, False),
+            ("threshold_insight_hidden", "list", "threshold", False, False),
+            ("alert_moved_to_a_hidden_insight", "list", "alert", False, False),
         ]
     )
     def test_the_thresholds_endpoint_shows_a_moved_alert_from_its_copy(
-        self, _name: str, action: str, hidden: str | None, shared_with_row_alert: bool
+        self, _name: str, action: str, hidden: str | None, shared_with_row_alert: bool, row_deleted: bool
     ) -> None:
         assert self.alert.threshold is not None
         threshold_insight_id = self.alert.insight_id
@@ -682,6 +796,8 @@ class TestPlatformOwnedInsightAlert(ClickhouseTestMixin, APIBaseTest):
             AccessControl.objects.create(
                 resource="insight", resource_id=hidden_insight_id, team=self.team, access_level="none"
             )
+        if row_deleted:
+            delete_rows(self.team.id, [self.alert.id], apply=True)
         url = f"/api/projects/{self.team.id}/insights/{threshold_insight_id}/thresholds/"
 
         response = self.client.get(url if action != "retrieve" else f"{url}{self.alert.id}/")
@@ -699,7 +815,7 @@ class TestPlatformOwnedInsightAlert(ClickhouseTestMixin, APIBaseTest):
             for threshold in thresholds
             for alert in threshold["alerts"]
         ) == (expected if hidden is None else [])
-        if action == "retrieve":
+        if action == "retrieve" and not row_deleted:
             by_row_id = self.client.get(f"{url}{self.alert.threshold_id}/")
             assert by_row_id.status_code == status.HTTP_200_OK, by_row_id.json()
             assert by_row_id.json()["id"] == str(self.alert.id)
