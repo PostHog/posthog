@@ -389,7 +389,11 @@ describe('GuidanceEngine', () => {
             }
         })
 
-        it.each(['touch', 'match'])('holds the tool result to the budget when Redis stalls on %s', async (stalled) => {
+        it.each([
+            ['touch', replayQuery],
+            ['match', replayQuery],
+            ['suppress', visionCall],
+        ])('holds the tool result to the budget when Redis stalls on %s', async (stalled, call) => {
             vi.useFakeTimers()
             try {
                 const redis = makeGuidanceRedis()
@@ -401,7 +405,7 @@ describe('GuidanceEngine', () => {
                     id,
                 })
                 const engine = new GuidanceEngine(redis, [admitted('a'), admitted('b'), admitted('c')])
-                const pending = engine.evaluate(makeState(), replayQuery)
+                const pending = engine.evaluate(makeState(), call)
                 await vi.advanceTimersByTimeAsync(310)
                 await expect(pending).resolves.toBeUndefined()
             } finally {
