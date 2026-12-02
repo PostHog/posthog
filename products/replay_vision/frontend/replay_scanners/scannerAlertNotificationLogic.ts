@@ -249,9 +249,12 @@ export const scannerAlertNotificationLogic = kea<scannerAlertNotificationLogicTy
                             filter_groups: [buildVisionAlertFilterConfig(id)],
                             full: true,
                         }),
-                        visionAlertsRetrieve(String(values.currentTeamId), id),
+                        // Without the alert's list, destinations still group by URL, so its failure must not hide them.
+                        visionAlertsRetrieve(String(values.currentTeamId), id).catch(() => null),
                     ])
-                    actions.setDestinationIds(alert.destinations.map((destination) => destination.hog_function_ids))
+                    actions.setDestinationIds(
+                        alert?.destinations.map((destination) => destination.hog_function_ids) ?? []
+                    )
                     return response.results
                 },
             },
