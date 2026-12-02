@@ -10,7 +10,6 @@ from products.data_modeling.backend.facade.api import (
     saved_query_definitions,
 )
 from products.data_modeling.backend.facade.contracts import Dependent, SavedQueryDefinition
-from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery
 from products.endpoints.backend.models import EndpointVersion
 
 
@@ -24,29 +23,30 @@ class EndpointMaterializationDependencyService:
         saved_query = version.saved_query
         if saved_query is None:
             return
-        self._check_saved_query_deletable(saved_query, source_version_id=version.id)
+        self._check_saved_query_deletable(saved_query.id, saved_query.name, source_version_id=version.id)
 
     def check_orphan_deletable(self, saved_query_id: UUID) -> None:
         """Like `check_deletable`, for an endpoint saved query that no version points at."""
-        saved_query = DataWarehouseSavedQuery.objects.get(id=saved_query_id, team_id=self.team_id)
-        self._check_saved_query_deletable(saved_query, source_version_id=None)
+        definition = next((d for d in self._get_saved_query_readers() if d.id == saved_query_id), None)
+        if definition is not None:
+            self._check_saved_query_deletable(definition.id, definition.name, source_version_id=None)
 
     def _check_saved_query_deletable(
-        self, saved_query: DataWarehouseSavedQuery, *, source_version_id: UUID | None
+        self, saved_query_id: UUID, saved_query_name: str, *, source_version_id: UUID | None
     ) -> None:
         dag_dependents: tuple[Dependent, ...] = ()
         fallback_node_id: str | None = None
         try:
-            check_saved_query_deletable(self.team_id, saved_query.id)
+            check_saved_query_deletable(self.team_id, saved_query_id)
         except HasDependentsError as error:
             dag_dependents = error.dependents
             fallback_node_id = error.fallback_node_id
 
         dependents = self._deduplicate(
-            [*dag_dependents, *self._fallback_dependents(source_version_id, saved_query.name, str(saved_query.id))]
+            [*dag_dependents, *self._fallback_dependents(source_version_id, saved_query_name, str(saved_query_id))]
         )
         if dependents:
-            raise HasDependentsError(saved_query.name, dependents, fallback_node_id=fallback_node_id)
+            raise HasDependentsError(saved_query_name, dependents, fallback_node_id=fallback_node_id)
 
     def _fallback_dependents(
         self, source_version_id: UUID | None, saved_query_name: str, saved_query_id: str
