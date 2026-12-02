@@ -18,7 +18,7 @@ export function QuillTicketSnooze({
     disabledReason?: string
 }): JSX.Element {
     const [open, setOpen] = useState(false)
-    const [setOnHold, setSetOnHold] = useState(true)
+    const [putOnHold, setPutOnHold] = useState(true)
     const value = snoozedUntil ? dayjs(snoozedUntil) : null
 
     return (
@@ -42,14 +42,14 @@ export function QuillTicketSnooze({
                         showTimeToggle={false}
                         onApply={(date) => {
                             onSnooze(dayjs(date).startOf('minute').toISOString())
-                            if (setOnHold) {
+                            if (putOnHold) {
                                 onHold()
                             }
                             setOpen(false)
                         }}
                         onCancel={() => setOpen(false)}
                     />
-                    <Checkbox checked={setOnHold} onCheckedChange={setSetOnHold} className="px-1">
+                    <Checkbox checked={putOnHold} onCheckedChange={setPutOnHold} className="px-1">
                         Set status to on hold
                     </Checkbox>
                 </PopoverContent>

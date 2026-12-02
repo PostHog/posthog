@@ -1,10 +1,9 @@
 import { useActions, useValues } from 'kea'
 import { combineUrl, router } from 'kea-router'
-import { type CSSProperties, useMemo, useRef } from 'react'
+import { useMemo, useRef } from 'react'
 
 import { LemonButton, LemonModal, Link, Spinner } from '@posthog/lemon-ui'
 
-import { QuillResizer } from 'lib/components/QuillResizer/QuillResizer'
 import { FEATURE_FLAGS } from 'lib/constants'
 import { Resizer } from 'lib/lemon-ui/Resizer/Resizer'
 import { ResizerLogicProps, resizerLogic } from 'lib/lemon-ui/Resizer/resizerLogic'
@@ -52,21 +51,15 @@ interface TicketLayout {
 }
 const LEMON_LAYOUT: TicketLayout = {
     scene: 'pb-4',
-    thread: '@min-[48rem]/main-content:pr-2',
+    thread: 'shrink-0 max-w-full @min-[48rem]/main-content:max-w-[calc(100%-300px)] @min-[48rem]/main-content:pr-2',
     sidebar: '@min-[48rem]/main-content:pl-2',
 }
 const QUILL_LAYOUT: TicketLayout = {
     // Cancels the scene's side padding and the gap under the menu bar.
     columns: '-mx-4 -mt-4 gap-y-0',
-    thread: 'border-b border-border @min-[48rem]/main-content:border-b-0',
+    // The sidebar sizes itself, so the conversation takes the rest.
+    thread: 'min-w-0 flex-1 border-b border-border @min-[48rem]/main-content:border-b-0',
     sidebar: 'p-4',
-}
-
-const SIDEBAR_DEFAULT_WIDTH = 380
-const SIDEBAR_MIN_WIDTH = 300
-
-function sidebarWidth(desiredSize: number | null): number {
-    return Math.max(desiredSize ?? SIDEBAR_DEFAULT_WIDTH, SIDEBAR_MIN_WIDTH)
 }
 
 export function ticketListBackTo(searchParams: Record<string, any>, name: string = 'Ticket list'): Breadcrumb {
@@ -222,16 +215,6 @@ export function SupportTicketScene({ ticketId }: { ticketId: string }): JSX.Elem
 
     const { desiredSize } = useValues(resizerLogic(resizerLogicProps))
 
-    // Quill sizes the sidebar and gives the conversation the rest: most agents widen the conversation.
-    const sidebarRef = useRef<HTMLDivElement>(null)
-    const sidebarResizerProps: ResizerLogicProps = {
-        containerRef: sidebarRef,
-        logicKey: 'support-ticket-sidebar-resizer',
-        persistent: true,
-        placement: 'left',
-    }
-    const { desiredSize: desiredSidebarSize } = useValues(resizerLogic(sidebarResizerProps))
-
     // Above the early returns below: this scene renders a spinner and a not-found state before the
     // thread, and a hook can't be called on only some of those paths.
     const discussionExtras = useDiscussionTimelineExtras(ticket?.id, discussionsEnabled)
@@ -303,12 +286,10 @@ export function SupportTicketScene({ ticketId }: { ticketId: string }): JSX.Elem
                 )}
             >
                 <div
+                    // Under Lemon the conversation has the resizable width; the quill sidebar sizes itself.
                     style={todayRailNav ? undefined : { width: chatPanelWidth(desiredSize) }}
                     className={cn(
                         'relative min-h-80 @min-[48rem]/main-content:h-full @min-[48rem]/main-content:min-h-0 @min-[48rem]/main-content:flex @min-[48rem]/main-content:flex-col',
-                        todayRailNav
-                            ? 'min-w-0 flex-1'
-                            : 'shrink-0 max-w-full @min-[48rem]/main-content:max-w-[calc(100%-300px)]',
                         layout.thread
                     )}
                     ref={chatPanelRef}
@@ -389,32 +370,11 @@ export function SupportTicketScene({ ticketId }: { ticketId: string }): JSX.Elem
                     )}
                 </div>
 
-                {todayRailNav ? (
-                    <div
-                        ref={sidebarRef}
-                        // eslint-disable-next-line react/forbid-dom-props
-                        style={{ '--ticket-sidebar-width': `${sidebarWidth(desiredSidebarSize)}px` } as CSSProperties}
-                        className="relative w-full shrink-0 @min-[48rem]/main-content:h-full @min-[48rem]/main-content:min-h-0 @min-[48rem]/main-content:w-(--ticket-sidebar-width) @min-[48rem]/main-content:max-w-[50%]"
-                    >
-                        <QuillResizer
-                            resizerProps={sidebarResizerProps}
-                            aria-label="Resize ticket details"
-                            className="absolute inset-y-0 left-0 z-20 hidden @min-[48rem]/main-content:flex"
-                            data-attr="ticket-sidebar-resize-handle"
-                        />
-                        <TicketSidebar
-                            ticketId={ticketId || 'new'}
-                            sendDisabledReason={sendDisabledReason}
-                            className={layout.sidebar}
-                        />
-                    </div>
-                ) : (
-                    <TicketSidebar
-                        ticketId={ticketId || 'new'}
-                        sendDisabledReason={sendDisabledReason}
-                        className={layout.sidebar}
-                    />
-                )}
+                <TicketSidebar
+                    ticketId={ticketId || 'new'}
+                    sendDisabledReason={sendDisabledReason}
+                    className={layout.sidebar}
+                />
             </div>
         </SceneContent>
     )

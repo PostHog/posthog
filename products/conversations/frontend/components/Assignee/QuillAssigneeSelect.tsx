@@ -24,12 +24,41 @@ import { QuillPersonAvatar } from 'lib/components/QuillPersonAvatar/QuillPersonA
 import { fullName } from 'lib/utils/strings'
 import { urls } from 'scenes/urls'
 
+import type { OrganizationMemberType, RoleType } from '~/types'
+
 import { QuillTicketAssignee } from '../QuillTicketAssignee/QuillTicketAssignee'
 import { assigneeSelectLogic } from './assigneeSelectLogic'
-import { type TicketAssignee, toTicketAssignee } from './types'
+import type { TicketAssignee } from './types'
+
+interface AssigneeOption {
+    value: string
+    assignee: NonNullable<TicketAssignee>
+    name: string
+    email?: string
+}
 
 function optionValue(assignee: NonNullable<TicketAssignee>): string {
     return `${assignee.type}:${assignee.id}`
+}
+
+function memberOption(member: OrganizationMemberType): AssigneeOption {
+    const assignee = { type: 'user' as const, id: member.user.id }
+    return { value: optionValue(assignee), assignee, name: fullName(member.user), email: member.user.email }
+}
+
+function roleOption(role: RoleType): AssigneeOption {
+    const assignee = { type: 'role' as const, id: role.id }
+    return { value: optionValue(assignee), assignee, name: role.name }
+}
+
+function AssigneeOptionItem({ option, suffix }: { option: AssigneeOption; suffix?: string }): JSX.Element {
+    return (
+        <DropdownMenuRadioItem value={option.value} label={[option.name, option.email].filter(Boolean).join(' ')}>
+            <QuillPersonAvatar name={option.name} email={option.email} size="xs" />
+            <span className="truncate">{option.name}</span>
+            {suffix ? <span className="shrink-0 text-muted-foreground">{suffix}</span> : null}
+        </DropdownMenuRadioItem>
+    )
 }
 
 export function QuillAssigneeSelect({
@@ -45,10 +74,12 @@ export function QuillAssigneeSelect({
         useValues(assigneeSelectLogic)
     const { ensureAssigneeTypesLoaded } = useActions(assigneeSelectLogic)
 
-    const select = (value: string): void => {
-        const [type, id] = value.split(/:(.*)/s)
-        onChange(toTicketAssignee({ type: type as 'user' | 'role', id }))
-    }
+    const you = currentUserMember ? memberOption(currentUserMember) : null
+    const roleOptions = roles.map(roleOption)
+    const peopleOptions = otherFilteredMembers.map(memberOption)
+    const byValue = new Map(
+        [you, ...roleOptions, ...peopleOptions].flatMap((option) => (option ? [[option.value, option.assignee]] : []))
+    )
 
     return (
         <DropdownMenuFilterProvider autoHighlight>
@@ -85,57 +116,26 @@ export function QuillAssigneeSelect({
                         ) : null}
                         <DropdownMenuRadioGroup
                             value={assignee ? optionValue(assignee) : ''}
-                            onValueChange={(value: string) => select(value)}
+                            onValueChange={(value: string) => onChange(byValue.get(value) ?? null)}
                         >
-                            {currentUserMember ? (
-                                <DropdownMenuRadioItem
-                                    value={`user:${currentUserMember.user.id}`}
-                                    label={`${fullName(currentUserMember.user)} ${currentUserMember.user.email}`}
-                                >
-                                    <QuillPersonAvatar
-                                        name={fullName(currentUserMember.user)}
-                                        email={currentUserMember.user.email}
-                                        size="xs"
-                                    />
-                                    <span className="truncate">{fullName(currentUserMember.user)}</span>
-                                    <span className="shrink-0 text-muted-foreground">(you)</span>
-                                </DropdownMenuRadioItem>
-                            ) : null}
+                            {you ? <AssigneeOptionItem option={you} suffix="(you)" /> : null}
                             <DropdownMenuGroup>
                                 <DropdownMenuLabel>Roles</DropdownMenuLabel>
-                                {rolesLoading && roles.length === 0 ? (
+                                {rolesLoading && roleOptions.length === 0 ? (
                                     <Skeleton className="m-1 h-6" />
                                 ) : (
-                                    roles.map((role) => (
-                                        <DropdownMenuRadioItem
-                                            key={role.id}
-                                            value={`role:${role.id}`}
-                                            label={role.name}
-                                        >
-                                            <QuillPersonAvatar name={role.name} size="xs" />
-                                            <span className="truncate">{role.name}</span>
-                                        </DropdownMenuRadioItem>
+                                    roleOptions.map((option) => (
+                                        <AssigneeOptionItem key={option.value} option={option} />
                                     ))
                                 )}
                             </DropdownMenuGroup>
                             <DropdownMenuGroup>
                                 <DropdownMenuLabel>People</DropdownMenuLabel>
-                                {membersLoading && otherFilteredMembers.length === 0 ? (
+                                {membersLoading && peopleOptions.length === 0 ? (
                                     <Skeleton className="m-1 h-6" />
                                 ) : (
-                                    otherFilteredMembers.map((member) => (
-                                        <DropdownMenuRadioItem
-                                            key={member.user.id}
-                                            value={`user:${member.user.id}`}
-                                            label={`${fullName(member.user)} ${member.user.email}`}
-                                        >
-                                            <QuillPersonAvatar
-                                                name={fullName(member.user)}
-                                                email={member.user.email}
-                                                size="xs"
-                                            />
-                                            <span className="truncate">{fullName(member.user)}</span>
-                                        </DropdownMenuRadioItem>
+                                    peopleOptions.map((option) => (
+                                        <AssigneeOptionItem key={option.value} option={option} />
                                     ))
                                 )}
                             </DropdownMenuGroup>

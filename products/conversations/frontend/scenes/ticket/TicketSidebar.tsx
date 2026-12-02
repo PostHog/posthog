@@ -183,14 +183,6 @@ export function TicketSidebar({ ticketId, sendDisabledReason, className }: Ticke
                                 </span>
                             </div>
                         )}
-                    {ticket?.channel_source === 'email' && ticket?.email_to && (
-                        <div className="flex justify-between items-start gap-2">
-                            <span className="text-muted-alt shrink-0">To</span>
-                            <span className="text-xs truncate text-right" title={ticket.email_to}>
-                                {ticket.email_to}
-                            </span>
-                        </div>
-                    )}
                     {ticket?.channel_source === 'github' && ticket?.github_repo && ticket?.github_issue_number && (
                         <div className="flex justify-between items-center">
                             <span className="text-muted-alt">GitHub issue</span>

@@ -1,4 +1,5 @@
 import { useActions, useValues } from 'kea'
+import { type CSSProperties, useRef } from 'react'
 
 import { IconCopy, IconEllipsis, IconExternal, IconTrash } from '@posthog/icons'
 import {
@@ -24,8 +25,10 @@ import {
 
 import { ObjectTags } from 'lib/components/ObjectTags/ObjectTags'
 import { QuillPersonAvatar } from 'lib/components/QuillPersonAvatar/QuillPersonAvatar'
+import { QuillResizer } from 'lib/components/QuillResizer/QuillResizer'
 import { TZLabel } from 'lib/components/TZLabel'
 import { LinkPrimitive } from 'lib/lemon-ui/Link'
+import { ResizerLogicProps, resizerLogic } from 'lib/lemon-ui/Resizer/resizerLogic'
 import { QuillSurfaceContext } from 'lib/ui/QuillSurface/quillSurfaceContext'
 import { copyToClipboard } from 'lib/utils/copyToClipboard'
 import { cn } from 'lib/utils/css-classes'
@@ -46,6 +49,10 @@ import { QuillTicketSnooze } from './QuillTicketSnooze'
 import { supportTicketSceneLogic } from './supportTicketSceneLogic'
 import { personDistinctIdForTicket, ticketPerson } from './ticketPerson'
 import type { TicketSidebarProps } from './TicketSidebar'
+
+// Most agents widen the conversation, so the sidebar starts narrow and the conversation takes the rest.
+const SIDEBAR_DEFAULT_WIDTH = 380
+const SIDEBAR_MIN_WIDTH = 300
 
 const SLA_TONE = {
     breached: 'text-destructive-foreground',
@@ -86,295 +93,325 @@ export function QuillTicketSidebar({ ticketId, sendDisabledReason, className }: 
     const personEmail = typeof person?.properties?.email === 'string' ? person.properties.email : undefined
     const assignedToMe = assignee?.type === 'user' && user?.id != null && String(assignee.id) === String(user.id)
     const isEmail = ticket?.channel_source === 'email'
-    const externalId = ticket?.zendesk_ticket_id
-        ? { label: 'Zendesk ID', value: `#${ticket.zendesk_ticket_id}` }
-        : ticket?.intercom_conversation_id
-          ? { label: 'Intercom ID', value: `#${ticket.intercom_conversation_id}` }
-          : ticket?.pylon_issue_id
-            ? { label: 'Pylon ID', value: ticket.pylon_issue_id }
-            : null
+    const externalIds = [
+        { label: 'Zendesk ID', value: ticket?.zendesk_ticket_id ? `#${ticket.zendesk_ticket_id}` : null },
+        {
+            label: 'Intercom ID',
+            value: ticket?.intercom_conversation_id ? `#${ticket.intercom_conversation_id}` : null,
+        },
+        { label: 'Pylon ID', value: ticket?.pylon_issue_id || null },
+    ].filter((id): id is { label: string; value: string } => !!id.value)
+
+    const sidebarRef = useRef<HTMLDivElement>(null)
+    const resizerProps: ResizerLogicProps = {
+        containerRef: sidebarRef,
+        logicKey: 'support-ticket-sidebar-resizer',
+        persistent: true,
+        placement: 'left',
+    }
+    const { desiredSize } = useValues(resizerLogic(resizerProps))
+    const width = Math.max(desiredSize ?? SIDEBAR_DEFAULT_WIDTH, SIDEBAR_MIN_WIDTH)
 
     return (
         // Shared pieces inside, such as the tags and the widgets' activity log, take their quill look.
         <QuillSurfaceContext.Provider value={true}>
             <div
-                className={cn(
-                    // Cards keep their height and the column scrolls, rather than squeezing each card.
-                    'flex h-full flex-col gap-4 *:shrink-0 @min-[48rem]/main-content:min-h-0 @min-[48rem]/main-content:overflow-y-auto',
-                    className
-                )}
+                ref={sidebarRef}
+                // eslint-disable-next-line react/forbid-dom-props
+                style={{ '--ticket-sidebar-width': `${width}px` } as CSSProperties}
+                className="relative w-full shrink-0 @min-[48rem]/main-content:h-full @min-[48rem]/main-content:min-h-0 @min-[48rem]/main-content:w-(--ticket-sidebar-width) @min-[48rem]/main-content:max-w-[50%]"
             >
-                {ticket?.distinct_id && personName ? (
-                    <Card size="sm">
-                        <CardHeader>
-                            <CardTitle>Customer</CardTitle>
-                            <CardAction>
-                                <Button
-                                    variant="outline"
-                                    size="sm"
-                                    onClick={() =>
-                                        newInternalTab(urls.personByDistinctId(personDistinctIdForTicket(ticket)))
-                                    }
-                                    data-attr="ticket-view-person"
-                                >
-                                    View person
-                                    <IconExternal />
-                                </Button>
-                            </CardAction>
-                        </CardHeader>
-                        <CardContent className="flex flex-wrap items-center gap-2">
-                            <QuillPersonAvatar name={personName} email={personEmail} size="sm" />
-                            <Text size="sm" render={<span />} className="ph-no-capture min-w-0 truncate">
-                                {personName}
-                            </Text>
-                            {personEmail ? (
-                                <Button
-                                    size="icon-xs"
-                                    aria-label="Copy email"
-                                    tooltip="Copy email"
-                                    onClick={() => void copyToClipboard(personEmail, 'email')}
-                                    data-attr="copy-person-email-button"
-                                >
-                                    <IconCopy />
-                                </Button>
-                            ) : null}
-                            <ComposeTicketButton
-                                size="xsmall"
-                                type="tertiary"
-                                iconOnly
-                                distinctId={personDistinctIdForTicket(ticket)}
-                                email={personEmail}
-                            />
-                            <IdentityBadge verified={ticket.identity_verified} />
-                        </CardContent>
-                    </Card>
-                ) : null}
-                <Card size="sm">
-                    <CardHeader>
-                        <CardTitle className="flex items-center gap-2">
-                            Ticket info
-                            {ticketUpdating ? <Spinner className="size-3 text-muted-foreground" /> : null}
-                        </CardTitle>
-                        <CardAction>
-                            <DropdownMenu>
-                                <DropdownMenuTrigger
-                                    render={
-                                        <Button
-                                            size="icon-sm"
-                                            aria-label="More ticket actions"
-                                            tooltip="More ticket actions"
-                                            data-attr="ticket-more-menu"
-                                        />
-                                    }
-                                >
-                                    <IconEllipsis />
-                                </DropdownMenuTrigger>
-                                <DropdownMenuContent align="end">
-                                    <DropdownMenuItem
-                                        variant="destructive"
-                                        disabledReason={
-                                            deleteDisabledReason ?? (ticketDeleting ? 'Deleting ticket…' : undefined)
-                                        }
-                                        onClick={() => deleteTicket()}
-                                        data-attr="ticket-delete"
-                                    >
-                                        <IconTrash />
-                                        Delete ticket
-                                    </DropdownMenuItem>
-                                </DropdownMenuContent>
-                            </DropdownMenu>
-                        </CardAction>
-                    </CardHeader>
-                    <CardContent>
-                        <dl className="m-0 flex flex-col gap-1">
-                            {ticket?.created_at ? (
-                                <DetailRow label="Created">
-                                    <TZLabel time={ticket.created_at} />
-                                </DetailRow>
-                            ) : null}
-                            {ticket?.updated_at ? (
-                                <DetailRow label="Updated">
-                                    <TZLabel time={ticket.updated_at} />
-                                </DetailRow>
-                            ) : null}
-                            {ticket?.channel_source ? (
-                                <DetailRow label="Channel">
-                                    <QuillTicketChannel ticket={ticket} />
-                                </DetailRow>
-                            ) : null}
-                            {isEmail && ticket?.email_subject ? (
-                                <DetailRow label="Subject">
-                                    <span className="truncate" title={ticket.email_subject}>
-                                        {ticket.email_subject}
-                                    </span>
-                                </DetailRow>
-                            ) : null}
-                            {isEmail && ticket?.email_from ? (
-                                <DetailRow label="From">
-                                    <span className="truncate" title={ticket.email_from}>
-                                        {ticket.email_from}
-                                    </span>
-                                </DetailRow>
-                            ) : null}
-                            {isEmail && ticket?.email_to ? (
-                                <DetailRow label="To">
-                                    <span className="truncate" title={ticket.email_to}>
-                                        {ticket.email_to}
-                                    </span>
-                                </DetailRow>
-                            ) : null}
-                            {isEmail && ticket?.cc_participants?.length ? (
-                                <DetailRow label="CC">
-                                    <span className="truncate" title={ticket.cc_participants.join(', ')}>
-                                        {ticket.cc_participants.join(', ')}
-                                    </span>
-                                </DetailRow>
-                            ) : null}
-                            {ticket?.channel_source === 'github' && ticket.github_repo && ticket.github_issue_number ? (
-                                <DetailRow label="GitHub issue">
+                <QuillResizer
+                    resizerProps={resizerProps}
+                    aria-label="Resize ticket details"
+                    className="absolute inset-y-0 left-0 z-20 hidden @min-[48rem]/main-content:flex"
+                    data-attr="ticket-sidebar-resize-handle"
+                />
+                <div
+                    className={cn(
+                        // Cards keep their height and the column scrolls, rather than squeezing each card.
+                        'flex h-full flex-col gap-4 *:shrink-0 @min-[48rem]/main-content:min-h-0 @min-[48rem]/main-content:overflow-y-auto',
+                        className
+                    )}
+                >
+                    {ticket?.distinct_id && personName ? (
+                        <Card size="sm">
+                            <CardHeader>
+                                <CardTitle>Customer</CardTitle>
+                                <CardAction>
                                     <Button
-                                        variant="link"
+                                        variant="outline"
                                         size="sm"
-                                        nativeButton={false}
-                                        render={
-                                            <LinkPrimitive
-                                                to={`https://github.com/${ticket.github_repo}/issues/${ticket.github_issue_number}`}
-                                                target="_blank"
-                                            />
+                                        onClick={() =>
+                                            newInternalTab(urls.personByDistinctId(personDistinctIdForTicket(ticket)))
                                         }
-                                        className="max-w-full"
+                                        data-attr="ticket-view-person"
                                     >
-                                        <span className="truncate">
-                                            {ticket.github_repo}#{ticket.github_issue_number}
-                                        </span>
+                                        View person
                                         <IconExternal />
                                     </Button>
-                                </DetailRow>
-                            ) : null}
-                            {externalId ? (
-                                <DetailRow label={externalId.label}>
-                                    <Badge className="max-w-full truncate" title={externalId.value}>
-                                        {externalId.value}
-                                    </Badge>
-                                </DetailRow>
-                            ) : null}
-                            {ticket?.session_context?.current_url ? (
-                                <DetailRow label="Page URL">
+                                </CardAction>
+                            </CardHeader>
+                            <CardContent className="flex flex-wrap items-center gap-2">
+                                <QuillPersonAvatar name={personName} email={personEmail} size="sm" />
+                                <Text size="sm" render={<span />} className="ph-no-capture min-w-0 truncate">
+                                    {personName}
+                                </Text>
+                                {personEmail ? (
                                     <Button
-                                        variant="link"
-                                        size="sm"
-                                        nativeButton={false}
-                                        render={
-                                            <LinkPrimitive to={ticket.session_context.current_url} target="_blank" />
-                                        }
-                                        className="max-w-full"
-                                        title={ticket.session_context.current_url}
+                                        size="icon-xs"
+                                        aria-label="Copy email"
+                                        tooltip="Copy email"
+                                        onClick={() => void copyToClipboard(personEmail, 'email')}
+                                        data-attr="copy-person-email-button"
                                     >
-                                        <span className="truncate">{ticket.session_context.current_url}</span>
+                                        <IconCopy />
                                     </Button>
-                                </DetailRow>
-                            ) : null}
-                            <DetailRow label="Status">
-                                <Select
-                                    items={statusOptionsWithoutAll}
-                                    value={status}
-                                    onValueChange={(value) => value && setStatus(value as TicketStatus)}
-                                >
-                                    <SelectTrigger
-                                        size="sm"
-                                        aria-label="Status"
-                                        disabledReason={sendDisabledReason}
-                                        data-attr="ticket-status-select"
+                                ) : null}
+                                <ComposeTicketButton
+                                    size="xsmall"
+                                    type="tertiary"
+                                    iconOnly
+                                    distinctId={personDistinctIdForTicket(ticket)}
+                                    email={personEmail}
+                                />
+                                <IdentityBadge verified={ticket.identity_verified} />
+                            </CardContent>
+                        </Card>
+                    ) : null}
+                    <Card size="sm">
+                        <CardHeader>
+                            <CardTitle className="flex items-center gap-2">
+                                Ticket info
+                                {ticketUpdating ? <Spinner className="size-3 text-muted-foreground" /> : null}
+                            </CardTitle>
+                            <CardAction>
+                                <DropdownMenu>
+                                    <DropdownMenuTrigger
+                                        render={
+                                            <Button
+                                                size="icon-sm"
+                                                aria-label="More ticket actions"
+                                                tooltip="More ticket actions"
+                                                data-attr="ticket-more-menu"
+                                            />
+                                        }
                                     >
-                                        <SelectValue />
-                                    </SelectTrigger>
-                                    <SelectContent align="end">
-                                        {statusOptionsWithoutAll.map((option) => (
-                                            <SelectItem key={option.value} value={option.value}>
-                                                {option.label}
-                                            </SelectItem>
-                                        ))}
-                                    </SelectContent>
-                                </Select>
-                            </DetailRow>
-                            <DetailRow label="Priority">
-                                <Select
-                                    items={priorityOptions}
-                                    value={priority ?? null}
-                                    onValueChange={(value) => value && setPriority(value as TicketPriority)}
-                                >
-                                    <SelectTrigger
-                                        size="sm"
-                                        aria-label="Priority"
-                                        disabledReason={sendDisabledReason}
-                                        data-attr="ticket-priority-select"
-                                    >
-                                        <SelectValue placeholder="Select a value" />
-                                    </SelectTrigger>
-                                    <SelectContent align="end">
-                                        {priorityOptions.map((option) => (
-                                            <SelectItem key={option.value} value={option.value}>
-                                                {option.label}
-                                            </SelectItem>
-                                        ))}
-                                    </SelectContent>
-                                </Select>
-                            </DetailRow>
-                            <DetailRow label="Assignee">
-                                <div className="flex min-w-0 items-center gap-1">
-                                    {user?.id != null && !assignedToMe ? (
+                                        <IconEllipsis />
+                                    </DropdownMenuTrigger>
+                                    <DropdownMenuContent align="end">
+                                        <DropdownMenuItem
+                                            variant="destructive"
+                                            disabledReason={
+                                                deleteDisabledReason ??
+                                                (ticketDeleting ? 'Deleting ticket…' : undefined)
+                                            }
+                                            onClick={() => deleteTicket()}
+                                            data-attr="ticket-delete"
+                                        >
+                                            <IconTrash />
+                                            Delete ticket
+                                        </DropdownMenuItem>
+                                    </DropdownMenuContent>
+                                </DropdownMenu>
+                            </CardAction>
+                        </CardHeader>
+                        <CardContent>
+                            <dl className="m-0 flex flex-col gap-1">
+                                {ticket?.created_at ? (
+                                    <DetailRow label="Created">
+                                        <TZLabel time={ticket.created_at} />
+                                    </DetailRow>
+                                ) : null}
+                                {ticket?.updated_at ? (
+                                    <DetailRow label="Updated">
+                                        <TZLabel time={ticket.updated_at} />
+                                    </DetailRow>
+                                ) : null}
+                                {ticket?.channel_source ? (
+                                    <DetailRow label="Channel">
+                                        <QuillTicketChannel ticket={ticket} />
+                                    </DetailRow>
+                                ) : null}
+                                {isEmail && ticket?.email_subject ? (
+                                    <DetailRow label="Subject">
+                                        <span className="truncate" title={ticket.email_subject}>
+                                            {ticket.email_subject}
+                                        </span>
+                                    </DetailRow>
+                                ) : null}
+                                {isEmail && ticket?.email_from ? (
+                                    <DetailRow label="From">
+                                        <span className="truncate" title={ticket.email_from}>
+                                            {ticket.email_from}
+                                        </span>
+                                    </DetailRow>
+                                ) : null}
+                                {isEmail && ticket?.email_to ? (
+                                    <DetailRow label="To">
+                                        <span className="truncate" title={ticket.email_to}>
+                                            {ticket.email_to}
+                                        </span>
+                                    </DetailRow>
+                                ) : null}
+                                {isEmail && ticket?.cc_participants?.length ? (
+                                    <DetailRow label="CC">
+                                        <span className="truncate" title={ticket.cc_participants.join(', ')}>
+                                            {ticket.cc_participants.join(', ')}
+                                        </span>
+                                    </DetailRow>
+                                ) : null}
+                                {ticket?.channel_source === 'github' &&
+                                ticket.github_repo &&
+                                ticket.github_issue_number ? (
+                                    <DetailRow label="GitHub issue">
                                         <Button
                                             variant="link"
                                             size="sm"
-                                            onClick={() => setAssignee({ type: 'user', id: user.id })}
-                                            disabledReason={sendDisabledReason}
-                                            data-attr="ticket-assign-to-me"
+                                            nativeButton={false}
+                                            render={
+                                                <LinkPrimitive
+                                                    to={`https://github.com/${ticket.github_repo}/issues/${ticket.github_issue_number}`}
+                                                    target="_blank"
+                                                />
+                                            }
+                                            className="max-w-full"
                                         >
-                                            Assign to me
+                                            <span className="truncate">
+                                                {ticket.github_repo}#{ticket.github_issue_number}
+                                            </span>
+                                            <IconExternal />
                                         </Button>
-                                    ) : null}
-                                    <QuillAssigneeSelect
-                                        assignee={assignee}
-                                        onChange={setAssignee}
+                                    </DetailRow>
+                                ) : null}
+                                {externalIds.map((id) => (
+                                    <DetailRow key={id.label} label={id.label}>
+                                        <Badge className="max-w-full truncate" title={id.value}>
+                                            {id.value}
+                                        </Badge>
+                                    </DetailRow>
+                                ))}
+                                {ticket?.session_context?.current_url ? (
+                                    <DetailRow label="Page URL">
+                                        <Button
+                                            variant="link"
+                                            size="sm"
+                                            nativeButton={false}
+                                            render={
+                                                <LinkPrimitive
+                                                    to={ticket.session_context.current_url}
+                                                    target="_blank"
+                                                />
+                                            }
+                                            className="max-w-full"
+                                            title={ticket.session_context.current_url}
+                                        >
+                                            <span className="truncate">{ticket.session_context.current_url}</span>
+                                        </Button>
+                                    </DetailRow>
+                                ) : null}
+                                <DetailRow label="Status">
+                                    <Select
+                                        items={statusOptionsWithoutAll}
+                                        value={status}
+                                        onValueChange={(value) => value && setStatus(value as TicketStatus)}
+                                    >
+                                        <SelectTrigger
+                                            size="sm"
+                                            aria-label="Status"
+                                            disabledReason={sendDisabledReason}
+                                            data-attr="ticket-status-select"
+                                        >
+                                            <SelectValue />
+                                        </SelectTrigger>
+                                        <SelectContent align="end">
+                                            {statusOptionsWithoutAll.map((option) => (
+                                                <SelectItem key={option.value} value={option.value}>
+                                                    {option.label}
+                                                </SelectItem>
+                                            ))}
+                                        </SelectContent>
+                                    </Select>
+                                </DetailRow>
+                                <DetailRow label="Priority">
+                                    <Select
+                                        items={priorityOptions}
+                                        value={priority ?? null}
+                                        onValueChange={(value) => value && setPriority(value as TicketPriority)}
+                                    >
+                                        <SelectTrigger
+                                            size="sm"
+                                            aria-label="Priority"
+                                            disabledReason={sendDisabledReason}
+                                            data-attr="ticket-priority-select"
+                                        >
+                                            <SelectValue placeholder="Select a value" />
+                                        </SelectTrigger>
+                                        <SelectContent align="end">
+                                            {priorityOptions.map((option) => (
+                                                <SelectItem key={option.value} value={option.value}>
+                                                    {option.label}
+                                                </SelectItem>
+                                            ))}
+                                        </SelectContent>
+                                    </Select>
+                                </DetailRow>
+                                <DetailRow label="Assignee">
+                                    <div className="flex min-w-0 items-center gap-1">
+                                        {user?.id != null && !assignedToMe ? (
+                                            <Button
+                                                variant="link"
+                                                size="sm"
+                                                onClick={() => setAssignee({ type: 'user', id: user.id })}
+                                                disabledReason={sendDisabledReason}
+                                                data-attr="ticket-assign-to-me"
+                                            >
+                                                Assign to me
+                                            </Button>
+                                        ) : null}
+                                        <QuillAssigneeSelect
+                                            assignee={assignee}
+                                            onChange={setAssignee}
+                                            disabledReason={sendDisabledReason}
+                                        />
+                                    </div>
+                                </DetailRow>
+                                {ticket?.sla_due_at ? (
+                                    <DetailRow label="SLA">
+                                        <TZLabel
+                                            time={ticket.sla_due_at}
+                                            className={cn('font-medium', SLA_TONE[getSlaState(ticket.sla_due_at)])}
+                                        />
+                                    </DetailRow>
+                                ) : null}
+                                <DetailRow label="Snooze">
+                                    <QuillTicketSnooze
+                                        snoozedUntil={snoozedUntil}
+                                        onSnooze={setSnoozedUntil}
+                                        onHold={() => setStatus('on_hold')}
                                         disabledReason={sendDisabledReason}
                                     />
-                                </div>
-                            </DetailRow>
-                            {ticket?.sla_due_at ? (
-                                <DetailRow label="SLA">
-                                    <TZLabel
-                                        time={ticket.sla_due_at}
-                                        className={cn('font-medium', SLA_TONE[getSlaState(ticket.sla_due_at)])}
-                                    />
                                 </DetailRow>
-                            ) : null}
-                            <DetailRow label="Snooze">
-                                <QuillTicketSnooze
-                                    snoozedUntil={snoozedUntil}
-                                    onSnooze={setSnoozedUntil}
-                                    onHold={() => setStatus('on_hold')}
-                                    disabledReason={sendDisabledReason}
-                                />
-                            </DetailRow>
-                            <div className="flex flex-col gap-1.5 pt-1">
-                                <Text size="xs" variant="muted" render={<dt />}>
-                                    Tags
-                                </Text>
-                                <dd className="m-0">
-                                    <ObjectTags
-                                        tags={tags}
-                                        {...(sendDisabledReason
-                                            ? { staticOnly: true as const }
-                                            : { onChange: setTags, saving: false })}
-                                        data-attr="ticket-tags"
-                                        wrap
-                                    />
-                                </dd>
-                            </div>
-                        </dl>
-                    </CardContent>
-                </Card>
-                <SupportTicketSidebarWidgets ticketId={ticketId} />
+                                <div className="flex flex-col gap-1.5 pt-1">
+                                    <Text size="xs" variant="muted" render={<dt />}>
+                                        Tags
+                                    </Text>
+                                    <dd className="m-0">
+                                        <ObjectTags
+                                            tags={tags}
+                                            {...(sendDisabledReason
+                                                ? { staticOnly: true as const }
+                                                : { onChange: setTags, saving: false })}
+                                            data-attr="ticket-tags"
+                                            wrap
+                                        />
+                                    </dd>
+                                </div>
+                            </dl>
+                        </CardContent>
+                    </Card>
+                    <SupportTicketSidebarWidgets ticketId={ticketId} />
+                </div>
             </div>
         </QuillSurfaceContext.Provider>
     )
