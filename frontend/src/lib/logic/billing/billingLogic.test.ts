@@ -1,9 +1,11 @@
 /* oxlint-disable react-hooks/rules-of-hooks -- useMocks is a test helper, not a React hook */
 import { MOCK_DEFAULT_ORGANIZATION } from 'lib/api.mock'
 
+import { render, within } from '@testing-library/react'
 import { router } from 'kea-router'
 import { expectLogic } from 'kea-test-utils'
 import posthog from 'posthog-js'
+import { createElement } from 'react'
 
 import { FEATURE_FLAGS, OrganizationMembershipLevel } from 'lib/constants'
 import { dayjs } from 'lib/dayjs'
@@ -16,6 +18,7 @@ import {
 } from 'lib/logic/billing/billingLogic'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { preflightLogic } from 'lib/logic/preflightLogic'
+import { CreditCTAHero } from 'scenes/billing/CreditCTAHero'
 import { organizationLogic } from 'scenes/organizationLogic'
 import { urls } from 'scenes/urls'
 import { userLogic } from 'scenes/userLogic'
@@ -145,7 +148,10 @@ describe('billingLogic', () => {
         }
     })
 
-    it('keeps accepted preparation and reuses the request identity when the progress read fails', async () => {
+    it.each([
+        ['processing', 'Preparing your credit invoice'],
+        ['closed', 'Your credit invoice was closed'],
+    ])('keeps a %s purchase and its request identity when the progress read fails', async (status, heading) => {
         const originalUUID = Object.getOwnPropertyDescriptor(crypto, 'randomUUID')
         const ids = ['00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000002']
         Object.defineProperty(crypto, 'randomUUID', {
@@ -157,7 +163,7 @@ describe('billingLogic', () => {
             billingState = { ...billingState, has_active_subscription: true }
             const purchase = {
                 purchase_id: 123,
-                status: 'processing',
+                status,
                 paid: false,
                 invoice_url: null,
                 selection: { annual_credit_amount_usd: 10000, collection_method: 'send_invoice' },
@@ -179,6 +185,10 @@ describe('billingLogic', () => {
                 .toFinishAllListeners()
             expect(billingLogic.values.creditOverview.status).toBe('pending')
             expect(billingLogic.values.creditOverview.purchase).toEqual(purchase)
+            const { container, unmount } = render(createElement(CreditCTAHero))
+            expect(within(container).getByRole('heading', { name: heading })).toBeTruthy()
+            expect(within(container).queryByText('Your credit invoice is ready')).toBeNull()
+            unmount()
             await expectLogic(billingLogic, () => billingLogic.actions.submitCreditForm()).toFinishAllListeners()
             billingLogic.actions.setCreditFormValue('creditInput', '20000')
             await expectLogic(billingLogic, () => billingLogic.actions.submitCreditForm()).toFinishAllListeners()

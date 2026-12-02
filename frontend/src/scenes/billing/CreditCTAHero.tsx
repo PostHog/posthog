@@ -27,7 +27,7 @@ export const CreditCTAHero = (): JSX.Element | null => {
     const purchase = creditOverview.purchase
     const phase = creditPurchasePhase(purchase?.status)
     const preparing = phase === 'preparing'
-    const blocked = phase === 'retryable' || phase === 'attention'
+    const blocked = phase === 'retryable' || phase === 'attention' || phase === 'closed'
     const creditInvoiceUrl = isExternallyBilled
         ? billing?.external_billing_provider_invoices_url
         : creditOverview.invoice_url
@@ -71,11 +71,17 @@ export const CreditCTAHero = (): JSX.Element | null => {
                         {creditOverview.status === 'pending' && (preparing || blocked) && (
                             <>
                                 <h2 className="mb-0">
-                                    {blocked ? 'Your credit purchase needs attention' : 'Preparing your credit invoice'}
+                                    {phase === 'closed'
+                                        ? 'Your credit invoice was closed'
+                                        : blocked
+                                          ? 'Your credit purchase needs attention'
+                                          : 'Preparing your credit invoice'}
                                 </h2>
                                 <p className="mt-2 mb-0">
                                     {purchase?.message ||
-                                        'You can leave this page. Your invoice will appear here when it is ready.'}
+                                        (phase === 'closed'
+                                            ? 'Refresh billing to check whether you can start another purchase.'
+                                            : 'You can leave this page. Your invoice will appear here when it is ready.')}
                                 </p>
                                 {phase === 'retryable' && (
                                     <LemonButton
