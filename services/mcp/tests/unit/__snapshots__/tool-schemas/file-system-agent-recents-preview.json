@@ -1,0 +1,13 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+        "limit": {
+            "default": 8,
+            "description": "Maximum number of frequently viewed items to return.",
+            "maximum": 20,
+            "minimum": 1,
+            "type": "number"
+        }
+    },
+    "type": "object"
+}

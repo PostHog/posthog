@@ -15,19 +15,23 @@ from django.utils.timezone import now
 
 from parameterized import parameterized
 from rest_framework import status
-from rest_framework.test import APIRequestFactory
+from rest_framework.test import APIClient, APIRequestFactory
 
 from posthog.api.file_system.file_system_logging import log_api_file_system_view
 from posthog.constants import AvailableFeature
 from posthog.models.activity_logging.activity_log import ActivityLog
+from posthog.models.file_system.agent_history import AgentFileAccess, AgentHistory
 from posthog.models.file_system.file_system import FileSystem
-from posthog.models.file_system.file_system_view_log import FileSystemViewLog
+from posthog.models.file_system.file_system_view_log import FileSystemAgentViewLog, FileSystemViewLog
+from posthog.models.personal_api_key import PersonalAPIKey
+from posthog.models.utils import generate_random_token_personal, hash_key_value
 from posthog.session_recordings.models.session_recording_playlist import SessionRecordingPlaylist
 
 from products.access_control.backend.facade.testing import create_access_control
 from products.actions.backend.facade.api import get_action
 from products.actions.backend.facade.testing import create_action
 from products.approvals.backend.models import ChangeRequest
+from products.canvas.backend.facade.testing import create_canvas
 from products.cdp.backend.models.hog_functions.hog_function import HogFunction, HogFunctionType
 from products.cohorts.backend.models.cohort import Cohort
 from products.dashboards.backend.models.dashboard import Dashboard
@@ -37,6 +41,7 @@ from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.notebooks.backend.models import Notebook
 from products.product_analytics.backend.facade.models import Insight
 from products.surveys.backend.models import Survey
+from products.tasks.backend.facade.api import create_private_channel
 
 
 def _ensure_session_cookie(client) -> None:
@@ -45,7 +50,7 @@ def _ensure_session_cookie(client) -> None:
     client.cookies[settings.SESSION_COOKIE_NAME] = session.session_key
 
 
-def _create_feature_flag_case(testcase: "TestFileSystemViewSetLogging"):
+def _create_feature_flag_case(testcase: APIBaseTest):
     flag = FeatureFlag.objects.create(
         team=testcase.team,
         key=f"test-flag-{uuid4().hex}",
@@ -529,6 +534,213 @@ class TestFileSystemViewSetLogging(APIBaseTest):
         _ensure_session_cookie(self.client)
 
 
+class TestFileSystemAgentHistory(APIBaseTest):
+    def _mcp_client(self) -> APIClient:
+        key = generate_random_token_personal()
+        PersonalAPIKey.objects.create(
+            user=self.user, label="Example key", secure_value=hash_key_value(key), scopes=["*"]
+        )
+        client = APIClient()
+        client.credentials(HTTP_AUTHORIZATION=f"Bearer {key}", HTTP_USER_AGENT="posthog/mcp-server")
+        return client
+
+    @parameterized.expand(
+        [
+            (True, True, "test", True),
+            (True, True, "control", True),
+            (True, True, False, False),
+            (True, False, "test", False),
+            (False, True, "test", False),
+        ]
+    )
+    def test_mcp_records_only_authenticated_successful_object_accesses(
+        self, key_auth: bool, mcp: bool, variant: str | bool, recorded: bool
+    ) -> None:
+        flag, url = _create_feature_flag_case(self)
+        client = APIClient()
+        headers = {"HTTP_USER_AGENT": "posthog/mcp-server" if mcp else "example-client"}
+        if key_auth:
+            key = generate_random_token_personal()
+            PersonalAPIKey.objects.create(
+                user=self.user, label="Example key", secure_value=hash_key_value(key), scopes=["*"]
+            )
+            headers["HTTP_AUTHORIZATION"] = f"Bearer {key}"
+        else:
+            client.force_login(self.user)
+        client.credentials(**headers)
+        with patch(
+            "posthog.api.file_system.file_system_logging.posthoganalytics.get_feature_flag", return_value=variant
+        ):
+            response = client.get(url)
+            missing = client.get(f"/api/projects/{self.team.id}/feature_flags/999999999/")
+        assert response.status_code == 200
+        assert missing.status_code == 404
+        logs = FileSystemAgentViewLog.objects.for_team(self.team.id).filter(team=self.team, user=self.user)
+        assert list(logs.values_list("ref", flat=True)) == ([str(flag.id)] if recorded else [])
+        if key_auth:
+            assert not FileSystemViewLog.objects.filter(team=self.team, user=self.user).exists()
+
+    @parameterized.expand(
+        [(name, case) for name, case in FILE_SYSTEM_ACTIVITY_CASES if name in ("dashboard", "insight", "experiment")]
+    )
+    def test_mcp_records_supported_product_retrievals(self, name: str, case: FileSystemActivityCase) -> None:
+        instance = case.create_instance(self)
+        if name == "insight":
+            FileSystem.objects.filter(team=self.team, ref=case.ref_getter(instance)).update(shortcut=None)
+        client = self._mcp_client()
+        endpoint = {"insight": "insights", "dashboard": "dashboards", "experiment": "experiments"}[name]
+        with patch(
+            "posthog.api.file_system.file_system_logging.posthoganalytics.get_feature_flag", return_value="test"
+        ):
+            response = client.get(f"/api/projects/{self.team.id}/{endpoint}/{case.item_id_getter(instance)}/")
+        assert response.status_code == 200, response.json()
+        assert list(FileSystemAgentViewLog.objects.for_team(self.team.id).values_list("ref", flat=True)) == [
+            case.ref_getter(instance)
+        ]
+
+    def test_mcp_records_writes_and_exact_key_lookup_without_recording_lists(self) -> None:
+        _create_feature_flag_case(self)
+        client = self._mcp_client()
+        url = f"/api/projects/{self.team.id}/feature_flags/"
+        with patch(
+            "posthog.api.file_system.file_system_logging.posthoganalytics.get_feature_flag", return_value="control"
+        ):
+            created = client.post(url, {"key": "example-created-flag", "name": "Example flag"}, format="json")
+            assert created.status_code == 201, created.json()
+            ref = str(created.json()["id"])
+            updated = client.patch(f"{url}{ref}/", {"name": "Updated example flag"}, format="json")
+            assert updated.status_code == 200
+            assert client.get(url).status_code == 200
+            assert client.get(url, {"key": "example-created-flag"}).status_code == 200
+        assert list(FileSystemAgentViewLog.objects.for_team(self.team.id).values_list("ref", flat=True)) == [ref]
+
+    def test_mcp_records_canvas_retrieval(self) -> None:
+        channel = create_private_channel(self.team.id, self.user.id, name="Example channel", member_ids=[], star=False)
+        assert channel is not None
+        canvas_id = create_canvas(
+            team_id=self.team.id,
+            channel_id=channel.id,
+            name="Example canvas",
+            created_by_id=self.user.id,
+        )
+        client = self._mcp_client()
+        with patch(
+            "posthog.api.file_system.file_system_logging.posthoganalytics.get_feature_flag", return_value="test"
+        ):
+            response = client.get(f"/api/projects/{self.team.id}/canvases/{canvas_id}/")
+        assert response.status_code == 200, response.json()
+        assert list(FileSystemAgentViewLog.objects.for_team(self.team.id).values_list("ref", flat=True)) == [
+            str(canvas_id)
+        ]
+
+    def test_recording_failure_does_not_fail_the_object_request(self) -> None:
+        _, url = _create_feature_flag_case(self)
+        client = self._mcp_client()
+        with (
+            patch("posthog.api.file_system.file_system_logging.posthoganalytics.get_feature_flag", return_value="test"),
+            patch(
+                "posthog.models.file_system.file_system_view_log.log_agent_file_system_view",
+                side_effect=RuntimeError("Recording unavailable"),
+            ),
+        ):
+            response = client.get(url)
+        assert response.status_code == 200
+        assert not FileSystemAgentViewLog.objects.for_team(self.team.id).exists()
+
+    @parameterized.expand([("test",), ("control",), (False,)])
+    def test_history_is_gated_and_preview_matches_both_variants(self, variant: str | bool) -> None:
+        flag, _ = _create_feature_flag_case(self)
+        moment = now()
+        history = AgentHistory(
+            accesses=(
+                AgentFileAccess(
+                    type="feature_flag",
+                    ref=str(flag.id),
+                    viewed_at=moment,
+                    view_days=(moment.date() - timedelta(days=1), moment.date()),
+                ),
+            ),
+            checked_at=moment,
+        )
+        with (
+            patch(
+                "posthog.api.file_system.file_system_logging.posthoganalytics.get_feature_flag", return_value=variant
+            ),
+            patch("posthog.api.file_system.file_system.get_agent_history", return_value=history) as history_source,
+        ):
+            recents = self.client.get(f"/api/projects/{self.team.id}/file_system/", {"order_by": "-last_viewed_at"})
+            frequent = self.client.get(f"/api/projects/{self.team.id}/file_system/frequent/")
+            history_source.side_effect = [history, AgentHistory(), AgentHistory()]
+            preview = self.client.get(f"/api/projects/{self.team.id}/file_system/agent_recents_preview/")
+        assert recents.status_code == frequent.status_code == preview.status_code == 200
+        data = preview.json()
+        assert data["browser_recents"] == data["frequent"] == []
+        assert [item["ref"] for item in data["combined_recents"]] == [str(flag.id)]
+        assert [item["ref"] for item in data["combined_frequent"]] == [str(flag.id)]
+        preview_fields = {"id", "type", "ref", "path", "last_viewed_at"}
+        assert [{key: item[key] for key in preview_fields} for item in recents.json()["results"]] == (
+            data["combined_recents"] if variant == "test" else []
+        )
+        assert [{key: item[key] for key in preview_fields} for item in frequent.json()] == (
+            data["combined_frequent"] if variant == "test" else []
+        )
+        assert data["latest_agent_access_at"] is not None
+        assert data["agent_history_checked_at"] is not None
+        assert not FileSystemViewLog.objects.filter(team=self.team, user=self.user).exists()
+
+    @parameterized.expand([(True,), (False,)])
+    def test_preview_bounds_output_and_hides_activity_without_visible_files(self, visible: bool) -> None:
+        flag, _ = _create_feature_flag_case(self)
+        files = FileSystem.objects.filter(team=self.team, type="feature_flag", ref=str(flag.id))
+        if visible:
+            files.update(path="x" * 20000, meta={"note": "x" * 990000})
+        else:
+            files.delete()
+        moment = now()
+        history = AgentHistory(
+            accesses=(AgentFileAccess(type="feature_flag", ref=str(flag.id), viewed_at=moment, view_days=()),),
+            checked_at=moment,
+        )
+        with patch("posthog.api.file_system.file_system.get_agent_history", return_value=history):
+            response = self.client.get(f"/api/projects/{self.team.id}/file_system/agent_recents_preview/")
+        assert response.status_code == 200
+        data = response.json()
+        assert (data["latest_agent_access_at"] is not None) == visible
+        assert len(response.content) < 20000
+        if visible:
+            item = data["combined_recents"][0]
+            assert set(item) == {"id", "type", "ref", "path", "last_viewed_at"}
+            assert len(item["path"]) == 256
+        else:
+            assert data["combined_recents"] == []
+
+    def test_preview_uses_authenticated_user_and_never_accepts_another_user_id(self) -> None:
+        owner = self.user
+        flag, _ = _create_feature_flag_case(self)
+        moment = now()
+        other_user = self._create_user("another@example.com")
+        self.client.force_login(other_user)
+
+        def history_for_user(team, user, **kwargs):
+            if user.id == owner.id:
+                return AgentHistory(
+                    accesses=(
+                        AgentFileAccess(
+                            type="feature_flag", ref=str(flag.id), viewed_at=moment, view_days=(moment.date(),)
+                        ),
+                    )
+                )
+            return AgentHistory()
+
+        with patch("posthog.api.file_system.file_system.get_agent_history", side_effect=history_for_user):
+            response = self.client.get(
+                f"/api/projects/{self.team.id}/file_system/agent_recents_preview/", {"user_id": owner.id}
+            )
+        assert response.status_code == 200
+        assert response.json()["combined_recents"] == []
+        assert response.json()["latest_agent_access_at"] is None
+
+
 class TestFileSystemLogViewEndpoint(APIBaseTest):
     def setUp(self) -> None:
         super().setUp()
@@ -562,7 +774,7 @@ class TestFileSystemLogViewEndpoint(APIBaseTest):
     def test_log_view_endpoint_rejects_impersonated_session(self) -> None:
         FileSystemViewLog.objects.all().delete()
 
-        obj, _ = _create_feature_flag_case(self)  # type: ignore
+        obj, _ = _create_feature_flag_case(self)
         representation = obj.get_file_system_representation()
 
         with patch("posthog.decorators.is_impersonated_session", return_value=True):

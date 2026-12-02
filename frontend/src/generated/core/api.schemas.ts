@@ -5741,6 +5741,47 @@ export interface FileSystemMoveRequestApi {
     new_path: string
 }
 
+export interface FileSystemAgentPreviewItemApi {
+    id?: string
+    /** @maxLength 100 */
+    type?: string
+    /**
+     * @maxLength 100
+     * @nullable
+     */
+    ref?: string | null
+    /**
+     * Workspace-authored file path, limited to 256 characters.
+     * @maxLength 256
+     */
+    readonly path: string
+    /** @nullable */
+    readonly last_viewed_at: string | null
+}
+
+export interface FileSystemAgentRecentsPreviewApi {
+    /**
+     * Time the authenticated agent access records were read. Null means records could not be read.
+     * @nullable
+     */
+    agent_history_checked_at: string | null
+    /** Recent browser items. */
+    browser_recents: FileSystemAgentPreviewItemApi[]
+    /** Recent browser and agent items. */
+    combined_recents: FileSystemAgentPreviewItemApi[]
+    /** Frequent browser items. */
+    frequent: FileSystemAgentPreviewItemApi[]
+    /** Frequent browser and agent items. */
+    combined_frequent: FileSystemAgentPreviewItemApi[]
+    /**
+     * Latest agent access among the displayed, accessible items, if one exists.
+     * @nullable
+     */
+    latest_agent_access_at: string | null
+    /** Time this comparison was generated. */
+    captured_at: string
+}
+
 export interface FileSystemHomeFolderApi {
     /**
      * The user's home folder ID, or null if deleted.
@@ -8254,6 +8295,15 @@ export type FileSystemDestroyParams = {
      * Delete folder contents too (default: true). Set false to delete only empty folders. Nonempty folders return HTTP 409 with code directory_not_empty.
      */
     recursive?: boolean
+}
+
+export type FileSystemAgentRecentsPreviewRetrieveParams = {
+    /**
+     * Maximum number of frequently viewed items to return.
+     * @minimum 1
+     * @maximum 20
+     */
+    limit?: number
 }
 
 export type FileSystemFrequentListParams = {
