@@ -168,20 +168,20 @@ export const HogFunctionFiltersSourceEnumApi = {
     DataWarehouseView: 'data-warehouse-view',
 } as const
 
-export type HogFunctionFiltersApiActionsItem = { [key: string]: unknown }
+export type HogFlowFiltersApiActionsItem = { [key: string]: unknown }
 
-export type HogFunctionFiltersApiEventsItem = { [key: string]: unknown }
+export type HogFlowFiltersApiEventsItem = { [key: string]: unknown }
 
-export type HogFunctionFiltersApiDataWarehouseItem = { [key: string]: unknown }
+export type HogFlowFiltersApiDataWarehouseItem = { [key: string]: unknown }
 
-export type HogFunctionFiltersApiPropertiesItem = { [key: string]: unknown }
+export type HogFlowFiltersApiPropertiesItem = { [key: string]: unknown }
 
-export interface HogFunctionFiltersApi {
+export interface HogFlowFiltersApi {
     source?: HogFunctionFiltersSourceEnumApi
-    actions?: HogFunctionFiltersApiActionsItem[]
-    events?: HogFunctionFiltersApiEventsItem[]
-    data_warehouse?: HogFunctionFiltersApiDataWarehouseItem[]
-    properties?: HogFunctionFiltersApiPropertiesItem[]
+    actions?: HogFlowFiltersApiActionsItem[]
+    events?: HogFlowFiltersApiEventsItem[]
+    data_warehouse?: HogFlowFiltersApiDataWarehouseItem[]
+    properties?: HogFlowFiltersApiPropertiesItem[]
     bytecode?: unknown
     transpiled?: unknown
     filter_test_accounts?: boolean
@@ -236,7 +236,7 @@ export interface HogFlowTemplateActionApi {
     on_error?: OnErrorEnumApi | null
     created_at?: number
     updated_at?: number
-    filters?: HogFunctionFiltersApi | null
+    filters?: HogFlowFiltersApi | null
     /** One of: trigger | function | function_email | function_sms | function_push | delay | wait_until_condition | wait_until_time_window | conditional_branch | random_cohort_branch | exit | email_sandbox.
      *
      * * `trigger` - trigger
@@ -615,7 +615,7 @@ export type HogFlowApiActionRedirects = { [key: string]: string } | null
 
 export interface HogFlowConversionEventApi {
     /** Event/action filters for this conversion event, same shape as trigger filters: {events: [{id, name, type: 'events', properties?: [<cond>]}], actions?: [...], properties?: [<cond>]}. bytecode is compiled server-side. */
-    filters: HogFunctionFiltersApi
+    filters: HogFlowFiltersApi
 }
 
 export type HogFlowConversionApiFiltersItem = { [key: string]: unknown }
@@ -696,14 +696,14 @@ export type HogFlowActionApiConfig =
           /** Property-based wait condition; continues when the person matches. A condition with no property filters is ignored — the wait then relies on 'events' and the max_wait_duration timeout. */
           condition?: {
               /** Property conditions, e.g. {properties: [{key, value, operator, type}]}. */
-              filters?: HogFunctionFiltersApi | null
+              filters?: HogFlowFiltersApi | null
               /** Optional display name. */
               name?: string
           }
           /** Events to wait for: continues when ANY entry fires (OR'd with 'condition'). Each entry: {filters: {events: [{id, name, type: 'events'}], actions?: [...]}, name?}. */
           events?: {
               /** Event/action filters; the workflow wakes when a matching event fires. Must target at least one event or action (entries targeting neither are dropped). */
-              filters?: HogFunctionFiltersApi | null
+              filters?: HogFlowFiltersApi | null
               /** Optional display name. */
               name?: string
           }[]
@@ -734,7 +734,7 @@ export interface HogFlowActionApi {
     /** Updated at (epoch ms). Frontend-managed. */
     updated_at?: number
     /** Property filters gating this action. */
-    filters?: HogFunctionFiltersApi | null
+    filters?: HogFlowFiltersApi | null
     /** One of: trigger | function | function_email | function_sms | function_push | delay | wait_until_condition | wait_until_time_window | conditional_branch | random_cohort_branch | exit | email_sandbox.
      *
      * * `trigger` - trigger

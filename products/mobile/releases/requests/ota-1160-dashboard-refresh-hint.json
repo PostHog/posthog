@@ -1,0 +1,8 @@
+{
+    "schemaVersion": 1,
+    "id": "ota-1160-dashboard-refresh-hint",
+    "kind": "ota",
+    "runtimeVersion": "1.16.0",
+    "previousRelease": "ota-1160-inbox-chat-20261201",
+    "notes": "When a dashboard pull returns cached data, the status line shows when you can refresh again. If there is no known wait, the dashboard says it is showing the latest available data."
+}
