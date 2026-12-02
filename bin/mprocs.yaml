@@ -115,12 +115,14 @@ procs:
 
     # Each ingestion processor serves its gRPC stream on its HTTP port plus 100,
     # the offset bin/start-rust-service gives the consumers.
+    # A processor exits when it cannot process a batch. The file watcher would hold the exited
+    # process until the next save, so the processors run without it and bin/posthog-node restarts them.
     ingestion-analytics-processor:
         sandbox: true
         shell: 'bin/wait-for-docker && PLUGIN_SERVER_MODE=ingestion-api HTTP_SERVER_PORT=6739 ./bin/posthog-node'
         capability: event_ingestion
         ready_pattern: 'All systems go'
-        # An event processed before PersonHog can serve fails and stops the processor.
+        # A batch processed before PersonHog can serve makes the processor exit and restart, so it starts after them.
         depends_on:
             - personhog-router-leader
             - personhog-leader
@@ -131,6 +133,7 @@ procs:
         env:
             INGESTION_PIPELINE: analytics
             INGESTION_API_GRPC_PORT: '6839'
+            NO_WATCH: '1'
             PERSONS_STORE_MODE: personhog
             PERSONHOG_ADDR: '127.0.0.1:50054'
             PERSONHOG_IDENTITY_ADDR: '127.0.0.1:50054'
@@ -146,6 +149,7 @@ procs:
         env:
             INGESTION_PIPELINE: heatmaps
             INGESTION_API_GRPC_PORT: '6847'
+            NO_WATCH: '1'
 
     ingestion-clientwarnings-processor:
         sandbox: true
@@ -158,6 +162,7 @@ procs:
         env:
             INGESTION_PIPELINE: clientwarnings
             INGESTION_API_GRPC_PORT: '6848'
+            NO_WATCH: '1'
 
     ingestion-analytics-main-consumer:
         shell: |-

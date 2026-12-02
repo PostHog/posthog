@@ -265,6 +265,8 @@ services:
                 condition: service_healthy
             personhog-router-leader:
                 condition: service_started
+            personhog-leader:
+                condition: service_started
             personhog-identity:
                 condition: service_started
         healthcheck: &ingestion-node-healthcheck
@@ -913,20 +915,11 @@ services:
         profiles:
             - ingestion
 
-    # Seeds the changelog config the personhog services read at boot;
-    # idempotent, and the same key bin/mprocs.yaml writes for hogli runs.
-    # The relay refuses to start unless retire_groups lists its group.
+    # The same key bin/mprocs.yaml writes for hogli runs.
     personhog-etcd-init:
-        image: quay.io/coreos/etcd:v3.6.8
-        restart: 'no'
-        entrypoint:
-            [
-                'etcdctl',
-                '--endpoints=http://etcd:2379',
-                'put',
-                '/personhog/config/changelog',
-                '{"topic":"personhog_updates","partitions":1,"epoch":1,"writer_group":"personhog-writer","retire_groups":["personhog-changelog-relay"],"draining":[]}',
-            ]
+        extends:
+            file: docker-compose.base.yml
+            service: personhog-etcd-init
         depends_on:
             etcd:
                 condition: service_healthy

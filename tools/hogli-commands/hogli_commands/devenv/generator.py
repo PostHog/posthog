@@ -26,6 +26,8 @@ if TYPE_CHECKING:
     from .registry import ProcessRegistry
     from .resolver import ResolvedEnvironment
 
+PERSONHOG_LEADER_PATH_UNITS = frozenset({"personhog-router-leader", "personhog-leader", "personhog-identity"})
+
 
 def _dev_sandbox_enabled() -> bool:
     """Dev filesystem sandbox is on by default; opt out with POSTHOG_DEV_SANDBOX=0 (strict)."""
@@ -486,12 +488,12 @@ printf '  {gray}Run {reset}{blue}hogli dev:setup{reset}{gray} to tailor this to 
     def _add_personhog_leader_write_env(
         self, proc_config: dict[str, Any], resolved: ResolvedEnvironment
     ) -> dict[str, Any]:
-        """Send Django's person deletes through the leader when the personhog capability is active.
+        """Send Django's person deletes through the leader when the processes that serve that path run.
 
         Ingestion writes persons through the leader then, and a delete that skips the leader is undone by the
-        leader's next write.
+        leader's next write. With one of them excluded the path cannot answer, so Django keeps its default.
         """
-        if "personhog" not in resolved.capabilities:
+        if not PERSONHOG_LEADER_PATH_UNITS <= resolved.units:
             return proc_config
 
         original_shell = proc_config.get("shell", "")

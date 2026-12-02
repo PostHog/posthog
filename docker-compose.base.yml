@@ -21,10 +21,22 @@ x-ingestion-consumer-env: &ingestion-consumer-env
     KAFKA_HOSTS: 'kafka:9092'
     KAFKA_CONSUMER_AUTO_OFFSET_RESET: 'earliest'
     CONSUMER_PARTITION_BUDGET_EVENTS: '10000'
-    CONSUMER_PARTITION_BUDGET_BYTES: '268435456'
+    CONSUMER_PARTITION_BUDGET_BYTES: '33554432'
     CONSUMER_IN_FLIGHT_EVENTS: '100000'
-    CONSUMER_IN_FLIGHT_BYTES: '1073741824'
+    CONSUMER_IN_FLIGHT_BYTES: '67108864'
     RUST_LOG: 'info'
+
+x-ingestion-consumer: &ingestion-consumer
+    image: ghcr.io/posthog/posthog/ingestion-consumer:master
+    build:
+        context: rust/
+        args:
+            BIN: ingestion-consumer
+    restart: on-failure
+
+x-ingestion-processor: &ingestion-processor
+    command: node nodejs/dist/index.js
+    restart: on-failure
 
 # Identity and the publisher read the same six tables.
 x-personhog-tables: &personhog-tables
@@ -697,6 +709,21 @@ services:
             RUST_LOG: 'info'
             METRICS_PORT: '9111'
 
+    # Seeds the changelog config the PersonHog services read at boot. One partition matches
+    # the personhog_updates topic kafka-init creates, and the relay's group must be listed
+    # in retire_groups or the relay refuses to start.
+    personhog-etcd-init:
+        image: quay.io/coreos/etcd:v3.6.8
+        restart: 'no'
+        entrypoint:
+            [
+                'etcdctl',
+                '--endpoints=http://etcd:2379',
+                'put',
+                '/personhog/config/changelog',
+                '{"topic":"personhog_updates","partitions":1,"epoch":1,"writer_group":"personhog-writer","retire_groups":["personhog-changelog-relay"],"draining":[]}',
+            ]
+
     hypercache-server:
         image: ghcr.io/posthog/posthog/hypercache-server:master
         build:
@@ -732,8 +759,7 @@ services:
     # Event ingestion: one Rust consumer per topic reads Kafka and feeds the
     # Node processor for its pipeline over gRPC, on the processor's port 6739.
     ingestion-analytics-processor:
-        command: node nodejs/dist/index.js
-        restart: on-failure
+        <<: *ingestion-processor
         environment:
             <<: *ingestion-node-env
             PLUGIN_SERVER_MODE: 'ingestion-api'
@@ -743,28 +769,21 @@ services:
             PERSONHOG_IDENTITY_ADDR: 'personhog-router-leader:50054'
 
     ingestion-heatmaps-processor:
-        command: node nodejs/dist/index.js
-        restart: on-failure
+        <<: *ingestion-processor
         environment:
             <<: *ingestion-node-env
             PLUGIN_SERVER_MODE: 'ingestion-api'
             INGESTION_PIPELINE: 'heatmaps'
 
     ingestion-clientwarnings-processor:
-        command: node nodejs/dist/index.js
-        restart: on-failure
+        <<: *ingestion-processor
         environment:
             <<: *ingestion-node-env
             PLUGIN_SERVER_MODE: 'ingestion-api'
             INGESTION_PIPELINE: 'clientwarnings'
 
     ingestion-analytics-main-consumer:
-        image: ghcr.io/posthog/posthog/ingestion-consumer:master
-        build:
-            context: rust/
-            args:
-                BIN: ingestion-consumer
-        restart: on-failure
+        <<: *ingestion-consumer
         environment:
             <<: *ingestion-consumer-env
             INGESTION_CONSUMER_CONSUME_TOPIC: 'events_plugin_ingestion'
@@ -772,12 +791,7 @@ services:
             WORKER_ADDRESSES: 'http://ingestion-analytics-processor:6738'
 
     ingestion-analytics-historical-consumer:
-        image: ghcr.io/posthog/posthog/ingestion-consumer:master
-        build:
-            context: rust/
-            args:
-                BIN: ingestion-consumer
-        restart: on-failure
+        <<: *ingestion-consumer
         environment:
             <<: *ingestion-consumer-env
             INGESTION_CONSUMER_CONSUME_TOPIC: 'events_plugin_ingestion_historical'
@@ -785,12 +799,7 @@ services:
             WORKER_ADDRESSES: 'http://ingestion-analytics-processor:6738'
 
     ingestion-analytics-overflow-consumer:
-        image: ghcr.io/posthog/posthog/ingestion-consumer:master
-        build:
-            context: rust/
-            args:
-                BIN: ingestion-consumer
-        restart: on-failure
+        <<: *ingestion-consumer
         environment:
             <<: *ingestion-consumer-env
             INGESTION_CONSUMER_CONSUME_TOPIC: 'events_plugin_ingestion_overflow'
@@ -798,12 +807,7 @@ services:
             WORKER_ADDRESSES: 'http://ingestion-analytics-processor:6738'
 
     ingestion-heatmaps-consumer:
-        image: ghcr.io/posthog/posthog/ingestion-consumer:master
-        build:
-            context: rust/
-            args:
-                BIN: ingestion-consumer
-        restart: on-failure
+        <<: *ingestion-consumer
         environment:
             <<: *ingestion-consumer-env
             INGESTION_CONSUMER_CONSUME_TOPIC: 'heatmaps_ingestion'
@@ -811,12 +815,7 @@ services:
             WORKER_ADDRESSES: 'http://ingestion-heatmaps-processor:6738'
 
     ingestion-clientwarnings-consumer:
-        image: ghcr.io/posthog/posthog/ingestion-consumer:master
-        build:
-            context: rust/
-            args:
-                BIN: ingestion-consumer
-        restart: on-failure
+        <<: *ingestion-consumer
         environment:
             <<: *ingestion-consumer-env
             INGESTION_CONSUMER_CONSUME_TOPIC: 'ingestion-clientwarnings-main-1'

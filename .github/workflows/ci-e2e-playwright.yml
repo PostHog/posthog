@@ -1191,31 +1191,11 @@ jobs:
               if: always()
               run: |
                   mkdir -p playwright/test-results
-                  docker logs posthog-proxy-1 > playwright/test-results/docker-proxy.log 2>&1 || echo "No proxy container" > playwright/test-results/docker-proxy.log
-                  docker logs posthog-capture-1 > playwright/test-results/docker-capture.log 2>&1 || echo "No capture container" > playwright/test-results/docker-capture.log
-                  docker logs posthog-plugins-1 > playwright/test-results/docker-plugins.log 2>&1 || echo "No plugins container" > playwright/test-results/docker-plugins.log
-                  docker logs posthog-ingestion-analytics-processor-1 > playwright/test-results/docker-ingestion-analytics-processor.log 2>&1 || echo "No ingestion-analytics-processor container" > playwright/test-results/docker-ingestion-analytics-processor.log
-                  docker logs posthog-ingestion-heatmaps-processor-1 > playwright/test-results/docker-ingestion-heatmaps-processor.log 2>&1 || echo "No ingestion-heatmaps-processor container" > playwright/test-results/docker-ingestion-heatmaps-processor.log
-                  docker logs posthog-ingestion-clientwarnings-processor-1 > playwright/test-results/docker-ingestion-clientwarnings-processor.log 2>&1 || echo "No ingestion-clientwarnings-processor container" > playwright/test-results/docker-ingestion-clientwarnings-processor.log
-                  docker logs posthog-ingestion-ai-1 > playwright/test-results/docker-ingestion-ai.log 2>&1 || echo "No ingestion-ai container" > playwright/test-results/docker-ingestion-ai.log
-                  docker logs posthog-ingestion-analytics-main-consumer-1 > playwright/test-results/docker-ingestion-analytics-main-consumer.log 2>&1 || echo "No ingestion-analytics-main-consumer container" > playwright/test-results/docker-ingestion-analytics-main-consumer.log
-                  docker logs posthog-ingestion-analytics-historical-consumer-1 > playwright/test-results/docker-ingestion-analytics-historical-consumer.log 2>&1 || echo "No ingestion-analytics-historical-consumer container" > playwright/test-results/docker-ingestion-analytics-historical-consumer.log
-                  docker logs posthog-ingestion-analytics-overflow-consumer-1 > playwright/test-results/docker-ingestion-analytics-overflow-consumer.log 2>&1 || echo "No ingestion-analytics-overflow-consumer container" > playwright/test-results/docker-ingestion-analytics-overflow-consumer.log
-                  docker logs posthog-ingestion-heatmaps-consumer-1 > playwright/test-results/docker-ingestion-heatmaps-consumer.log 2>&1 || echo "No ingestion-heatmaps-consumer container" > playwright/test-results/docker-ingestion-heatmaps-consumer.log
-                  docker logs posthog-ingestion-clientwarnings-consumer-1 > playwright/test-results/docker-ingestion-clientwarnings-consumer.log 2>&1 || echo "No ingestion-clientwarnings-consumer container" > playwright/test-results/docker-ingestion-clientwarnings-consumer.log
-                  docker logs posthog-personhog-router-leader-1 > playwright/test-results/docker-personhog-router-leader.log 2>&1 || echo "No personhog-router-leader container" > playwright/test-results/docker-personhog-router-leader.log
-                  docker logs posthog-personhog-leader-1 > playwright/test-results/docker-personhog-leader.log 2>&1 || echo "No personhog-leader container" > playwright/test-results/docker-personhog-leader.log
-                  docker logs posthog-personhog-writer-1 > playwright/test-results/docker-personhog-writer.log 2>&1 || echo "No personhog-writer container" > playwright/test-results/docker-personhog-writer.log
-                  docker logs posthog-personhog-identity-1 > playwright/test-results/docker-personhog-identity.log 2>&1 || echo "No personhog-identity container" > playwright/test-results/docker-personhog-identity.log
-                  docker logs posthog-personhog-publisher-1 > playwright/test-results/docker-personhog-publisher.log 2>&1 || echo "No personhog-publisher container" > playwright/test-results/docker-personhog-publisher.log
-                  docker logs posthog-personhog-changelog-relay-1 > playwright/test-results/docker-personhog-changelog-relay.log 2>&1 || echo "No personhog-changelog-relay container" > playwright/test-results/docker-personhog-changelog-relay.log
-                  docker logs posthog-ingestion-sessionreplay-1 > playwright/test-results/docker-ingestion-sessionreplay.log 2>&1 || echo "No ingestion-sessionreplay container" > playwright/test-results/docker-ingestion-sessionreplay.log
-                  docker logs posthog-recording-api-1 > playwright/test-results/docker-recording-api.log 2>&1 || echo "No recording-api container" > playwright/test-results/docker-recording-api.log
-                  docker logs posthog-ingestion-error-tracking-1 > playwright/test-results/docker-ingestion-error-tracking.log 2>&1 || echo "No ingestion-error-tracking container" > playwright/test-results/docker-ingestion-error-tracking.log
-                  docker logs posthog-ingestion-logs-1 > playwright/test-results/docker-ingestion-logs.log 2>&1 || echo "No ingestion-logs container" > playwright/test-results/docker-ingestion-logs.log
-                  docker logs posthog-ingestion-traces-1 > playwright/test-results/docker-ingestion-traces.log 2>&1 || echo "No ingestion-traces container" > playwright/test-results/docker-ingestion-traces.log
-                  docker logs posthog-capture-ai-1 > playwright/test-results/docker-capture-ai.log 2>&1 || echo "No capture-ai container" > playwright/test-results/docker-capture-ai.log
-                  docker logs posthog-valkey-cluster-1 > playwright/test-results/docker-valkey-cluster.log 2>&1 || echo "No valkey-cluster log" >> playwright/test-results/docker-valkey-cluster.log
+                  # Every container of the compose project, so the list follows the services the checkout defines.
+                  for container in $(docker ps -a --filter label=com.docker.compose.project=posthog --format '{{.Names}}'); do
+                      service="${container#posthog-}"
+                      docker logs "$container" > "playwright/test-results/docker-${service%-1}.log" 2>&1 || true
+                  done
                   docker inspect --format '{{.Name}} restarts={{.RestartCount}} state={{json .State}}' posthog-valkey-cluster-1 posthog-plugins-1 > playwright/test-results/docker-container-state.log 2>&1 || echo "No valkey-cluster or plugins container" >> playwright/test-results/docker-container-state.log
 
             - name: Archive test artifacts

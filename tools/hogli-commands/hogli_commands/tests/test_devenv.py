@@ -1108,7 +1108,13 @@ class TestPersonhogEnvInjection:
         if with_personhog:
             capabilities["personhog"] = Capability(name="personhog", description="PersonHog", requires=["core_infra"])
             intents["personhog"] = Intent(name="personhog", description="PersonHog", capabilities=["personhog"])
-            capability_units["personhog"] = ["personhog-replica", "personhog-router"]
+            capability_units["personhog"] = [
+                "personhog-replica",
+                "personhog-router",
+                "personhog-router-leader",
+                "personhog-leader",
+                "personhog-identity",
+            ]
 
         intent_map = IntentMap(
             version="1.0",
@@ -1123,14 +1129,22 @@ class TestPersonhogEnvInjection:
 
     @parameterized.expand(
         [
-            (True, ["personhog"], True),
-            (False, ["feature_flags"], False),
+            (True, ["personhog"], [], True, True),
+            (True, ["personhog"], ["personhog-leader"], True, False),
+            (False, ["feature_flags"], [], False, False),
         ]
     )
-    def test_personhog_env_injection(self, with_personhog: bool, intents: list[str], should_inject: bool) -> None:
+    def test_personhog_env_injection(
+        self,
+        with_personhog: bool,
+        intents: list[str],
+        exclude_units: list[str],
+        should_inject: bool,
+        should_inject_leader_write_path: bool,
+    ) -> None:
         intent_map, registry = self._make_fixtures(with_personhog=with_personhog)
         resolver = IntentResolver(intent_map, registry)
-        resolved = resolver.resolve(intents)
+        resolved = resolver.resolve(intents, exclude_units=exclude_units)
         config = MprocsGenerator(registry).generate(resolved)
 
         for proc_name in ["backend", "nodejs"]:
@@ -1143,8 +1157,9 @@ class TestPersonhogEnvInjection:
                 assert "PERSONHOG_ADDR" not in shell, f"PERSONHOG_ADDR should not be in {proc_name} shell"
 
         if "backend" in config.procs:
-            assert ("PERSONHOG_WRITE_PATH='leader'" in config.procs["backend"]["shell"]) == should_inject
-            assert ("PERSONHOG_LIFECYCLE_ADDR='127.0.0.1:50054'" in config.procs["backend"]["shell"]) == should_inject
+            backend_shell = config.procs["backend"]["shell"]
+            assert ("PERSONHOG_WRITE_PATH='leader'" in backend_shell) == should_inject_leader_write_path
+            assert ("PERSONHOG_LIFECYCLE_ADDR='127.0.0.1:50054'" in backend_shell) == should_inject_leader_write_path
         if "nodejs" in config.procs:
             assert "PERSONHOG_WRITE_PATH" not in config.procs["nodejs"]["shell"]
 

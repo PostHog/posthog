@@ -791,11 +791,14 @@ class PostHogPreviewStack:
 
     def _has_combined_ingestion(self) -> bool:
         if self._combined_ingestion is None:
-            count = self.backend.exec(
+            result = self.backend.exec(
                 f"grep -c '^    {self.COMBINED_INGESTION_SERVICE}:' {self.repo_dir}/docker-compose.base.yml",
                 timeout=60,
-            ).stdout.strip()
-            self._combined_ingestion = count.isdigit() and int(count) > 0
+            )
+            count = result.stdout.strip()
+            if not count.isdigit():
+                raise RuntimeError(f"could not read the checkout's docker-compose.base.yml: {result.stderr.strip()}")
+            self._combined_ingestion = int(count) > 0
         return self._combined_ingestion
 
     def _ingestion_service_names(self) -> list[str]:

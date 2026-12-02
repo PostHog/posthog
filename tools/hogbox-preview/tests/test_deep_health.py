@@ -62,7 +62,7 @@ class _RecordingBackend:
     the command so we can drive the probe down a pass or a fail path without a
     real box."""
 
-    def __init__(self, *, probe_result: ExecResult | None = None, combined_ingestion: bool = False):
+    def __init__(self, *, probe_result: ExecResult | None = None, combined_ingestion: bool | None = False):
         self._combined_ingestion = combined_ingestion
         self.web_port = 8000
         self.web_url = "https://pen-test.boxes.example.dev"
@@ -81,6 +81,8 @@ class _RecordingBackend:
     def exec(self, command, *, timeout: int = 120) -> ExecResult:
         self.execs.append(command)
         if "grep -c" in command and "ingestion-general" in command:
+            if self._combined_ingestion is None:
+                return ExecResult(2, "", "grep: docker-compose.base.yml: No such file or directory")
             return ExecResult(0 if self._combined_ingestion else 1, "1\n" if self._combined_ingestion else "0\n", "")
         # The authed probe script is the one that logs in + hits /api endpoints.
         if "DEEP_HEALTH_OK" in command:
@@ -131,6 +133,11 @@ class OverridePersonhogParityTest(unittest.TestCase):
         for service in INGESTION_AND_LEADER_STACK:
             with self.subTest(service=service):
                 self.assertIn(service, started)
+
+    def test_checkout_whose_compose_file_cannot_be_read_fails(self):
+        stack = PostHogPreviewStack(_RecordingBackend(combined_ingestion=None))
+        with self.assertRaisesRegex(RuntimeError, "No such file or directory"):
+            stack.write_override()
 
     def test_checkout_with_combined_ingestion_keeps_it(self):
         backend = _RecordingBackend(combined_ingestion=True)
