@@ -1428,6 +1428,16 @@ class TestSelectionThrottleAPI(NonAtomicAPIBaseTest):
             "growth",
         ),
         (
+            "every_candidate_taken",
+            {
+                "projects/7/spaces/growth.md",
+                "projects/7/spaces/growth-abcd1234.md",
+                "projects/7/spaces/abcd1234-0000-0000-0000-000000000000.md",
+            },
+            "projects/7/spaces/abcd1234-0000-0000-0000-000000000000-2.md",
+            "growth",
+        ),
+        (
             "instruction_name_with_taken_fallback",
             {"projects/7/spaces/claude-abcd1234.md"},
             "projects/7/spaces/abcd1234-0000-0000-0000-000000000000.md",
