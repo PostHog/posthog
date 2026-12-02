@@ -1,5 +1,7 @@
 import socket
+import threading
 import contextlib
+from collections.abc import Iterator
 
 import pytest
 from unittest import mock
@@ -17,17 +19,17 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.err
     "message",
     [
         "HTTPSConnectionPool(host='api.example.com', port=443): Max retries exceeded with url: /v1/things "
-        "(Caused by ProxyError('Cannot connect to proxy.', OSError('Tunnel connection failed: 429 Too Many Requests')))",
-        "ProxyError('Cannot connect to proxy.', OSError('Tunnel connection failed: 502 Bad gateway'))",
+        "(Caused by ProxyError('Unable to connect to proxy', OSError('Tunnel connection failed: 429 Too Many Requests')))",
+        "ProxyError('Unable to connect to proxy', OSError('Tunnel connection failed: 502 Bad gateway'))",
         "Tunnel connection failed: 503 Service Unavailable",
         "Tunnel connection failed: 504 Gateway Timeout",
         "Error HTTPSConnectionPool(host='play.clickhouse.com', port=8443): Max retries exceeded with url: /? "
-        "(Caused by ProxyError('Cannot connect to proxy.', TimeoutError('timed out')))",
+        "(Caused by ProxyError('Unable to connect to proxy', ConnectTimeoutError(None, 'Connection to 10.0.0.1 timed out. (connect timeout=10)')))",
         "HTTPSConnectionPool(host='login.example.com', port=443): Max retries exceeded with url: /oauth2/token "
-        "(Caused by ProxyError('Cannot connect to proxy.', NewConnectionError('<urllib3.connection.HTTPSConnection "
+        "(Caused by ProxyError('Unable to connect to proxy', NewConnectionError('<urllib3.connection.HTTPSConnection "
         "object at 0x7f>: Failed to establish a new connection: [Errno 111] Connection refused')))",
         "Error HTTPSConnectionPool(host='h', port=8443): Max retries exceeded with url: /? "
-        "(Caused by ProxyError('Cannot connect to proxy.', RemoteDisconnected('Remote end closed "
+        "(Caused by ProxyError('Unable to connect to proxy', RemoteDisconnected('Remote end closed "
         "connection without response'))) executing HTTP request attempt 2",
     ],
     ids=[
@@ -44,29 +46,51 @@ def test_matches_transient_egress_proxy_failures(message: str) -> None:
     assert is_transient_egress_proxy_error(message)
 
 
-def _closed_local_port() -> int:
-    with socket.socket() as listener:
-        listener.bind(("127.0.0.1", 0))
-        return listener.getsockname()[1]
+@contextlib.contextmanager
+def _local_proxy(behavior: str) -> Iterator[int]:
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    port = listener.getsockname()[1]
+    if behavior == "refused":
+        listener.close()
+        yield port
+        return
+    listener.listen()
+    accepted: list[socket.socket] = []
+
+    def serve() -> None:
+        with contextlib.suppress(OSError):
+            connection, _ = listener.accept()
+            accepted.append(connection)
+            connection.recv(1024)
+            if behavior == "hangs_up":
+                connection.close()
+
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+    try:
+        yield port
+    finally:
+        listener.close()
+        for connection in accepted:
+            connection.close()
+        thread.join()
 
 
-@pytest.mark.parametrize(
-    "connect_error",
-    [None, ConnectTimeoutError(None, "Connection to 127.0.0.1 timed out. (connect timeout=1)")],
-    ids=["refused", "connect_timeout"],
-)
-def test_matches_proxy_failures_in_the_wording_urllib3_builds(connect_error: Exception | None) -> None:
+@pytest.mark.parametrize("behavior", ["refused", "connect_timeout", "hangs_up", "never_answers"])
+def test_matches_proxy_failures_in_the_wording_urllib3_builds(behavior: str) -> None:
     session = requests.Session()
     session.trust_env = False
-    proxies = {"https": f"http://127.0.0.1:{_closed_local_port()}"}
+    timeout = ConnectTimeoutError(None, "Connection to 127.0.0.1 timed out. (connect timeout=1)")
 
     with (
-        mock.patch.object(HTTPConnection, "_new_conn", side_effect=connect_error)
-        if connect_error
-        else contextlib.nullcontext()
+        _local_proxy("refused" if behavior == "connect_timeout" else behavior) as port,
+        mock.patch.object(HTTPConnection, "_new_conn", side_effect=timeout)
+        if behavior == "connect_timeout"
+        else contextlib.nullcontext(),
     ):
         with pytest.raises(requests.exceptions.ProxyError) as raised:
-            session.get("https://api.example.com/v1/things", proxies=proxies, timeout=1)
+            session.get("https://api.example.com/v1/things", proxies={"https": f"http://127.0.0.1:{port}"}, timeout=0.5)
 
     assert is_transient_egress_proxy_error(str(raised.value))
 
@@ -74,7 +98,7 @@ def test_matches_proxy_failures_in_the_wording_urllib3_builds(connect_error: Exc
 @pytest.mark.parametrize(
     "message",
     [
-        "ProxyError('Cannot connect to proxy.', OSError('Tunnel connection failed: 407 Proxy Authentication Required'))",
+        "ProxyError('Unable to connect to proxy', OSError('Tunnel connection failed: 407 Proxy Authentication Required'))",
         "Tunnel connection failed: 403 Forbidden",
         "429 Client Error: Too Many Requests for url: https://api.example.com/v1/things",
         "502 Server Error: Bad Gateway for url: https://api.example.com/v1/things",

@@ -638,7 +638,7 @@ def test_query_token_refresh_transport_error_bubbles_after_max_retries(monkeypat
     monkeypatch.setattr(gsc, "_throttle", lambda _site: None)
 
     session = mock.MagicMock()
-    session.post.side_effect = TransportError("Cannot connect to proxy.")
+    session.post.side_effect = TransportError("Unable to connect to proxy")
 
     # A persistent token-refresh transport failure exhausts the inline budget and surfaces the
     # real TransportError (retryable at the activity level).

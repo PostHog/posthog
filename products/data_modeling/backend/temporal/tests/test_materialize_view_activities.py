@@ -1092,7 +1092,7 @@ class TestNodeSuspension:
             'encoding="UTF-8"?><Error><Code>SlowDown</Code><Message>Please reduce your request rate.</Message>'
             "</Error>",
             "failed to execute: HTTPSConnectionPool(host='trino.example.com', port=443): Max retries exceeded with "
-            "url: /v1/statement (Caused by ProxyError('Cannot connect to proxy.', OSError('Tunnel connection "
+            "url: /v1/statement (Caused by ProxyError('Unable to connect to proxy', OSError('Tunnel connection "
             "failed: 407 Request rejected by proxy')))",
             "failed to execute: HTTPSConnectionPool(host='trino.example.com', port=443): Max retries exceeded with "
             "url: /v1/statement (Caused by NewConnectionError('Failed to establish a new connection: "

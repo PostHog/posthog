@@ -926,13 +926,16 @@ class TestHasDuplicatePrimaryKeys:
         [
             (
                 "remote_disconnected",
-                "Caused by ProxyError('Cannot connect to proxy.', "
+                "Caused by ProxyError('Unable to connect to proxy', "
                 "RemoteDisconnected('Remote end closed connection without response'))",
             ),
-            ("timeout", "Caused by ProxyError('Cannot connect to proxy.', TimeoutError('timed out'))"),
+            (
+                "timeout",
+                "Caused by ProxyError('Unable to connect to proxy', ConnectTimeoutError(None, 'Connection to 10.0.0.1 timed out. (connect timeout=10)'))",
+            ),
             (
                 "new_connection_error",
-                "Caused by ProxyError('Cannot connect to proxy.', NewConnectionError('could not connect'))",
+                "Caused by ProxyError('Unable to connect to proxy', NewConnectionError('could not connect'))",
             ),
         ]
     )

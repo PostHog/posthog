@@ -154,7 +154,7 @@ class TestValidateCredentials:
     @pytest.mark.parametrize(
         "exception",
         [
-            ProxyError("Cannot connect to proxy.", OSError("Tunnel connection failed: 502 Bad gateway")),
+            ProxyError("Unable to connect to proxy", OSError("Tunnel connection failed: 502 Bad gateway")),
             RequestException("connection reset"),
             Timeout("read timed out"),
             ConnectionError(OSError("Connection reset by peer")),
