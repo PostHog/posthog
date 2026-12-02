@@ -26,6 +26,7 @@ import { DEFAULT_PULL_REQUEST_LABEL, GITHUB_LABEL_NAME_MAX_LENGTH, SignalReportP
 import { AUTONOMY_PRIORITY_OPTIONS } from '../../utils/autonomyPriorityOptions'
 import { AutonomySettingGroup } from './AutonomySettingGroup'
 import { AutonomySettingRow } from './AutonomySettingRow'
+import { InactiveReportsRow } from './InactiveReportsRow'
 
 const MY_THRESHOLD_DEFAULT_VALUE = '__default__'
 const MY_THRESHOLD_SEGMENTS = [{ value: MY_THRESHOLD_DEFAULT_VALUE, label: 'Default' }, ...AUTONOMY_PRIORITY_OPTIONS]
@@ -650,34 +651,6 @@ function DailyReportLimitRow(): JSX.Element {
                         Save
                     </LemonButton>
                 </>
-            }
-        />
-    )
-}
-
-/** The one inactivity window the API accepts. 0 turns the setting off. */
-const INACTIVE_REPORT_CLOSE_DAYS = 14
-
-function InactiveReportsRow(): JSX.Element {
-    const { autoCloseInactiveReports, teamConfigUpdating } = useValues(signalTeamConfigLogic)
-    const { patchTeamConfig } = useActions(signalTeamConfigLogic)
-
-    return (
-        <AutonomySettingRow
-            title="Close inactive reports"
-            description={`Dismiss reports that had no activity for ${INACTIVE_REPORT_CLOSE_DAYS} days and close their open PRs, unless a person claimed the work. A new signal, an agent update, a view, or PR activity keeps a report open. You can restore a dismissed report.`}
-            control={
-                <LemonSwitch
-                    checked={autoCloseInactiveReports}
-                    loading={teamConfigUpdating}
-                    onChange={(enabled) =>
-                        patchTeamConfig({
-                            auto_close_inactive_reports_after_days: enabled ? INACTIVE_REPORT_CLOSE_DAYS : 0,
-                        })
-                    }
-                    aria-label={`Close reports that had no activity for ${INACTIVE_REPORT_CLOSE_DAYS} days`}
-                    data-attr="signals-auto-close-inactive-reports"
-                />
             }
         />
     )
