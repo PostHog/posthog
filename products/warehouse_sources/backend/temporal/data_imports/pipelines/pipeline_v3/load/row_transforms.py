@@ -109,7 +109,7 @@ def apply_partitioning(
     )
 
 
-class Partition:
+class Partition(RowTransform):
     """Add the partition key column when the table is partitioned by it, or when there is no table yet."""
 
     step: BatchStep = "partition"
@@ -122,7 +122,7 @@ class Partition:
         return apply_partitioning(inputs.signal, table, inputs.existing_table)
 
 
-class CdcRows:
+class CdcRows(RowTransform):
     """Fill CDC rows from the table's current state, then keep one row for each key.
 
     Enrichment comes first: resolution keeps one row per key, so it can drop the delete rows that
@@ -155,7 +155,7 @@ class CdcRows:
         return TransformResult(table=table)
 
 
-class SchemaEvolve:
+class SchemaEvolve(RowTransform):
     """Fit the batch's columns and types to the table's schema.
 
     Raises `SchemaColumnTypeChangedException` when a column's type cannot change to the table's type.
