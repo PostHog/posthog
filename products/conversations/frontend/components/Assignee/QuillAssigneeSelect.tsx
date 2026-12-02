@@ -21,35 +21,12 @@ import {
 } from '@posthog/quill'
 
 import { QuillPersonAvatar } from 'lib/components/QuillPersonAvatar/QuillPersonAvatar'
-import { fullName } from 'lib/utils/strings'
 import { urls } from 'scenes/urls'
 
-import type { OrganizationMemberType, RoleType } from '~/types'
-
 import { QuillTicketAssignee } from '../QuillTicketAssignee/QuillTicketAssignee'
+import { type AssigneeOption, memberAssigneeOption, roleAssigneeOption } from './assigneeOptions'
 import { assigneeSelectLogic } from './assigneeSelectLogic'
-import type { TicketAssignee } from './types'
-
-interface AssigneeOption {
-    value: string
-    assignee: NonNullable<TicketAssignee>
-    name: string
-    email?: string
-}
-
-function optionValue(assignee: NonNullable<TicketAssignee>): string {
-    return `${assignee.type}:${assignee.id}`
-}
-
-function memberOption(member: OrganizationMemberType): AssigneeOption {
-    const assignee = { type: 'user' as const, id: member.user.id }
-    return { value: optionValue(assignee), assignee, name: fullName(member.user), email: member.user.email }
-}
-
-function roleOption(role: RoleType): AssigneeOption {
-    const assignee = { type: 'role' as const, id: role.id }
-    return { value: optionValue(assignee), assignee, name: role.name }
-}
+import { type TicketAssignee, encodeAssigneeEntry } from './types'
 
 function AssigneeOptionItem({ option, suffix }: { option: AssigneeOption; suffix?: string }): JSX.Element {
     return (
@@ -74,9 +51,9 @@ export function QuillAssigneeSelect({
         useValues(assigneeSelectLogic)
     const { ensureAssigneeTypesLoaded } = useActions(assigneeSelectLogic)
 
-    const you = currentUserMember ? memberOption(currentUserMember) : null
-    const roleOptions = roles.map(roleOption)
-    const peopleOptions = otherFilteredMembers.map(memberOption)
+    const you = currentUserMember ? memberAssigneeOption(currentUserMember) : null
+    const roleOptions = roles.map(roleAssigneeOption)
+    const peopleOptions = otherFilteredMembers.map(memberAssigneeOption)
     const byValue = new Map(
         [you, ...roleOptions, ...peopleOptions].flatMap((option) => (option ? [[option.value, option.assignee]] : []))
     )
@@ -115,7 +92,7 @@ export function QuillAssigneeSelect({
                             </DropdownMenuItem>
                         ) : null}
                         <DropdownMenuRadioGroup
-                            value={assignee ? optionValue(assignee) : ''}
+                            value={assignee ? encodeAssigneeEntry(assignee) : ''}
                             onValueChange={(value: string) => onChange(byValue.get(value) ?? null)}
                         >
                             {you ? <AssigneeOptionItem option={you} suffix="(you)" /> : null}

@@ -322,6 +322,21 @@ interface TicketColumnContext {
 }
 
 /** The columns a user can actually choose between, given the current context. */
+export interface TicketColumnsMenuProps {
+    aiEnabled: boolean
+    embedded?: boolean
+}
+
+/** What the columns menu lists: the columns this list can offer, and how many of them show. */
+export function ticketColumnsMenuState(
+    visibleColumns: TicketColumnKey[],
+    context: TicketColumnContext
+): { offerable: TicketColumnKey[]; shownCount: number; allShown: boolean } {
+    const offerable = offerableTicketColumns(context)
+    const shownCount = offerable.filter((key) => visibleColumns.includes(key) || isTicketColumnMandatory(key)).length
+    return { offerable, shownCount, allShown: shownCount === offerable.length }
+}
+
 export function offerableTicketColumns({ aiEnabled, embedded }: TicketColumnContext): TicketColumnKey[] {
     return TICKET_COLUMN_ORDER.filter((key) => {
         const definition = TICKET_COLUMNS[key]

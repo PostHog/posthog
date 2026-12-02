@@ -18,7 +18,7 @@ function useLastMessageByline(ticket: Ticket): string | null {
     })
 }
 
-/** The latest message of a ticket row, held to two lines so every row is the same height. */
+/** The latest message of a ticket row, on one line so every row is the same height. */
 export function QuillTicketLastMessage({ ticket }: { ticket: Ticket }): JSX.Element {
     const byline = useLastMessageByline(ticket)
     const unread = ticket.unread_team_count > 0
@@ -32,14 +32,13 @@ export function QuillTicketLastMessage({ ticket }: { ticket: Ticket }): JSX.Elem
     }
 
     return (
-        // h-10 holds two lines of text-sm, so a one-line message takes the same height as a long one.
-        <div className="flex h-10 min-w-0 items-start gap-2">
+        <div className="flex min-w-0 items-center gap-2">
             <Text
-                size="sm"
+                size="xs"
                 variant={unread ? 'default' : 'muted'}
                 weight={unread ? 'medium' : 'normal'}
                 render={<p />}
-                className="m-0 line-clamp-2 min-w-0 flex-1 whitespace-normal break-words leading-5"
+                className="m-0 min-w-0 flex-1 truncate"
             >
                 {byline && (
                     <span className={cn('font-medium text-foreground', byline === 'You' && 'text-success-foreground')}>
@@ -49,7 +48,7 @@ export function QuillTicketLastMessage({ ticket }: { ticket: Ticket }): JSX.Elem
                 {stripMarkdown(ticket.last_message_text)}
             </Text>
             {unread && (
-                <Badge variant="info" aria-label={`${ticket.unread_team_count} unread`} className="mt-0.5 shrink-0">
+                <Badge variant="info" aria-label={`${ticket.unread_team_count} unread`} className="shrink-0">
                     {ticket.unread_team_count}
                 </Badge>
             )}

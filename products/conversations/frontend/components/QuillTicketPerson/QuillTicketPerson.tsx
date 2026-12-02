@@ -16,7 +16,7 @@ export function QuillTicketPerson({ ticket }: { ticket: Ticket }): JSX.Element {
     return (
         <div className="flex min-w-0 items-center gap-2">
             <QuillPersonAvatar name={name} email={email} size="xs" />
-            <Text size="sm" render={<span />} className="ph-no-capture truncate">
+            <Text size="xs" render={<span />} className="ph-no-capture truncate">
                 {name}
             </Text>
             {ticket.identity_verified === false && (

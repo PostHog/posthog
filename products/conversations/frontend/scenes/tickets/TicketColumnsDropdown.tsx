@@ -4,21 +4,19 @@ import { LemonButton, LemonCheckbox, LemonDivider, LemonDropdown } from '@postho
 
 import { IconTuning } from 'lib/lemon-ui/icons'
 
-import { isTicketColumnMandatory, offerableTicketColumns, ticketColumnLabel } from './ticketColumns'
+import {
+    type TicketColumnsMenuProps,
+    isTicketColumnMandatory,
+    ticketColumnLabel,
+    ticketColumnsMenuState,
+} from './ticketColumns'
 import { ticketColumnsLogic } from './ticketColumnsLogic'
 
-interface TicketColumnsDropdownProps {
-    aiEnabled: boolean
-    embedded?: boolean
-}
-
-export function TicketColumnsDropdown({ aiEnabled, embedded = false }: TicketColumnsDropdownProps): JSX.Element {
+export function TicketColumnsDropdown({ aiEnabled, embedded = false }: TicketColumnsMenuProps): JSX.Element {
     const { visibleColumns } = useValues(ticketColumnsLogic)
     const { toggleColumn, setVisibleColumns } = useActions(ticketColumnsLogic)
 
-    const offerable = offerableTicketColumns({ aiEnabled, embedded })
-    const shownCount = offerable.filter((key) => visibleColumns.includes(key) || isTicketColumnMandatory(key)).length
-    const allShown = shownCount === offerable.length
+    const { offerable, shownCount, allShown } = ticketColumnsMenuState(visibleColumns, { aiEnabled, embedded })
 
     return (
         <LemonDropdown

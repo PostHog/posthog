@@ -28,7 +28,7 @@ export function QuillTicketAssignee({ assignee }: { assignee: TicketAssignee | u
                 email={resolved.type === 'user' ? resolved.user.email : undefined}
                 size="xs"
             />
-            <Text size="sm" render={<span />} className="truncate">
+            <Text size="xs" render={<span />} className="truncate">
                 {name}
             </Text>
         </div>

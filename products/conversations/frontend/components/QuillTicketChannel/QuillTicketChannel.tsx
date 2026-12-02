@@ -29,7 +29,7 @@ export function QuillTicketChannel({ ticket }: { ticket: Ticket }): JSX.Element 
     }
 
     return (
-        <Text size="sm" variant="muted" render={<span />} className="flex min-w-0 items-center gap-1.5" title={label}>
+        <Text size="xs" variant="muted" render={<span />} className="flex min-w-0 items-center gap-1.5" title={label}>
             <span className="flex shrink-0">{channelIcon[ticket.channel_source]}</span>
             <span className="truncate">{label}</span>
         </Text>

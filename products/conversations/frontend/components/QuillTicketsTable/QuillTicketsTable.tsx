@@ -37,6 +37,7 @@ export function QuillTicketsTable(): JSX.Element {
     const {
         tickets,
         ticketsLoading,
+        ticketsLoaded,
         currentPage,
         totalCount,
         sorting,
@@ -74,7 +75,7 @@ export function QuillTicketsTable(): JSX.Element {
                 : sorting && { columnKey: sorting.columnKey, order: sorting.order === -1 ? 1 : -1 }
         )
 
-    if (ticketsLoading && tickets.length === 0) {
+    if (ticketsLoading && !ticketsLoaded) {
         return (
             <Card size="sm" flush>
                 <QuillTableSkeleton label="Loading tickets" />
