@@ -728,3 +728,207 @@ class TestEvents(ClickhouseTestMixin, APIBaseTest):
                 ast.Field(chain=["x"], type=ast.FieldType(name="x", table_type=prev_type))
             )
             assert check_expr_mock.call_count < 200
+
+    def test_array_join_shadows_outer_enum_cte_without_wrapping(self) -> None:
+        _create_event(
+            event="$autocapture",
+            team=self.team,
+            distinct_id="d1",
+            timestamp="2026-01-01T00:00:00Z",
+            elements_chain='button.btn:text="Submit"',
+        )
+
+        context = HogQLContext(
+            team_id=self.team.pk,
+            database=Database.create_for(team=self.team),
+            enable_select_queries=True,
+        )
+        same_level_sql, _ = prepare_and_print_ast(
+            parse_select(
+                """
+                WITH (SELECT arrayDistinct(elements_chain_elements) FROM events LIMIT 1) AS x
+                SELECT x[1]
+                FROM events
+                ARRAY JOIN [[1, 2]] AS x
+                """
+            ),
+            context=context,
+            dialect="clickhouse",
+        )
+        assert "arrayMap(enum_item -> toString(enum_item)," not in same_level_sql
+
+        response = execute_hogql_query(
+            """
+            WITH (SELECT arrayDistinct(elements_chain_elements) FROM events LIMIT 1) AS x
+            SELECT tag
+            FROM (
+                SELECT x[1] AS tag
+                FROM events
+                ARRAY JOIN [[1, 2]] AS x
+            )
+            """,
+            team=self.team,
+        )
+        assert response.clickhouse is not None
+        assert "arrayMap(enum_item -> toString(enum_item)," not in response.clickhouse
+        self.assertEqual(response.results, [(1,)])
+
+    def test_predicate_pushdown_stale_alias_shadows_outer_cte(self) -> None:
+        _create_event(event="$pageview", team=self.team, distinct_id="d1", timestamp="2026-01-01T00:01:00Z")
+
+        wrapped_response = execute_hogql_query(
+            """
+            WITH ['plain'] AS e
+            SELECT tag
+            FROM (
+                SELECT elements_chain_elements AS e, e[1] AS tag
+                FROM events
+                LEFT JOIN (SELECT 'a' AS k) AS j ON events.event = j.k
+                WHERE events.event = '$pageview'
+                LIMIT 10
+            )
+            """,
+            team=self.team,
+        )
+        assert wrapped_response.clickhouse is not None
+        assert "arrayMap(enum_item -> toString(enum_item)," in wrapped_response.clickhouse
+        self.assertEqual(wrapped_response.results, [("",)])
+
+        unwrapped_response = execute_hogql_query(
+            """
+            WITH (SELECT elements_chain_elements FROM events LIMIT 1) AS e
+            SELECT tag
+            FROM (
+                SELECT elements_chain_texts AS e, e[1] AS tag
+                FROM events
+                LEFT JOIN (SELECT 'a' AS k) AS j ON events.event = j.k
+                WHERE events.event = '$pageview'
+                LIMIT 10
+            )
+            """,
+            team=self.team,
+        )
+        assert unwrapped_response.clickhouse is not None
+        assert "arrayMap(enum_item -> toString(enum_item)," not in unwrapped_response.clickhouse
+        self.assertEqual(unwrapped_response.results, [("",)])
+
+    def test_select_set_query_limit_and_offset_use_post_initial_ctes(self) -> None:
+        context = HogQLContext(
+            team_id=self.team.pk,
+            database=Database.create_for(team=self.team),
+            enable_select_queries=True,
+        )
+
+        root_limit_sql, _ = prepare_and_print_ast(
+            parse_select(
+                """
+                WITH (SELECT arrayDistinct(elements_chain_elements) FROM events LIMIT 1) AS x
+                (SELECT 1 UNION ALL SELECT 2)
+                LIMIT if(x[1] = 'button', 1, 2)
+                OFFSET if(x[1] = 'button', 1, 0)
+                """
+            ),
+            context=context,
+            dialect="clickhouse",
+        )
+        assert root_limit_sql.count("arrayMap(enum_item -> toString(enum_item),") == 2
+
+        shadowed_to_enum_sql, _ = prepare_and_print_ast(
+            parse_select(
+                """
+                WITH ['plain'] AS x
+                SELECT n
+                FROM (
+                    WITH (SELECT arrayDistinct(elements_chain_elements) FROM events LIMIT 1) AS x
+                    (SELECT 1 AS n UNION ALL SELECT 2 AS n)
+                    LIMIT if(x[1] = 'button', 1, 2)
+                    OFFSET if(x[1] = 'button', 1, 0)
+                )
+                """
+            ),
+            context=context,
+            dialect="clickhouse",
+        )
+        assert shadowed_to_enum_sql.count("arrayMap(enum_item -> toString(enum_item),") == 2
+
+        shadowed_to_plain_sql, _ = prepare_and_print_ast(
+            parse_select(
+                """
+                WITH (SELECT elements_chain_elements FROM events LIMIT 1) AS x
+                SELECT n
+                FROM (
+                    WITH ['plain'] AS x
+                    (SELECT 1 AS n UNION ALL SELECT 2 AS n)
+                    LIMIT if(x[1] = 'button', 1, 2)
+                    OFFSET if(x[1] = 'button', 1, 0)
+                )
+                """
+            ),
+            context=context,
+            dialect="clickhouse",
+        )
+        assert "arrayMap(enum_item -> toString(enum_item)," not in shadowed_to_plain_sql
+
+        left_union_isolated_sql, _ = prepare_and_print_ast(
+            parse_select(
+                """
+                WITH ['plain'] AS x
+                SELECT n
+                FROM (
+                    (
+                        WITH (SELECT elements_chain_elements FROM events LIMIT 1) AS x
+                        SELECT 1 AS n
+                        UNION ALL
+                        SELECT 2 AS n
+                    )
+                    UNION ALL
+                    SELECT 3 AS n
+                    LIMIT if(x[1] = 'button', 1, 2)
+                )
+                """
+            ),
+            context=context,
+            dialect="clickhouse",
+        )
+        assert "arrayMap(enum_item -> toString(enum_item)," not in left_union_isolated_sql
+
+    def test_intra_scc_diamond_dag_stays_linear(self) -> None:
+        context = HogQLContext(
+            team_id=self.team.pk,
+            database=Database.create_for(team=self.team),
+            enable_select_queries=True,
+        )
+
+        depth = 16
+        node_types = [ast.SelectQueryType() for _ in range(depth)]
+        nodes: list[ast.SelectQuery] = []
+        for idx in range(depth):
+            next_type = node_types[(idx + 1) % depth]
+            node_types[idx].columns["x"] = ast.FieldType(name="x", table_type=next_type)
+            if idx < depth - 1:
+                expr: ast.Expr = ast.Call(
+                    name="arrayConcat",
+                    args=[
+                        ast.Field(chain=["x"], type=ast.FieldType(name="x", table_type=next_type)),
+                        ast.Field(chain=["x"], type=ast.FieldType(name="x", table_type=next_type)),
+                    ],
+                )
+            else:
+                expr = ast.Call(
+                    name="arrayIntersect",
+                    args=[
+                        ast.Field(chain=["x"], type=ast.FieldType(name="x", table_type=next_type)),
+                        ast.Constant(value=["plain"]),
+                    ],
+                )
+            nodes.append(ast.SelectQuery(type=node_types[idx], select=[ast.Alias(alias="x", expr=expr)]))
+
+        tracker = EnumArrayTracker(context=context)
+        for node in nodes:
+            tracker.register_query_node(node)
+
+        with patch.object(tracker, "_check_expr", wraps=tracker._check_expr) as check_expr_mock:
+            assert not tracker.is_enum_array_expr(
+                ast.Field(chain=["x"], type=ast.FieldType(name="x", table_type=node_types[0]))
+            )
+            assert check_expr_mock.call_count < 150
