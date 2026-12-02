@@ -5423,6 +5423,10 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
             ("enable_uppercase_true_resending_filters", "enable_uppercase_true_resending_filters", True, 400),
             ("change_bucketing", "change_bucketing", True, 400),
             ("change_bucketing_resending_filters", "change_bucketing_resending_filters", True, 400),
+            ("change_key", "change_key", True, 400),
+            ("change_key_resending_filters", "change_key_resending_filters", True, 400),
+            ("toggle_continuity", "toggle_continuity", True, 400),
+            ("toggle_continuity_resending_filters", "toggle_continuity_resending_filters", True, 400),
             ("edit_payloads", "edit_payloads", True, 200),
             ("disable_resending_filters", "disable_resending_filters", True, 200),
             ("viewable_edit_other_group", "edit_other_group", False, 200),
@@ -5507,10 +5511,16 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
             response = self.client.patch(flag_url, {"active": True}, format="json")
         elif save == "change_bucketing":
             response = self.client.patch(flag_url, {"bucketing_identifier": "device_id"}, format="json")
+        elif save == "change_key":
+            response = self.client.patch(flag_url, {"key": "renamed-cohort-flag"}, format="json")
+        elif save == "toggle_continuity":
+            response = self.client.patch(flag_url, {"ensure_experience_continuity": True}, format="json")
         elif save in (
             "enable_resending_filters",
             "enable_uppercase_true_resending_filters",
             "change_bucketing_resending_filters",
+            "change_key_resending_filters",
+            "toggle_continuity_resending_filters",
             "edit_payloads",
             "disable_resending_filters",
         ):
@@ -5522,6 +5532,10 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
                 data["active"] = "TRUE"
             elif save == "change_bucketing_resending_filters":
                 data["bucketing_identifier"] = "device_id"
+            elif save == "change_key_resending_filters":
+                data["key"] = "renamed-cohort-flag"
+            elif save == "toggle_continuity_resending_filters":
+                data["ensure_experience_continuity"] = True
             elif save == "edit_payloads":
                 filters["payloads"] = {"true": '{"a": 1}'}
             else:

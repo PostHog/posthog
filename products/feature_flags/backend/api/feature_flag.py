@@ -1370,7 +1370,8 @@ def _condition_group_key(group: Any, flag_aggregation: Any) -> str:
     return json.dumps(group, sort_keys=True, default=str)
 
 
-_BUCKETING_FIELDS = ("bucketing_identifier", "ensure_experience_continuity")
+# The evaluator hashes the flag key into every rollout and variant bucket. A new key moves people between buckets.
+_BUCKETING_FIELDS = ("key", "bucketing_identifier", "ensure_experience_continuity")
 
 _NON_MATCHING_FILTER_KEYS = frozenset({"groups", "payloads"})
 
