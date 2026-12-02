@@ -200,8 +200,8 @@ describe('workflowLogic first-run email sender', () => {
         logic.actions.saveWorkflow(logic.values.workflow)
         await expectLogic(logic).toFinishAllListeners()
 
-        const emailSteps = (created[0]?.actions ?? []).filter(
-            (action) => !['trigger', 'delay', 'exit'].includes(action.type)
+        const emailSteps = (created[0]?.actions ?? []).filter((action) =>
+            ['function_email', 'email_sandbox'].includes(action.type)
         )
         expect(emailSteps.map((action) => [action.type, (action.config as any).inputs.email.templating])).toEqual([
             ['email_sandbox', 'liquid'],
