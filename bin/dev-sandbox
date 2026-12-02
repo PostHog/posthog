@@ -82,26 +82,85 @@ unrenderable_path() { # $1 = path
     return 1
 }
 
-# The base profile allows the git config files by literal path, but Seatbelt
-# matches physical paths — when one is a symlink (dotfile managers), the read of
-# its target is still denied and cargo/libgit2 fails hard ("failed to stat
-# ~/.gitconfig"). Resolve symlinked configs here and allow (read) + deny (write,
-# hooksPath/credential-helper escape) their targets in the rendered profile.
-gitcfg_targets=()
-for _cfg in "$HOME/.gitconfig" "$HOME/.gitconfig.local" "$HOME/.config/git/config"; do
-    [[ -L "$_cfg" ]] || continue
-    _resolved="$(/usr/bin/readlink -f "$_cfg" 2>/dev/null || true)"
-    [[ -n "$_resolved" && "$_resolved" != "$_cfg" ]] && gitcfg_targets+=("$_resolved")
-done
+# Global git config files: the three the base profile names, and every file they
+# pull in by [include] / [includeIf]. Sandboxed git fails on one it cannot read, and
+# git outside the sandbox runs what they set (core.fsmonitor, core.hooksPath), so
+# sandboxed code must not change them. Seatbelt matches physical paths, so a literal
+# on the file is not enough: replacing any directory or symlink on the way to it
+# with a symlink moves the file out from under the literal. walk_path records every
+# entry the kernel passes on the way, and the render write-denies all of them. A
+# missing entry is recorded too, because a literal deny also blocks its creation.
+gitcfg_targets=() # read-allowed: each config file and the symlinks on the way to it
+gitcfg_chain=()   # write-denied: every entry on the way to each config file
+_gitcfg_seen=$'\x1f' _gitcfg_read_seen=$'\x1f'
 
-# Files pulled in by [include] / [includeIf] get the same treatment: git fails on an
-# unreadable include. Conditions are ignored; depth stops at git's limit of 10. Git
-# only runs on a file that mentions an include, so it never triggers the CLT prompt.
+# Resolves $1 one entry at a time, as the kernel does, into _walk_nodes. Sets
+# _walk_final to the physical path when the whole path exists. Returns 1 when an
+# entry is missing or not a directory, 2 on a symlink loop (the kernel stops at 32).
+walk_path() { # $1 = absolute path
+    local rest="$1" cur="" comp node target hops=0
+    _walk_nodes=() _walk_symlinks=() _walk_final=""
+    while [[ -n "$rest" ]]; do
+        comp="${rest%%/*}"
+        if [[ "$rest" == */* ]]; then rest="${rest#*/}"; else rest=""; fi
+        case "$comp" in
+            "" | .) continue ;;
+            ..) cur="${cur%/*}" && continue ;; # cur holds no symlinks, so this is the physical parent
+        esac
+        node="$cur/$comp"
+        _walk_nodes+=("$node")
+        if [[ -L "$node" ]]; then
+            _walk_symlinks+=("$node")
+            hops=$((hops + 1))
+            [[ $hops -le 32 ]] || return 2
+            target="$(/usr/bin/readlink "$node")" || return 2
+            [[ "$target" == /* ]] || target="$cur/$target"
+            rest="$target${rest:+/$rest}"
+            cur=""
+            continue
+        fi
+        [[ -e "$node" ]] || return 1
+        [[ -z "$rest" || -d "$node" ]] || return 1
+        cur="$node"
+    done
+    _walk_final="$cur"
+}
+
+# Records the write-denies for $1 and returns 0 when git can read it here: it
+# exists and every entry on the way renders. Only then is it read-allowed and its
+# own includes followed, so the read-allows never come from a file left unprotected.
+protect_gitcfg() { # $1 = path as git opens it
+    local node status=0
+    walk_path "$1" || status=$?
+    for node in ${_walk_nodes[@]+"${_walk_nodes[@]}"}; do
+        if unrenderable_path "$node"; then
+            status=2
+            continue
+        fi
+        case "$_gitcfg_seen" in *$'\x1f'"$node"$'\x1f'*) continue ;; esac
+        _gitcfg_seen+="$node"$'\x1f'
+        gitcfg_chain+=("$node")
+    done
+    if [[ $status -eq 2 ]]; then
+        echo "⚠️  dev sandbox: cannot protect git config $1 (path unrenderable or a symlink loop), so git cannot read it here" >&2
+    fi
+    [[ $status -eq 0 && -f "$_walk_final" ]] || return 1
+    # Following a symlink needs a read of the symlink itself.
+    for node in ${_walk_symlinks[@]+"${_walk_symlinks[@]}"} "$_walk_final"; do
+        case "$_gitcfg_read_seen" in *$'\x1f'"$node"$'\x1f'*) continue ;; esac
+        _gitcfg_read_seen+="$node"$'\x1f'
+        gitcfg_targets+=("$node")
+    done
+}
+
+# Includes are followed regardless of their conditions; depth stops at git's limit
+# of 10. Git only runs on a file that mentions an include, so it never triggers the
+# CLT prompt.
 gitcfg_queue=()
 for _cfg in "$HOME/.gitconfig" "$HOME/.gitconfig.local" "$HOME/.config/git/config"; do
-    [[ -f "$_cfg" ]] && gitcfg_queue+=("$_cfg")
+    protect_gitcfg "$_cfg" && gitcfg_queue+=("$_cfg")
 done
-gitcfg_seen=" "
+gitcfg_seen=$'\x1f'
 gitcfg_depth=0
 while [[ ${#gitcfg_queue[@]} -gt 0 && $gitcfg_depth -lt 10 ]]; do
     gitcfg_next=()
@@ -111,17 +170,15 @@ while [[ ${#gitcfg_queue[@]} -gt 0 && $gitcfg_depth -lt 10 ]]; do
             _inc="${_entry#*$'\n'}" # --null prints "key\nvalue\0"
             case "$_inc" in
                 \~/*) _inc="$HOME/${_inc#\~/}" ;;
+                \~*) # ~user/: rare, and the walk needs an absolute path
+                    echo "⚠️  dev sandbox: cannot protect git config $_inc, so git cannot read it here" >&2
+                    continue ;;
                 /*) ;;
                 *) _inc="${_cfg%/*}/$_inc" ;; # relative to the including file, as git does
             esac
-            [[ -f "$_inc" ]] || continue
-            _resolved="$(/usr/bin/readlink -f "$_inc" 2>/dev/null || true)"
-            [[ -n "$_resolved" ]] || continue
-            case "$gitcfg_seen" in *" $_resolved "*) continue ;; esac
-            gitcfg_seen="$gitcfg_seen$_resolved "
-            # git opens the path as written, so a symlinked include needs its link too.
-            [[ "$_inc" != "$_resolved" ]] && gitcfg_targets+=("$_inc")
-            gitcfg_targets+=("$_resolved")
+            protect_gitcfg "$_inc" || continue
+            case "$gitcfg_seen" in *$'\x1f'"$_walk_final"$'\x1f'*) continue ;; esac
+            gitcfg_seen+="$_walk_final"$'\x1f'
             gitcfg_next+=("$_inc")
         done < <(/usr/bin/git config --file "$_cfg" --null --get-regexp '^include(if\..+)?\.path$' 2>/dev/null || true)
     done
@@ -155,7 +212,7 @@ for _gd in "$mainrepo/.git" ${gitdir:+"$gitdir"}; do
     gitcfg_wdeny+=("$_gd/config" "$_gd/config.worktree" "$_gd/commondir")
 done
 
-cache_key="$(printf '%s\0' "$project" "$mainrepo" "$HOME" "${SSH_AUTH_SOCK:-}" ${gitcfg_targets[@]+"${gitcfg_targets[@]}"} "--" ${gitcfg_wdeny[@]+"${gitcfg_wdeny[@]}"} | /usr/bin/shasum -a256 | cut -c1-16)"
+cache_key="$(printf '%s\0' "$project" "$mainrepo" "$HOME" "${SSH_AUTH_SOCK:-}" ${gitcfg_targets[@]+"${gitcfg_targets[@]}"} "--" ${gitcfg_chain[@]+"${gitcfg_chain[@]}"} "--" ${gitcfg_wdeny[@]+"${gitcfg_wdeny[@]}"} | /usr/bin/shasum -a256 | cut -c1-16)"
 rendered="$tmpdir/posthog-dev-sandbox-$cache_key.sb"
 stamp="$rendered.ok" # touched once the rendered profile passes the init preflight
 
@@ -189,7 +246,9 @@ render_profile() {
     # These paths carry the read-allows the stack needs, so unlike a single git-dir
     # deny they cannot be dropped individually — fail the render and run without a
     # sandbox, loudly, rather than emit a profile missing part of what it grants.
-    for _a in "${ancestors[@]}" "$rendered" "$stamp" ${gitcfg_targets[@]+"${gitcfg_targets[@]}"}; do
+    # The git config paths are not checked here: protect_gitcfg already dropped the
+    # unrenderable ones.
+    for _a in "${ancestors[@]}" "$rendered" "$stamp"; do
         if unrenderable_path "$_a"; then
             echo "⚠️  dev sandbox: path is unrenderable, running WITHOUT sandbox: $_a" >&2
             return 1
@@ -199,10 +258,10 @@ render_profile() {
     if {
         cat "$base_profile"
         emit_rule 'allow file-read*' "${ancestors[@]}"
-        # Physical targets of symlinked git configs (resolved above): readable like
-        # the configs themselves, write-denied for the same hooksPath escape reason.
+        # Global git config files (collected above): the files and the symlinks on
+        # the way to them are readable, and every entry on the way is write-denied.
         emit_rule 'allow file-read*' ${gitcfg_targets[@]+"${gitcfg_targets[@]}"}
-        emit_rule 'deny file-write*' ${gitcfg_targets[@]+"${gitcfg_targets[@]}"}
+        emit_rule 'deny file-write*' ${gitcfg_chain[@]+"${gitcfg_chain[@]}"}
         # Physical git-dir config paths (collected above), which the profile's
         # PROJECT/MAINREPO literals miss for a worktree or a symlinked .git.
         emit_rule 'deny file-write*' ${gitcfg_wdeny[@]+"${gitcfg_wdeny[@]}"}
