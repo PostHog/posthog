@@ -116,7 +116,7 @@ export function QuillErrorTrackingAlertEditor({ onClose, ...props }: ErrorTracki
                         )}
                         {view === 'overview' && (
                             <FieldSet disabled={saving} className="min-w-0 gap-4">
-                                <Field data-invalid={!!errors.name} className="gap-y-3">
+                                <Field data-invalid={!!errors.name} className="gap-y-2">
                                     <FieldLabel htmlFor={`${formId}-name`}>Name</FieldLabel>
                                     <Input
                                         id={`${formId}-name`}
@@ -139,7 +139,7 @@ export function QuillErrorTrackingAlertEditor({ onClose, ...props }: ErrorTracki
                                         ],
                                     ] as const
                                 ).map(([section, summary, error]) => (
-                                    <Field key={section} data-invalid={!!error} className="gap-y-3">
+                                    <Field key={section} data-invalid={!!error} className="gap-y-2">
                                         <FieldLabel htmlFor={`${formId}-${section}`}>
                                             {ALERT_EDITOR_PAGE_TITLES[section]}
                                         </FieldLabel>
@@ -161,7 +161,7 @@ export function QuillErrorTrackingAlertEditor({ onClose, ...props }: ErrorTracki
                                 ))}
                                 <section
                                     aria-label="Destinations"
-                                    className="flex flex-col gap-3"
+                                    className="flex flex-col gap-2"
                                     {...(saving ? { inert: '' } : {})}
                                 >
                                     <Text size="sm" weight="semibold" render={<h3 className="mb-0" />}>
