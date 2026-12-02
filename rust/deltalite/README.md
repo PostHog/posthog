@@ -203,7 +203,8 @@ key hashes on storage:
   column. Its commit names only the partitions it writes, so when another commit
   lands first it checks that commit itself: it plans again only when a file it
   rewrites is gone or a new file holds a key of the batch, and otherwise commits
-  on the new version.
+  on the new version. It tries up to `commit_max_retries` times, then raises the
+  commit conflict error.
 
 ## Pre-rollout conditions (from the spike verdict, still open)
 
