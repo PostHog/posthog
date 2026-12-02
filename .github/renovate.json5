@@ -180,6 +180,14 @@
       ],
       minimumReleaseAge: null,
     },
+    // Renovate updates a range that a newer release still satisfies with `npm install <name>@<version>`.
+    // That command adds the package as a direct dependency, and npm rejects a direct dependency that has an override.
+    // `bump` makes Renovate edit the range of the override in `package.json` and run a plain `npm install`
+    {
+      matchManagers: ['npm'],
+      matchDepTypes: ['overrides'],
+      rangeStrategy: 'bump',
+    },
     // One PR per ecosystem each week, so that a person can review all of them and the number of PRs
     // stays the same when the number of releases changes. These rules override the preset monorepo groups,
     // which would otherwise open one PR per upstream repository
