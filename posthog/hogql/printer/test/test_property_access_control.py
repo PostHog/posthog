@@ -234,9 +234,16 @@ class TestRestrictPropertiesInHogQL(BaseTest):
         )
         assert ("JSONDropKeys" in sql) is expect_mask, sql
 
-    @parameterized.expand([("event", "properties"), ("person", "person.properties")])
-    def test_native_document_search_masks_restricted_properties(self, property_type: str, document: str) -> None:
-        self.event_prop.type = PropertyDefinition.Type[property_type.upper()]
+    @parameterized.expand(
+        [
+            ("event", PropertyDefinition.Type.EVENT, "properties"),
+            ("person", PropertyDefinition.Type.PERSON, "person.properties"),
+        ]
+    )
+    def test_native_document_search_masks_restricted_properties(
+        self, _name: str, property_type: PropertyDefinition.Type, document: str
+    ) -> None:
+        self.event_prop.type = property_type
         self.event_prop.save()
         PropertyAccessControl.objects.create(
             team=self.team,
