@@ -26,7 +26,7 @@ import { isErrorTrackingIssuePath } from './todayMonitor'
 import { isTodayHomePaneEnabled, isTodayPaneEnabled } from './todayPaneFlags'
 import { paneConfigProductForPath } from './todayPaneProducts'
 import { isPeopleDetailPath, isPeopleListPath } from './todayPeople'
-import { TODAY_PRODUCT_PANES, isProductPane } from './todayProductPanes'
+import { TODAY_PRODUCT_PANES, isProductPane, productPaneConfig } from './todayProductPanes'
 import { TODAY_PHONE_MAX_WIDTH, TODAY_RAIL_WIDTH } from './todayShellSizes'
 
 export type TodayRailPane =
@@ -237,6 +237,15 @@ function analyticsPaneKeepsPath(path: string, routePane: TodayRailPane | null): 
     )
 }
 
+/** Whether a shown product pane stays open on a page it lists, even one Analytics lists too, like MCP analytics. */
+function productPaneKeepsPath(pane: TodayRailPane | null, path: string, featureFlags: FeatureFlagsSet): boolean {
+    return (
+        isProductPane(pane) &&
+        isTodayPaneEnabled(pane, featureFlags) &&
+        !!paneConfigProductForPath(productPaneConfig(pane), path)
+    )
+}
+
 /**
  * The pane to show after a page change. `shownPane` is the pane on screen before the change, which is the
  * route's pane when nothing was picked.
@@ -259,6 +268,9 @@ function paneAfterNavigation(
         return shownPane
     }
     if (shownPane === 'analytics' && analyticsPaneKeepsPath(path, routePane)) {
+        return shownPane
+    }
+    if (productPaneKeepsPath(shownPane, path, featureFlags)) {
         return shownPane
     }
     return routePane ?? openPane
