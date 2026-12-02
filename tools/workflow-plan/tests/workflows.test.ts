@@ -2,7 +2,7 @@
 // job condition in a workflow file changed what runs; the planner itself is covered by plan.test.ts.
 import { load } from 'js-yaml'
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -1740,21 +1740,13 @@ describe('CI workflow run plans', () => {
         expect(evaluateValue(step?.env?.RUN_LEGACY_MODE_LEG, { github }, functions)).toBe(runs)
     })
 
-    // A branch that has not merged master checks out a turbo-discover.js older than the pytest legs.
-    it.each([
-        [
-            'flat matrix entry',
-            { group: 'a', filters: '--filter=@posthog/products-a', pytest_args: '-- --splits 2 --group 1' },
-        ],
-        [
-            'legs without argv',
-            { group: 'a', legs: [{ filters: '--filter=@posthog/products-a', pytest_args: '-- --splits 2 --group 1' }] },
-        ],
-    ] as const)('product tests run a %s through turbo', (_name, matrix) => {
+    // Runs the product test step's script from a scratch directory, with a stub on PATH for each command it calls.
+    function runProductTestStep(
+        matrix: JsonValue,
+        stubs: Record<string, string>
+    ): { status: number | null; log: string; outputs: string; turboArgv: string[] } {
         const depot = workflow(DEPOT_BACKEND)
-        const steps = depot.jobs['turbo-tests']!.steps!
-        const installTurbo = steps.find((step) => step.name === 'Install turbo')
-        const runTests = steps.find((step) => step.id === 'run-product-tests')!
+        const runTests = depot.jobs['turbo-tests']!.steps!.find((step) => step.id === 'run-product-tests')!
         const functions = planFunctions({ dependenciesSucceeded: true, dependenciesFailed: false, cancelled: false })
         const context = {
             github: mergeQueue(),
@@ -1776,14 +1768,12 @@ describe('CI workflow run plans', () => {
         try {
             const bin = path.join(dir, 'bin')
             mkdirSync(bin)
-            writeFileSync(path.join(bin, 'turbo'), '#!/bin/sh\nprintf "%s\\n" "$@" > "$TURBO_ARGV"\n', { mode: 0o755 })
-            writeFileSync(path.join(bin, 'pytest'), '#!/bin/sh\nexit 99\n', { mode: 0o755 })
             // Drops the options and the duration of coreutils timeout, so that the step runs on a host without it.
-            writeFileSync(
-                path.join(bin, 'timeout'),
-                '#!/bin/sh\nwhile [ "${1#-}" != "$1" ]; do shift; done\nshift\nexec "$@"\n',
-                { mode: 0o755 }
-            )
+            const scripts = { timeout: 'while [ "${1#-}" != "$1" ]; do shift; done\nshift\nexec "$@"', ...stubs }
+            for (const [name, script] of Object.entries(scripts)) {
+                writeFileSync(path.join(bin, name), `#!/bin/sh\n${script}\n`, { mode: 0o755 })
+            }
+            const output = path.join(dir, 'output')
             const turboArgv = path.join(dir, 'turbo-argv')
             const result = spawnSync('bash', ['--noprofile', '--norc', '-c', String(runTests.run)], {
                 cwd: dir,
@@ -1791,35 +1781,82 @@ describe('CI workflow run plans', () => {
                     PATH: `${bin}:${process.env.PATH}`,
                     ...env,
                     TEST_RUN_TIMEOUT: String(depot.env?.TEST_RUN_TIMEOUT),
-                    GITHUB_OUTPUT: path.join(dir, 'output'),
+                    GITHUB_OUTPUT: output,
                     TURBO_ARGV: turboArgv,
                 },
                 encoding: 'utf8',
             })
-            expect(result.status, result.stderr || result.stdout).toBe(0)
-            expect({
-                installsTurbo: evaluateCondition(installTurbo?.if, context, functions),
-                turboArgv: readFileSync(turboArgv, 'utf8').trim().split('\n'),
-            }).toEqual({
-                installsTurbo: true,
-                turboArgv: [
-                    'run',
-                    'backend:test',
-                    '--filter=@posthog/products-a',
-                    '--concurrency=1',
-                    '--output-logs=full',
-                    '--force',
-                    '--log-order=stream',
-                    '--',
-                    '--splits',
-                    '2',
-                    '--group',
-                    '1',
-                ],
-            })
+            const read = (file: string): string => (existsSync(file) ? readFileSync(file, 'utf8') : '')
+            return {
+                status: result.status,
+                log: result.stderr || result.stdout,
+                outputs: read(output),
+                turboArgv: read(turboArgv).trim().split('\n').filter(Boolean),
+            }
         } finally {
             rmSync(dir, { recursive: true, force: true })
         }
+    }
+
+    // A branch that has not merged master checks out a turbo-discover.js older than the pytest legs.
+    it.each<[string, JsonValue]>([
+        [
+            'flat matrix entry',
+            { group: 'a', filters: '--filter=@posthog/products-a', pytest_args: '-- --splits 2 --group 1' },
+        ],
+        [
+            'legs without argv',
+            { group: 'a', legs: [{ filters: '--filter=@posthog/products-a', pytest_args: '-- --splits 2 --group 1' }] },
+        ],
+    ])('product tests run a %s through turbo', (_name, matrix) => {
+        const installTurbo = workflow(DEPOT_BACKEND).jobs['turbo-tests']!.steps!.find(
+            (step) => step.name === 'Install turbo'
+        )
+        const functions = planFunctions({ dependenciesSucceeded: true, dependenciesFailed: false, cancelled: false })
+        const run = runProductTestStep(matrix, {
+            turbo: 'printf "%s\\n" "$@" > "$TURBO_ARGV"',
+            pytest: 'exit 99',
+        })
+        expect(run.status, run.log).toBe(0)
+        expect({
+            installsTurbo: evaluateCondition(installTurbo?.if, { matrix }, functions),
+            turboArgv: run.turboArgv,
+        }).toEqual({
+            installsTurbo: true,
+            turboArgv: [
+                'run',
+                'backend:test',
+                '--filter=@posthog/products-a',
+                '--concurrency=1',
+                '--output-logs=full',
+                '--force',
+                '--log-order=stream',
+                '--',
+                '--splits',
+                '2',
+                '--group',
+                '1',
+            ],
+        })
+    })
+
+    // The quarantine rerun clears the failed tests a report lists, so only a run that pytest finished may reach it.
+    it.each([
+        ['tests failed', 1, false],
+        ['interrupted', 2, true],
+    ] as const)('a product leg whose pytest exits with a failed test in its report, %s', (_name, exitCode, nonTest) => {
+        const run = runProductTestStep(
+            { group: 'a', legs: [{ label: 'a', cwd: '.', argv: ['backend/'] }] },
+            {
+                pytest: `echo '<testsuites/>' > junit-product.xml\nexit ${exitCode}`,
+                // Stands in for .github/scripts/junit_node_ids.py reading one failed test from the report.
+                python: "echo 'backend/test_a.py::test_a'",
+            }
+        )
+        expect({ status: run.status, nonTestFailure: run.outputs.includes('non_test_failure=true') }).toEqual({
+            status: exitCode,
+            nonTestFailure: nonTest,
+        })
     })
 
     it.each([

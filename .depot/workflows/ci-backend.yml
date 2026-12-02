@@ -1519,6 +1519,8 @@ jobs:
               # non_test_failure: the quarantine gate and its rerun see only the failed tests in the
               # JUnit reports. A leg that collected nothing, wrote no report, or crashed has
               # none, so a quarantined failure in another leg would otherwise turn the shard green.
+              # A leg that pytest stopped early (any exit but 0, 1 and 5) can list failed tests and still miss
+              # the tests it never ran, so it is a non_test_failure too, whatever its report lists.
               env:
                   PRODUCT_LEGS: ${{ toJSON(matrix.legs) }}
                   LEGACY_FILTERS: ${{ matrix.filters }}
@@ -1615,12 +1617,20 @@ jobs:
                               echo "::error::The product tests ran longer than $TEST_RUN_TIMEOUT and were stopped"
                               overall=124
                               break
+                          elif [ $exit_code -eq 1 ]; then
+                              overall=1
                           elif [ $exit_code -ne 0 ] && [ $exit_code -ne 5 ]; then
+                              # turbo exits with the exit code of the failed pytest, so the rule of the pytest legs below applies.
+                              echo "::error::turbo backend:test $leg_filters exited $exit_code, so the run was interrupted or broke and its report can be incomplete."
+                              non_test_failure=1
                               overall=$exit_code
                           fi
                       done
                       if [ "$overall" -eq 124 ]; then
                           echo "timed_out=true" >> "$GITHUB_OUTPUT"
+                      fi
+                      if [ "$non_test_failure" -eq 1 ]; then
+                          echo "non_test_failure=true" >> "$GITHUB_OUTPUT"
                       fi
                       exit $overall
                   fi
@@ -1664,11 +1674,19 @@ jobs:
                               non_test_failure=1
                               overall=1
                           fi
+                      elif [ $exit_code -ne 1 ]; then
+                          # Only exit 1 means that pytest ran every collected test. Any other code (2 interrupted,
+                          # 3 internal error, 4 usage error, a signal) can leave a partial report. The quarantine
+                          # rerun would clear its failed tests while the tests that never ran stay unchecked.
+                          echo "::error::$label: pytest exited $exit_code, so the run was interrupted or broke and its report can be incomplete."
+                          failed_legs+=("$label: exit $exit_code, run interrupted or broken")
+                          non_test_failure=1
+                          overall=$exit_code
                       elif [ -f "$report" ] && failed_ids=$(python .github/scripts/junit_node_ids.py failed "$report") && [ -n "$failed_ids" ]; then
                           failed_legs+=("$label: exit $exit_code, tests failed")
                           overall=$exit_code
                       else
-                          echo "::error::$label: pytest exited $exit_code and its report lists no failed test. A setup failure, a crash, or an interrupted run is the likely cause."
+                          echo "::error::$label: pytest exited 1 and its report lists no failed test. A setup failure or a crash is the likely cause."
                           failed_legs+=("$label: exit $exit_code, no failed test in its report")
                           non_test_failure=1
                           overall=$exit_code
@@ -1813,7 +1831,7 @@ jobs:
             # Verdict: red a real failure the gate didn't clear as a quarantined flake, or a masked failure
             # that the rerun did not clear. != 'success' also covers a skipped gate and a rerun that timed out.
             # A test run stopped at TEST_RUN_TIMEOUT always reds the shard, because the rerun covers only failed tests and not the ones that never ran.
-            # A non-test failure (a leg that collected nothing, wrote no report, or crashed) always reds the shard for the same reason: it has no failed test the rerun could clear.
+            # A non-test failure (a leg that collected nothing, wrote no report, crashed, or stopped early) always reds the shard for the same reason: the rerun covers only the failed tests in its report.
             - name: Fail on test failure
               id: test_verdict
               if: ${{ !cancelled() && (steps.prepare_product_junit.outcome == 'failure' || steps.run-product-tests.outputs.timed_out == 'true' || steps.run-product-tests.outputs.non_test_failure == 'true' || (steps.run-product-tests.outcome == 'failure' && (vars.TRUNK_QUARANTINE_ENABLED != 'true' || steps.quarantine_gate.outcome != 'success' || steps.quarantine_rerun.outcome != 'success'))) }}
