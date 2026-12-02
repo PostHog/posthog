@@ -1,4 +1,5 @@
-from collections.abc import Callable, Iterator
+import hashlib
+from collections.abc import AsyncGenerator, Callable, Iterator, Mapping
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
@@ -7,7 +8,9 @@ from urllib.parse import urlsplit, urlunsplit
 import modal
 from google.protobuf.descriptor import EnumDescriptor
 from google.protobuf.empty_pb2 import Empty
+from google.protobuf.timestamp_pb2 import Timestamp
 from grpclib import GRPCError, Status
+from modal._logs import fetch_logs
 from modal._utils.async_utils import synchronizer
 from modal.client import _Client
 from modal.environments import list_environments
@@ -17,12 +20,19 @@ from modal_proto import api_pb2
 
 from products.warehouse_sources.sources.modal.settings import (
     APP_DEPLOYMENTS,
+    APP_LOGS,
+    APP_LOGS_DEFAULT_LOOKBACK,
+    APP_LOGS_WINDOW,
     APPS,
     BILLING_REPORT_PARTITION_KEY,
     BILLING_REPORT_PRIMARY_KEYS,
     BILLING_REPORT_TABLES,
     BILLING_SUMMARY,
     BILLING_SUMMARY_DEFAULT_CYCLES,
+    FUNCTION_STATS,
+    FUNCTION_STATS_DEFAULT_LOOKBACK,
+    FUNCTION_STATS_WINDOW,
+    MAX_HISTORY,
     SANDBOXES,
     WORKSPACE_MEMBERS,
 )
@@ -73,6 +83,12 @@ def from_epoch(value: float) -> datetime | None:
     return datetime.fromtimestamp(value, UTC) if value else None
 
 
+def _timestamp(value: datetime) -> Timestamp:
+    timestamp = Timestamp()
+    timestamp.FromDatetime(value)
+    return timestamp
+
+
 def enum_label(descriptor: EnumDescriptor, value: int, prefix: str) -> str:
     member = descriptor.values_by_number.get(value)
     # The server can send enum values that the pinned SDK does not know yet.
@@ -107,10 +123,35 @@ async def _list_workspace_members(client: _Client) -> list[api_pb2.WorkspaceMemb
     return list(response.members)
 
 
+async def _list_app_functions(client: _Client, app_id: str) -> dict[str, str]:
+    response = await client.stub.AppGetInfo(api_pb2.AppGetInfoRequest(app_id=app_id))
+    return dict(response.info.functions)
+
+
+async def _get_function_stats(
+    client: _Client, function_id: str, since: datetime, until: datetime
+) -> api_pb2.FunctionGetTimeRangeStatsResponse:
+    request = api_pb2.FunctionGetTimeRangeStatsRequest(
+        function_id=function_id, since=_timestamp(since), until=_timestamp(until)
+    )
+    return await client.stub.FunctionGetTimeRangeStats(request)
+
+
+async def _fetch_app_logs(
+    client: _Client, app_id: str, since: datetime, until: datetime
+) -> AsyncGenerator[api_pb2.TaskLogsBatch]:
+    # The SDK counts logs per time bucket first, then fetches the dense buckets in parts under its limit.
+    async for batch in fetch_logs(client, app_id, since, until):
+        yield batch
+
+
 _list_apps_blocking = synchronizer.create_blocking(_list_apps)
 _list_sandbox_page_blocking = synchronizer.create_blocking(_list_sandbox_page)
 _get_deployment_history_blocking = synchronizer.create_blocking(_get_deployment_history)
 _list_workspace_members_blocking = synchronizer.create_blocking(_list_workspace_members)
+_list_app_functions_blocking = synchronizer.create_blocking(_list_app_functions)
+_get_function_stats_blocking = synchronizer.create_blocking(_get_function_stats)
+_fetch_app_logs_blocking = synchronizer.create_blocking(_fetch_app_logs)
 
 
 def list_apps(client: modal.Client, environment_name: str) -> list[api_pb2.AppListResponse.AppListItem]:
@@ -129,6 +170,22 @@ def get_deployment_history(client: modal.Client, app_id: str) -> api_pb2.AppDepl
 
 def list_workspace_members(client: modal.Client) -> list[api_pb2.WorkspaceMembersListItem]:
     return _list_workspace_members_blocking(client)
+
+
+def list_app_functions(client: modal.Client, app_id: str) -> dict[str, str]:
+    return _list_app_functions_blocking(client, app_id)
+
+
+def get_function_stats(
+    client: modal.Client, function_id: str, since: datetime, until: datetime
+) -> api_pb2.FunctionGetTimeRangeStatsResponse:
+    return _get_function_stats_blocking(client, function_id, since, until)
+
+
+def fetch_app_logs(
+    client: modal.Client, app_id: str, since: datetime, until: datetime
+) -> Iterator[api_pb2.TaskLogsBatch]:
+    return _fetch_app_logs_blocking(client, app_id, since, until)
 
 
 @contextmanager
@@ -214,6 +271,10 @@ def modal_source(
         return app_deployments_source(config, inputs, resumable_source_manager)
     if inputs.schema_name == WORKSPACE_MEMBERS:
         return workspace_members_source(config, inputs)
+    if inputs.schema_name == FUNCTION_STATS:
+        return function_stats_source(config, inputs, resumable_source_manager)
+    if inputs.schema_name == APP_LOGS:
+        return app_logs_source(config, inputs, resumable_source_manager)
     return billing_report_source(config, inputs, resumable_source_manager)
 
 
@@ -569,4 +630,216 @@ def workspace_members_source(config: ModalSourceConfig, inputs: SourceInputs) ->
         items=get_rows,
         primary_keys=["user_id"],
         column_hints={"joined_at": "timestamp", "last_active_at": "timestamp", "deleted_at": "timestamp"},
+    )
+
+
+def history_start(inputs: SourceInputs, default_lookback: timedelta, now: datetime) -> datetime:
+    watermark = inputs.db_incremental_field_last_value if inputs.should_use_incremental_field else None
+    start = as_utc(watermark) if watermark is not None else now - default_lookback
+    return max(start, now - MAX_HISTORY)
+
+
+def time_windows(start: datetime, end: datetime, size: timedelta) -> Iterator[tuple[datetime, datetime]]:
+    while start < end:
+        window_end = min(start + size, end)
+        yield start, window_end
+        start = window_end
+
+
+def app_was_alive(app: api_pb2.AppListResponse.AppListItem, start: datetime, end: datetime) -> bool:
+    created_at = from_epoch(app.created_at)
+    stopped_at = from_epoch(app.stopped_at)
+    return (created_at is None or created_at < end) and (stopped_at is None or stopped_at >= start)
+
+
+def percentile_stats(stats: Mapping[str, api_pb2.StatsPercentileDistribution]) -> dict[str, object]:
+    return {
+        name: {
+            "unit": distribution.unit,
+            "percentiles": {
+                f"p{point.percentile_basis_points / 100:g}": point.value for point in distribution.percentiles
+            },
+        }
+        for name, distribution in stats.items()
+    }
+
+
+def function_stats_row(
+    stats: api_pb2.FunctionGetTimeRangeStatsResponse,
+    *,
+    function_id: str,
+    function_name: str,
+    app: api_pb2.AppListResponse.AppListItem,
+    environment_name: str,
+    interval_start: datetime,
+    interval_end: datetime,
+) -> dict[str, object] | None:
+    counts = {
+        "input_success_count": stats.input_success_count,
+        "input_failure_count": stats.input_failure_count,
+        "input_timeout_count": stats.input_timeout_count,
+        "input_running_at_end_count": stats.input_running_at_end_count,
+        "container_started_count": stats.container_started_count,
+        "container_error_count": stats.container_error_count,
+        "container_creating_at_end_count": stats.container_creating_at_end_count,
+        "container_total_count": stats.container_total_count,
+    }
+    # Most Functions are idle on most days, and a row of zeros adds nothing.
+    if not any(counts.values()):
+        return None
+    return {
+        "function_id": function_id,
+        "function_name": function_name,
+        "app_id": app.app_id,
+        "app_name": app.name or None,
+        "environment_name": environment_name,
+        "interval_start": interval_start,
+        "interval_end": interval_end,
+        **counts,
+        "variant_count": stats.variant_count,
+        "input_percentile_stats": percentile_stats(stats.input_percentile_stats),
+        "container_percentile_stats": percentile_stats(stats.container_percentile_stats),
+    }
+
+
+def function_stats_source(
+    config: ModalSourceConfig,
+    inputs: SourceInputs,
+    resumable_source_manager: ResumableSourceManager[ModalResumeConfig],
+) -> SourceResponse:
+    def get_rows() -> Iterator[list[dict[str, object]]]:
+        now = datetime.now(UTC)
+        # Days start at midnight UTC, and the partial current day is read again on the next sync.
+        start = history_start(inputs, FUNCTION_STATS_DEFAULT_LOOKBACK, now).replace(
+            hour=0, minute=0, second=0, microsecond=0
+        )
+        with billing_client(config) as client:
+            for environment in list_environments(client=client):
+                for app in list_apps(client, environment.name):
+                    if not app_was_alive(app, start, now):
+                        continue
+                    try:
+                        functions = list_app_functions(client, app.app_id)
+                    except NotFoundError:
+                        # The App can be deleted after the listing.
+                        functions = {}
+                    resumable_source_manager.safe_point()
+                    for function_name, function_id in sorted(functions.items()):
+                        for window_start, window_end in time_windows(start, now, FUNCTION_STATS_WINDOW):
+                            if not app_was_alive(app, window_start, window_end):
+                                continue
+                            stats = get_function_stats(client, function_id, window_start, window_end)
+                            row = function_stats_row(
+                                stats,
+                                function_id=function_id,
+                                function_name=function_name,
+                                app=app,
+                                environment_name=environment.name,
+                                interval_start=window_start,
+                                interval_end=window_end,
+                            )
+                            if row:
+                                yield [row]
+                            else:
+                                resumable_source_manager.safe_point()
+
+    return SourceResponse(
+        name=inputs.schema_name,
+        items=get_rows,
+        primary_keys=["function_id", "interval_start"],
+        column_hints={
+            "interval_start": "timestamp",
+            "interval_end": "timestamp",
+            "input_percentile_stats": "json",
+            "container_percentile_stats": "json",
+        },
+        partition_keys=["interval_start"],
+        partition_mode="datetime",
+        partition_format="month",
+    )
+
+
+LOG_SOURCES = {
+    api_pb2.FILE_DESCRIPTOR_STDOUT: "stdout",
+    api_pb2.FILE_DESCRIPTOR_STDERR: "stderr",
+}
+
+
+def log_rows(
+    batch: api_pb2.TaskLogsBatch, app: api_pb2.AppListResponse.AppListItem, environment_name: str
+) -> list[dict[str, object]]:
+    rows: list[dict[str, object]] = []
+    for item in batch.items:
+        # Items without data only report task progress.
+        if not item.data:
+            continue
+        timestamp_ns = item.timestamp_ns or int(item.timestamp * 1_000_000_000)
+        source = LOG_SOURCES.get(item.file_descriptor, "system")
+        input_id = item.input_id or batch.input_id
+        container_id = item.container_id or batch.task_id
+        # Log lines have no ID, so the key hashes every field that tells two lines apart.
+        identity = "\x1f".join(
+            [
+                app.app_id,
+                batch.task_id,
+                container_id,
+                item.function_call_id,
+                input_id,
+                str(timestamp_ns),
+                source,
+                item.data,
+            ]
+        )
+        rows.append(
+            {
+                "id": hashlib.sha256(identity.encode()).hexdigest(),
+                "timestamp": datetime.fromtimestamp(timestamp_ns / 1_000_000_000, UTC),
+                "source": source,
+                "message": item.data,
+                "app_id": app.app_id,
+                "app_name": app.name or None,
+                "environment_name": environment_name,
+                "function_id": batch.function_id or None,
+                "function_call_id": item.function_call_id or None,
+                "input_id": input_id or None,
+                "task_id": batch.task_id or None,
+                "container_id": container_id or None,
+                "sandbox_id": batch.sandbox_id or None,
+            }
+        )
+    return rows
+
+
+def app_logs_source(
+    config: ModalSourceConfig,
+    inputs: SourceInputs,
+    resumable_source_manager: ResumableSourceManager[ModalResumeConfig],
+) -> SourceResponse:
+    def get_rows() -> Iterator[list[dict[str, object]]]:
+        now = datetime.now(UTC)
+        start = history_start(inputs, APP_LOGS_DEFAULT_LOOKBACK, now).replace(minute=0, second=0, microsecond=0)
+        with billing_client(config) as client:
+            for environment in list_environments(client=client):
+                for app in list_apps(client, environment.name):
+                    for window_start, window_end in time_windows(start, now, APP_LOGS_WINDOW):
+                        if not app_was_alive(app, window_start, window_end):
+                            continue
+                        try:
+                            for batch in fetch_app_logs(client, app.app_id, window_start, window_end):
+                                rows = log_rows(batch, app, environment.name)
+                                if rows:
+                                    yield rows
+                        except NotFoundError:
+                            # The App can be deleted after the listing.
+                            break
+                        resumable_source_manager.safe_point()
+
+    return SourceResponse(
+        name=inputs.schema_name,
+        items=get_rows,
+        primary_keys=["id"],
+        column_hints={"timestamp": "timestamp"},
+        partition_keys=["timestamp"],
+        partition_mode="datetime",
+        partition_format="day",
     )
