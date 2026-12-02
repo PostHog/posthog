@@ -556,7 +556,7 @@ describe('hog setup', () => {
                     signals: [{ source: 'npm', name: '@supabase/supabase-js', file: 'package.json' }],
                 },
             ],
-            'PostHog can import data from tools this app uses, so you can analyze it next to your events. Connect them from one page: https://us.posthog.com/project/42/data-warehouse/connect?utm_source=api\nOr open a link to connect one on its own:\n- Stripe: https://us.posthog.com/project/42/data-warehouse/connect/Stripe?utm_source=api&return_to=index\n- Supabase: https://us.posthog.com/project/42/data-warehouse/connect/Supabase?utm_source=api&return_to=index\n\nIf you want, I can also:',
+            'PostHog can import data from tools this app uses, so you can analyze it next to your events. Connect them in https://us.posthog.com/project/42/data-warehouse/connect?utm_source=api\nOr open a link to connect them individually:\n- Stripe: https://us.posthog.com/project/42/data-warehouse/connect/Stripe?utm_source=api&return_to=index\n- Supabase: https://us.posthog.com/project/42/data-warehouse/connect/Supabase?utm_source=api&return_to=index\n\nIf you want, I can also:',
         ],
         [
             'links nothing for an app without a source, and finishes when PostHog refuses its scan',

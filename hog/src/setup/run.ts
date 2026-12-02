@@ -162,7 +162,7 @@ function sourceLinks(sources: SourceInfo[] | undefined, indexUrl: string | undef
     ].join('\n')
     const intro = `PostHog can import data from ${sources.length === 1 ? 'a tool' : 'tools'} this app uses, so you can analyze it next to your events.`
     return indexUrl
-        ? `${intro} Connect ${sources.length === 1 ? 'it' : 'them'} from one page: ${indexUrl}\nOr open a link to connect ${sources.length === 1 ? 'it' : 'one'} on its own:\n${links}`
+        ? `${intro} Connect ${sources.length === 1 ? 'it' : 'them'} in ${indexUrl}\nOr open a link to connect ${sources.length === 1 ? 'it on its own' : 'them individually'}:\n${links}`
         : `${intro} Open a link to connect ${sources.length === 1 ? 'it' : 'one'}:\n${links}`
 }
 
