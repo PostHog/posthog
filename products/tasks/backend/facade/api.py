@@ -311,6 +311,7 @@ if TYPE_CHECKING:
 
     from products.canvas.backend.facade.contracts import CanvasSummary
     from products.signals.backend.facade.self_driving import SelfDrivingQuotaGate
+    from products.tasks.backend.logic.services.custom_prompt_internals import AgentError, TurnLogState
 
 logger = logging.getLogger(__name__)
 
@@ -14070,3 +14071,15 @@ def show_dev_task_run_logs(
     from products.tasks.backend.logic.services import dev_task_run  # noqa: PLC0415
 
     return dev_task_run.show_dev_task_run_logs(run_id=run_id, follow=follow, timeout_seconds=timeout_seconds, emit=emit)
+
+
+def read_task_run_turn(run_id: str) -> "TurnLogState":
+    from products.tasks.backend.logic.services.custom_prompt_internals import _check_logs  # noqa: PLC0415
+
+    return _check_logs(TaskRun.objects.get(id=run_id))
+
+
+def find_task_run_agent_error(log_content: str) -> "AgentError | None":
+    from products.tasks.backend.logic.services.custom_prompt_internals import _extract_agent_error  # noqa: PLC0415
+
+    return _extract_agent_error(log_content)
