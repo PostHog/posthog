@@ -83,7 +83,7 @@ impl CrossPartition {
             sel: (0..batches.len()).map(|bi| (bi, RowSel::All)).collect(),
             rows: batches.iter().map(RecordBatch::num_rows).sum(),
         };
-        let (mut pkset, duplicates) = source_pkset(&whole, table_schema, primary_keys)?;
+        let (mut pkset, duplicates) = source_pkset(&whole, table_schema, primary_keys, true)?;
         if duplicates > 0 {
             return Err(Error::Generic(format!(
                 "source batch contains {duplicates} duplicate primary-key tuple(s) across \

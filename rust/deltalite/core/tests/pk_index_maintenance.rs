@@ -665,3 +665,46 @@ async fn gc_racing_writers_never_deletes_a_live_segment() {
     let on_disk: HashSet<String> = segment_files(dir.path()).into_iter().collect();
     assert_eq!(on_disk, live);
 }
+
+/// With the partition column in the key, compaction rebuilds a NULL partition value as an
+/// Arrow NULL, while an upsert that selects the NULL partition with `""` probes the key
+/// component as `""`. Entries hashed from the compacted rows would say the file holds no
+/// key, so compaction must not index such files.
+#[tokio::test]
+async fn compaction_does_not_index_files_whose_key_holds_the_partition_column() {
+    let keys = vec!["pk".to_string(), "p".to_string()];
+    for mode in [PkIndexMode::On, PkIndexMode::Shadow] {
+        let dir = tempfile::tempdir().unwrap();
+        let table = fragmented(dir.path(), &[None], 3).await;
+        let mut o = compact_opts(false, mode, None);
+        o.primary_keys = keys.clone();
+        let (stats, _) = run(&table, o).await;
+        assert!(stats.files_removed > 1, "{mode}: {stats:?}");
+        assert_eq!(stats.pk_index_entries_written, 0, "{mode}: {stats:?}");
+
+        let mut h = handle(dir.path()).await;
+        let mut opts = upsert_opts(true, mode, None);
+        opts.primary_keys = keys.clone();
+        let s = schema(true);
+        let up = upsert(&mut h, keyed(&s, "k0-", &[0, 1, 2], 99, Some("")), opts).await;
+        assert_eq!(up.rows_updated, 3, "{mode}: {up:?}");
+        assert_eq!(up.pk_index_shadow_false_negatives, 0, "{mode}");
+        let rows = read_rows(&reopen(dir.path()).await).await;
+        let k0 = rows
+            .iter()
+            .filter(|(_, pk, _)| pk.as_deref() == Some("k0-000000"))
+            .count();
+        assert_eq!(k0, 1, "{mode}: {rows:?}");
+    }
+}
+
+#[tokio::test]
+async fn gc_refuses_an_age_past_the_date_range_instead_of_panicking() {
+    let dir = tempfile::tempdir().unwrap();
+    create(dir.path(), false).await;
+    let mut h = handle(dir.path()).await;
+    // Fits `chrono::Duration`, but now minus it is before the earliest date.
+    let age = Duration::from_secs(3600 * 10_000_000_000);
+    let err = h.pk_index_gc(age, true).await.unwrap_err();
+    assert!(err.to_string().contains("out of range"), "{err}");
+}

@@ -433,6 +433,14 @@ impl CompactIndex {
         if opts.primary_keys.is_empty() || !opts.pk_index.writes() {
             return Ok(None);
         }
+        // Compaction rebuilds the partition column from the partition value, a NULL one as
+        // an Arrow NULL, while the upsert probe rebuilds it from the source's value string
+        // (`""` for the NULL partition). Hashes of a key that holds the partition column
+        // could then disagree with the probe, so such files are left to the probe, which
+        // learns them in its own representation.
+        if partition_col.is_some_and(|c| opts.primary_keys.iter().any(|k| k == c)) {
+            return Ok(None);
+        }
         let mut pk_types = Vec::with_capacity(opts.primary_keys.len());
         for pk in &opts.primary_keys {
             let field = table_schema.field_with_name(pk).map_err(|_| {

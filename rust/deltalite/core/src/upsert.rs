@@ -1471,7 +1471,9 @@ async fn resolve_with_index(
     for (w, live_segments) in work.iter().zip(live_segments) {
         // A set shared across partitions sorts its hashes once for all of them.
         let source_hashes = match &w.pkset {
-            Some(pkset) => pkset.sorted_key_hashes(),
+            Some(pkset) => pkset.sorted_key_hashes().ok_or_else(|| {
+                Error::Generic("index planning on a PK set built without hashes".into())
+            })?,
             None => partition_source_hashes(&w.source, &hasher, &pk_idx)?,
         };
         let candidates = w
@@ -3024,8 +3026,9 @@ fn source_pkset(
     source: &PartitionSource,
     table_schema: &SchemaRef,
     primary_keys: &[String],
+    keep_hashes: bool,
 ) -> Result<(PkSet, usize)> {
-    let mut pkset = PkSet::new(table_schema, primary_keys)?;
+    let mut pkset = PkSet::with_hashes(table_schema, primary_keys, keep_hashes)?;
     let mut pk_idx: Vec<usize> = Vec::with_capacity(primary_keys.len());
     for pk in primary_keys {
         pk_idx.push(table_schema.index_of(pk).map_err(|_| {
@@ -3073,7 +3076,12 @@ async fn rewrite_partition(
     let (pkset, null_pk_rows) = match shared_pkset {
         Some(pkset) => (pkset, 0),
         None => {
-            let (pkset, duplicates) = source_pkset(&source, &table_schema, &opts.primary_keys)?;
+            // Only the probe cache reads this set's hashes; without it the set matches
+            // exactly and skips hashing every source key.
+            let cache_on = opts.prune_strategy == PruneStrategy::Probe
+                && opts.probe_cache.as_ref().is_some_and(|c| c.enabled());
+            let (pkset, duplicates) =
+                source_pkset(&source, &table_schema, &opts.primary_keys, cache_on)?;
             if duplicates > 0 {
                 // Stricter than MERGE on purpose: MERGE errors on duplicates that match an
                 // existing row but silently double-inserts ones that do not, breaking PK
@@ -3121,7 +3129,9 @@ async fn rewrite_partition(
                     cache: cache.clone(),
                     table_url: &table_url,
                     signature: pk_signature(&table_schema, &opts.primary_keys, &partition_col)?,
-                    source_hashes: pkset.sorted_key_hashes(),
+                    source_hashes: pkset.sorted_key_hashes().ok_or_else(|| {
+                        Error::Generic("probe cache view of a PK set built without hashes".into())
+                    })?,
                 }),
                 None => None,
             };

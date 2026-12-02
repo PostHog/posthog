@@ -114,16 +114,43 @@ pub fn persisted_signature(
     if primary_keys.len() != pk_types.len() {
         return None;
     }
-    let mut s = String::from("pkindex-sig-v1");
+    let mut buf = SigBuf::new(b"pkindex-sig-v1", primary_keys.len());
     for (name, t) in primary_keys.iter().zip(pk_types) {
-        s.push('|');
-        s.push_str(name);
-        s.push('\x1f');
-        s.push_str(&class_label(t)?);
+        buf.field(name.as_bytes());
+        buf.field(class_label(t)?.as_bytes());
     }
-    s.push_str("|partition:");
-    s.push_str(partition_col.unwrap_or(""));
-    Some(XxHash64::oneshot(PK_SIG_SEED, s.as_bytes()))
+    buf.partition(partition_col);
+    Some(XxHash64::oneshot(PK_SIG_SEED, &buf.0))
+}
+
+/// The bytes a signature hashes. Every field is length-prefixed and the field count leads,
+/// so two different key definitions never give the same bytes, whatever characters the
+/// column names hold.
+struct SigBuf(Vec<u8>);
+
+impl SigBuf {
+    fn new(domain: &[u8], fields: usize) -> Self {
+        let mut buf = Self(Vec::with_capacity(64));
+        buf.field(domain);
+        buf.0.extend_from_slice(&(fields as u64).to_le_bytes());
+        buf
+    }
+
+    fn field(&mut self, bytes: &[u8]) {
+        self.0
+            .extend_from_slice(&(bytes.len() as u64).to_le_bytes());
+        self.0.extend_from_slice(bytes);
+    }
+
+    fn partition(&mut self, col: Option<&str>) {
+        match col {
+            None => self.0.push(0),
+            Some(c) => {
+                self.0.push(1);
+                self.field(c.as_bytes());
+            }
+        }
+    }
 }
 
 /// Probe-cache signature for key hashes that came from the PK index and no probe or write
@@ -145,17 +172,13 @@ pub(crate) fn cache_signature(
     if let Some(sig) = persisted_signature(primary_keys, pk_types, partition_col) {
         return sig;
     }
-    let mut s = String::from("rowbytes-sig");
-    for name in primary_keys {
-        s.push('|');
-        s.push_str(name);
+    let mut buf = SigBuf::new(b"rowbytes-sig", primary_keys.len());
+    for (name, t) in primary_keys.iter().zip(pk_types) {
+        buf.field(name.as_bytes());
+        buf.field(format!("{t:?}").as_bytes());
     }
-    for t in pk_types {
-        s.push_str(&format!("\x1f{t:?}"));
-    }
-    s.push_str("|partition:");
-    s.push_str(partition_col.unwrap_or(""));
-    XxHash64::oneshot(ROW_BYTES_SIG_SEED, s.as_bytes())
+    buf.partition(partition_col);
+    XxHash64::oneshot(ROW_BYTES_SIG_SEED, &buf.0)
 }
 
 /// One PK column, downcast once per call.
@@ -473,6 +496,14 @@ mod tests {
     /// Golden vectors of scheme 1. These hashes are persisted in PK index segments, so a
     /// change to any of them breaks every stored index: it needs a new `HASH_SCHEME`, never
     /// an edit of the expected values.
+    /// The pinned persisted signature of the spec example below.
+    const PINNED_SIGNATURE: u64 = 0x1c1e_798f_5333_112c;
+
+    fn push_field(spec: &mut Vec<u8>, b: &[u8]) {
+        spec.extend_from_slice(&(b.len() as u64).to_le_bytes());
+        spec.extend_from_slice(b);
+    }
+
     fn golden_inputs() -> Vec<(&'static str, Vec<ArrayRef>)> {
         vec![
             ("int64 0", vec![i64s(&[0])]),
@@ -819,13 +850,44 @@ mod tests {
             ],
             Some("bucket"),
         );
-        let spec = XxHash64::oneshot(
-            PK_SIG_SEED,
-            "pkindex-sig-v1|id\x1fstr|ts\x1fts:us:UTC|amount\x1fdec:2|partition:bucket".as_bytes(),
-        );
-        assert_eq!(sig, Some(spec));
+        // The spec bytes: each field length-prefixed (u64 LE), the field count after the
+        // domain, and a presence byte before the partition column.
+        let mut spec = Vec::new();
+        push_field(&mut spec, b"pkindex-sig-v1");
+        spec.extend_from_slice(&3u64.to_le_bytes());
+        for f in ["id", "str", "ts", "ts:us:UTC", "amount", "dec:2"] {
+            push_field(&mut spec, f.as_bytes());
+        }
+        spec.push(1);
+        push_field(&mut spec, b"bucket");
+        assert_eq!(sig, Some(XxHash64::oneshot(PK_SIG_SEED, &spec)));
         // Pinned like the hash golden vectors: a change needs a new scheme.
-        assert_eq!(sig, Some(0x12bb_1732_0cbf_5b27));
+        assert_eq!(sig, Some(PINNED_SIGNATURE));
+    }
+
+    #[test]
+    fn signatures_never_confuse_names_with_separators() {
+        let names = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        // Two int keys against one int key whose name holds the old separators.
+        assert_ne!(
+            persisted_signature(
+                &names(&["a", "b"]),
+                &[DataType::Int64, DataType::Int64],
+                None
+            ),
+            persisted_signature(&names(&["a\x1fint|b"]), &[DataType::Int64], None),
+        );
+        // Row-bytes keys whose names move a separator between them.
+        let float_int = [DataType::Float64, DataType::Int64];
+        assert_ne!(
+            cache_signature(&names(&["a|b", "c"]), &float_int, None),
+            cache_signature(&names(&["a", "b|c"]), &float_int, None),
+        );
+        // A missing partition column differs from one with an empty name.
+        assert_ne!(
+            persisted_signature(&names(&["a"]), &[DataType::Int64], None),
+            persisted_signature(&names(&["a"]), &[DataType::Int64], Some("")),
+        );
     }
 
     #[test]

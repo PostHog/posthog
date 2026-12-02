@@ -50,9 +50,13 @@ pub async fn pk_index_gc(table: &DeltaTable, min_age: Duration, dry_run: bool) -
         .filter_map(|view| parse_data_file(view.path().as_ref()).map(|(segment, _)| segment))
         .collect();
     let store = table.object_store();
-    let cutoff = chrono::Utc::now()
-        - chrono::Duration::from_std(min_age)
-            .map_err(|e| Error::Generic(format!("pk index gc: min_age out of range: {e}")))?;
+    // `from_std` only checks that the duration fits; the subtraction can still leave the
+    // date range, so it is checked too and refused like any other bad argument.
+    let out_of_range = || Error::Generic(format!("pk index gc: min_age {min_age:?} out of range"));
+    let cutoff = chrono::Duration::from_std(min_age)
+        .ok()
+        .and_then(|age| chrono::Utc::now().checked_sub_signed(age))
+        .ok_or_else(out_of_range)?;
     let objects: Vec<ObjectMeta> = store
         .list(Some(&Path::from(INDEX_DIR)))
         .try_collect()

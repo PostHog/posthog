@@ -35,6 +35,8 @@ pub struct PkSet {
     keys: HashMap<Box<[u8]>, u32>,
     /// The hash of every key in `keys`, by ordinal.
     key_hashes: Vec<u64>,
+    /// Whether `key_hashes` is kept (see [`PkSet::with_hashes`]).
+    keep_hashes: bool,
     /// `key_hashes` sorted and deduplicated, built on first use after the last insert.
     sorted_hashes: OnceLock<Arc<[u64]>>,
     /// One bit per ordinal, set when [`Self::contains_rows`] matches the key; `None`
@@ -62,8 +64,19 @@ fn matchable_mask(cols: &[Arc<dyn Array>], num_rows: usize) -> Vec<bool> {
 }
 
 impl PkSet {
-    /// Build an empty set keyed on `primary_keys`, whose types are taken from `schema`.
+    /// Build an empty set keyed on `primary_keys`, whose types are taken from `schema`. It
+    /// keeps the scheme-1 hash of every key for [`Self::sorted_key_hashes`].
     pub fn new(schema: &SchemaRef, primary_keys: &[String]) -> Result<Self> {
+        Self::with_hashes(schema, primary_keys, true)
+    }
+
+    /// [`Self::new`], keeping the key hashes only when `keep_hashes`. An exact-match-only
+    /// set (no probe cache, no index lookup) skips hashing every source key.
+    pub fn with_hashes(
+        schema: &SchemaRef,
+        primary_keys: &[String],
+        keep_hashes: bool,
+    ) -> Result<Self> {
         if primary_keys.is_empty() {
             return Err(Error::Generic("primary_keys must not be empty".into()));
         }
@@ -87,6 +100,7 @@ impl PkSet {
             hasher: KeyHasher::new(&types)?,
             keys: HashMap::new(),
             key_hashes: Vec::new(),
+            keep_hashes,
             sorted_hashes: OnceLock::new(),
             matched: None,
             pk_indices,
@@ -108,7 +122,14 @@ impl PkSet {
     /// full-width batch; the set persists across calls, so duplicates spanning calls
     /// are still counted.
     pub fn insert_columns(&mut self, cols: &[Arc<dyn Array>], num_rows: usize) -> Result<usize> {
-        let hashes = self.hasher.hash_rows(cols, num_rows)?;
+        let hashes: Vec<Option<u64>> = if self.keep_hashes {
+            self.hasher.hash_rows(cols, num_rows)?
+        } else {
+            matchable_mask(cols, num_rows)
+                .into_iter()
+                .map(|m| m.then_some(0))
+                .collect()
+        };
         let rows = self
             .converter
             .convert_columns(cols)
@@ -122,12 +143,14 @@ impl PkSet {
                 self.null_pk_rows += 1;
                 continue;
             };
-            let ordinal = u32::try_from(self.key_hashes.len())
+            let ordinal = u32::try_from(self.keys.len())
                 .map_err(|_| Error::Generic("more than u32::MAX primary keys in a set".into()))?;
             match self.keys.entry(rows.row(i).as_ref().into()) {
                 std::collections::hash_map::Entry::Vacant(slot) => {
                     slot.insert(ordinal);
-                    self.key_hashes.push(hash);
+                    if self.keep_hashes {
+                        self.key_hashes.push(hash);
+                    }
                 }
                 std::collections::hash_map::Entry::Occupied(_) => duplicates += 1,
             }
@@ -184,15 +207,22 @@ impl PkSet {
 
     /// The sorted, deduplicated hashes of the keys in the set. Sorted once and shared,
     /// because every partition worker of an upsert across partitions asks for them.
-    pub fn sorted_key_hashes(&self) -> Arc<[u64]> {
-        self.sorted_hashes
-            .get_or_init(|| {
-                let mut out = self.key_hashes.clone();
-                out.sort_unstable();
-                out.dedup();
-                out.into()
-            })
-            .clone()
+    /// `None` for a set built without hashes: an empty list would read as "no source key"
+    /// and skip files, so a caller that needs hashes must ask for them at build time.
+    pub fn sorted_key_hashes(&self) -> Option<Arc<[u64]>> {
+        if !self.keep_hashes {
+            return None;
+        }
+        Some(
+            self.sorted_hashes
+                .get_or_init(|| {
+                    let mut out = self.key_hashes.clone();
+                    out.sort_unstable();
+                    out.dedup();
+                    out.into()
+                })
+                .clone(),
+        )
     }
 
     /// Record from now on which keys [`Self::contains_rows`] matches (see
@@ -395,7 +425,7 @@ mod tests {
             .hash_columns(&cols(&keys, &["id", "tenant"]), 2, &mut want)
             .unwrap();
         want.sort_unstable();
-        assert_eq!(*set.sorted_key_hashes(), *want);
+        assert_eq!(*set.sorted_key_hashes().unwrap(), *want);
         assert!(set.hasher().persistable());
 
         // The probe hands out the same hashes for every matchable row, duplicates included.
@@ -465,10 +495,10 @@ mod tests {
         let mut set = PkSet::new(&s, &["id".to_string()]).unwrap();
         set.insert_columns(&cols(&batch(vec![Some("a")], vec![Some(1)]), &["id"]), 1)
             .unwrap();
-        assert_eq!(set.sorted_key_hashes().len(), 1);
+        assert_eq!(set.sorted_key_hashes().unwrap().len(), 1);
         set.insert_columns(&cols(&batch(vec![Some("b")], vec![Some(1)]), &["id"]), 1)
             .unwrap();
-        assert_eq!(set.sorted_key_hashes().len(), 2);
+        assert_eq!(set.sorted_key_hashes().unwrap().len(), 2);
     }
 
     #[test]
@@ -479,5 +509,38 @@ mod tests {
             Ok(_) => panic!("expected an error for a missing PK column"),
         };
         assert!(matches!(err, Error::SchemaMismatch(_)));
+    }
+
+    #[test]
+    fn a_set_without_hashes_matches_the_same_and_refuses_hash_lookups() {
+        let s = schema();
+        let pks = ["id".to_string(), "tenant".to_string()];
+        let src = batch(
+            vec![Some("a"), Some("b"), None, Some("a")],
+            vec![Some(1), Some(2), Some(3), Some(1)],
+        );
+        let mut hashed = PkSet::new(&s, &pks).unwrap();
+        let mut exact = PkSet::with_hashes(&s, &pks, false).unwrap();
+        let n = src.num_rows();
+        assert_eq!(
+            hashed
+                .insert_columns(&cols(&src, &["id", "tenant"]), n)
+                .unwrap(),
+            exact
+                .insert_columns(&cols(&src, &["id", "tenant"]), n)
+                .unwrap(),
+        );
+        assert_eq!(
+            (hashed.len(), hashed.null_pk_rows),
+            (exact.len(), exact.null_pk_rows)
+        );
+        let probe = batch(vec![Some("b"), Some("c")], vec![Some(2), Some(2)]);
+        assert_eq!(
+            hashed.contains_rows(&probe).unwrap(),
+            exact.contains_rows(&probe).unwrap()
+        );
+        assert!(hashed.sorted_key_hashes().is_some());
+        // An empty list would read as "no source key", so a hashless set gives none.
+        assert!(exact.sorted_key_hashes().is_none());
     }
 }
