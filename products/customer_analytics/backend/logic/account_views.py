@@ -264,6 +264,26 @@ def validate_sql_query_connection_config(config: Mapping[str, object]) -> list[s
     return ["SQL connectionId must be a UUID string. Choose a connection again."]
 
 
+ACCOUNT_SQL_QUERY_PLACEHOLDER = "account_external_id"
+# pinned: saved tile queries reference custom properties as `{custom_<key>}`.
+CUSTOM_PROPERTY_PLACEHOLDER_PATTERN = re.compile(r"^custom_[a-z0-9_]+$")
+
+
+def _is_sql_query_widget_placeholder(field: list[str | int]) -> bool:
+    return field == [ACCOUNT_SQL_QUERY_PLACEHOLDER] or (
+        len(field) == 1 and isinstance(field[0], str) and bool(CUSTOM_PROPERTY_PLACEHOLDER_PATTERN.match(field[0]))
+    )
+
+
+def _get_sql_query_widget_placeholder_globals(query: str) -> dict[str, str]:
+    from posthog.hogql.placeholders import find_placeholders  # noqa: PLC0415 -- keep the HogVM stdlib off startup
+
+    names = {
+        field[0] for field in find_placeholders(parse_select(query)).placeholder_fields if isinstance(field[0], str)
+    }
+    return dict.fromkeys(names | {ACCOUNT_SQL_QUERY_PLACEHOLDER}, "")
+
+
 def validate_sql_query_widget_config(config: dict[str, Any]) -> list[str]:
     if not set(config) <= {"query", "visualization", "connectionId"}:
         return [
@@ -286,10 +306,12 @@ def validate_sql_query_widget_config(config: dict[str, Any]) -> list[str]:
     if (
         placeholders.has_filters
         or placeholders.placeholder_expressions
-        or any(field != ["account_external_id"] for field in placeholders.placeholder_fields)
+        or not all(_is_sql_query_widget_placeholder(field) for field in placeholders.placeholder_fields)
     ):
-        return ["SQL account widgets only support the {account_external_id} placeholder."]
-    if not placeholders.placeholder_fields:
+        return [
+            "SQL account widgets only support the {account_external_id} placeholder and custom property placeholders, such as {custom_arr}."
+        ]
+    if [ACCOUNT_SQL_QUERY_PLACEHOLDER] not in placeholders.placeholder_fields:
         return ["SQL query must use {account_external_id} to filter results to the current account."]
     unsupported_sources = AccountSqlQueryUnsupportedSourceFinder()
     unsupported_sources.visit(select)
@@ -411,7 +433,7 @@ class AccountViewQueryAccess:
             HogQLMetadata(
                 language=HogLanguage.HOG_QL,
                 query=query,
-                globals={"account_external_id": ""},
+                globals=_get_sql_query_widget_placeholder_globals(query),
                 freshSources=True,
                 connectionId=connection_id,
             ),

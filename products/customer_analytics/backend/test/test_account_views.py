@@ -536,7 +536,7 @@ class TestAccountViews(APIBaseTest):
         connection_config = {}
         queries = [
             "SELECT name FROM system.accounts WHERE external_id = {account_external_id}",
-            "SELECT external_id FROM system.accounts WHERE external_id = {account_external_id}",
+            "SELECT external_id FROM system.accounts WHERE external_id = {account_external_id} AND name != {custom_arr}",
         ]
         if use_connection:
             source = self._create_sql_source()
@@ -544,7 +544,7 @@ class TestAccountViews(APIBaseTest):
             connection_config = {"connectionId": str(source.id)}
             queries = [
                 "SELECT account_id FROM engagements WHERE account_id = {account_external_id}",
-                "SELECT count() FROM engagements WHERE account_id = {account_external_id}",
+                "SELECT count() FROM engagements WHERE account_id = {account_external_id} AND account_id != {custom_arr}",
             ]
         content = account_view_content(
             *(
