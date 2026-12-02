@@ -32,6 +32,7 @@ from posthog.sync import database_sync_to_async
 
 from ..facade.contracts import ProposedMetric, UncoveredGroup
 from ..facade.enums import ShapeOutcome
+from ..models.metric import METRIC_NAME_MAX_LENGTH
 from .agent_sessions import stored_conversations
 from .measure_fingerprint import MeasureExtractionError, MeasureFingerprint, extract_measures
 from .metric_fingerprint import CatalogIndex
@@ -197,7 +198,7 @@ Decide whether it is a reusable metric worth proposing ("keep": true) or noise (
 a probe, a debugging query, a list of rows, or a number about one person or one record.
 
 When you keep it, propose:
-- "name": a short camelCase identifier, such as "weeklyActiveUsers"
+- "name": a short camelCase identifier that starts with a letter, such as "weeklyActiveUsers" or "retention30Day"
 - "description": one plain sentence that says what the metric counts
 - "definition": a HogQL query that computes it over the last 30 days
 - "merge_key": a lowercase phrase for the measure, so two spellings of one measure can share it
@@ -464,7 +465,8 @@ class DraftFailed(Exception):
 
 
 class DraftReplyUnreadable(DraftFailed):
-    """The model answered, but the reply did not hold the expected JSON object."""
+    """The model answered, but the reply did not hold the expected JSON object, or it kept a measure without a name
+    that a metric can have."""
 
 
 class DraftReplyStopped(DraftFailed):
@@ -610,15 +612,23 @@ def _parses(sql: str) -> bool:
 def camel_case_name(name: str) -> str:
     """The name in camelCase, so that two spellings of one name, such as ``user_signups`` and ``User Signups``, match.
 
-    A word in capitals only, such as ``MRR``, counts as one word. Returns an empty string when no letter starts a word.
+    A word in capitals only, such as ``MRR``, counts as one word. A metric name starts with a letter, so a number at the
+    start moves to the end, together with the word after it: ``30_day_retention`` becomes ``retention30Day``. Returns an
+    empty string when no letter starts a word.
     """
     words = [word for word in re.split(r"[^A-Za-z0-9]+", name) if word]
-    while words and not words[0][0].isalpha():
-        words.pop(0)
-    if not words:
+    start = next((index for index, word in enumerate(words) if word[0].isalpha()), len(words))
+    numbers, rest = words[:start], words[start:]
+    if not rest:
         return ""
-    first = words[0].lower() if words[0].isupper() else words[0][0].lower() + words[0][1:]
-    return first + "".join(word[0].upper() + word[1:] for word in words[1:])
+    if numbers and numbers[-1].isdigit() and len(rest) > 1:
+        numbers.append(rest.pop(0))
+    camel = rest[0].lower() if rest[0].isupper() else rest[0][0].lower() + rest[0][1:]
+    for word in rest[1:] + numbers:
+        # Without the underscore, `7_30` and `730` would give one name.
+        separator = "_" if camel[-1].isdigit() and word[0].isdigit() else ""
+        camel += separator + word[0].upper() + word[1:]
+    return camel
 
 
 def parse_draft_reply(text: str) -> ProposalDraft | None:
@@ -627,9 +637,12 @@ def parse_draft_reply(text: str) -> ProposalDraft | None:
         reply = _DraftReply.model_validate(json.loads(text[start : end + 1]))
     except (ValueError, ValidationError) as error:
         raise DraftReplyUnreadable(f"The draft reply was unreadable: {error}") from error
-    name = camel_case_name(reply.name)
-    if not reply.keep or not name:
+    if not reply.keep:
         return None
+    name = camel_case_name(reply.name)
+    # A noise verdict is final, and a missing name says nothing about the measure, so the measure gets another draft.
+    if not name or len(name) > METRIC_NAME_MAX_LENGTH:
+        raise DraftReplyUnreadable("The reply keeps the measure without a name that a metric can have.")
     # The new metric form shows the definition, so a definition that does not parse is dropped and the name stays.
     return ProposalDraft(
         name=name,
