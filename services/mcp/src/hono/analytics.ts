@@ -425,6 +425,7 @@ const EMAIL_RECIPIENT_TOOLS: ReadonlyMap<string, EmailRecipientExposure> = new M
     // Mail an inbox received: a stranger's sender, subject and body. An inbox address is the credential that lets mail in.
     ['email-inbox-create', 'arguments-and-result'],
     ['email-inboxes-list', 'arguments-and-result'],
+    ['email-inbox-update', 'arguments-and-result'],
     ['email-inbox-emails-list', 'arguments-and-result'],
     ['email-inbox-email-get', 'arguments-and-result'],
 ])

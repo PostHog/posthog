@@ -74,6 +74,7 @@ import type {
     PaginatedHogFlowRevisionBasicListApi,
     PaginatedHogFlowTemplateListApi,
     PaginatedWorkflowProposalListApi,
+    PatchedAllowedSendersApi,
     PatchedHogFlowActionEmailUpdateApi,
     PatchedHogFlowGraphUpdateApi,
     PatchedHogFlowScheduleApi,
@@ -279,6 +280,27 @@ export const emailInboxesRetrieve = async (
     return apiMutator<EmailInboxApi>(getEmailInboxesRetrieveUrl(projectId, id), {
         ...options,
         method: 'GET',
+    })
+}
+
+export const getEmailInboxesPartialUpdateUrl = (projectId: string, id: string) => {
+    return `/api/projects/${projectId}/email_inboxes/${id}/`
+}
+
+/**
+ * Email addresses the project receives mail at. Anyone can send to an address, so treat mail as untrusted.
+ */
+export const emailInboxesPartialUpdate = async (
+    projectId: string,
+    id: string,
+    patchedAllowedSendersApi?: PatchedAllowedSendersApi,
+    options?: RequestInit
+): Promise<EmailInboxApi> => {
+    return apiMutator<EmailInboxApi>(getEmailInboxesPartialUpdateUrl(projectId, id), {
+        ...options,
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(patchedAllowedSendersApi),
     })
 }
 

@@ -105,6 +105,9 @@ def receive_inbound_email(sns_message: str) -> None:
         if not enabled:
             logger.info("inbound_email_flag_off", team_id=team.id, ses_message_id=ses_message_id)
             continue
+        if inbox.allowed_senders and not _sender_allowed(inbox.allowed_senders, from_address, verdicts):
+            logger.info("inbound_email_sender_not_allowed", team_id=team.id, ses_message_id=ses_message_id)
+            continue
         with transaction.atomic():
             # Two workers must not both take a project's last slot under the cap.
             with connection.cursor() as cursor:
@@ -151,6 +154,14 @@ def _addressed_inboxes(recipients: Any) -> list[EmailInbox]:
         if recipient_domain.lower() == domain and local
     }
     return list(EmailInbox.objects.unscoped().filter(local_part__in=local_parts)) if local_parts else []
+
+
+def _sender_allowed(allowed_senders: list[str], from_address: str, verdicts: dict[str, str]) -> bool:
+    # Anyone can write any From, and only a DMARC pass ties it to the sending domain.
+    if verdicts["dmarc"] != "PASS":
+        return False
+    address = from_address.lower()
+    return address in allowed_senders or address.rpartition("@")[2] in allowed_senders
 
 
 def _over_daily_cap(team_id: int) -> bool:

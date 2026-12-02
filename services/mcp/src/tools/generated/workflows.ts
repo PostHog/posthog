@@ -103,9 +103,36 @@ const emailInboxCreate = (): ToolBase<ReturnType<typeof EmailInboxCreateSchema>,
         if (params.name !== undefined) {
             body['name'] = params.name
         }
+        if (params.allowed_senders !== undefined) {
+            body['allowed_senders'] = params.allowed_senders
+        }
         const result = await context.api.request<Schemas.EmailInbox>({
             method: 'POST',
             path: `/api/projects/${encodeURIComponent(String(projectId))}/email_inboxes/`,
+            body,
+        })
+        return result
+    },
+})
+
+const EmailInboxUpdateSchema = () => {
+    const EmailInboxesPartialUpdateBody = orvalSchemas.EmailInboxesPartialUpdateBody()
+    const EmailInboxesPartialUpdateParams = orvalSchemas.EmailInboxesPartialUpdateParams()
+    return EmailInboxesPartialUpdateParams.omit({ project_id: true }).extend(EmailInboxesPartialUpdateBody.shape)
+}
+
+const emailInboxUpdate = (): ToolBase<ReturnType<typeof EmailInboxUpdateSchema>, Schemas.EmailInbox> => ({
+    name: 'email-inbox-update',
+    schema: EmailInboxUpdateSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof EmailInboxUpdateSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const body: Record<string, unknown> = {}
+        if (params.allowed_senders !== undefined) {
+            body['allowed_senders'] = params.allowed_senders
+        }
+        const result = await context.api.request<Schemas.EmailInbox>({
+            method: 'PATCH',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/email_inboxes/${encodeURIComponent(String(params.id))}/`,
             body,
         })
         return result
@@ -1344,6 +1371,7 @@ const workflowsVersionStats = (): ToolBase<
 export const GENERATED_TOOLS: Record<string, () => ToolBase<ZodObjectAny>> = {
     'broadcasts-create': broadcastsCreate,
     'email-inbox-create': emailInboxCreate,
+    'email-inbox-update': emailInboxUpdate,
     'email-inbox-email-get': emailInboxEmailGet,
     'email-inbox-emails-list': emailInboxEmailsList,
     'email-inboxes-list': emailInboxesList,

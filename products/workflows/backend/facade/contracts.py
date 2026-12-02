@@ -1579,6 +1579,7 @@ class EmailInboxRecord:
     id: UUID
     name: str
     address: str
+    allowed_senders: list[str]
     created_at: datetime
 
 

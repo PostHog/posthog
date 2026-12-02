@@ -9,10 +9,22 @@ from products.workflows.backend.models import EmailInbox
 from products.workflows.backend.models.email_inbox import generate_local_part
 
 
-def create_inbox(*, team_id: int, name: str, created_by_id: int | None) -> EmailInbox:
+def create_inbox(*, team_id: int, name: str, allowed_senders: list[str], created_by_id: int | None) -> EmailInbox:
     return EmailInbox.objects.create(
-        team_id=team_id, name=name, local_part=_local_part(name), created_by_id=created_by_id
+        team_id=team_id,
+        name=name,
+        local_part=_local_part(name),
+        allowed_senders=allowed_senders,
+        created_by_id=created_by_id,
     )
+
+
+def set_allowed_senders(*, team_id: int, inbox_id: UUID, allowed_senders: list[str]) -> EmailInbox | None:
+    inbox = EmailInbox.objects.filter(team_id=team_id, id=inbox_id).first()
+    if inbox is not None:
+        inbox.allowed_senders = allowed_senders
+        inbox.save(update_fields=["allowed_senders"])
+    return inbox
 
 
 def _local_part(name: str) -> str:

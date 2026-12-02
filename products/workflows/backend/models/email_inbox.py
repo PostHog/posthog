@@ -1,6 +1,7 @@
 import secrets
 
 from django.conf import settings
+from django.contrib.postgres.fields import ArrayField
 from django.db import models
 
 from posthog.models.scoping.root_mixin import TeamScopedRootMixin
@@ -22,6 +23,8 @@ class EmailInbox(TeamScopedRootMixin, UUIDModel):
     team = models.ForeignKey("posthog.Team", on_delete=models.CASCADE, db_constraint=False, related_name="+")
     local_part = models.CharField(max_length=64, default=generate_local_part)
     name = models.CharField(max_length=200, blank=True, default="")
+    # Addresses ("ops@acme.com") or domains ("acme.com"). Empty takes mail from anyone.
+    allowed_senders = ArrayField(models.CharField(max_length=320), default=list, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     created_by = models.ForeignKey(
         "posthog.User", on_delete=models.SET_NULL, null=True, blank=True, db_constraint=False, related_name="+"

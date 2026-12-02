@@ -104,6 +104,15 @@ class TestEmailInboxesApi(APIBaseTest):
         assert response.status_code == 404
         assert EmailInbox.objects.unscoped().filter(id=other_inbox.id).exists()
 
+    def test_sets_allowed_senders_on_create_and_update(self) -> None:
+        created = self.client.post(self.base, {"name": "Ops", "allowed_senders": ["@Acme.com"]}, format="json").json()
+        updated = self.client.patch(
+            f"{self.base}/{created['id']}", {"allowed_senders": ["ops@acme.com", "billing.example.com"]}, format="json"
+        ).json()
+
+        assert created["allowed_senders"] == ["acme.com"]
+        assert updated["allowed_senders"] == ["billing.example.com", "ops@acme.com"]
+
     def test_deletes_an_inbox_with_its_mail(self) -> None:
         response = self.client.delete(f"{self.base}/{self.inbox.id}")
 

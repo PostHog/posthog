@@ -1,0 +1,19 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+        "allowed_senders": {
+            "description": "Sender addresses or domains this inbox takes mail from. Empty takes mail from anyone.",
+            "items": {
+                "maxLength": 320,
+                "type": "string"
+            },
+            "maxItems": 100,
+            "type": "array"
+        },
+        "id": {
+            "type": "string"
+        }
+    },
+    "required": ["id"],
+    "type": "object"
+}

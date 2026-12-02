@@ -23,7 +23,25 @@ class EmailInboxSerializer(serializers.Serializer):
         help_text="A label for the inbox, such as 'Receipts'. It also starts the address, before a random suffix.",
     )
     address = serializers.CharField(read_only=True, help_text="The email address that delivers mail to this inbox.")
+    allowed_senders = serializers.ListField(
+        child=serializers.CharField(max_length=320),
+        required=False,
+        max_length=100,
+        help_text=(
+            "Strongly recommended. Sender addresses ('ops@acme.com') or domains ('acme.com') this inbox takes mail from. "
+            "Mail from anyone else is dropped, and a sender only matches when the mail passes DMARC, so a forged From "
+            "is dropped too. Empty takes mail from anyone who knows the address."
+        ),
+    )
     created_at = serializers.DateTimeField(read_only=True, help_text="When the inbox was created.")
+
+
+class AllowedSendersSerializer(serializers.Serializer):
+    allowed_senders = serializers.ListField(
+        child=serializers.CharField(max_length=320),
+        max_length=100,
+        help_text="Sender addresses or domains this inbox takes mail from. Empty takes mail from anyone.",
+    )
 
 
 class EmailVerdictsSerializer(serializers.Serializer):
@@ -91,13 +109,28 @@ class EmailInboxViewSet(_InboxesEnabledMixin, viewsets.ViewSet):
     @validated_request(request_serializer=EmailInboxSerializer, responses={201: EmailInboxSerializer})
     def create(self, request: ValidatedRequest, **kwargs: Any) -> Response:
         inbox = email_inboxes.create_inbox(
-            team_id=self.team_id, name=request.validated_data.get("name", ""), created_by_id=request.user.pk
+            team_id=self.team_id,
+            name=request.validated_data.get("name", ""),
+            allowed_senders=_senders(request.validated_data.get("allowed_senders", [])),
+            created_by_id=request.user.pk,
         )
         return Response(EmailInboxSerializer(inbox).data, status=status.HTTP_201_CREATED)
 
     @validated_request(responses={200: EmailInboxSerializer})
     def retrieve(self, request: ValidatedRequest, pk: str, **kwargs: Any) -> Response:
         return Response(EmailInboxSerializer(self._get(pk)).data)
+
+    @validated_request(request_serializer=AllowedSendersSerializer, responses={200: EmailInboxSerializer})
+    def partial_update(self, request: ValidatedRequest, pk: str, **kwargs: Any) -> Response:
+        try:
+            inbox = email_inboxes.set_allowed_senders(
+                team_id=self.team_id,
+                inbox_id=_uuid(pk),
+                allowed_senders=_senders(request.validated_data["allowed_senders"]),
+            )
+        except EmailInboxNotFound:
+            raise NotFound()
+        return Response(EmailInboxSerializer(inbox).data)
 
     @validated_request(responses={204: None})
     def destroy(self, request: ValidatedRequest, pk: str, **kwargs: Any) -> Response:
@@ -148,3 +181,7 @@ def _uuid(value: str) -> UUID:
         return UUID(str(value))
     except ValueError:
         raise NotFound()
+
+
+def _senders(senders: list[str]) -> list[str]:
+    return sorted({sender.strip().lower().removeprefix("@") for sender in senders if sender.strip()})

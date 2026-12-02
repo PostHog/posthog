@@ -24,8 +24,18 @@ def inboxes_enabled(team_id: int, distinct_id: str) -> bool:
     return bool(inbound_email_enabled(Team.objects.get(id=team_id), distinct_id))
 
 
-def create_inbox(*, team_id: int, name: str, created_by_id: int | None) -> EmailInboxRecord:
-    return _inbox_record(inbox_writes.create_inbox(team_id=team_id, name=name, created_by_id=created_by_id))
+def create_inbox(*, team_id: int, name: str, allowed_senders: list[str], created_by_id: int | None) -> EmailInboxRecord:
+    inbox = inbox_writes.create_inbox(
+        team_id=team_id, name=name, allowed_senders=allowed_senders, created_by_id=created_by_id
+    )
+    return _inbox_record(inbox)
+
+
+def set_allowed_senders(*, team_id: int, inbox_id: UUID, allowed_senders: list[str]) -> EmailInboxRecord:
+    inbox = inbox_writes.set_allowed_senders(team_id=team_id, inbox_id=inbox_id, allowed_senders=allowed_senders)
+    if inbox is None:
+        raise EmailInboxNotFound(str(inbox_id))
+    return _inbox_record(inbox)
 
 
 def list_inboxes(*, team_id: int) -> list[EmailInboxRecord]:
@@ -72,7 +82,13 @@ def _inbox(team_id: int, inbox_id: UUID) -> EmailInbox:
 
 
 def _inbox_record(inbox: EmailInbox) -> EmailInboxRecord:
-    return EmailInboxRecord(id=inbox.id, name=inbox.name, address=inbox.address, created_at=inbox.created_at)
+    return EmailInboxRecord(
+        id=inbox.id,
+        name=inbox.name,
+        address=inbox.address,
+        allowed_senders=list(inbox.allowed_senders),
+        created_at=inbox.created_at,
+    )
 
 
 def _email_record(email: ReceivedEmail, *, content: str) -> ReceivedEmailRecord:
