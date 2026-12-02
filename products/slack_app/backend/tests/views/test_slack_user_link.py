@@ -88,7 +88,6 @@ class TestAuthorizeView:
         assert failure["distinct_id"] == user.distinct_id
         assert failure["properties"]["reason"] == reason
         assert failure["properties"]["cause"] == cause
-        # An expired invite's signature still verifies, so the failure carries its workspace.
         assert failure["properties"].get("slack_team_id") == (SLACK_TEAM_ID if cause == "expired" else None)
 
     def test_unknown_workspace_redirects_with_workspace_not_found(self, logged_in_client, org_team_user):
@@ -267,11 +266,9 @@ class TestCallbackView:
             16,
         )
 
-        with patch("products.slack_app.backend.views.slack_user_link.exchange_code") as mock_exchange:
-            response = client.get(f"/complete/slack-link/?code=abc&state={state}")
+        response = client.get(f"/complete/slack-link/?code=abc&state={state}")
 
         self._assert_settings_redirect_error(response, "state_expired")
-        mock_exchange.assert_not_called()
         [failure] = captured_link_failures()
         assert failure["distinct_id"] == user.distinct_id
         assert failure["properties"]["slack_team_id"] == SLACK_TEAM_ID

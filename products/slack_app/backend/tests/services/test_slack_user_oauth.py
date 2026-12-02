@@ -431,7 +431,6 @@ class TestInviteToken:
                 SignedStateFailure(cause="bad_signature"),
                 id="other_salt",
             ),
-            # The signature still verifies, so the failure can name the workspace the invite was for.
             pytest.param(
                 lambda: encoded_minutes_ago(InviteToken(slack_team_id=SLACK_TEAM_ID, posthog_team_id=42), 16),
                 SignedStateFailure(cause="expired", slack_team_id=SLACK_TEAM_ID, posthog_team_id=42),

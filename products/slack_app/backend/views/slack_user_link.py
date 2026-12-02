@@ -117,7 +117,9 @@ def _link_failed(
     return _settings_redirect(error=reason)
 
 
-def _decode_failed(request: HttpRequest, failure: SignedStateFailure, reason: str) -> HttpResponseRedirect:
+def _decode_failed(
+    request: HttpRequest, failure: SignedStateFailure, *, reason: str, expired_reason: str
+) -> HttpResponseRedirect:
     """Report an invite token or callback state that did not decode, then bounce to settings.
 
     This path writes nothing, and the person who opened the URL is the person who sees the
@@ -125,6 +127,8 @@ def _decode_failed(request: HttpRequest, failure: SignedStateFailure, reason: st
     the same person. An expired token still names its workspace, so it gets the workspace
     properties too.
     """
+    if failure.cause == "expired":
+        reason = expired_reason
     posthog_user = cast(User, request.user)
     integration = (
         _load_workspace_integration(failure.posthog_team_id, failure.slack_team_id)
@@ -154,7 +158,7 @@ def slack_user_link_authorize(request: HttpRequest) -> HttpResponse:
     """
     invite = InviteToken.decode(request.GET.get("state", ""))
     if isinstance(invite, SignedStateFailure):
-        return _decode_failed(request, invite, "invite_expired" if invite.cause == "expired" else "invalid_invite")
+        return _decode_failed(request, invite, reason="invalid_invite", expired_reason="invite_expired")
 
     workspace_integration = _load_workspace_integration(invite.posthog_team_id, invite.slack_team_id)
     if workspace_integration is None:
@@ -215,7 +219,7 @@ def slack_user_link_callback(request: HttpRequest) -> HttpResponse:
 
     state = CallbackState.decode(request.GET.get("state", ""))
     if isinstance(state, SignedStateFailure):
-        return _decode_failed(request, state, "state_expired" if state.cause == "expired" else "invalid_state")
+        return _decode_failed(request, state, reason="invalid_state", expired_reason="state_expired")
 
     workspace_integration = _load_workspace_integration(state.posthog_team_id, state.slack_team_id)
     if workspace_integration is None:
