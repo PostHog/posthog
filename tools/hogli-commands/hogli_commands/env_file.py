@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import os
 import re
-import shutil
 import tempfile
 from collections.abc import Collection, Mapping
 from pathlib import Path
@@ -10,6 +9,12 @@ from pathlib import Path
 _ASSIGNMENT_RE = re.compile(r"^(?P<prefix>\s*(?:export\s+)?)(?P<key>[A-Za-z_][A-Za-z0-9_]*)\s*=(?P<value>.*)$")
 _SAFE_VALUE_RE = re.compile(r"[A-Za-z0-9_\-.:/,@+=*]*")
 _INLINE_COMMENT_RE = re.compile(r"\s+#.*$")
+
+
+def copy_private(source: Path, target: Path) -> None:
+    descriptor = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(descriptor, "wb") as handle:
+        handle.write(source.read_bytes())
 
 
 def read(path: Path) -> str:
@@ -22,12 +27,10 @@ def read(path: Path) -> str:
 
 def write(path: Path, text: str) -> None:
     path = path.resolve()
-    descriptor, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+    descriptor, temporary = tempfile.mkstemp(dir=path.parent, prefix=f"{path.name}.tmp-")
     try:
         with os.fdopen(descriptor, "w", encoding="utf-8", newline="") as handle:
             handle.write(text)
-        if path.exists():
-            shutil.copymode(path, temporary)
         os.replace(temporary, path)
     except BaseException:
         Path(temporary).unlink(missing_ok=True)
@@ -85,4 +88,4 @@ def _unquote(raw: str) -> str:
         closing = value.find(value[0], 1)
         if closing > 0:
             return value[1:closing]
-    return _INLINE_COMMENT_RE.sub("", value)
+    return _INLINE_COMMENT_RE.sub("", raw).strip()

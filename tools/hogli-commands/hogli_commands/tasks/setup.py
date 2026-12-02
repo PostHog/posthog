@@ -218,11 +218,12 @@ def tasks_setup(
     if plan.changes:
         _confirm(plan.changes, interactive=not unattended and _terminal(), yes=yes, force=force)
         assign, disable = _edits(plan.changes)
-        mint_row = next((row for row in plan.changes if row.key == TOKEN_KEY and row.new is None), None)
-        if mint_row is not None:
+        mint_files = [row.file for row in plan.changes if row.key == TOKEN_KEY and row.new is None]
+        if mint_files:
             token = mint_token(remaining)
             if token is not None:
-                assign[mint_row.file][TOKEN_KEY] = token
+                for file in mint_files:
+                    assign[file][TOKEN_KEY] = token
         writes = write_env(root, texts, assign, disable, on_write=_ignore_write if as_json else print_write)
 
     final = parsed_env(read_env(root))
@@ -269,7 +270,7 @@ def build_plan(
         desired["SANDBOX_MCP_URL"] = Desired(f"https://{funnel_dns}:10000/mcp", "Tailscale Funnel on port 10000")
 
     example_values = env_file.values(example)
-    rows = [_row(parsed, key, want, example_values.get(key, [])) for key, want in desired.items()]
+    rows = [row for key, want in desired.items() for row in _rows(parsed, key, want, example_values.get(key, []))]
     unsafe = [
         row
         for row in rows
@@ -284,9 +285,24 @@ def build_plan(
     return Plan(rows=tuple(rows), remaining=remaining, funnel_dns=funnel_dns, verified_token=verified_token)
 
 
-def _row(parsed: Mapping[str, Mapping[str, list[str]]], key: str, want: Desired, defaults: list[str]) -> Row:
+def _rows(parsed: Mapping[str, Mapping[str, list[str]]], key: str, want: Desired, defaults: list[str]) -> list[Row]:
+    set_in = [file for file in (ENV, ENV_LOCAL) if _file_value(parsed, file, key)]
+    if want.file is None and len(set_in) == 2:
+        stale = [file for file in set_in if _file_value(parsed, file, key) != want.value]
+        if stale:
+            return [_row(key, file, _file_value(parsed, file, key), want, defaults) for file in stale]
     file = want.file or (ENV if key in parsed[ENV] else ENV_LOCAL)
-    current = effective(parsed, key)
+    return [_row(key, file, effective(parsed, key), want, defaults)]
+
+
+def _file_value(parsed: Mapping[str, Mapping[str, list[str]]], file: str, key: str) -> str | None:
+    values = parsed[file].get(key)
+    if not values:
+        return None
+    return values[-1] if file == ENV else values[0]
+
+
+def _row(key: str, file: str, current: str | None, want: Desired, defaults: list[str]) -> Row:
     if want.manual:
         return Row(key, file, current, None, "manual", want.reason)
     if current is None:
