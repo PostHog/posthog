@@ -28,6 +28,8 @@ export const CERTIFICATION_TOOLS = [
     'data-catalog-certification-deprecate-execute',
 ]
 export const READ_TOOLS = ['data-catalog-metric-run', 'metric-list', 'metric-describe']
+// Stores joins that no page shows until a probe turns them into proposals, so there is no list to reload.
+export const JOIN_CANDIDATE_TOOLS = ['data-catalog-join-candidates-create']
 // Tools whose result also changes what the database and joins views show.
 const CERTIFICATION_DATABASE_TOOLS = [
     'data-catalog-certification-certify-execute',
