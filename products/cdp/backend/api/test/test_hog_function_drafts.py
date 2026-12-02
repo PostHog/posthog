@@ -718,7 +718,7 @@ class TestHogFunctionDrafts(DraftTestCase):
 
     @parameterized.expand(
         [
-            ("types_the_held_url_again", {"url": {"value": SENDER_URL}}, status.HTTP_200_OK),
+            ("types_the_held_url_again", {"url": {"value": SENDER_URL}}, status.HTTP_400_BAD_REQUEST),
             ("types_a_new_url", {"url": {"value": MOVED_URL}}, status.HTTP_400_BAD_REQUEST),
             (
                 "types_a_new_url_and_the_token",
@@ -727,7 +727,7 @@ class TestHogFunctionDrafts(DraftTestCase):
             ),
         ]
     )
-    def test_publish_that_changes_a_secret_needs_the_secrets_a_draft_edit_entered(
+    def test_publish_that_types_a_secret_needs_the_secrets_a_draft_edit_entered(
         self, _name: str, entered: dict, expected_status: int
     ):
         function_id = self._create(
@@ -751,6 +751,7 @@ class TestHogFunctionDrafts(DraftTestCase):
         else:
             assert (response.json()["attr"], response.json()["code"]) == ("inputs__token", "secret_reentry_required")
             assert live["url"]["value"] == SENDER_URL
+            assert live["token"]["value"] == "live"
 
     @parameterized.expand(
         [
@@ -758,7 +759,7 @@ class TestHogFunctionDrafts(DraftTestCase):
                 "types_the_held_entries_again",
                 {"url": SENDER_URL, "region": "eu"},
                 {"url": SENDER_URL, "region": "eu"},
-                status.HTTP_200_OK,
+                status.HTTP_400_BAD_REQUEST,
             ),
             (
                 "types_a_new_url_and_masks_the_rest",
@@ -774,7 +775,7 @@ class TestHogFunctionDrafts(DraftTestCase):
             ),
         ]
     )
-    def test_publish_that_changes_a_dictionary_secret_needs_the_secrets_a_draft_edit_entered(
+    def test_publish_that_types_a_dictionary_secret_needs_the_secrets_a_draft_edit_entered(
         self, _name: str, held_target: dict, entered_target: dict, expected_status: int
     ):
         function_id = self._create(

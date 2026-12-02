@@ -1179,9 +1179,11 @@ class HogFunctionSerializer(HogFunctionMinimalSerializer):
         sent_secrets = {
             key for key in supplied_input_keys(requested) & declared if not _only_masked(requested[key]["value"])
         }
-        if checks_draft and self._changes_a_held_secret(instance, live_secrets, requested, sent_secrets):
+        if checks_draft and sent_secrets:
             # A draft edit entered its secrets for the secrets it saw, and the code can send one secret to an
-            # address another one holds, so after a new value each of them has to be typed in this request.
+            # address another one holds, so once a secret is typed each of them has to be typed in this request.
+            # Whether the typed value matches the held one must not change the answer, or a refusal would tell
+            # the caller that it does.
             staged = dict.fromkeys(staged, False)
         supplied = {
             key
@@ -1233,15 +1235,6 @@ class HogFunctionSerializer(HogFunctionMinimalSerializer):
             if carried:
                 errors["mappings"] = MAPPING_SECRET_MESSAGE
             raise serializers.ValidationError(errors, code="secret_reentry_required")
-
-    @staticmethod
-    def _changes_a_held_secret(instance: HogFunction, live_secrets: dict, requested: dict, sent: set[str]) -> bool:
-        held = {**live_secrets, **(instance.draft_encrypted_inputs or {})}
-        return any(
-            _secret_json({"value": requested[key].get("value")})
-            != _secret_json({"value": held[key].get("value") if isinstance(held.get(key), dict) else None})
-            for key in sent
-        )
 
     def _canonical_config(
         self, inputs_schema: Any, inputs: Any, mappings: Any, validate_mappings: bool
