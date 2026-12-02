@@ -14,6 +14,7 @@ from django.utils import timezone
 import jwt
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
+from fakeredis import FakeRedis
 from parameterized import parameterized
 from redis.exceptions import ConnectionError as RedisConnectionError
 from rest_framework.test import APIClient
@@ -21,7 +22,7 @@ from rest_framework.test import APIClient
 from posthog.models import Team
 from posthog.redis import TEST_clear_clients
 from posthog.test.authentication_checks import covers_authentication
-from posthog.token_bucket import TEST_reset_scripts
+from posthog.token_bucket import BucketDecision, TEST_reset_scripts, consume
 
 from products.tasks.backend.logic.services.agent_egress import AgentEgressRegistry
 from products.tasks.backend.logic.services.agent_egress_git import AgentEgressGitGrants, GitReadCredential
@@ -37,6 +38,7 @@ from products.tasks.backend.presentation.views.agent_egress import (
 )
 from products.tasks.backend.presentation.views.agent_egress_git import (
     AGENT_EGRESS_CREDENTIALS_PURPOSE,
+    GIT_GRANT_LOOKUP_BUDGET,
     AgentEgressCredentialsAuthentication,
 )
 
@@ -314,7 +316,7 @@ class TestAgentEgressRegistrationAPI(BaseTest):
         for request_headers in (headers, self._git_headers(jti=str(uuid4()))):
             response = self.client.get(url, headers=request_headers, secure=True)
             self.assertEqual(response.status_code, 429)
-            self.assertEqual(response["Retry-After"], "6")
+            self.assertEqual(response["Retry-After"], "1")
             self.assertEqual(response["Cache-Control"], "no-store")
             self.assertNotIn(GIT_GRANT_CONTRACT["token"], response.content.decode())
 
@@ -333,9 +335,23 @@ class TestAgentEgressRegistrationAPI(BaseTest):
         )
         self.assertEqual(response.status_code, 404)
 
-        with time_machine.travel(timezone.now() + timedelta(seconds=6), tick=False):
+        with time_machine.travel(timezone.now() + timedelta(seconds=1), tick=False):
+            self.assertEqual(self.client.get(url, headers=headers, secure=True).status_code, 200)
             self.assertEqual(self.client.get(url, headers=headers, secure=True).status_code, 200)
             self.assertEqual(self.client.get(url, headers=headers, secure=True).status_code, 429)
+
+    def test_git_grant_budget_supports_ten_parallel_transfers(self) -> None:
+        client = FakeRedis()
+        key = "agent_egress_git_grant:synthetic-execution"
+        with time_machine.travel(timezone.now(), tick=False) as clock:
+            started = consume(key, GIT_GRANT_LOOKUP_BUDGET, cost=20, client=client)
+            assert isinstance(started, BucketDecision)
+            self.assertTrue(started.allowed)
+            for _ in range(60):
+                clock.shift(5)
+                renewed = consume(key, GIT_GRANT_LOOKUP_BUDGET, cost=10, client=client)
+                assert isinstance(renewed, BucketDecision)
+                self.assertTrue(renewed.allowed)
 
     def test_git_grant_denies_lookup_when_rate_limit_store_is_unavailable(self) -> None:
         self._publish_git_grant()

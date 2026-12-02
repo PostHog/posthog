@@ -1,7 +1,7 @@
 import { useActions, useValues } from 'kea'
 
 import { IconGithub } from '@posthog/icons'
-import { LemonSearchableSelect, LemonSelect, Link } from '@posthog/lemon-ui'
+import { LemonSearchableSelect, LemonSelect, LemonTextArea, Link } from '@posthog/lemon-ui'
 
 import { LemonField } from 'lib/lemon-ui/LemonField'
 import { urls } from 'scenes/urls'
@@ -9,6 +9,7 @@ import { urls } from 'scenes/urls'
 import type { IntegrationType } from '~/types'
 
 import type { SlackChannelQuestionModeEnumApi } from '../generated/api.schemas'
+import { slackAppSettingsChannelsUpdateBodyTaskInstructionsMax as MAX_TASK_INSTRUCTIONS_LENGTH } from '../generated/api.zod'
 import { ChannelDraft, slackAppSettingsLogic } from './slackAppSettingsLogic'
 import { SlackChannelSelect } from './SlackChannelSelect'
 
@@ -16,6 +17,7 @@ const INHERIT = 'inherit'
 
 const QUESTION_MODE_OPTIONS: { value: SlackChannelQuestionModeEnumApi | typeof INHERIT; label: string }[] = [
     { value: INHERIT, label: "Use each person's setting" },
+    { value: 'auto', label: 'Answer automatically' },
     { value: 'ask', label: 'Ask first' },
     { value: 'never', label: 'Only answer @-mentions' },
 ]
@@ -115,7 +117,7 @@ export function SlackAppChannelSettingsForm({
             </LemonField.Pure>
             <LemonField.Pure
                 label="Questions without a tag"
-                help="What PostHog does with a question in this channel that doesn't tag it. A channel can only make this stricter than each person's own setting."
+                help="What PostHog does with a question in this channel that doesn't tag it, when it can answer it. Answer automatically applies only to people who haven't picked their own setting."
             >
                 <LemonSelect
                     fullWidth
@@ -123,6 +125,19 @@ export function SlackAppChannelSettingsForm({
                     onChange={(value) => setChannelDraft({ untagged_question_mode: value === INHERIT ? null : value })}
                     options={QUESTION_MODE_OPTIONS}
                     data-attr="slack-app-channel-settings-questions"
+                />
+            </LemonField.Pure>
+            <LemonField.Pure
+                label="Task instructions"
+                help="The agent follows these in every task started in this channel. The request and each person's own instructions take priority."
+            >
+                <LemonTextArea
+                    value={draft.task_instructions ?? ''}
+                    onChange={(value) => setChannelDraft({ task_instructions: value || null })}
+                    placeholder="For example: Most work here is in the billing service. Keep replies short and link the pull request."
+                    maxLength={MAX_TASK_INSTRUCTIONS_LENGTH}
+                    minRows={3}
+                    data-attr="slack-app-channel-settings-task-instructions"
                 />
             </LemonField.Pure>
         </div>

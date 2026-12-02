@@ -699,6 +699,8 @@ MAX_FILES = POLICY.size_gate.max_files
 # extensive tests isn't auto-denied. Exempt files still count toward
 # tier/subclass classification (which calibrates LLM scrutiny) and still
 # appear in the diff the LLM reads.
+# Lockfiles, Django migrations and Storybook stories are exempt too. Migration risk is the
+# deny-list's and the attestations' job, not the size gate's.
 # Deliberately narrower than ALLOW_ONLY_EXTENSIONS: .json/.yaml/.toml configs
 # change runtime behavior, so they stay in the count.
 SIZE_EXEMPT_EXTENSIONS = {
@@ -726,10 +728,11 @@ SIZE_EXEMPT_EXTENSIONS = {
 _SIZE_EXEMPT_PATH_RE = re.compile(
     r"(?:^|/)docs/.*\.(ts|tsx|js|jsx|json|md|snap|pyi|txt)$"
     r"|(?:^|/)generated/.*\.(ts|tsx|js|jsx|json|md|snap|pyi|txt)$"
-    r"|^services/mcp/src/api/generated\.ts$"
     r"|\.gen\.(ts|tsx|js|jsx)$"
     r"|\.generated\.(ts|tsx|js|jsx)$"
-    r"|^frontend/src/queries/schema/"
+    r"|(?:^|/)migrations/\d{4}_[^/]+\.py$"
+    # Size only: a story must never classify as a test, because the test class opens the T0 path.
+    r"|\.stories\.(tsx|ts|jsx|js)$"
     # Drizzle Kit's schema snapshots: written by `drizzle-kit generate` and read only by its
     # next run, never by the migrator, so a new table adds thousands of lines and no runtime.
     # The sibling _journal.json is what the migrator reads, so it stays counted. Scoped to a
@@ -742,15 +745,25 @@ _SIZE_EXEMPT_PATH_RE = re.compile(
 def is_size_exempt(path: str) -> bool:
     return (
         Path(path).suffix.lower() in SIZE_EXEMPT_EXTENSIONS
+        or Path(path).name.lower() in _ALL_LOCKFILE_NAMES
         or bool(_SIZE_EXEMPT_PATH_RE.search(path))
         or bool(_TEST_FILE_RE.search(path))
     )
 
 
-def substantive_size(files: list[dict]) -> tuple[int, int]:
-    """(changed lines, file count) over the files that count toward the size ceiling."""
-    counted = [f for f in files if not is_size_exempt(f["filename"])]
-    return sum(f["additions"] + f["deletions"] for f in counted), len(counted)
+@dataclass(frozen=True, kw_only=True)
+class SubstantiveSize:
+    lines: int
+    files: int
+
+
+def substantive_size(files: list[dict], generated_paths: frozenset[str] = frozenset()) -> SubstantiveSize:
+    """The changed lines and file count over the files that count toward the size ceiling.
+
+    ``generated_paths`` are the files the base commit's .gitattributes mark linguist-generated.
+    """
+    counted = [f for f in files if not is_size_exempt(f["filename"]) and f["filename"] not in generated_paths]
+    return SubstantiveSize(lines=sum(f["additions"] + f["deletions"] for f in counted), files=len(counted))
 
 
 # ── Tier assignment ──────────────────────────────────────────────

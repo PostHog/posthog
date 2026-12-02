@@ -1,7 +1,19 @@
 import { useActions, useValues } from 'kea'
 import { useEffect } from 'react'
 
-import { Button, Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from '@posthog/quill'
+import { IconInfo } from '@posthog/icons'
+import {
+    Button,
+    Card,
+    CardAction,
+    CardContent,
+    CardDescription,
+    CardHeader,
+    CardTitle,
+    Tooltip,
+    TooltipContent,
+    TooltipTrigger,
+} from '@posthog/quill'
 
 import { pluralize } from 'lib/utils/strings'
 
@@ -78,7 +90,9 @@ export const AiVisibilitySetupRunPanel = (): JSX.Element | null => {
                               ? "Stopping. The checks already under way finish and are kept, and the rest don't run."
                               : settingUp
                                 ? 'This takes a few minutes, and you can leave this page. What PostHog saves shows below as it goes.'
-                                : 'This takes a few minutes, and you can leave this page. The first results open when every check is in.'}
+                                : jobRef?.onlyFirstRun
+                                  ? 'This takes a few minutes, and you can leave this page. The first results open when every check is in.'
+                                  : 'This takes a few minutes, and you can leave this page. Click Next for the first results once every check is in.'}
                     </CardDescription>
                     {cancelled ? null : (
                         <CardAction>
@@ -126,13 +140,18 @@ export const AiVisibilitySetupRunPanel = (): JSX.Element | null => {
     return (
         <Card size="sm" data-attr="ai-visibility-setup-not-run">
             <CardHeader>
-                <CardTitle role="heading" aria-level={4}>
-                    The first check hasn't run
+                <CardTitle role="heading" aria-level={4} className="flex items-center gap-1">
+                    <span>{stopRequested ? 'You stopped the first check' : "The first check hasn't run"}</span>
+                    <Tooltip>
+                        <TooltipTrigger delay={0} render={<Button size="icon-xs" aria-label="About the first check" />}>
+                            <IconInfo />
+                        </TooltipTrigger>
+                        <TooltipContent className="max-w-80">
+                            Run it now to see your first results in a few minutes. Each engine also checks the prompts
+                            that are on, on its schedule.
+                        </TooltipContent>
+                    </Tooltip>
                 </CardTitle>
-                <CardDescription>
-                    {stopRequested ? 'You stopped it. ' : ''}Run it now to see your first results in a few minutes. Each
-                    engine also checks the prompts that are on, on its schedule.
-                </CardDescription>
                 <CardAction>
                     <Button
                         variant="outline"

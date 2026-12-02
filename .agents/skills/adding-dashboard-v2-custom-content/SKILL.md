@@ -22,7 +22,7 @@ Read `products/dashboards_v2/.agents/composing.md` ("Your own component in a til
 
 ## Migrate a component
 
-1. **Find or create the product's package.** One per product, in that product's own folder, such as `products/web_analytics/frontend/dashboard/webAnalyticsContents.ts` (use `/placing-product-frontend-code` when unsure).
+1. **Find or create the product's package.** One per product, in that product's own folder, such as `products/<name>/frontend/dashboard/<name>Contents.ts` (use `/placing-product-frontend-code` when unsure).
    The namespace is the product's name in kebab case. It is saved in every document that uses the content, so pick it once and never rename it.
 2. **Add the content with a short name.**
 
@@ -39,7 +39,7 @@ Read `products/dashboards_v2/.agents/composing.md` ("Your own component in a til
 3. **Decide what the tile sets.** A value that differs between two tiles of the same content, such as which service a list shows, is a prop: wrap the content in `defineContent` with a `propsSchema` (a `z.strictObject`), and the tile saves the values in `config.props`. The prop names are saved in documents, so renaming one breaks saved dashboards. Everything else is not a prop:
    - Data it loaded from its scene's props or logic comes from a logic keyed on what the component can read itself, such as the current team.
    - The dashboard's time range and filters come from `FiltersContext`.
-   - A control that changes them uses the controllers in `FilterControlsContext`. Each is missing when the dashboard has none, so disable the control with a `disabledReason` then.
+   - A control that changes them uses the controller in `FilterControlsContext`, or `useTimeFilter()` for the time range. Each is missing when the dashboard has none, and `useTimeFilter()` is also missing when the document has no time filter, so disable the control with a `disabledReason` then.
    - Never read `DashboardStateContext` or a context from the page the component came from.
 4. **Strip its own frame.** Remove the component's card, border, padding that matches the card's, and its title. The tile draws them, and the tile's `title` holds the heading. Hide the tile header with `parts: { header: false }` when the content has its own, such as a callout.
 5. **Fill the tile.** The content gets the tile's height. A list or table scrolls inside itself, and nothing sets a fixed height. Pick `size` so the default tile shows the content without a scrollbar.
@@ -47,7 +47,7 @@ Read `products/dashboards_v2/.agents/composing.md` ("Your own component in a til
 7. **Opt in only to what the product wants people to do.** By default a content cannot be moved and has an empty menu.
    - `movable: true` lets a person drag, resize, move and remove the tile.
    - `duplicable: true` adds Duplicate to the tile's menu.
-   - `backgroundColor: true` adds Background to the tile's menu, whatever `menuActions` returns. To color the tile from the component's own state instead, call `useTileBackground(color)` with one of `TILE_BACKGROUND_COLORS` or any CSS color.
+   - `backgroundColor: true` adds Background to the tile's menu, whatever `menuActions` returns. To color the tile from the component's own state instead, call `useTileBackground(color)` with a key of `ACCENT_COLORS` (`panels/core/accentColors.ts`) or any CSS color.
    - `menuActions(actions, context)` returns the built-in actions to show, such as `actions.filter((action) => action.key === 'download')`. Left out, the menu is empty.
    - `keepMounted: true` keeps the component mounted after it scrolls out of view. Set it when the component holds state a person would lose, such as a picked tab or a draft, and leave it out otherwise, because the tile then stays in memory.
    - `showOnInteractiveOnly: true` leaves the tile out of images and printed pages. Use it for prompts, buttons and live counters, which mean nothing in a snapshot.

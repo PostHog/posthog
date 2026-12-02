@@ -279,7 +279,6 @@ from products.tasks.backend.task_done import (
     check_wake_by_task_id as check_wake_by_task_id,
     close_task as close_task,
     wake_refusal,
-    warm_done_mode,
 )
 from products.tasks.backend.task_profiles import (
     PUBLIC_RUN_OPTIONS as PUBLIC_RUN_OPTIONS,
@@ -289,8 +288,6 @@ from products.tasks.backend.task_profiles import (
 )
 from products.tasks.backend.task_run_sync import (
     collect_status_mismatches,
-    done_mode,
-    keeps_done,
     repair_status_mismatches,
     sync_task_pr_urls,
     sync_task_status,
@@ -2213,7 +2210,7 @@ def fence_ended_task_runs() -> list[contracts.FencedRunTokensRow]:
     from products.tasks.backend.temporal.process_task.ai_gateway_token import revoke_scoped_token_hashes
 
     return [
-        contracts.FencedRunTokensRow(profile=row.profile, outcome=row.outcome.value, count=row.count)
+        contracts.FencedRunTokensRow(profile=row.profile, count=row.count)
         for row in fence_ended_runs(revoke_scoped_token_hashes)
     ]
 
@@ -2733,10 +2730,6 @@ def signal_task_run_client_activity(run_id: str | UUID, task_id: str | UUID, tea
         logger.warning("Failed to signal client activity for task run %s", run_id)
 
 
-def _task_keeps_done(task: Task) -> bool:
-    return task.status == Task.Status.DONE and keeps_done(done_mode(task.profile, task.team_id))
-
-
 def record_local_task_run_heartbeat(
     run_id: str | UUID, task_id: str | UUID, team_id: int
 ) -> Literal["recorded", "not_found", "not_live_local"]:
@@ -2746,7 +2739,6 @@ def record_local_task_run_heartbeat(
         return "not_found"
     if run.environment != TaskRun.Environment.LOCAL:
         return "not_live_local"
-    warm_done_mode(task)
     with transaction.atomic():
         locked_task = (
             Task.objects.select_for_update().only("id", "team_id", "profile", "status", "state").get(pk=task.pk)
@@ -2761,7 +2753,7 @@ def record_local_task_run_heartbeat(
             locked_run.completed_at = None
             locked_run.queued_at = django_timezone.now()
             locked_run.save(update_fields=["status", "completed_at", "queued_at", "updated_at"])
-        elif locked_run.is_terminal or _task_keeps_done(locked_task):
+        elif locked_run.is_terminal or locked_task.status == Task.Status.DONE:
             return "not_live_local"
         locked_run.record_client_heartbeat()
     return "recorded"
@@ -5985,11 +5977,13 @@ def thread_view_of_log_content(log_content: str) -> str:
     return "\n".join(lines)
 
 
-def read_task_run_conversation_logs(run_id: str | UUID, task_id: str | UUID, team_id: int) -> str | None:
+def read_task_run_conversation_logs(
+    run_id: str | UUID, task_id: str | UUID, team_id: int, *, include_history: bool = True
+) -> str | None:
     run = _get_visible_run(run_id, task_id, team_id)
     if run is None:
         return None
-    chain = run.get_history_chain()
+    chain = run.get_history_chain() if include_history else [run]
     if len(chain) < 2 or run.task.runtime != Task.Runtime.PI:
         return read_task_run_log_content([ancestor.log for ancestor in chain])
 
@@ -6069,6 +6063,7 @@ def read_task_run_conversation_log_slice(
     tail_bytes: int,
     before: int | None = None,
     start: int | None = None,
+    include_history: bool = True,
 ) -> contracts.TaskRunLogSliceDTO | None:
     """Part of the conversation log, read from the run logs that overlap it.
 
@@ -6080,11 +6075,11 @@ def read_task_run_conversation_log_slice(
     if run is None:
         return None
     if run.task.runtime == Task.Runtime.PI:
-        content = read_task_run_conversation_logs(run_id, task_id, team_id)
+        content = read_task_run_conversation_logs(run_id, task_id, team_id, include_history=include_history)
         if content is None:
             return None
         return contracts.TaskRunLogSliceDTO(content=content, offset=0, count=0, sliced=False)
-    chain = run.get_history_chain()
+    chain = run.get_history_chain() if include_history else [run]
     parts = _conversation_log_parts([ancestor.log for ancestor in chain])
     if start is not None:
         sliced = slice_log_parts_from(parts, start, tail_bytes)
@@ -7416,7 +7411,6 @@ def start_task_run(
             state_updates["pending_user_artifact_ids"] = pending_user_artifact_ids
 
     previous_state = dict(run.state or {})
-    warm_done_mode(task)
     try:
         with transaction.atomic():
             task = Task.objects.select_for_update().get(id=task_id, team_id=team_id)
@@ -7503,7 +7497,6 @@ def resume_task_run_in_cloud(
         },
     )
 
-    warm_done_mode(run.task)
     with transaction.atomic():
         task = Task.objects.select_for_update().get(id=task_id, team_id=team_id)
         run = (
@@ -11262,7 +11255,6 @@ def run_task(
     )
     if trial_admission is None and not pipeline_rerun and task.uses_self_driving_billing(mode):
         enforce_self_driving_pr_quota(task.team, report_id=report_id_for_slot_check, stage="task_run")
-    warm_done_mode(task)
     try:
         with transaction.atomic():
             if only_if_no_runs:
@@ -11456,27 +11448,25 @@ def _admin_change_url(instance: Model, *, build_url) -> str:
     return build_url(f"/admin/{meta.app_label}/{meta.model_name}/{instance.pk}/change/")
 
 
-def _slack_repo_research_dto(
-    team_id: int, state: dict, repo_research_runs_by_id: dict, *, build_task_view_url
-) -> contracts.SlackThreadContextRepoResearchDTO | None:
-    from posthog.storage import object_storage  # noqa: PLC0415
+def _task_run_log_entries_url(run: TaskRun, *, build_url) -> str:
+    return build_url(f"/api/projects/{run.team_id}/tasks/{run.task_id}/runs/{run.id}/log_entries/")
 
+
+def _slack_repo_research_dto(
+    team_id: int, state: dict, repo_research_runs_by_id: dict, *, build_url
+) -> contracts.SlackThreadContextRepoResearchDTO | None:
     research_task_id = state.get("repo_research_task_id")
     research_run_id = state.get("repo_research_run_id")
     if not research_task_id or not research_run_id:
         return None
     research_run = repo_research_runs_by_id.get(research_run_id)
     sandbox_url = None
-    log_url = None
+    log_entries_url = None
     run_status = None
     if research_run is not None:
         sandbox_url = (research_run.state if isinstance(research_run.state, dict) else {}).get("sandbox_url")
         run_status = research_run.status
-        try:
-            log_url = object_storage.get_presigned_url(research_run.log_url, expiration=3600)
-        except Exception:
-            logger.exception("slack_thread_context_research_log_presign_failed", extra={"run_id": research_run_id})
-            log_url = None
+        log_entries_url = _task_run_log_entries_url(research_run, build_url=build_url)
     # Prefer the run's actual id (prefixed dispatches persist it); fall back to derived when the row is gone.
     workflow_id = (
         research_run.workflow_id
@@ -11490,10 +11480,8 @@ def _slack_repo_research_dto(
         task_processing_workflow_id=workflow_id,
         task_processing_workflow_url=_temporal_workflow_url(workflow_id),
         sandbox_url=sandbox_url,
-        task_view_url=build_task_view_url(
-            f"/project/{team_id}/tasks/{research_task_id}?runId={research_run_id}&ph_debug=true"
-        ),
-        log_url=log_url,
+        task_view_url=build_url(f"/project/{team_id}/tasks/{research_task_id}?runId={research_run_id}&ph_debug=true"),
+        log_entries_url=log_entries_url,
     )
 
 
@@ -11506,8 +11494,6 @@ def resolve_slack_thread_context(
     (``request.build_absolute_uri``) so the facade stays request-agnostic. The mapping is filtered
     through the backing task's visibility after the caller enforces the internal-debug gate.
     """
-    from posthog.storage import object_storage  # noqa: PLC0415
-
     from products.slack_app.backend.models import (  # noqa: PLC0415 — cross-product import kept off the api import path
         SlackThreadTaskMapping,
     )
@@ -11557,11 +11543,6 @@ def resolve_slack_thread_context(
         output = run.output if isinstance(run.output, dict) else {}
         task_processing_workflow_id = run.workflow_id
         mention_workflow_id = state.get("slack_mention_workflow_id")
-        try:
-            presigned_log_url = object_storage.get_presigned_url(run.log_url, expiration=3600)
-        except Exception:
-            logger.exception("slack_thread_context_log_presign_failed", extra={"run_id": str(run.id)})
-            presigned_log_url = None
         run_dtos.append(
             contracts.SlackThreadContextRunDTO(
                 id=str(run.id),
@@ -11576,9 +11557,9 @@ def resolve_slack_thread_context(
                 mention_workflow_id=mention_workflow_id,
                 mention_workflow_url=_temporal_workflow_url(mention_workflow_id),
                 task_view_url=build_url(f"/project/{task.team_id}/tasks/{task.id}?runId={run.id}&ph_debug=true"),
-                log_url=presigned_log_url,
+                log_entries_url=_task_run_log_entries_url(run, build_url=build_url),
                 repo_research=_slack_repo_research_dto(
-                    task.team_id, state, repo_research_runs_by_id, build_task_view_url=build_url
+                    task.team_id, state, repo_research_runs_by_id, build_url=build_url
                 ),
                 admin_url=_admin_change_url(run, build_url=build_url),
             )
@@ -13711,7 +13692,6 @@ def request_canvas_fix(task_id: str | UUID, team_id: int, *, prompt: str, acting
         return "not_found"
     if acting_user_id is None or admission_task.created_by_id != acting_user_id:
         return "forbidden"
-    warm_done_mode(admission_task)
     trial_admission = prepare_task_trial(
         team=admission_task.team,
         origin=admission_task.origin_product,

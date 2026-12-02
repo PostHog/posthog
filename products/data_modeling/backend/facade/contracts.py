@@ -11,7 +11,7 @@ surface is intentionally small and grows as consumers migrate to data reads.
 """
 
 import dataclasses
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any, Literal, Optional
 from uuid import UUID
 
@@ -526,6 +526,9 @@ class SchedulingUnavailableError(Exception):
 
 
 DEFAULT_LOOKBACK_SECONDS = 0
+
+# A value of an incremental key: the watermark, or a window bound.
+IncrementalKeyValue = datetime | date | int | float | str
 
 
 @dataclasses.dataclass(frozen=True, kw_only=True, slots=True)

@@ -65,7 +65,9 @@ export const AwsS3SetupModal = (props: AwsS3SetupModalLogicProps): JSX.Element =
                                 <>
                                     Grant the role <code>s3:PutObject</code> and <code>s3:AbortMultipartUpload</code> on
                                     the destination bucket and prefix. If the bucket uses KMS encryption, also grant{' '}
-                                    <code>kms:GenerateDataKey</code> and <code>kms:Decrypt</code> on the key.
+                                    <code>kms:GenerateDataKey</code> and <code>kms:Decrypt</code> on the key. To pass
+                                    the bucket check when you test an S3 export, also grant <code>s3:ListBucket</code>{' '}
+                                    on the bucket itself. S3 exports work without it.
                                 </>
                             }
                         />
