@@ -3,6 +3,7 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
 import pytest
@@ -24,6 +25,7 @@ from posthog.sync import database_sync_to_async
 
 from products.signals.backend.daily_limit import DailyReportLimitGate
 from products.signals.backend.spend import begin_signal_spend, finalized_signal_ids
+from products.signals.backend.temporal import buffer_backlog
 from products.signals.backend.temporal.buffer import (
     BufferSignalsWorkflow,
     CheckSignalsQuotaInput,
@@ -33,7 +35,7 @@ from products.signals.backend.temporal.buffer import (
     _is_batch_expired,
     check_signals_quota_limited_activity,
 )
-from products.signals.backend.temporal.buffer_backlog import StoreBacklogBatch
+from products.signals.backend.temporal.buffer_backlog import SignalBacklog, StoreBacklogBatch
 from products.signals.backend.temporal.grouping import complete_signal_grouping_activity
 from products.signals.backend.temporal.safety_filter import (
     SafetyFilterInput,
@@ -108,6 +110,10 @@ async def _drive(recorder: _Recorder, pending_signals: list[EmitSignalInputs] | 
     async def enabled_sources(input: FlushBufferInput) -> list[int]:
         return [i for i, signal in enumerate(input.signals) if signal.source_id != "disabled"]
 
+    @activity.defn(name="can_replay_signal_backlog_activity")
+    async def replay_budget(_team_id: int) -> bool:
+        return not recorder.over_quota
+
     @activity.defn(name="check_signals_quota_limited_activity")
     async def fake_quota(_input: CheckSignalsQuotaInput) -> bool:
         recorder.quota_checks += 1
@@ -142,6 +148,7 @@ async def _drive(recorder: _Recorder, pending_signals: list[EmitSignalInputs] | 
         recorder,
         [
             github_access,
+            replay_budget,
             store,
             read,
             delete,
@@ -238,6 +245,64 @@ async def test_disconnected_batch_releases_only_enabled_observations_still_under
     assert recorder.safety_sources == ["fresh", "arrived_while_paused"]
     assert recorder.flushed_sources == ["fresh", "arrived_while_paused"]
     assert recorder.grouping_starts == 2
+
+
+@pytest.mark.asyncio
+async def test_backlog_keeps_newest_500_and_paces_only_recovered_signals(monkeypatch: pytest.MonkeyPatch) -> None:
+    now = datetime.now(UTC)
+    pages: dict[str, list[EmitSignalInputs]] = {}
+    completed: list[str] = []
+    ready = False
+    budget = False
+
+    async def execute(fn, arg, **kwargs):
+        if fn is buffer_backlog.store_signal_backlog_activity:
+            pages[arg.object_key] = arg.signals
+        elif fn is buffer_backlog.read_signals_from_s3_activity:
+            return ReadSignalsFromS3Output(pages[arg.object_key])
+        elif fn is buffer_backlog.delete_signal_backlog_activity:
+            del pages[arg]
+        elif fn is buffer_backlog.check_signal_backlog_activity:
+            return ready
+        elif fn is buffer_backlog.can_replay_signal_backlog_activity:
+            return budget
+        elif fn is buffer_backlog.enabled_backlog_signals_activity:
+            return list(range(len(arg.signals)))
+        else:
+            raise AssertionError(fn)
+
+    async def complete(signals: list[EmitSignalInputs], _reports: dict[str, str]) -> None:
+        completed.extend(s.source_id for s in signals)
+
+    monkeypatch.setattr(buffer_backlog.workflow, "execute_activity", execute)
+    monkeypatch.setattr(buffer_backlog.workflow, "now", lambda: now)
+    monkeypatch.setattr(buffer_backlog.workflow, "info", lambda: SimpleNamespace(run_id="run"))
+    monkeypatch.setattr(buffer_backlog, "_complete_signal_batch", complete)
+    backlog = SignalBacklog(None)
+    signals = [_signal(1) for _ in range(510)]
+    for i, signal in enumerate(signals):
+        signal.source_id = str(i)
+        signal.buffered_at = now.isoformat()
+    for page in (signals[:4], signals[4:30], signals[30:]):
+        assert await backlog.admit(1, page) == []
+        backlog = SignalBacklog(backlog.state)
+    assert completed == [str(i) for i in range(10)]
+    assert backlog.state is not None and backlog.state.retained == 500
+    ready = True
+    now += timedelta(minutes=15)
+    live = _signal(1)
+    assert await backlog.admit(1, [live]) == [live]
+    budget = True
+    now += timedelta(minutes=1)
+    assert await backlog.admit(1, []) == signals[10:30]
+    assert await backlog.admit(1, [live]) == [live]
+    now += timedelta(minutes=1)
+    assert await backlog.admit(1, []) == signals[30:50]
+    now += timedelta(hours=48)
+    while backlog.state:
+        assert await backlog.admit(1, []) == []
+    assert pages == {}
+    assert completed == [s.source_id for s in [*signals[:10], *signals[50:]]]
 
 
 @pytest.mark.asyncio
