@@ -45,6 +45,8 @@ describe('dataWarehouseSavedQueryActivityDescriber', () => {
         ['folder', 'folder-1', null, 'removed the view from its folder'],
         ['is_test', false, true, 'marked the view as a test view'],
         ['is_test', true, false, 'unmarked the view as a test view'],
+        ['skip_unchanged_builds', false, true, 'turned on skipping scheduled rebuilds'],
+        ['skip_unchanged_builds', true, false, 'turned off skipping scheduled rebuilds'],
         ['new_field', 'before', 'after', 'changed new field'],
     ])('describes %s changes', (field, before, after, expected) => {
         expect(describeText([change(field, before, after)])).toContain(expected)

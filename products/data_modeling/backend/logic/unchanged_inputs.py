@@ -23,6 +23,7 @@ from enum import StrEnum
 from typing import Any
 from uuid import UUID
 
+from django.db import transaction
 from django.db.models import OuterRef, Subquery
 
 from posthog.hogql import ast
@@ -436,6 +437,26 @@ def set_skip_unchanged_builds(node: Node, enabled: bool) -> None:
         system.pop(_SKIP_UNCHANGED_BUILDS_KEY, None)
     node.properties = properties
     node.save(update_fields=["properties"])
+
+
+def write_skip_unchanged_builds(team_id: int, node_id: UUID, enabled: bool) -> bool:
+    """Set the node's opt-in and return the value it had before.
+
+    The node row is locked and read again, so the write keeps what a run stored in the node's
+    properties after the caller read them.
+    """
+    with transaction.atomic():
+        node = Node.objects.select_for_update().get(team_id=team_id, pk=node_id)
+        previous = skips_unchanged_builds(node.properties)
+        if previous != enabled:
+            set_skip_unchanged_builds(node, enabled)
+    return previous
+
+
+def unchanged_build_blocker(team: Team, saved_query: DataWarehouseSavedQuery, *, now: datetime) -> str | None:
+    """Why every scheduled run of the model builds it at the moment, or None when a run can skip."""
+    captured = capture_inputs(team, saved_query, now=now)
+    return captured.reason if isinstance(captured, Ineligible) else None
 
 
 def is_skip_unchanged_builds_enabled(team: Team) -> bool:

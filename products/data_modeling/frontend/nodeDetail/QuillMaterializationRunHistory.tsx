@@ -42,6 +42,8 @@ import {
 } from 'scenes/data-warehouse/saved_queries/materializationJobsLogic'
 import {
     MATERIALIZATION_LOG_LEVELS,
+    UNCHANGED_RUN_EXPLANATION,
+    UNCHANGED_RUN_LABEL,
     computeJobDuration,
     getMaterializationStatusMessage,
     jobLogsWindow,
@@ -107,9 +109,26 @@ function JobStatus({ job }: { job: DataModelingJobApi }): JSX.Element {
     )
 }
 
+function UnchangedRun(): JSX.Element {
+    return (
+        <Tooltip>
+            <TooltipTrigger
+                render={<span tabIndex={0} className="cursor-help whitespace-nowrap border-b border-dotted" />}
+                data-attr="materialization-run-unchanged"
+            >
+                {UNCHANGED_RUN_LABEL}
+            </TooltipTrigger>
+            <TooltipContent>{UNCHANGED_RUN_EXPLANATION}</TooltipContent>
+        </Tooltip>
+    )
+}
+
 function RefreshMode({ job }: { job: DataModelingJobApi }): JSX.Element {
     if (job.run_mode === 'incremental') {
         return <span>Incremental</span>
+    }
+    if (job.run_mode === 'unchanged') {
+        return <UnchangedRun />
     }
     if (job.run_mode !== 'full_refresh') {
         return <span>-</span>
@@ -134,6 +153,9 @@ function RowsWritten({ job }: { job: DataModelingJobApi }): JSX.Element {
     const { rows_materialized, status, run_mode } = job
     if ((status === 'Running' || status === 'Cancelled' || status === 'Skipped') && rows_materialized === 0) {
         return <span>~</span>
+    }
+    if (run_mode === 'unchanged') {
+        return <UnchangedRun />
     }
     const count = humanFriendlyNumber(rows_materialized)
     if (!run_mode) {

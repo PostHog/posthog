@@ -1006,6 +1006,70 @@ class TestNodeViewSet(APIBaseTest):
         self.view_node.refresh_from_db()
         self.assertFalse(get_declared_pin(self.view_node))
 
+    def _skip_unchanged_changes(self) -> list[dict[str, bool]]:
+        return [
+            {"before": change["before"], "after": change["after"]}
+            for log in ActivityLog.objects.filter(
+                scope="DataWarehouseSavedQuery", item_id=str(self.saved_query.id)
+            ).order_by("created_at")
+            for change in (log.detail or {}).get("changes", [])
+            if change["field"] == "skip_unchanged_builds"
+        ]
+
+    def test_a_materialized_view_opts_in_and_out_of_skipping_unchanged_builds(self):
+        self.view_node.type = NodeType.MAT_VIEW
+        self.view_node.properties = {"system": {"last_run_status": "Completed"}}
+        self.view_node.save(update_fields=["type", "properties"])
+        self.assertFalse(self._node_payload()["skip_unchanged_builds"])
+
+        for enabled in (True, True, False):
+            response = self.client.patch(
+                self._node_url(self.view_node), data={"skip_unchanged_builds": enabled}, format="json"
+            )
+            self.assertEqual(response.status_code, 200, response.json())
+            self.assertEqual(response.json()["skip_unchanged_builds"], enabled)
+            self.view_node.refresh_from_db()
+            self.assertEqual(
+                self.view_node.properties["system"],
+                {"last_run_status": "Completed", **({"skip_unchanged_builds": True} if enabled else {})},
+            )
+
+        # A write that changes nothing logs nothing.
+        self.assertEqual(
+            self._skip_unchanged_changes(), [{"before": False, "after": True}, {"before": True, "after": False}]
+        )
+
+    @parameterized.expand([(NodeType.VIEW,), (NodeType.ENDPOINT,), (NodeType.TABLE,)])
+    def test_only_a_materialized_view_can_skip_unchanged_builds(self, node_type):
+        node = self.table_node if node_type == NodeType.TABLE else self.view_node
+        node.type = node_type
+        node.save(update_fields=["type"])
+
+        written = self.client.patch(self._node_url(node), data={"skip_unchanged_builds": True}, format="json")
+        checked = self.client.get(f"{self._node_url(node)}skip_unchanged_eligibility/")
+
+        self.assertEqual((written.status_code, checked.status_code), (400, 400), (written.json(), checked.json()))
+        self.assertEqual(written.json()["attr"], "skip_unchanged_builds")
+        node.refresh_from_db()
+        self.assertNotIn("skip_unchanged_builds", node.properties.get("system", {}))
+        self.assertEqual(self._skip_unchanged_changes(), [])
+
+    def test_skip_unchanged_eligibility_says_why_a_view_always_builds(self):
+        self.view_node.type = NodeType.MAT_VIEW
+        self.view_node.save(update_fields=["type"])
+        self.saved_query.query = {"query": "SELECT distinct_id FROM events", "kind": "HogQLQuery"}
+        self.saved_query.table = DataWarehouseTable.objects.create(
+            team=self.team, name="test_view", format="Parquet", url_pattern="https://example.com/test_view/*.parquet"
+        )
+        self.saved_query.save()
+
+        response = self.client.get(f"{self._node_url(self.view_node)}skip_unchanged_eligibility/")
+
+        self.assertEqual(response.status_code, 200, response.json())
+        self.assertEqual(
+            response.json(), {"eligible": False, "reason": "reads events, which is not an import or a model"}
+        )
+
     @parameterized.expand(["table", "managed_view"])
     def test_cadence_is_only_writable_on_views_the_team_owns(self, kind):
         node = self.table_node if kind == "table" else self._create_managed_node()
@@ -1697,6 +1761,18 @@ class TestNodeWatching(WarehouseAccessControlTestMixin):
         assert response.status_code == expected_status
         subscribed = NodeSubscription.objects.for_team(self.team.id).filter(user=self.viewer_user, subscribed=True)
         assert not subscribed.exists()
+
+    def test_a_view_the_caller_cannot_read_has_no_skip_eligibility_for_them(self):
+        self.view_node.type = NodeType.MAT_VIEW
+        self.view_node.save(update_fields=["type"])
+        self._create_access_control(
+            self.viewer_user, resource="warehouse_view", resource_id=str(self.saved_query.id), access_level="none"
+        )
+        self.client.force_login(self.viewer_user)
+
+        response = self.client.get(self._url(self.view_node, "skip_unchanged_eligibility/"))
+
+        assert response.status_code == status.HTTP_403_FORBIDDEN
 
     def test_a_metric_hidden_after_access_loss_can_still_be_unwatched(self):
         metric = Node.objects.create(

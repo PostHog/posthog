@@ -4,6 +4,7 @@ from uuid import UUID
 
 from django.db import models, transaction
 from django.db.models import Exists, OuterRef, Subquery
+from django.utils import timezone
 
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, OpenApiResponse, extend_schema, extend_schema_field
@@ -17,7 +18,7 @@ from posthog.auth import SessionAuthentication
 from posthog.exceptions import Conflict
 from posthog.helpers.impersonation import is_impersonated
 from posthog.models import User
-from posthog.models.activity_logging.activity_log import Detail, log_activity
+from posthog.models.activity_logging.activity_log import Change, Detail, log_activity
 
 from products.data_modeling.backend.facade.api import (
     SCHEDULABLE_BUCKETS,
@@ -49,10 +50,13 @@ from products.data_modeling.backend.facade.api import (
     saved_query_target_bounds,
     scheduled_cadences_by_node,
     set_watching,
+    skips_unchanged_builds,
     suspension_state,
+    unchanged_build_blocker,
     unsuspend_nodes,
     watched_node_ids,
     write_node_description,
+    write_skip_unchanged_builds,
 )
 from products.data_modeling.backend.facade.contracts import NodeDescription, NodeDescriptionTarget
 from products.data_modeling.backend.facade.models import (
@@ -85,6 +89,8 @@ CADENCE_CHOICES = [NEVER] + [
 ]
 PIN_NEEDS_A_CADENCE = "Pick how often this view refreshes before pinning it."
 WATCH_DENIED = "You need access to this view or table to watch it."
+SKIP_UNCHANGED_NEEDS_A_MATERIALIZED_VIEW = "Only materialized views can skip runs when their sources are unchanged."
+SKIP_UNCHANGED_ELIGIBILITY_DENIED = "You need access to this view to check whether its runs can skip."
 
 
 class NodeSuspensionSerializer(serializers.Serializer):
@@ -161,6 +167,23 @@ class LineageIssueSerializer(serializers.Serializer):
 class DeclaredPinField(serializers.BooleanField):
     def get_attribute(self, instance: Node) -> bool:
         return is_declared_pin(instance.properties)
+
+
+class SkipUnchangedBuildsField(serializers.BooleanField):
+    def get_attribute(self, instance: Node) -> bool:
+        return skips_unchanged_builds(instance.properties)
+
+
+class NodeSkipUnchangedEligibilitySerializer(serializers.Serializer):
+    eligible = serializers.BooleanField(
+        help_text="True when a scheduled run can skip because nothing the view reads has changed. False when "
+        "every scheduled run rebuilds the view, whatever `skip_unchanged_builds` says."
+    )
+    reason = serializers.CharField(
+        allow_null=True,
+        help_text="Why every scheduled run rebuilds the view, for example a table it reads that no sync "
+        "tracks, or a function such as now() whose value changes between runs. Null when `eligible` is true.",
+    )
 
 
 class NodePinDelaySerializer(serializers.Serializer):
@@ -254,6 +277,13 @@ class NodeSerializer(serializers.ModelSerializer):
         "views or endpoints need fresher data, so they read data up to one pinned interval old. Requires a "
         "cadence. Set false to refresh as often as downstream views need again.",
     )
+    skip_unchanged_builds = SkipUnchangedBuildsField(
+        required=False,
+        help_text="Skip a scheduled run of this materialized view when nothing it reads has changed since its "
+        "last build. A skipped run writes nothing and ends as a completed run with run mode `unchanged`. "
+        "Manual runs always build. Only materialized views accept it. The `skip_unchanged_eligibility` "
+        "action says whether the view can skip at all.",
+    )
     suspended = serializers.SerializerMethodField(read_only=True)
     endpoint = serializers.SerializerMethodField(read_only=True)
     upstream_count = serializers.SerializerMethodField(read_only=True)
@@ -300,6 +330,7 @@ class NodeSerializer(serializers.ModelSerializer):
             "effective_sync_interval",
             "sync_frequency",
             "pinned",
+            "skip_unchanged_builds",
             "suspended",
             "endpoint",
             "watching",
@@ -462,6 +493,8 @@ class NodeSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError("Metric nodes are maintained by the data catalog.")
         if self.writes_cadence(attrs) and (self.instance is None or self.instance.saved_query_id is None):
             raise serializers.ValidationError("Only views and endpoints have a cadence to set.")
+        if "skip_unchanged_builds" in attrs and (self.instance is None or self.instance.type != NodeType.MAT_VIEW):
+            raise serializers.ValidationError({"skip_unchanged_builds": SKIP_UNCHANGED_NEEDS_A_MATERIALIZED_VIEW})
         if (
             "description" in attrs
             and self.instance is not None
@@ -482,9 +515,12 @@ class NodeSerializer(serializers.ModelSerializer):
 
     def update(self, instance: Node, validated_data: dict[str, Any]) -> Node:
         description: str | None = validated_data.pop("description", None)
+        skip_unchanged: bool | None = validated_data.pop("skip_unchanged_builds", None)
         with transaction.atomic():
             if description is not None:
                 write_node_description(instance.team_id, _description_target(instance), description)
+            if skip_unchanged is not None:
+                _write_skip_unchanged_builds(self.context["request"], instance, skip_unchanged)
             return self._update_node(instance, validated_data)
 
     def _update_node(self, instance: Node, validated_data: dict[str, Any]) -> Node:
@@ -536,6 +572,38 @@ def _write_cadence(
         saved_query,
         (previous_target, get_declared_target(node)),
         (previous_pinned, is_declared_pin(node.properties)),
+    )
+
+
+def _write_skip_unchanged_builds(request: request.Request, node: Node, enabled: bool) -> None:
+    """Write the opt-in, and record a change on the view's activity log."""
+    previous = write_skip_unchanged_builds(node.team_id, node.pk, enabled)
+    # The serializer saves the whole node after this, so it must hold the properties just written.
+    node.refresh_from_db(fields=["properties"])
+    if previous == enabled:
+        return
+    saved_query = node.saved_query
+    assert saved_query is not None
+    log_activity(
+        organization_id=saved_query.team.organization_id,
+        team_id=saved_query.team_id,
+        user=cast(User, request.user),
+        was_impersonated=is_impersonated(request),
+        item_id=saved_query.id,
+        scope="DataWarehouseSavedQuery",
+        activity="updated",
+        detail=Detail(
+            name=saved_query.name,
+            changes=[
+                Change(
+                    type="DataWarehouseSavedQuery",
+                    action="changed",
+                    field="skip_unchanged_builds",
+                    before=previous,
+                    after=enabled,
+                )
+            ],
+        ),
     )
 
 
@@ -764,6 +832,28 @@ class NodeViewSet(
             for option in resolved.bounds.options
         ]
         return response.Response(NodeFrequencyBoundsSerializer({"pinned": resolved.pinned, "options": options}).data)
+
+    @extend_schema(
+        responses={
+            200: NodeSkipUnchangedEligibilitySerializer,
+            400: OpenApiResponse(description="The node is not a materialized view."),
+        }
+    )
+    @action(methods=["GET"], detail=True)
+    def skip_unchanged_eligibility(self, request: request.Request, *args: Any, **kwargs: Any) -> response.Response:
+        """Whether a scheduled run of this materialized view can skip when nothing it reads has changed.
+
+        It compiles the view's query, so it is slower than reading the node.
+        """
+        self._require_warehouse_access(level="viewer", message=_READ_DENIED)
+        node = self.get_object()
+        if node.type != NodeType.MAT_VIEW or node.saved_query is None:
+            raise serializers.ValidationError(SKIP_UNCHANGED_NEEDS_A_MATERIALIZED_VIEW)
+        self._require_node_read_access(node, message=SKIP_UNCHANGED_ELIGIBILITY_DENIED)
+        blocker = unchanged_build_blocker(self.team, node.saved_query, now=timezone.now())
+        return response.Response(
+            NodeSkipUnchangedEligibilitySerializer({"eligible": blocker is None, "reason": blocker}).data
+        )
 
     def perform_destroy(self, instance: Node) -> None:
         self._require_warehouse_access(level="editor", message=DELETE_DENIED)
@@ -1053,7 +1143,7 @@ class NodeViewSet(
         """Get failure notifications for this node. Watching a node you already watch changes nothing."""
         self._require_warehouse_access(level="viewer", message=_READ_DENIED)
         node = self.get_object()
-        self._require_node_read_access(node)
+        self._require_node_read_access(node, message=WATCH_DENIED)
         return self._set_node_watching(node, req, watching=True)
 
     @extend_schema(request=None, responses={200: NodeWatchingSerializer})
@@ -1065,8 +1155,8 @@ class NodeViewSet(
         node = self.get_object()
         return self._set_node_watching(node, req, watching=False)
 
-    def _require_node_read_access(self, node: Node) -> None:
-        """Watching a view or table means getting its failure details, so it needs the same read access as naming it."""
+    def _require_node_read_access(self, node: Node, *, message: str) -> None:
+        """Watching a node or checking what its query reads exposes details of the view or table, so it needs the same read access as naming it."""
         target = _description_target(node)
         if target.saved_query_id is None and target.warehouse_table_id is None:
             return  # a metric or a PostHog table: any caller who can reach the node can read it
@@ -1079,7 +1169,7 @@ class NodeViewSet(
         else:
             can_read = target.warehouse_table_id in readable.warehouse_table_ids
         if not can_read:
-            raise PermissionDenied(WATCH_DENIED)
+            raise PermissionDenied(message)
 
     def _set_node_watching(self, node: Node, req: request.Request, *, watching: bool) -> response.Response:
         try:

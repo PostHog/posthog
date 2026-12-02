@@ -8,6 +8,11 @@ import { DataModelingJob, DataWarehouseSavedQueryIncremental, LogEntryLevel } fr
 
 const LOGS_FILTER_FORMAT = 'YYYY-MM-DD HH:mm:ss'
 
+/** Shown for a run with run mode `unchanged`, in place of its row count and refresh mode. */
+export const UNCHANGED_RUN_LABEL = 'No changes'
+export const UNCHANGED_RUN_EXPLANATION =
+    'Nothing this model reads had changed since its last build, so this run skipped the rebuild and wrote no rows. The table is still current.'
+
 /** The fields the duration helpers read. Both the handwritten job type and the generated `DataModelingJobApi` satisfy it. */
 type JobTiming = Pick<DataModelingJob, 'created_at' | 'updated_at' | 'last_run_at'> & { status: string }
 

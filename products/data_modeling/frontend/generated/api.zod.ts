@@ -48,6 +48,12 @@ export const DataModelingNodesUpdateBody = /* @__PURE__ */ zod.object({
         .describe(
             'Pin this view to its own cadence. A pinned view does not refresh more often when downstream views or endpoints need fresher data, so they read data up to one pinned interval old. Requires a cadence. Set false to refresh as often as downstream views need again.'
         ),
+    skip_unchanged_builds: zod
+        .boolean()
+        .optional()
+        .describe(
+            'Skip a scheduled run of this materialized view when nothing it reads has changed since its last build. A skipped run writes nothing and ends as a completed run with run mode `unchanged`. Manual runs always build. Only materialized views accept it. The `skip_unchanged_eligibility` action says whether the view can skip at all.'
+        ),
 })
 
 export const dataModelingNodesPartialUpdateBodyNameMax = 2048
@@ -80,6 +86,12 @@ export const DataModelingNodesPartialUpdateBody = /* @__PURE__ */ zod.object({
         .optional()
         .describe(
             'Pin this view to its own cadence. A pinned view does not refresh more often when downstream views or endpoints need fresher data, so they read data up to one pinned interval old. Requires a cadence. Set false to refresh as often as downstream views need again.'
+        ),
+    skip_unchanged_builds: zod
+        .boolean()
+        .optional()
+        .describe(
+            'Skip a scheduled run of this materialized view when nothing it reads has changed since its last build. A skipped run writes nothing and ends as a completed run with run mode `unchanged`. Manual runs always build. Only materialized views accept it. The `skip_unchanged_eligibility` action says whether the view can skip at all.'
         ),
 })
 

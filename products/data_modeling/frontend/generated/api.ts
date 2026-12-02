@@ -23,6 +23,7 @@ import type {
     NodeResumeApi,
     NodeRunApi,
     NodeRunResponseApi,
+    NodeSkipUnchangedEligibilityApi,
     NodeWatchingApi,
     PaginatedEdgeSummaryListApi,
     PaginatedNodeListApi,
@@ -319,6 +320,29 @@ export const dataModelingNodesRunCreate = async (
         headers: { 'Content-Type': 'application/json', ...options?.headers },
         body: JSON.stringify(nodeRunApi),
     })
+}
+
+export const getDataModelingNodesSkipUnchangedEligibilityRetrieveUrl = (projectId: string, id: string) => {
+    return `/api/projects/${projectId}/data_modeling_nodes/${id}/skip_unchanged_eligibility/`
+}
+
+/**
+ * Whether a scheduled run of this materialized view can skip when nothing it reads has changed.
+ *
+ * It compiles the view's query, so it is slower than reading the node.
+ */
+export const dataModelingNodesSkipUnchangedEligibilityRetrieve = async (
+    projectId: string,
+    id: string,
+    options?: RequestInit
+): Promise<NodeSkipUnchangedEligibilityApi> => {
+    return apiMutator<NodeSkipUnchangedEligibilityApi>(
+        getDataModelingNodesSkipUnchangedEligibilityRetrieveUrl(projectId, id),
+        {
+            ...options,
+            method: 'GET',
+        }
+    )
 }
 
 export const getDataModelingNodesUnwatchCreateUrl = (projectId: string, id: string) => {
