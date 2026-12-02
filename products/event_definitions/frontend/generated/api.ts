@@ -22,6 +22,7 @@ import type {
     EventDefinitionsGolangRetrieveParams,
     EventDefinitionsListParams,
     EventDefinitionsPrimaryPropertiesRetrieveParams,
+    EventDefinitionsRetrieveParams,
     EventDefinitionsTypescriptRetrieveParams,
     GeneratedDefinitionsApi,
     GeneratedGolangDefinitionsApi,
@@ -94,16 +95,33 @@ export const eventDefinitionsCreate = async (
     })
 }
 
-export const getEventDefinitionsRetrieveUrl = (projectId: string, id: string) => {
-    return `/api/projects/${projectId}/event_definitions/${id}/`
+export const getEventDefinitionsRetrieveUrl = (
+    projectId: string,
+    id: string,
+    params?: EventDefinitionsRetrieveParams
+) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/event_definitions/${id}/?${stringifiedParams}`
+        : `/api/projects/${projectId}/event_definitions/${id}/`
 }
 
 export const eventDefinitionsRetrieve = async (
     projectId: string,
     id: string,
+    params?: EventDefinitionsRetrieveParams,
     options?: RequestInit
 ): Promise<EnterpriseEventDefinitionApi> => {
-    return apiMutator<EnterpriseEventDefinitionApi>(getEventDefinitionsRetrieveUrl(projectId, id), {
+    return apiMutator<EnterpriseEventDefinitionApi>(getEventDefinitionsRetrieveUrl(projectId, id, params), {
         ...options,
         method: 'GET',
     })

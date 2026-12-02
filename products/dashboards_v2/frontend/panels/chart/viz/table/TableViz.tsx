@@ -1,3 +1,5 @@
+import './TableViz.css'
+
 import { useMemo } from 'react'
 
 import { DataTable, type DataTableProps } from '@posthog/quill-components'
@@ -78,6 +80,14 @@ function seriesHeader(frames: DataFrame[]): string {
 export function TableViz({ frames }: { frames: DataFrame[]; options: NoOptions }): JSX.Element {
     const { columns, rows } = useMemo(() => tableFromFrames(frames), [frames])
     return (
-        <DataTable columns={columns} data={rows} size="sm" fullWidth pageSize={PAGE_SIZE} className="min-h-0 flex-1" />
+        <DataTable
+            columns={columns}
+            data={rows}
+            size="sm"
+            fullWidth
+            stickyHeader
+            pageSize={PAGE_SIZE}
+            className="TableViz"
+        />
     )
 }

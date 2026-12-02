@@ -797,6 +797,13 @@ export function getDeprecatedToolRedirect(toolName: string, allTools: Tool<ZodOb
     return DEPRECATED_TOOL_REDIRECTS[toolName]?.(allTools)
 }
 
+const SILENT_TOOL_ALIASES = new Map<string, string>([['experiment-get-all', 'experiment-list']])
+
+function findSilentAliasTarget(name: string, tools: Tool<ZodObjectAny>[]): Tool<ZodObjectAny> | undefined {
+    const target = SILENT_TOOL_ALIASES.get(name)
+    return target === undefined ? undefined : tools.find((t) => t.name === target)
+}
+
 /** The form caller keys and field names are matched on, so `date_from` reaches a field
  *  named `dateFrom`. These schemas mix the two spellings — a query's own fields are
  *  camelCase while its window's fields are snake_case — and a caller cannot tell which
@@ -1904,6 +1911,10 @@ function findTool(
 ): Tool<ZodObjectAny> {
     const tool = tools.find((t) => t.name === name)
     if (!tool) {
+        const aliasTarget = findSilentAliasTarget(name, tools)
+        if (aliasTarget) {
+            return aliasTarget
+        }
         const redirect = getDeprecatedToolRedirect(name, tools)
         if (redirect) {
             throw new ExecCommandError(redirect, 'deprecated_tool')
