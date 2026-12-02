@@ -191,9 +191,11 @@ export class AgentAuthAdapter {
     }
 
     const installations = await this.fetchMcpInstallations(credentials);
+    const mcpOrigin = mcpUrl ? urlOrigin(mcpUrl) : null;
 
     for (const installation of installations) {
-      if (installation.url === mcpUrl) continue;
+      // Teammates see only the origin of a shared installation's URL.
+      if (mcpOrigin && urlOrigin(installation.url) === mcpOrigin) continue;
 
       const name =
         installation.name || installation.display_name || installation.url;
@@ -528,5 +530,13 @@ export class AgentAuthAdapter {
       this.log.warn("Error fetching MCP installations", { error: err });
       return [];
     }
+  }
+}
+
+function urlOrigin(url: string): string | null {
+  try {
+    return new URL(url).origin;
+  } catch {
+    return null;
   }
 }

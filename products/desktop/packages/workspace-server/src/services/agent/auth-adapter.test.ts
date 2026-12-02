@@ -357,6 +357,38 @@ describe("AgentAuthAdapter", () => {
     );
   });
 
+  it.each(["https://mcp.posthog.com/mcp", "https://mcp.posthog.com"])(
+    "skips a PostHog MCP installation listed as %s",
+    async (url) => {
+      mockFetch.mockResolvedValue({
+        ok: true,
+        json: () =>
+          Promise.resolve({
+            results: [
+              {
+                id: "inst-posthog",
+                url,
+                proxy_url: "https://proxy.posthog.com/inst-posthog/",
+                name: "PostHog",
+                auth_type: "oauth",
+                is_enabled: true,
+                pending_oauth: false,
+                needs_reauth: false,
+              },
+            ],
+          }),
+      });
+
+      await adapter.buildMcpServers(baseCredentials);
+
+      expect(deps.mcpProxy.register).not.toHaveBeenCalledWith(
+        "installation-inst-posthog",
+        expect.anything(),
+        expect.anything(),
+      );
+    },
+  );
+
   it("fetches tool approval states for installations", async () => {
     mockFetch
       .mockResolvedValueOnce({
