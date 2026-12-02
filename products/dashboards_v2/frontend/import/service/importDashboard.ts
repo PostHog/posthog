@@ -1,9 +1,11 @@
-import { saveDashboard } from '../../dashboard/document/sharedPanels'
-import { validateDashboard } from '../../dashboard/document/validateDashboard'
+import { type DashboardDocument, isSectionPanel } from '../../dashboard/document/dashboardTypes'
+import { loadDashboard, saveDashboard } from '../../dashboard/document/sharedPanels'
+import { allTiles } from '../../dashboard/document/tileTree'
+import { isDashboardDocument, validateDashboard } from '../../dashboard/document/validateDashboard'
 import { TIME_FILTER_SPEC } from '../../filters/time/timeFilterSpec'
 import { variableFilterSpec } from '../../filters/variable/variableFilterSpec'
 import { DEFAULT_PANELS } from '../../panels/defaultPanels'
-import type { ImportResult } from '../core/importReport'
+import { type ImportResult, reportBuilder } from '../core/importReport'
 import { importGrafana, isGrafana } from '../grafana/grafanaImport'
 import { importNewRelic, isNewRelic } from '../newrelic/newRelicImport'
 
@@ -56,7 +58,10 @@ export function importDashboard(text: string): ImportResult | { error: string } 
 function convert(text: string): ImportResult | { error: string } {
     const parsed = parseJson(text)
     if (parsed === undefined) {
-        return { error: "This isn't JSON. Paste a Grafana or New Relic dashboard export." }
+        return { error: "This isn't JSON. Paste a PostHog, Grafana or New Relic dashboard export." }
+    }
+    if (isDashboardDocument(parsed)) {
+        return fromDashboardsV2(parsed)
     }
     try {
         if (isNewRelic(parsed)) {
@@ -69,7 +74,24 @@ function convert(text: string): ImportResult | { error: string } {
         // The importers read untrusted JSON without checking every field, so a malformed export throws a raw error.
         return { error: "Part of this export isn't in the shape a Grafana or New Relic export has." }
     }
-    return { error: "This doesn't look like a Grafana or New Relic dashboard export." }
+    return { error: "This doesn't look like a PostHog, Grafana or New Relic dashboard export." }
+}
+
+function fromDashboardsV2(document: DashboardDocument): ImportResult {
+    const dashboard = loadDashboard(document)
+    const report = reportBuilder('dashboards-v2')
+    for (const tile of allTiles(dashboard)) {
+        if (!isSectionPanel(tile.panel)) {
+            report.tile({
+                tileId: tile.id,
+                title: tile.panel.title ?? '',
+                from: tile.panel.type,
+                status: 'mapped',
+                reasons: [],
+            })
+        }
+    }
+    return { dashboard, report: report.finish() }
 }
 
 function parseJson(text: string): any | undefined {

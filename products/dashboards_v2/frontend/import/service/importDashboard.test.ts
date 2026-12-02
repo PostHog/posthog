@@ -1,4 +1,6 @@
+import { exportDocument, tileDocument } from '../../dashboard/actions/dashboardJson'
 import type { Tile } from '../../dashboard/document/dashboardTypes'
+import { allTiles } from '../../dashboard/document/tileTree'
 import { validateDashboard } from '../../dashboard/document/validateDashboard'
 import { TIME_FILTER_SPEC, timeFilter } from '../../filters/time/timeFilterSpec'
 import { variableFilterSpec } from '../../filters/variable/variableFilterSpec'
@@ -40,6 +42,17 @@ describe('importDashboard', () => {
         expect(validateDashboard(result.dashboard, DEFAULT_PANELS, [TIME_FILTER_SPEC, variableFilterSpec()])).toEqual(
             []
         )
+    })
+
+    it('opens a dashboards v2 export of a board or of one tile as the board it came from', () => {
+        const { dashboard } = imported(grafanaClassic)
+        expect(imported(exportDocument(dashboard))).toEqual({
+            dashboard,
+            report: expect.objectContaining({ source: 'dashboards-v2' }),
+        })
+        const tile = allTiles(dashboard).find((t) => t.panel.type !== 'section')!
+        const single = imported(tileDocument(dashboard, tile.id)).dashboard
+        expect(allTiles(single)).toEqual([{ ...tile, place: { ...tile.place, x: 0, y: 0 } }])
     })
 
     test.each([

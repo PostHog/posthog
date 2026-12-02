@@ -5,6 +5,7 @@ import posthog from 'posthog-js'
 import { lemonToast } from 'lib/lemon-ui/LemonToast'
 
 import { imageActions } from '../../dashboard/actions/dashboardImage'
+import { jsonActions, tileDocument } from '../../dashboard/actions/dashboardJson'
 import { useDashboard } from '../../dashboard/core/dashboardContext'
 import {
     type SectionPanel,
@@ -171,15 +172,18 @@ const TILE_BACKGROUND_COLOR = {
 }
 
 function useTileImageActions(id: string): MenuAction[] {
-    const { downloadImage, copyImage, downloadingImage } = useDashboard()
-    return imageActions({
-        downloadLabel: 'Download as',
-        copyLabel: 'Copy as image',
-        dataAttrPrefix: 'dashboard-v2-tile',
-        making: downloadingImage,
-        download: (format) => downloadImage(format, id),
-        copy: () => copyImage(id),
-    })
+    const { dashboard, downloadImage, copyImage, downloadingImage } = useDashboard()
+    return [
+        ...imageActions({
+            downloadLabel: 'Download as',
+            copyLabel: 'Copy as image',
+            dataAttrPrefix: 'dashboard-v2-tile',
+            making: downloadingImage,
+            download: (format) => downloadImage(format, id),
+            copy: () => copyImage(id),
+        }),
+        ...jsonActions({ dataAttrPrefix: 'dashboard-v2-tile', document: () => tileDocument(dashboard, id) }),
+    ]
 }
 
 const AUTO_LAYOUT_COLUMNS = [1, 2, 3, 4]

@@ -10,6 +10,7 @@ import { useDashboard } from '../core/dashboardContext'
 import { gridTabs } from '../document/dashboardTypes'
 import { contentTilesInOrder, everyTile } from '../document/tileTree'
 import { imageActions } from './dashboardImage'
+import { exportDocument, jsonActions } from './dashboardJson'
 
 /**
  * The dashboard's own actions, after the host's `dashboardActions`.
@@ -61,6 +62,7 @@ function useDashboardActions(): MenuAction[] {
                 downloadAll: gridTabs(dashboard).length > 1 ? downloadAllTabsImage : undefined,
             })
         )
+        actions.push(...jsonActions({ dataAttrPrefix: 'dashboard-v2', document: () => exportDocument(dashboard) }))
         const appearance = showAction(
             { key: 'tab-appearance', label: 'All tiles', dataAttr: 'dashboard-v2-tab-appearance' },
             everyTile(activeTab.tiles),
@@ -96,6 +98,7 @@ function useDashboardActions(): MenuAction[] {
         return dashboardActions ? dashboardActions(actions) : actions
     }, [
         firstSlide,
+        dashboard,
         showSlideshow,
         downloadLabel,
         copyLabel,

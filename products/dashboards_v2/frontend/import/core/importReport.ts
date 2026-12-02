@@ -11,7 +11,7 @@ import type { ContentPanel, SavedPanel } from '../../panels/core/panelSchema'
 import { markdownSpec } from '../../panels/markdown/markdownSpec'
 import type { PanelQuery } from '../../query/querySchema'
 
-export type ImportSource = 'grafana' | 'grafana-v2' | 'newrelic'
+export type ImportSource = 'grafana' | 'grafana-v2' | 'newrelic' | 'dashboards-v2'
 
 /**
  * - `mapped`: the tile shows what it showed before.
