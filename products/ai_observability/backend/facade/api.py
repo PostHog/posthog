@@ -1,6 +1,5 @@
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractContextManager, nullcontext
-from dataclasses import replace
 from datetime import date, datetime, timedelta
 from functools import partial
 from itertools import batched
@@ -68,6 +67,12 @@ from ..logic.message_normalizer.normalizer import RecipeNormalizer, check_stored
 from ..logic.traces.cluster_queries import ClusterRunWindow, can_read_clusters, load_cluster_runs
 from ..logic.traces.clusters import ClusterMemberships, TraceCluster
 from ..logic.traces.dataset_item import StepDatasetItem
+from ..logic.traces.distributed_trace import (
+    DistributedTraceLinks,
+    distributed_trace_candidates,
+    distributed_trace_links,
+)
+from ..logic.traces.distributed_trace_queries import load_stored_trace_ids
 from ..logic.traces.evaluation_result import EvaluationResult
 from ..logic.traces.evaluation_result_queries import load_evaluation_results, load_output_configs
 from ..logic.traces.evaluation_summary import EvaluationSummary
@@ -146,6 +151,7 @@ from ..logic.traces.trace_metrics import (
     has_too_many_buckets,
     previous_window,
     tiles_of,
+    zoned_selection,
 )
 from ..logic.traces.trace_metrics_queries import (
     TraceMetricsRows,
@@ -171,6 +177,7 @@ from ..logic.traces.trace_queries import (
     load_people,
     load_trace,
     load_trace_distinct_ids,
+    load_trace_distributed_id_rows,
     load_trace_feedback_rows,
     load_trace_git_rows,
     load_trace_node,
@@ -200,6 +207,11 @@ from ..logic.traces.turn import Turn, TurnSide, TurnSides, missing_reason, previ
 from ..logic.traces.turn_queries import load_turn_sources
 from ..logic.traces.turn_sides import page_turn_sides
 from ..logic.traces.turn_timing import TurnTiming, turn_verdicts
+from ..logic.traces.url_segments import (
+    MalformedUrlSegmentError as MalformedUrlSegmentError,
+    decode_url_segment as decode_url_segment,
+    encode_url_segment as encode_url_segment,
+)
 from ..logic.traces.usage import Usage
 from ..temporal.trace_summary_client import start_trace_summary
 from . import contracts
@@ -562,11 +574,7 @@ def load_trace_metrics(team: Team, user: User, selection: TraceSelection) -> Cal
     caller that holds a query concurrency slot for the load can release the slot before it runs the step.
     """
     # Buckets start at midnight in the project's zone, so every step works on the window in that zone.
-    zone = team.timezone_info
-    zoned = replace(
-        selection,
-        window=TraceWindow(start=selection.window.start.astimezone(zone), end=selection.window.end.astimezone(zone)),
-    )
+    zoned = zoned_selection(selection, team.timezone_info)
     size = bucket_size_for(zoned.window)
     if has_too_many_buckets(zoned.window, size) or has_no_previous_window(zoned.window):
         raise TraceMetricsTooHeavyError()
@@ -1281,6 +1289,25 @@ def get_trace_pull_request(
 def _to_pull_request(match: BranchPRMatch) -> contracts.TracePullRequest:
     owner, _, name = match.repo.partition("/")
     return contracts.TracePullRequest(repo_owner=owner, repo_name=name, number=match.number, title=match.title)
+
+
+def get_trace_distributed_traces(
+    team: Team, user: User | None, trace_id: str, timestamp_hint: datetime | None
+) -> contracts.TraceDistributedTraces:
+    rows = load_trace_distributed_id_rows(team, user, trace_id, timestamp_hint)
+    candidates = distributed_trace_candidates(trace_id, rows)
+    stored = load_stored_trace_ids(team, user, candidates)
+    return _to_distributed_traces(distributed_trace_links(rows, candidates, stored))
+
+
+def _to_distributed_traces(links: DistributedTraceLinks) -> contracts.TraceDistributedTraces:
+    return contracts.TraceDistributedTraces(
+        trace=contracts.DistributedTraceLink(trace_id=links.trace.trace_id) if links.trace else None,
+        steps=[
+            contracts.StepDistributedTraceLink(node_id=step.node_id, trace_id=step.trace_id, span_id=step.span_id)
+            for step in links.steps
+        ],
+    )
 
 
 def evaluations_period(team: Team, date_from: date | datetime | None, date_to: date | datetime | None) -> PeriodBounds:

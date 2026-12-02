@@ -662,31 +662,47 @@ export interface CohortUsedInWorkflowsBlockApi {
     has_more: boolean
 }
 
+export interface CohortCalculationQueryApi {
+    /** Text of the query. */
+    query?: string
+    /** ClickHouse query ID. */
+    query_id?: string
+    /** Query duration in milliseconds. */
+    query_ms?: number
+    /** Peak memory the query used, in megabytes. */
+    memory_mb?: number
+    /** Rows the query read. */
+    read_rows?: number
+    /** Rows the query wrote. */
+    written_rows?: number
+}
+
 export interface CohortCalculationHistoryApi {
     readonly id: string
     /** Cohort filters/properties at time of calculation */
-    filters: unknown
+    readonly filters: unknown
     /**
      * Number of people in cohort
-     * @minimum 0
-     * @maximum 2147483647
      * @nullable
      */
-    count?: number | null
+    readonly count: number | null
     /** When calculation started */
-    started_at?: string
+    readonly started_at: string
     /**
      * When calculation finished
      * @nullable
      */
-    finished_at?: string | null
-    /** Array of query information (query, query_id, query_ms, memory_mb, read_rows, written_rows) */
-    queries?: unknown
+    readonly finished_at: string | null
+    /**
+     * Queries the calculation ran, in order. Each entry only has the keys that were recorded.
+     * @nullable
+     */
+    readonly queries: readonly CohortCalculationQueryApi[] | null
     /**
      * Error message if calculation failed
      * @nullable
      */
-    error?: string | null
+    readonly error: string | null
     /**
      * Calculate duration in seconds if both start and end times are available
      * @nullable
@@ -892,6 +908,24 @@ export interface CohortUsedInEnvironmentsBlockApi {
     has_more: boolean
 }
 
+export interface CohortUsedInExperimentApi {
+    /** Experiment database ID */
+    id: number
+    /** Experiment display name; falls back to 'Unnamed' when empty */
+    name: string
+}
+
+export interface CohortUsedInExperimentsBlockApi {
+    /** Experiments that filter on this cohort and that the caller can view, capped at 100 results */
+    results: CohortUsedInExperimentApi[]
+    /** Total number of experiments filtering on this cohort that the caller can view, before truncation */
+    total: number
+    /** Number of experiments filtering on this cohort that the caller cannot view. They prevent the cohort from being deleted but never appear in results or total */
+    hidden: number
+    /** True when more experiments exist beyond the truncation cap */
+    has_more: boolean
+}
+
 export interface CohortUsedInResponseApi {
     /** Feature flags (active and inactive, excluding soft-deleted) that reference this cohort in their targeting conditions, with truncation metadata */
     feature_flags: CohortUsedInFlagsBlockApi
@@ -903,6 +937,8 @@ export interface CohortUsedInResponseApi {
     test_account_filters: CohortUsedInEnvironmentsBlockApi
     /** Active workflows that trigger on this cohort or branch on its membership. While any exist, the cohort cannot be deleted or edited in a way that stops it updating in real time. */
     workflows: CohortUsedInWorkflowsBlockApi
+    /** Experiments that are not archived or deleted and whose exposure criteria, metrics or linked shared metrics filter on this cohort. While any exist, the cohort cannot be deleted. */
+    experiments: CohortUsedInExperimentsBlockApi
 }
 
 /**

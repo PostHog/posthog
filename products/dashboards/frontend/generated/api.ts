@@ -12,6 +12,10 @@ import type {
     AddDashboardWidgetsBatchRequestOpenApiApi,
     AddDashboardWidgetsBatchResponseApi,
     AddInsightToDashboardRequestApi,
+    BoardCreateApi,
+    BoardDetailApi,
+    BoardRestoreApi,
+    BoardUpdateApi,
     BulkUpdateTagsRequestApi,
     BulkUpdateTagsResponseApi,
     CachedTilesResponseApi,
@@ -29,6 +33,8 @@ import type {
     DashboardTemplatesListParams,
     DashboardTileApi,
     DashboardTileBasicApi,
+    DashboardV2BoardsListParams,
+    DashboardV2BoardsVersionsListParams,
     DashboardsActivitySummaryRetrieveParams,
     DashboardsAddInsightCreateParams,
     DashboardsBulkUpdateTagsCreateParams,
@@ -60,6 +66,8 @@ import type {
     DataColorThemeApi,
     DeleteTileRequestApi,
     MoveTileRequestApi,
+    PaginatedBoardSummaryListApi,
+    PaginatedBoardVersionListApi,
     PaginatedDashboardBasicListApi,
     PaginatedDashboardTemplateListApi,
     PatchedDashboardTemplateApi,
@@ -233,6 +241,169 @@ export const getDashboardTemplatesJsonSchemaRetrieveUrl = (projectId: string) =>
 
 export const dashboardTemplatesJsonSchemaRetrieve = async (projectId: string, options?: RequestInit): Promise<void> => {
     return apiMutator<void>(getDashboardTemplatesJsonSchemaRetrieveUrl(projectId), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getDashboardV2BoardsListUrl = (projectId: string, params?: DashboardV2BoardsListParams) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/dashboard_v2/boards/?${stringifiedParams}`
+        : `/api/projects/${projectId}/dashboard_v2/boards/`
+}
+
+/**
+ * List the project's boards, the most recently saved first. Rows leave out the document.
+ */
+export const dashboardV2BoardsList = async (
+    projectId: string,
+    params?: DashboardV2BoardsListParams,
+    options?: RequestInit
+): Promise<PaginatedBoardSummaryListApi> => {
+    return apiMutator<PaginatedBoardSummaryListApi>(getDashboardV2BoardsListUrl(projectId, params), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getDashboardV2BoardsCreateUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/dashboard_v2/boards/`
+}
+
+/**
+ * Save a document as a new board at version 1.
+ */
+export const dashboardV2BoardsCreate = async (
+    projectId: string,
+    boardCreateApi: BoardCreateApi,
+    options?: RequestInit
+): Promise<BoardDetailApi> => {
+    return apiMutator<BoardDetailApi>(getDashboardV2BoardsCreateUrl(projectId), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(boardCreateApi),
+    })
+}
+
+export const getDashboardV2BoardsRetrieveUrl = (projectId: string, uid: string) => {
+    return `/api/projects/${projectId}/dashboard_v2/boards/${uid}/`
+}
+
+/**
+ * Get a board with its document.
+ */
+export const dashboardV2BoardsRetrieve = async (
+    projectId: string,
+    uid: string,
+    options?: RequestInit
+): Promise<BoardDetailApi> => {
+    return apiMutator<BoardDetailApi>(getDashboardV2BoardsRetrieveUrl(projectId, uid), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getDashboardV2BoardsUpdateUrl = (projectId: string, uid: string) => {
+    return `/api/projects/${projectId}/dashboard_v2/boards/${uid}/`
+}
+
+/**
+ * Replace a board's document and add 1 to its version.
+ */
+export const dashboardV2BoardsUpdate = async (
+    projectId: string,
+    uid: string,
+    boardUpdateApi: BoardUpdateApi,
+    options?: RequestInit
+): Promise<BoardDetailApi> => {
+    return apiMutator<BoardDetailApi>(getDashboardV2BoardsUpdateUrl(projectId, uid), {
+        ...options,
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(boardUpdateApi),
+    })
+}
+
+export const getDashboardV2BoardsDestroyUrl = (projectId: string, uid: string) => {
+    return `/api/projects/${projectId}/dashboard_v2/boards/${uid}/`
+}
+
+/**
+ * Delete a board. Its uid can then be reused.
+ */
+export const dashboardV2BoardsDestroy = async (
+    projectId: string,
+    uid: string,
+    options?: RequestInit
+): Promise<void> => {
+    return apiMutator<void>(getDashboardV2BoardsDestroyUrl(projectId, uid), {
+        ...options,
+        method: 'DELETE',
+    })
+}
+
+export const getDashboardV2BoardsRestoreCreateUrl = (projectId: string, uid: string) => {
+    return `/api/projects/${projectId}/dashboard_v2/boards/${uid}/restore/`
+}
+
+/**
+ * Save an earlier version's document as the board's next version. History is never rewritten.
+ */
+export const dashboardV2BoardsRestoreCreate = async (
+    projectId: string,
+    uid: string,
+    boardRestoreApi: BoardRestoreApi,
+    options?: RequestInit
+): Promise<BoardDetailApi> => {
+    return apiMutator<BoardDetailApi>(getDashboardV2BoardsRestoreCreateUrl(projectId, uid), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(boardRestoreApi),
+    })
+}
+
+export const getDashboardV2BoardsVersionsListUrl = (
+    projectId: string,
+    uid: string,
+    params?: DashboardV2BoardsVersionsListParams
+) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/dashboard_v2/boards/${uid}/versions/?${stringifiedParams}`
+        : `/api/projects/${projectId}/dashboard_v2/boards/${uid}/versions/`
+}
+
+/**
+ * List a board's saved versions, newest first. Every save adds one, and the 50 newest are kept.
+ */
+export const dashboardV2BoardsVersionsList = async (
+    projectId: string,
+    uid: string,
+    params?: DashboardV2BoardsVersionsListParams,
+    options?: RequestInit
+): Promise<PaginatedBoardVersionListApi> => {
+    return apiMutator<PaginatedBoardVersionListApi>(getDashboardV2BoardsVersionsListUrl(projectId, uid, params), {
         ...options,
         method: 'GET',
     })

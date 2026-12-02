@@ -200,6 +200,13 @@ class TestDoitEndpointSource:
             ("Assets", "/billing/v1/assets", "assets", lambda token: {"pageToken": token}),
             ("Annotations", "/analytics/v1/annotations", "annotations", lambda token: {"pageToken": token}),
             ("SupportTickets", "/support/v1/tickets", "tickets", lambda token: {"pageToken": token}),
+            (
+                "Commitments",
+                "/analytics/v1/commitment-manager",
+                "commitments",
+                lambda token: {"pageToken": token},
+            ),
+            ("Allocations", "/analytics/v1/allocations", "allocations", lambda token: {"pageToken": token}),
         ],
     )
     def test_follows_the_page_token_to_the_last_page(self, endpoint, path, data_key, next_page) -> None:

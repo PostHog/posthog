@@ -7,6 +7,7 @@ ENDPOINTS = (
     "RumMetrics",
     "RumPageViews",
     "Annotations",
+    "QuickTests",
 )
 
 INCREMENTAL_FIELDS: dict[str, list[IncrementalField]] = {
@@ -53,3 +54,7 @@ RUM_BACKFILL_DAYS = 365
 
 # `rumPageViews` returns at most 5000 rows per request (the documented maximum for `count`).
 RUM_PAGE_VIEWS_PAGE_SIZE = 5000
+
+# `quickTests` returns the most recent tests, newest first, with no cursor or date filter. 1000 is
+# the documented maximum for `limit`, so a project with more quick tests only syncs the newest 1000.
+QUICK_TESTS_LIMIT = 1000

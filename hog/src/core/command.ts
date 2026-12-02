@@ -11,6 +11,8 @@ export interface ArgumentSpec {
     variadic?: boolean
     // `-` reads the value from stdin, and an empty value is an error. A variadic argument reads one item per line.
     stdin?: boolean
+    // The only values the argument takes. Commander rejects any other, and shell completion offers them.
+    choices?: readonly string[]
 }
 
 // `env` and `config` are for global options only: the env vars and the posthog.json key path, such
@@ -39,12 +41,14 @@ export type OptionSpec =
           parse?: (raw: string, failure: ParseFailure) => unknown
       } & OptionSource)
 
+type ArgumentValue<Spec> = Spec extends { choices: readonly (infer Choice)[] } ? Choice : string
+
 type ArgumentValues<Args> = {
     [Name in keyof Args]: Args[Name] extends { variadic: true }
-        ? string[]
+        ? ArgumentValue<Args[Name]>[]
         : Args[Name] extends { optional: true }
-          ? string | undefined
-          : string
+          ? ArgumentValue<Args[Name]> | undefined
+          : ArgumentValue<Args[Name]>
 }
 
 export type OptionValues<Options> = {
@@ -85,6 +89,11 @@ interface CommandDefinition<Args, Options, Result> {
     scopes?: readonly string[]
     notes?: string
     examples?: readonly string[]
+    // Whether the human view draws `out.logo()` for this result. Only then does hog ask the terminal for
+    // its background, a round trip.
+    logo?(result: Result): boolean
+    // Left out of help and `hog commands`, for something only people go looking for, like `hog say`.
+    hidden?: boolean
     // Does the work and returns data. It never prints: `human` and `agent` decide how the data
     // looks. Import heavy dependencies here with `await import()`, so other commands don't load them.
     run(input: CommandInput<Args, Options> & { ctx: Context }): Promise<Result> | Result
@@ -132,6 +141,19 @@ export function defineCommand<
 
 export function defineGroup(definition: Omit<Group, 'kind'>): Group {
     return { kind: 'group', ...definition }
+}
+
+// Hidden commands still run, but help, `hog commands` and shell completion leave them out.
+export function isListed(node: Command | Group): boolean {
+    return node.kind === 'group' || node.hidden !== true
+}
+
+// A child by its name or one of its group's aliases, like `et` for `error-tracking`.
+export function findChild(tree: CommandTree, word: string): Command | Group | undefined {
+    if (Object.hasOwn(tree, word)) {
+        return tree[word]
+    }
+    return Object.values(tree).find((node) => node.kind === 'group' && node.aliases?.includes(word))
 }
 
 // `source` names where the value came from, such as `--host` or `HOG_HOST`, so the error says what to fix.

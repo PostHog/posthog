@@ -1,6 +1,5 @@
 import time
 from collections.abc import Callable
-from datetime import timedelta
 from typing import Any
 
 from django.apps import apps
@@ -9,8 +8,6 @@ from django.db import connections
 import structlog
 from prometheus_client import Gauge, Histogram
 
-from posthog.cache_utils import cache_for
-from posthog.models.async_migration import is_async_migration_complete
 from posthog.models.instance_setting import get_instance_setting
 from posthog.models.person.team_delete_batch_slots import TeamDeletePersonsBatchSlots
 from posthog.models.utils import transaction_with_timeouts
@@ -18,7 +15,7 @@ from posthog.models.utils import transaction_with_timeouts
 from products.ai_training.backend.facade.api import queue_training_deletion
 from products.dashboards.backend.facade.api import delete_widget_tiles_for_teams
 from products.error_tracking.backend.facade import api as error_tracking_facade
-from products.event_definitions.backend.logic.event_property_purge import delete_event_properties_for_team
+from products.event_definitions.backend.facade.api import delete_event_properties_for_team
 from products.event_definitions.backend.models import EventDefinition
 from products.ui_customization.backend.facade.api import delete_fragments_for_teams
 
@@ -481,22 +478,3 @@ def delete_organization_record(organization_id: str) -> None:
     from posthog.models.organization import Organization
 
     Organization.objects.filter(id=organization_id).delete()
-
-
-can_enable_actor_on_events = False
-
-
-# :TRICKY: Avoid overly eagerly checking whether the migration is complete.
-# We instead cache negative responses for a minute and a positive one forever.
-def actor_on_events_ready() -> bool:
-    global can_enable_actor_on_events
-
-    if can_enable_actor_on_events:
-        return True
-    can_enable_actor_on_events = _actor_on_events_ready()
-    return can_enable_actor_on_events
-
-
-@cache_for(timedelta(minutes=1))
-def _actor_on_events_ready() -> bool:
-    return is_async_migration_complete("0007_persons_and_groups_on_events_backfill")

@@ -52,10 +52,10 @@ describe('recording cleanup (integration)', () => {
             PostgresUse.COMMON_WRITE,
             `INSERT INTO replay_vision_replayscanner
                  (id, team_id, name, description, scanner_type, scanner_config, query, sampling_rate,
-                  provider, model, enabled, emits_signals, scanner_version, last_swept_at,
+                  provider, model, enabled, emits_signals, scanner_version,
                   admission_credits_since_refresh, created_at, updated_at)
              VALUES ($1, $2, 'cleanup-scanner', '', 'monitor', '{}'::jsonb, '{}'::jsonb, 1.0,
-                     'google', 'gemini-3.8-flash', true, false, 1, now(),
+                     'google', 'gemini-3.8-flash', true, false, 1,
                      0, now(), now())`,
             [scannerId, teamId],
             'fixtureScanner'
@@ -133,14 +133,6 @@ describe('recording cleanup (integration)', () => {
         )
         await postgres.query(
             PostgresUse.COMMON_WRITE,
-            `INSERT INTO replay_vision_replayobservationanchorsimilarity
-                 (observation_id, team_id, anchor_version, similarities)
-             VALUES ($1, $2, 1, '{}'::jsonb)`,
-            [targetObservationId, teamId],
-            'fixtureAnchorSimilarity'
-        )
-        await postgres.query(
-            PostgresUse.COMMON_WRITE,
             `INSERT INTO replay_vision_replayobservationrank
                  (observation_id, team_id, scanner_id, created_at, anchor_version, contrast, category, person_key,
                   experiment_id)
@@ -214,7 +206,6 @@ describe('recording cleanup (integration)', () => {
             'replay_vision_replayobservationmedia',
             'replay_vision_replayobservationfeeddismissal',
             'replay_vision_replayobservationfeedimpression',
-            'replay_vision_replayobservationanchorsimilarity',
             'replay_vision_replayobservationrank',
             'replay_vision_replayhighlightfeedentry',
         ]) {

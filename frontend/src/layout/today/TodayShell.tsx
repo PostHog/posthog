@@ -1,9 +1,8 @@
+import './TodayFrame.scss'
 import './TodayShell.scss'
 
 import { useActions, useMountedLogic, useValues } from 'kea'
 import { ComponentType, Suspense, useEffect, useRef } from 'react'
-
-import { Skeleton, ToastProvider } from '@posthog/quill'
 
 import 'scenes/project-homepage/today/Today.scss'
 import { keyBinds } from 'lib/components/Shortcuts/shortcuts'
@@ -15,20 +14,19 @@ import { lazyWithRetry } from 'lib/utils/retryImport'
 
 import { QuillSceneHeader } from '~/layout/scenes/components/QuillSceneHeader'
 
+import { TodayPaneSkeleton } from './skeleton/TodayPaneSkeleton'
+import { TodayCustomizeRailDialog } from './TodayCustomizeRailDialog'
+import { TodayDesignChangelogCard } from './TodayDesignChangelogCard'
 import { TodayNavSwitchDialog } from './TodayNavSwitchDialog'
 import { TodayPaneIntro } from './TodayPaneIntro'
 import { TodayPhoneHeader } from './TodayPhoneHeader'
 import { TodayPreviewCardProvider } from './TodayPreviewCardProvider'
 import { TodayRail } from './TodayRail'
+import { TodayRailCustomizeDemo } from './TodayRailCustomizeDemo'
 import { TODAY_PANES } from './todayRailItems'
 import { todayRecentsLogic } from './todayRecentsLogic'
-import {
-    TODAY_RAIL_WIDTH,
-    TODAY_SIDEBAR_CLOSE_THRESHOLD,
-    TodayRailPane,
-    clampSidebarWidth,
-    todayShellLogic,
-} from './todayShellLogic'
+import { TODAY_SIDEBAR_CLOSE_THRESHOLD, TodayRailPane, clampSidebarWidth, todayShellLogic } from './todayShellLogic'
+import { TODAY_RAIL_WIDTH } from './todayShellSizes'
 import { TodaySidebarCollapseButton } from './TodaySidebarCollapseButton'
 import { TodaySidebarFooter } from './TodaySidebarFooter'
 import { TodaySidebarPinButton } from './TodaySidebarPinButton'
@@ -140,7 +138,7 @@ export function TodayShell({ className }: { className?: string }): JSX.Element {
 
     const paneSidebar = paneHasSidebar ? PANE_SIDEBARS[activePane] : null
     const paneContent = (
-        <Suspense fallback={<Skeleton className="m-4 h-24" />}>
+        <Suspense fallback={<TodayPaneSkeleton />}>
             {paneSidebar &&
                 (paneSidebar.previews ? (
                     <TodayPreviewCardProvider disabled={phoneLayout}>
@@ -167,10 +165,14 @@ export function TodayShell({ className }: { className?: string }): JSX.Element {
                         <TodaySidebarPinButton />
                     </div>
                 }
-                actions={PaneAction && <PaneAction />}
+                actions={
+                    <div className="-me-2 flex items-center gap-2">
+                        {/* Keyed by pane, so one pane's open popover never carries over to the next pane. */}
+                        <TodayPaneIntro key={activePane} pane={activePane} />
+                        {PaneAction && <PaneAction />}
+                    </div>
+                }
             />
-            {/* Keyed by pane, so a closing animation on one pane's intro never carries over to the next pane's. */}
-            <TodayPaneIntro key={activePane} pane={activePane} />
             {paneContent}
         </div>
     )
@@ -185,81 +187,85 @@ export function TodayShell({ className }: { className?: string }): JSX.Element {
             )}
             <TodayNavSwitchDialog />
             <TodayTour />
+            {/* The phone layout has no rail, so nothing here has a rail to talk about. */}
+            {!phoneLayout && (
+                <>
+                    <TodayCustomizeRailDialog />
+                    <TodayDesignChangelogCard />
+                    <TodayRailCustomizeDemo />
+                </>
+            )}
         </>
     )
 
     if (phoneLayout) {
         return (
-            <ToastProvider>
-                <div data-quill className={cn('Today TodayShell TodayShell--phone', className)}>
-                    {!sidebarVisible && !phoneHeaderHidden && <TodayPhoneHeader />}
-                    <aside
-                        ref={drawerRef}
-                        tabIndex={-1}
-                        className="group/sidebar TodayShell__sidebar TodayShell__page outline-none"
-                        data-open={sidebarVisible}
-                        aria-label={paneTitle}
-                        aria-hidden={!sidebarVisible}
-                        {...(sidebarVisible ? {} : { inert: '' })}
-                    >
-                        {pane}
-                        <TodaySidebarFooter />
-                    </aside>
-                    <TodayTabBar />
-                    {overlays}
-                </div>
-            </ToastProvider>
+            <div data-quill className={cn('Today TodayShell TodayShell--phone', className)}>
+                {!sidebarVisible && !phoneHeaderHidden && <TodayPhoneHeader />}
+                <aside
+                    ref={drawerRef}
+                    tabIndex={-1}
+                    className="group/sidebar TodayShell__sidebar TodayShell__page outline-none"
+                    data-open={sidebarVisible}
+                    aria-label={paneTitle}
+                    aria-hidden={!sidebarVisible}
+                    {...(sidebarVisible ? {} : { inert: '' })}
+                >
+                    {pane}
+                    <TodaySidebarFooter />
+                </aside>
+                <TodayTabBar />
+                {overlays}
+            </div>
         )
     }
 
     return (
-        <ToastProvider>
-            <div
-                data-quill
-                className={cn('Today TodayShell bg-[var(--chrome)]', className)}
-                // eslint-disable-next-line react/forbid-dom-props
-                style={{ '--today-rail-width': `${TODAY_RAIL_WIDTH}px` } as React.CSSProperties}
-            >
-                <TodayRail />
-                {mobileLayout ? (
-                    <>
-                        <div
-                            className="TodayShell__scrim"
-                            data-open={sidebarVisible}
-                            aria-hidden
-                            onClick={() => setMobileSidebarOpen(false)}
-                        />
-                        <aside
-                            ref={drawerRef}
-                            tabIndex={-1}
-                            className="group/sidebar TodayShell__sidebar TodayShell__drawer outline-none"
-                            data-open={sidebarVisible}
-                            aria-label={paneTitle}
-                            aria-hidden={!sidebarVisible}
-                            {...(sidebarVisible ? {} : { inert: '' })}
-                            // eslint-disable-next-line react/forbid-dom-props
-                            style={{ width: sidebarWidth }}
-                        >
-                            {pane}
-                        </aside>
-                    </>
-                ) : (
-                    sidebarVisible && (
-                        <aside
-                            ref={sidebarRef}
-                            className="group/sidebar TodayShell__sidebar TodayShell__sidebar--framed relative bg-surface-primary"
-                            aria-label={paneTitle}
-                            // eslint-disable-next-line react/forbid-dom-props
-                            style={{ width: sidebarWidth }}
-                        >
-                            {pane}
-                            {/* The frame already draws the seam, so the handle's own line shows only on hover. */}
-                            <Resizer {...resizerLogicProps} visible={false} className="z-2" offset={0} />
-                        </aside>
-                    )
-                )}
-                {overlays}
-            </div>
-        </ToastProvider>
+        <div
+            data-quill
+            className={cn('Today TodayShell bg-[var(--chrome)]', className)}
+            // eslint-disable-next-line react/forbid-dom-props
+            style={{ '--today-rail-width': `${TODAY_RAIL_WIDTH}px` } as React.CSSProperties}
+        >
+            <TodayRail />
+            {mobileLayout ? (
+                <>
+                    <div
+                        className="TodayShell__scrim"
+                        data-open={sidebarVisible}
+                        aria-hidden
+                        onClick={() => setMobileSidebarOpen(false)}
+                    />
+                    <aside
+                        ref={drawerRef}
+                        tabIndex={-1}
+                        className="group/sidebar TodayShell__sidebar TodayShell__drawer outline-none"
+                        data-open={sidebarVisible}
+                        aria-label={paneTitle}
+                        aria-hidden={!sidebarVisible}
+                        {...(sidebarVisible ? {} : { inert: '' })}
+                        // eslint-disable-next-line react/forbid-dom-props
+                        style={{ width: sidebarWidth }}
+                    >
+                        {pane}
+                    </aside>
+                </>
+            ) : (
+                sidebarVisible && (
+                    <aside
+                        ref={sidebarRef}
+                        className="group/sidebar TodayShell__sidebar TodayShell__sidebar--framed relative bg-surface-primary"
+                        aria-label={paneTitle}
+                        // eslint-disable-next-line react/forbid-dom-props
+                        style={{ width: sidebarWidth }}
+                    >
+                        {pane}
+                        {/* The frame already draws the seam, so the handle's own line shows only on hover. */}
+                        <Resizer {...resizerLogicProps} visible={false} className="z-2" offset={0} />
+                    </aside>
+                )
+            )}
+            {overlays}
+        </div>
     )
 }

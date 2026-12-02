@@ -1,4 +1,5 @@
 from collections.abc import Callable
+from dataclasses import field
 from datetime import UTC, date, datetime
 from typing import Any, Optional
 from urllib.parse import quote
@@ -7,18 +8,23 @@ from products.warehouse_sources.sources.apify_dataset.settings import (
     APIFY_BASE_URL,
     DATASET_ITEMS_ENDPOINT,
     DATASET_STATISTICS_ENDPOINT,
+    FANOUT_ENDPOINTS,
+    KEY_VALUE_STORES_ENDPOINT,
     PLATFORM_ENDPOINTS,
     PRIMARY_KEYS,
     USAGE_MONTHLY_ENDPOINT,
+    ApifyFanoutEndpointConfig,
     ApifyPlatformEndpointConfig,
 )
 from products.warehouse_sources.sources.sdk import (
+    ClientConfig,
     EndpointResource,
     OffsetPaginator,
     RESTAPIConfig,
     ResumableSourceManager,
     SinglePagePaginator,
     SourceResponse,
+    build_dependent_resource,
     frozen,
     make_tracked_session,
     rest_api_resource,
@@ -98,9 +104,16 @@ def _explode_field_statistics(row: dict[str, Any]) -> list[dict[str, Any]]:
     ]
 
 
+def _drop_signing_key(row: dict[str, Any]) -> list[dict[str, Any]]:
+    # Apify returns this secret to clients with write access to a store. The list endpoint does not
+    # document it, but a token that can sign public URLs to every run's records must never be synced.
+    return [{key: value for key, value in row.items() if key != "urlSigningSecretKey"}]
+
+
 _DATA_MAPS: dict[str, Callable[[dict[str, Any]], list[dict[str, Any]]]] = {
     USAGE_MONTHLY_ENDPOINT: _explode_usage_cycle,
     DATASET_STATISTICS_ENDPOINT: _explode_field_statistics,
+    KEY_VALUE_STORES_ENDPOINT: _drop_signing_key,
 }
 
 
@@ -158,6 +171,71 @@ def _dataset_items_resource(name: str, dataset_id: str) -> EndpointResource:
     }
 
 
+def _client_config(api_token: str) -> ClientConfig:
+    return {
+        "base_url": APIFY_BASE_URL,
+        "auth": {"type": "bearer", "token": api_token},
+    }
+
+
+@frozen
+class _FanoutEndpoint:
+    # The endpoint shape `build_dependent_resource` reads. Apify fan-outs are full refresh, so no
+    # incremental field, and the page size rides on the parent's OffsetPaginator.
+    name: str
+    path: str
+    page_size: int = PAGE_SIZE
+    incremental_fields: list[Any] = field(default_factory=list)
+    default_incremental_field: Optional[str] = None
+
+
+def _fanout_source(
+    endpoint: str, config: ApifyFanoutEndpointConfig, api_token: str, team_id: int, job_id: str
+) -> SourceResponse:
+    parent_name = config.fanout.parent_name
+    parent_config = PLATFORM_ENDPOINTS[parent_name]
+    resource = build_dependent_resource(
+        endpoint_configs={
+            parent_name: _FanoutEndpoint(name=parent_name, path=parent_config.path),
+            endpoint: _FanoutEndpoint(name=endpoint, path=config.path),
+        },
+        child_endpoint=endpoint,
+        fanout=config.fanout,
+        client_config=_client_config(api_token),
+        path_format_values={},
+        team_id=team_id,
+        job_id=job_id,
+        db_incremental_field_last_value=None,
+        parent_endpoint_extra={
+            "paginator": OffsetPaginator(limit=PAGE_SIZE, total_path=parent_config.total_path),
+            "data_selector": parent_config.data_selector,
+            "data_selector_required": True,
+        },
+        child_endpoint_extra={
+            "paginator": SinglePagePaginator(),
+            "data_selector": config.data_selector,
+            "data_selector_required": True,
+        },
+        # The OffsetPaginator sends `limit` itself.
+        page_size_param=None,
+    )
+    partition_key = config.partition_key
+    # Not resumable: parents such as schedules are a short, user-defined list and each child is one
+    # request, so a restarted run reads them all again quickly. Rows arrive per parent, not as one
+    # ordered series.
+    return SourceResponse(
+        name=endpoint,
+        items=lambda: resource,
+        primary_keys=PRIMARY_KEYS.get(endpoint),
+        supports_resume=False,
+        partition_count=1 if partition_key else None,
+        partition_size=1 if partition_key else None,
+        partition_mode="datetime" if partition_key else None,
+        partition_format="month" if partition_key else None,
+        partition_keys=[partition_key] if partition_key else None,
+    )
+
+
 def apify_dataset_source(
     api_token: str,
     dataset_id: str,
@@ -168,6 +246,10 @@ def apify_dataset_source(
     db_incremental_field_last_value: Optional[Any] = None,
     should_use_incremental_field: bool = False,
 ) -> SourceResponse:
+    fanout_config = FANOUT_ENDPOINTS.get(endpoint)
+    if fanout_config is not None:
+        return _fanout_source(endpoint, fanout_config, api_token, team_id, job_id)
+
     platform_config = PLATFORM_ENDPOINTS.get(endpoint)
     if platform_config is not None:
         use_incremental = should_use_incremental_field and platform_config.incremental_param is not None
@@ -182,10 +264,7 @@ def apify_dataset_source(
         raise ValueError(f"Unknown Apify endpoint: {endpoint}")
 
     rest_config: RESTAPIConfig = {
-        "client": {
-            "base_url": APIFY_BASE_URL,
-            "auth": {"type": "bearer", "token": api_token},
-        },
+        "client": _client_config(api_token),
         "resource_defaults": {},
         "resources": [resource_config],
     }
