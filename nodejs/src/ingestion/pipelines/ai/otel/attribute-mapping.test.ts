@@ -440,6 +440,17 @@ describe('mapOtelAttributes', () => {
             expect(event.properties!.$ai_input).toEqual([{ role: expectedRole, content: 'body' }])
         })
 
+        it.each(['gen_ai.unknown.message', 'constructor', 'toString', '__proto__'])(
+            'skips an entry whose event name "%s" is not a mapped input name',
+            (eventName) => {
+                const events = [{ content: 'body', 'event.name': eventName }]
+                const event = createEvent('$ai_generation', { events: JSON.stringify(events) })
+                mapOtelAttributes(event)
+
+                expect(event.properties!.$ai_input).toBeUndefined()
+            }
+        )
+
         it('does not throw on malformed `events` JSON and still strips the property', () => {
             const event = createEvent('$ai_generation', { events: 'not { valid json' })
             mapOtelAttributes(event)

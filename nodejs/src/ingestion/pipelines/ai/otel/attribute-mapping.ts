@@ -446,7 +446,7 @@ function convertOlderSpecEvents(event: PluginEvent): void {
                 continue
             }
 
-            if (eventName in OLDER_SPEC_INPUT_EVENT_NAMES) {
+            if (Object.hasOwn(OLDER_SPEC_INPUT_EVENT_NAMES, eventName)) {
                 const message = reconstructInputMessage(entry, eventName)
                 if (message) {
                     const index =
