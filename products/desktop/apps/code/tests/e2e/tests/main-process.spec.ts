@@ -91,12 +91,23 @@ test.describe("Main Process", () => {
 
     // The event fires as soon as the click lands, so this only bounds the
     // delivery. It starts after the setup above, which is the slow part.
+    // Playwright can drop a single main-process evaluate on a loaded runner
+    // with "Resulting promise was garbage collected". The probe lives in the
+    // main process, so a dropped read is safe to repeat; poll again instead of
+    // failing on the first one.
     await expect
       .poll(
         () =>
-          electronApp.evaluate(
-            () => (globalThis as NavigationProbe).__e2eSubframeNavigation,
-          ),
+          electronApp
+            .evaluate(
+              () => (globalThis as NavigationProbe).__e2eSubframeNavigation,
+            )
+            .catch((error: Error) => {
+              if (!error.message.includes("promise was garbage collected")) {
+                throw error;
+              }
+              return undefined;
+            }),
         { timeout: 30000 },
       )
       .toEqual({
