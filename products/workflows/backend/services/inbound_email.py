@@ -85,7 +85,8 @@ def receive_inbound_email(sns_message: str) -> None:
         logger.info("inbound_email_no_inbox", ses_message_id=ses_message_id)
         return
     verdicts = {name: str((receipt.get(f"{name}Verdict") or {}).get("status", "")) for name in _VERDICTS}
-    if verdicts["spam"] == "FAIL" or verdicts["virus"] == "FAIL":
+    # A scan that did not run is not a pass, or a sender could get mail in by breaking the scanner.
+    if {verdicts["spam"], verdicts["virus"]} & {"FAIL", "PROCESSING_FAILED"}:
         logger.info("inbound_email_rejected_by_verdict", ses_message_id=ses_message_id, verdicts=verdicts)
         return
 

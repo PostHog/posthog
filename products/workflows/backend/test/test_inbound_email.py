@@ -131,6 +131,7 @@ class TestInboundEmailEndpoint(BaseTest):
             ("unknown_inbox", f"nobody@{DOMAIN}", "PASS"),
             ("other_domain", "receipts@other.example.com", "PASS"),
             ("spam", f"receipts@{DOMAIN}", "FAIL"),
+            ("unscanned", f"receipts@{DOMAIN}", "PROCESSING_FAILED"),
         ]
     )
     def test_drops_mail_it_must_not_store(self, _name: str, to: str, spam: str) -> None:
