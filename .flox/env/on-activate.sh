@@ -334,12 +334,17 @@ _UV_LOCK="$FLOX_ENV_PROJECT/uv.lock"
 
 # Install receipts for the worktrees that borrow this checkout's node_modules and venv
 # (bin/helpers/worktree-borrow.sh compares its lockfile with them). Each receipt reads
-# "pending" while an install runs and becomes a copy of the lockfile once it succeeds.
-# A failed step exits this script under `set -e`, so its receipt stays "pending".
+# "pending" while an install runs. The lockfile is copied aside when the install starts
+# and becomes the receipt only when the install succeeds, so a lockfile that changes
+# during the install is never vouched for. A failed install leaves "pending".
 _PNPM_RECEIPT="$FLOX_ENV_CACHE/installed-pnpm-lock.yaml"
 _UV_RECEIPT="$FLOX_ENV_CACHE/installed-uv.lock"
-_mark_install_pending() { printf 'pending\n' > "$1" 2>/dev/null || true; }
-_record_install() { cp "$1" "$2" 2>/dev/null || true; }
+_mark_install_pending() {
+  cp "$1" "$2.next" 2>/dev/null || true
+  printf 'pending\n' > "$2" 2>/dev/null || true
+}
+_record_install() { mv -f "$1.next" "$1" 2>/dev/null || true; }
+_install_pending() { [[ "$(cat "$1" 2>/dev/null)" == "pending" ]]; }
 
 _PNPM_BAKED=$(_read_ami_stamp /etc/posthog-coder-ami-pnpm-stamp)
 _UV_BAKED=$(_read_ami_stamp /etc/posthog-coder-ami-uv-stamp)
@@ -369,6 +374,9 @@ if [[ -f "$_RE2_BINARY" && -n "$_NODE_ABI" ]] &&
 fi
 _UV_SKIP=0
 [[ -n "$_UV_BAKED" && -n "$_UV_CURRENT" && "$_UV_BAKED" == "$_UV_CURRENT" && -x "$UV_PROJECT_ENVIRONMENT/bin/python" ]] && _UV_SKIP=1
+# A failed install can leave the outputs these shortcuts probe for, so retry it instead.
+_install_pending "$_PNPM_RECEIPT" && _PNPM_SKIP=0
+_install_pending "$_UV_RECEIPT" && _UV_SKIP=0
 
 # Seed repo-local git settings here, because package.json's postinstall runs inside
 # the sandbox below, which write-denies .git/config. The postinstall still tries
@@ -403,8 +411,13 @@ if [[ "$(uname -s)" == "Darwin" && -x "$FLOX_ENV_PROJECT/bin/dev-sandbox" ]]; th
   fi
 fi
 
-if [[ "$_PNPM_SKIP" -eq 0 ]]; then
-  _mark_install_pending "$_PNPM_RECEIPT"
+if [[ "$_PNPM_SKIP" -eq 1 ]]; then
+  cp "$_PNPM_LOCK" "$_PNPM_RECEIPT" 2>/dev/null || true
+else
+  _mark_install_pending "$_PNPM_LOCK" "$_PNPM_RECEIPT"
+  # Recorded inside the job, so a later failing step such as uv sync does not leave a
+  # finished Node install marked pending.
+  _PNPM_COMMAND="$_PNPM_COMMAND && mv -f $(printf '%q' "$_PNPM_RECEIPT.next") $(printf '%q' "$_PNPM_RECEIPT")"
   _BG_PNPM_LOG=$(mktemp)
   _ACTIVATION_TMPFILES+=("$_BG_PNPM_LOG")
   if [[ "$_DEV_SANDBOX_INSTALLS" -eq 1 ]]; then
@@ -430,15 +443,16 @@ _BG_PHROCS_START=$(date +%s)
 # ── Step 1: Python packages (must run before hogli — it needs Click) ─
 if [[ "$_UV_SKIP" -eq 1 ]]; then
   done_step "Python packages (cached)"
+  cp "$_UV_LOCK" "$_UV_RECEIPT" 2>/dev/null || true
 else
-  _mark_install_pending "$_UV_RECEIPT"
+  _mark_install_pending "$_UV_LOCK" "$_UV_RECEIPT"
   if [[ "$_DEV_SANDBOX_INSTALLS" -eq 1 ]]; then
     run_step "Python packages" "$FLOX_ENV_PROJECT/bin/dev-sandbox" "uv sync"
   else
     run_step "Python packages" uv sync
   fi
+  _record_install "$_UV_RECEIPT"
 fi
-_record_install "$_UV_LOCK" "$_UV_RECEIPT"
 
 # Expose hogli on PATH via the uv-managed venv
 if [[ -d "$UV_PROJECT_ENVIRONMENT/bin" ]]; then
@@ -506,7 +520,6 @@ if [[ "$_PNPM_SKIP" -eq 1 ]]; then
 else
   wait_bg_step "Node packages" "$_BG_PNPM_PID" "$_BG_PNPM_START" "$_BG_PNPM_LOG"
 fi
-_record_install "$_PNPM_LOCK" "$_PNPM_RECEIPT"
 
 # ── Step 3: /etc/hosts ──────────────────────────────────────────────
 POSTHOG_HOSTS="127.0.0.1 db redis7 kafka clickhouse clickhouse-coordinator objectstorage seaweedfs temporal # posthog"
