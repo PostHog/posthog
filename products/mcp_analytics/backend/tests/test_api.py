@@ -204,6 +204,31 @@ class TestListMCPSessions(_MCPAnalyticsTeamScopedTestMixin, ClickhouseTestMixin,
             if s.session_id == sid
         } == expected
 
+    def test_has_errors_pages_over_errored_sessions_only(self) -> None:
+        now = datetime.now(tz=UTC)
+        by_name = {name: str(uuid7()) for name in ("newest_errored", "clean", "middle_errored", "oldest_errored")}
+        for name, started_minutes_ago, is_error in [
+            ("newest_errored", 20, True),
+            ("clean", 40, False),
+            ("middle_errored", 90, True),
+            ("oldest_errored", 180, True),
+        ]:
+            self._seed_session(
+                by_name[name],
+                ["query_run", "docs_search"],
+                session_start=now - timedelta(minutes=started_minutes_ago),
+                session_end=now - timedelta(minutes=started_minutes_ago - 10),
+                is_error=is_error,
+            )
+        flush_persons_and_events()
+
+        page = api.list_mcp_sessions(self.team, limit=1, offset=1, has_errors=True)
+
+        assert [(s.session_id, s.tool_calls, s.error_calls) for s in page.results] == [
+            (by_name["middle_errored"], 2, 2)
+        ]
+        assert page.has_next is True
+
     @parameterized.expand([("on", True, {"reported"}), ("off", False, {"reported", "quiet", "praised"})])
     def test_feedback_only_keeps_sessions_with_a_missing_capability_report(
         self, _name: str, feedback_only: bool, expected: set[str]
