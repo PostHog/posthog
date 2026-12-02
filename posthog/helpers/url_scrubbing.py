@@ -91,7 +91,7 @@ _REDIRECT_VALUE = re.compile(r"[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2}|[/\\]")
 _TOKEN_VALUE = re.compile(r"(?:[A-Za-z0-9._~+/=:@*$?-]|%[0-9A-Fa-f]{2})*+")
 _ENCODED_VALUE = re.compile(r"(?:[A-Za-z0-9._~+/=:@*$?-]|%[0-9A-Fa-f]{2}|\[REDACTED\])*+")
 _NAME_IN_TEXT = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.%-")
-_HOST_AFTER_AT = re.compile(r"[^/\\?#&=]*[.:\[][^/\\?#&=]*|localhost", re.IGNORECASE)
+_HOST_AFTER_AT = re.compile(r"[^/\\?#&=.:\[]*+[.:\[][^/\\?#&=]*+|localhost", re.IGNORECASE)
 _ANSI_RESET = "\x1b[0m"
 _MAX_NESTED_URLS = 4
 _MAX_FIELD_DEPTH = 6
