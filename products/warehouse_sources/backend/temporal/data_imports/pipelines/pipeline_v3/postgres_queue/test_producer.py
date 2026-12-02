@@ -13,6 +13,12 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline
 )
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.s3 import BatchWriteResult
 from products.warehouse_sources.backend.temporal.data_imports.util import PostHogInternalDatabaseError
+from products.warehouse_sources_queue.backend.core.jobs_db import BATCH_TABLE
+from products.warehouse_sources_queue.backend.testing import (
+    ensure_queue_tables,
+    get_test_database_url,
+    truncate_queue_tables,
+)
 
 
 def _default_kwargs(**kwargs: Any) -> dict[str, Any]:
@@ -375,7 +381,7 @@ class TestPostgresProducerHeldBatch:
 
         query, params = _mock_conn(producer).execute.call_args.args
         assert "batch_index + 1, cumulative_row_count" in query
-        assert params == {"job_id": "job-1", "run_uuid": "workflow-run-a1"}
+        assert params == {"job_id": "job-1", "run_uuid": "workflow-run-a1", "source_type": None}
 
     def test_a_zero_batch_continuation_fails_if_the_previous_queue_run_is_missing(self) -> None:
         producer = _make_producer()
@@ -399,3 +405,72 @@ class TestPostgresProducerHeldBatch:
             producer._conn, job_id="job-1", current_run_uuid="run-1", spare_runs_with_progress=False
         )
         assert _inserted_rows(producer) == []
+
+
+@pytest.fixture
+def queue_db_url(django_db_setup: None) -> str:
+    url = get_test_database_url()
+    with psycopg.Connection.connect(url, autocommit=True) as conn:
+        ensure_queue_tables(conn)
+        truncate_queue_tables(conn)
+    return url
+
+
+def _stored_source_types(url: str) -> list[tuple[int, bool, str | None]]:
+    with psycopg.Connection.connect(url, autocommit=True) as conn:
+        rows = conn.execute(
+            f"SELECT batch_index, is_final_batch, source_type FROM {BATCH_TABLE} ORDER BY created_at, is_final_batch"
+        ).fetchall()
+    return [(row[0], row[1], row[2]) for row in rows]
+
+
+@pytest.mark.django_db(transaction=True)
+class TestPostgresProducerSourceType:
+    @pytest.mark.parametrize("source_type", ["Stripe", None])
+    def test_a_new_batch_row_stores_the_source_type(self, queue_db_url: str, source_type: str | None) -> None:
+        producer = PostgresProducer(
+            **_default_kwargs(database_url=queue_db_url, is_resume=True, source_type=source_type)
+        )
+        try:
+            producer.send_batch_notification(_make_batch_result(batch_index=0))
+        finally:
+            producer.close()
+
+        assert _stored_source_types(queue_db_url) == [(0, False, source_type)]
+
+    @pytest.mark.parametrize(
+        "earlier_source_type, producer_source_type, expected",
+        [
+            ("Stripe", "Stripe", "Stripe"),
+            # A row from before the column existed is NULL; the copy fills it from the producer.
+            (None, "Stripe", "Stripe"),
+            ("Stripe", None, "Stripe"),
+            (None, None, None),
+        ],
+    )
+    def test_the_resumed_run_final_copy_keeps_the_source_type(
+        self,
+        queue_db_url: str,
+        earlier_source_type: str | None,
+        producer_source_type: str | None,
+        expected: str | None,
+    ) -> None:
+        earlier = PostgresProducer(
+            **_default_kwargs(database_url=queue_db_url, is_resume=True, source_type=earlier_source_type)
+        )
+        try:
+            earlier.send_batch_notification(_make_batch_result(batch_index=0))
+        finally:
+            earlier.close()
+
+        continuation = PostgresProducer(
+            **_default_kwargs(
+                database_url=queue_db_url, run_uuid="run-2", is_resume=True, source_type=producer_source_type
+            )
+        )
+        try:
+            continuation.send_final_batch_for_resumed_run("run-1")
+        finally:
+            continuation.close()
+
+        assert _stored_source_types(queue_db_url) == [(0, False, earlier_source_type), (0, True, expected)]

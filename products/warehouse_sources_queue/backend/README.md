@@ -148,6 +148,9 @@ The tail is best effort, because not every status row is dated at its insert tim
 A shutdown marker (`MARK_SHUTDOWN_INTERRUPTIONS_SQL` in `core/jobs_db.py`) gets the start time of its attempt as `created_at`, which can be minutes before the insert.
 A poller whose cursor is already past that time does not see the marker.
 A reader that must show the current state of a batch reads `latest_state` on `sourcebatch`, and uses the tail only to find which batches changed.
+A reader that must show the source type reads `source_type` on `sourcebatch` (migration `0016_sourcebatch_source_type`), because the source type is otherwise only in the main database.
+The producer writes it on each new row.
+It is NULL on rows written before that migration, and when the pipeline has no source type.
 
 ### What we left out
 

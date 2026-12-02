@@ -38,6 +38,13 @@ class SourceBatch(UUIDModel):
     cumulative_row_count = models.BigIntegerField(default=0)
 
     resource_name = models.CharField(max_length=400)
+    # Copied from the main database so queue readers can show it without a second database.
+    source_type = models.CharField(
+        max_length=64,
+        null=True,
+        blank=True,
+        help_text="ExternalDataSource.source_type of the batch's source. NULL for rows written before this column.",
+    )
     is_resume = models.BooleanField(default=False)
     is_first_ever_sync = models.BooleanField(default=False)
 

@@ -108,12 +108,14 @@ class PostgresProducer:
         destination_ids: list[str] | None = None,
         external_destination_ids: list[str] | None = None,
         continued_job_ids: list[str] | None = None,
+        source_type: str | None = None,
     ) -> None:
         self._team_id = team_id
         self._job_id = job_id
         self._schema_id = schema_id
         self._source_id = source_id
         self._resource_name = resource_name
+        self._source_type = source_type
         self._sync_type = sync_type
         self._run_uuid = run_uuid
         self._primary_keys = primary_keys
@@ -250,19 +252,20 @@ class PostgresProducer:
             team_id, schema_id, source_id, job_id, run_uuid,
             batch_index, s3_path, row_count, byte_size, is_final_batch,
             total_batches, total_rows, sync_type, cumulative_row_count,
-            resource_name, is_resume, is_first_ever_sync, metadata, destination_ids, created_at
+            resource_name, source_type, is_resume, is_first_ever_sync, metadata, destination_ids, created_at
         )
         SELECT
             team_id, schema_id, source_id, job_id, run_uuid,
             batch_index, s3_path, row_count, byte_size, TRUE,
             batch_index + 1, cumulative_row_count, sync_type, cumulative_row_count,
-            resource_name, is_resume, is_first_ever_sync, metadata, destination_ids, now()
+            resource_name, COALESCE(source_type, %(source_type)s), is_resume, is_first_ever_sync, metadata,
+            destination_ids, now()
         FROM {BATCH_TABLE}
         WHERE job_id = %(job_id)s AND run_uuid = %(run_uuid)s
         ORDER BY batch_index DESC, created_at DESC
         LIMIT 1
                 """,
-                {"job_id": self._job_id, "run_uuid": run_uuid},
+                {"job_id": self._job_id, "run_uuid": run_uuid, "source_type": self._source_type},
             )
         if cursor.rowcount != 1:
             raise RuntimeError(f"Could not finalize resumed queue run {run_uuid}")
@@ -379,12 +382,13 @@ class PostgresProducer:
             team_id, schema_id, source_id, job_id, run_uuid,
             batch_index, s3_path, row_count, byte_size, is_final_batch,
             total_batches, total_rows, sync_type, cumulative_row_count,
-            resource_name, is_resume, is_first_ever_sync, metadata, destination_ids, created_at
+            resource_name, source_type, is_resume, is_first_ever_sync, metadata, destination_ids, created_at
         ) VALUES (
             %(team_id)s, %(schema_id)s, %(source_id)s, %(job_id)s, %(run_uuid)s,
             %(batch_index)s, %(s3_path)s, %(row_count)s, %(byte_size)s, %(is_final_batch)s,
             %(total_batches)s, %(total_rows)s, %(sync_type)s, %(cumulative_row_count)s,
-            %(resource_name)s, %(is_resume)s, %(is_first_ever_sync)s, %(metadata)s, %(destination_ids)s, now()
+            %(resource_name)s, %(source_type)s, %(is_resume)s, %(is_first_ever_sync)s, %(metadata)s,
+            %(destination_ids)s, now()
         )
                 """,
                 {
@@ -403,6 +407,7 @@ class PostgresProducer:
                     "sync_type": self._sync_type,
                     "cumulative_row_count": cumulative_row_count,
                     "resource_name": self._resource_name,
+                    "source_type": self._source_type,
                     "is_resume": self._is_resume,
                     "is_first_ever_sync": self._is_first_ever_sync,
                     "metadata": json.dumps(metadata),
