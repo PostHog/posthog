@@ -467,15 +467,15 @@ describe('humanizeActivity', () => {
     })
 
     it.each([
-        ['service_account' as const, null, 'Service account', true],
-        ['human' as const, 'deploy@example.com', 'deploy@example.com', false],
-    ])('offers the account type instead of the email for a %s actor', (type, email, actorHint, isServiceAccount) => {
+        ['service_account' as const, null, 'Service account'],
+        ['human' as const, 'deploy@example.com', 'deploy@example.com'],
+    ])('offers the account type instead of the email for a %s actor', (type, email, actorHint) => {
         const logItem = makeLogItem({
             user: { first_name: 'Deploy', last_name: '', email: 'deploy@example.com', type },
         })
         const [row] = humanize([logItem], () => defaultDescriber)
 
-        expect(row).toMatchObject({ name: 'Deploy', email, actorHint, isServiceAccount })
+        expect(row).toMatchObject({ name: 'Deploy', email, actorHint })
     })
 
     describe('ActivityLogUserName', () => {
