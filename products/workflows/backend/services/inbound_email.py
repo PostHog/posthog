@@ -1,0 +1,176 @@
+"""Mail sent to an email inbox, delivered by an SES receipt rule whose SNS action carries the raw MIME.
+
+The SNS signature and the topic allowlist (`WORKFLOWS_INBOUND_EMAIL_SNS_TOPIC_ARNS`) are checked by the
+ingress transport. Anyone can send to an inbox address, so everything parsed here is untrusted.
+"""
+
+import json
+import base64
+import binascii
+from datetime import timedelta
+from email import message_from_bytes, policy
+from email.message import EmailMessage
+from email.utils import parseaddr
+from typing import Any, cast
+
+from django.conf import settings
+from django.utils import timezone
+from django.utils.dateparse import parse_datetime
+
+import structlog
+import posthoganalytics
+from bs4 import BeautifulSoup
+
+from posthog.api.capture import capture_internal
+from posthog.ingress.contracts import WebhookDelivery
+from posthog.models.team import Team
+
+from products.workflows.backend.models import EmailInbox, ReceivedEmail
+from products.workflows.backend.services.ses_tenant_events import confirm_sns_subscription
+
+logger = structlog.get_logger(__name__)
+
+INBOUND_EMAIL_FLAG = "workflows-inbound-email"
+EMAIL_RECEIVED_EVENT = "$email_received"
+_VERDICTS = ("spf", "dkim", "dmarc", "spam", "virus")
+
+
+def inbound_email_enabled(team: Team) -> bool:
+    organization_id = str(team.organization_id)
+    return bool(
+        posthoganalytics.feature_enabled(
+            INBOUND_EMAIL_FLAG,
+            str(team.uuid),
+            groups={"organization": organization_id, "project": str(team.id)},
+            group_properties={"organization": {"id": organization_id}, "project": {"id": str(team.id)}},
+            send_feature_flag_events=False,
+        )
+    )
+
+
+def handle_inbound_email_delivery(delivery: WebhookDelivery) -> None:
+    """One SNS delivery: the subscription handshake, or a mail SES received."""
+    if delivery.event_type == "SubscriptionConfirmation":
+        confirm_sns_subscription(delivery.payload)
+        return
+    # Deferred: the task module imports this one.
+    from products.workflows.backend.tasks.inbound_email import receive_inbound_email_task  # noqa: PLC0415
+
+    # Ack fast. A redelivery of the same mail is deduplicated on the SES message ID when it is stored.
+    receive_inbound_email_task.delay(str(delivery.payload.get("Message", "")))
+
+
+def receive_inbound_email(sns_message: str) -> None:
+    """Store the mail for each inbox it was addressed to, and fire `$email_received` for each new one.
+
+    Every unusable notification is dropped rather than raised, because a retry carries the same payload.
+    """
+    try:
+        notification = json.loads(sns_message)
+    except json.JSONDecodeError:
+        return
+    if not isinstance(notification, dict) or notification.get("notificationType") != "Received":
+        return
+    receipt = notification.get("receipt") or {}
+    mail = notification.get("mail") or {}
+    raw = _raw_mime(notification.get("content"), (receipt.get("action") or {}).get("encoding"))
+    ses_message_id = mail.get("messageId")
+    if raw is None or not isinstance(ses_message_id, str):
+        logger.warning("inbound_email_unusable_notification")
+        return
+
+    inboxes = _addressed_inboxes(receipt.get("recipients"))
+    if not inboxes:
+        logger.info("inbound_email_no_inbox", ses_message_id=ses_message_id)
+        return
+    verdicts = {name: str((receipt.get(f"{name}Verdict") or {}).get("status", "")) for name in _VERDICTS}
+    if verdicts["spam"] == "FAIL" or verdicts["virus"] == "FAIL":
+        logger.info("inbound_email_rejected_by_verdict", ses_message_id=ses_message_id, verdicts=verdicts)
+        return
+
+    message = cast(EmailMessage, message_from_bytes(raw, policy=policy.default))
+    from_name, from_address = parseaddr(str(message.get("From", "")))
+    received_at = parse_datetime(str(mail.get("timestamp", ""))) or timezone.now()
+    for inbox in inboxes:
+        team = Team.objects.get(id=inbox.team_id)
+        if not inbound_email_enabled(team) or _over_daily_cap(team.id):
+            logger.info("inbound_email_skipped", team_id=team.id, ses_message_id=ses_message_id)
+            continue
+        email, created = ReceivedEmail.objects.unscoped().get_or_create(
+            inbox=inbox,
+            ses_message_id=ses_message_id,
+            defaults={
+                "team_id": inbox.team_id,
+                "from_address": from_address[:320],
+                "from_name": from_name[:200],
+                "subject": str(message.get("Subject", ""))[:998],
+                "text_body": _text_body(message),
+                "verdicts": verdicts,
+                "received_at": received_at,
+            },
+        )
+        if created:
+            _capture_email_received(team, inbox, email)
+
+
+def _raw_mime(content: Any, encoding: Any) -> bytes | None:
+    if not isinstance(content, str):
+        return None
+    if encoding == "BASE64":
+        try:
+            return base64.b64decode(content, validate=True)
+        except binascii.Error:
+            return None
+    return content.encode()
+
+
+def _addressed_inboxes(recipients: Any) -> list[EmailInbox]:
+    domain = settings.WORKFLOWS_INBOUND_EMAIL_DOMAIN
+    local_parts = {
+        local.lower()
+        for recipient in (recipients if isinstance(recipients, list) else [])
+        if isinstance(recipient, str)
+        for local, _, recipient_domain in [recipient.rpartition("@")]
+        if recipient_domain.lower() == domain and local
+    }
+    return list(EmailInbox.objects.unscoped().filter(local_part__in=local_parts)) if local_parts else []
+
+
+def _over_daily_cap(team_id: int) -> bool:
+    since = timezone.now() - timedelta(days=1)
+    received = ReceivedEmail.objects.unscoped().filter(team_id=team_id, created_at__gte=since).count()
+    return received >= settings.WORKFLOWS_INBOUND_EMAIL_DAILY_CAP
+
+
+def _text_body(message: EmailMessage) -> str:
+    part = message.get_body(preferencelist=("plain", "html"))
+    if part is None:
+        return ""
+    content = str(part.get_content())
+    if part.get_content_subtype() == "html":
+        content = BeautifulSoup(content, "html.parser").get_text("\n")
+    return content.strip()
+
+
+def _capture_email_received(team: Team, inbox: EmailInbox, email: ReceivedEmail) -> None:
+    properties = {
+        "inbox_id": str(inbox.id),
+        "inbox_address": inbox.address,
+        "email_id": str(email.id),
+        "from_address": email.from_address,
+        "subject": email.subject,
+        **{f"{name}_verdict": email.verdicts.get(name, "") for name in _VERDICTS},
+    }
+    result = capture_internal(
+        token=team.api_token,
+        event_name=EMAIL_RECEIVED_EVENT,
+        event_source="workflows_inbound_email",
+        distinct_id=email.from_address or str(inbox.id),
+        timestamp=email.received_at,
+        properties=properties,
+        event_uuid=str(email.id),
+        # The sender is unverified, so the event must not create or merge a person.
+        process_person_profile=False,
+    )
+    if result.error is not None:
+        logger.warning("inbound_email_capture_failed", team_id=team.id, status_code=result.status_code)

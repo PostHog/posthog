@@ -18,7 +18,11 @@ from posthog.ingress.verify.schemes import SignatureScheme, SnsSignature
 
 SNS_EVENT_TYPES = frozenset({"SubscriptionConfirmation", "Notification", "UnsubscribeConfirmation"})
 
-SPECS = (ProviderSpec(provider="sns", app="default", event_types=SNS_EVENT_TYPES),)
+SPECS = (
+    ProviderSpec(provider="sns", app="default", event_types=SNS_EVENT_TYPES),
+    # Its own app, so the SES events consumer never sees received mail, and the reverse.
+    ProviderSpec(provider="sns", app="inbound_email", event_types=SNS_EVENT_TYPES),
+)
 
 
 def topic_arns_from_setting(setting_name: str) -> frozenset[str]:
