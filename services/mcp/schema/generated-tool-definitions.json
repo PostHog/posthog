@@ -12541,7 +12541,7 @@
         "feature_flag": "marketing-analytics-mcp"
     },
     "marketing-analytics-setup-plan": {
-        "description": "Scan the project's marketing analytics setup and return ranked recommendations. Use when the user asks which data sources or ad platforms to connect, or what to fix next. Suggestions with kind connect_source identify missing integrations inferred from observed traffic, with evidence, confidence, event volume, and a optional deep_link to the connection flow. Present these as recommendations, not proof that the user owns an account on that platform. Other suggestions cover existing integration health, UTM mappings, and conversion goals. This tool only reads data; it does not connect a platform or apply changes. Direct the user to the returned connection link, when provided, to complete authorization. Use refresh=true for an explicit rescan. If degraded is non-empty, explain that some checks failed. If truncated is true, describe totals as approximate. Requires a project with the Marketing analytics setup plan enabled.",
+        "description": "Scan the project's marketing analytics setup and return ranked recommendations. Use when the user asks which data sources or ad platforms to connect, or what to fix next. Suggestions with kind connect_source identify missing integrations inferred from observed traffic, with evidence, confidence, event volume, and a optional deep_link to the connection flow. Present these as recommendations, not proof that the user owns an account on that platform. Other suggestions cover existing integration health, UTM mappings, and conversion goals. This tool only reads data; it does not connect a platform or apply changes. Direct the user to the returned connection link, when provided, to complete authorization. Use refresh=true for an explicit rescan. If degraded is non-empty, explain that some checks failed. If truncated is true, describe totals as approximate.",
         "category": "Marketing analytics",
         "feature": "marketing_analytics",
         "summary": "Suggest marketing sources and setup improvements",
@@ -12553,8 +12553,7 @@
             "idempotentHint": true,
             "openWorldHint": true,
             "readOnlyHint": true
-        },
-        "feature_flag": "marketing-analytics-setup-plan-mcp"
+        }
     },
     "marketing-analytics-start-conversion-recommendations": {
         "description": "Start the first 30-day analysis once with refresh=false. Only use refresh=true after the user explicitly requests an update; later runs analyze 14 days. Active runs are reused. This creates proposals, never goals. Read marketing-analytics-conversion-recommendations for results. Requires project admin access.",
