@@ -327,6 +327,7 @@
         ["cache miss key=cache:team:2 code=503", "cache miss key=cache:team:2 code=503"],
         ["{'password': 'fake-pw', 'user': 'someone'}", "{'password': '[REDACTED]', 'user': 'someone'}"],
         ["token = fake-value next", "token = [REDACTED] next"],
+        ["ValueError: token = fake-value next", "ValueError: token = [REDACTED] next"],
         ["sent Bearer fake0token0value0x1 ok", "sent Bearer [REDACTED] ok"],
         [
             "GET https://example.com/?h=Bearer%20fake0token0value0x1 done",
