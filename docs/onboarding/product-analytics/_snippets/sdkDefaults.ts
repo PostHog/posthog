@@ -1,4 +1,3 @@
-// Docs track their own SDK defaults date, deliberately separate from the app's
-// SDK_DEFAULTS_DATE in frontend/src/loadPostHogJS: the app dogfoods new defaults
-// ahead of customers, so this date is promoted only once a default is released.
+// Keep this date equal to SDK_DEFAULTS_DATE in frontend/src/loadPostHogJS.tsx, which the in-app
+// install snippets show. Bump both after posthog-js releases new config defaults.
 export const SDK_DEFAULTS_DATE = '2026-08-30'

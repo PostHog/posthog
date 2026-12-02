@@ -24,7 +24,10 @@ import { dropWebMCPToolErrors } from 'products/webmcp/frontend/webmcpToolError'
 
 import { startDetachedElementTracking } from './detachedElementTracker'
 
-export const SDK_DEFAULTS_DATE = '2026-05-30'
+// Customer install snippets in the app show this date. The app's own init uses 'latest', so this
+// date only changes what customers copy. Keep it equal to SDK_DEFAULTS_DATE in
+// docs/onboarding/product-analytics/_snippets/sdkDefaults.ts.
+export const SDK_DEFAULTS_DATE = '2026-08-30'
 
 const suppressPassiveTelemetryLastSeen: BeforeSendFn = (event) => {
     if (
