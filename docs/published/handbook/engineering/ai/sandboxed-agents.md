@@ -525,12 +525,12 @@ Agents should stage changes with `git add`, then use the `git_signed_commit` too
 
 ### Sandbox isolation
 
-|           | Production (Modal)                     | Local dev (Docker)                      |
-| --------- | -------------------------------------- | --------------------------------------- |
-| Isolation | gVisor container or VM microVM         | Standard Docker container               |
-| Network   | Configurable via `SandboxEnvironment`  | Host network via `host.docker.internal` |
-| Image     | `ghcr.io/posthog/posthog-sandbox-base` | Local Dockerfile build                  |
-| Auth      | Modal connect token                    | No token needed                         |
+|           | Production (Modal)                              | Local dev (Docker)                      |
+| --------- | ----------------------------------------------- | --------------------------------------- |
+| Isolation | gVisor container or VM microVM                  | Standard Docker container               |
+| Network   | Set by the task profile or `SandboxEnvironment` | Host network via `host.docker.internal` |
+| Image     | `ghcr.io/posthog/posthog-sandbox-base`          | Local Dockerfile build                  |
+| Auth      | Modal connect token                             | No token needed                         |
 
 ### Runtime selection (gVisor vs Modal VM)
 
