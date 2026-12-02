@@ -511,6 +511,9 @@ class ZeroMetric:
     has_filters: bool
     # Of `events`, those that the project last received before launch, by the time of the last one.
     stopped_events: Mapping[str, datetime]
+    # Of `events`, those that the project first received after the end of the calculation's data, which the zero
+    # therefore can't count.
+    events_after_data: tuple[str, ...]
 
 
 @frozen

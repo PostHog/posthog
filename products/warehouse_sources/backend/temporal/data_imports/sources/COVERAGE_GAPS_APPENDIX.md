@@ -556,8 +556,8 @@ Re-audited 2026-11-19 against: <https://www.alphavantage.co/documentation/>
 - [x] `EARNINGS_CALL_TRANSCRIPT (GET /query?function=EARNINGS_CALL_TRANSCRIPT)` - speaker turns with sentiment for a configured fiscal quarter (medium)
 - [x] `HISTORICAL_OPTIONS (GET /query?function=HISTORICAL_OPTIONS)` - `previous_session_options` holds one trading session and replaces all rows on each sync (medium)
 - [x] `INFLATION, NONFARM_PAYROLL, RETAIL_SALES, DURABLES, REAL_GDP_PER_CAPITA (GET /query?function=...)` - five US economic series (medium)
-- [ ] `CONGRESS_TRADES (GET /query?function=CONGRESS_TRADES)` — stock trades disclosed by US legislators (low)
-- [ ] `INDEX_DATA and INDEX_CATALOG (GET /query?function=INDEX_DATA)` — index level history and the index catalog (low)
+- [x] `CONGRESS_TRADES (GET /query?function=CONGRESS_TRADES)` — stock trades disclosed by US legislators (low)
+- [x] `INDEX_DATA and INDEX_CATALOG (GET /query?function=INDEX_DATA)` — index level history and the index catalog (low)
 
 Note (2026-11-19): Listed all function= names on the documentation page. Skipped what the earlier note already names (intraday, adjusted weekly and monthly, FX, crypto, commodities, technical indicators) and ephemeral feeds (top gainers, market status, bulk quotes). All calls use the single /query endpoint with a function parameter, and the free tier has tight rate limits.
 
@@ -1340,16 +1340,16 @@ Re-audited 2026-11-19 against <https://docs.apilayer.com/aviationstack/docs/api-
 
 ## Aviator — gaps
 
-Today (8): `bot_pull_requests`, `branches`, `config_history`, `merge_queue_analytics`, `queue_stats`, `queued_pull_requests`, `repositories`, `user_actions`
+Today (9): `bot_pull_requests`, `branches`, `config_history`, `merge_queue_analytics`, `queue_stats`, `queued_pull_requests`, `repositories`, `repository_configs`, `user_actions`
 
 Diffed against: <https://docs.aviator.co/api/reference/json-api.md>
 
 - [x] `GET /api/v1/branches` — base branches with pause/active status - the lookup that resolves the base_branch carried on queued PRs and queue stats (high)
 - [x] `GET /api/v1/user_actions` — paginated action/audit history (actor, action, entity, target, timestamp) - the only transition history Aviator exposes (medium)
 - [x] `GET /api/v1/bot_pull_request` — the batch/draft PR Aviator creates in parallel mode, linking queued PRs to the batch that actually merged them (medium)
-- [ ] `GET /api/v1/pull_request` — full per-PR merge state (status, blocked reason) for PRs not currently in the queued list (medium) — **not listable.** It is a point lookup requiring `org`, `repo` and one of `branch`/`number`; the API exposes no way to enumerate PRs outside the queue, so the stated premise cannot be met. The PRs we can enumerate come from `GET /pull_request/queued`, which already returns the same per-PR fields, and its one extra field (`bot_pull_request`) is now covered by the `bot_pull_requests` table.
-- [ ] `GET /api/releases/{project}/environments/{env}/deployments` — deployment history per environment from the Releases product - complements merge-queue data with what shipped (medium)
-- [ ] `GET /api/v1/config` — current YAML config per repo; we sync config_history but not the current state it diffs against (low)
+- [ ] `GET /api/v1/pull_request` — full per-PR merge state (status, blocked reason) for PRs not currently in the queued list (medium) — **not listable.** It is a point lookup requiring `org`, `repo` and one of `branch`/`number`; the API exposes no way to enumerate PRs outside the queue, so the stated premise cannot be met. The PRs we can enumerate come from `GET /pull_request/queued`, which already returns the same per-PR fields, and its one extra field (`bot_pull_request`) is now covered by the `bot_pull_requests` table. Skipped: point lookup with no list form.
+- [ ] `GET /api/releases/{project}/environments/{env}/deployments` — deployment history per environment from the Releases product - complements merge-queue data with what shipped (medium) Skipped: needs a release project and environment name, and the REST API has no endpoint that lists either.
+- [x] `GET /api/v1/config` — current YAML config per repo; we sync config_history but not the current state it diffs against (low) — `repository_configs` table, one row per repository with the raw YAML text
 
 Note: Aviator also ships a GraphQL API for pull request data at https://app.aviator.co/graphql, but the schema is only introspectable behind auth so I could not enumerate it - it may expose richer PR/review objects than the JSON API. Runbooks and Releases have separate small REST references (docs.aviator.co/runbooks/api-reference.md, /releases-beta/api-reference.md); only the Releases deployments endpoint is a listable collection.
 
@@ -3178,7 +3178,7 @@ Re-audited 2026-11-19 against: <https://www.chess.com/news/view/published-data-a
 - [x] `Player profile (GET /pub/player/{username})` — joins the configured username to player_id, title, country, join date and status (high)
 - [x] `Player tournaments (GET /pub/player/{username}/tournaments)` — tournament history with placement for each configured player (medium)
 - [x] `Player team matches (GET /pub/player/{username}/matches)` — club match participation and results (low)
-- [ ] `Player clubs (GET /pub/player/{username}/clubs)` — club memberships with join dates (low)
+- [x] `Player clubs (GET /pub/player/{username}/clubs)` — club memberships with join dates (low)
 - [x] `Leaderboards (GET /pub/leaderboards)` — top players per game type, a daily snapshot (low)
 
 Note (2026-11-19): The docs page now loads with a browser-style user agent and lists every route as an example URL. Our source is per configured player, so only player-scoped routes are listed first. is-online and games/to-move are ephemeral and were left out. Country, club, titled-player, streamer and daily puzzle routes are global directories, not tied to the configured players.
@@ -3484,7 +3484,7 @@ The chat entry stays open on purpose: those endpoints exist only on ClickUp's v3
 
 ## Cliniko — gaps
 
-Today (20): `appointment_types`, `attendees`, `billable_items`, `businesses`, `concession_types`, `contacts`, `daily_availabilities`, `group_appointments`, `individual_appointments`, `invoice_items`, `invoices`, `patient_cases`, `patients`, `practitioners`, `product_suppliers`, `products`, `referral_source_types`, `referral_sources`, `treatment_notes`, `users`
+Today (22): `appointment_types`, `attendees`, `billable_items`, `businesses`, `communications`, `concession_types`, `contacts`, `daily_availabilities`, `group_appointments`, `individual_appointments`, `invoice_items`, `invoices`, `patient_cases`, `patients`, `practitioners`, `product_suppliers`, `products`, `referral_source_types`, `referral_sources`, `stock_adjustments`, `treatment_notes`, `users`
 
 Diffed against: <https://docs.api.cliniko.com/_bundle/openapi.json?download>
 
@@ -3496,8 +3496,8 @@ Diffed against: <https://docs.api.cliniko.com/_bundle/openapi.json?download>
 - [x] `Users (GET /v1/users)` — resolve practitioner user links and identify staff responsible for clinic activity (high)
 - [x] `Referral source types (GET /v1/referral_source_types)` — resolve referral source type links to named acquisition categories (high)
 - [x] `Daily availabilities (GET /v1/daily_availabilities)` — compare recurring practitioner capacity with booked appointments to measure utilization (high)
-- [ ] `Stock adjustments (GET /v1/stock_adjustments)` — explain stock changes through sales, corrections, and replenishment activity (medium)
-- [ ] `Communications (GET /v1/communications)` — analyze patient messages, reminders, and communication outcomes (medium)
+- [x] `Stock adjustments (GET /v1/stock_adjustments)` — explain stock changes through sales, corrections, and replenishment activity (medium)
+- [x] `Communications (GET /v1/communications)` — analyze patient messages, reminders, and communication outcomes (medium)
 
 Note: The official bundled OpenAPI specification was parsed for collection GET operations and relationship fields. Lookup gaps were checked against invoice items, patients, practitioners, products, and referral sources. These endpoints are top-level collections; existing appointment and invoice lists cover many nested variants. Settings, uploads, and overlapping booking lists were excluded.
 
@@ -6404,7 +6404,7 @@ Diffed against: <https://docs.gcore.com/api-reference/services_docs_mintlify_enr
 
 - [x] `Get CDN logs (GET /cdn/advanced/v1/logs)` — analyze individual requests, status codes, client locations, and paths beyond hourly request totals (high)
 - [x] `Aggregated statistics (GET /cdn/statistics/aggregate/stats)` — compare cache efficiency, error rates, and traffic across countries and regions (high)
-- [ ] `Origin shielding usage statistics (GET /cdn/statistics/shield_usage/series)` — measure shielding usage and its contribution to delivery costs (medium)
+- [x] `Origin shielding usage statistics (GET /cdn/statistics/shield_usage/series)` — measure shielding usage and its contribution to delivery costs (medium)
 - [x] `Get CDN activity logs (GET /cdn/activity_log/requests)` — correlate resource changes and operator actions with delivery problems (medium)
 - [x] `Get purges history list (GET /cdn/purge_statuses)` — analyze cache purge frequency and failures by CDN resource (medium)
 

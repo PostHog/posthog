@@ -1949,16 +1949,16 @@ pyarrow = [
 
 [[package]]
 name = "deltalite"
-version = "0.1.18"
+version = "0.1.19"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/40/df/bc317b57b9b1cf406bfd3b2c98a4312f9c52ce3221591332279f001ad720/deltalite-0.1.18.tar.gz", hash = "sha256:70f7f811954e179aae0b10178cd37683751fb4b7faac004fc73c44918f124570", size = 403504, upload-time = "2026-12-01T19:45:48.011Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/4c/69/d4109db2aa6d0ad7bb2a6f7a2a0bb383821e72aa8f9b3695bd6403eb769d/deltalite-0.1.19.tar.gz", hash = "sha256:ead3b104800facc14c46c935f0661ba4173eac78a1a5fb38b0cb82fe1fe78de4", size = 403909, upload-time = "2026-12-02T11:57:06.803Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/15/3a/64ff1cf6f0fb6df95d2f5639211ab8d197d7ddbd3fa2952a3caf5c452758/deltalite-0.1.18-cp312-abi3-macosx_10_12_x86_64.whl", hash = "sha256:00abebf98bf16856b7cf65f3258e306a0d491dad52b8a376597c70d2e6d84ae5", size = 19615584, upload-time = "2026-12-01T19:45:17.28Z" },
-    { url = "https://files.pythonhosted.org/packages/df/48/704b74467eadd0307ec270d0e72d44b4a97053ca7041165b77e10b0f5bd0/deltalite-0.1.18-cp312-abi3-macosx_11_0_arm64.whl", hash = "sha256:570e31e9223b5538b9d5a996cf7abd5a073e4c17657fc6e75b7c9ce845b8fa93", size = 19005803, upload-time = "2026-12-01T19:45:20.826Z" },
-    { url = "https://files.pythonhosted.org/packages/d2/bc/9b532e17f0abd323f9450a8f33dc39f320a2176d30c6b76e6fbc576e6180/deltalite-0.1.18-cp312-abi3-manylinux_2_28_aarch64.whl", hash = "sha256:429992d7d3e14de0654a17bb8218cf060e3f1a36691491884414669b8d7a88aa", size = 67516941, upload-time = "2026-12-01T19:45:25.526Z" },
-    { url = "https://files.pythonhosted.org/packages/60/c8/333b2219d201c4b912cd732ede9683cbb0d22166d1a36ea606bf0c0097e4/deltalite-0.1.18-cp312-abi3-manylinux_2_28_x86_64.whl", hash = "sha256:1a007052d125a05f23c94371d7feba1c41b4c285ce7fb8caf8dc75df83e97a86", size = 70345432, upload-time = "2026-12-01T19:45:30.642Z" },
-    { url = "https://files.pythonhosted.org/packages/91/08/4fb74eac97d57ec3ebcfb98197ee10e10c0b47c8989b8d76968b0f28bad4/deltalite-0.1.18-cp312-abi3-musllinux_1_2_aarch64.whl", hash = "sha256:c6bb54fb9c559bf5e4c3acfc6d9adf6f5e06c1085d8daa77f251f87dca115be6", size = 67652828, upload-time = "2026-12-01T19:45:35.586Z" },
-    { url = "https://files.pythonhosted.org/packages/36/41/95c4999b8641b704cedac3c7abd14bb28645681613cec413c06d25c92325/deltalite-0.1.18-cp312-abi3-musllinux_1_2_x86_64.whl", hash = "sha256:a93503450f824ab73580ca1834f685bbfd81da47f7b6111e8d98b18861c0e42d", size = 68063036, upload-time = "2026-12-01T19:45:45.143Z" },
+    { url = "https://files.pythonhosted.org/packages/06/8b/0c8420c10dd64ccca173f10fac98a28dd6580fec7b0167e2afaac04ef636/deltalite-0.1.19-cp312-abi3-macosx_10_12_x86_64.whl", hash = "sha256:6993b09e5f21eef8ea771013b08fc5c433d69d0697433a2506408a316526df62", size = 19628567, upload-time = "2026-12-02T11:56:44.777Z" },
+    { url = "https://files.pythonhosted.org/packages/80/07/a0c7077369c435271a51df76e2ae467ba9d023a12e24b3dd66cadceb7654/deltalite-0.1.19-cp312-abi3-macosx_11_0_arm64.whl", hash = "sha256:2eb3b5c0cedad05afbd03d4bbf99fb866e4751531a75ccda88eabe7fe6ba6dc6", size = 19004619, upload-time = "2026-12-02T11:56:47.206Z" },
+    { url = "https://files.pythonhosted.org/packages/65/14/147c490031ca617b917a123103f8cee8befa66976413f9e1490766e059ac/deltalite-0.1.19-cp312-abi3-manylinux_2_28_aarch64.whl", hash = "sha256:33ac3ca874e1517966eda89b65e9f562cf0556bae4d273bf6428ba90562e312d", size = 67511833, upload-time = "2026-12-02T11:56:49.949Z" },
+    { url = "https://files.pythonhosted.org/packages/5b/52/a5b7cf467cdfa10c12817a6364f665893fce00a469f584a5c0468db98f65/deltalite-0.1.19-cp312-abi3-manylinux_2_28_x86_64.whl", hash = "sha256:e23f0ceccade3a0df4f41c2db3eccb812ecdeefadb511ed535b44206b2dabfac", size = 70343347, upload-time = "2026-12-02T11:56:56.816Z" },
+    { url = "https://files.pythonhosted.org/packages/ee/bc/4efd645d384bb061c8eacba0aeb39919ad8bcfdcf4b1a172ed9764782c54/deltalite-0.1.19-cp312-abi3-musllinux_1_2_aarch64.whl", hash = "sha256:02cf84f4bc011925402eb087bb9632927afe08c198a5887c1c32fb8e6e32372b", size = 67645923, upload-time = "2026-12-02T11:57:00.851Z" },
+    { url = "https://files.pythonhosted.org/packages/d6/66/dbe0da8fb0a1c2e8f76f859d4a44adfa644b0b36dfe0a035f72036f1a5ce/deltalite-0.1.19-cp312-abi3-musllinux_1_2_x86_64.whl", hash = "sha256:af34c6a6a2912de237fd69f16981e826d105aa3bf077e66c396a32f0065722b9", size = 68061869, upload-time = "2026-12-02T11:57:04.102Z" },
 ]
 
 [[package]]
@@ -6363,7 +6363,7 @@ requires-dist = [
     { name = "databricks-sql-connector", specifier = "~=4.8.0" },
     { name = "defusedxml", specifier = "~=0.7.1" },
     { name = "deltalake", extras = ["pyarrow"], specifier = "==1.6.3" },
-    { name = "deltalite", specifier = "==0.1.18" },
+    { name = "deltalite", specifier = "==0.1.19" },
     { name = "disposable-email-domains", specifier = "~=0.0.289" },
     { name = "dj-database-url", specifier = "~=3.1.2" },
     { name = "django", specifier = "~=6.1.3" },

@@ -18,17 +18,21 @@ describe('newAdSourcesLogic', () => {
         newAdSourcesLogic.mount()
     })
 
+    const ungatedNewSources = ['AmazonAds']
+
     it.each([
         ['an enabled source', true, {}, true, true],
-        ['disabled sources', false, {}, true, false],
-        ['a non-boolean flag', 'control', {}, true, false],
+        ['a disabled source', false, {}, true, true],
+        ['a non-boolean flag', 'control', {}, true, true],
         ['an existing dismissal', true, { [NEW_AD_SOURCES_SEEN_KEY]: true }, true, false],
         ['a user still loading', true, {}, false, false],
     ])('only announces available sources for %s', (_label, flag, seen, loaded, expected) => {
         featureFlagLogic.actions.setFeatureFlags([], { [FEATURE_FLAGS.MARKETING_ANALYTICS_APPLE_ADS]: flag })
         userLogic.actions.loadUserSuccess(loaded ? { ...MOCK_DEFAULT_USER, has_seen_product_intro_for: seen } : null)
         expect(newAdSourcesLogic.values.showNotice).toBe(expected)
-        expect(newAdSourcesLogic.values.newSources).toEqual(flag === true ? ['AppleSearchAds'] : [])
+        expect(newAdSourcesLogic.values.newSources).toEqual(
+            flag === true ? ['AppleSearchAds', ...ungatedNewSources] : ungatedNewSources
+        )
     })
 
     it('hides the shared notice immediately and remembers dismissal on remount', async () => {
