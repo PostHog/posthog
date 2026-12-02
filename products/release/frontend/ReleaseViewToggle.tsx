@@ -8,8 +8,8 @@ import { urls } from 'scenes/urls'
 type ReleaseView = 'list' | 'calendar'
 
 const VIEWS: { value: ReleaseView; label: string; icon: JSX.Element; to: () => string }[] = [
-    { value: 'list', label: 'List', icon: <IconList />, to: urls.releaseList },
     { value: 'calendar', label: 'Calendar', icon: <IconCalendar />, to: urls.releaseCalendar },
+    { value: 'list', label: 'List', icon: <IconList />, to: urls.releaseList },
 ]
 
 export function ReleaseViewToggle({ view }: { view: ReleaseView }): JSX.Element {

@@ -57,7 +57,7 @@ export function ReleaseSidebar(): JSX.Element {
             key: 'releases',
             label: 'Releases',
             icon: <IconFlag />,
-            to: urls.releaseList(),
+            to: urls.releaseCalendar(),
             count: dataLoading && !rows.length ? undefined : rows.length,
             active: path === urls.releaseList() || path === urls.releaseCalendar(),
         },

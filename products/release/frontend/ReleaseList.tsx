@@ -215,14 +215,16 @@ function ReleaseListContent(): JSX.Element {
                 description="Each release with its stage, its audience and its next step."
                 resourceType={{ type: 'release', forceIcon: <IconFlag /> }}
                 actions={
-                    <div data-quill className="flex items-center gap-2">
-                        <ReleaseViewToggle view="list" />
+                    <div data-quill>
                         <NewReleaseButton />
                     </div>
                 }
             />
             <div data-quill className="flex flex-col gap-3" ref={setContainer}>
-                {!showAutoImport && <ReleaseFilters />}
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                    {!showAutoImport && <ReleaseFilters />}
+                    <ReleaseViewToggle view="list" />
+                </div>
                 <ReleaseSelectionBar />
                 <ReleasePartialLoadWarning />
                 <ReleaseImportFailedNotice />

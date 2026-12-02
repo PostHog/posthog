@@ -33,14 +33,16 @@ function ReleaseCalendarContent(): JSX.Element {
                 description="One row for each release, with its flags, experiments, early access and scheduled changes."
                 resourceType={{ type: 'release', forceIcon: <IconFlag /> }}
                 actions={
-                    <div data-quill className="flex items-center gap-2">
-                        <ReleaseViewToggle view="calendar" />
+                    <div data-quill>
                         <NewReleaseButton />
                     </div>
                 }
             />
             <div data-quill className="flex flex-col gap-3">
-                {!showAutoImport && <ReleaseFilters />}
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                    {!showAutoImport && <ReleaseFilters />}
+                    <ReleaseViewToggle view="calendar" />
+                </div>
                 <ReleasePartialLoadWarning />
                 <ReleaseImportFailedNotice />
                 {loadFailed ? (
