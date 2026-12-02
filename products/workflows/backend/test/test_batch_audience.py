@@ -157,6 +157,7 @@ class TestBatchAudience(ClickhouseTestMixin, BaseTest):
             ("declared_as_precalculated", _NEGATED_GROUPS, {"reference_type": "precalculated-cohort"}),
             ("declared_as_static", _NEGATED_GROUPS, {"reference_type": "static-cohort"}),
             ("read_by_a_calculated_cohort", _NEGATED_GROUPS, {"nested": True}),
+            ("deleted", _NEGATED_GROUPS, {"deleted": True}),
             (
                 "flag_condition_beside_a_negated_one",
                 [{"type": "AND", "values": [{**_FREE, "negation": True}, _BETA_FLAG]}],
@@ -174,6 +175,9 @@ class TestBatchAudience(ClickhouseTestMixin, BaseTest):
                 **({"filterTestAccounts": True} if options.get("filter_test_accounts") else {}),
             },
         )
+        if options.get("deleted"):
+            cohort.deleted = True
+            cohort.save()
         if options.get("nested"):
             cohort = Cohort.objects.create(
                 team=self.team,
@@ -194,13 +198,14 @@ class TestBatchAudience(ClickhouseTestMixin, BaseTest):
                 team_id=self.team.pk, filters=filters, group_type_index=None, dedupe_key=dedupe_key, sends_email=False
             ).affected
 
-        with self.assertRaisesMessage(ValidationError, options.get("snapshot_rejection", _NOT_CALCULATED)):
+        refusal = f"Can't send to cohort {cohort.pk} {_NOT_CALCULATED}"
+        with self.assertRaisesMessage(ValidationError, options.get("snapshot_rejection", refusal)):
             get_batch_audience_person_ids_snapshot(
                 self.team, filters, dedupe_key=None, limit=10, settings=bounded_memory_settings()
             )
-        with self.assertRaisesMessage(ValidationError, _NOT_CALCULATED):
+        with self.assertRaisesMessage(ValidationError, refusal):
             preview(None)
-        with self.assertRaisesMessage(ValidationError, _NOT_CALCULATED):
+        with self.assertRaisesMessage(ValidationError, refusal):
             preview("email")
 
     def test_a_cached_count_does_not_approve_a_cohort_that_now_reads_an_uncalculated_one(self):
@@ -236,6 +241,39 @@ class TestBatchAudience(ClickhouseTestMixin, BaseTest):
 
         with self.assertRaisesMessage(ValidationError, _NOT_CALCULATED):
             preview()
+
+    def test_a_static_cohort_sends_to_its_members_whatever_its_source_criteria_read(self):
+        self._create_audience(["a@example.com", "b@example.com"])
+        uncalculated = Cohort.objects.create(
+            team=self.team, name="Plans", filters={"properties": {"type": "OR", "values": _NEGATED_GROUPS}}
+        )
+        static = Cohort.objects.create(
+            team=self.team,
+            name="Imported",
+            is_static=True,
+            filters={
+                "properties": {
+                    "type": "OR",
+                    "values": [{"type": "AND", "values": [{"key": "id", "type": "cohort", "value": uncalculated.pk}]}],
+                }
+            },
+        )
+        static.insert_users_by_list(["user-2"], team_id=self.team.id)
+        filters = {"properties": [{"key": "id", "type": "cohort", "value": static.pk, "operator": "in"}]}
+
+        snapshot = get_batch_audience_person_ids_snapshot(
+            self.team, filters, dedupe_key=None, limit=10, settings=bounded_memory_settings()
+        )
+
+        assert snapshot == [_uuid(2)]
+
+    def test_a_cohort_id_that_is_not_a_number_is_refused_as_invalid(self):
+        filters = {"properties": [{"key": "id", "type": "precalculated-cohort", "value": "abc", "operator": "in"}]}
+
+        with self.assertRaises(ValidationError):
+            get_audience_size(
+                team_id=self.team.pk, filters=filters, group_type_index=None, dedupe_key=None, sends_email=False
+            )
 
     @parameterized.expand(
         [

@@ -4,12 +4,20 @@ from products.cohorts.backend.models.cohort import Cohort
 from products.cohorts.backend.models.util import get_all_cohort_dependencies
 
 
-def first_uncalculated_dynamic_cohort_id(*, project_id: int, cohort_id: int | str) -> int | None:
-    """The id of a dynamic cohort that has never calculated, this one or any cohort it reads, else None."""
-    cohort = Cohort.objects.filter(pk=cohort_id, team__project_id=project_id, deleted=False).first()
+def reads_an_uncalculated_dynamic_cohort(*, project_id: int, cohort_id: int | str) -> bool:
+    """Whether this cohort, or a cohort it reads, is dynamic and has never calculated.
+
+    A deleted cohort counts, because an audience can still read it. A static cohort's members are fixed, so the
+    cohorts its source criteria read don't count.
+    """
+    try:
+        pk = int(cohort_id)
+    except (TypeError, ValueError):
+        return False
+    cohort = Cohort.objects.filter(pk=pk, team__project_id=project_id).first()
     if cohort is None:
-        return None
-    for dependency in [cohort, *get_all_cohort_dependencies(cohort)]:
-        if not dependency.is_static and dependency.last_calculation is None:
-            return dependency.pk
-    return None
+        return False
+    return any(
+        not dependency.is_static and dependency.last_calculation is None
+        for dependency in [cohort, *get_all_cohort_dependencies(cohort, stop_traversal_at_static=True)]
+    )

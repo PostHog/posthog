@@ -4,7 +4,7 @@ from posthog.models.property import PropertyGroup
 from posthog.models.property.parse import parse_property_group_data
 from posthog.schema_enums import PropertyOperator
 
-from products.cohorts.backend.facade.readiness import first_uncalculated_dynamic_cohort_id
+from products.cohorts.backend.facade.readiness import reads_an_uncalculated_dynamic_cohort
 from products.cohorts.backend.models.cohort import Cohort, CohortType
 from products.cohorts.backend.models.util import get_all_cohort_dependencies
 from products.cohorts.backend.realtime_state import CohortRealtimeState, resolve_realtime_readiness
@@ -109,18 +109,19 @@ def reject_uncalculated_cohorts(project_id: int, filters: dict) -> None:
 
     Until then the query rebuilds the cohort from its conditions, and property filters read some of them differently
     from the calculation: a negated condition, an empty group or value list, the cohort's test account filters.
-    Waiting for the calculation keeps the send from reaching people the cohort leaves out.
+    Waiting for the calculation keeps the send from reaching people the cohort leaves out. The message names the
+    cohort the audience lists, not a nested one the caller may not be allowed to read.
     """
     for prop in parse_property_group_data((filters or {}).get("properties")).flat:
         if prop.type not in ("cohort", "static-cohort", "precalculated-cohort") or not isinstance(
             prop.value, str | int
         ):
             continue
-        uncalculated_id = first_uncalculated_dynamic_cohort_id(project_id=project_id, cohort_id=prop.value)
-        if uncalculated_id is not None:
+        if reads_an_uncalculated_dynamic_cohort(project_id=project_id, cohort_id=prop.value):
+            verb = "exclude" if prop.negation or prop.operator == PropertyOperator.NOT_IN.value else "send to"
             raise exceptions.ValidationError(
                 {
-                    "filters": f"Can't send to cohort {uncalculated_id} until it has calculated who's in it. "
+                    "filters": f"Can't {verb} cohort {prop.value} until it has calculated who's in it. "
                     "Try again when its calculation finishes. If it keeps failing, check the cohort's conditions."
                 }
             )
