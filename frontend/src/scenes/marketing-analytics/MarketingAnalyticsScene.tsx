@@ -368,8 +368,6 @@ const TAB_DESCRIPTIONS: Record<string, string> = {
 const MarketingAnalyticsAIToolWrapper = ({ children }: { children: React.ReactNode }): JSX.Element => {
     const { dateFilter, integrationFilter, compareFilter } = useValues(marketingAnalyticsLogic)
     const { conversion_goals, marketingAnalyticsConfig } = useValues(marketingAnalyticsSettingsLogic)
-    const { featureFlags } = useValues(featureFlagLogic)
-    const aiEnabled = !!featureFlags[FEATURE_FLAGS.MARKETING_ANALYTICS_AI]
 
     // Shared context for every Marketing analytics Max tool — consumed by
     // MARKETING_CONTEXT_PROMPT in products/marketing_analytics/backend/max_tools.py.
@@ -383,43 +381,39 @@ const MarketingAnalyticsAIToolWrapper = ({ children }: { children: React.ReactNo
 
     // Register the follow-up tools so Max can actually call them when the
     // diagnostic recommends them. They are data tools with no UI anchor.
-    useMaxTool({ identifier: 'marketing_explain_conversion_goal', context: maxContext, active: aiEnabled })
-    useMaxTool({ identifier: 'marketing_list_conversion_goals', context: maxContext, active: aiEnabled })
-    useMaxTool({ identifier: 'marketing_list_data_sources', context: maxContext, active: aiEnabled })
-    useMaxTool({ identifier: 'marketing_audit_utm', context: maxContext, active: aiEnabled })
-    useMaxTool({ identifier: 'marketing_suggest_conversion_goals', context: maxContext, active: aiEnabled })
-    useMaxTool({ identifier: 'marketing_suggest_utm_mappings', context: maxContext, active: aiEnabled })
+    useMaxTool({ identifier: 'marketing_explain_conversion_goal', context: maxContext })
+    useMaxTool({ identifier: 'marketing_list_conversion_goals', context: maxContext })
+    useMaxTool({ identifier: 'marketing_list_data_sources', context: maxContext })
+    useMaxTool({ identifier: 'marketing_audit_utm', context: maxContext })
+    useMaxTool({ identifier: 'marketing_suggest_conversion_goals', context: maxContext })
+    useMaxTool({ identifier: 'marketing_suggest_utm_mappings', context: maxContext })
 
-    useAttachedContext(
-        [
-            {
-                type: 'marketing_analytics_filters',
-                value: JSON.stringify({ integrationFilter, compareFilter }),
-                label: 'Current filters',
-            },
-            {
-                type: 'marketing_analytics_date_range',
-                value: JSON.stringify({ date_from: dateFilter.dateFrom, date_to: dateFilter.dateTo }),
-                label: 'Date range',
-            },
-            {
-                type: 'marketing_analytics_config_counts',
-                value: JSON.stringify({
-                    custom_source_mappings_count: Object.keys(marketingAnalyticsConfig?.custom_source_mappings || {})
-                        .length,
-                    campaign_name_mappings_count: Object.keys(marketingAnalyticsConfig?.campaign_name_mappings || {})
-                        .length,
-                    existing_goal_count: (conversion_goals || []).length,
-                }),
-                label: 'Marketing config counts',
-            },
-        ],
-        { active: aiEnabled }
-    )
+    useAttachedContext([
+        {
+            type: 'marketing_analytics_filters',
+            value: JSON.stringify({ integrationFilter, compareFilter }),
+            label: 'Current filters',
+        },
+        {
+            type: 'marketing_analytics_date_range',
+            value: JSON.stringify({ date_from: dateFilter.dateFrom, date_to: dateFilter.dateTo }),
+            label: 'Date range',
+        },
+        {
+            type: 'marketing_analytics_config_counts',
+            value: JSON.stringify({
+                custom_source_mappings_count: Object.keys(marketingAnalyticsConfig?.custom_source_mappings || {})
+                    .length,
+                campaign_name_mappings_count: Object.keys(marketingAnalyticsConfig?.campaign_name_mappings || {})
+                    .length,
+                existing_goal_count: (conversion_goals || []).length,
+            }),
+            label: 'Marketing config counts',
+        },
+    ])
 
     useMaxTool({
         identifier: 'marketing_diagnose_setup',
-        active: aiEnabled,
         context: maxContext,
         contextDescription: { text: 'Marketing analytics setup', icon: <IconSparkles /> },
         initialMaxPrompt: 'Diagnose my marketing analytics setup',
