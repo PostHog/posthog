@@ -178,8 +178,6 @@ export class CdpCyclotronWorker<
             })
         )
 
-        this.organizationAdmission.count(loadedInvocations, (x) => x.teamId, 'hog_function_dispatch')
-
         if (failedInvocations.length) {
             // Record the terminal lifecycle row BEFORE dequeuing (same ordering as the
             // janitor's poison-pill recovery). Dropping the job without one leaves the
@@ -200,6 +198,7 @@ export class CdpCyclotronWorker<
             await this.cyclotronJobQueue.dequeueInvocations(dequeueable.map((x) => x.invocation))
         }
 
+        this.organizationAdmission.count(loadedInvocations, (x) => x.teamId, 'hog_function_dispatch')
         return loadedInvocations
     }
 

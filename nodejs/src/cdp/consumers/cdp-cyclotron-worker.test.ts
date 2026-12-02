@@ -766,6 +766,39 @@ describe('CdpCyclotronWorker', () => {
             }
         )
 
+        it('counts an invocation once in shadow mode when its batch fails to clean up a skipped job and is retried', async () => {
+            await setOrganizationActive(false)
+            const disabled = await insertHogFunction(
+                hub.postgres,
+                team.id,
+                createHogFunction({
+                    ...HOG_EXAMPLES.simple_fetch,
+                    ...HOG_INPUTS_EXAMPLES.simple_fetch,
+                    ...HOG_FILTERS_EXAMPLES.pageview_or_autocapture_filter,
+                    enabled: false,
+                })
+            )
+            const batch = [fn, disabled].map((hogFunction) => {
+                const { hogFunction: _unloaded, ...rest } = createExampleInvocation(hogFunction, globals)
+                return { ...rest, queueSource: 'postgres' } as CyclotronJobInvocationHogFunction
+            })
+            const countBefore = await deactivatedWorkCount()
+            const worker = workerIn('shadow')
+            jest.mocked(jobQueue.dequeueInvocations).mockRejectedValueOnce(new Error('dequeue failed'))
+
+            await expect(worker.processInvocations(batch)).rejects.toThrow('dequeue failed')
+            await worker.organizationAdmission.settled()
+            const countedAfterFailure = (await deactivatedWorkCount()) - countBefore
+            const results = await worker.processInvocations(batch)
+            await worker.organizationAdmission.settled()
+
+            expect(countedAfterFailure).toEqual(0)
+            expect(results.map((x) => [x.invocation.functionId, x.finished, x.error])).toEqual([
+                [fn.id, true, undefined],
+            ])
+            expect((await deactivatedWorkCount()) - countBefore).toEqual(1)
+        })
+
         it.each(['enforce', 'on', ''])('refuses to start in mode "%s"', (mode) => {
             expect(() => workerIn(mode)).toThrow('CDP_DEACTIVATED_ORGANIZATIONS_MODE must be off or shadow')
         })
