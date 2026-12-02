@@ -85,7 +85,10 @@ describe('message team member on Slack template', () => {
         await tester.invoke(INPUTS, undefined, { ...run, actionStepCount: 1 })
         await tester.invoke(INPUTS, undefined, { ...run, invocationId: '0193f4c1-7d2a-7b4e-9c3f-000000000002' })
 
-        const [first, redelivered, secondPass, otherRun] = sentBodies(tester).map((body) => body.idempotency_key)
+        const keys = sentBodies(tester).map((body) => body.idempotency_key)
+        expect(keys).toHaveLength(4)
+        keys.forEach((key) => expect(key).toEqual(expect.stringMatching(/\S/)))
+        const [first, redelivered, secondPass, otherRun] = keys
         expect(redelivered).toEqual(first)
         expect(new Set([first, secondPass, otherRun]).size).toEqual(3)
     })
