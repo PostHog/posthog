@@ -113,7 +113,7 @@ function DashboardFailed({ history }: { history: DashboardController['history'] 
 
 function EmptyTab({ gridId, canAdd }: { gridId: string; canAdd: boolean }): JSX.Element {
     return (
-        <Empty className="border-none py-16" data-attr="dashboard-v2-empty-tab">
+        <Empty className="DashboardView__empty-tab" data-attr="dashboard-v2-empty-tab">
             <EmptyHeader>
                 <EmptyMedia>
                     <IconStack>
@@ -317,15 +317,12 @@ function DashboardViewContent({ header, surface, timezone, ...props }: Dashboard
                                     <div
                                         ref={rootRef}
                                         data-quill
-                                        className={clsx(
-                                            'DashboardV2 flex shrink-0 flex-col gap-4 p-4 min-h-full bg-background text-foreground',
-                                            downloadingImage && 'DashboardView--capturing'
-                                        )}
+                                        className={clsx('DashboardV2', downloadingImage && 'DashboardView--capturing')}
                                     >
                                         {header}
                                         {filtersOn && filters && (
-                                            <div className="flex items-start gap-2">
-                                                <div className="min-w-0 flex-1">
+                                            <div className="DashboardView__filters">
+                                                <div className="DashboardView__filter-bar">
                                                     <FilterBar
                                                         filters={savedFilters ?? []}
                                                         kinds={filters.kinds}

@@ -1,3 +1,5 @@
+import './FilterBar.css'
+
 import { useLayoutEffect, useRef, useState } from 'react'
 
 import { IconChevronDown, IconFilter } from '@posthog/icons'
@@ -95,7 +97,7 @@ export function FilterBar({
 
     if (listed.length === 0) {
         return (
-            <div className="flex items-center gap-2" data-attr="dashboard-v2-filter-bar">
+            <div className="FilterBar" data-attr="dashboard-v2-filter-bar">
                 {pinned.map(pill)}
                 {pending && pill(pending)}
                 {addMenu}
@@ -108,7 +110,7 @@ export function FilterBar({
         (filter) => filterValue(values, filter.id) !== undefined && (!filter.locked || onLockedChange)
     )
     return (
-        <div className="flex items-center gap-2" data-attr="dashboard-v2-filter-bar">
+        <div className="FilterBar" data-attr="dashboard-v2-filter-bar">
             {pinned.map(pill)}
             <Popover open={open} onOpenChange={setOpen}>
                 <PopoverTrigger
@@ -118,11 +120,11 @@ export function FilterBar({
                     <span>{countLabel}</span>
                     <IconChevronDown />
                 </PopoverTrigger>
-                <PopoverContent align="start" className="w-auto min-w-80 max-w-[min(40rem,90vw)] gap-0 p-0">
-                    <div className="flex items-center justify-between gap-4 px-3 pt-2">
+                <PopoverContent align="start" className="FilterBar__popover gap-0">
+                    <div className="FilterBar__header">
                         <Text size="sm" render={<span />}>
-                            <span className="font-semibold">Filters</span>
-                            <span className="text-muted-foreground"> · {countLabel}</span>
+                            <span className="FilterBar__title">Filters</span>
+                            <span className="FilterBar__count"> · {countLabel}</span>
                         </Text>
                         {withValue.length > 0 && (
                             <Button
@@ -136,13 +138,11 @@ export function FilterBar({
                             </Button>
                         )}
                     </div>
-                    <div className="flex max-h-[60vh] flex-col items-start gap-2 overflow-y-auto p-3">
-                        {listed.map(pill)}
-                    </div>
+                    <div className="FilterBar__list">{listed.map(pill)}</div>
                     {addMenu && (
                         <>
                             <Separator />
-                            <div className="p-2">{addMenu}</div>
+                            <div className="FilterBar__add">{addMenu}</div>
                         </>
                     )}
                 </PopoverContent>
