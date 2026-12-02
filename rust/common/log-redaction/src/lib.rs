@@ -34,7 +34,7 @@ static CREDENTIAL_NAME_SUFFIX: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 static USER_INFO: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"\b([A-Za-z][A-Za-z0-9+.-]{0,31}://)(?:\\[^\s/?#]|[^\s/?#"\\])*@"#)
+    Regex::new(r#"\b([A-Za-z][A-Za-z0-9+.-]{0,31}:\\?/\\?/)(?:\\[^\s/?#]|[^\s/?#"\\])*@"#)
         .expect("the user info pattern is valid")
 });
 
@@ -60,7 +60,7 @@ static KEY_PREFIX: LazyLock<Regex> = LazyLock::new(|| {
 
 pub fn scrub_log_text(text: &str) -> String {
     let mut text = Cow::Borrowed(text);
-    if text.contains("://") {
+    if text.contains(":/") || text.contains(":\\/") {
         text = Cow::Owned(USER_INFO.replace_all(&text, "$1").into_owned());
     }
     if text.contains(['=', ':']) || text.contains("%3") {
