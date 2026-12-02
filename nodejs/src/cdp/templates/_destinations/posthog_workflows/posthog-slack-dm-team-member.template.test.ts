@@ -40,13 +40,16 @@ describe('message team member on Slack template', () => {
         expect(response.logs.map((log) => log.message)).toContain('The message was sent.')
     })
 
-    it('sends the same idempotency key again when Django says the step is still sending', async () => {
+    it.each([
+        ['the step is still sending', 409],
+        ['it cannot check the flag or the member right now', 503],
+    ])('sends the same idempotency key again when Django says %s', async (_reason, status) => {
         let firstRequestReceived: () => void = () => {}
         const firstRequest = new Promise<void>((resolve) => (firstRequestReceived = resolve))
         tester.mockInternalFetch
             .mockImplementationOnce(() => {
                 firstRequestReceived()
-                return Promise.resolve({ status: 409, text: () => Promise.resolve('{"detail": "Already sending."}') })
+                return Promise.resolve({ status, text: () => Promise.resolve('{"detail": "Trying again."}') })
             })
             .mockResolvedValueOnce({ status: 200, text: () => Promise.resolve('{"detail": "The message was sent."}') })
         jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] })
