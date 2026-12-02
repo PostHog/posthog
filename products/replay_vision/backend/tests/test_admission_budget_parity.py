@@ -34,10 +34,19 @@ class TestAdmissionBudgetDrift(BaseTest):
         )
         return scanner
 
-    def test_a_cold_cache_and_a_lagging_credit_limit_are_in_parity(self) -> None:
+    def test_a_cold_cache_a_lagging_credit_limit_and_an_organization_row_are_in_parity(self) -> None:
         make_scanner(self.team, name="never refreshed")
         scanner = self._refreshed_scanner_with_row("refreshed")
         ReplayScanner.all_origins.filter(pk=scanner.pk).update(credit_limit=900)
+        ReplayVisionAdmissionBudget.objects.create(
+            scanner_id=None,
+            organization_id=self.organization.id,
+            credit_limit=None,
+            period_start=_PERIOD,
+            credits_used=0,
+            credits_since_refresh=0,
+            refreshed_at=_PERIOD,
+        )
 
         assert admission_budget_drift() == AdmissionBudgetDrift(
             missing=0, differing=0, orphaned=0, missing_sample=(), differing_sample=(), orphaned_sample=()

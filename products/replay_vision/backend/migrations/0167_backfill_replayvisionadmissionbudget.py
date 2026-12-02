@@ -2,10 +2,10 @@ import time
 
 from django.db import OperationalError, migrations, transaction
 
-# Small enough that one batch holds its scanner locks for milliseconds, far inside an admission's 2s lock_timeout.
+# Small enough that an uncontended batch holds its scanner locks for milliseconds.
 _BATCH_SIZE = 100
 _ATTEMPTS = 5
-_RETRYABLE = {"40P01", "55P03"}  # deadlock_detected, lock_not_available
+_RETRYABLE = {"40P01", "55P03", "57014"}  # deadlock_detected, lock_not_available, query_canceled
 
 # FOR SHARE is the weakest lock that blocks an admission's scanner UPDATE, so no admission can commit newer cache
 # values between this read and the budget write; it still admits other share and key-share lockers, such as an
@@ -81,9 +81,9 @@ def _copy_batch(connection, ids):
         try:
             # Each batch commits alone, so its scanner locks are released before the next batch takes any.
             with transaction.atomic(using=connection.alias), connection.cursor() as cursor:
-                # Waiting longer than this on one in-flight admission would hold every admission behind this batch
-                # past its own 2s lock_timeout, so give up and retry the batch instead.
+                # The lock statement takes its row locks one at a time, so the statement limit bounds the whole batch's wait below an admission's 2s lock_timeout.
                 cursor.execute("SET LOCAL lock_timeout = '1s'")
+                cursor.execute("SET LOCAL statement_timeout = '1500ms'")
                 cursor.execute(_LOCK_REFRESHED, [ids])
                 locked = [row[0] for row in cursor.fetchall()]
                 if locked:
