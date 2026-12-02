@@ -492,13 +492,18 @@ describe('GuidanceEngine', () => {
             expect(exposures).toEqual(exposed ? [areaFlag('mcp')] : [])
         })
 
-        it('keeps the allowance for a later call when the flag was not evaluated', async () => {
-            const engine = new GuidanceEngine(makeGuidanceRedis(), [experimentRule])
+        it.each([
+            ['keeps the allowance after a trigger call', otherQuery, 'shown'],
+            ['still records a suppressing call', visionCall, 'suppressed'],
+        ])('%s while the flag is not evaluated', async (_label, firstCall, outcome) => {
+            const engine = new GuidanceEngine(makeGuidanceRedis(), [
+                { ...experimentRule, suppressIfCalled: ['vision-*'] },
+            ])
 
-            await expect(engine.evaluate(experimentState(undefined), otherQuery)).resolves.toBeUndefined()
+            await expect(engine.evaluate(experimentState(undefined), firstCall)).resolves.toBeUndefined()
             expect(exposures).toEqual([])
             await expect(engine.evaluate(experimentState('after_cohorts_create'), otherQuery)).resolves.toMatchObject({
-                outcome: 'shown',
+                outcome,
             })
         })
 
@@ -510,6 +515,7 @@ describe('GuidanceEngine', () => {
             const next = await new GuidanceEngine(makeGuidanceRedis(), [experimentRule]).evaluate(state, otherQuery)
 
             expect(notice?.attemptId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
+            expect(next).toMatchObject({ outcome: 'shown', attemptId: expect.any(String) })
             expect(next?.attemptId).not.toBe(notice?.attemptId)
             expect(notice?.text).toBe(`Send these people an email (${notice?.attemptId})`)
             expect(guidanceAnalyticsProperties(notice)).toEqual({

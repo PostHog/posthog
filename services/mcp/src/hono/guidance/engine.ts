@@ -109,9 +109,6 @@ function isGuidanceAudience(state: ResolvedState): boolean {
 function ruleApplies(rule: GuidanceRule, state: ResolvedState, preset: string): boolean {
     // The roster drops consent-gated tools without org consent, so it cannot decide these callers.
     const withheldForConsent = rule.requiresAiConsent === true && state.aiConsentGiven !== true
-    if ('experiment' in rule && state.toolFeatureFlags?.[rule.flag] === undefined) {
-        return false
-    }
     return (
         rule.trigger.presets.includes(preset as GuidanceRule['trigger']['presets'][number]) &&
         (withheldForConsent || rule.requiresTool.every((name) => state.allTools.some((tool) => tool.name === name)))
@@ -214,7 +211,8 @@ export class GuidanceEngine {
             const scopes = countingScopes(state, firstSessionCall)
             let winner: GuidanceNotice | undefined
             for (const rule of rules) {
-                const result = await this.touchRule(rule, scopes, call, winner === undefined, productState)
+                const assignable = !('experiment' in rule) || state.toolFeatureFlags?.[rule.flag] !== undefined
+                const result = await this.touchRule(rule, scopes, call, winner === undefined, productState, assignable)
                 if (result === RuleResult.Fired) {
                     winner = firedNotice(rule, state, call)
                 } else if (result === RuleResult.Suppressed && !winner) {
@@ -237,10 +235,11 @@ export class GuidanceEngine {
         scopes: CountingScopes,
         call: GuidanceCall,
         canFire: boolean,
-        productState: GuidanceProductState
+        productState: GuidanceProductState,
+        assignable: boolean
     ): Promise<RuleResult> {
         const suppressing = rule.suppressIfCalled.some((pattern) => matchesToolPattern(pattern, call.toolName))
-        if (!suppressing && !triggerMatches(rule, call)) {
+        if (!suppressing && (!assignable || !triggerMatches(rule, call))) {
             return RuleResult.None
         }
         const { condition } = rule
