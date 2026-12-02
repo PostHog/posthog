@@ -1,5 +1,4 @@
 import uuid
-import asyncio
 import contextlib
 from dataclasses import is_dataclass
 from enum import StrEnum
@@ -13,10 +12,8 @@ from temporalio import activity
 from temporalio.worker import ActivityInboundInterceptor, ExecuteActivityInput, Interceptor
 
 from posthog.models import organization_admission
-from posthog.models.organization_admission import Admission, AdmissionUnavailable, OrganizationAdmission
-from posthog.sync import database_sync_to_async_pool
+from posthog.models.organization_admission import Admission, AdmissionUnavailable
 from posthog.temporal.common.interceptor import ALL_TASK_QUEUES
-from posthog.temporal.common.logger import get_write_only_logger
 
 
 class AdmissionMode(StrEnum):
@@ -42,10 +39,6 @@ _SHADOW_OUTCOMES = {
     Admission.UNRESOLVED: "unresolved",
 }
 
-logger = get_write_only_logger()
-
-_refresh: asyncio.Task[None] | None = None
-
 
 def _tenant_of(input: ExecuteActivityInput) -> tuple[int | None, uuid.UUID | str | None]:
     if not (len(input.args) == 1 and (is_dataclass(input.args[0]) or isinstance(input.args[0], BaseModel))):
@@ -58,46 +51,26 @@ def _tenant_of(input: ExecuteActivityInput) -> tuple[int | None, uuid.UUID | str
     )
 
 
-def _record_refresh(task: asyncio.Task[None]) -> None:
-    if task.cancelled():
-        return
-    error = task.exception()
-    with contextlib.suppress(Exception):
-        ADMISSION_REFRESHES.labels(outcome="failed" if error else "succeeded").inc()
-        if error:
-            logger.warning("organization_admission_refresh_failed", exc_info=error)
-
-
-def _start_refresh(admission: OrganizationAdmission) -> None:
-    global _refresh
-    loop = asyncio.get_running_loop()
-    if _refresh is not None and not _refresh.done() and _refresh.get_loop() is loop:
-        return
-    if not admission.is_stale():
-        return
-    _refresh = loop.create_task(database_sync_to_async_pool(admission.refresh_if_stale)())
-    _refresh.add_done_callback(_record_refresh)
+def _record_reload(error: Exception | None) -> None:
+    ADMISSION_REFRESHES.labels(outcome="failed" if error else "succeeded").inc()
 
 
 def _shadow_outcome(input: ExecuteActivityInput) -> str:
     team_id, organization_id = _tenant_of(input)
-    if team_id is None and organization_id is None:
-        return _SHADOW_OUTCOMES[Admission.UNRESOLVED]
-    admission = organization_admission.ORGANIZATION_ADMISSION
-    _start_refresh(admission)
     try:
-        return _SHADOW_OUTCOMES[admission.check_cached(team_id=team_id, organization_id=organization_id)]
+        admission = organization_admission.ORGANIZATION_ADMISSION.check(
+            team_id=team_id, organization_id=organization_id
+        )
     except AdmissionUnavailable:
         return "unavailable"
+    return _SHADOW_OUTCOMES[admission]
 
 
 def _record_shadow_admission(input: ExecuteActivityInput) -> None:
     try:
         outcome = _shadow_outcome(input)
-    except Exception as error:
+    except Exception:
         outcome = "error"
-        with contextlib.suppress(Exception):
-            logger.warning("organization_admission_check_failed", exc_info=error)
     with contextlib.suppress(Exception):
         info = activity.info()
         ADMISSION_CHECKS.labels(task_queue=info.task_queue, activity_type=info.activity_type, outcome=outcome).inc()
@@ -119,6 +92,8 @@ class OrganizationAdmissionInterceptor(Interceptor):
 
     def __init__(self) -> None:
         self._mode = AdmissionMode(settings.TEMPORAL_ORGANIZATION_ADMISSION_MODE)
+        if self._mode is AdmissionMode.SHADOW:
+            organization_admission.ORGANIZATION_ADMISSION.start_reloading(_record_reload)
 
     def intercept_activity(self, next: ActivityInboundInterceptor) -> ActivityInboundInterceptor:
         return _OrganizationAdmissionActivityInterceptor(super().intercept_activity(next), self._mode)

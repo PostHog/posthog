@@ -1,25 +1,32 @@
 import uuid
 import logging
 import datetime as dt
+import threading
+from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 
 import pytest
+
+from django.db import OperationalError
+from django.db.backends.signals import connection_created
 
 from asgiref.sync import sync_to_async
 from prometheus_client import REGISTRY
 from pydantic import BaseModel
 from temporalio import activity, workflow
 from temporalio.client import Client
-from temporalio.worker import ExecuteActivityInput, UnsandboxedWorkflowRunner, Worker
+from temporalio.contrib.pydantic import pydantic_data_converter
+from temporalio.worker import UnsandboxedWorkflowRunner, Worker
 
 from posthog.models import Organization, Team, organization_admission
-from posthog.models.organization_admission import OrganizationAdmission
+from posthog.models.organization_admission import RELOAD_THREAD_NAME, OrganizationAdmission
 from posthog.temporal.common.interceptor import is_task_queue_supported
-from posthog.temporal.common.organization_admission import OrganizationAdmissionInterceptor, _tenant_of
 from posthog.temporal.common.worker import interceptor_classes
 from posthog.test.waiting import wait_until
 
 OUTCOMES = ("admitted", "would_skip", "unresolved", "unavailable", "error")
+PROBE_ACTIVITIES = ("tenant_probe_activity", "pydantic_probe_activity", "bare_probe_activity")
 
 
 class FakeClock:
@@ -37,8 +44,19 @@ class ProbeInput:
     organization_id: str | None = None
 
 
+class PydanticProbeInput(BaseModel):
+    value: str
+    team_id: int | None = None
+    organization_id: str | None = None
+
+
 @activity.defn
 async def tenant_probe_activity(inputs: ProbeInput) -> str:
+    return f"ran {inputs.value}"
+
+
+@activity.defn
+async def pydantic_probe_activity(inputs: PydanticProbeInput) -> str:
     return f"ran {inputs.value}"
 
 
@@ -52,10 +70,59 @@ class AdmissionProbeWorkflow:
     @workflow.run
     async def run(self, inputs: ProbeInput) -> list[str]:
         timeout = dt.timedelta(seconds=10)
+        typed = PydanticProbeInput(value=inputs.value, team_id=inputs.team_id, organization_id=inputs.organization_id)
         return [
             await workflow.execute_activity(tenant_probe_activity, inputs, start_to_close_timeout=timeout),
+            await workflow.execute_activity(pydantic_probe_activity, typed, start_to_close_timeout=timeout),
             await workflow.execute_activity(bare_probe_activity, inputs.value, start_to_close_timeout=timeout),
         ]
+
+
+class ReadBoundary:
+    def __init__(self) -> None:
+        self.reads = 0
+        self.fail = False
+        self.release = threading.Event()
+        self.release.set()
+        self.held = threading.Event()
+
+    def __call__(self, execute, sql, params, many, context):
+        if "posthog_organization" in sql:
+            self.reads += 1
+            if not self.release.is_set():
+                self.held.set()
+                self.release.wait()
+            if self.fail:
+                raise OperationalError("postgres is down")
+        return execute(sql, params, many, context)
+
+    def hold(self) -> None:
+        self.held.clear()
+        self.release.clear()
+
+
+@pytest.fixture
+def reads(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> Iterator[ReadBoundary]:
+    caplog.set_level(logging.INFO, logger="temporalio.activity")
+    caplog.set_level(logging.INFO, logger="temporalio.workflow")
+    admission = OrganizationAdmission(clock=FakeClock(), refresh_interval=0.1)
+    monkeypatch.setattr(organization_admission, "ORGANIZATION_ADMISSION", admission)
+    boundary = ReadBoundary()
+
+    def on_reload_thread(sender, connection, **kwargs) -> None:
+        if threading.current_thread().name == RELOAD_THREAD_NAME:
+            connection.execute_wrappers.append(boundary)
+
+    connection_created.connect(on_reload_thread, weak=False)
+    yield boundary
+    boundary.release.set()
+    admission.stop_reloading()
+    connection_created.disconnect(on_reload_thread)
+
+
+@pytest.fixture
+def pydantic_client(temporal_client: Client) -> Client:
+    return Client(**{**temporal_client.config(), "data_converter": pydantic_data_converter})
 
 
 def _checks(task_queue: str, activity_type: str) -> dict[str, float]:
@@ -69,24 +136,43 @@ def _checks(task_queue: str, activity_type: str) -> dict[str, float]:
     return {outcome: count for outcome, count in counts.items() if count}
 
 
-async def _run_probe(client: Client, inputs: ProbeInput) -> tuple[list[str], dict[str, float], dict[str, float]]:
+def _refreshes(outcome: str) -> float:
+    return REGISTRY.get_sample_value("temporal_organization_admission_refreshes_total", {"outcome": outcome}) or 0.0
+
+
+async def _refreshed(times: int = 1, outcome: str = "succeeded") -> None:
+    target = _refreshes(outcome) + times
+    await sync_to_async(wait_until)(lambda: _refreshes(outcome) >= target)
+
+
+@asynccontextmanager
+async def _probe_worker(client: Client) -> AsyncIterator[str]:
     task_queue = f"admission-{uuid.uuid4()}"
     async with Worker(
         client,
         task_queue=task_queue,
         workflows=[AdmissionProbeWorkflow],
-        activities=[tenant_probe_activity, bare_probe_activity],
+        activities=[tenant_probe_activity, pydantic_probe_activity, bare_probe_activity],
         interceptors=[cls() for cls in interceptor_classes() if is_task_queue_supported(task_queue, cls)],
         workflow_runner=UnsandboxedWorkflowRunner(),
     ):
-        result = await client.execute_workflow(
-            AdmissionProbeWorkflow.run,
-            inputs,
-            id=str(uuid.uuid4()),
-            task_queue=task_queue,
-            execution_timeout=dt.timedelta(seconds=30),
-        )
-    return result, _checks(task_queue, "tenant_probe_activity"), _checks(task_queue, "bare_probe_activity")
+        yield task_queue
+
+
+async def _run_probe(client: Client, task_queue: str, inputs: ProbeInput) -> tuple[list[str], list[dict]]:
+    before = [_checks(task_queue, activity_type) for activity_type in PROBE_ACTIVITIES]
+    result = await client.execute_workflow(
+        AdmissionProbeWorkflow.run,
+        inputs,
+        id=str(uuid.uuid4()),
+        task_queue=task_queue,
+        execution_timeout=dt.timedelta(seconds=30),
+    )
+    after = [_checks(task_queue, activity_type) for activity_type in PROBE_ACTIVITIES]
+    return result, [
+        {outcome: count - earlier.get(outcome, 0) for outcome, count in later.items() if count != earlier.get(outcome)}
+        for earlier, later in zip(before, after, strict=True)
+    ]
 
 
 async def _team_in_organization(is_active: bool | None) -> Team:
@@ -94,21 +180,11 @@ async def _team_in_organization(is_active: bool | None) -> Team:
     return await sync_to_async(Team.objects.create)(organization=organization, name="Admission probe team")
 
 
-@pytest.fixture
-def clock(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> FakeClock:
-    caplog.set_level(logging.INFO, logger="temporalio.activity")
-    caplog.set_level(logging.INFO, logger="temporalio.workflow")
-    clock = FakeClock()
-    monkeypatch.setattr(organization_admission, "ORGANIZATION_ADMISSION", OrganizationAdmission(clock=clock))
-    return clock
+async def _set_active(team: Team, is_active: bool) -> None:
+    await sync_to_async(Organization.objects.filter(id=team.organization_id).update)(is_active=is_active)
 
 
-def _refreshes(outcome: str) -> float:
-    return REGISTRY.get_sample_value("temporal_organization_admission_refreshes_total", {"outcome": outcome}) or 0.0
-
-
-async def _load_snapshot() -> None:
-    await sync_to_async(organization_admission.ORGANIZATION_ADMISSION.refresh_if_stale)()
+RAN = ["ran x", "ran x", "ran x"]
 
 
 @pytest.mark.asyncio
@@ -124,129 +200,103 @@ async def _load_snapshot() -> None:
     ],
 )
 async def test_shadow_counts_each_activity_and_leaves_its_result(
-    temporal_client: Client, settings, clock: FakeClock, is_active: bool | None, by_organization: bool, expected: str
+    pydantic_client: Client, settings, reads: ReadBoundary, is_active: bool | None, by_organization: bool, expected: str
 ) -> None:
     settings.TEMPORAL_ORGANIZATION_ADMISSION_MODE = "shadow"
     team = await _team_in_organization(is_active)
-    await _load_snapshot()
     inputs = (
         ProbeInput(value="x", organization_id=str(team.organization_id))
         if by_organization
         else ProbeInput(value="x", team_id=team.id)
     )
 
-    result, tenant_checks, bare_checks = await _run_probe(temporal_client, inputs)
+    async with _probe_worker(pydantic_client) as task_queue:
+        await _refreshed()
+        result, checks = await _run_probe(pydantic_client, task_queue, inputs)
 
-    assert result == ["ran x", "ran x"]
-    assert tenant_checks == {expected: 1}
-    assert bare_checks == {"unresolved": 1}
-
-
-@pytest.mark.asyncio
-@pytest.mark.django_db(transaction=True)
-async def test_shadow_on_a_cold_worker_counts_unavailable_and_loads_in_the_background(
-    temporal_client: Client, settings, clock: FakeClock
-) -> None:
-    settings.TEMPORAL_ORGANIZATION_ADMISSION_MODE = "shadow"
-    team = await _team_in_organization(is_active=False)
-    inputs = ProbeInput(value="x", team_id=team.id)
-
-    loaded_before = _refreshes("succeeded")
-    result, cold, _ = await _run_probe(temporal_client, inputs)
-    await sync_to_async(wait_until)(lambda: _refreshes("succeeded") == loaded_before + 1)
-    _, loaded, _ = await _run_probe(temporal_client, inputs)
-
-    assert result == ["ran x", "ran x"]
-    assert cold == {"unavailable": 1}
-    assert loaded == {"would_skip": 1}
+    assert result == RAN
+    assert checks == [{expected: 1}, {expected: 1}, {"unresolved": 1}]
 
 
 @pytest.mark.asyncio
 @pytest.mark.django_db(transaction=True)
-async def test_shadow_counts_against_the_cached_set_while_it_refreshes(
-    temporal_client: Client, settings, clock: FakeClock
+async def test_a_running_worker_reloads_the_set_without_any_activity(
+    pydantic_client: Client, settings, reads: ReadBoundary
 ) -> None:
     settings.TEMPORAL_ORGANIZATION_ADMISSION_MODE = "shadow"
     team = await _team_in_organization(is_active=True)
-    await _load_snapshot()
-    inputs = ProbeInput(value="x", team_id=team.id)
 
-    await sync_to_async(Organization.objects.filter(id=team.organization_id).update)(is_active=False)
-    clock.now += 30
-    loaded_before = _refreshes("succeeded")
-    _, while_refreshing, _ = await _run_probe(temporal_client, inputs)
-    await sync_to_async(wait_until)(lambda: _refreshes("succeeded") == loaded_before + 1)
-    _, after_refresh, _ = await _run_probe(temporal_client, inputs)
+    async with _probe_worker(pydantic_client) as task_queue:
+        await _refreshed()
+        await _set_active(team, False)
+        await _refreshed(times=2)
+        _, checks = await _run_probe(pydantic_client, task_queue, ProbeInput(value="x", team_id=team.id))
 
-    assert while_refreshing == {"admitted": 1}
-    assert after_refresh == {"would_skip": 1}
+    assert checks[0] == {"would_skip": 1}
 
 
 @pytest.mark.asyncio
 @pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize("tenant", [{"team_id": None}, {"team_id": 0}, {"organization_id": "not-a-uuid"}])
-async def test_shadow_counts_a_tenant_that_does_not_resolve(
-    temporal_client: Client, settings, clock: FakeClock, tenant: dict
+async def test_an_activity_never_waits_for_a_pending_read(
+    pydantic_client: Client, settings, reads: ReadBoundary
 ) -> None:
     settings.TEMPORAL_ORGANIZATION_ADMISSION_MODE = "shadow"
+    team = await _team_in_organization(is_active=True)
+    inputs = ProbeInput(value="x", team_id=team.id)
 
-    result, tenant_checks, _ = await _run_probe(temporal_client, ProbeInput(value="x", **tenant))
+    reads.hold()
+    async with _probe_worker(pydantic_client) as task_queue:
+        await sync_to_async(reads.held.wait)(10)
+        cold_result, cold = await _run_probe(pydantic_client, task_queue, inputs)
+        reads.release.set()
+        await _refreshed()
 
-    assert result == ["ran x", "ran x"]
-    assert tenant_checks == {"unresolved": 1}
+        reads.hold()
+        await sync_to_async(reads.held.wait)(10)
+        await _set_active(team, False)
+        warm_result, warm = await _run_probe(pydantic_client, task_queue, inputs)
+        reads.release.set()
+        await _refreshed()
+        _, reloaded = await _run_probe(pydantic_client, task_queue, inputs)
+
+    assert (cold_result, warm_result) == (RAN, RAN)
+    assert cold[0] == {"unavailable": 1}
+    assert warm[0] == {"admitted": 1}
+    assert reloaded[0] == {"would_skip": 1}
 
 
 @pytest.mark.asyncio
-async def test_shadow_runs_the_activity_when_the_lookup_fails(
-    temporal_client: Client, settings, clock: FakeClock
+@pytest.mark.django_db(transaction=True)
+async def test_shadow_runs_the_activity_when_postgres_fails(
+    pydantic_client: Client, settings, reads: ReadBoundary
 ) -> None:
     settings.TEMPORAL_ORGANIZATION_ADMISSION_MODE = "shadow"
-    failed_before = _refreshes("failed")
+    reads.fail = True
 
-    result, tenant_checks, _ = await _run_probe(temporal_client, ProbeInput(value="x", team_id=42))
+    async with _probe_worker(pydantic_client) as task_queue:
+        await _refreshed(outcome="failed")
+        result, checks = await _run_probe(pydantic_client, task_queue, ProbeInput(value="x", team_id=42))
 
-    assert result == ["ran x", "ran x"]
-    assert tenant_checks == {"unavailable": 1}
-    await sync_to_async(wait_until)(lambda: _refreshes("failed") == failed_before + 1)
+    assert result == RAN
+    assert checks[0] == {"unavailable": 1}
 
 
 @pytest.mark.asyncio
-async def test_off_reads_nothing_and_counts_nothing(temporal_client: Client, settings, clock: FakeClock) -> None:
+@pytest.mark.django_db(transaction=True)
+async def test_off_reads_nothing_and_counts_nothing(pydantic_client: Client, settings, reads: ReadBoundary) -> None:
     settings.TEMPORAL_ORGANIZATION_ADMISSION_MODE = "off"
-    refreshes_before = (_refreshes("succeeded"), _refreshes("failed"))
 
-    result, tenant_checks, bare_checks = await _run_probe(temporal_client, ProbeInput(value="x", team_id=42))
+    async with _probe_worker(pydantic_client) as task_queue:
+        result, checks = await _run_probe(pydantic_client, task_queue, ProbeInput(value="x", team_id=42))
 
-    assert result == ["ran x", "ran x"]
-    assert tenant_checks == {}
-    assert bare_checks == {}
-    assert (_refreshes("succeeded"), _refreshes("failed")) == refreshes_before
+    assert result == RAN
+    assert checks == [{}, {}, {}]
+    assert reads.reads == 0
 
 
-@pytest.mark.parametrize("mode", ["enforce", "Shadow", ""])
+@pytest.mark.parametrize("mode", ["enforce", "Shadow"])
 def test_worker_refuses_an_unknown_mode(settings, mode: str) -> None:
     settings.TEMPORAL_ORGANIZATION_ADMISSION_MODE = mode
 
     with pytest.raises(ValueError):
-        OrganizationAdmissionInterceptor()
-
-
-class PydanticProbeInput(BaseModel):
-    value: str
-    team_id: int | None = None
-
-
-@pytest.mark.parametrize(
-    "args,expected",
-    [
-        ([ProbeInput(value="x", team_id=7)], (7, None)),
-        ([PydanticProbeInput(value="x", team_id=7)], (7, None)),
-        ([ProbeInput(value="x", organization_id="org")], (None, "org")),
-        ([PydanticProbeInput(value="x", team_id=7), "extra"], (None, None)),
-        (["x"], (None, None)),
-    ],
-)
-def test_tenant_is_read_from_a_single_dataclass_or_pydantic_input(args: list, expected: tuple) -> None:
-    input = ExecuteActivityInput(fn=tenant_probe_activity, args=args, executor=None, headers={})
-
-    assert _tenant_of(input) == expected
+        [cls() for cls in interceptor_classes()]

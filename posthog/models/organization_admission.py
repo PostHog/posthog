@@ -1,18 +1,20 @@
 import time
 import uuid
 import threading
+import contextlib
 from collections.abc import Callable
 from enum import StrEnum
 from typing import TypeVar
 
 from django.conf import settings
-from django.db import DatabaseError
+from django.db import DatabaseError, close_old_connections, connections, transaction
 
 from posthog.dataclasses import frozen
 from posthog.models.organization import Organization
 
 REFRESH_INTERVAL_SECONDS = 30.0
-MAX_SNAPSHOT_AGE_SECONDS = 2 * REFRESH_INTERVAL_SECONDS
+READ_TIMEOUT_MILLISECONDS = 5_000
+RELOAD_THREAD_NAME = "organization-admission-reload"
 
 _Read = TypeVar("_Read")
 
@@ -40,52 +42,66 @@ class OrganizationAdmission:
         clock: Callable[[], float] = time.monotonic,
         primary: str = "default",
         replica: str = "replica",
+        refresh_interval: float = REFRESH_INTERVAL_SECONDS,
     ) -> None:
         self._clock = clock
         self._primary = primary
         self._replica = replica
-        self._refresh_lock = threading.Lock()
+        self._refresh_interval = refresh_interval
         self._deactivated: _DeactivatedTenants | None = None
-        self._last_attempt: float | None = None
+        self._reloader: threading.Thread | None = None
+        self._reloader_lock = threading.Lock()
+        self._stop = threading.Event()
 
     def check(self, *, team_id: int | None = None, organization_id: uuid.UUID | str | None = None) -> Admission:
-        self.refresh_if_stale()
-        return self.check_cached(team_id=team_id, organization_id=organization_id)
-
-    def check_cached(self, *, team_id: int | None = None, organization_id: uuid.UUID | str | None = None) -> Admission:
         parsed_organization_id = _parse_uuid(organization_id)
         if not team_id and not parsed_organization_id:
             return Admission.UNRESOLVED
         deactivated = self._deactivated
-        if deactivated is None or self._clock() - deactivated.loaded_at >= MAX_SNAPSHOT_AGE_SECONDS:
+        if deactivated is None or self._clock() - deactivated.loaded_at >= 2 * self._refresh_interval:
             raise AdmissionUnavailable()
         if team_id:
             return Admission.DEACTIVATED if team_id in deactivated.team_ids else Admission.ADMITTED
         return Admission.DEACTIVATED if parsed_organization_id in deactivated.organization_ids else Admission.ADMITTED
 
-    def has_snapshot(self) -> bool:
-        return self._deactivated is not None
+    def refresh(self) -> None:
+        loaded_at = self._clock()
+        organization_ids, team_ids = self._read(_load_deactivated)
+        self._deactivated = _DeactivatedTenants(
+            organization_ids=organization_ids, team_ids=team_ids, loaded_at=loaded_at
+        )
 
-    def is_stale(self) -> bool:
-        last_attempt = self._last_attempt
-        return last_attempt is None or self._clock() - last_attempt >= REFRESH_INTERVAL_SECONDS
-
-    def refresh_if_stale(self) -> None:
-        if not self.is_stale():
-            return
-        if not self._refresh_lock.acquire(blocking=self._deactivated is None):
-            return
-        try:
-            if not self.is_stale():
+    def start_reloading(self, on_reload: Callable[[Exception | None], None]) -> None:
+        with self._reloader_lock:
+            if self._reloader is not None and self._reloader.is_alive():
                 return
-            attempted_at = self._clock()
-            self._last_attempt = attempted_at
-            organization_ids, team_ids = self._read(_load_deactivated)
-            self._deactivated = _DeactivatedTenants(
-                organization_ids=organization_ids, team_ids=team_ids, loaded_at=attempted_at
+            self._stop.clear()
+            self._reloader = threading.Thread(
+                target=self._reload_forever, args=(on_reload,), name=RELOAD_THREAD_NAME, daemon=True
             )
+            self._reloader.start()
+
+    def stop_reloading(self) -> None:
+        with self._reloader_lock:
+            self._stop.set()
+            if self._reloader is not None:
+                self._reloader.join()
+            self._reloader = None
+
+    def _reload_forever(self, on_reload: Callable[[Exception | None], None]) -> None:
+        try:
+            while not self._stop.is_set():
+                error: Exception | None = None
+                try:
+                    close_old_connections()
+                    self.refresh()
+                except Exception as read_error:
+                    error = read_error
+                with contextlib.suppress(Exception):
+                    on_reload(error)
+                self._stop.wait(self._refresh_interval)
         finally:
-            self._refresh_lock.release()
+            connections.close_all()
 
     def _read(self, query: Callable[[str], _Read]) -> _Read:
         try:
@@ -97,7 +113,10 @@ class OrganizationAdmission:
 
 
 def _load_deactivated(database: str) -> tuple[frozenset[uuid.UUID], frozenset[int]]:
-    rows = list(Organization.objects.using(database).filter(is_active=False).values_list("id", "team__id"))
+    with transaction.atomic(using=database):
+        with connections[database].cursor() as cursor:
+            cursor.execute("SELECT set_config('statement_timeout', %s, true)", [str(READ_TIMEOUT_MILLISECONDS)])
+        rows = list(Organization.objects.using(database).filter(is_active=False).values_list("id", "team__id"))
     organization_ids = frozenset(organization_id for organization_id, _ in rows)
     team_ids = frozenset(team_id for _, team_id in rows if team_id is not None)
     return organization_ids, team_ids
