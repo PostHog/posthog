@@ -28,7 +28,10 @@ def _parse_date(team: Team, value: str, *, param: str) -> datetime:
                 f"{param} must be an ISO 8601 date or datetime, such as 2026-01-31 or 2026-01-31T09:30:00Z, "
                 "or a relative offset, such as -24h, -7d, -2w, -3m, -1y or dStart"
             ) from None
-    return relative_date_parse(value, team.timezone_info)
+    try:
+        return relative_date_parse(value, team.timezone_info)
+    except OverflowError:
+        raise ValueError(f"{param} is out of range") from None
 
 
 def _parse_window(

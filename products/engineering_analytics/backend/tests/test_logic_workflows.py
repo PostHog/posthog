@@ -325,6 +325,10 @@ class TestDateGrammar(SimpleTestCase):
         with pytest.raises(ValueError, match=r"^date_to must be an ISO 8601 date"):
             _parse_date(self.team, value, param="date_to")
 
+    def test_rejects_an_offset_past_the_datetime_range(self) -> None:
+        with pytest.raises(ValueError, match=r"^date_from is out of range$"):
+            _parse_date(self.team, "-999999999d", param="date_from")
+
 
 class TestWorkflowEndpointsWarehouse(_EndpointsWarehouseMixin, BaseTest):
     def test_repo_overview_headlines_and_series_toggle(self) -> None:
