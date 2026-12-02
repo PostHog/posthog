@@ -577,7 +577,6 @@ LogsSceneServicesTabV2.parameters = {
     },
 }
 
-// A side panel leaves the scene about 520px wide; the list drops its trend and rules columns there.
 export function LogsSceneServicesTabV2Narrow(): JSX.Element {
     useEffect(() => {
         router.actions.push(combineUrl(urls.logs(), { activeTab: 'services' }).url)

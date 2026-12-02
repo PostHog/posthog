@@ -41,7 +41,6 @@ interface ServicesListProps {
     /** The window these counts cover, so the metrics link opens on it rather than the metrics default. */
     dateFrom: string
     sparklineByService: Record<string, ServiceSparklineData>
-    /** Called with the services on screen, so their sparklines load as the user scrolls. */
     onVisibleServicesChange: (serviceNames: string[]) => void
 }
 
@@ -250,7 +249,6 @@ function ServiceSparkline({ sparkline }: { sparkline?: ServiceSparklineData }): 
     )
 }
 
-/** Only rates worth a look get a colour, so they stand out in a long list. */
 function ErrorRateTag({ errorRate }: { errorRate: number }): JSX.Element {
     const label = `${(errorRate * 100).toFixed(1)}%`
     if (errorRate < 0.01) {

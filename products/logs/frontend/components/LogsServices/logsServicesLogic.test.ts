@@ -85,7 +85,6 @@ describe('logsServicesLogic', () => {
 
     it('loads trends for every name it is given, past the per-request limit', async () => {
         await expectLogic(logic).toFinishAllListeners()
-        // Answers only for the names a request asks for, as the backend does.
         jest.mocked(logsServicesCreate).mockImplementation(async (_, body) => ({
             services: [],
             sparkline: (body.query.serviceNames ?? []).map((name: string) => ({
@@ -95,7 +94,6 @@ describe('logsServicesLogic', () => {
             })),
             total_services: 0,
         }))
-        // Names that match Object.prototype members must load like any other.
         const tallScreen = [...Array.from({ length: 38 }, (_, i) => `tall-${i + 1}`), 'toString', 'constructor']
 
         await expectLogic(logic, () => {
