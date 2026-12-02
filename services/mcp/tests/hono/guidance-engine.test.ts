@@ -478,7 +478,7 @@ describe('GuidanceEngine', () => {
             ['the treated arm', 'after_cohorts_create', 'shown', true],
             ['control', 'control', 'flag_off', true],
             ['the holdout', 'holdout-42', 'holdout', true],
-            ["another placement's variant", 'other_placement', 'flag_off', false],
+            ['a baseline arm not named control', 'baseline', 'flag_off', true],
             ['a flag that is off', false, 'flag_off', false],
             ['an unevaluated flag', undefined, 'flag_off', false],
         ])('stamps %s and reports the exposure only for a served variant', async (_label, value, outcome, exposed) => {

@@ -346,8 +346,6 @@ function scopeKey(distinctId: string, handle: string | undefined): string {
     return `mcp:guidance:{${hashKey(`${distinctId}|${handle ?? ''}`)}}`
 }
 
-const EXPERIMENT_CONTROL_VARIANT = 'control'
-
 function firedNotice(rule: GuidanceRule, state: ResolvedState, call: GuidanceCall): GuidanceNotice {
     if (rule.requiresAiConsent && state.aiConsentGiven !== true) {
         return { ruleId: rule.id, outcome: 'no_consent' }
@@ -367,14 +365,10 @@ function experimentNotice(rule: ExperimentGuidanceRule, state: ResolvedState): G
         payload: (flag) => state.guidanceFlagPayloads?.[flag],
     })
     if (!placement.active) {
-        if (placement.reason === 'holdout') {
-            reportExposure(rule.flag, state)
-            return { ruleId: rule.id, outcome: 'holdout' }
-        }
-        if (state.toolFeatureFlags?.[rule.flag] === EXPERIMENT_CONTROL_VARIANT) {
+        if (typeof state.toolFeatureFlags?.[rule.flag] === 'string') {
             reportExposure(rule.flag, state)
         }
-        return { ruleId: rule.id, outcome: 'flag_off' }
+        return { ruleId: rule.id, outcome: placement.reason === 'holdout' ? 'holdout' : 'flag_off' }
     }
     const attemptId = randomUUID()
     const text = rule.experiment.text({ copy: placement.copy, attemptId })
