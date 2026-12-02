@@ -15,7 +15,6 @@ Activity is read from what already records it, so no write path has to remember 
 
 import time
 import random
-from collections.abc import Iterator, Sequence
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
@@ -26,6 +25,7 @@ from django.utils import timezone
 import structlog
 from prometheus_client import Counter
 
+from posthog.dataclasses import frozen
 from posthog.exceptions_capture import capture_exception
 
 from products.signals.backend.artefact_schemas import DISMISSAL_REASON_INACTIVE, Dismissal
@@ -166,9 +166,17 @@ def _close_inactive_report(team_id: int, report_id: UUID, *, days: int, now: dat
     return True
 
 
-def _projects_with_stale_reports(now: datetime) -> list[tuple[int, int]]:
-    """Each covered project that has an old open report, with its window in days."""
-    projects: list[tuple[int, int]] = []
+@frozen
+class _ProjectWindow:
+    """A covered project and the days without activity after which its reports close."""
+
+    team_id: int
+    days: int
+
+
+def _projects_with_stale_reports(now: datetime) -> list[_ProjectWindow]:
+    """Each covered project that has an old open report."""
+    projects: list[_ProjectWindow] = []
     for days in _windows_in_use():
         # The report row is the cheapest of the activity checks, so it alone selects the projects.
         # The other checks then run only for the reports of those projects, not for every stale
@@ -180,20 +188,25 @@ def _projects_with_stale_reports(now: datetime) -> list[tuple[int, int]]:
             .values_list("team_id", flat=True)
             .distinct()
         )
-        projects.extend((team_id, days) for team_id in team_ids)
+        projects.extend(_ProjectWindow(team_id=team_id, days=days) for team_id in team_ids)
     return projects
 
 
-def _oldest_inactive_reports(projects: Sequence[tuple[int, int]], now: datetime) -> Iterator[tuple[int, int, UUID]]:
-    for team_id, days in projects:
-        report_ids = list(
-            _inactive_reports(days, now)
-            .filter(team_id=team_id)
-            .order_by("updated_at")
-            .values_list("id", flat=True)[:SWEEP_TEAM_BATCH_SIZE]
-        )
-        for report_id in report_ids:
-            yield team_id, days, report_id
+def _oldest_inactive_report_ids(project: _ProjectWindow, now: datetime) -> list[UUID]:
+    return list(
+        _inactive_reports(project.days, now)
+        .filter(team_id=project.team_id)
+        .order_by("updated_at")
+        .values_list("id", flat=True)[:SWEEP_TEAM_BATCH_SIZE]
+    )
+
+
+def _exhausted_bound(closed: int, deadline: float) -> str | None:
+    if closed >= SWEEP_BATCH_SIZE:
+        return "batch_size"
+    if time.monotonic() >= deadline:
+        return "deadline"
+    return None
 
 
 def close_inactive_reports(*, deadline: float) -> int:
@@ -207,21 +220,24 @@ def close_inactive_reports(*, deadline: float) -> int:
     random.shuffle(projects)
     closed = 0
     stopped_at: str | None = None
-    for team_id, days, report_id in _oldest_inactive_reports(projects, now):
-        if closed >= SWEEP_BATCH_SIZE:
-            stopped_at = "batch_size"
-        elif time.monotonic() >= deadline:
-            stopped_at = "deadline"
+    for project in projects:
+        stopped_at = _exhausted_bound(closed, deadline)
         if stopped_at:
             break
-        try:
-            report_closed = _close_inactive_report(team_id, report_id, days=days, now=now)
-        except Exception as error:
-            capture_exception(error, {"team_id": team_id, "report_id": str(report_id)})
-            continue
-        if report_closed:
-            closed += 1
-            INACTIVE_REPORTS_CLOSED.inc()
+        for report_id in _oldest_inactive_report_ids(project, now):
+            stopped_at = _exhausted_bound(closed, deadline)
+            if stopped_at:
+                break
+            try:
+                report_closed = _close_inactive_report(project.team_id, report_id, days=project.days, now=now)
+            except Exception as error:
+                capture_exception(error, {"team_id": project.team_id, "report_id": str(report_id)})
+                continue
+            if report_closed:
+                closed += 1
+                INACTIVE_REPORTS_CLOSED.inc()
+        if stopped_at:
+            break
     if stopped_at:
         SWEEP_RUNS_STOPPED_AT_BOUND.labels(bound=stopped_at).inc()
     logger.info("signals.inactive_reports.sweep_finished", closed=closed, projects=len(projects), stopped_at=stopped_at)
