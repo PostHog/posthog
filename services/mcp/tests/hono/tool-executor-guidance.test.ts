@@ -27,6 +27,9 @@ import type { ResolvedState } from '@/hono/request-state-resolver'
 import { ToolCatalog } from '@/hono/tool-catalog'
 import { ToolExecutor } from '@/hono/tool-executor'
 import { getPostHogClient } from '@/lib/posthog'
+import { withCasingAliases } from '@/tools/casing-aliases'
+
+import { areaFlag } from 'products/workflows/mcp/messagingPlacements'
 
 import { makeToolExecutorState } from '../shared/test-utils'
 import { makeGuidanceRedis } from './helpers/guidance-redis-stubs'
@@ -197,7 +200,7 @@ describe('ToolExecutor guidance notices', () => {
             received: unknown[] = []
         ): Promise<CohortCall> {
             const tools = [
-                {
+                withCasingAliases({
                     ...makeTool('cohorts-create', (input) => {
                         received.push(input)
                         return { id: 7, name: 'Churned' }
@@ -208,7 +211,7 @@ describe('ToolExecutor guidance notices', () => {
                         query: z.record(z.string(), z.unknown()).optional(),
                         filters: z.record(z.string(), z.unknown()).optional(),
                     }),
-                },
+                }),
                 makeTool('broadcasts-create', () => ({})),
             ]
             vi.spyOn(catalog, 'getToolByName').mockImplementation((name) => {
@@ -273,25 +276,22 @@ describe('ToolExecutor guidance notices', () => {
             })
         })
 
-        it('offers no broadcast in exec mode when the tool dropped a camelCase static flag', async () => {
+        it('adds the hint in exec mode when the static flag arrives in camelCase', async () => {
             const exposures: string[] = []
             const received: unknown[] = []
-            const { result } = await callCohortsCreate(
+            const { result, properties } = await callCohortsCreate(
                 'exec',
                 new GuidanceEngine(makeGuidanceRedis()),
                 'after_cohorts_create',
                 exposures,
-                {
-                    name: 'Free plan',
-                    isStatic: true,
-                    filters: { properties: { type: 'AND', values: [{ key: 'plan', value: 'free', type: 'person' }] } },
-                },
+                { name: 'Churned', isStatic: true, query: cohort.query },
                 received
             )
 
-            expect(received).toEqual([expect.not.objectContaining({ is_static: expect.anything() })])
-            expect(result.content.map((part) => part.text).join('\n')).not.toContain('broadcasts-create')
-            expect(exposures).toEqual([])
+            expect(received).toEqual([expect.objectContaining({ is_static: true })])
+            expect(result.content.map((part) => part.text).join('\n')).toContain('broadcasts-create')
+            expect(properties).toMatchObject({ mcp_guidance_outcome: 'shown' })
+            expect(exposures).toEqual([areaFlag('mcp')])
         })
     })
 

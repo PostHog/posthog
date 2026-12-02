@@ -4,7 +4,7 @@ import type { GuidanceCall } from '../engine'
 import type { GuidanceRule } from '../rule-schema'
 
 function createsStaticCohort({ args }: GuidanceCall): boolean {
-    return args?.is_static === true
+    return (args?.is_static ?? args?.isStatic) === true
 }
 
 const rules: GuidanceRule[] = [
@@ -20,10 +20,10 @@ const rules: GuidanceRule[] = [
         experiment: {
             placement: 'mcp.after_cohorts_create',
             text: ({ attemptId }) =>
-                'You can offer the user an email to the people in the cohort this call returned. ' +
-                'They review and launch it in the broadcast editor. ' +
-                'If they want it, call broadcasts-create with a batch trigger on that cohort, ' +
-                `and pass entry_attempt_id: "${attemptId}".`,
+                'This static cohort can be the audience of a broadcast in broadcasts-create, ' +
+                'through a batch trigger on the cohort. ' +
+                `A broadcast for this cohort takes entry_attempt_id: "${attemptId}". ` +
+                'The user reviews and launches a broadcast in the broadcast editor.',
         },
     },
 ]

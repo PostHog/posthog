@@ -621,10 +621,10 @@ describe('GuidanceEngine', () => {
 
             expect(notice?.attemptId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
             expect(notice?.text).toBe(
-                'You can offer the user an email to the people in the cohort this call returned. ' +
-                    'They review and launch it in the broadcast editor. ' +
-                    'If they want it, call broadcasts-create with a batch trigger on that cohort, ' +
-                    `and pass entry_attempt_id: "${notice?.attemptId}".`
+                'This static cohort can be the audience of a broadcast in broadcasts-create, ' +
+                    'through a batch trigger on the cohort. ' +
+                    `A broadcast for this cohort takes entry_attempt_id: "${notice?.attemptId}". ` +
+                    'The user reviews and launches a broadcast in the broadcast editor.'
             )
             expect(guidanceAnalyticsProperties(notice)).toEqual({
                 mcp_guidance_rule: 'cohorts-create-messaging',
@@ -646,9 +646,12 @@ describe('GuidanceEngine', () => {
                 { ...cohortsCreate, args: { name: 'Free plan', filters: personFilters } },
             ],
             [
-                'a static flag in camelCase only',
+                'a cohort whose canonical static flag is false',
                 [{ name: 'cohorts-create' }, { name: 'broadcasts-create' }],
-                { ...cohortsCreate, args: { name: 'Free plan', isStatic: true, filters: personFilters } },
+                {
+                    ...cohortsCreate,
+                    args: { name: 'Free plan', is_static: false, isStatic: true, filters: personFilters },
+                },
             ],
             [
                 'a call whose arguments did not parse',
