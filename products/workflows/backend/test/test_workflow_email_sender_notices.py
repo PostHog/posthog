@@ -128,6 +128,11 @@ class TestWorkflowEmailSenderNotices(EmailDomainApiTestCase):
                 {"from": {"$$_extend_object": "{event.properties.sender}", "integrationId": None}},
             ),
             step_sending_as(
+                "null_rotation_next_to_extend",
+                "Null rotation next to merged email",
+                {"from": {"$$_extend_object": "{event.properties.sender}", "integrationIds": None}},
+            ),
+            step_sending_as(
                 "stored_from",
                 "Stored sender email",
                 {"$$_extend_object": "{event.properties.email}", "from": {"integrationId": None}},
@@ -174,6 +179,7 @@ class TestWorkflowEmailSenderNotices(EmailDomainApiTestCase):
             "Null rotation email : A sender can't be found. "
             "Long rotation email : A sender can't be found. "
             "Null sender next to merged email : It has no sender. Choose a verified sender. "
+            "Null rotation next to merged email : It has no sender. Choose a verified sender. "
             "Stored sender email : It has no sender. Choose a verified sender. "
             "Liquid email : It has no sender. Choose a verified sender. How to fix it"
         ) in text
