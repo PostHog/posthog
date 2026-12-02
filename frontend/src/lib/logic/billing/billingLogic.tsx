@@ -657,9 +657,6 @@ export interface billingLogicActions {
     setSwitchPlanLoading: (productKey: string | null) => {
         productKey: string | null
     }
-    waitForPlanChange: (productKeys: string[]) => {
-        productKeys: string[]
-    }
     setUnsubscribeError: (error: UnsubscribeError | null) => {
         error: UnsubscribeError | null
     }
@@ -752,6 +749,9 @@ export interface billingLogicActions {
         payload?: {
             [key: string]: number | null
         }
+    }
+    waitForPlanChange: (productKeys: string[]) => {
+        productKeys: string[]
     }
 }
 
