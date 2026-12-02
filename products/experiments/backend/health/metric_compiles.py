@@ -45,6 +45,7 @@ from posthog.models.user import User
 from products.ai_observability.backend.facade.api import mentions_evaluation_pass_markers
 from products.experiments.backend.facade.contracts import ExperimentHealthMetricCompileErrorKind
 from products.experiments.backend.health.context import MetricCompileFailure, MetricCompiles
+from products.experiments.backend.hogql_queries.base_query_utils import ExperimentRuleUnreadableError
 from products.experiments.backend.hogql_queries.error_handling import get_user_friendly_message
 from products.experiments.backend.hogql_queries.experiment_query_runner import ExperimentQueryRunner
 from products.experiments.backend.metric_calculation.config import (
@@ -68,6 +69,7 @@ class _Outcome(StrEnum):
     # The metric reads a warehouse table or view that the reader may not query.
     NO_ACCESS = "no_access"
     EXPOSURE_QUERY_FAILS = "exposure_query_fails"
+    RULE_UNREADABLE = "rule_unreadable"
 
 
 @frozen
@@ -113,6 +115,7 @@ def _load_metric_compiles(
     no_access_count = 0
     warehouse_native_count = 0
     exposure_query_fails = False
+    rule_unreadable = False
     for calculation_config in configs.values():
         if metric_dict_uses_warehouse_native_source(dict(calculation_config.definition)):
             warehouse_native_count += 1
@@ -124,6 +127,8 @@ def _load_metric_compiles(
                 no_access_count += 1
             case _Outcome.EXPOSURE_QUERY_FAILS:
                 exposure_query_fails = True
+            case _Outcome.RULE_UNREADABLE:
+                rule_unreadable = True
             case _Failure(kind=kind, message=message):
                 failures.append(
                     MetricCompileFailure(
@@ -137,10 +142,11 @@ def _load_metric_compiles(
                 )
     return MetricCompiles(
         metric_count=len(configs),
-        failures=() if exposure_query_fails else tuple(failures),
+        failures=() if exposure_query_fails or rule_unreadable else tuple(failures),
         unknown_count=unknown_count,
         no_access_count=no_access_count,
         exposure_query_fails=exposure_query_fails,
+        rule_unreadable=rule_unreadable,
         warehouse_native_count=warehouse_native_count,
     )
 
@@ -201,9 +207,11 @@ class _MetricCompiler:
                 experiment=self.experiment,
                 team_experiments_config=self._team_config,
             )
+        except ExperimentRuleUnreadableError:
+            return _Outcome.RULE_UNREADABLE
         except ValidationError:
-            # The runner raises it when it can't read the feature flag rule of a rule-linked experiment, or when the
-            # exposure criteria name what the rule's exposures can't count. Both are part of every metric's query.
+            # The runner raises it when the exposure criteria name what a rule's exposures can't count, which every
+            # metric's query includes.
             return _Outcome.EXPOSURE_QUERY_FAILS
         if self._database is None:
             # A compile only validates the query, as editor assist does, so it can read the team's catalog from HogQL's

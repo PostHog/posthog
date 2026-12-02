@@ -493,6 +493,9 @@ class MetricCompiles:
     # Whether the exposure query alone doesn't compile. A failure then says nothing about the metric, so `failures`
     # is empty.
     exposure_query_fails: bool
+    # Whether the feature flag rule of a rule-linked experiment can't be read. Every metric's query reads the rule, so
+    # `failures` is then empty.
+    rule_unreadable: bool = False
     # The metrics whose statement runs in the customer's warehouse. They have no HogQL to compile.
     warehouse_native_count: int = 0
 
