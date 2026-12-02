@@ -135,7 +135,7 @@ class ScrubbedOnRender:
         return _scrubbed_or_kept(repr(self.value))
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, repr=False)
 class ScrubbedSerializerOnRender(ScrubbedOnRender):
     depth: int
 

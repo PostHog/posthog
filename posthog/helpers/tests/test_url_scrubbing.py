@@ -111,6 +111,17 @@ class _RecordWithOwnSerializer:
         return {"url": self.url, "page": self.reads} if self.structured is ... else self.structured
 
 
+class _RecordWithFailingSerializer:
+    def __init__(self, url: str) -> None:
+        self.url = url
+
+    def __repr__(self) -> str:
+        return f"_RecordWithFailingSerializer(url={self.url!r})"
+
+    def __structlog__(self) -> NoReturn:
+        raise AttributeError("no serializer")
+
+
 class _Result(NamedTuple):
     status: int
     url: str
@@ -829,6 +840,11 @@ class TestScrubUrlForLogs(SimpleTestCase):
                 "public_serializer",
                 _RecordWithOwnSerializer("https://example.com/a?page=2"),
                 {"url": "https://example.com/a?page=2", "page": 1},
+            ),
+            (
+                "failing_serializer_with_credential",
+                _RecordWithFailingSerializer("https://user:pw@example.com/a?api_key=abc"),
+                "_RecordWithFailingSerializer(url='https://example.com/a?api_key=[REDACTED]')",
             ),
             (
                 "lazy_query_with_credential",
