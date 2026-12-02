@@ -1,4 +1,5 @@
 from functools import cached_property
+from typing import Any, cast
 from uuid import UUID
 
 from django.contrib.auth.decorators import login_required
@@ -15,6 +16,7 @@ from posthog.auth import SessionAuthentication
 from posthog.event_usage import report_user_action
 from posthog.ip_restrictions import IPRestrictionsPermission
 from posthog.models.team import Team
+from posthog.models.user import User
 from posthog.permissions import (
     ActiveOrganizationPermission,
     TwoFactorEnforcementPermission,
@@ -39,7 +41,7 @@ class AppViewGrantRequestSerializer(serializers.Serializer):
         default=False, help_text="Remove this member's access to every revision of this app."
     )
 
-    def validate(self, attrs):
+    def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
         if not attrs.get("email") and not (attrs.get("revoke") and attrs.get("recipient_uuid")):
             raise serializers.ValidationError("Enter a member email or choose a recipient to revoke.")
         return attrs
@@ -58,9 +60,12 @@ class AppViewGrantResultSerializer(serializers.Serializer):
 
 
 class AppOutputProjectMember(BasePermission):
-    def has_permission(self, request, view) -> bool:
+    def has_permission(self, request: Request, view: APIView) -> bool:
+        if not isinstance(request.user, User):
+            return False
         check_app_view_budget(request.user.pk)
-        if not view.team.all_users_with_access(user_uuids=[str(request.user.uuid)]).exists():
+        team = cast(GrantedAppOutputView, view).team
+        if not team.all_users_with_access(user_uuids=[str(request.user.uuid)]).exists():
             raise Http404()
         return True
 

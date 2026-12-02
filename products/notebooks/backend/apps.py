@@ -1,4 +1,13 @@
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
 from django.apps import AppConfig
+
+if TYPE_CHECKING:
+    from posthog.api.file_system.deletion import DeletionContext, RestoreContext
+
+    from products.notebooks.backend.models import Notebook
 
 
 class NotebooksConfig(AppConfig):
@@ -28,7 +37,7 @@ class NotebooksConfig(AppConfig):
             undo_message="Send PATCH /api/projects/@current/notebooks/{id} with deleted=false.",
         )
 
-        def _post_trash_change(context, notebook):
+        def _post_trash_change(context: DeletionContext | RestoreContext, notebook: Notebook) -> None:
             from products.notebooks.backend.app_delivery import revoke_app_view_grants
 
             revoke_app_view_grants(notebook.team_id, notebook.pk)

@@ -3197,7 +3197,7 @@ class NotebookViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, ForbidD
 
     @extend_schema(operation_id="notebooks_all_activity_retrieve")
     @action(methods=["GET"], url_path="activity", detail=False, required_scopes=["activity_log:read"])
-    def all_activity(self, request: Request, **kwargs):
+    def all_activity(self, request: Request, **kwargs: Any) -> Response:
         page_params = parse_activity_page_params(request)
 
         activity_page = load_activity(
@@ -3210,7 +3210,7 @@ class NotebookViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, ForbidD
         return activity_page_response(activity_page, page_params.limit, page_params.page, request)
 
     @action(methods=["GET"], url_path="activity", detail=True, required_scopes=["activity_log:read"])
-    def activity(self, request: Request, **kwargs):
+    def activity(self, request: Request, **kwargs: Any) -> Response:
         notebook = self.get_object()
         page_params = parse_activity_page_params(request)
 
