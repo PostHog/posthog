@@ -66,7 +66,7 @@ class TestEmailInboxesApi(APIBaseTest):
             )
 
         polled = self.client.get(
-            f"{self.base}/{self.inbox.id}/emails", {"received_after": "2026-12-02T10:00:00Z", "limit": 1}
+            f"{self.base}/{self.inbox.id}/emails", {"received_after": "2026-12-02T10:00:00Z", "limit": "1"}
         ).json()
 
         assert [row["subject"] for row in polled] == ["at 11"]
