@@ -268,6 +268,7 @@ class ExperimentHealthFindingCode(LabeledStrEnum):
     STALE_EXPERIMENT = "stale_experiment"
     EXPOSURE_ROWS_LEFT_OUT = "exposure_rows_left_out"
     PRE_EXPOSURE_DIFFERENCE = "pre_exposure_difference"
+    RULE_CHANGED_SINCE_LAUNCH = "rule_changed_since_launch"
 
 
 class ExperimentHealthMetricCompileErrorKind(LabeledStrEnum):
@@ -348,6 +349,7 @@ class ExperimentHealthCheckKey(LabeledStrEnum):
     FEATURE_FLAGS_BILLING_LIMIT = "feature_flags_billing_limit"
     EXPOSURE_ROWS_LEFT_OUT = "exposure_rows_left_out"
     PRE_EXPOSURE_DIFFERENCE = "pre_exposure_difference"
+    RULE_CHANGED_SINCE_LAUNCH = "rule_changed_since_launch"
 
 
 @frozen

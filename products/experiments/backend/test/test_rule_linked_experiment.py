@@ -445,6 +445,7 @@ class TestRuleLinkedLaunch(RuleLinkedExperimentTestCase):
         statuses = {check["key"]: (check["status"], check["reason"]) for check in response.json()["checks"]}
         assert {key for key, (status, _) in statuses.items() if status != "not_checked"} == {
             "forced_variant_release_condition",
+            "rule_changed_since_launch",
             "no_metric",
             "metric_event_not_ingested",
             "metric_uses_feature_flag_called",
@@ -457,6 +458,29 @@ class TestRuleLinkedLaunch(RuleLinkedExperimentTestCase):
             "stale_experiment",
         }
         assert {reason for status, reason in statuses.values() if status == "not_checked"} == {NOT_ON_FLAG_RULE}
+
+    @parameterized.expand(
+        [
+            ("rule_removed", {"filters": _v2_filters()}, "rule_removed"),
+            ("flag_renamed", {"key": "renamed-flag"}, "flag_renamed"),
+            ("split_changed", {"filters": _v2_filters(_experiment_rule(RULE_A, weights=(30, 70)))}, "split_changed"),
+        ]
+    )
+    def test_health_reports_a_rule_changed_since_launch(self, _name: str, change: dict[str, Any], subcode: str) -> None:
+        flag = self._flag()
+        experiment = self._launched(flag)
+        for field, value in change.items():
+            setattr(flag, field, value)
+        flag.save()
+
+        response = self.client.get(f"{self.url}{experiment.id}/health/")
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        assert [
+            finding["subcode"]
+            for finding in response.json()["findings"]
+            if finding["check"] == "rule_changed_since_launch"
+        ] == [subcode]
 
     @patch("products.experiments.backend.experiment_service.report_user_action")
     def test_launch_reports_the_findings_of_the_checks_that_read_no_flag(

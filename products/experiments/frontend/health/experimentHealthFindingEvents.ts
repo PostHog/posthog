@@ -64,6 +64,7 @@ export type ExperimentHealthFindingCode =
     | 'stale_experiment'
     | 'exposure_rows_left_out'
     | 'pre_exposure_difference'
+    | 'rule_changed_since_launch'
 
 export interface ExperimentHealthFinding {
     code: ExperimentHealthFindingCode
