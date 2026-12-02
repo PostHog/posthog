@@ -152,10 +152,10 @@ export interface CustomerSurfaceInput extends EventSourceInput {
 }
 
 export function isCustomerFacingSurface(input: CustomerSurfaceInput): boolean {
-    const source = resolveEventSource(input)
-    if (source === EVENT_SOURCE.MCP) {
-        return !isFirstPartyCaller(input)
+    if (isCustomerAgentCaller(input)) {
+        return true
     }
+    const source = resolveEventSource(input)
     if (source === EVENT_SOURCE.POSTHOG_CODE) {
         return input.taskOriginProduct === undefined || PERSON_STARTED_TASK_ORIGINS.has(input.taskOriginProduct)
     }

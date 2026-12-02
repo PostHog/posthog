@@ -1,4 +1,4 @@
-import { MCP_CLAUDE_TOOL_DOMAINS_CHAR_BUDGET, MCP_INSTRUCTIONS_CHAR_BUDGET } from '@/lib/constants'
+import { INBOX_LIST_TOOL, MCP_CLAUDE_TOOL_DOMAINS_CHAR_BUDGET, MCP_INSTRUCTIONS_CHAR_BUDGET } from '@/lib/constants'
 import {
     buildAvailableToolsBlock,
     nameExecRead,
@@ -313,7 +313,7 @@ export class InstructionsFormatter {
         const toolRef = (name: string): string => inboxToolRef(name, execSyntax)
         return [
             formatPrompt(INBOX_FIRST, {
-                inbox_list: toolRef('inbox-reports-list'),
+                inbox_list: toolRef(INBOX_LIST_TOOL),
                 inbox_retrieve: toolRef('inbox-reports-retrieve'),
                 inbox_claim_line: ctx.inboxClaimEnabled
                     ? `- When you fix the problem, put the report's \`_posthogUrl\` in your pull request description so reviewers can see the context. Then attach the pull request to the report with ${toolRef('inbox-reports-claim')} and \`pull_requests\`. Its merge then resolves the report.`
@@ -328,7 +328,7 @@ export class InstructionsFormatter {
         }
         return [
             formatPrompt(compact ? INBOX_NUDGE_COMPACT : INBOX_NUDGE, {
-                inbox_list: inboxToolRef('inbox-reports-list', execSyntax),
+                inbox_list: inboxToolRef(INBOX_LIST_TOOL, execSyntax),
             }),
         ]
     }
