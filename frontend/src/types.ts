@@ -51,6 +51,7 @@ import type {
     TeamFeatureFlagPolicyConfigApi,
     TeamRealtimeCohortsApi,
     TeamWorkflowsConfigApi,
+    UserTypeEnumApi,
 } from '~/generated/core/api.schemas'
 import { RootAssistantMessage } from '~/queries/schema/schema-assistant-messages'
 import type {
@@ -379,7 +380,7 @@ export enum AccessControlResourceType {
 }
 
 interface UserBaseType {
-    readonly type?: 'human' | 'service_account'
+    readonly type?: UserTypeEnumApi
     uuid: string
     distinct_id: string
     first_name: string
@@ -706,15 +707,6 @@ export interface OrganizationMemberType extends BaseMemberType {
     /** Level at which the user is in the organization. */
     level: OrganizationMembershipLevel
     is_2fa_enabled: boolean
-}
-
-export interface OrganizationMemberScopedApiKeysResponse {
-    has_keys: boolean
-    has_keys_active_last_week: boolean
-    keys: {
-        name: string
-        last_used_at: string | null
-    }[]
 }
 
 /**
@@ -7302,6 +7294,8 @@ export interface CyclotronJobFiltersType {
     actions?: CyclotronJobFilterActions[]
     properties?: CyclotronJobFilterPropertyFilter[]
     filter_test_accounts?: boolean
+    /** Log transformations only: wrapped as `{type, values: [innerGroup]}`. */
+    filter_group?: UniversalFiltersGroup
     bytecode?: any[]
     bytecode_error?: string
 }

@@ -68,6 +68,20 @@ def linked_slack_user_id(*, user: User, slack_team_id: str) -> str | None:
     )
 
 
+def linked_slack_user_ids(*, user_ids: QuerySet[Any] | list[int], slack_team_id: str) -> list[str]:
+    """The Slack users that these active PostHog users linked in this workspace."""
+    return sorted(
+        set(
+            UserIntegration.objects.filter(
+                kind=UserIntegration.IntegrationKind.SLACK,
+                user_id__in=user_ids,
+                user__is_active=True,
+                config__slack_team_id=slack_team_id,
+            ).values_list("integration_id", flat=True)
+        )
+    )
+
+
 def granted_user_scopes(user_scopes: str) -> frozenset[str]:
     return frozenset(user_scopes.replace(",", " ").split())
 
