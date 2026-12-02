@@ -2818,12 +2818,17 @@ class FeatureFlagSerializer(
     def _requested(self, field_name: str) -> Any:
         """Return the request's value for a field as the field parses it, or `empty` when it is omitted or invalid.
 
-        The field itself reports an invalid value.
+        The value includes the default a form-encoded request gets for an omitted field. The field itself
+        reports an invalid value.
         """
-        if not isinstance(self.initial_data, Mapping) or field_name not in self.initial_data:
+        if not isinstance(self.initial_data, Mapping):
+            return empty
+        field = self.fields[field_name]
+        value = field.get_value(self.initial_data)
+        if value is empty:
             return empty
         try:
-            return self.fields[field_name].run_validation(self.initial_data[field_name])
+            return field.run_validation(value)
         except serializers.ValidationError:
             return empty
 

@@ -5429,6 +5429,7 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
             ("toggle_continuity_resending_filters", "toggle_continuity_resending_filters", True, 400),
             ("restore_form_encoded", "restore_form_encoded", True, 400),
             ("enable_form_encoded", "enable_form_encoded", True, 400),
+            ("restore_form_encoded_put_omitting_deleted", "restore_form_encoded_put", True, 400),
             ("edit_payloads", "edit_payloads", True, 200),
             ("edit_variant_labels", "edit_variant_labels", True, 200),
             ("send_default_bucketing", "send_default_bucketing", True, 200),
@@ -5534,6 +5535,13 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
             field = "deleted=false" if save.startswith("restore") else "active=true"
             response = self.client.patch(
                 flag_url, data=f"{field}&filters=ignored", content_type="application/x-www-form-urlencoded"
+            )
+        elif save == "restore_form_encoded_put":
+            # A form-encoded PUT that omits `deleted` parses it as false, which restores the flag.
+            response = self.client.put(
+                flag_url,
+                data="key=cohort-flag&active=true&filters.super_groups=x",
+                content_type="application/x-www-form-urlencoded",
             )
         elif (base_save := save.removesuffix("_resending_filters")) in field_changes:
             data: dict[str, Any] = dict(field_changes[base_save])
