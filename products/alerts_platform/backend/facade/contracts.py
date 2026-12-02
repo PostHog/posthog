@@ -1698,9 +1698,7 @@ class AlertDestinationData(TypedDict):
     email_addresses: NotRequired[list[str]]
     # Users rather than addresses, so a send reaches each one's current address, and only while they have access.
     email_user_ids: NotRequired[list[int]]
-    email_role_ids: NotRequired[list[str]]
     in_app_user_ids: NotRequired[list[int]]
-    in_app_role_ids: NotRequired[list[str]]
     # What an in-app notification is about, so the inbox applies its access rules for that resource.
     in_app_resource_type: NotRequired[str]
     in_app_resource_id: NotRequired[str]

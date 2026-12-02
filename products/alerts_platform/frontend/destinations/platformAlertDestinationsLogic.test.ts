@@ -5,10 +5,7 @@ import { resumeKeaLoadersErrors, silenceKeaLoadersErrors } from '~/initKea'
 import { initKeaTests } from '~/test/init'
 
 import { platformAlertsDestinationsCreate, platformAlertsDestinationsList } from '../generated/api'
-import {
-    PlatformAlertConfigurationSourceKindEnumApi,
-    PlatformAlertDestinationTypeEnumApi,
-} from '../generated/api.schemas'
+import { PlatformAlertDestinationTypeEnumApi } from '../generated/api.schemas'
 import { platformAlertsLogic } from '../platformAlertsLogic'
 import { AlertDestinationEntry, MAX_DESTINATIONS_PER_ALERT } from './platformAlertDestinations'
 import { platformAlertDestinationsLogic } from './platformAlertDestinationsLogic'
@@ -32,9 +29,7 @@ describe('platformAlertDestinationsLogic', () => {
     beforeEach(() => {
         initKeaTests()
         mockList.mockReset()
-        logic = platformAlertDestinationsLogic({
-            sourceKind: PlatformAlertConfigurationSourceKindEnumApi.ErrorTracking,
-        })
+        logic = platformAlertDestinationsLogic({ sourceKind: 'traces' })
         logic.mount()
     })
 
@@ -107,93 +102,6 @@ describe('platformAlertDestinationsLogic', () => {
         expect(logic.values.addDisabledReason ?? null).toEqual(
             expectedError ? expect.stringContaining(expectedError) : null
         )
-    })
-
-    it('queues email recipients by member and role ID', async () => {
-        const roleId = '0192a5b0-0000-7000-8000-000000000001'
-        logic.actions.setSelectedType(PlatformAlertDestinationTypeEnumApi.Email)
-        logic.actions.setEmailUserIds([10])
-        logic.actions.setEmailRoleIds([roleId])
-        logic.actions.addSelectedDestination()
-        await expectLogic(logic).toFinishAllListeners()
-
-        expect(logic.values.pendingDestinations).toEqual([
-            { type: 'email', email_user_ids: [10], email_role_ids: [roleId] },
-        ])
-        expect(logic.values.emailUserIds).toEqual([])
-        expect(logic.values.emailRoleIds).toEqual([])
-    })
-
-    it.each([
-        [[], [], 'Choose at least one project member or organization role.'],
-        [
-            Array.from({ length: 20 }, (_, i) => i + 1),
-            ['0192a5b0-0000-7000-8000-000000000001'],
-            'Choose at most 20 members and roles in total.',
-        ],
-    ])('rejects invalid email recipient selections', async (userIds, roleIds, error) => {
-        logic.actions.setSelectedType(PlatformAlertDestinationTypeEnumApi.Email)
-        logic.actions.setEmailUserIds(userIds)
-        logic.actions.setEmailRoleIds(roleIds)
-        logic.actions.addSelectedDestination()
-        await expectLogic(logic).toFinishAllListeners()
-
-        expect(logic.values.addDisabledReason).toContain(error)
-        expect(logic.values.pendingDestinations).toEqual([])
-    })
-
-    it('queues in-app recipients by member and role ID', async () => {
-        const roleId = '0192a5b0-0000-7000-8000-000000000001'
-        logic.actions.setSelectedType(PlatformAlertDestinationTypeEnumApi.InApp)
-        logic.actions.setInAppUserIds([10, 42])
-        logic.actions.setInAppRoleIds([roleId])
-        logic.actions.addSelectedDestination()
-        await expectLogic(logic).toFinishAllListeners()
-
-        expect(logic.values.pendingDestinations).toEqual([
-            { type: 'in_app', in_app_user_ids: [10, 42], in_app_role_ids: [roleId] },
-        ])
-        expect(logic.values.inAppUserIds).toEqual([])
-        expect(logic.values.inAppRoleIds).toEqual([])
-    })
-
-    it.each([
-        [[], [], 'Choose at least one project member or organization role.'],
-        [Array.from({ length: 21 }, (_, i) => i + 1), [], 'Choose at most 20 members and roles in total.'],
-        [
-            Array.from({ length: 20 }, (_, i) => i + 1),
-            ['0192a5b0-0000-7000-8000-000000000001'],
-            'Choose at most 20 members and roles in total.',
-        ],
-    ] as const)('does not add an in-app destination with recipients %j', async (userIds, roleIds, error) => {
-        logic.actions.setSelectedType(PlatformAlertDestinationTypeEnumApi.InApp)
-        logic.actions.setInAppUserIds([...userIds])
-        logic.actions.setInAppRoleIds([...roleIds])
-        logic.actions.addSelectedDestination()
-        await expectLogic(logic).toFinishAllListeners()
-
-        expect(logic.values.addDisabledReason).toBe(error)
-        expect(logic.values.pendingDestinations).toEqual([])
-    })
-
-    it.each([
-        [
-            'a legacy API',
-            PlatformAlertConfigurationSourceKindEnumApi.ErrorTracking,
-            { list: jest.fn().mockResolvedValue([]), create: jest.fn(), remove: jest.fn() },
-        ],
-        ['another native source', PlatformAlertConfigurationSourceKindEnumApi.Traces, undefined],
-    ] as const)('does not queue native email destinations for %s', async (_name, sourceKind, api) => {
-        const unsupported = platformAlertDestinationsLogic({ sourceKind, api, alertId: 'existing-alert' })
-        mockList.mockResolvedValueOnce([])
-        unsupported.mount()
-        unsupported.actions.setSelectedType(PlatformAlertDestinationTypeEnumApi.Email)
-        unsupported.actions.setEmailUserIds([10])
-        unsupported.actions.addSelectedDestination()
-        await expectLogic(unsupported).toFinishAllListeners()
-
-        expect(unsupported.values.addDisabledReason).toContain('not supported')
-        expect(unsupported.values.pendingDestinations).toEqual([])
     })
 
     it('does not send a destination removed while an earlier one is saving', async () => {

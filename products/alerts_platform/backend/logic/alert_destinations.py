@@ -71,22 +71,12 @@ _REQUIRED_FIELDS: Final[dict[DestinationType, tuple[str, ...]]] = {
     DestinationType.PAGERDUTY: ("pagerduty_routing_key",),
     DestinationType.INCIDENT_IO: ("incident_io_alert_source_config_id", "incident_io_secret"),
     DestinationType.EMAIL: ("email_addresses",),
-    DestinationType.IN_APP: (),
+    DestinationType.IN_APP: ("in_app_user_ids",),
 }
 
 
 def _is_text(value: object) -> bool:
     return isinstance(value, str)
-
-
-def _is_uuid(value: object) -> bool:
-    if not isinstance(value, str):
-        return False
-    try:
-        UUID(value)
-    except ValueError:
-        return False
-    return True
 
 
 def _is_id(value: object) -> bool:
@@ -107,9 +97,7 @@ _FIELD_CHECKS: Final[dict[str, Callable[[object], bool]]] = {
     "incident_io_secret": _is_text,
     "email_addresses": _is_list_of(_is_text),
     "email_user_ids": _is_list_of(_is_id),
-    "email_role_ids": _is_list_of(_is_text),
     "in_app_user_ids": _is_list_of(_is_id),
-    "in_app_role_ids": _is_list_of(_is_uuid),
 }
 
 # A label a person sees. Two destinations that differ only here send to the same place.
@@ -230,7 +218,6 @@ def delivery_test_destinations(*, team_id: int, public_id: UUID) -> tuple[Stored
             enabled=True,
         )
         .exclude(type__in=list(INCIDENT_DESTINATION_TYPES))
-        .exclude(type=DestinationType.EMAIL, configuration__source_kind=SourceKind.ERROR_TRACKING)
         .order_by("created_at", "id")
         if not _names_subscribers(row)
     ]
@@ -405,22 +392,12 @@ def remove_subscriber(*, team_ids: Collection[int], user_id: int) -> int:
                     id=configuration_id
                 ).first()
                 for row in _subscriber_rows(team_id, [configuration_id]):
-                    users = _subscriber_user_ids(row)
-                    if user_id not in users:
-                        continue
-                    remaining = [named for named in users if named != user_id]
-                    user_field, role_field = (
-                        ("email_user_ids", "email_role_ids")
-                        if row.type == DestinationType.EMAIL
-                        else ("in_app_user_ids", "in_app_role_ids")
-                    )
-                    if not remaining and not row.config.get(role_field):
+                    remaining = [named for named in _subscriber_user_ids(row) if named != user_id]
+                    if not remaining:
                         row.delete()
                         continue
-                    if remaining:
-                        row.config = {**row.config, user_field: remaining}
-                    else:
-                        row.config = {field: value for field, value in row.config.items() if field != user_field}
+                    key = "email_user_ids" if row.type == DestinationType.EMAIL else "in_app_user_ids"
+                    row.config = {**row.config, key: remaining}
                     row.save(update_fields=["config", "updated_at"])
             removed += 1
     return removed
@@ -444,9 +421,7 @@ def _subscriber_rows(team_id: int, configuration_ids: Collection[UUID]) -> list[
 
 
 def _names_subscribers(row: AlertDestination) -> bool:
-    return row.type == DestinationType.IN_APP or (
-        row.type == DestinationType.EMAIL and ("email_user_ids" in row.config or "email_role_ids" in row.config)
-    )
+    return row.type == DestinationType.IN_APP or (row.type == DestinationType.EMAIL and "email_user_ids" in row.config)
 
 
 def _refuse_incidents_the_source_never_sends(source_kind: str, destinations: Sequence[NewAlertDestination]) -> None:
@@ -861,18 +836,15 @@ def validate_destination_data(data: AlertDestinationData) -> None:
     destination_type = data.get("type")
     if destination_type not in DestinationType.values:
         raise AlertDestinationValidationError("This destination type is not supported.", field="type")
-    fields = _REQUIRED_FIELDS[DestinationType(destination_type)]
-    if destination_type == DestinationType.EMAIL and (data.get("email_user_ids") or data.get("email_role_ids")):
-        fields = tuple(field for field in ("email_user_ids", "email_role_ids") if field in data)
-    if destination_type == DestinationType.IN_APP:
-        if not (data.get("in_app_user_ids") or data.get("in_app_role_ids")):
-            raise AlertDestinationValidationError(
-                "Choose at least one project member or organization role.", field="config"
-            )
-        fields = tuple(field for field in ("in_app_user_ids", "in_app_role_ids") if field in data)
-    elif missing := [key for key in fields if not data.get(key)]:
+    required = (
+        ("email_user_ids",)
+        if destination_type == DestinationType.EMAIL and "email_user_ids" in data
+        else _REQUIRED_FIELDS[DestinationType(destination_type)]
+    )
+    missing = [key for key in required if not data.get(key)]
+    if missing:
         raise AlertDestinationValidationError(f"This destination needs {', '.join(missing)}.", field="config")
-    malformed = [key for key in fields if not _FIELD_CHECKS[key](data.get(key))]
+    malformed = [key for key in required if not _FIELD_CHECKS[key](data.get(key))]
     if malformed:
         raise AlertDestinationValidationError(
             f"This destination has an invalid {', '.join(malformed)}.", field="config"

@@ -751,16 +751,6 @@ def valid_role_member_user_ids(*, role_id: str | UUID) -> list[int]:
     )
 
 
-def organization_role_member_user_ids(*, organization_id: UUID, role_ids: Collection[str]) -> set[int]:
-    """Distinct user IDs in the organization's named roles, excluding stale memberships."""
-    return set(
-        RoleMembership.objects.filter(role__organization_id=organization_id, role_id__in=role_ids)
-        .valid_for_authorization()
-        .values_list("user_id", flat=True)
-        .distinct()
-    )
-
-
 def list_user_roles(*, user_id: int, organization_id: UUID) -> list[contracts.UserRole]:
     """Organization roles the user belongs to, ordered by role name."""
     rows = (

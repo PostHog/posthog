@@ -3621,26 +3621,15 @@ export const PlatformAlertsPartialUpdateBody = /* @__PURE__ */ zod.union([
  */
 export const platformAlertsDestinationsCreateBodyPagerdutySeverityDefault = `critical`
 export const platformAlertsDestinationsCreateBodyPagerdutyRegionDefault = `us`
-export const platformAlertsDestinationsCreateBodyEmailUserIdsItemMax = 2147483647
-
-export const platformAlertsDestinationsCreateBodyEmailUserIdsMax = 20
-
-export const platformAlertsDestinationsCreateBodyEmailRoleIdsMax = 20
-
-export const platformAlertsDestinationsCreateBodyInAppUserIdsItemMax = 2147483647
-
-export const platformAlertsDestinationsCreateBodyInAppUserIdsMax = 20
-
-export const platformAlertsDestinationsCreateBodyInAppRoleIdsMax = 20
 
 export const PlatformAlertsDestinationsCreateBody = /* @__PURE__ */ zod.object({
     type: zod
-        .enum(['slack', 'webhook', 'teams', 'discord', 'pagerduty', 'email', 'in_app'])
+        .enum(['slack', 'webhook', 'teams', 'discord', 'pagerduty'])
         .describe(
-            '\* `slack` - Slack\n\* `webhook` - Webhook\n\* `teams` - Microsoft Teams\n\* `discord` - Discord\n\* `pagerduty` - PagerDuty\n\* `email` - Email\n\* `in_app` - In-app notification'
+            '\* `slack` - Slack\n\* `webhook` - Webhook\n\* `teams` - Microsoft Teams\n\* `discord` - Discord\n\* `pagerduty` - PagerDuty'
         )
         .describe(
-            'Notification destination type.\n\n\* `slack` - Slack\n\* `webhook` - Webhook\n\* `teams` - Microsoft Teams\n\* `discord` - Discord\n\* `pagerduty` - PagerDuty\n\* `email` - Email\n\* `in_app` - In-app notification'
+            'Notification destination type.\n\n\* `slack` - Slack\n\* `webhook` - Webhook\n\* `teams` - Microsoft Teams\n\* `discord` - Discord\n\* `pagerduty` - PagerDuty'
         ),
     slack_workspace_id: zod
         .number()
@@ -3665,30 +3654,6 @@ export const PlatformAlertsDestinationsCreateBody = /* @__PURE__ */ zod.object({
         .describe('\* `us` - us\n\* `eu` - eu')
         .default(platformAlertsDestinationsCreateBodyPagerdutyRegionDefault)
         .describe('PagerDuty service region of the account. Used when type=pagerduty.\n\n\* `us` - us\n\* `eu` - eu'),
-    email_user_ids: zod
-        .array(zod.number().min(1).max(platformAlertsDestinationsCreateBodyEmailUserIdsItemMax))
-        .max(platformAlertsDestinationsCreateBodyEmailUserIdsMax)
-        .optional()
-        .describe('Project member IDs with Error tracking access. For email, select at least one member or role.'),
-    email_role_ids: zod
-        .array(zod.uuid())
-        .max(platformAlertsDestinationsCreateBodyEmailRoleIdsMax)
-        .optional()
-        .describe('Organization role IDs. Email reaches only role members who can view Error tracking in the project.'),
-    in_app_user_ids: zod
-        .array(zod.number().min(1).max(platformAlertsDestinationsCreateBodyInAppUserIdsItemMax))
-        .max(platformAlertsDestinationsCreateBodyInAppUserIdsMax)
-        .optional()
-        .describe(
-            'Project member IDs with Error tracking access. For in-app notifications, select at least one member or role.'
-        ),
-    in_app_role_ids: zod
-        .array(zod.uuid())
-        .max(platformAlertsDestinationsCreateBodyInAppRoleIdsMax)
-        .optional()
-        .describe(
-            'Organization role IDs. In-app notifications reach only role members who can view Error tracking in the project.'
-        ),
     event_kinds: zod
         .array(
             zod

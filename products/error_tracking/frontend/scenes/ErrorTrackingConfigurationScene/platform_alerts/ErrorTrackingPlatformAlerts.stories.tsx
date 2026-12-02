@@ -1,5 +1,3 @@
-import { MOCK_DEFAULT_ORGANIZATION_MEMBER } from 'lib/api.mock'
-
 import type { Meta, StoryObj } from '@storybook/react'
 import { within } from '@testing-library/dom'
 
@@ -17,19 +15,7 @@ const ALERTS_ENDPOINT = '/api/projects/:team_id/platform_alerts/'
 const meta: Meta<typeof ErrorTrackingPlatformAlerts> = {
     component: ErrorTrackingPlatformAlerts,
     title: 'Scenes-App/Error Tracking/Settings/Alerts',
-    decorators: [
-        mswDecorator({
-            get: {
-                '/api/organizations/:organization_id/members/': { results: [MOCK_DEFAULT_ORGANIZATION_MEMBER] },
-                '/api/organizations/:organization_id/roles/': {
-                    count: 1,
-                    next: null,
-                    previous: null,
-                    results: [{ id: '0192a5b0-0000-7000-8000-000000000001', name: 'On-call', members: [] }],
-                },
-            },
-        }),
-    ],
+    decorators: [mswDecorator({})],
     parameters: { layout: 'padded', featureFlags: [FEATURE_FLAGS.PLATFORM_ALERTS_SOURCE_ERROR_TRACKING] },
 }
 export default meta
@@ -40,7 +26,7 @@ const enabledAndDisabled = {
     next: null,
     previous: null,
     results: [
-        { ...ISSUE_ALERT, destination_types: ['slack', 'webhook', 'email', 'in_app'] },
+        { ...ISSUE_ALERT, destination_types: ['slack', 'webhook'] },
         { ...ISSUE_ALERT, id: '0192a5b0-0000-7000-8000-000000000002', name: 'API issues', enabled: false },
     ],
 }

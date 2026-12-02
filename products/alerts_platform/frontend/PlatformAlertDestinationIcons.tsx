@@ -1,4 +1,4 @@
-import { IconLetter, IconNotification } from '@posthog/icons'
+import { IconNotification } from '@posthog/icons'
 import { LemonTag, Tooltip } from '@posthog/lemon-ui'
 import { Badge, Tooltip as QuillTooltip, TooltipContent, TooltipTrigger } from '@posthog/quill'
 
@@ -34,8 +34,6 @@ export function PlatformAlertDestinationIcons({
                 const iconUrl = ICON_URLS[type]
                 const icon = iconUrl ? (
                     <img src={iconUrl} alt="" className="size-3.5 rounded-sm object-contain" />
-                ) : type === 'email' ? (
-                    <IconLetter className="text-sm" />
                 ) : (
                     <IconNotification className="text-sm" />
                 )

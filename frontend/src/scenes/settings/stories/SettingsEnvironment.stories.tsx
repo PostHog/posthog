@@ -228,7 +228,7 @@ export const SettingsEnvironmentErrorTracking: Story = {
 
 export const SettingsEnvironmentErrorTrackingQuill: Story = withTodayRailNav(SettingsEnvironmentErrorTracking)
 
-const settingsIssueAlert = { ...ISSUE_ALERT, name: 'Checkout issues', destination_types: ['email'] }
+const settingsIssueAlert = { ...ISSUE_ALERT, name: 'Checkout issues', destination_types: ['webhook'] }
 
 export const SettingsEnvironmentErrorTrackingConfiguration: Story = {
     args: { sectionId: 'environment-error-tracking-configuration' },

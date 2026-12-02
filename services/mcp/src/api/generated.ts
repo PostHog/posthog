@@ -106178,8 +106178,6 @@ export namespace Schemas {
      * * `teams` - Microsoft Teams
      * * `discord` - Discord
      * * `pagerduty` - PagerDuty
-     * * `email` - Email
-     * * `in_app` - In-app notification
      */
     export type PlatformAlertDestinationTypeEnum = typeof PlatformAlertDestinationTypeEnum[keyof typeof PlatformAlertDestinationTypeEnum];
 
@@ -106190,8 +106188,6 @@ export namespace Schemas {
       Teams: 'teams',
       Discord: 'discord',
       Pagerduty: 'pagerduty',
-      Email: 'email',
-      InApp: 'in_app',
     } as const;
 
     export interface PlatformAlertCreateDestination {
@@ -106201,9 +106197,7 @@ export namespace Schemas {
        * * `webhook` - Webhook
        * * `teams` - Microsoft Teams
        * * `discord` - Discord
-       * * `pagerduty` - PagerDuty
-       * * `email` - Email
-       * * `in_app` - In-app notification */
+       * * `pagerduty` - PagerDuty */
       type: PlatformAlertDestinationTypeEnum;
       /** Integration ID for the Slack workspace. Required when type=slack. */
       slack_workspace_id?: number;
@@ -106227,30 +106221,6 @@ export namespace Schemas {
        * * `us` - us
        * * `eu` - eu */
       pagerduty_region?: PagerDutyRegionEnum;
-      /**
-         * Project member IDs with Error tracking access. For email, select at least one member or role.
-         * @maxItems 20
-         * @items.minimum 1
-         * @items.maximum 2147483647
-         */
-      email_user_ids?: number[];
-      /**
-         * Organization role IDs. Email reaches only role members who can view Error tracking in the project.
-         * @maxItems 20
-         */
-      email_role_ids?: string[];
-      /**
-         * Project member IDs with Error tracking access. For in-app notifications, select at least one member or role.
-         * @maxItems 20
-         * @items.minimum 1
-         * @items.maximum 2147483647
-         */
-      in_app_user_ids?: number[];
-      /**
-         * Organization role IDs. In-app notifications reach only role members who can view Error tracking in the project.
-         * @maxItems 20
-         */
-      in_app_role_ids?: string[];
       /**
          * The alert transitions to send about. Defaults to every kind, or to firing and resolved for PagerDuty, which then hears each incident's trigger and resolve.
          * @minItems 1
@@ -106276,9 +106246,7 @@ export namespace Schemas {
        * * `webhook` - Webhook
        * * `teams` - Microsoft Teams
        * * `discord` - Discord
-       * * `pagerduty` - PagerDuty
-       * * `email` - Email
-       * * `in_app` - In-app notification */
+       * * `pagerduty` - PagerDuty */
       type: PlatformAlertDestinationTypeEnum;
       /** Whether the destination is sent to. */
       enabled: boolean;
@@ -106306,14 +106274,6 @@ export namespace Schemas {
        * * `us` - us
        * * `eu` - eu */
       pagerduty_region?: PagerDutyRegionEnum;
-      /** Project member IDs selected for email. */
-      email_user_ids?: number[];
-      /** Organization role IDs selected for email. */
-      email_role_ids?: string[];
-      /** Project member IDs selected for in-app notifications. */
-      in_app_user_ids?: number[];
-      /** Organization role IDs selected for in-app notifications. */
-      in_app_role_ids?: string[];
     }
 
     /**

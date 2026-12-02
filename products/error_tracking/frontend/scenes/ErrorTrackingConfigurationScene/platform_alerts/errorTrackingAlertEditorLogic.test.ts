@@ -11,7 +11,7 @@ import { ErrorTrackingPlatformAlertConfigurationCreateApi } from 'products/alert
 
 import { errorTrackingAlertEditorLogic } from './errorTrackingAlertEditorLogic'
 import { ISSUE_ALERT } from './errorTrackingAlertFixture'
-import { ERROR_TRACKING_SOURCE } from './errorTrackingAlertForm'
+import { ERROR_TRACKING_DESTINATION_TYPES, ERROR_TRACKING_SOURCE } from './errorTrackingAlertForm'
 import { errorTrackingPlatformAlertsLogic } from './errorTrackingPlatformAlertsLogic'
 
 describe('Error tracking alert creation', () => {
@@ -50,6 +50,12 @@ describe('Error tracking alert creation', () => {
             },
         })
         initKeaTests()
+        expect(ERROR_TRACKING_DESTINATION_TYPES.map(({ value }) => value)).toEqual([
+            'slack',
+            'teams',
+            'discord',
+            'webhook',
+        ])
         const projectId = String(teamLogic.values.currentTeamId)
         const list = errorTrackingPlatformAlertsLogic({ projectId })
         const editor = errorTrackingAlertEditorLogic({ projectId, alert: null })
