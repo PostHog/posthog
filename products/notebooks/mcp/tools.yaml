@@ -452,6 +452,7 @@ tools:
         enabled: true
         scopes:
             - notebook:read
+            - query:read
         annotations:
             readOnly: true
             destructive: false

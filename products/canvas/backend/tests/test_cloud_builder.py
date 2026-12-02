@@ -413,6 +413,46 @@ class TestCanvasCloudBuilder(SimpleTestCase):
             """,
         )
 
+    def test_notebook_subscriptions_skip_unmounted_and_superseded_queued_reads(self) -> None:
+        frames = [f"frame{index}" for index in range(6)]
+        result = run_cloud_builder(self._notebook_project("void ph.watchFrame", frames))
+        runtime = next(file["content"] for file in result["files"] if file["path"] == "assets/canvas-runtime.js")
+        self._check_notebook_runtime(
+            runtime,
+            f"const frames = {json.dumps(frames)};"
+            + """
+            const assert = require("node:assert/strict");
+            const reads = [];
+            const held = [];
+            const reply = message => host.postMessage({channel:"posthog-canvas", type:"data-response",
+                id:message.id, ok:true, result:{name:message.payload.key.split(":")[1], rows:[[42]]}});
+            host.on("message", message => {
+                if (message.method !== "stateGet") return;
+                reads.push(message.payload.key.split(":")[1]);
+                if (reads.length <= 4) {
+                    held.push(message);
+                    if (held.length === 4) {
+                        host.postMessage({channel:"posthog-canvas", type:"notebook-update", frames:["frame5"]});
+                        host.postMessage({channel:"posthog-canvas", type:"notebook-update", frames:["frame5"]});
+                        host.postMessage({channel:"posthog-canvas", type:"notebook-update",
+                            inputs:[{name:"release", type:"boolean", value:true}]});
+                    }
+                } else reply(message);
+            });
+            ph.watchInput("release", value => { if (value) held.forEach(reply); });
+            let completed = 0;
+            const unsubscribe = frames.map(name => ph.watchFrame(name, frame => {
+                assert.notEqual(name, "frame4");
+                assert.equal(frame.name, name);
+                if (++completed === 5) {
+                    assert.deepEqual(reads.sort(), ["frame0", "frame1", "frame2", "frame3", "frame5"]);
+                    process.exit(0);
+                }
+            }, error => { console.error(error); process.exit(1); }));
+            unsubscribe[4]();
+            """,
+        )
+
     def _check_notebook_runtime(self, runtime: str, checks: str) -> None:
         harness = "\n".join(
             [

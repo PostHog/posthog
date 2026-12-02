@@ -25,7 +25,25 @@ describe('widgetArtifactBridge', () => {
         const changes: unknown[] = []
         const replies: Record<string, unknown>[] = []
         const session: NotebookCanvasSession = {
-            inputs: [{ name: 'weeks', label: 'Weeks', type: 'number', kind: 'slider', value: 2, min: 1, max: 6 }],
+            inputs: [
+                { name: 'weeks', label: 'Weeks', type: 'number', kind: 'slider', value: 2, min: 1, max: 6 },
+                {
+                    name: 'region',
+                    label: 'Region',
+                    type: 'string',
+                    kind: 'query_select',
+                    value: 'old',
+                    options: ['North'],
+                },
+                {
+                    name: 'regions',
+                    label: 'Regions',
+                    type: 'list',
+                    kind: 'query_select',
+                    value: ['old'],
+                    options: ['North'],
+                },
+            ],
             frames: {},
             refreshState: { auto: false, busy: false, dirty: true, failed: false },
             apply: () => changes.push('apply'),
@@ -53,6 +71,12 @@ describe('widgetArtifactBridge', () => {
             ['__posthog_notebook_refresh__:apply', true],
             ['__posthog_notebook_refresh__:auto', 'true'],
             ['__posthog_notebook_refresh__:apply', false],
+            ['__posthog_notebook_input__:region', 'South'],
+            ['__posthog_notebook_input__:region', 'North'],
+            ['__posthog_notebook_input__:region', null],
+            ['__posthog_notebook_input__:regions', ['South']],
+            ['__posthog_notebook_input__:regions', ['North']],
+            ['__posthog_notebook_input__:regions', []],
         ]) {
             await router.route({
                 channel: 'posthog-canvas',
@@ -62,7 +86,16 @@ describe('widgetArtifactBridge', () => {
                 payload: { key, value },
             })
         }
-        expect(changes).toEqual([['weeks', 3], ['weeks', 2], ['auto', false], 'apply'])
+        expect(changes).toEqual([
+            ['weeks', 3],
+            ['weeks', 2],
+            ['auto', false],
+            'apply',
+            ['region', 'North'],
+            ['region', null],
+            ['regions', ['North']],
+            ['regions', []],
+        ])
         expect(replies.map((reply) => reply.ok)).toEqual([
             true,
             true,
@@ -74,6 +107,12 @@ describe('widgetArtifactBridge', () => {
             true,
             false,
             false,
+            false,
+            true,
+            true,
+            false,
+            true,
+            true,
         ])
         router.dispose()
     })

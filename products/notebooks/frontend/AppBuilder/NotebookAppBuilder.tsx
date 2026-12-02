@@ -19,13 +19,13 @@ import { aiShellLogic } from '~/layout/ai/aiShellLogic'
 
 import { improveNotebookCanvas } from './improveNotebookCanvas'
 import { NotebookAppEditorAgentContext } from './NotebookAppAgentIntegration'
-import { hiddenChoiceSources } from './notebookAppChoices'
-import { NotebookAppChoiceSource } from './NotebookAppChoiceSource'
+import { hiddenResultSources } from './notebookAppChoices'
 import { NotebookAppInspector } from './NotebookAppInspector'
 import { isEmptyAppLayout } from './notebookAppLayout'
 import { notebookAppLogic } from './notebookAppLogic'
 import { NotebookAppPalette } from './NotebookAppPalette'
 import { NotebookAppPublicationChecks } from './NotebookAppPublicationChecks'
+import { NotebookAppSourceResult } from './NotebookAppSourceResult'
 import { NotebookAppTableCanvas } from './NotebookAppTableCanvas'
 import { NotebookAppTemplateModal } from './NotebookAppTemplateModal'
 import { NotebookCanvasPrompt } from './NotebookCanvasPrompt'
@@ -122,7 +122,8 @@ export function NotebookAppBuilder({ shortId }: { shortId: string }): JSX.Elemen
     }
     const prompt = editable && (
         <NotebookCanvasPrompt
-            key={JSON.stringify([shortId, canvas?.node_id, savedNotebook.app_revision, savedNotebook.version])}
+            key={JSON.stringify([shortId, canvas?.node_id])}
+            requestRevision={JSON.stringify([savedNotebook.app_revision, savedNotebook.version])}
             hasLayout={!emptyApp}
             improveWidget={
                 canvas && currentTeamId
@@ -157,8 +158,8 @@ export function NotebookAppBuilder({ shortId }: { shortId: string }): JSX.Elemen
             )}
             {canEditNotebook &&
                 !isTemplate &&
-                hiddenChoiceSources(cells, layout.blocks, selectedTab).map((cell) => (
-                    <NotebookAppChoiceSource key={cell.id} shortId={shortId} cell={cell} />
+                hiddenResultSources(cells, layout.blocks, selectedTab).map((cell) => (
+                    <NotebookAppSourceResult key={cell.id} shortId={shortId} cell={cell} />
                 ))}
             <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
                 <div className="flex flex-wrap items-center gap-2">

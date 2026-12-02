@@ -1354,6 +1354,42 @@ class TestWidgetData(APIBaseTest):
         assert response.json()["lifecycle_status"] == "awaiting_generation"
         generate.assert_not_called()
 
+        with patch(
+            "products.notebooks.backend.presentation.views.notebook.NotebookViewSet._has_query_access",
+            return_value=False,
+        ):
+            assert self.client.get(url).status_code == 403
+            assert self.client.get(url, {"version_id": str(uuid4())}).status_code == 403
+
+    def test_generation_api_checks_model_rollout_before_starting_a_job(self) -> None:
+        url = f"/api/projects/{self.team.id}/notebooks/{self.notebook.short_id}/widgets/{self.NODE_ID}/generate/"
+        payload = {
+            "prompt": "Render a globe",
+            "model": "claude-opus-5-5",
+            "generation_id": str(uuid4()),
+            "dataframes": [],
+        }
+        with (
+            patch(
+                "products.notebooks.backend.presentation.views.notebook.notebook_app_builder_enabled",
+                return_value=False,
+            ),
+            patch("products.notebooks.backend.widgets.start_widget_generation_workflow") as dispatch,
+        ):
+            assert self.client.post(url, payload, format="json").status_code == 403
+            assert not GeneratedWidgetGenerationJob.objects.for_team(self.team.id).exists()
+            dispatch.assert_not_called()
+        with (
+            patch(
+                "products.notebooks.backend.presentation.views.notebook.notebook_app_builder_enabled", return_value=True
+            ),
+            patch("products.notebooks.backend.widgets._is_ai_usage_limited", return_value=False),
+            patch("products.notebooks.backend.widgets.start_widget_generation_workflow"),
+        ):
+            response = self.client.post(url, payload, format="json")
+            assert response.status_code == 202, response.json()
+            assert GeneratedWidgetGenerationJob.objects.for_team(self.team.id).get().model == "claude-opus-5-5"
+
     def test_status_is_compact_and_history_is_paginated_separately(self) -> None:
         source_version_id = uuid4()
         instance = self._mapping()
@@ -1652,6 +1688,10 @@ class TestWidgetData(APIBaseTest):
         )
         self.notebook.save(update_fields=["content", "variables"])
         original_content = self.notebook.content
+        run.envelope = {"types": [["region", "String"]], "columns": ["region"], "first_page": [["All"]], "row_count": 1}
+        run.save(update_fields=["envelope"])
+        original.input_contract = inspect_widget_inputs(self.notebook, [self.INPUT_NAME], lambda _run: None).contract
+        original.save(update_fields=["input_contract"])
         layout = {
             "presentation": "canvas",
             "tabs": [{"id": "main", "title": "Main"}],
@@ -1681,6 +1721,24 @@ class TestWidgetData(APIBaseTest):
             ),
             patch("products.canvas.backend.facade.notebooks.get_canvas_generation_state", return_value=state),
         ):
+            run.envelope["types"] = [["region", "Int64"]]
+            run.save(update_fields=["envelope"])
+            rejected = self.client.patch(
+                url, {"app_revision": 0, "app_draft": layout, "app_published": layout}, format="json"
+            )
+            assert rejected.status_code == 400, rejected.json()
+            assert "Generate a new app version" in str(rejected.json())
+            run.envelope["types"] = [["region", "String"]]
+            run.save(update_fields=["envelope"])
+            instance.input_bindings = {self.INPUT_NAME: {"source": self.INPUT_NAME, "hog": "return [];"}}
+            instance.save(update_fields=["input_bindings"])
+            rejected = self.client.patch(
+                url, {"app_revision": 0, "app_draft": layout, "app_published": layout}, format="json"
+            )
+            assert rejected.status_code == 400, rejected.json()
+            assert "Move it into the SQL source" in str(rejected.json())
+            instance.input_bindings = {}
+            instance.save(update_fields=["input_bindings"])
             response = self.client.patch(
                 url, {"app_revision": 0, "app_draft": layout, "app_published": layout}, format="json"
             )

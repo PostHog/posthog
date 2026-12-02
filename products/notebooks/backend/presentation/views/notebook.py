@@ -1277,6 +1277,10 @@ class NotebookViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, ForbidD
         self._require_query_access()
         try:
             requested_frames = serializer.validated_data.get("dataframes")
+            if serializer.validated_data["model"] == "claude-opus-5-5" and not notebook_app_builder_enabled(
+                user, self.team
+            ):
+                raise PermissionDenied("This model requires access to the notebook app builder.")
             input_candidates = infer_widget_inputs(notebook, node_id) if requested_frames is None else requested_frames
             inspection = inspect_widget_inputs(
                 notebook,
@@ -1355,13 +1359,14 @@ class NotebookViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, ForbidD
         methods=["GET"],
         url_path="widgets/(?P<node_id>[^/.]+)/status",
         detail=True,
-        required_scopes=["notebook:read"],
+        required_scopes=["notebook:read", "query:read"],
     )
     def widget_status(self, request: Request, node_id: str | None = None, **kwargs) -> Response:
         if node_id is None:
             raise Http404()
         if self._current_user() is None:
             raise Http404()
+        self._require_query_access()
         query = WidgetSourceQuerySerializer(data=request.query_params)
         query.is_valid(raise_exception=True)
         try:

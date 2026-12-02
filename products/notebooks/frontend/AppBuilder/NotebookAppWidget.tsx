@@ -89,8 +89,13 @@ export function NotebookAppWidget(props: NotebookAppWidgetLogicProps): JSX.Eleme
                         canvas={session.canvas}
                         onError={(message) => setError(message || "Couldn't run the app. Retry to load it again.")}
                         onArtifactUnavailable={() => setError("Couldn't load the app build. Retry to load it again.")}
-                        onReadFrame={(name, offset, limit, _runId, signal) =>
-                            session.read(name, offset, limit, (pageOffset, pageLimit, runId) =>
+                        onReadFrame={async (name, offset, limit, _runId, signal) => {
+                            if (status.input_bindings[name]?.hog?.trim()) {
+                                throw new Error(
+                                    'Canvas apps require untransformed dataframes. Move this transformation into the SQL source.'
+                                )
+                            }
+                            return await session.read(name, offset, limit, (pageOffset, pageLimit, runId) =>
                                 loadWidgetFrame(
                                     props.project,
                                     props.shortId,
@@ -103,7 +108,7 @@ export function NotebookAppWidget(props: NotebookAppWidgetLogicProps): JSX.Eleme
                                     signal
                                 )
                             )
-                        }
+                        }}
                     />
                 </>
             ) : (

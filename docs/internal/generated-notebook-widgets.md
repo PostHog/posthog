@@ -24,13 +24,15 @@ Generate or improve the widget with a request such as “Add a lookback slider t
 
 With the notebook app builder enabled, choose **Create app** on a notebook to save its first canvas draft. The generated design lives in the app layout alongside the notebook content. Creating or improving it does not append a Widget cell. The notebook keeps the queries, variables, and analysis that supply the app's data.
 
-Describe the design under **Ask AI to change this app** and choose **Generate or improve app**. Opus 5.5 generates the first React version or edits the draft's current source using the selected dataframe schemas. Choose **Ask AI about notebook data** for requests that need changes to queries, variables, or other cells. PostHog AI and external MCP agents edit the same saved app root.
+Describe the design under **Ask AI to change this app** and choose **Generate or improve app**. Opus 5.5 generates the first React version or edits the draft's current source using the selected dataframe schemas. Saving changes to the draft keeps your unsent prompt. Choose **Ask AI about notebook data** for requests that need changes to queries, variables, or other cells. PostHog AI and external MCP agents edit the same saved app root.
 
 Expand **App data and controls** to choose the native SQL dataframes the app can read and the variables viewers can change. Preview uses the viewer's query permissions and separate input values. Review and publish when the app is ready. Publishing freezes the generated version as well as the notebook sources and defaults. Later design edits stay in the draft until republished; restoring a release also restores its generated version.
 
 **Switch to grid of cards** replaces the canvas in the draft and keeps the inputs. Add notebook cells as cards, or use **Edit history → Undo** to restore the previous design. Existing apps that reference a notebook Widget cell still work, and inline notebook widgets remain available.
 
 Each export binds a widget slot to one SQL cell ID, including when the slot has a different name from its source dataframe. The source and its dependencies must be native SQL cells. Write a final projection containing just the columns the canvas needs. The published URL requires notebook access. Published exports keep their source cell and approved run even if the draft renames, removes, or rebinds that source. Review changed draft exports before publishing again.
+
+Canvas apps require direct dataframe bindings. Move any existing widget Hog transformation into its SQL source before using that widget as a canvas. Publication checks each exported source's columns and types against the selected generated version. If the schema changes, generate a new app version before publishing.
 
 Controls live inside the canvas. A generated React component can subscribe to an input with `ph.watchInput(name, callback)` and change its viewer-local value with `ph.setInput(name, value)`. Each selected variable also has a built-in control when the React source does not supply one. Subscribe to each result with `ph.watchFrame(slot, onFrame, onError)` and return its unsubscribe function from the React effect. The notebook host reruns changed queries and sends updates to the affected slots. The iframe stays mounted so focus, selected tabs, and other local state survive. Regenerate older one-shot widgets to subscribe to changes.
 
@@ -48,7 +50,7 @@ Choose **Dropdown from query** to fill an input from a native SQL cell. Select t
 
 **Preview** opens the draft with a separate set of inputs. Authors can filter results and switch tabs as a viewer would. Returning to the builder discards those preview inputs and preserves the notebook defaults. Expand **Data dependencies** in the publication checks to inspect output dataframes and open their source cells. Widget previews read the same declared source dataframes as published apps.
 
-Choose **Review and publish** to check the sources and default inputs against the draft layout. The preview lists missing sources, failed or stale calculations, and outputs still waiting to save. For a widget it follows the selected version’s mapped dataframe inputs, including cells outside the layout. **Run all** refreshes the notebook’s calculations from the draft preview. The preview checks them again after the notebook saves. Undoing or redoing a layout change opens a fresh preview of that layout.
+Choose **Review and publish** to check the sources and default inputs against the draft layout. The preview lists missing sources, failed or stale calculations, and outputs still waiting to save. For a widget it follows the selected version’s mapped dataframe inputs, including cells outside the layout. **Run all** refreshes the notebook’s calculations from the draft preview. Exported SQL sources save their completed results even when they have no visible card. The preview checks them again after the notebook saves. Undoing or redoing a layout change opens a fresh preview of that layout.
 
 Python cells can look up any notebook variable at runtime. Changing any default requires a new run for Python outputs in the app and results that depend on them. DuckDB cells need a new run when one of their bound parameters changes. Older single-cell results without an input snapshot may need one new run before publication.
 
@@ -203,7 +205,7 @@ Reusable widgets preserve the generated-code trust gate described below. Catalog
 
 ## Agent access
 
-New notebook widgets default to Claude Sonnet 5. The notebook app builder uses Claude Opus 5.5 for its notebook agent and canvas design edits. Projects with the app builder enabled can also select Opus 5.5 in the widget editor. An explicitly selected model stays selected.
+New notebook widgets default to Claude Sonnet 5. The notebook app builder uses Claude Opus 5.5 for its notebook agent and canvas design edits. Projects with the app builder enabled can also select Opus 5.5 in the widget editor. The generation APIs enforce the same model rollout for notebook and reusable widgets. An explicitly selected model stays selected.
 Widget IDs are saved when their settings, title, or panel visibility change, so editing a widget keeps its generation history attached.
 
 New SQL cells receive a unique name beginning with `sql_df_`; Python cells receive one beginning with `df_`.
@@ -259,6 +261,7 @@ The user clicks **Generate widget** in the inserted block's settings to start ge
 SQLV2 and PythonV2 cells use the notebook's access and query permissions.
 
 The MCP tools `notebooks-widget-generate`, `notebooks-widget-status`, and `notebooks-widget-cancel` are available to authenticated users with their required notebook and query scopes.
+Widget status includes dataframe schemas and requires query viewer access and the `query:read` token scope, including when inspecting an older version.
 Generation also requires the organization's AI data processing consent and the `notebook:write` and `query:read` scopes.
 
 An agent inserts a `Widget` component through `notebooks-add-cell`, then calls `notebooks-widget-generate` with its returned `node_id`.

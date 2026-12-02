@@ -20,6 +20,7 @@ import { improveNotebookCanvas } from './improveNotebookCanvas'
 import { NotebookAppAgentIntegration } from './NotebookAppAgentIntegration'
 import { emptyAppLayout } from './notebookAppLayout'
 import { getOrCreateAppDraft, notebookAppLogic } from './notebookAppLogic'
+import { notebookAppWidgetLogic } from './notebookAppWidgetLogic'
 import { NotebookCanvasPrompt } from './NotebookCanvasPrompt'
 
 const shortId = 'app-test'
@@ -143,9 +144,10 @@ describe('app builder AI updates', () => {
         const openAgent = jest.fn()
         const markdown =
             '<SQLV2 nodeId="summary" returnVariable="visits" />\n\n<SQLV2 nodeId="private" returnVariable="details" />'
-        render(
+        const promptEditor = (requestRevision: string): JSX.Element => (
             <NotebookCanvasPrompt
                 hasLayout
+                requestRevision={requestRevision}
                 openAgent={openAgent}
                 improveWidget={(prompt, id) =>
                     improveNotebookCanvas(
@@ -159,6 +161,7 @@ describe('app builder AI updates', () => {
                 }
             />
         )
+        const { rerender } = render(promptEditor('original'))
         const field = screen.getByRole<HTMLTextAreaElement>('textbox')
         fireEvent.change(field, { target: { value: 'Change the heading' } })
         const submit = screen.getByText('Generate or improve app')
@@ -183,7 +186,39 @@ describe('app builder AI updates', () => {
         ])
         expect(generate.mock.calls[1]).toEqual(generate.mock.calls[0])
         expect(openAgent).not.toHaveBeenCalled()
+        rerender(promptEditor('saved'))
+        expect(field.value).toBe('Change the heading')
+        fireEvent.click(submit)
+        await waitFor(() => expect(generate).toHaveBeenCalledTimes(3))
+        expect(generate.mock.calls[2][3].generation_id).not.toBe(generate.mock.calls[0][3].generation_id)
+        expect(generate.mock.calls[2][3].expected_current_version_id).toBe('completed-version')
     })
+
+    it('retains the last preview and retries a failed background status request', async () => {
+        let response = { current_version_id: 'first', artifact_url: 'https://example.com/first.html', active_job: null }
+        let fail = false
+        useMocks({
+            get: {
+                '/api/projects/:team_id/notebooks/app-test/widgets/view/status': () =>
+                    fail ? [503, { detail: 'Temporary failure' }] : [200, response],
+            },
+        })
+        const widget = notebookAppWidgetLogic({ project: '1', shortId, nodeId: 'view' })
+        widget.mount()
+        try {
+            await expectLogic(widget).toDispatchActions(['loadStatusSuccess'])
+            fail = true
+            await expectLogic(widget, () => widget.actions.loadStatus())
+                .toDispatchActions(['loadStatusFailure'])
+                .toMatchValues({ error: null, status: response })
+            fail = false
+            response = { ...response, current_version_id: 'second', artifact_url: 'https://example.com/second.html' }
+            await waitFor(() => expect(widget.values.status?.current_version_id).toBe('second'), { timeout: 6000 })
+            expect(widget.values.error).toBeNull()
+        } finally {
+            widget.unmount()
+        }
+    }, 10_000)
 
     it.each(['notebook', 'source', 'app', 'another-notebook'])(
         'keeps unsaved edits when canceling navigation to %s',

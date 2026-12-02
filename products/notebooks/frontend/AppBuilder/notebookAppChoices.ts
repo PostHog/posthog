@@ -66,23 +66,27 @@ export function draftChoices(cell: NotebookBlockNode | undefined, column: string
 export const NotebookAppQueryChoicesContext =
     createContext<(cell: NotebookBlockNode | undefined, column: string) => QueryChoiceResult>(draftChoices)
 
-export function hiddenChoiceSources(
+export function hiddenResultSources(
     cells: NotebookBlockNode[],
     blocks: NotebookAppBlockApi[],
     tabId: string
 ): NotebookComponentBlockNode[] {
-    const options = new Set(
-        blocks
-            .filter((block) => block.kind === 'input' && block.input_kind === 'query_select')
-            .map((block) => block.node_id)
-    )
+    const sources = new Set<string>()
     for (const block of blocks) {
-        if (block.kind === 'cell' && block.tab_id === tabId && block.display !== 'source') {
-            options.delete(block.node_id)
+        if (block.kind === 'input' && block.input_kind === 'query_select' && block.node_id) {
+            sources.add(block.node_id)
+        }
+        for (const source of block.canvas_exports ?? []) {
+            sources.add(source.source_node_id)
+        }
+    }
+    for (const block of blocks) {
+        if (block.kind === 'cell' && block.tab_id === tabId && block.display !== 'source' && block.node_id) {
+            sources.delete(block.node_id)
         }
     }
     return cells.filter(
         (cell): cell is NotebookComponentBlockNode =>
-            cell.type === 'component' && options.has(cell.id) && !!sqlChoiceSource(cell)
+            cell.type === 'component' && sources.has(cell.id) && !!sqlChoiceSource(cell)
     )
 }

@@ -185,7 +185,7 @@ def test_publish_review_checks_native_ancestors_for_live_sources(
         ),
         patch(
             "products.notebooks.backend.widgets.get_widget_status",
-            return_value=SimpleNamespace(lifecycle_status="ready"),
+            return_value=SimpleNamespace(lifecycle_status="ready", input_contract=[], input_bindings={}),
         ),
         patch(
             "products.notebooks.backend.app_releases.release_cell_states",

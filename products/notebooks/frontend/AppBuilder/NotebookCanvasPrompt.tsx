@@ -17,17 +17,19 @@ export function NotebookCanvasPrompt({
     agentDisabledReason,
     disabledReason,
     openAgent,
+    requestRevision,
 }: {
     hasLayout: boolean
     improveWidget?: (prompt: string, attempt: NotebookCanvasGenerationAttempt) => Promise<void>
     agentDisabledReason?: string
     disabledReason?: string
     openAgent: () => void
+    requestRevision?: string
 }): JSX.Element {
     const [prompt, setPrompt] = useState('')
     const [sending, setSending] = useState<'widget' | 'agent' | null>(null)
     const [error, setError] = useState<string | null>(null)
-    const attempt = useRef<(NotebookCanvasGenerationAttempt & { prompt: string }) | null>(null)
+    const attempt = useRef<(NotebookCanvasGenerationAttempt & { prompt: string; revision?: string }) | null>(null)
     const id = useId()
     async function submit(target: 'widget' | 'agent'): Promise<void> {
         const request = prompt.trim()
@@ -38,8 +40,8 @@ export function NotebookCanvasPrompt({
         setError(null)
         try {
             if (target === 'widget' && improveWidget) {
-                if (attempt.current?.prompt !== request) {
-                    attempt.current = { prompt: request, id: uuid() }
+                if (attempt.current?.prompt !== request || attempt.current.revision !== requestRevision) {
+                    attempt.current = { prompt: request, revision: requestRevision, id: uuid() }
                 }
                 await improveWidget(request, attempt.current)
                 attempt.current = null

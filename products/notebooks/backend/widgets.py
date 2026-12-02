@@ -330,6 +330,10 @@ def _row_count_from_metadata(raw_row_count: object, raw_first_page: object) -> i
     return len(raw_first_page) if isinstance(raw_first_page, list) else 0
 
 
+def widget_frame_schema_hash(raw_types: object, raw_columns: object) -> str:
+    return _json_hash({"columns": _columns_from_metadata(raw_types, raw_columns)})
+
+
 def inspect_widget_inputs(
     notebook: Notebook,
     inputs: list[str],
@@ -1889,7 +1893,10 @@ def read_widget_frame(
         if not released_source and isinstance(binding, dict) and binding.get("hog")
         else contract_item.get("schemaHash")
     )
-    if expected_schema_hash and _json_hash({"columns": columns}) != expected_schema_hash:
+    if (
+        expected_schema_hash
+        and widget_frame_schema_hash(envelope.get("types"), envelope.get("columns")) != expected_schema_hash
+    ):
         raise WidgetConflictError(
             f'The columns in "{source_name}" changed. Generate a new widget version to use the new schema.',
             "frame_schema_changed",

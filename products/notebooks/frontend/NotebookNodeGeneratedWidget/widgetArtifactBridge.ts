@@ -91,7 +91,8 @@ export function updateCanvasSession(
         throw new Error('This input is unavailable for this canvas')
     }
     const value = payload.value
-    if (!acceptsNotebookInputValue(input.type, value) || !allowedByInput({ ...input, input_kind: input.kind }, value)) {
+    const inputKind = input.kind === 'query_select' && value !== null ? 'select' : input.kind
+    if (!acceptsNotebookInputValue(input.type, value) || !allowedByInput({ ...input, input_kind: inputKind }, value)) {
         throw new Error('The value is invalid for this canvas input')
     }
     session.changeInput(input.name, value)

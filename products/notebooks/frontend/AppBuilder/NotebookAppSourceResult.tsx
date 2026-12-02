@@ -9,7 +9,7 @@ import { notebookLogic } from 'scenes/notebooks/Notebook/notebookLogic'
 import { notebookCodeCellLogic } from '../notebookCodeCellLogic'
 import { notebookAppLogic } from './notebookAppLogic'
 
-export function NotebookAppChoiceSource({
+export function NotebookAppSourceResult({
     shortId,
     cell,
 }: {

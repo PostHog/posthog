@@ -48,15 +48,25 @@ function installNotebookAppRuntime(port, allowedFrames, stateSet) {
     let activeFrameReads = 0
     let form
 
-    function readFrame(name, options) {
+    function drainFrameReads() {
+        while (activeFrameReads < 4 && frameReadQueue.length) {
+            frameReadQueue.shift()()
+        }
+    }
+
+    function readFrame(name, options, current) {
         return new Promise((resolve, reject) => {
             const read = () => {
+                if (!current()) {
+                    resolve(undefined)
+                    return
+                }
                 ++activeFrameReads
                 ph.readFrame(name, options)
                     .then(resolve, reject)
                     .finally(() => {
                         --activeFrameReads
-                        frameReadQueue.shift()?.()
+                        drainFrameReads()
                     })
             }
             if (activeFrameReads < 4) {
@@ -247,7 +257,7 @@ function installNotebookAppRuntime(port, allowedFrames, stateSet) {
             reading = true
             updateLoading()
             const requested = ++revision
-            readFrame(name, options)
+            readFrame(name, options, () => requested === revision)
                 .then(
                     (frame) => requested === revision && onFrame(frame),
                     (error) => requested === revision && onError?.(error)

@@ -108,19 +108,17 @@ export const notebookAppWidgetLogic = kea<notebookAppWidgetLogicType>([
     })),
     reducers({
         sourceOpen: [false, { setSourceOpen: (_, { open }) => open }],
-        error: [
-            null as string | null,
-            { setError: (_, { error }) => error, loadStatus: () => null, loadStatusFailure: (_, { error }) => error },
-        ],
+        error: [null as string | null, { setError: (_, { error }) => error, loadStatus: () => null }],
         sourceError: [null as string | null, { loadSource: () => null, loadSourceFailure: (_, { error }) => error }],
     }),
-    listeners(({ actions, cache, props }) => ({
+    listeners(({ actions, cache, props, values }) => ({
         setSourceOpen: ({ open }) => {
             if (open) {
                 actions.loadSource()
             }
         },
         loadStatusSuccess: ({ status }) => {
+            cache.statusFailures = 0
             cache.disposables.dispose('poll')
             if (!status || props.versionId) {
                 return
@@ -137,6 +135,21 @@ export const notebookAppWidgetLogic = kea<notebookAppWidgetLogicType>([
             if (status.active_job || ['generating', 'building'].includes(status.lifecycle_status)) {
                 cache.disposables.add(() => {
                     const timer = window.setTimeout(actions.loadStatus, 2000)
+                    return () => window.clearTimeout(timer)
+                }, 'poll')
+            }
+        },
+        loadStatusFailure: ({ error }) => {
+            if (!values.status?.artifact_url) {
+                actions.setError(error)
+            } else if (!props.versionId) {
+                cache.statusFailures = Math.min((cache.statusFailures ?? 0) + 1, 4)
+                cache.disposables.dispose('poll')
+                cache.disposables.add(() => {
+                    const timer = window.setTimeout(
+                        actions.loadStatus,
+                        Math.min(30_000, 2000 * 2 ** cache.statusFailures)
+                    )
                     return () => window.clearTimeout(timer)
                 }, 'poll')
             }

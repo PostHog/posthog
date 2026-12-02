@@ -6,7 +6,7 @@ from django.db.models import QuerySet
 from rest_framework.exceptions import ValidationError
 
 from products.notebooks.backend.app_release_results import capture_published_sql_rows
-from products.notebooks.backend.app_widget_sources import widget_source_slots
+from products.notebooks.backend.app_widget_sources import canvas_contract_problems, widget_source_slots
 from products.notebooks.backend.app_widgets import pin_app_widget_versions
 from products.notebooks.backend.facade.contracts import AppBlockSource, AppRelease, AppReleaseReview
 from products.notebooks.backend.markdown_collab import get_markdown_notebook_markdown
@@ -132,15 +132,17 @@ def _widget_dependencies_for_review(
     if canvas:
         from products.notebooks.backend.widgets import get_widget_status
 
-        if (
-            canvas.node_id in app_widgets
-            or (canvas.node_id in sources and sources[canvas.node_id].tag_name == "Widget")
-        ) and get_widget_status(
-            notebook=notebook,
-            node_id=canvas.node_id,
-            version_id=UUID(canvas.widget_version_id) if canvas.widget_version_id else None,
-        ).lifecycle_status != "ready":
-            problems.append("Finish generating the canvas before publishing.")
+        if canvas.node_id in app_widgets or (
+            canvas.node_id in sources and sources[canvas.node_id].tag_name == "Widget"
+        ):
+            status = get_widget_status(
+                notebook=notebook,
+                node_id=canvas.node_id,
+                version_id=UUID(canvas.widget_version_id) if canvas.widget_version_id else None,
+            )
+            if status.lifecycle_status != "ready":
+                problems.append("Finish generating the canvas before publishing.")
+            problems.extend(canvas_contract_problems(notebook.team_id, notebook.id, markdown, exports or {}, status))
         resolved = {slot.slot for slots in widget_sources.values() for slot in slots}
         for missing in sorted((exports or {}).keys() - resolved):
             problems.append(f'Connect canvas slot "{missing}" to its native SQL source.')

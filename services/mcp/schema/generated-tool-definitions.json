@@ -13170,7 +13170,7 @@
         "feature": "notebooks",
         "summary": "Get notebook widget generation status",
         "title": "Get notebook widget generation status",
-        "required_scopes": ["notebook:read"],
+        "required_scopes": ["notebook:read", "query:read"],
         "api_operations": ["GET /api/projects/{project_id}/notebooks/{short_id}/widgets/{node_id}/status/"],
         "annotations": {
             "destructiveHint": false,
