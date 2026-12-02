@@ -523,7 +523,7 @@ export const SourceConfigsUnavailable: Story = {
     },
 }
 
-/** Replay vision opened: user-created scanners as sub-rows, capped at eight, with a filter. */
+/** Replay vision opened: user-created scanners as sub-rows with a button that opens each scanner page, capped at eight, with a filter. */
 export const ReplayVisionExpanded: Story = {
     play: async ({ canvasElement }) => {
         const [expandButton] = await within(canvasElement).findAllByLabelText('Expand Replay vision')

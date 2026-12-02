@@ -17,6 +17,7 @@ from products.access_control.backend.models.access_control import AccessControl
 from products.experiments.backend.facade import testing as experiments_testing
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.replay_vision.backend import quota
+from products.replay_vision.backend.highlight_rank import ANCHOR_VERSION, ANCHORS, HighlightCategory
 from products.replay_vision.backend.models.replay_observation import (
     ObservationStatus,
     ObservationTrigger,
@@ -25,9 +26,9 @@ from products.replay_vision.backend.models.replay_observation import (
 from products.replay_vision.backend.models.replay_observation_rank import ReplayObservationRank
 from products.replay_vision.backend.models.replay_observation_usage import ReplayObservationUsage
 from products.replay_vision.backend.models.replay_scanner import ReplayScanner, ScannerModel, ScannerType
+from products.replay_vision.backend.models.replay_scanner_sweep_state import SWEEP_STATE_FIELDS, ReplayScannerSweepState
 from products.replay_vision.backend.observation_ranks import NewRank, record_ranks
 from products.replay_vision.backend.temporal.activities.create_observation import _build_scanner_snapshot
-from products.replay_vision.backend.watch_rank import ANCHOR_VERSION, ANCHORS, WatchCategory
 
 # The free plan's allocation, which tests give an org billing never synced unless they say otherwise.
 TEST_FREE_CREDITS = 2500
@@ -57,7 +58,14 @@ def make_scanner(team: Team | None = None, **overrides: Any) -> ReplayScanner:
         "scanner_config": {"prompt": "p"},
         "model": ScannerModel.GEMINI_3_8_FLASH,
     }
-    return ReplayScanner.objects.create(**{**defaults, **overrides})
+    # The sweep writes these to the scanner's sweep-state row, which the scanner's own save creates.
+    sweep_state = {name: overrides.pop(name) for name in SWEEP_STATE_FIELDS if name in overrides}
+    scanner = ReplayScanner.objects.create(**{**defaults, **overrides})
+    if sweep_state:
+        ReplayScannerSweepState.objects.unscoped().filter(pk=scanner.pk).update(**sweep_state)
+        for name, value in sweep_state.items():
+            setattr(scanner.sweep_state, name, value)
+    return scanner
 
 
 def make_observation(scanner: ReplayScanner, **overrides: Any) -> ReplayObservation:
@@ -70,6 +78,10 @@ def make_observation(scanner: ReplayScanner, **overrides: Any) -> ReplayObservat
         "scanner_snapshot": snapshot_for(scanner),
     }
     return ReplayObservation.objects.create(**{**defaults, **overrides})
+
+
+def _make_observation(scanner: ReplayScanner, **overrides) -> ReplayObservation:
+    return make_observation(scanner, **{"triggered_by": ObservationTrigger.ON_DEMAND, **overrides})
 
 
 def seed_scanner_spend(scanner: ReplayScanner, credits: int, *, observations: int = 1) -> None:
@@ -145,7 +157,7 @@ def update_experiment(experiment: SeededExperiment, **fields: Any) -> None:
     experiments_testing.update_experiment(team_id=experiment.team_id, experiment_id=experiment.id, **fields)
 
 
-def axis_anchors() -> dict[WatchCategory, np.ndarray]:
+def axis_anchors() -> dict[HighlightCategory, np.ndarray]:
     """Unit anchors in three dimensions: failure on x, struggle on y, revenue on -y, routine on z, one row per anchor
     sentence like real ones."""
     axes = {

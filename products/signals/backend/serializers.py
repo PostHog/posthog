@@ -267,6 +267,14 @@ _SOURCE_CONFIG_HELP_TEXT = (
     "`linear_team_ids` (list of Linear team id strings, max 100): the warehouse still syncs the "
     "whole Linear workspace, but only issues from those teams become signals. Omit the key or "
     "pass an empty list to use every team. Get the ids from the Linear integration's teams endpoint. "
+    "Sources listed by the filter catalogs endpoint read `hogql_filter`: send a string boolean "
+    "expression over the fields that endpoint lists for the source, for example "
+    "`project_name = 'Core' AND NOT has(label_names, 'internal')`. Records that fail it never reach "
+    "AI processing. It reads back as an object with the `expression` and the `catalog_version` it is "
+    "pinned to; sending that object back unchanged keeps it. Set it with `config_set`, remove it "
+    "with `config_remove`, and check an expression first with the filter preview endpoint. "
+    "`filter_status` reports how emission went with the saved filter. Sources not in the catalog "
+    "reject this key. "
     "The error tracking sources (`source_product=error_tracking`) read `issue_filters`: an object "
     "with a `properties` list of event property filters, the same shape error tracking alert "
     "filters use. The filter sees the issue's own fields (`name`, `description`, `severity`, "
@@ -3851,6 +3859,15 @@ class SignalReportListSerializer(SignalReportSerializer):
 class SignalReportSectionCountsSerializer(serializers.Serializer):
     pull_requests = serializers.IntegerField(help_text="Ready reports with an implementation pull request.")
     reports = serializers.IntegerField(help_text="Ready reports without an implementation pull request.")
+
+
+class SignalReportForYouCountSerializer(serializers.Serializer):
+    count = serializers.IntegerField(
+        help_text=(
+            "Reports in the requesting person's own inbox: the total a list request with `view=for_you` returns. "
+            "Cached for a few minutes, so it can trail the list."
+        )
+    )
 
 
 class SignalReportTagOptionsSerializer(serializers.Serializer):

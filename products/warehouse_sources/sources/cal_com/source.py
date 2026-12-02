@@ -13,6 +13,7 @@ from products.warehouse_sources.sources.cal_com.settings import (
     CAL_COM_ENDPOINTS,
     ENDPOINTS,
     INCREMENTAL_FIELDS,
+    endpoint_requires_org_admin,
     endpoint_requires_organization,
 )
 from products.warehouse_sources.sources.sdk import (
@@ -63,9 +64,9 @@ class CalComSource(ResumableSource[CalComSourceConfig, CalComResumeConfig]):
             releaseStatus=ReleaseStatus.GA,
             caption="""Enter your Cal.com API key to pull your scheduling data into the PostHog Data warehouse.
 
-You can create an API key under **Settings → Security → API keys** in [Cal.com](https://app.cal.com/settings/developer/api-keys). The key grants read access to your bookings, attendees, event types, schedules, teams, and webhooks.
+You can create an API key under **Settings → Security → API keys** in [Cal.com](https://app.cal.com/settings/developer/api-keys). The key grants read access to your bookings, attendees, event types and their change history, schedules, teams, out-of-office entries, and webhooks.
 
-The organization tables (memberships, users, and routing forms) need a key from a Cal.com organization admin. If your account isn't in an organization, leave those tables unselected.
+The organization tables (organization teams, memberships, users, out-of-office entries, and routing forms) need a key from a Cal.com organization admin. Any organization member's key can read the organization attributes. If your account isn't in an organization, leave those tables unselected.
 
 Pick the region your Cal.com account lives in. Choose EU if you sign in at cal.eu, since a key from one region is not valid in the other.
 """,
@@ -134,17 +135,19 @@ Pick the region your Cal.com account lives in. Choose EU if you sign in at cal.e
         if not org_endpoints:
             return dict.fromkeys(endpoints)
 
+        admin_endpoints = {name for name in org_endpoints if endpoint_requires_org_admin(name)}
+        reasons: dict[str, str | None] = {}
         try:
             organization_id = resolve_organization_id(config.api_key, config.region)
-            reason = (
-                ORGANIZATION_REQUIRED_ERROR
-                if organization_id is None
-                else check_organization_access(config.api_key, organization_id, config.region)
-            )
+            if organization_id is None:
+                reasons = dict.fromkeys(org_endpoints, ORGANIZATION_REQUIRED_ERROR)
+            elif admin_endpoints:
+                admin_reason = check_organization_access(config.api_key, organization_id, config.region)
+                reasons = dict.fromkeys(admin_endpoints, admin_reason)
         except Exception:  # noqa: BLE001 — an unreachable probe must not hide the tables
-            reason = None
+            reasons = {}
 
-        return {name: reason if name in org_endpoints else None for name in endpoints}
+        return {name: reasons.get(name) for name in endpoints}
 
     def validate_credentials(
         self,

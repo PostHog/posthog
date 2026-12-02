@@ -162,7 +162,7 @@ export function WorkflowHealthTable({
                   {
                       title: 'Cost',
                       tooltip:
-                          "CI minutes spent (each job's time summed, so parallel jobs add up) and the estimated cost at the reference rate. This is compute time, not wall-clock run time. Still-running jobs are excluded, so the figure can rise as they settle.",
+                          "CI minutes spent (each job's time summed, so parallel jobs add up) and the estimated cost at Depot's rates. This is compute time, not wall-clock run time. Still-running jobs are excluded, so the figure can rise as they settle.",
                       key: 'cost',
                       width: 130,
                       align: 'right',

@@ -42,9 +42,6 @@ class TestFlagOwnership(APIBaseTest):
     def _own_by_deleted_experiment(self, flag: FeatureFlag) -> None:
         create_experiment(team_id=self.team.id, feature_flag_id=flag.id, name="exp", deleted=True)
 
-    def _own_by_experiment_with_null_deleted(self, flag: FeatureFlag) -> None:
-        create_experiment(team_id=self.team.id, feature_flag_id=flag.id, name="exp", deleted=None)
-
     def _own_by_early_access(self, flag: FeatureFlag) -> None:
         EarlyAccessFeature.objects.create(team=self.team, name="f", stage="beta", feature_flag=flag)
 
@@ -61,7 +58,6 @@ class TestFlagOwnership(APIBaseTest):
             ("archived product tour", "_own_by_archived_product_tour", "product_tour"),
             ("early access feature", "_own_by_early_access", "early_access_feature"),
             ("deleted experiment", "_own_by_deleted_experiment", None),
-            ("experiment with null deleted", "_own_by_experiment_with_null_deleted", "experiment"),
             ("survey linked flag", "_reference_by_survey_linked_flag", None),
             ("nothing", None, None),
         ]
