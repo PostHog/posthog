@@ -1,6 +1,7 @@
 import json
 import time
 import uuid
+from collections import ChainMap
 from pathlib import Path
 from typing import NamedTuple, NoReturn
 from urllib.parse import urlparse, urlsplit
@@ -8,6 +9,7 @@ from urllib.parse import urlparse, urlsplit
 from django.http import QueryDict
 from django.test import SimpleTestCase
 
+import httpx
 from parameterized import parameterized
 
 from posthog.helpers.url_scrubbing import REDACTED, scrub_log_event, scrub_log_text
@@ -86,6 +88,16 @@ class TestScrubLogEvent(SimpleTestCase):
             ("named_tuple", _Result(200, "https://user:pw@example.com/a"), [200, "https://example.com/a"]),
             ("object_with_a_credential", _ClientWithUrlInStr("https://user:pw@example.com/a"), "<client>"),
             ("unreadable_mapping", _UnreadableMapping(page=2), REDACTED),
+            (
+                "httpx_headers",
+                httpx.Headers({"Proxy-Authorization": "Basic ZmFrZTpmYWtl", "Accept": "text/plain"}),
+                {"proxy-authorization": REDACTED, "accept": "text/plain"},
+            ),
+            (
+                "tuple_key",
+                ChainMap({("team", 2): "https://user:pw@example.com/a"}),
+                {"('team', 2)": "https://example.com/a"},
+            ),
         ]
     )
     def test_walks_python_values(self, _name: str, value: object, expected: object) -> None:

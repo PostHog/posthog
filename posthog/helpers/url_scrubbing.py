@@ -28,6 +28,7 @@ CREDENTIAL_NAMES = frozenset(
         "apikey",
         "api-key",
         "authorization",
+        "proxy-authorization",
         "auth_token",
         "code_verifier",
         "client_assertion",
@@ -136,4 +137,6 @@ def _object(value: object) -> object:
 
 
 def _scrub_key(key: object) -> object:
-    return scrub_log_text(key) if isinstance(key, str) else key
+    if key is None or isinstance(key, (bool, int, float)):
+        return key
+    return scrub_log_text(key if isinstance(key, str) else repr(key))
