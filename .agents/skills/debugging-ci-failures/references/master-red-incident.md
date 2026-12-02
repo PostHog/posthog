@@ -97,6 +97,31 @@ The lane has recovered only when the newest gate check is a `SUCCESS` and is lat
 With no later gate check, the next run has not finished, so the alerted failure stands.
 A run that ends with no gate verdict posts no gate check.
 
+## State outside the run
+
+Two conditions outside the failing run change the verdict or the next action, and either can start or end while the incident is open.
+Check both before the first reply, and again before you answer a follow-up about recovery or what to do next.
+
+**A platform incident.** GitHub and Depot publish their incidents as public JSON:
+
+```bash
+for page in https://www.githubstatus.com https://status.depot.dev; do
+  curl -s "$page/api/v2/incidents.json" | jq '[.incidents[:5][] | {name, status, impact, created_at, resolved_at, shortlink}]'
+done
+```
+
+An incident whose time span covers the failing run supports an infrastructure verdict, so cite it with its `shortlink`, or with the status page when it has none.
+An incident that opened after the run ended does not explain the run, so say that it is later.
+
+**A frozen master.** During a security embargo, team-security pauses the private mirror and turns off the merge queue, so nothing lands and a red push lane stays red until a person re-runs it.
+The mirror runs on a 15-minute cron, and while it is paused every run ends as `skipped`:
+
+```bash
+gh run list --repo PostHog/posthog --workflow private-sync.yml --limit 3 --json conclusion,createdAt
+```
+
+When the newest runs are `skipped`, master is frozen. Say so, and do not attribute the lack of new runs to CI or to a stuck queue.
+
 ## What misleads a diagnosis here
 
 - **The run list can be stale.** GitHub sometimes serves an old run index for one request. A push list whose newest run is more than three hours older than the newest master commit is stale, and so is a scheduled list more than six hours older, which are the bounds the alerter uses. A second request usually returns the current list. Do not diagnose from a list that stays stale.
