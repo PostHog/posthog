@@ -130,6 +130,12 @@ OTHER_REGION_LOGIN_PRECHECK_SOURCES = {
     "EU": "https://us.posthog.com/api/login/precheck/",
 }
 
+
+def other_region_precheck_connect_source(path: str) -> str:
+    source = OTHER_REGION_LOGIN_PRECHECK_SOURCES.get(settings.CLOUD_DEPLOYMENT or "")
+    return f" {source}" if source and AUTH_DOCUMENT_PATHS.fullmatch(path) else ""
+
+
 REPORT_ONLY_ROUTES = re.compile(r"/exporter|/external_surveys/[^/]+/?")
 
 
@@ -363,8 +369,7 @@ class CSPMiddleware:
             is_auth_document = bool(AUTH_DOCUMENT_PATHS.fullmatch(request.path))
             radar_script_src = " https://js.workos.com/radar/" if is_auth_document else ""
             radar_connect_src = " https://api.workos.com" if is_auth_document else ""
-            other_region_precheck = OTHER_REGION_LOGIN_PRECHECK_SOURCES.get(settings.CLOUD_DEPLOYMENT or "")
-            other_region_connect_src = f" {other_region_precheck}" if is_auth_document and other_region_precheck else ""
+            other_region_connect_src = other_region_precheck_connect_source(request.path)
             csp_parts = [
                 # Firefox checks <link rel="modulepreload"> against default-src instead of script-src,
                 # so without the bundle host it refuses the preloads index.html emits for the boot
