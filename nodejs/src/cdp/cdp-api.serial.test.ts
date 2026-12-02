@@ -5663,10 +5663,8 @@ describe('CDP API', () => {
                     expect(retry.status).toEqual(status)
                     expect(retry.body).toEqual({ error })
                     expect(intakeRecords()).toEqual([])
-                    const rowsOf = (sent: { idempotency_key: string }) =>
-                        emailStatusRows().filter((row) => row.message_id === runIdOf(sent))
                     const refusedRow = { recipient: refused.to, function_id: hogFlow.id }
-                    expect(rowsOf(refused)).toEqual(
+                    expect(emailStatusRows().filter((row) => row.recipient === refused.to)).toEqual(
                         loggedReason
                             ? [
                                   expect.objectContaining({ ...refusedRow, status: 'queued', reason: '' }),
@@ -5674,7 +5672,11 @@ describe('CDP API', () => {
                               ]
                             : []
                     )
-                    expect(rowsOf(accepted).map(({ status }) => status)).not.toContain('failed')
+                    expect(
+                        emailStatusRows()
+                            .filter((row) => row.message_id === single.body.invocation_id)
+                            .map(({ status }) => status)
+                    ).not.toContain('failed')
                 }
             )
 
