@@ -27,6 +27,7 @@ class Command(BaseCommand):
         run.add_argument("--user-email", default=None, help="Defaults to the first local user")
         run.add_argument("--team-id", type=int, default=None, help="Defaults to the user's first team")
         run.add_argument("--wait", action="store_true", help="Follow the run until it ends")
+        run.add_argument("--no-github", action="store_true", help="Start the run without GitHub access")
         run.add_argument("--timeout", type=int, default=TIMEOUT_SECONDS_DEFAULT, help="Seconds to wait")
         logs = actions.add_parser("logs", help="Print a run's conversation")
         logs.add_argument("run_id")
@@ -43,6 +44,7 @@ class Command(BaseCommand):
                 repo=options["repo"],
                 user_email=options["user_email"],
                 team_id=options["team_id"],
+                github=not options["no_github"],
                 wait=options["wait"],
                 timeout_seconds=options["timeout"],
                 emit=self._emit,
