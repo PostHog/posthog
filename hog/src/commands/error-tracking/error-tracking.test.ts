@@ -14,7 +14,7 @@ import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { z } from 'zod'
 
-import { EXIT_FAILURE, EXIT_SUCCESS, EXIT_USAGE } from '@/core/errors'
+import { EXIT_FAILURE, EXIT_NEEDS_PERSON, EXIT_SUCCESS, EXIT_USAGE } from '@/core/errors'
 import { TelemetryBatch } from '@/core/telemetry'
 import { contentHash, SymbolDataType } from '@/error-tracking/container'
 import { NO_HERMES_CHUNK_IDS_DRY_RUN_WARNING } from '@/error-tracking/run'
@@ -816,6 +816,43 @@ describe('hog error-tracking upload', () => {
         })
         expect(JSON.stringify(event)).not.toContain('BODY_SECRET')
     })
+
+    test.each([
+        ['a refused lookup', 403, 404, 'access_denied', 403, EXIT_NEEDS_PERSON],
+        ['a refused creation', 404, 401, 'access_denied', 401, EXIT_NEEDS_PERSON],
+        ['a failed lookup', 500, 404, 'release_lookup_failed', 500, EXIT_FAILURE],
+        ['a failed creation', 404, 502, 'release_create_failed', 502, EXIT_FAILURE],
+    ])(
+        'release: %s fails as %s with its HTTP status',
+        async (_name, lookupStatus, createStatus, code, status, exitCode) => {
+            const result = await runHog(['et', 'release', '--release-name', 'app', '--release-version', '1.0.0'], {
+                env: { ...TEST_CREDENTIALS, CLAUDECODE: '1' },
+                cwd: project({}),
+                useDisk: true,
+                telemetryToken: 'phc_test',
+                respond: (url) => {
+                    if (url === TELEMETRY) {
+                        return { status: 200, body: {} }
+                    }
+                    if (url.includes('/error_tracking/releases/hash/')) {
+                        return { status: lookupStatus, body: { detail: 'Refused.' } }
+                    }
+                    return { status: createStatus, body: { detail: 'Refused.' } }
+                },
+            })
+
+            expect(result.exitCode).toBe(exitCode)
+            expect(result.error()).toMatchObject({ code, http_status: status })
+            if (code === 'access_denied') {
+                expect(result.error()).toMatchObject({ hint: expect.stringContaining('error_tracking:write') })
+            }
+            expect(exception(result)).toMatchObject({
+                $exception_fingerprint: `hog:error-tracking release:${code}:${status}`,
+                error_code: code,
+                http_status: status,
+            })
+        }
+    )
 
     function dsymWithBadChecksum(): Buffer {
         const archive = writeZip({ dwarf: 'not really dwarf, but bytes all the same' })
