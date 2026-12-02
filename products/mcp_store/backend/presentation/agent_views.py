@@ -33,15 +33,20 @@ from rest_framework.response import Response
 from rest_framework.throttling import SimpleRateThrottle
 from rest_framework.views import APIView
 
+from posthog.models import User
 from posthog.models.activity_logging.utils import ActivityCredentialMixin
 from posthog.rate_limit import MCPProxyBurstThrottle, MCPProxySustainedThrottle
+
+from products.access_control.backend.facade.user_access_control import UserAccessControl
 
 from ..agents import GatewayAgentPrincipal, resolve_gateway_agent_token
 from ..gateway import (
     AGENT_GRANT_CREDENTIAL_OWNER_PARAM,
     agent_grant_owner_label,
     agent_grant_proxy_path,
+    gateway_server_url_for_viewer,
     installation_for_agent_access,
+    is_project_admin,
     reachable_agent_grants,
 )
 from ..models import MCPServerInstallationTool, MCPServiceAccount, MCPServiceAccountServerAccess
@@ -129,6 +134,16 @@ class MCPGatewayAgentViewSet(viewsets.ViewSet):
             .order_by("gateway_server__name", "created_at")
         )
 
+    @staticmethod
+    def _credential_owner_is_project_admin(principal: GatewayAgentPrincipal) -> bool:
+        if principal.credential_owner_id is None:
+            return False
+        owner = User.objects.filter(id=principal.credential_owner_id).first()
+        if owner is None:
+            return False
+        team = principal.account.team
+        return is_project_admin(UserAccessControl(owner, team=team), team)
+
     def _touch(self, account: MCPServiceAccount) -> None:
         now = timezone.now()
         if account.last_active_at is None or now - account.last_active_at > timedelta(hours=1):
@@ -165,6 +180,8 @@ class MCPGatewayAgentViewSet(viewsets.ViewSet):
             tools_by_installation[tool.installation_id].append(tool)
 
         grants_per_server = Counter(access.gateway_server_id for access, _installation in catalog_entries)
+        # The run acts for its credential owner, so the URL is shown as that member would see it.
+        credential_owner_is_admin = self._credential_owner_is_project_admin(principal)
         results = []
         for access, installation in catalog_entries:
             server = access.gateway_server
@@ -202,7 +219,12 @@ class MCPGatewayAgentViewSet(viewsets.ViewSet):
                 {
                     "id": str(server.id),
                     "name": name,
-                    "url": server.url,
+                    "url": gateway_server_url_for_viewer(
+                        server,
+                        viewer_id=principal.credential_owner_id,
+                        viewer_is_admin=credential_owner_is_admin,
+                        grant_owner_id=access.user_id,
+                    ),
                     "description": server.description,
                     "credential_owner_id": access.user_id,
                     "proxy_path": agent_grant_proxy_path(access),

@@ -495,7 +495,17 @@ export const mcpServerInstallationsInstallCustomCreateBodyReturnPathDefault = ``
 
 export const McpServerInstallationsInstallCustomCreateBody = /* @__PURE__ */ zod.object({
     name: zod.string().max(mcpServerInstallationsInstallCustomCreateBodyNameMax),
-    url: zod.url().max(mcpServerInstallationsInstallCustomCreateBodyUrlMax),
+    url: zod
+        .url()
+        .max(mcpServerInstallationsInstallCustomCreateBodyUrlMax)
+        .optional()
+        .describe('URL of the MCP server to add or connect to. Send either url or gateway_server_id.'),
+    gateway_server_id: zod
+        .uuid()
+        .optional()
+        .describe(
+            "ID of a server already registered in this project's gateway, to connect to it without its URL. Send either url or gateway_server_id."
+        ),
     auth_type: zod.enum(['api_key', 'oauth']).describe('\* `api_key` - api_key\n\* `oauth` - oauth'),
     api_key: zod.string().default(mcpServerInstallationsInstallCustomCreateBodyApiKeyDefault),
     description: zod.string().default(mcpServerInstallationsInstallCustomCreateBodyDescriptionDefault),

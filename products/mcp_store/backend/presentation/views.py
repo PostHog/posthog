@@ -52,7 +52,12 @@ from products.cdp.backend.presentation.icons import CDPIconsService
 
 from ..agents import credential_owner_eligible, eligible_credential_owners, sync_built_in_agents
 from ..facade.api import check_mcp_url_policy, resolve_member_tool_states
-from ..gateway import link_installation_to_gateway, members_can_manage_agent_access, server_disabled_reason
+from ..gateway import (
+    is_project_admin,
+    link_installation_to_gateway,
+    members_can_manage_agent_access,
+    server_disabled_reason,
+)
 from ..models import (
     AGENT_GRANT_SCOPE_CHOICES,
     APPROVAL_STATES,
@@ -406,7 +411,19 @@ class MCPInstallationScope(models.TextChoices):
 
 class InstallCustomSerializer(serializers.Serializer):
     name = serializers.CharField(max_length=200)
-    url = serializers.URLField(max_length=2048)
+    url = serializers.URLField(
+        max_length=2048,
+        required=False,
+        help_text="URL of the MCP server to add or connect to. Send either url or gateway_server_id.",
+    )
+    gateway_server_id = serializers.UUIDField(
+        required=False,
+        write_only=True,
+        help_text=(
+            "ID of a server already registered in this project's gateway, to connect to it without its URL. "
+            "Send either url or gateway_server_id."
+        ),
+    )
     auth_type = serializers.ChoiceField(choices=["api_key", "oauth"])
     api_key = serializers.CharField(required=False, allow_blank=True, default="")
     description = serializers.CharField(required=False, allow_blank=True, default="")
@@ -460,6 +477,21 @@ class InstallCustomSerializer(serializers.Serializer):
         if value and not _is_valid_posthog_code_callback_url(value):
             raise serializers.ValidationError("Invalid callback URL")
         return value
+
+    def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
+        gateway_server_id = attrs.pop("gateway_server_id", None)
+        if ("url" in attrs) == (gateway_server_id is not None):
+            raise serializers.ValidationError("Send either url or gateway_server_id.")
+        if gateway_server_id is not None:
+            team = self.context["team"]
+            server = MCPGatewayServer.objects.for_team(team.id).filter(id=gateway_server_id).only("url").first()
+            if server is None:
+                raise serializers.ValidationError({"gateway_server_id": "No server with this ID in this project."})
+            try:
+                attrs["url"] = self.validate_url(server.url)
+            except serializers.ValidationError as error:
+                raise serializers.ValidationError({"gateway_server_id": error.detail})
+        return attrs
 
 
 class InstallTemplateSerializer(serializers.Serializer):
@@ -849,17 +881,7 @@ class MCPServerInstallationViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet
             installation.save(update_fields=[*update_fields, "updated_at"])
 
     def _is_project_admin(self) -> bool:
-        """True for organization admins/owners, or users explicitly granted
-        admin on this project via access controls.
-
-        Deliberately NOT `effective_membership_level`: on a project with no
-        access controls configured, that defaults to admin for every org
-        member (open-project semantics), which would let any member share,
-        unshare, or delete team-wide MCP credentials. `explicit=True` skips
-        that default, so regular members fail closed."""
-        if self.user_access_control.is_organization_admin:
-            return True
-        return bool(self.user_access_control.check_access_level_for_object(self.team, "admin", explicit=True))
+        return is_project_admin(self.user_access_control, self.team)
 
     def _require_admin_for_shared_scope(self, scope: str) -> None:
         """Creating a team-wide shared MCP server is admin-only.

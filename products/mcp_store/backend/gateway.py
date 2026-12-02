@@ -8,12 +8,15 @@ set_template_enabled action). Servers with no row follow the team's
 `default_servers_enabled` posture."""
 
 import uuid
+from urllib.parse import urlsplit
 
 from django.db.models import Exists, OuterRef, Q
 
 import structlog
 
-from posthog.models import User
+from posthog.models import Team, User
+
+from products.access_control.backend.facade.user_access_control import UserAccessControl
 
 from .agents import eligible_credential_owners
 from .models import (
@@ -32,6 +35,38 @@ _GATEWAY_SERVER_NAME_MAX_LENGTH = 200
 # can team-share the same server with the same agent, so the gateway server id
 # alone does not identify one grant.
 AGENT_GRANT_CREDENTIAL_OWNER_PARAM = "credential_owner"
+
+
+def is_project_admin(user_access_control: UserAccessControl, team: Team) -> bool:
+    """True for organization admins/owners, or users explicitly granted
+    admin on this project via access controls.
+
+    Deliberately NOT `effective_membership_level`: on a project with no
+    access controls configured, that defaults to admin for every org
+    member (open-project semantics), which would let any member share,
+    unshare, or delete team-wide MCP credentials. `explicit=True` skips
+    that default, so regular members fail closed."""
+    if user_access_control.is_organization_admin:
+        return True
+    return bool(user_access_control.check_access_level_for_object(team, "admin", explicit=True))
+
+
+def gateway_server_url_for_viewer(
+    server: MCPGatewayServer, *, viewer_id: int | None, viewer_is_admin: bool, grant_owner_id: int | None = None
+) -> str:
+    """The server URL as one viewer may see it.
+
+    A custom server URL can carry a credential in its userinfo, path or query,
+    so only project admins, the member who registered the server, and the
+    member whose agent grant is shown get the full URL. Everyone else gets the
+    origin, which is enough to derive a brand icon."""
+    if viewer_is_admin or (viewer_id is not None and viewer_id in (server.created_by_id, grant_owner_id)):
+        return server.url
+    parts = urlsplit(server.url)
+    host = parts.hostname or ""
+    if ":" in host:
+        host = f"[{host}]"
+    return f"{parts.scheme}://{host}"
 
 
 def members_can_manage_agent_access(team_id: int) -> bool:
