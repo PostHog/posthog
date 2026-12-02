@@ -116,7 +116,7 @@ class MultipleInCohortResolver(TraversingVisitor):
         cohorts: list[tuple[int, StaticOrDynamic, int]],
         select: ast.SelectQuery,
         compare_operations: list[ast.CompareOperation],
-    ):
+    ) -> None:
         must_add_join = True
         last_join = select.select_from
 
@@ -302,7 +302,7 @@ class InCohortResolver(TraversingVisitor):
         select: ast.SelectQuery,
         compare: ast.CompareOperation,
         negative: bool,
-    ):
+    ) -> None:
         from posthog.hogql.transforms.flag_calls_union import require_union_readable
         from posthog.hogql.transforms.lazy_tables import resolve_lazy_tables
 

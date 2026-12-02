@@ -13,6 +13,7 @@ from datetime import datetime
 from typing import Any, Literal
 
 from django.db import connection, router
+from django.db.models import QuerySet
 
 from posthog.dataclasses import frozen
 from posthog.models.person.util import get_persons_by_distinct_ids
@@ -49,12 +50,12 @@ def cohort_ids_created_by(*, project_id: int, user_id: int, cohort_ids: Collecti
 @frozen
 class CohortQueryRef:
     id: int
-    name: str
+    name: str | None
     is_static: bool
     version: int | None
 
 
-def _cohort_query_refs(cohorts: Any) -> list[CohortQueryRef]:
+def _cohort_query_refs(cohorts: QuerySet[Cohort]) -> list[CohortQueryRef]:
     return [
         CohortQueryRef(id=id, name=name, is_static=is_static, version=version)
         for id, name, is_static, version in cohorts.values_list("id", "name", "is_static", "version")
