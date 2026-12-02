@@ -1,6 +1,6 @@
 ---
 name: debugging-local-task-agent-runs
-description: 'Set up and debug local PostHog task runs: the Temporal `process-task` workflow that runs the agent (and, for the wizard cloud-run path, the setup wizard first) inside a Modal sandbox (`SANDBOX_PROVIDER=MODAL_DOCKER`). Use when setting up local task sandboxes, when a local run looks stuck, failed, or silent, or when you need the wizard or agent logs, live from the sandbox or from object storage after teardown. Trigger terms: task-sandbox, run_wizard, agent-server, process-task, SANDBOX_PROVIDER, MODAL_DOCKER, AI_GATEWAY, cloud_run, posthog-wizard.log, tasks:setup, tasks:funnel, tasks:doctor.'
+description: 'Set up and debug local PostHog task runs: the Temporal `process-task` workflow that runs the agent (and, for the wizard cloud-run path, the setup wizard first) inside a Modal sandbox (`SANDBOX_PROVIDER=MODAL_DOCKER`). Use when setting up local task sandboxes, when a local run looks stuck, failed, or silent, or when you need the wizard or agent logs, live from the sandbox or from object storage after teardown. Trigger terms: task-sandbox, run_wizard, agent-server, process-task, SANDBOX_PROVIDER, MODAL_DOCKER, AI_GATEWAY, cloud_run, posthog-wizard.log, tasks:setup, tasks:funnel, tasks:doctor, tasks:run, tasks:logs.'
 ---
 
 # Debugging local task/agent runs
@@ -14,30 +14,32 @@ The hard part of debugging is that **the Temporal UI doesn't show this output** 
 
 The full setup guide is [docs/internal/sandboxes-setup-guide.md](../../../docs/internal/sandboxes-setup-guide.md). This flow is for PostHog staff only.
 
-## Step 0 — check the setup
+## Step 0 — check the setup, then run a smoke test
 
 Run these in order:
 
 ```bash
-hogli tasks:doctor             # provider, Modal token, dev token and budget, Funnel, .env/.env.local shadowing
-hogli tasks:setup --dry-run    # the plan; writes nothing
-hogli tasks:setup --yes        # apply it (add --force only to overwrite a value the user set)
+hogli tasks:doctor --json         # read-only; every failed check names its fix
+hogli tasks:setup --dry-run       # the plan; writes nothing
+hogli tasks:setup --yes           # apply it (add --force only where the plan says `needs --force`)
+hogli tasks:run --smoke --wait    # passes only on `PONG <project name>` (sandbox, AI gateway, MCP)
+hogli tasks:logs <run-id>         # on failure: prompts, replies, tool calls and errors
 ```
 
-On a devbox, pass `--funnel-host <laptop>.<tailnet>.ts.net` to both `tasks:setup` calls so the URLs point at the laptop that runs the Funnel.
+When the stack runs on a devbox, run them from the laptop with `--devbox <name>` on `tasks:doctor`, `tasks:run` and `tasks:logs`, and use `hogli tasks:funnel up --devbox <name>` in place of `tasks:setup`: it runs `tasks:setup` on the box with the laptop's gateway token.
+After `tasks:setup` writes anything, re-activate flox and run `hogli stop && hogli up -d` (on the box for a devbox) — env is read at process start, not hot-reloaded.
 
-Stop and ask the user when a remaining step needs a human:
+Stop and ask the user only for the steps that need a human:
 
-- **The Modal token.** `tasks:setup` reads the shared "Modal Development Token" from the General vault of PostHog's 1Password with `op`. If `op` isn't installed or signed in, the user has to fix that. Never create a personal Modal token (`modal token new`).
+- **The Modal token.** `tasks:setup` reads the shared "Modal Development Token" from the General vault of PostHog's 1Password with `op`. If `op` isn't installed or is locked, the user has to install it or unlock 1Password. Never create a personal Modal token (`modal token new`).
 - **The gateway token.** Approving `hogli gateway:token` happens in the user's browser.
-
-Then make sure the Funnel is up (`hogli tasks:funnel up`, on the laptop when the stack runs on a devbox). After any env change, re-activate flox and run `hogli stop && hogli up -d` — env is read at process start, not hot-reloaded.
+- **The Funnel.** `hogli tasks:funnel up` runs on the user's laptop, which needs Tailscale connected.
 
 For wizard cloud runs, **the wizard OAuth app must exist** — `bin/ensure-local-setup` provisions it and sets `WIZARD_CLOUD_RUN_OAUTH_CLIENT_ID`; without it the `cloud_run` endpoint returns 404 "not available". Clone and PR need the [GitHub App](../../../docs/internal/sandboxes-setup-guide.md#github-app).
 
 ## Step 1 — find the task and run UUIDs
 
-The workflow id encodes both: `task-processing-<task_id>-<run_id>`.
+`hogli tasks:run` prints both. For a run started elsewhere, the workflow id encodes both: `task-processing-<task_id>-<run_id>`.
 
 From the Temporal CLI (lists running/recent `process-task` workflows):
 
@@ -52,7 +54,7 @@ From the **Temporal UI** — http://localhost:8081, open the `process-task` work
 
 ## Step 2 — tail live logs inside the sandbox (while it's running)
 
-The wizard and agent write line-by-line to files in the sandbox **as they run**, so this is the only way to watch progress live (the activity buffers stdout and only flushes to the durable log when it finishes).
+`hogli tasks:logs <run-id> --follow` covers most live progress. For the raw files, the wizard and agent write line-by-line to files in the sandbox **as they run** (the `run_wizard` activity buffers stdout and only flushes to the durable log when it finishes).
 
 Local sandboxes live in the `posthog-sandbox-modal-docker-*` Modal apps and carry `task_id` and `task_run_id` tags:
 
@@ -75,28 +77,9 @@ Self-driving origins (scouts, ReviewHog, Signals) land in the `-self-driving` ap
 
 These files vanish when the sandbox is torn down (on run completion/failure), so grab them while the sandbox is up.
 
-## Step 3 — read the durable per-run console log (after teardown)
+## Step 3 — read the durable per-run log (after teardown)
 
-Everything the wizard and agent emit is persisted to the run's console log in object storage at `tasks/logs/team_<id>/task_<id>/run_<run_id>.jsonl`. This survives teardown. Read it with the run UUID (last UUID of the workflow id; or `TaskRun.objects.filter(task_id=...).latest("created_at")`):
-
-```bash
-RUN_ID=<run-uuid>
-flox activate -- bash -c "python manage.py shell <<'PY'
-import json
-from products.tasks.backend.models import TaskRun
-from posthog.storage import object_storage
-tr = TaskRun.objects.get(id='$RUN_ID')
-print('status:', tr.status)
-for line in (object_storage.read(tr.log_url, missing_ok=True) or '').splitlines():
-    n = json.loads(line).get('notification', {}); m = n.get('method'); p = n.get('params', {})
-    if m == '_posthog/console':
-        print(f\"[{p.get('level')}] {p.get('message','')[:300]}\")
-    elif m == 'session/update':                      # the agent stage (ACP stream)
-        u = p.get('update', {}); t = u.get('sessionUpdate')
-        if t == 'tool_call': print('  tool→', u.get('title') or u.get('kind'))
-        elif t == 'tool_call_update' and u.get('status'): print('  tool✓', u.get('status'))
-PY"
-```
+Everything the wizard and agent emit is persisted to the run's log in object storage at `tasks/logs/team_<id>/task_<id>/run_<run_id>.jsonl`, which survives teardown. `hogli tasks:logs <run-id>` prints it as a conversation, with tool calls condensed and errors highlighted; `--follow` tails a live run.
 
 Notes on what you'll (not) see here:
 
@@ -105,11 +88,11 @@ Notes on what you'll (not) see here:
 
 ## Common failure signatures
 
+Run `hogli tasks:doctor` first: the guide's [troubleshooting table](../../../docs/internal/sandboxes-setup-guide.md#troubleshooting-local-modal-runs) maps each setup failure to its check and fix. Failures it doesn't cover:
+
 - **`Could not determine cloud region from access token`** — the wizard hit cloud auth instead of your local instance. Local needs the wizard pointed at the local base URL; see `run_wizard._build_wizard_command` (`--base-url`, DEBUG-gated).
-- **Agent boots but never reaches PostHog or MCP**: the Funnel is down or `SANDBOX_API_URL` / `SANDBOX_MCP_URL` are stale. `hogli tasks:doctor` checks the Funnel; `hogli tasks:funnel up` restarts it.
-- **Auth/4xx from the gateway, or `gateway_token_unavailable`**: the dev mode token expired, ran out of budget, or is unset, or `SANDBOX_AI_GATEWAY_PRODUCTS` doesn't list the run's product. `hogli tasks:doctor` shows which. Run `hogli tasks:setup --refresh-token` (the user approves it in the browser), then re-activate flox and run `hogli stop && hogli up -d`.
+- **`gateway_token_unavailable`**: no token reached the sandbox, usually because `SANDBOX_AI_GATEWAY_PRODUCTS` doesn't list the run's `ai_product`. `tasks:setup` only adds `posthog_code`, so add other products by hand, then re-activate flox and run `hogli stop && hogli up -d`.
 - **`... sandbox is for local development only`** at import: `DEBUG` is off, usually because the process runs outside `flox activate`.
-- **The run uses an old image after a Dockerfile change**: the build context is cached per worker process. Restart the Temporal worker. The first run after an image change builds on Modal and takes minutes.
 - **Workflow "running" but nothing happening** — it's in the wait loop (CI follow-up / inactivity). The workflow's Temporal **Current Details** field names what it's waiting on.
 
 ## Docker provider (backup)
