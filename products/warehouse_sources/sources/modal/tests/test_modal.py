@@ -967,7 +967,7 @@ def test_app_logs_fetch_hourly_windows_through_the_sdk(
         )
     )
 
-    def count_logs(request: api_pb2.AppCountLogsRequest) -> api_pb2.AppCountLogsResponse:
+    def count_logs(request: api_pb2.AppCountLogsRequest, **_: object) -> api_pb2.AppCountLogsResponse:
         if request.app_id == "ap-deleted":
             raise NotFoundError("App not found")
         # Only the 11:00 window has logs.
@@ -1008,9 +1008,11 @@ def test_app_logs_fetch_hourly_windows_through_the_sdk(
 
     counted = [(call.args[0].app_id, *request_window(call.args[0])) for call in stub.AppCountLogs.call_args_list]
     hours = [datetime(2026, 3, 15, hour, tzinfo=UTC) for hour in (10, 11, 12)]
+    # Empty windows stop at the first count; the 11:00 window is counted again by the SDK fetch.
     assert counted == [
         ("ap-live", hours[0], hours[1]),
         ("ap-deleted", hours[0], hours[1]),
+        ("ap-live", hours[1], hours[2]),
         ("ap-live", hours[1], hours[2]),
         ("ap-live", hours[2], NOW),
     ]
@@ -1054,21 +1056,29 @@ def test_app_logs_fetch_hourly_windows_through_the_sdk(
     assert len({row["id"] for row in rows}) == 3
 
 
+FIVE_MINUTE_FETCHES = [datetime(2026, 3, 15, 11, minute, tzinfo=UTC) for minute in range(0, 60, 5)]
+
+
 @pytest.mark.parametrize(
-    ("dense_bucket_secs", "expected_fetches"),
+    ("coarse_bucket_lines", "dense_bucket_secs", "expected_counts", "expected_fetches"),
     [
         # The SDK refines an hour down to 12-second buckets and a 5-minute window down to 2-second buckets.
-        (12, [datetime(2026, 3, 15, 11, minute, tzinfo=UTC) for minute in range(0, 60, 5)]),
-        (2, None),
+        # 30,000 lines fit the budget, but the SDK refuses the hour, so the source splits it.
+        (30_000, 12, 29, FIVE_MINUTE_FETCHES),
+        # 60,000 lines exceed the budget, so the source splits the hour before the SDK reads it.
+        (60_000, 12, 25, FIVE_MINUTE_FETCHES),
+        (30_000, 2, None, None),
     ],
 )
-def test_app_logs_split_windows_the_sdk_refuses_as_too_dense(
+def test_app_logs_split_windows_that_are_too_busy(
     config: ModalSourceConfig,
     inputs: SourceInputs,
     manager: MagicMock,
     real_client: modal.Client,
     stub: MagicMock,
+    coarse_bucket_lines: int,
     dense_bucket_secs: int,
+    expected_counts: int | None,
     expected_fetches: list[datetime] | None,
 ) -> None:
     inputs.schema_name = "app_logs"
@@ -1078,8 +1088,8 @@ def test_app_logs_split_windows_the_sdk_refuses_as_too_dense(
     )
     stub.AppList = single_app_list(app_item("ap-one"))
     stub.AppCountLogs = AsyncMock(
-        side_effect=lambda request: count_response(
-            request_window(request)[0], 30_000 if request.bucket_secs >= dense_bucket_secs else 10
+        side_effect=lambda request, **_: count_response(
+            request_window(request)[0], coarse_bucket_lines if request.bucket_secs >= dense_bucket_secs else 10
         )
     )
     stub.AppFetchLogs = AsyncMock(
@@ -1095,12 +1105,47 @@ def test_app_logs_split_windows_the_sdk_refuses_as_too_dense(
 
     rows = [row for batch in source_items(modal_source(config, inputs, manager)) for row in batch]
 
-    counted = [request_window(call.args[0]) for call in stub.AppCountLogs.call_args_list]
-    assert counted[0] == (datetime(2026, 3, 15, 11, tzinfo=UTC), datetime(2026, 3, 15, 12, tzinfo=UTC))
+    assert stub.AppCountLogs.call_count == expected_counts
     fetched = [request_window(call.args[0])[0] for call in stub.AppFetchLogs.call_args_list]
     assert fetched == expected_fetches
     assert len(rows) == len(expected_fetches)
     assert [call.args[0] for call in manager.save_state.call_args_list] == [manager.load_state.return_value]
+
+
+@pytest.mark.parametrize(
+    ("saved_start", "expected_start"),
+    [
+        ("2026-03-14T00:00:00+00:00", datetime(2026, 3, 14, tzinfo=UTC)),
+        # The saved window aged past the 30-day limit between attempts.
+        ("2026-02-12T00:00:00+00:00", datetime(2026, 2, 14, tzinfo=UTC)),
+    ],
+)
+def test_function_stats_resume_from_saved_window_inside_history_limit(
+    config: ModalSourceConfig,
+    inputs: SourceInputs,
+    manager: MagicMock,
+    real_client: modal.Client,
+    stub: MagicMock,
+    saved_start: str,
+    expected_start: datetime,
+) -> None:
+    inputs.schema_name = "function_stats"
+    saved_end = datetime(2026, 3, 15, tzinfo=UTC)
+    manager.can_resume.return_value = True
+    manager.load_state.return_value = ModalResumeConfig(next_window_start=saved_start, end=saved_end.isoformat())
+    app = app_item("ap-one")
+    app.created_at = (NOW - timedelta(days=90)).timestamp()
+    stub.AppList = single_app_list(app)
+    stub.AppGetInfo = AsyncMock(
+        return_value=api_pb2.AppGetInfoResponse(info=api_pb2.AppHandleMetadata(functions={"embed": "fu-one"}))
+    )
+    stub.FunctionGetTimeRangeStats = AsyncMock(return_value=function_stats_response(success=1))
+
+    list(source_items(modal_source(config, inputs, manager)))
+
+    windows = [request_window(call.args[0]) for call in stub.FunctionGetTimeRangeStats.call_args_list]
+    assert windows[0][0] == expected_start
+    assert windows[-1][1] == saved_end
 
 
 @pytest.mark.parametrize(

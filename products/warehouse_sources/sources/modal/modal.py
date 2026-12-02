@@ -11,7 +11,7 @@ from google.protobuf.descriptor import EnumDescriptor
 from google.protobuf.empty_pb2 import Empty
 from google.protobuf.timestamp_pb2 import Timestamp
 from grpclib import GRPCError, Status
-from modal._logs import fetch_logs
+from modal._logs import _pick_bucket_secs, fetch_logs
 from modal._utils.async_utils import synchronizer
 from modal._utils.grpc_utils import Retry
 from modal.client import _Client
@@ -26,6 +26,7 @@ from products.warehouse_sources.sources.modal.settings import (
     APP_LOGS_DEFAULT_LOOKBACK,
     APP_LOGS_MIN_WINDOW,
     APP_LOGS_WINDOW,
+    APP_LOGS_WINDOW_LINE_BUDGET,
     APPS,
     BILLING_REPORT_PARTITION_KEY,
     BILLING_REPORT_PRIMARY_KEYS,
@@ -146,6 +147,14 @@ async def _get_function_stats(
     return await client.stub.FunctionGetTimeRangeStats(request, retry=BOUNDED_RETRY)
 
 
+async def _count_app_logs(client: _Client, app_id: str, since: datetime, until: datetime) -> int:
+    request = api_pb2.AppCountLogsRequest(
+        app_id=app_id, since=_timestamp(since), until=_timestamp(until), bucket_secs=_pick_bucket_secs(since, until)
+    )
+    response = await client.stub.AppCountLogs(request, retry=BOUNDED_RETRY)
+    return sum(bucket.stdout_logs + bucket.stderr_logs + bucket.system_logs for bucket in response.buckets)
+
+
 async def _fetch_app_logs(
     client: _Client, app_id: str, since: datetime, until: datetime
 ) -> list[api_pb2.TaskLogsBatch]:
@@ -162,6 +171,7 @@ _get_deployment_history_blocking = synchronizer.create_blocking(_get_deployment_
 _list_workspace_members_blocking = synchronizer.create_blocking(_list_workspace_members)
 _list_app_functions_blocking = synchronizer.create_blocking(_list_app_functions)
 _get_function_stats_blocking = synchronizer.create_blocking(_get_function_stats)
+_count_app_logs_blocking = synchronizer.create_blocking(_count_app_logs)
 _fetch_app_logs_blocking = synchronizer.create_blocking(_fetch_app_logs)
 
 
@@ -191,6 +201,10 @@ def get_function_stats(
     client: modal.Client, function_id: str, since: datetime, until: datetime
 ) -> api_pb2.FunctionGetTimeRangeStatsResponse:
     return _get_function_stats_blocking(client, function_id, since, until)
+
+
+def count_app_logs(client: modal.Client, app_id: str, since: datetime, until: datetime) -> int:
+    return _count_app_logs_blocking(client, app_id, since, until)
 
 
 def fetch_app_logs(client: modal.Client, app_id: str, since: datetime, until: datetime) -> list[api_pb2.TaskLogsBatch]:
@@ -673,17 +687,19 @@ def sweep_range(
     default_lookback: timedelta,
     window: timedelta,
 ) -> TimeWindow:
-    resume = resumable_source_manager.load_state() if resumable_source_manager.can_resume() else None
-    if resume:
-        return TimeWindow(start=as_utc(resume.next_window_start), end=as_utc(resume.end))
     now = datetime.now(UTC)
     oldest = now - MAX_HISTORY
-    watermark = inputs.db_incremental_field_last_value if inputs.should_use_incremental_field else None
-    start = floor_to(max(as_utc(watermark) if watermark is not None else now - default_lookback, oldest), window)
+    resume = resumable_source_manager.load_state() if resumable_source_manager.can_resume() else None
+    if resume:
+        start, end = as_utc(resume.next_window_start), as_utc(resume.end)
+    else:
+        watermark = inputs.db_incremental_field_last_value if inputs.should_use_incremental_field else None
+        start, end = as_utc(watermark) if watermark is not None else now - default_lookback, now
+    start = floor_to(max(start, oldest), window)
     # Aligning can move the start before the history limit, which Modal rejects.
     if start < oldest:
         start += window
-    return TimeWindow(start=start, end=now)
+    return TimeWindow(start=start, end=end)
 
 
 def time_windows(start: datetime, end: datetime, size: timedelta) -> Iterator[TimeWindow]:
@@ -865,15 +881,27 @@ def log_rows(batch: api_pb2.TaskLogsBatch, target: AppTarget) -> list[dict[str, 
     return rows
 
 
+def split_window(window: TimeWindow) -> Iterator[TimeWindow]:
+    return time_windows(window.start, window.end, max((window.end - window.start) / 12, APP_LOGS_MIN_WINDOW))
+
+
 def window_log_batches(client: modal.Client, app_id: str, window: TimeWindow) -> Iterator[list[api_pb2.TaskLogsBatch]]:
+    can_split = window.end - window.start > APP_LOGS_MIN_WINDOW
+    lines = count_app_logs(client, app_id, window.start, window.end)
+    if not lines:
+        return
+    # The SDK holds a whole window in memory, so a busy window is read in shorter parts.
+    if lines > APP_LOGS_WINDOW_LINE_BUDGET and can_split:
+        for part in split_window(window):
+            yield from window_log_batches(client, app_id, part)
+        return
     try:
         batches = fetch_app_logs(client, app_id, window.start, window.end)
     except LogsFetchError:
-        # The SDK refuses a window that stays too dense after it splits it, so read shorter windows.
-        if window.end - window.start <= APP_LOGS_MIN_WINDOW:
+        # The SDK refuses a window that stays too dense after it splits it.
+        if not can_split:
             raise
-        size = max((window.end - window.start) / 12, APP_LOGS_MIN_WINDOW)
-        for part in time_windows(window.start, window.end, size):
+        for part in split_window(window):
             yield from window_log_batches(client, app_id, part)
         return
     yield batches
@@ -906,11 +934,11 @@ def app_logs_source(
                         continue
                     try:
                         for batches in window_log_batches(client, target.app.app_id, window):
-                            rows = [row for batch in batches for row in log_rows(batch, target)]
-                            if rows:
-                                yield rows
-                            else:
-                                resumable_source_manager.safe_point()
+                            for batch in batches:
+                                rows = log_rows(batch, target)
+                                if rows:
+                                    yield rows
+                        resumable_source_manager.safe_point()
                     except NotFoundError:
                         # The App can be deleted after the listing.
                         deleted.add(target.app.app_id)
