@@ -644,21 +644,31 @@ class TestCohortBytecodeScenarios(APIBaseTest):
         [
             ("uppercase NOT is a library function", "NOT (properties.x ILIKE '%a%')", None),
             ("function only the realtime evaluator has", "tryBase64Decode(properties.a) = 'x'", None),
-            ("function the VM lacks", "lengthUTF8(properties.a) > 3", "lengthUTF8"),
-            ("function only the Python library has", "sleep(1) = 'x'", "sleep"),
+            ("function the VM lacks", "lengthUTF8(properties.a) > 3", "Hog function `lengthUTF8` is not implemented"),
+            ("function only the Python library has", "sleep(1) = 'x'", "Hog function `sleep` is not implemented"),
+            (
+                "subquery",
+                "properties.$browser IN (SELECT 'Chrome')",
+                "Subqueries are not supported in realtime cohorts",
+            ),
+            (
+                "subquery in a union",
+                "event IN (SELECT 'a' UNION ALL SELECT 'b')",
+                "Subqueries are not supported in realtime cohorts",
+            ),
         ]
     )
-    def test_hogql_event_filter_function_call(self, _name: str, expression: str, refused_function: str | None):
-        cohort = self._create_and_fetch("HogQL function call", self._hogql_event_filter_cohort(expression))
+    def test_hogql_event_filter_compile_refusal(self, _name: str, expression: str, refusal: str | None):
+        cohort = self._create_and_fetch("HogQL event filter", self._hogql_event_filter_cohort(expression))
 
         leaf = cohort.filters["properties"]["values"][0]["values"][0]
-        if refused_function is None:
+        if refusal is None:
             self.assertEqual(cohort.cohort_type, "realtime")
             self.assertIsNone(leaf.get("bytecode_error"))
             self.assertNotIn("NOT", leaf["bytecode"])
         else:
             self.assertIsNone(cohort.cohort_type)
-            self.assertEqual(leaf["bytecode_error"], f"Hog function `{refused_function}` is not implemented")
+            self.assertEqual(leaf["bytecode_error"], refusal)
             self.assertIsNone(leaf.get("bytecode"))
             self.assertIsNone(leaf.get("conditionHash"))
 
