@@ -3536,7 +3536,7 @@ Note: Also present but below the cut: POST reports (detailed, summary, weekly, a
 
 ## Clockodo — gaps
 
-Today (12): `absences`, `customers`, `entries`, `lumpsum_services`, `projects`, `services`, `surcharges`, `target_hours`, `teams`, `user_reports`, `users`, `work_times`
+Today (17): `absences`, `customers`, `entries`, `holidays_carry`, `holidays_quota`, `lumpsum_services`, `nonbusiness_days`, `nonbusiness_groups`, `overtime_carry`, `projects`, `services`, `surcharges`, `target_hours`, `teams`, `user_reports`, `users`, `work_times`
 
 Diffed against: <https://www.clockodo.com/en/api/>
 
@@ -3544,10 +3544,10 @@ Diffed against: <https://www.clockodo.com/en/api/>
 - [x] `/v2/worktimes` — clock-in/clock-out attendance records, distinct from the project time entries we sync (high)
 - [x] `/v2/userreports` — per-user yearly report (target vs actual hours, overtime, holidays) - the vendor's headline utilization metric (high)
 - [x] `/v2/targethours` — target working hours per user, the denominator for any utilization or overtime calculation (high)
-- [ ] `/v2/entrygroups` — grouped/aggregated entry rollups by customer, project or service - the built-in report breakdown (medium)
-- [ ] `/v2/nonbusinessdays (+ /nonbusinessgroups)` — public holiday calendars and their groups, needed for working-day normalization (medium)
-- [ ] `/v2/holidaysquota and /v2/holidayscarry` — leave entitlement and carry-over balances per user and year (medium)
-- [ ] `/v2/overtimecarry` — overtime carried into each year, required for correct cumulative overtime totals (medium)
+- [ ] `/v2/entrygroups` — grouped/aggregated entry rollups by customer, project or service - the built-in report breakdown (medium). Skipped: a report query that needs a time range and a chosen `grouping`, and returns sums of the rows that the `entries` table already syncs.
+- [x] `/v2/nonbusinessdays (+ /nonbusinessgroups)` — public holiday calendars and their groups, needed for working-day normalization (medium)
+- [x] `/v2/holidaysquota and /v2/holidayscarry` — leave entitlement and carry-over balances per user and year (medium)
+- [x] `/v2/overtimecarry` — overtime carried into each year, required for correct cumulative overtime totals (medium)
 - [ ] `/v2/worktimes/changerequests` — attendance correction requests and their approval state (low)
 - [ ] `/v2/entriestexts` — lookup of reusable entry description texts referenced by entries (low)
 - [ ] `/v2/users/access/customers-projects and /users/access/services` — per-user access scoping, useful to explain gaps in who books to what (low)
