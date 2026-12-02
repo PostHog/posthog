@@ -64200,6 +64200,7 @@ export namespace Schemas {
      * * `task_model` - task_model
      * * `task_repository` - task_repository
      * * `task_mcp_installations` - task_mcp_installations
+     * * `task_sandbox_environment` - task_sandbox_environment
      * * `signals_scout` - signals_scout
      * * `posthog_survey` - posthog_survey
      * * `task_skills` - task_skills
@@ -64229,6 +64230,7 @@ export namespace Schemas {
       TaskModel: 'task_model',
       TaskRepository: 'task_repository',
       TaskMcpInstallations: 'task_mcp_installations',
+      TaskSandboxEnvironment: 'task_sandbox_environment',
       SignalsScout: 'signals_scout',
       PosthogSurvey: 'posthog_survey',
       TaskSkills: 'task_skills',
