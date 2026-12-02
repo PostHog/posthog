@@ -33,6 +33,19 @@ A Monitoring attempt saves the person who completed the implementation. When ver
 
 PR-driven dismissals emit `dismissal_cause=pr_closed_without_merge` when all linked implementation PRs are closed without a merge. This also covers reconciliation after attaching an already-closed PR. Dismissal queries should prefer `dismissal_cause` and fall back to `dismissal_reason`, which remains the caller's feedback. The cause identifies automatic reconciliation, not who closed the PR or why they closed it.
 
+The project's `auto_close_inactive_reports_after_days` setting holds a number of days, and 0 turns it off.
+With the setting on, an hourly sweep dismisses a Ready or Pending input report that had no activity for that many days.
+Activity is a new signal or research pass, a new or edited work-log entry other than a ranking rescore, a person's view or feedback, or a GitHub commit, review or state event on a linked PR.
+A plain conversation comment on the PR does not count, because no webhook records it.
+The sweep skips reports that a person wrote.
+The dismissal carries the reason `inactive` and emits `dismissal_cause=inactive`.
+It closes the open PRs that PostHog opened for the report on its own, with a comment that names the setting.
+A PR from work that a person claimed stays open, also when a task that the person started opened it.
+These closes use the batch GitHub lane and retry up to five times, and a retry does not comment twice.
+A step closed this way does not roll up into its plan, so the plan stays open.
+A person can restore the report, and a later matching signal starts a new report linked to it.
+A project that never chose has the setting on only when the project was created on or after 2026-12-01.
+
 Web and Desktop use the same report action and run-state rules from `@posthog/agent-contracts/signal-report-state`.
 A person can resolve Ready, Pending input, Failed, Closed, and Monitoring reports.
 Monitoring and Closed reports show a completed agent run.
