@@ -175,9 +175,9 @@ _TRINO_CONDITIONAL_WINDOW_FUNCTIONS = {
     "sumif": "sum",
     "stddevpopif": "stddev_pop",
 }
-_TRINO_NO_FRAME_WINDOW_FUNCTIONS = frozenset(
-    {"cume_dist", "dense_rank", "lag", "lead", "ntile", "percent_rank", "rank", "row_number"}
-)
+_TRINO_NO_FRAME_WINDOW_FUNCTIONS = frozenset({"lag", "lead"})
+_TRINO_RANKING_WINDOW_FUNCTIONS = frozenset({"cume_dist", "dense_rank", "ntile", "percent_rank", "rank", "row_number"})
+_TRINO_PEER_RANKING_WINDOW_FUNCTIONS = frozenset({"dense_rank", "rank"})
 _TRINO_EXTRACT_FIELDS = frozenset(
     {
         "day",
@@ -5368,6 +5368,9 @@ class TrinoPrinter(PostgresPrinter):
                 f"Window function '{node.name}' requires ORDER BY in Trino mode.",
                 node,
             )
+        framed_ranking = self._visit_framed_ranking_window(call, target, window_expr)
+        if framed_ranking is not None:
+            return framed_ranking
         if node.over_expr:
             over = f"({self.visit(node.over_expr)})"
         elif node.over_identifier:
@@ -5379,6 +5382,14 @@ class TrinoPrinter(PostgresPrinter):
             value = self._print_identifier("__hogql_group_array_value")
             return f"filter({windowed_call}, {value} -> {value} IS NOT NULL)"
         return windowed_call
+
+    def _visit_framed_ranking_window(self, call: str, target: str, window_expr: ast.WindowExpr | None) -> str | None:
+        if window_expr is None or not window_expr.frame_method or target not in _TRINO_RANKING_WINDOW_FUNCTIONS:
+            return None
+        if target in _TRINO_PEER_RANKING_WINDOW_FUNCTIONS and window_expr.frame_method == "ROWS":
+            call = "row_number()"
+        frameless = replace(window_expr, frame_method=None, frame_start=None, frame_end=None)
+        return f"{call} OVER ({self.visit(frameless)})"
 
     @staticmethod
     def _window_frame_boundary_offset(boundary: ast.WindowFrameExpr) -> float | int | None:
