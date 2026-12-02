@@ -52,22 +52,28 @@ class WorkflowWithUnusableSenders:
         return any(step.has_no_sender for step in self.steps)
 
 
-def email_step_sender_ids(action: dict[str, Any]) -> list[str | None]:
+def email_step_sender_ids(action: Any) -> list[str | None]:
     if not _is_email_step(action):
         return []
-    config = action.get("config") or {}
-    email_input = (config.get("inputs") or {}).get("email")
-    value = email_input.get("value") if isinstance(email_input, dict) else None
-    sender = value.get("from") if isinstance(value, dict) else None
-    if not isinstance(sender, dict):
-        return []
+    inputs = _mapping(_mapping(action.get("config")).get("inputs"))
+    sender = _mapping(_mapping(_mapping(inputs.get("email")).get("value")).get("from"))
     primary = _whole_number(sender.get("integrationId"))
     rotation = sender.get("integrationIds")
     if not isinstance(rotation, list) or not rotation:
         return [] if primary in (None, "") else [_loadable_sender_id(primary)]
-    # The send path picks from the rotation alone, but its queue schema still needs a numeric integrationId.
+    # The send path picks from the rotation alone, but its queue schema still needs integrationId to be a JSON number.
     rotated = [_loadable_sender_id(_whole_number(value)) for value in rotation if value not in (None, "")]
-    return rotated if isinstance(primary, int) else [*rotated, None]
+    return rotated if _is_json_number(primary) else [*rotated, None]
+
+
+def _mapping(value: Any) -> Mapping[str, Any]:
+    # Stored workflow JSON is not validated, so any level can hold a list or a string instead of an object.
+    return value if isinstance(value, Mapping) else {}
+
+
+def _is_json_number(value: Any) -> bool:
+    # Python counts True and False as integers, but they are JSON booleans.
+    return isinstance(value, int | float) and not isinstance(value, bool)
 
 
 def _whole_number(value: Any) -> Any:
@@ -77,7 +83,7 @@ def _whole_number(value: Any) -> Any:
 
 def _loadable_sender_id(value: Any) -> str | None:
     # The send path loads a sender only from a JSON number, so an id stored as text, such as "42", names none.
-    return str(value) if isinstance(value, int) else None
+    return str(value) if isinstance(value, int) and not isinstance(value, bool) else None
 
 
 def unusable_email_steps(actions: list[dict[str, Any]], *, team_id: int) -> list[UnusableEmailStep]:
@@ -92,7 +98,7 @@ def live_workflows_with_unusable_senders(team_id: int) -> list[WorkflowWithUnusa
     for flow in _live_email_workflows(team_id):
         if verification is None:
             verification = own_sender_verification(team_id)
-        if steps := _unusable_steps(flow["actions"] or [], verification):
+        if steps := _unusable_steps(flow["actions"], verification):
             workflows.append(
                 WorkflowWithUnusableSenders(
                     id=str(flow["id"]), name=flow["name"] or "", created_by_id=flow["created_by_id"], steps=tuple(steps)
@@ -163,9 +169,9 @@ def _notify_team(team_id: int) -> _TeamOutcome:
     return _TeamOutcome()
 
 
-def _unusable_steps(actions: list[dict[str, Any]], verification: Mapping[str, bool]) -> list[UnusableEmailStep]:
+def _unusable_steps(actions: Any, verification: Mapping[str, bool]) -> list[UnusableEmailStep]:
     steps = []
-    for action in actions:
+    for action in actions if isinstance(actions, list) else []:
         if not _is_email_step(action):
             continue
         sender_ids = email_step_sender_ids(action)
@@ -176,14 +182,19 @@ def _unusable_steps(actions: list[dict[str, Any]], verification: Mapping[str, bo
         )
         if senders or not sender_ids:
             steps.append(
-                UnusableEmailStep(id=str(action.get("id") or ""), name=action.get("name") or "Email", senders=senders)
+                UnusableEmailStep(
+                    id=str(action.get("id") or ""), name=str(action.get("name") or "Email"), senders=senders
+                )
             )
     return steps
 
 
-def _is_email_step(action: dict[str, Any]) -> bool:
-    config = action.get("config") or {}
-    return action.get("type") == "function_email" or config.get("template_id") == "template-email"
+def _is_email_step(action: Any) -> bool:
+    if not isinstance(action, Mapping):
+        return False
+    return (
+        action.get("type") == "function_email" or _mapping(action.get("config")).get("template_id") == "template-email"
+    )
 
 
 def _teams_with_live_email_workflows() -> Iterator[int]:

@@ -1,4 +1,5 @@
 import html
+import json
 import uuid
 import hashlib
 import datetime
@@ -1030,7 +1031,10 @@ def send_workflow_email_sender_unusable(
     """
     if not is_email_available(with_absolute_urls=True):
         return
-    team = Team.objects.get(id=team_id)
+    team = Team.objects.select_related("organization").get(id=team_id)
+    # The workflow detail route refuses every request to such an organization, so nobody can open the workflow.
+    if team.organization.is_pending_deletion or team.organization.is_active is False:
+        return
     recipients = {membership.user for membership in _get_project_admins_to_notify_of_email_sending_suspension(team)}
     creator = User.objects.filter(id=created_by_id, is_active=True).first() if created_by_id else None
     if creator:
@@ -1038,9 +1042,11 @@ def send_workflow_email_sender_unusable(
     viewers = _users_who_can_view_workflow(team, hog_flow_id, created_by_id, recipients)
     if not viewers:
         return
-    broken = sorted(str(sender_id) for sender_id in sender_ids)
-    broken.extend(sorted(f"no_sender:{step.get('id')}" for step in steps if step.get("no_sender")))
-    senders_digest = hashlib.sha256("|".join(broken).encode()).hexdigest()
+    broken = [
+        sorted(str(sender_id) for sender_id in sender_ids),
+        sorted(str(step.get("id")) for step in steps if step.get("no_sender")),
+    ]
+    senders_digest = hashlib.sha256(json.dumps(broken).encode()).hexdigest()
     workflow_label = _without_links(single_line(hog_flow_name or "an unnamed workflow"))
     team_label = _without_links(single_line(str(team)))
     message = EmailMessage(
