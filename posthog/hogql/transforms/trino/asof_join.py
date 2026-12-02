@@ -59,7 +59,7 @@ class TrinoAsOfJoinLowerer(CloningVisitor):
         bindings = TrinoAnyJoinLowerer()
         predicate = right.constraint.expr
         terms = predicate.exprs if isinstance(predicate, ast.And) else [predicate]
-        equality_terms: list[ast.Expr] = []
+        equality_terms: list[ast.CompareOperation] = []
         nearest: ast.Expr | None = None
         direction: Literal["ASC", "DESC"] = "DESC"
         for term in terms:
@@ -95,7 +95,7 @@ class TrinoAsOfJoinLowerer(CloningVisitor):
             raise TrinoLoweringError(
                 "TRINO_ASOF_CONSTRAINT_UNSUPPORTED", "ASOF needs equality keys and one inequality", right
             )
-        bindings._right_key_expressions(ast.And(exprs=equality_terms), right_alias, right_type)
+        bindings._right_key_expressions(ast.And(exprs=list(equality_terms)), right_alias, right_type)
         left_keys = [
             side
             for term in equality_terms
