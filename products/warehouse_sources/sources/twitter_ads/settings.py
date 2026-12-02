@@ -1,8 +1,19 @@
 API_VERSION = "12"
-ENTITY_TABLES = ("campaigns", "line_items", "promoted_tweets", "funding_instruments", "media_creatives", "lead_forms")
+ENTITY_TABLES = (
+    "campaigns",
+    "line_items",
+    "promoted_tweets",
+    "funding_instruments",
+    "media_creatives",
+    "lead_forms",
+    "accounts",
+    "promoted_accounts",
+    "targeting_criteria",
+)
 # Lead forms cap `count` at 200 and list newest first with no `sort_by`.
 PAGE_SIZES = {"lead_forms": 200}
-UNSORTABLE_TABLES = ("media_creatives", "lead_forms")
+UNSORTED_TABLES = ("media_creatives", "lead_forms", "targeting_criteria")
+TARGETING_CRITERIA_LINE_ITEM_LIMIT = 200
 STATS_TABLES = {"campaign_stats": "CAMPAIGN", "line_item_stats": "LINE_ITEM"}
 PLACEMENTS = ("ALL_ON_TWITTER", "SPOTLIGHT", "TREND")
 LOOKBACK_SECONDS = 3 * 24 * 60 * 60
@@ -52,6 +63,10 @@ ACCOUNT_ACCESS_DENIED = (
 )
 MISSING_INTEGRATION = "The connected X Ads integration is missing or disconnected. Reconnect your X account."
 MISSING_APP = "The PostHog X Ads app is not configured. Contact support."
+STATS_ENTITY_REJECTED = (
+    "X Ads rejected a stats request for a single entity and day. "
+    "Some stats could not be imported. Contact support before re-enabling the sync."
+)
 
 PRIMARY_KEYS = {
     **{table: ["id"] for table in ENTITY_TABLES},

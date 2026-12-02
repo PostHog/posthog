@@ -8,11 +8,13 @@ import { OAuthScopeList } from 'lib/components/ScopeAccessRow/OAuthScopeList'
 import { upgradeModalLogic } from 'lib/components/UpgradeModal/upgradeModalLogic'
 import { LemonBanner } from 'lib/lemon-ui/LemonBanner'
 import { LemonButton } from 'lib/lemon-ui/LemonButton'
+import { LemonCollapse } from 'lib/lemon-ui/LemonCollapse'
 import { LemonLabel } from 'lib/lemon-ui/LemonLabel/LemonLabel'
 import { LemonSelect } from 'lib/lemon-ui/LemonSelect'
 import { Link } from 'lib/lemon-ui/Link'
 import { ProfilePicture } from 'lib/lemon-ui/ProfilePicture'
 import { Spinner } from 'lib/lemon-ui/Spinner'
+import { getScopeDescription } from 'lib/scopes'
 import { AuthCardTitle } from 'scenes/authentication/shared/authScene/AuthCardTitle'
 import { InlineCreateForm } from 'scenes/authentication/shared/InlineCreateForm'
 import { organizationLogic } from 'scenes/organizationLogic'
@@ -25,6 +27,7 @@ import { SceneExport } from '../sceneTypes'
 import { OAuthAuthorizeEmaIssuer } from './OAuthAuthorizeEmaIssuer'
 import { OAuthAuthorizeLayout } from './OAuthAuthorizeLayout'
 import { oauthAuthorizeLogic } from './oauthAuthorizeLogic'
+import { OAuthAuthorizeReauthentication } from './OAuthAuthorizeReauthentication'
 
 export const OAuthAuthorizeError = ({
     title,
@@ -85,6 +88,7 @@ export const OAuthAuthorizeRedirecting = ({
 export const OAuthAuthorize = (): JSX.Element => {
     const {
         scopeGroups,
+        alreadyGrantedScopes,
         isStepUp,
         oauthApplication,
         oauthApplicationLoading,
@@ -107,6 +111,7 @@ export const OAuthAuthorize = (): JSX.Element => {
         newOrganizationLoading,
         selectedOrganization,
         emaIssuerConsent,
+        reauthenticationRequired,
         user,
     } = useValues(oauthAuthorizeLogic)
     const {
@@ -197,6 +202,14 @@ export const OAuthAuthorize = (): JSX.Element => {
         )
     }
 
+    if (reauthenticationRequired) {
+        return (
+            <OAuthAuthorizeLayout>
+                <OAuthAuthorizeReauthentication />
+            </OAuthAuthorizeLayout>
+        )
+    }
+
     if (authorizationComplete) {
         return (
             <OAuthAuthorizeLayout>
@@ -260,14 +273,20 @@ export const OAuthAuthorize = (): JSX.Element => {
                 <AuthCardTitle
                     title={
                         <>
-                            <span>Authorize </span>
+                            <span>{isStepUp ? 'Grant additional access to ' : 'Authorize '}</span>
                             <span>{appName}</span>
                         </>
                     }
                     sub={
-                        isStepUp
-                            ? `${appName} is requesting more access. What you granted before stays as it is.`
-                            : `${appName} is requesting access to your data.`
+                        isStepUp ? (
+                            <>
+                                <span>{`${appName} is requesting additional permissions.`}</span>
+                                <br />
+                                <span>Your previously granted access stays the same.</span>
+                            </>
+                        ) : (
+                            `${appName} is requesting access to your data.`
+                        )
                     }
                     className="mb-2"
                 />
@@ -414,6 +433,7 @@ export const OAuthAuthorize = (): JSX.Element => {
 
                         <div className="flex flex-col">
                             <OAuthScopeList
+                                title={isStepUp ? 'Additional permissions' : 'Permissions'}
                                 groups={scopeGroups}
                                 onChangeRow={setScopeAccess}
                                 onChangeGroup={setScopeGroupAccess}
@@ -424,6 +444,32 @@ export const OAuthAuthorize = (): JSX.Element => {
                                 headerClassName="AuthScene__cardSurface sticky top-0 z-10 px-4 sm:px-6 py-2 border-y border-border"
                                 bodyClassName="px-4 sm:px-6 pt-3 pb-4"
                             />
+                            {alreadyGrantedScopes.length > 0 && (
+                                <div className="px-4 sm:px-6 pb-4">
+                                    <LemonCollapse
+                                        key={alreadyGrantedScopes.join(' ')}
+                                        embedded
+                                        size="small"
+                                        panels={[
+                                            {
+                                                key: 'granted-scopes',
+                                                header: 'Show previously granted scopes',
+                                                dataAttr: 'oauth-show-granted-scopes',
+                                                content: (
+                                                    <ul className="list-disc pl-5 mb-0 text-sm">
+                                                        {alreadyGrantedScopes.map((scope) => {
+                                                            const description = getScopeDescription(scope)
+                                                            return description ? (
+                                                                <li key={scope}>{description}</li>
+                                                            ) : null
+                                                        })}
+                                                    </ul>
+                                                ),
+                                            },
+                                        ]}
+                                    />
+                                </div>
+                            )}
                             {accessControlsApply && (
                                 <div className="px-4 sm:px-6 pb-4">
                                     <LemonBanner type="info" icon={<IconLock className="LemonBanner__icon" />}>
@@ -483,7 +529,7 @@ export const OAuthAuthorize = (): JSX.Element => {
                                 }
                                 onClick={() => submitOauthAuthorization()}
                             >
-                                Authorize {appName}
+                                <span>{isStepUp ? 'Grant additional access' : `Authorize ${appName}`}</span>
                             </LemonButton>
                         </div>
                     </div>

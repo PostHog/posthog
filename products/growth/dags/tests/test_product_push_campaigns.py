@@ -8,6 +8,7 @@ from unittest.mock import MagicMock, patch
 from django.utils import timezone
 
 from posthog.models.organization import Organization
+from posthog.models.user import User
 
 from products.growth.backend.models import ProductPushCampaign
 from products.growth.backend.product_push.cadence import CAMPAIGN_DURATION_DAYS
@@ -27,6 +28,7 @@ class TestProductPushCampaignsJob(BaseTest):
     def setUp(self) -> None:
         super().setUp()
         self._age_organization(self.organization, days=40)
+        User.objects.filter(id=self.user.id).update(last_login=timezone.now())
 
     def _age_organization(self, organization: Organization, days: int) -> None:
         Organization.objects.filter(id=organization.id).update(created_at=timezone.now() - timedelta(days=days))
@@ -75,6 +77,7 @@ class TestProductPushCampaignsJob(BaseTest):
     def test_organization_ids_override_and_max_starts_cap(self) -> None:
         other = Organization.objects.create(name="other")
         self._age_organization(other, days=40)
+        User.objects.create_and_join(other, "other@example.com", None, last_login=timezone.now())
 
         result = self._run_job({"organization_ids": [str(other.id)]})
         assert result.success

@@ -1,14 +1,17 @@
 import json
 from collections.abc import Iterator
+from datetime import datetime, timedelta
+from typing import Any
 
 import pytest
 from unittest.mock import MagicMock, patch
 
+from django.apps import apps
 from django.core.exceptions import ValidationError
 
 from slack_sdk.errors import SlackApiError
 
-from posthog.models import Organization, OrganizationMembership, Team
+from posthog.models import Organization, OrganizationMembership, Team, User
 from posthog.models.integration import Integration
 
 from products.signals.backend.facade.api import set_sources
@@ -24,9 +27,15 @@ from products.slack_app.backend.logic.onboarding.interactivity import (
     handle_onboarding_action,
     onboarding_integration_hint,
 )
+from products.slack_app.backend.logic.onboarding.invite_request import post_org_mismatch_message
 from products.slack_app.backend.logic.onboarding.sources_step import NO_PROJECT_ACCESS_TEXT
 from products.slack_app.backend.logic.onboarding.tools_step import ToolsStep
-from products.slack_app.backend.models import ChannelWelcomeMode, SlackSettings, UntaggedFollowupMode
+from products.slack_app.backend.models import (
+    ChannelWelcomeMode,
+    SlackSettings,
+    SlackThreadTaskMapping,
+    UntaggedFollowupMode,
+)
 from products.slack_app.backend.services.slack_settings import (
     onboarding_status_label,
     reset_onboarding,
@@ -52,6 +61,10 @@ STEP = "products.slack_app.backend.logic.onboarding.step"
 MODEL_STEP = "products.slack_app.backend.logic.onboarding.model_step"
 INBOX_STEP = "products.slack_app.backend.logic.onboarding.inbox_channel_step"
 AI_STEP = "products.slack_app.backend.logic.onboarding.ai_consent_step"
+WELCOME_STEP = "products.slack_app.backend.logic.onboarding.channel_welcome_step"
+REPLIES_STEP = "products.slack_app.backend.logic.onboarding.replies_step"
+INVITE = "products.slack_app.backend.logic.onboarding.invite_request"
+ANALYTICS_CAPTURE = "products.slack_app.backend.analytics.ph_background_capture"
 LINK_SCOPES = "chat:write,users:read,users:read.email"
 ADMIN_SCOPES = f"{LINK_SCOPES},channels:manage,channels:read,groups:read"
 
@@ -151,6 +164,45 @@ def test_first_open_starts_a_thread_with_the_first_step_and_later_refreshes_post
         "slack app onboarding step shown",
     ]
     assert capture.call_args_list[0].kwargs["planned_steps"] == ["link_account", "model", "replies_in_threads"]
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "earlier_thread_offset, expected_intro",
+    [
+        (None, "I'm PostHog, your team's AI agent in Slack"),
+        (-timedelta(days=30), "thanks for working with me in Slack"),
+        (timedelta(minutes=1), "I'm PostHog, your team's AI agent in Slack"),
+    ],
+)
+def test_intro_skips_the_pitch_for_someone_who_mentioned_the_agent_before_the_start(
+    org_team_user, slack_client: MagicMock, earlier_thread_offset: timedelta | None, expected_intro: str
+) -> None:
+    _, team, _ = org_team_user
+    integration = _install(team)
+    update_onboarding(SLACK_TEAM_ID, SLACK_USER_ID, start=True)
+    if earlier_thread_offset is not None:
+        state = resolve_onboarding(SLACK_TEAM_ID, SLACK_USER_ID)
+        assert state is not None and state.started_at is not None
+        started_at = datetime.fromisoformat(state.started_at)
+        task = apps.get_model("tasks", "Task").objects.create(team=team, title="t")
+        task_run = apps.get_model("tasks", "TaskRun").objects.create(team=team, task=task)
+        mapping = SlackThreadTaskMapping.objects.create(
+            team=team,
+            integration_id=integration.id,
+            slack_workspace_id=SLACK_TEAM_ID,
+            channel="C1",
+            thread_ts="1.1",
+            task=task,
+            task_run=task_run,
+            mentioning_slack_user_id=SLACK_USER_ID,
+        )
+        SlackThreadTaskMapping.objects.filter(id=mapping.id).update(created_at=started_at + earlier_thread_offset)
+
+    _refresh(integration)
+
+    root = _posts(slack_client)[0]
+    assert expected_intro in all_block_text(root["blocks"])
 
 
 @pytest.mark.django_db
@@ -255,6 +307,7 @@ def test_only_a_workspace_admin_can_set_the_channel_welcome(
         patch(f"{CLICKS}.request_onboarding") as refresh,
         patch(f"{CLICKS}.post_response_url") as reply,
         patch(f"{STEP}.capture_slack_event"),
+        patch(f"{WELCOME_STEP}.capture_setting_changed") as captured,
     ):
         handle_onboarding_action(_click(integration, "slack_onboarding:channel_welcome:off", mode="off"))
 
@@ -262,6 +315,26 @@ def test_only_a_workspace_admin_can_set_the_channel_welcome(
     assert resolve_channel_welcome_mode(SLACK_TEAM_ID) == expected
     assert refresh.called is workspace_admin
     assert reply.called is not workspace_admin
+    assert captured.called is workspace_admin
+
+
+@pytest.mark.django_db
+def test_picking_a_replies_mode_stores_it_and_captures_the_change(org_team_user) -> None:
+    _, team, _ = org_team_user
+    integration = _install(team)
+
+    with (
+        patch(f"{CLICKS}.request_onboarding"),
+        patch(f"{STEP}.capture_slack_event"),
+        patch(f"{REPLIES_STEP}.capture_setting_changed") as captured,
+    ):
+        handle_onboarding_action(_click(integration, "slack_onboarding:replies:auto", mode="auto"))
+
+    assert resolve_untagged_followup_mode(integration, SLACK_USER_ID) == UntaggedFollowupMode.AUTO
+    assert (captured.call_args.kwargs["setting"], captured.call_args.kwargs["source"]) == (
+        "untagged_replies",
+        "onboarding",
+    )
 
 
 @pytest.mark.django_db
@@ -566,3 +639,137 @@ def test_workspace_step_clicks(
     if action == "continue_done":
         assert _skipped() == ()
         assert completed == [("slack app onboarding step completed", "sources", ["error_tracking"])]
+
+
+def _record_replies(replies: list[str]) -> Any:
+    return patch(f"{CLICKS}.post_response_url", side_effect=lambda _url, body: replies.append(body["text"]))
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "action_id, source, replies_with_a_new_link",
+    [
+        ("slack_onboarding:link_account", "setup_card", False),
+        ("slack_onboarding:link_again", "org_mismatch", True),
+    ],
+)
+def test_a_click_on_link_account_is_counted(
+    action_id: str, source: str, replies_with_a_new_link: bool, org_team_user
+) -> None:
+    _, team, _ = org_team_user
+    integration = _install(team)
+    events: list[dict] = []
+    replies: list[str] = []
+
+    with patch(ANALYTICS_CAPTURE, return_value=lambda **sent: events.append(sent)), _record_replies(replies):
+        response = handle_onboarding_action(_click(integration, action_id, source=source))
+
+    assert response.status_code == 200
+    assert [(sent["event"], sent["properties"]["source"]) for sent in events] == [
+        ("slack app link account clicked", source)
+    ]
+    assert [("/complete/slack-link/start/?state=" in reply) for reply in replies] == (
+        [True] if replies_with_a_new_link else []
+    )
+
+
+def _invite_request_click(integration: WorkspaceIntegration, slack_client: MagicMock, requester: User) -> dict:
+    post_org_mismatch_message(integration, SLACK_USER_ID, requester)
+    ask = _posts(slack_client)[-1]["blocks"][1]["elements"][0]
+    return {
+        "type": "block_actions",
+        "team": {"id": SLACK_TEAM_ID},
+        "user": {"id": SLACK_USER_ID},
+        "response_url": "https://hooks.slack.example/response",
+        "actions": [{"action_id": ask["action_id"], "value": ask["value"]}],
+    }
+
+
+@pytest.mark.django_db
+def test_an_invite_request_goes_once_to_the_admins_who_linked_this_workspace(
+    org_team_user, link_user, slack_client: MagicMock
+) -> None:
+    org, team, member = org_team_user
+    integration = _install(team)
+    requester = User.objects.create(email="outsider@example.com", distinct_id="outsider-1")
+    admin = User.objects.create(email="admin@example.com", distinct_id="admin-1")
+    OrganizationMembership.objects.create(user=admin, organization=org, level=OrganizationMembership.Level.ADMIN)
+    link_user(admin, slack_user_id="UADMIN")
+    link_user(admin, slack_user_id="UADMIN_ELSEWHERE", slack_team_id="T-other")
+    link_user(member, slack_user_id="UMEMBER")
+    click = _invite_request_click(integration, slack_client, requester)
+    replies: list[str] = []
+
+    with _record_replies(replies), patch(f"{INVITE}.capture_slack_event"):
+        posts_before = len(_posts(slack_client))
+        handle_onboarding_action(click)
+        first_posts = _posts(slack_client)[posts_before:]
+        handle_onboarding_action(click)
+
+    assert [post["channel"] for post in first_posts] == ["UADMIN"]
+    assert "outsider@example.com" in first_posts[0]["text"]
+    invite_url = first_posts[0]["blocks"][1]["elements"][0]["url"]
+    assert invite_url.endswith(f"/project/{team.id}/settings/organization-members")
+    assert len(_posts(slack_client)) == posts_before + 1
+    assert replies[0].startswith("I asked the admins of Test Org")
+    assert replies[1].startswith("You already asked")
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "case, expected_reply",
+    [
+        ("clicked_by_another_slack_user", "This request has expired"),
+        ("already_a_member", "You're already a member"),
+        ("no_linked_admin", "No admin of Test Org has linked"),
+    ],
+)
+def test_an_invite_request_reaches_no_admin_when_it_should_not(
+    case: str, expected_reply: str, org_team_user, link_user, slack_client: MagicMock
+) -> None:
+    org, team, _ = org_team_user
+    integration = _install(team)
+    requester = User.objects.create(email="outsider@example.com", distinct_id="outsider-1")
+    if case != "no_linked_admin":
+        admin = User.objects.create(email="admin@example.com", distinct_id="admin-1")
+        OrganizationMembership.objects.create(user=admin, organization=org, level=OrganizationMembership.Level.ADMIN)
+        link_user(admin, slack_user_id="UADMIN")
+    click = _invite_request_click(integration, slack_client, requester)
+    if case == "clicked_by_another_slack_user":
+        click["user"]["id"] = "UOTHER"
+    if case == "already_a_member":
+        OrganizationMembership.objects.create(user=requester, organization=org)
+
+    replies: list[str] = []
+
+    with _record_replies(replies), patch(f"{INVITE}.capture_slack_event"):
+        posts_before = len(_posts(slack_client))
+        handle_onboarding_action(click)
+
+    assert len(_posts(slack_client)) == posts_before
+    assert len(replies) == 1
+    assert replies[0].startswith(expected_reply)
+
+
+@pytest.mark.django_db
+def test_an_invite_request_that_no_admin_got_can_be_sent_again(
+    org_team_user, link_user, slack_client: MagicMock
+) -> None:
+    org, team, _ = org_team_user
+    integration = _install(team)
+    requester = User.objects.create(email="outsider@example.com", distinct_id="outsider-1")
+    admin = User.objects.create(email="admin@example.com", distinct_id="admin-1")
+    OrganizationMembership.objects.create(user=admin, organization=org, level=OrganizationMembership.Level.ADMIN)
+    link_user(admin, slack_user_id="UADMIN")
+    click = _invite_request_click(integration, slack_client, requester)
+    delivered = slack_client.chat_postMessage.side_effect
+    replies: list[str] = []
+
+    with _record_replies(replies), patch(f"{INVITE}.capture_slack_event"):
+        slack_client.chat_postMessage.side_effect = TimeoutError("timed out")
+        handle_onboarding_action(click)
+        slack_client.chat_postMessage.side_effect = delivered
+        handle_onboarding_action(click)
+
+    assert replies[0].startswith("I couldn't send your request")
+    assert replies[1].startswith("I asked the admins of Test Org")

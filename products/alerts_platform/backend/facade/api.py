@@ -40,6 +40,7 @@ from products.alerts_platform.backend.facade.contracts import (
     PlatformAlertHistory,
     PlatformAlertListHistory,
     PlatformAlertOutcome,
+    PlatformAlertReader,
     PlatformAlertRuntime,
     PlatformAlertSnapshot,
     PlatformAlertUpsert,
@@ -73,6 +74,7 @@ from products.alerts_platform.backend.logic import (
     destination_sends,
     legacy_history_copy,
     legacy_row_switch_off,
+    platform_alert_events,
     platform_lifecycle,
     platform_reads,
     platform_writes,
@@ -213,11 +215,14 @@ def list_configurations(
     configuration_ids: Collection[UUID] | None = None,
     created_by_uuid: UUID | None = None,
     held_only: bool = False,
+    reader: PlatformAlertReader | None = None,
 ) -> PlatformAlertConfigurationPage:
     """One page of configurations a caller may read, with the total behind it. With a
     `legacy_configuration_id`, only the copy of that source row. With `configuration_ids`, only those.
     With `created_by_uuid`, only the ones that user created. With `held_only`, only the ones whose
-    settings the platform holds: those with no source row, and the copies it owns."""
+    settings the platform holds: those with no source row, and the copies it owns. With a `reader`,
+    only the ones whose watched object the reader may view, for a kind with `object_access`, and only
+    the held ones, for a `read_only` kind."""
     return platform_reads.list_configurations(
         team_id=team_id,
         source_kinds=source_kinds,
@@ -227,6 +232,7 @@ def list_configurations(
         configuration_ids=configuration_ids,
         created_by_uuid=created_by_uuid,
         held_only=held_only,
+        reader=reader,
     )
 
 
@@ -269,6 +275,27 @@ def owned_copies(
     )
 
 
+def rows_with_counted_copies(
+    *,
+    team_id: int,
+    source_kind: SourceKind,
+    legacy_configuration_ids: Collection[UUID],
+    enabled_only: bool = False,
+    check_interval_minutes: int | None = None,
+) -> frozenset[UUID]:
+    """Which of these source rows have a copy the platform owns that `count_configurations(held_only=True)`
+    with the same filters counts. A source that adds its own rows to that count drops these rows, so an
+    alert whose row says the source owns it and whose copy says the platform does counts once. Such a
+    row still counts when its copy does not match the filters."""
+    return platform_reads.rows_with_counted_copies(
+        team_id=team_id,
+        source_kind=source_kind.value,
+        legacy_configuration_ids=legacy_configuration_ids,
+        enabled_only=enabled_only,
+        check_interval_minutes=check_interval_minutes,
+    )
+
+
 def native_configuration_matches(
     *,
     team_id: int,
@@ -305,6 +332,12 @@ def search_held_configurations(
     return platform_reads.search_held_configurations(team_ids=team_ids, source_kind=source_kind.value, query=query)
 
 
+def check_kinds() -> tuple[str, ...]:
+    """The history `kind` values that are checks. Follow-ups and control-plane changes share the history
+    table, and a kind added later stays out of the checks until a reader opts in."""
+    return platform_alert_events.CHECK_KINDS
+
+
 def held_configuration_ids(*, team_id: int, source_kind: SourceKind) -> list[UUID]:
     """The ids of a team's alerts of a kind whose settings the platform holds: every alert with no source row,
     and every copy the platform owns."""
@@ -322,10 +355,12 @@ def enabled_native_configurations(
     firing_at: datetime | None = None,
     errored_at: datetime | None = None,
     owned_copies: bool = False,
+    subscribed_by_id: int | None = None,
 ) -> tuple[EnabledNativeConfiguration, ...]:
     """The enabled alerts of a kind with no source row in these teams, and with `owned_copies` also the
     copies the platform owns, newest first. With
-    `created_by_id`, only the ones that user created. With `source_config_key`, only the ones whose
+    `created_by_id`, only the ones that user created. With `subscribed_by_id`, only the ones whose
+    subscriber destinations name that user. With `source_config_key`, only the ones whose
     `source_config[key]` is one of `values`. With `limit`, at most that many. With `firing_at`, only
     the ones a reader sees firing then: a group fires, the last check succeeded, and no mute holds. With
     `errored_at`, only the ones a reader sees errored then: the last check failed, and no mute holds."""
@@ -339,33 +374,44 @@ def enabled_native_configurations(
         firing_at=firing_at,
         errored_at=errored_at,
         owned_copies=owned_copies,
+        subscribed_by_id=subscribed_by_id,
     )
 
 
-def native_source_config_values(
+def source_config_values(
     *, team_ids: Collection[int], source_kind: SourceKind, source_config_key: str, values: Collection[Any]
 ) -> set[Any]:
-    """Which of `values` an alert of a kind with no source row in these teams holds as
-    `source_config[key]`, enabled or not."""
-    return platform_reads.native_source_config_values(
+    """Which of `values` an alert of a kind in these teams holds as `source_config[key]`, enabled or
+    not, whether or not its source keeps a row for it."""
+    return platform_reads.source_config_values(
         team_ids=team_ids, source_kind=source_kind.value, source_config_key=source_config_key, values=values
     )
 
 
 def native_configuration_ids_by_source_config(
-    *, team_id: int, source_kind: SourceKind, source_config_key: str, values: Collection[Any]
+    *,
+    team_id: int,
+    source_kind: SourceKind,
+    source_config_key: str,
+    values: Collection[Any],
+    owned_copies_except: Collection[UUID] | None = None,
 ) -> dict[Any, list[UUID]]:
-    """The ids of a kind's alerts with no source row in the team, oldest first, by which of `values`
-    each holds as `source_config[key]`, enabled or not. A value no alert holds is left out."""
+    """The ids of a kind's alerts with no source row in the team, oldest first, by which of `values` each
+    holds as `source_config[key]`, enabled or not. With `owned_copies_except`, also the copies the platform
+    owns, apart from those of the source rows it names. A value no alert holds is left out."""
     return platform_reads.native_configuration_ids_by_source_config(
-        team_id=team_id, source_kind=source_kind.value, source_config_key=source_config_key, values=values
+        team_id=team_id,
+        source_kind=source_kind.value,
+        source_config_key=source_config_key,
+        values=values,
+        owned_copies_except=owned_copies_except,
     )
 
 
-def native_configuration_team_id(*, configuration_id: UUID, source_kind: SourceKind) -> int | None:
-    """The team of an alert of a kind with no source row, or None when there is none. The caller
-    authorizes against the team before it acts on the alert."""
-    return platform_reads.native_configuration_team_id(configuration_id=configuration_id, source_kind=source_kind.value)
+def configuration_team_id(*, public_id: UUID, source_kind: SourceKind) -> int | None:
+    """The team of the alert of a kind whose public id is `public_id`, with a source row or without, or
+    None when the platform has none. The caller authorizes against the team before it acts on the alert."""
+    return platform_reads.configuration_team_id(public_id=public_id, source_kind=source_kind.value)
 
 
 def owned_configuration_ids_without_source_rows(
@@ -392,7 +438,6 @@ def count_configurations(
     *,
     team_id: int,
     source_kind: SourceKind,
-    native_only: bool = False,
     enabled_only: bool = False,
     check_interval_minutes: int | None = None,
     exclude_id: UUID | None = None,
@@ -403,13 +448,13 @@ def count_configurations(
     `exclude_id`, the alert an edit is checked for is left out. With `held_only`, only the ones whose
     settings the platform holds: those with no source row, and the copies it owns.
 
-    A source that keeps rows counts them and adds `native_only`. A copy stands for a row the source
-    already counts, and a copy left by a delete from before copies went with their row counts nothing.
+    A source that keeps rows counts the rows it owns and adds `held_only`. That counts a moved alert
+    once, from its copy, also after its row is deleted. A copy its row owns stands for that row, and a
+    copy left by a delete from before copies went with their row counts nothing.
     """
     return platform_reads.count_configurations(
         team_id=team_id,
         source_kind=source_kind.value,
-        native_only=native_only,
         enabled_only=enabled_only,
         check_interval_minutes=check_interval_minutes,
         exclude_id=exclude_id,
@@ -424,15 +469,31 @@ def hold_cap_lock(*, team_id: int, source_kind: SourceKind) -> None:
     platform_writes.hold_cap_lock(team_id, source_kind)
 
 
-def get_configuration(
-    *, team_id: int, source_kinds: Sequence[str], configuration_id: UUID, lock: bool = False
+def held_configuration(
+    *, team_id: int, source_kinds: Sequence[str], public_id: UUID, lock: bool = False
 ) -> PlatformAlertConfigurationView | None:
-    """One configuration, or None when it does not exist or the caller may not read its kind.
+    """The alert whose settings the platform holds under the public id `public_id`: one whose source keeps
+    no row, or a copy the platform owns. None otherwise, or when the caller may not read its kind. With
+    `lock`, call it inside a transaction: the row stays locked until it ends."""
+    return platform_reads.held_configuration(team_id=team_id, source_kinds=source_kinds, public_id=public_id, lock=lock)
+
+
+def get_configuration(
+    *,
+    team_id: int,
+    source_kinds: Sequence[str],
+    configuration_id: UUID,
+    lock: bool = False,
+    reader: PlatformAlertReader | None = None,
+) -> PlatformAlertConfigurationView | None:
+    """One configuration, or None when it does not exist or the caller may not read it. With a
+    `reader`, None also when the reader may not view its watched object, for a kind with `object_access`,
+    or when the platform does not hold it, for a `read_only` kind.
 
     With `lock`, call it inside a transaction: the row stays locked until it ends, so a delete waits.
     """
     return platform_reads.get_configuration(
-        team_id=team_id, source_kinds=source_kinds, configuration_id=configuration_id, lock=lock
+        team_id=team_id, source_kinds=source_kinds, configuration_id=configuration_id, lock=lock, reader=reader
     )
 
 
@@ -739,8 +800,8 @@ def update_owned_copy(
 def assign_native_creator(
     *, team_id: int, source_kinds: Sequence[str], configuration_id: UUID, created_by_id: int
 ) -> bool:
-    """Makes `created_by_id` the creator of a configuration whose source keeps no row, which its checks
-    run as. False when there is no such configuration."""
+    """Makes `created_by_id` the creator of a configuration the platform holds, which its checks run as:
+    one whose source keeps no row, or a copy the platform owns. False when there is no such configuration."""
     return platform_writes.assign_native_creator(
         team_id=team_id, source_kinds=source_kinds, configuration_id=configuration_id, created_by_id=created_by_id
     )

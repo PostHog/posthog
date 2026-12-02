@@ -1,11 +1,14 @@
 import hashlib
 import datetime as dt
 from collections.abc import Iterable
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models, transaction
 from django.db.models.fields.json import KeyTransform
+from django.db.models.fields.reverse_related import ForeignObjectRel
+from django.db.models.signals import pre_delete
+from django.dispatch import receiver
 from django.utils import timezone
 from django.utils.functional import Promise
 
@@ -48,25 +51,6 @@ def apply_experiment_targeting(query: "RecordingsQuery", targeting: dict | None)
     # Shallow copy replacing only the one field: the caller's query is left untouched, and the
     # unrelated nested filters are shared by reference rather than deep-copied since nothing mutates them.
     return query.model_copy(update={"experiment_exposure": exposure})
-
-
-def config_experiment_scope(scanner_config: "dict | None") -> dict | None:
-    """The experiment scope carried inside an experiment scanner's `scanner_config`, or None.
-
-    Carries `balance_variants` and `start_on_launch` across under their scope names, so a scanner
-    that samples proportionally keeps doing so once the sampler reads the scope instead of the
-    config. Both are omitted at their default, because the mirror decides whether it owns a row's
-    scope by comparing the stored blob against a fresh derivation of it.
-    """
-    config = scanner_config if isinstance(scanner_config, dict) else {}
-    if config.get("experiment_id") is None:
-        return None
-    scope: dict = {"experiment_id": config["experiment_id"], "variants": config.get("variants")}
-    if config.get("balance_variants") is False:
-        scope["balance"] = False
-    if config.get("start_on_launch") is True:
-        scope["start_on_launch"] = True
-    return scope
 
 
 class ScannerType(models.TextChoices):
@@ -242,81 +226,15 @@ class ReplayScanner(Taggable, ModelActivityMixin, UUIDModel):
         default=1,
         help_text="Increments on every config-changing save. Observations snapshot the version that produced them.",
     )
-    last_swept_at = models.DateTimeField(
-        default=initial_watermark,
-        help_text="Watermark for the scanner schedule's last fire; mirrors Temporal schedule state for recovery.",
-    )
-    last_seen_session_id = models.CharField(
-        max_length=200,
-        blank=True,
-        default="",
-        db_default="",
-        help_text="Keyset tiebreaker; set when the last batch saturated so the next sweep resumes past session_end ties.",
-    )
-    deep_swept_through = models.DateTimeField(
+    version_changed_at = models.DateTimeField(
         null=True,
         blank=True,
-        help_text="Watermark for the full-events-lookback catch-up pass; null until the first regular sweep seeds it.",
-    )
-    deep_seen_session_id = models.CharField(
-        max_length=200,
-        blank=True,
-        default="",
-        db_default="",
-        help_text="Keyset tiebreaker paired with deep_swept_through, because a watermark moved without its tiebreaker skips every session tied at that timestamp.",
-    )
-    deep_attempted_at = models.DateTimeField(
-        null=True,
-        blank=True,
-        help_text="When the deep pass last started; its cadence gates on this rather than on progress, so a cut-short pass still waits out its interval.",
-    )
-    primed_at = models.DateTimeField(
-        null=True,
-        blank=True,
-        help_text="When the one-off priming pass over recent recordings ran; null until the first sweep primes the scanner.",
-    )
-    sweep_read_bytes_by_hour = models.JSONField(
-        null=True,
-        blank=True,
-        help_text="Total ClickHouse read bytes per hour bucket (ISO hour -> bytes) across every pass, maintained by the read-metering workflow. Reporting only: each pass throttles on its own bucket.",
-    )
-    fast_read_bytes_by_hour = models.JSONField(
-        null=True,
-        blank=True,
-        help_text="ClickHouse read bytes per hour bucket for the frequent sweep's own queries; drives its throttle, so backfill and catch-up reads do not stretch the cadence users see.",
-    )
-    deep_read_bytes_by_hour = models.JSONField(
-        null=True,
-        blank=True,
-        help_text="ClickHouse read bytes per hour bucket for the deep catch-up pass only; drives its own cadence stretch independently of the frequent sweep.",
+        help_text="When `scanner_version` last incremented. Null for a scanner not edited since this was recorded.",
     )
     sweep_throttle_factor_override = models.PositiveSmallIntegerField(
         null=True,
         blank=True,
         help_text="Manual cadence-stretch multiplier for the frequent sweep; overrides its computed read-budget throttle. 1 disables throttling; null means automatic. Does not affect the deep catch-up pass, which stretches on its own spend.",
-    )
-    sweep_throttle_factor = models.PositiveSmallIntegerField(
-        default=1,
-        db_default=1,
-        help_text="The frequent sweep's read-budget throttle factor as of the read meter's last run, without the override. Read by the reconciler to pick the sweep schedule's interval.",
-    )
-    last_found_candidates_at = models.DateTimeField(
-        null=True,
-        blank=True,
-        help_text="When a sweep last found sessions to scan. Scanners that rarely find any are swept less often.",
-    )
-    sweep_paused_until = models.DateTimeField(
-        null=True,
-        blank=True,
-        help_text="The sweep schedule is removed until then, because the scanner cannot scan: credit limit reached, experiment not running, or a broken filter. Any save of the scanner clears it.",
-    )
-    sweep_pause_reason = models.CharField(
-        max_length=32,
-        blank=True,
-        default="",
-        db_default="",
-        choices=SweepPauseReason.choices,
-        help_text="Why the sweep was last paused. Kept past the pause, so the first sweep after it knows whether to skip the paused window.",
     )
 
     # Shape: ScannerExperimentTargetingSerializer. Stored because the compiled `query` speaks flag
@@ -336,32 +254,6 @@ class ReplayScanner(Taggable, ModelActivityMixin, UUIDModel):
         null=True,
         blank=True,
         help_text='Which sessions the scanner watches and the label it gives each one, as `{"kind": ...}`.',
-    )
-
-    estimated_monthly_observations = models.PositiveIntegerField(
-        null=True,
-        blank=True,
-        help_text="Latest projected observations/month for this scanner; enabled scanners are summed org-wide for the quota prognosis.",
-    )
-    estimated_at = models.DateTimeField(
-        null=True,
-        blank=True,
-        help_text="When the estimate was last computed. Refreshed on config saves and by the sweep when stale.",
-    )
-    estimate_attempted_at = models.DateTimeField(
-        null=True,
-        blank=True,
-        help_text="When an estimate was last attempted, success or failure. Backs off the refresher on scanners whose estimate query keeps failing.",
-    )
-    filter_error = models.TextField(
-        null=True,
-        blank=True,
-        help_text="Why the scanner's recording filter cannot run, from the last sweep or estimate that tried it. Cleared when the filter changes or a sweep runs it.",
-    )
-    filter_error_at = models.DateTimeField(
-        null=True,
-        blank=True,
-        help_text="When the filter error was recorded. Sweeps skip the scanner until it is a few hours old, then try the filter again.",
     )
 
     # Written with the prompt by every path that sets one, see `prompt_questions`; inline scanners keep only a
@@ -405,11 +297,6 @@ class ReplayScanner(Taggable, ModelActivityMixin, UUIDModel):
             "Run only while the organization has free credits left this billing period, so the scanner never adds "
             "spend. When they run out it turns off with `disabled_reason` `free_credits_used`."
         ),
-    )
-    limit_notified_period_start = models.DateTimeField(
-        null=True,
-        blank=True,
-        help_text="Billing period start this scanner was last reported as having reached its credit limit. Keeps the notification to one per period.",
     )
 
     # Admission budget cache: the spend aggregates snapshotted at the last refresh, plus credits
@@ -517,23 +404,8 @@ class ReplayScanner(Taggable, ModelActivityMixin, UUIDModel):
     # Fields the persisted volume estimate is computed from; changing them marks the estimate stale.
     _ESTIMATE_FIELDS = frozenset({"query", "experiment_targeting", "scope", "sampling_rate"})
 
-    # Written by sweeps and the read meter through queryset updates; a stale full save must not clobber them.
+    # Written outside this save by the observation admission path; a stale full save must not clobber them.
     _MACHINE_OWNED_FIELDS = (
-        "estimate_attempted_at",
-        "filter_error",
-        "filter_error_at",
-        "last_swept_at",
-        "last_seen_session_id",
-        "deep_swept_through",
-        "deep_seen_session_id",
-        "deep_attempted_at",
-        "sweep_read_bytes_by_hour",
-        "fast_read_bytes_by_hour",
-        "deep_read_bytes_by_hour",
-        "sweep_throttle_factor",
-        "last_found_candidates_at",
-        "sweep_pause_reason",
-        "limit_notified_period_start",
         "admission_budget_used",
         "admission_budget_refreshed_at",
         "admission_budget_period_start",
@@ -543,14 +415,14 @@ class ReplayScanner(Taggable, ModelActivityMixin, UUIDModel):
     def save(self, *args, **kwargs) -> None:
         # Any save can be the edit that unblocks a paused sweep, such as a raised credit limit or a fixed
         # filter, so it resumes the sweep. The reconciler then recreates the schedule and it fires at once.
-        self.sweep_paused_until = None
+        sweep_state_changes: dict[str, Any] = {"sweep_paused_until": None}
         # Mirrored here rather than in the serializer, because the scout writer and the MaxTool
         # layer both save scanners without one. Must run before the version comparison below, so
         # a scope that moves with its source store bumps `scanner_version`.
         update_fields = kwargs.get("update_fields")
         mirrored = self._mirror_scope_from_legacy_stores(update_fields)
         if update_fields is not None:
-            update_fields = [*update_fields, "sweep_paused_until", *(["scope"] if mirrored else [])]
+            update_fields = [*update_fields, *(["scope"] if mirrored else [])]
             kwargs["update_fields"] = update_fields
             relevant = [f for f in self._VERSION_TRACKED_FIELDS if f in update_fields]
             track_enabled = "enabled" in update_fields
@@ -577,7 +449,8 @@ class ReplayScanner(Taggable, ModelActivityMixin, UUIDModel):
                     extra_fields = []
                     if changed:
                         self.scanner_version = old.scanner_version + 1
-                        extra_fields.append("scanner_version")
+                        self.version_changed_at = timezone.now()
+                        extra_fields.extend(["scanner_version", "version_changed_at"])
                     estimate_stale = bool(changed & self._ESTIMATE_FIELDS)
                     if not estimate_stale and "scanner_config" in changed:
                         # The experiment type keeps its targeting in scanner_config, so a scope
@@ -585,41 +458,59 @@ class ReplayScanner(Taggable, ModelActivityMixin, UUIDModel):
                         # does; a prompt-only config edit does not.
                         estimate_stale = old.experiment_scope() != self.experiment_scope()
                     if estimate_stale:
-                        # A config edit must not wait out a backoff the old config earned.
-                        self.estimated_at = None
-                        self.estimate_attempted_at = None
-                        # The filter changed, so the old filter's error no longer applies.
-                        self.filter_error = None
-                        self.filter_error_at = None
-                        extra_fields.extend(
-                            ["estimated_at", "estimate_attempted_at", "filter_error", "filter_error_at"]
-                        )
+                        # A config edit must not wait out a backoff the old config earned, and the old
+                        # filter's error no longer applies.
+                        sweep_state_changes |= {
+                            "estimated_at": None,
+                            "estimate_attempted_at": None,
+                            "filter_error": None,
+                            "filter_error_at": None,
+                        }
                     if track_enabled and not old.enabled and self.enabled:
                         # Re-enabling restarts the sweep from now — don't backfill (and bill) the disabled gap.
-                        self.last_swept_at = initial_watermark()
-                        self.last_seen_session_id = ""
-                        # The deep pass sweeps from this watermark up to the fast one, so leaving it
-                        # behind would make its first window span the whole disabled gap.
-                        self.deep_swept_through = self.last_swept_at
-                        self.deep_seen_session_id = ""
+                        sweep_state_changes |= skipped_window_watermarks()
                         self.disabled_reason = None
-                        extra_fields.extend(
-                            [
-                                "last_swept_at",
-                                "last_seen_session_id",
-                                "deep_swept_through",
-                                "deep_seen_session_id",
-                                "disabled_reason",
-                            ]
-                        )
+                        extra_fields.append("disabled_reason")
                     if track_enabled and old.enabled and not self.enabled and self.disabled_reason is None:
                         self.disabled_reason = ScannerDisabledReason.MANUAL
                         extra_fields.append("disabled_reason")
                     if update_fields is not None and extra_fields:
                         kwargs["update_fields"] = [*update_fields, *extra_fields]
                 super().save(*args, **kwargs)
+                self._write_sweep_state(sweep_state_changes, adding=False, full_save=update_fields is None)
             return
-        super().save(*args, **kwargs)
+        adding = self._state.adding
+        with transaction.atomic():
+            super().save(*args, **kwargs)
+            self._write_sweep_state(sweep_state_changes, adding=adding, full_save=update_fields is None)
+
+    def _write_sweep_state(self, changes: dict[str, Any], *, adding: bool, full_save: bool) -> None:
+        """Apply what a save changes in the scanner's sweep state, creating the row along with the scanner."""
+        # Deferred: the sweep-state model imports this module for its defaults.
+        from products.replay_vision.backend.models.replay_scanner_sweep_state import (  # noqa: PLC0415
+            ReplayScannerSweepState,
+        )
+
+        loaded = cast(ForeignObjectRel, self._meta.get_field("sweep_state"))
+        if adding:
+            state = ReplayScannerSweepState(scanner_id=self.pk, team_id=self.team_id, **changes)
+            state.save(force_insert=True)
+            loaded.set_cached_value(self, state)
+            return
+        written = ReplayScannerSweepState.objects.unscoped().filter(pk=self.pk).update(**changes)
+        if not written and full_save:
+            # A full save re-inserts a scanner that a concurrent delete removed, and that scanner needs its row back.
+            state, _ = ReplayScannerSweepState.objects.unscoped().get_or_create(
+                scanner_id=self.pk, defaults={"team_id": self.team_id, **changes}
+            )
+            loaded.set_cached_value(self, state)
+            return
+        # A join that found no row caches None, so there is nothing loaded to keep current.
+        loaded_state = loaded.get_cached_value(self) if loaded.is_cached(self) else None
+        if loaded_state is not None:
+            # A row loaded before this save would otherwise keep showing the values the save replaced.
+            for name, value in changes.items():
+                setattr(loaded_state, name, value)
 
     def turn_off(self, reason: ScannerDisabledReason) -> None:
         """Turn the scanner off and record why, so the owner sees the cause instead of a bare "Off"."""
@@ -646,7 +537,11 @@ class ReplayScanner(Taggable, ModelActivityMixin, UUIDModel):
         the reader for new code.
         """
         if self.scanner_type == ScannerType.EXPERIMENT:
-            return config_experiment_scope(self.scanner_config)
+            from products.replay_vision.backend.core.scanners.stored_config import (  # noqa: PLC0415
+                parse_experiment_config,
+            )
+
+            return parse_experiment_config(self.scanner_config).experiment_scope()
         return self.experiment_targeting
 
     _SCOPE_SOURCE_FIELDS = frozenset({"scanner_type", "scanner_config", "experiment_targeting"})
@@ -720,3 +615,12 @@ class ReplayScanner(Taggable, ModelActivityMixin, UUIDModel):
 
     def __str__(self) -> str:
         return f"{self.name} ({self.scanner_type})"
+
+
+@receiver(pre_delete, sender=ReplayScanner)
+def _lock_scanner_before_its_delete_cascade(
+    sender: type[ReplayScanner], instance: ReplayScanner, using: str, **kwargs: Any
+) -> None:
+    # A delete removes the sweep-state row before the scanner row, the reverse of every write that locks both, so it takes the scanner lock first.
+    locked = ReplayScanner.all_origins.using(using).select_for_update(no_key=True).filter(pk=instance.pk)
+    list(locked.values_list("pk", flat=True))

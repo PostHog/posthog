@@ -67,7 +67,7 @@ from products.autoresearch.backend.temporal.workflows import (
     daily_sweep_key,
     evaluate_pipeline_outcome,
 )
-from products.autoresearch.backend.testing import TeamScopedTestMixin
+from products.autoresearch.backend.testing import TeamScopedTestMixin, fake_task_run_spend
 from products.autoresearch.backend.training.artifacts import scored_persons_key
 
 
@@ -690,6 +690,67 @@ class TestCoordinatorActivities(TeamScopedTestMixin, BaseTest):
 
     @parameterized.expand(
         [
+            ("this_months_spend_reaches_the_budget", 0, (60_000_000, 40_000_000), None, "team_monthly_budget"),
+            ("under_the_budget", 0, (99_000_000, 990_000), None, "explore"),
+            ("last_months_spend_does_not_count", 20, (500_000_000, 0), None, "explore"),
+            ("unrecorded_token_cost_counts_as_zero", 0, (None, 1_000_000), None, "explore"),
+            ("team_override_raises_the_budget", 0, (60_000_000, 40_000_000), "this_team", "explore"),
+            ("budget_of_zero_stops_training", None, None, "turned_off", "team_monthly_budget"),
+            ("a_deleted_models_spend_still_counts", 0, (100_000_000, 0), "delete_the_model", "team_monthly_budget"),
+        ]
+    )
+    @patch("products.autoresearch.backend.limits.posthoganalytics.get_feature_flag_payload")
+    @patch("products.autoresearch.backend.temporal.workflows.run_training")
+    def test_kickoff_monthly_budget_counts_this_months_spend(
+        self,
+        _name: str,
+        days_ago: Optional[int],
+        cost: Optional[tuple[Optional[int], int]],
+        override: Optional[str],
+        expected_reason: str,
+        mock_run_training: MagicMock,
+        mock_payload: MagicMock,
+    ) -> None:
+        budget = {"this_team": 200, "turned_off": 0}.get(override or "")
+        mock_payload.return_value = (
+            {"team_configs": {str(self.team.id): {"max_training_spend_usd_per_month": budget}}}
+            if budget is not None
+            else None
+        )
+        now = datetime(2026, 11, 10, 12, tzinfo=UTC)
+        runs: dict[uuid.UUID, tuple[datetime, Optional[int], int]] = {}
+        with time_machine.travel(now, tick=False):
+            if days_ago is not None and cost is not None:
+                started_at = now - timedelta(days=days_ago)
+                other_pipeline = self._create_pipeline(name="other pipeline", status=AutoresearchPipeline.Status.PAUSED)
+                with time_machine.travel(started_at, tick=False):
+                    run = AutoresearchTrainingRun.objects.create(
+                        pipeline=other_pipeline,
+                        status=AutoresearchTrainingRun.Status.COMPLETED,
+                        kickoff_reason="explore",
+                        iteration_budget=3,
+                        task_id=uuid.uuid4(),
+                        task_run_id=uuid.uuid4(),
+                        agent_runtime_adapter="claude",
+                    )
+                assert run.task_run_id is not None
+                runs[run.task_run_id] = (started_at, *cost)
+                if override == "delete_the_model":
+                    other_pipeline.delete()
+            pipeline = self._create_pipeline()
+            with fake_task_run_spend(runs):
+                result = activity_kickoff_training(
+                    KickoffTrainingInput(pipeline_id=str(pipeline.id), team_id=self.team.id)
+                )
+
+        assert result.reason == expected_reason
+        assert result.error is None
+        assert mock_run_training.called is (expected_reason == "explore")
+        if expected_reason == "team_monthly_budget":
+            assert result.detail is not None and "resets at 2026-12-01T00:00:00+00:00" in result.detail
+
+    @parameterized.expand(
+        [
             ("no_champion_comes_first", 1, "no_champion", None, ["team_daily_cap", "scheduled"]),
             ("longest_wait_comes_first", 1, "waited_longer", None, ["team_daily_cap", "scheduled"]),
             ("gated_creator_holds_no_slot", 1, "no_champion", "outside_the_rollout", ["scheduled", "access_refused"]),
@@ -775,9 +836,24 @@ class TestCoordinatorActivities(TeamScopedTestMixin, BaseTest):
             (
                 "five_runs_end_the_burst_then_interval_passes",
                 7,
-                [(None, "failed", None, d) for d in (0, 1, 2, 3, 4)],
+                [("explore", "completed", True, d) for d in (0, 1, 2, 3, 4)],
                 False,
                 "scheduled",
+            ),
+            (
+                "failed_runs_back_off_the_interval",
+                7,
+                [(None, "failed", None, d) for d in (0, 1, 2, 3, 4)],
+                False,
+                "not_due",
+            ),
+            ("failed_runs_back_off_explore", 7, [("explore", "failed", None, d) for d in (9, 10)], False, "not_due"),
+            (
+                "explore_resumes_after_the_backoff",
+                7,
+                [("explore", "failed", None, d) for d in (8, 9)],
+                False,
+                "explore",
             ),
             ("maintain_within_interval", 14, [(None, "failed", None, d) for d in (1, 2, 3, 4, 5)], False, "not_due"),
             (

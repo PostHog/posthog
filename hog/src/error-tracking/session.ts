@@ -3,7 +3,7 @@ import { resolve } from 'node:path'
 import type { ArtifactKind } from '@/core/config'
 import type { Context } from '@/core/context'
 import { HogError } from '@/core/errors'
-import type { Env } from '@/core/runtime'
+import type { Runtime } from '@/core/runtime'
 
 import type { Artifact, Root } from './discover'
 import { GitError, gitInfo, type GitInfo } from './git'
@@ -73,8 +73,8 @@ export interface JsRelease {
 
 export function resolveJsRelease(
     fields: ReleaseFields,
-    env: Env,
-    cwd: string,
+    runtime: Pick<Runtime, 'env' | 'cwd'>,
+    start: string,
     warnings: string[]
 ): JsRelease | undefined {
     let name = fields.name
@@ -82,7 +82,7 @@ export function resolveJsRelease(
     const complete = name !== undefined && version !== undefined
     let git: GitInfo | undefined
     try {
-        git = gitInfo(env, cwd)
+        git = gitInfo(runtime, start)
     } catch (error) {
         if (!(error instanceof GitError)) {
             throw error

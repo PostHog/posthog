@@ -1,6 +1,7 @@
 import io
 import re
 import json
+import time
 import base64
 from datetime import UTC, datetime
 from typing import Any
@@ -24,6 +25,7 @@ from posthog.models.uploaded_media import UploadedMedia
 from posthog.models.utils import generate_random_token_personal
 
 from products.cdp.backend.api.test.test_hog_function_templates import MOCK_NODE_TEMPLATES
+from products.cdp.backend.filters import compile_filters_bytecode
 from products.cdp.backend.templates.hog_function_template import sync_template_to_db
 from products.cohorts.backend.models.cohort import Cohort, CohortType
 from products.messaging.backend.facade.categories import create_category
@@ -40,9 +42,12 @@ from products.workflows.backend.models.hog_flow.hog_flow import HogFlow
 from products.workflows.backend.presentation.views.data_suggestion_drafts import validated_draft
 from products.workflows.backend.presentation.views.workflow_imports import CustomerioSegmentSerializer
 from products.workflows.backend.services.customerio_import import conditions, liquid
-from products.workflows.backend.services.customerio_import.images import _file_name
+from products.workflows.backend.services.customerio_import.images import CUSTOMERIO_IMAGES
 from products.workflows.backend.services.customerio_import.segments import segment_cohort_filters
 from products.workflows.backend.services.customerio_import.translator import _json_with_liquid, translate_campaign
+from products.workflows.backend.services.email_images import file_name
+
+from common.hogvm.python.execute import execute_bytecode
 
 
 def _encode(condition: list[dict[str, Any]]) -> str:
@@ -403,6 +408,193 @@ class TestCustomerioCampaignTranslation(BaseTest):
         assert not any(step == "cio_1" and "sender" in text for _, step, text in messages)
         assert any(step == "cio_7" and "`message`" in text for _, step, text in messages)
 
+    def test_email_keeps_copies_and_names_what_it_drops(self) -> None:
+        source = _onboarding_campaign()
+        template = {
+            **source.templates["11"],
+            "cc": "team@example.com",
+            "bcc": "{{customer.manager}}",
+            "headers": [{"name": "X-Campaign", "value": "welcome"}],
+            "body_amp": "<html amp4email></html>",
+            "layout": "Newsletter layout",
+            "languages": ["es", "fr"],
+        }
+        translated = translate_campaign(
+            CampaignSource(campaign=source.campaign, actions=source.actions, templates={"11": template}), _OPTIONS
+        )
+
+        steps = {action["id"]: action for action in translated.workflow["actions"]}
+        email = steps["cio_1"]["config"]["inputs"]["email"]["value"]
+        assert (email["cc"], email["bcc"]) == ("team@example.com", "{{person.properties.manager}}")
+        assert validated_draft(self.team, translated.workflow, EventSource.API) is not None
+        notes = " ".join(note.message for note in translated.notes if note.step_id == "cio_1")
+        for expected in ("`X-Campaign`", "AMP", "layout Newsletter layout", "es, fr"):
+            assert expected in notes
+
+    @parameterized.expand(
+        [
+            ("segments without a cohort", {}, ["false"]),
+            ("segments with a cohort", {"7": 12}, ["id", "country", "false"]),
+        ]
+    )
+    def test_conditions_it_cannot_check_let_nobody_through(
+        self, _name: str, segment_cohorts: dict[str, int], audience: list[str]
+    ) -> None:
+        source = _onboarding_campaign()
+        in_segment = {"type": "segments_negatable", "segments": [7], "negate": False}
+        campaign = {
+            **source.campaign,
+            "attribute_filters": {"or": [{"field": "plan", "operator": "eq", "value": "free"}]},
+            "filters": _encode(
+                [in_segment, {"type": "attribute", "field": "country", "operator": "eq", "value": "DE"}]
+            ),
+        }
+        changes: dict[str, dict[str, Any]] = {
+            "1": {"sending_state": "off"},
+            "4": {"multi_conditions": [_encode([{"type": "foreign_event", "event_name": "activated"}, in_segment])]},
+            "5": {"preconditions": _encode([in_segment])},
+            "6": {"conditions": _encode([in_segment])},
+            "7": {"preconditions": "!!unreadable"},
+        }
+        actions = [{**action, **changes.get(action["id"], {})} for action in source.actions]
+        workflow = translate_campaign(
+            CampaignSource(campaign=campaign, actions=actions, templates=source.templates),
+            ImportOptions(snippets={}, segment_cohorts=segment_cohorts),
+        ).workflow
+
+        steps = {action["id"]: action for action in workflow["actions"]}
+
+        def keys(filters: dict[str, Any]) -> list[str]:
+            return [item["key"] for item in filters["properties"]]
+
+        assert keys(workflow["trigger"]["filters"]["events"][0]) == ["false"]
+        assert keys(steps["cio_1"]["filters"]) == ["false"]
+        assert keys(steps["cio_4"]["config"]["events"][0]["filters"]["events"][0]) == ["false"]
+        assert keys(steps["cio_5"]["filters"]) == ["false"]
+        assert keys(steps["cio_6"]["config"]["conditions"][0]["filters"]) == (["id"] if segment_cohorts else ["false"])
+        assert keys(steps["cio_7"]["filters"]) == ["false"]
+        assert keys(steps["cio_audience"]["config"]["conditions"][0]["filters"]) == audience
+        edges = {(edge["from"], edge["to"], edge["type"]) for edge in workflow["edges"]}
+        assert {
+            ("trigger_node", "cio_audience", "continue"),
+            ("cio_audience", "cio_1", "branch"),
+            ("cio_audience", "exit_node", "continue"),
+        } <= edges
+        if not segment_cohorts:
+            assert validated_draft(self.team, workflow, EventSource.API) is not None
+
+    @parameterized.expand(
+        [
+            ("checked on the trigger", "transactional", None),
+            ("checked once in the audience step", "seg_attr", ["country", "false"]),
+        ]
+    )
+    def test_people_who_stop_matching_the_entry_filter_get_no_more_messages(
+        self, _name: str, kind: str, audience: list[str] | None
+    ) -> None:
+        source = _onboarding_campaign()
+        campaign = {
+            **source.campaign,
+            "type": kind,
+            "filters": _encode([{"type": "attribute", "field": "country", "operator": "eq", "value": "DE"}]),
+            "exit_on_trigger_or_filter_not_matched": True,
+            "exit_on_conversion_matched": False,
+        }
+        workflow = translate_campaign(
+            CampaignSource(campaign=campaign, actions=source.actions, templates=source.templates), _OPTIONS
+        ).workflow
+
+        assert workflow["exit_condition"] == "exit_on_trigger_not_matched"
+        steps = {action["id"]: action for action in workflow["actions"]}
+        gate = steps.get("cio_audience")
+        found = gate["config"]["conditions"][0]["filters"]["properties"] if gate else None
+        assert (found and [item["key"] for item in found]) == audience
+
+    @parameterized.expand(
+        [
+            ("a person update on the path", [("1", "10"), ("10", "9")], True),
+            ("a person update no path reaches", [("1", "9")], False),
+        ]
+    )
+    def test_gate_covers_steps_that_change_what_people_get_later(
+        self, _name: str, links: list[tuple[str, str]], gated: bool
+    ) -> None:
+        source = _onboarding_campaign()
+        campaign = {
+            **source.campaign,
+            "workflow_action_ids": ["1", "9", "10"],
+            "edges": [{"from": start, "to": end, "type": "continue"} for start, end in links],
+        }
+        update = {
+            "id": "10",
+            "type": "attribute_update_action",
+            "name": "Mark paid",
+            "preconditions": _encode([{"type": "segments_negatable", "segments": [7], "negate": False}]),
+        }
+        workflow = translate_campaign(
+            CampaignSource(campaign=campaign, actions=[*source.actions, update], templates=source.templates), _OPTIONS
+        ).workflow
+
+        steps = {action["id"]: action for action in workflow["actions"]}
+        assert ("cio_audience" in steps) == gated
+        assert ("cio_10" in steps) == gated
+
+    @parameterized.expand(
+        [
+            ("unreadable", "transactional", "!!unreadable", ["false"]),
+            (
+                "on a segment trigger",
+                "seg_attr",
+                _encode([{"type": "attribute", "field": "country", "operator": "eq", "value": "DE"}]),
+                ["country"],
+            ),
+        ]
+    )
+    def test_entry_filter_is_never_dropped(self, _name: str, kind: str, filters: str, audience: list[str]) -> None:
+        source = _onboarding_campaign()
+        campaign = {**source.campaign, "type": kind, "filters": filters}
+        workflow = translate_campaign(
+            CampaignSource(campaign=campaign, actions=source.actions, templates=source.templates), _OPTIONS
+        ).workflow
+
+        steps = {action["id"]: action for action in workflow["actions"]}
+        found = steps["cio_audience"]["config"]["conditions"][0]["filters"]["properties"]
+        assert [item["key"] for item in found] == audience
+
+    @parameterized.expand(
+        [
+            ("event once", "transactional", "rematch", -1, None),
+            ("event once a day", "transactional", "rematch", 86400, 86400),
+            ("form under a minute", "form", "rematch", 5, 60),
+            ("event over three years", "transactional", "rematch", 157680000, 94608000),
+            ("segment once", "seg_attr", "none", 0, None),
+            ("segment once through the interval", "seg_attr", "rematch", -1, None),
+            ("segment at most weekly", "behavioral", "rematch", 604800, 604800),
+        ]
+    )
+    def test_re_entry_limit_becomes_trigger_masking(
+        self, _name: str, kind: str, mode: str, interval: int, ttl: int | None
+    ) -> None:
+        source = _onboarding_campaign()
+        campaign = {**source.campaign, "type": kind, "restart_mode": mode, "restart_min_interval": interval}
+        translated = translate_campaign(
+            CampaignSource(campaign=campaign, actions=source.actions, templates=source.templates), _OPTIONS
+        )
+
+        assert translated.workflow["trigger_masking"] == {"hash": "{person.id}", "ttl": ttl, "threshold": None}
+        assert any("can enter again" in note.message for note in translated.notes)
+        assert any("so it became" in note.message for note in translated.notes) == (interval > 0 and interval != ttl)
+        assert validated_draft(self.team, translated.workflow, EventSource.API) is not None
+
+    def test_event_automation_without_a_limit_has_no_masking(self) -> None:
+        source = _onboarding_campaign()
+        campaign = {**source.campaign, "restart_mode": "rematch", "restart_min_interval": 0}
+
+        workflow = translate_campaign(
+            CampaignSource(campaign=campaign, actions=source.actions, templates=source.templates), _OPTIONS
+        ).workflow
+        assert workflow["trigger_masking"] is None
+
     def test_language_split_keeps_only_the_default_message(self) -> None:
         campaign = {
             "id": "5",
@@ -432,6 +624,25 @@ class TestCustomerioCampaignTranslation(BaseTest):
         assert [action["id"] for action in translated.workflow["actions"]] == ["trigger_node", "cio_3", "cio_4"]
         assert all(note.step_id != "cio_2" for note in translated.notes)
 
+    @parameterized.expand(
+        [
+            ("text in another case", {"field": "country", "operator": "eq", "value": "de"}, {"country": "DE"}, True),
+            ("other text", {"field": "country", "operator": "eq", "value": "de"}, {"country": "FR"}, False),
+            ("number stored as a float", {"field": "seats", "operator": "eq", "value": "5"}, {"seats": 5.0}, True),
+            ("boolean", {"field": "beta", "operator": "eq", "value": "true"}, {"beta": True}, True),
+            ("null as text, property missing", {"field": "plan", "operator": "eq", "value": "null"}, {}, False),
+            ("not null as text, property missing", {"field": "plan", "operator": "!eq", "value": "null"}, {}, True),
+            ("not text, property missing", {"field": "plan", "operator": "!eq", "value": "pro"}, {}, True),
+        ]
+    )
+    def test_imported_person_conditions_match_at_runtime(
+        self, _name: str, leaf: dict[str, Any], properties: dict[str, Any], expected: bool
+    ) -> None:
+        filters = conditions.translate_condition([{"type": "attribute", **leaf}], {}).properties
+        bytecode = compile_filters_bytecode({"properties": list(filters)}, self.team)["bytecode"]
+
+        assert execute_bytecode(bytecode, {"person": {"properties": properties}}).result is expected
+
 
 class TestCustomerioConditions(SimpleTestCase):
     @parameterized.expand(
@@ -439,12 +650,32 @@ class TestCustomerioConditions(SimpleTestCase):
             (
                 "eq",
                 {"type": "attribute", "field": "plan", "operator": "eq", "value": "pro"},
-                [{"key": "plan", "operator": "exact", "type": "person", "value": "pro"}],
+                [{"key": "plan", "operator": "regex", "type": "person", "value": "^[pP][rR][oO]$"}],
+            ),
+            (
+                "number",
+                {"type": "attribute", "field": "seats", "operator": "eq", "value": "5"},
+                [{"key": "seats", "operator": "exact", "type": "person", "value": "5"}],
+            ),
+            (
+                "null as text",
+                {"type": "attribute", "field": "plan", "operator": "eq", "value": "null"},
+                [{"key": "plan", "operator": "exact", "type": "person", "value": "null"}],
+            ),
+            (
+                "empty value",
+                {"type": "attribute", "field": "plan", "operator": "!eq", "value": ""},
+                [{"key": "plan", "operator": "is_not", "type": "person", "value": ""}],
+            ),
+            (
+                "boolean",
+                {"type": "attribute", "field": "beta", "operator": "eq", "value": "true"},
+                [{"key": "beta", "operator": "regex", "type": "person", "value": "^[tT][rR][uU][eE]$"}],
             ),
             (
                 "negated",
                 {"type": "attribute", "field": "plan", "operator": "!eq", "value": "pro"},
-                [{"key": "plan", "operator": "is_not", "type": "person", "value": "pro"}],
+                [{"key": "plan", "operator": "not_regex", "type": "person", "value": "^[pP][rR][oO]$"}],
             ),
             (
                 "between",
@@ -705,6 +936,11 @@ class TestCustomerioConditions(SimpleTestCase):
         assert not serializer.is_valid()
         assert list(serializer.errors) == [field]
 
+    def test_accepts_a_static_segment_without_conditions(self) -> None:
+        serializer = CustomerioSegmentSerializer(data={"id": "15", "name": "VIP", "type": "static", "conditions": None})
+
+        assert serializer.is_valid(), serializer.errors
+
     def test_decodes_url_encoded_and_plain_base64(self) -> None:
         condition = [{"type": "attribute", "field": "url", "operator": "eq", "value": "https://example.com/a%20b&c"}]
         plain = base64.b64encode(json.dumps(condition).encode()).decode()
@@ -757,6 +993,22 @@ class TestCustomerioLiquid(SimpleTestCase):
     )
     def test_rewrites_globals(self, _name: str, source: str, expected: str) -> None:
         assert liquid.rewrite(source, {}).text == expected
+
+    def test_removes_tags_that_would_stop_the_email(self) -> None:
+        rewritten = liquid.rewrite(
+            '<a href="{% view_in_browser_url %}">View</a> {{ customer.name | titlecase }} {% unsubscribe %} '
+            '<a href="{%- cio_link track:true url:https://example.com/a%20b -%}">Go</a>{% countdown "50% off" %}'
+            '{% cio_link url:"https://example.com/{{ customer.id }}" %}{% cio_link url: customer.link %}',
+            {},
+        )
+
+        assert rewritten.text == (
+            '<a href="">View</a> {{ person.properties.name | titlecase }} '
+            '<a href="{{ unsubscribe_url }}">unsubscribe</a> <a href="https://example.com/a%20b">Go</a>'
+            "https://example.com/{{ event.distinct_id }}"
+        )
+        assert rewritten.removed_tags == ("cio_link", "countdown", "view_in_browser_url")
+        assert rewritten.ignored_filters == ("titlecase",)
 
     def test_reports_globals_and_snippets_it_cannot_resolve(self) -> None:
         rewritten = liquid.rewrite('{{ journey.code }}{% snippet "legal" %}', {})
@@ -1171,7 +1423,15 @@ class TestWorkflowImportAPI(APIBaseTest):
                 "body": "<p>Fetched {{customer.first_name}}</p>{{ snippets.signature }}",
                 "from_id": 4,
             },
-            {"id": 5, "type": "email", "subject": "Tips", "body": "<p>Tips</p>"},
+            {"id": 5, "type": "email", "subject": "Consejos", "body": "<p>Consejos</p>", "language": "es"},
+            {
+                "id": 5,
+                "type": "email",
+                "subject": "Tips",
+                "body": "<p>Tips</p>",
+                "language": "",
+                "bcc": "a@example.com",
+            },
         ]
 
         def respond(url: str, **kwargs: Any) -> MagicMock:
@@ -1212,7 +1472,10 @@ class TestWorkflowImportAPI(APIBaseTest):
         )
         assert welcome["inputs"]["email"]["value"]["from"]["email"] == "team@example.com"
         assert welcome["message_category_type"] == "marketing"
-        assert flow_actions["cio_5"]["config"]["inputs"]["email"]["value"]["subject"] == "Tips"
+        tips = flow_actions["cio_5"]["config"]["inputs"]["email"]["value"]
+        assert (tips["subject"], tips["bcc"]) == ("Tips", "a@example.com")
+        assert any(note["step_id"] == "cio_5" and "in es." in note["message"] for note in result["notes"])
+        assert any("plain text" in note["message"] for note in result["notes"])
         # Template 13 has no App API action with its step's id, so it still asks for content.
         assert any(note["step_id"] == "cio_7" and "content" in note["message"] for note in result["notes"])
         assert all(call.kwargs["headers"]["Authorization"] == "Bearer k" for call in mock_get.call_args_list)
@@ -1237,22 +1500,23 @@ class TestWorkflowImportAPI(APIBaseTest):
         assert result["status"] == "created", result["validation_errors"]
         assert any("could not read this automation's messages" in note["message"] for note in result["notes"])
 
-    @patch("products.workflows.backend.services.customerio_import.images.requests.get")
+    @patch("products.workflows.backend.services.remote_images.requests.get")
     def test_copies_customerio_email_images_into_the_media_library(self, mock_get: MagicMock) -> None:
         png = io.BytesIO()
         Image.new("RGB", (3, 2)).save(png, "PNG")
         hero = "https://userimg-assets.customeriomail.com/images/client-env-1/hero.png"
         gone = "https://userimg-assets.customeriomail.com/images/client-env-1/gone.png"
         # A longer URL that starts with `hero`, and one whose query the HTML escapes.
-        hero_webp, sized = f"{hero}.webp", f"{hero}?w=1&amp;h=2"
+        hero_webp, sized = f"{hero}.webp", f"{hero}?w=1(2&amp;h=2"
         logo = "https://userimg-assets.customeriomail.com/images/client-env-1/logo(1).png"
+        accented = "https://userimg-assets.customeriomail.com/images/client-env-1/été\u202fPM.png"
         # Neither may be requested: one only has an address at send time, one unescapes to another host.
         templated = "https://userimg-assets.customeriomail.com/images/client-env-1/v.png?v={{ person.properties.v }}"
         smuggled = "https://userimg-assets.customeriomail.com&#64;evil.example.com/a.png"
         lookalike = "https://userimg-assets.customeriomaİl.com/a.png"
         guide = "https://userimg-assets.customeriomail.com/files/client-env-1/guide.pdf"
         stalled = "https://userimg-assets.customeriomail.com/images/client-env-1/stalled.png"
-        served = {hero, hero_webp, f"{hero}?w=1&h=2", logo}
+        served = {hero, hero_webp, f"{hero}?w=1(2&h=2", logo, accented}
 
         def respond(url: str, **kwargs: Any) -> MagicMock:
             response = MagicMock(status_code=200 if url in served or url == stalled else 404)
@@ -1269,22 +1533,22 @@ class TestWorkflowImportAPI(APIBaseTest):
             "11": {
                 **source.templates["11"],
                 "body": f'<img src="{hero}"><img src="{gone}"><img src="https://cdn.example.com/logo.png">'
-                f'<img src="{hero_webp}"><img src="{sized}"><div style="background: url({logo})"></div>'
+                f'<img src="{hero_webp}"><img src="{sized}"><style>.a{{background:url({logo})}}.b{{background:url(&quot;{logo}&quot;)}}</style>'
                 f'<img src="{templated}"><img src="{smuggled}"><img src="{lookalike}">'
-                f'<a href="{guide}">Guide</a><img src="{hero}?w=1&h=2"><img src="{stalled}">',
+                f'<a href="{guide}">Guide</a><img src="{hero}?w=1(2&h=2"><img src="{stalled}"><img src="{accented}">',
             },
         }
         campaigns = [{"campaign": source.campaign, "actions": source.actions, "templates": list(templates.values())}]
 
         preview = self._import(campaigns=campaigns, dry_run=True)
-        assert any("6 email images on Customer.io's servers will be copied" in n["message"] for n in preview["notes"])
+        assert any("7 email images on Customer.io's servers will be copied" in n["message"] for n in preview["notes"])
         assert not mock_get.called
 
         planted = UploadedMedia.objects.create(
             team=self.team,
             created_by=User.objects.create_and_join(self.organization, "other@example.com", None),
             purpose="email",
-            file_name=_file_name(hero),
+            file_name=file_name(hero, CUSTOMERIO_IMAGES),
             media_location="planted/hero.png",
         )
         first = self._import(campaigns=campaigns)
@@ -1295,20 +1559,24 @@ class TestWorkflowImportAPI(APIBaseTest):
         copies = list(
             UploadedMedia.objects.filter(team=self.team, purpose="email", created_by=self.user).order_by("created_at")
         )
-        assert [(m.content_type, m.width, m.height) for m in copies] == [("image/png", 3, 2)] * 4
+        assert [(m.content_type, m.width, m.height) for m in copies] == [("image/png", 3, 2)] * 5
         urls = [media.get_absolute_url() for media in copies]
         assert html == (
             '<div style="font-family: Arial, Helvetica, sans-serif;">'
             f'<img src="{urls[0]}"><img src="{gone}"><img src="https://cdn.example.com/logo.png">'
-            f'<img src="{urls[1]}"><img src="{urls[2]}"><div style="background: url({urls[3]})"></div>'
+            f'<img src="{urls[1]}"><img src="{urls[2]}"><style>.a{{background:url({urls[3]})}}.b{{background:url(&quot;{urls[3]}&quot;)}}</style>'
             f'<img src="{templated}"><img src="{smuggled}"><img src="{lookalike}">'
-            f'<a href="{guide}">Guide</a><img src="{urls[2]}"><img src="{stalled}"></div>'
+            f'<a href="{guide}">Guide</a><img src="{urls[2]}"><img src="{stalled}"><img src="{urls[4]}"></div>'
         )
         requested = [call.args[0] for call in mock_get.call_args_list]
         assert "evil.example.com" not in " ".join(requested)
         assert guide not in requested
-        assert requested.count(f"{hero}?w=1&h=2") == 1
+        assert requested.count(f"{hero}?w=1(2&h=2") == 1
         assert any(n["step_id"] == "cio_1" and gone in n["message"] for n in first["notes"])
+        assert any(
+            n["step_id"] == "cio_1" and f"Liquid tag: {templated.split('{')[0]}…" in n["message"]
+            for n in first["notes"]
+        )
         design = json.dumps(
             next(a for a in HogFlow.objects.get(pk=first["workflow_id"]).actions if a["id"] == "cio_1")["config"][
                 "inputs"
@@ -1317,7 +1585,7 @@ class TestWorkflowImportAPI(APIBaseTest):
         assert hero_webp not in design and urls[1] in design
 
         self._import(campaigns=campaigns)
-        assert UploadedMedia.objects.filter(team=self.team, purpose="email", created_by=self.user).count() == 4
+        assert UploadedMedia.objects.filter(team=self.team, purpose="email", created_by=self.user).count() == 5
         assert [call.args[0] for call in mock_get.call_args_list].count(hero) == 1
 
         UploadedMedia.objects.filter(pk=copies[0].pk).update(archived_at=timezone.now())
@@ -1327,12 +1595,101 @@ class TestWorkflowImportAPI(APIBaseTest):
             UploadedMedia.objects.filter(
                 team=self.team, purpose="email", created_by=self.user, archived_at__isnull=True
             ).count()
-            == 4
+            == 5
         )
         assert all(call.kwargs["allow_redirects"] is False for call in mock_get.call_args_list)
 
+        copies[1].stop_serving()
+        taken_down = self._import(campaigns=campaigns)
+        assert any(hero_webp in n["message"] for n in taken_down["notes"])
+        assert [call.args[0] for call in mock_get.call_args_list].count(hero_webp) == 1
+
+    @parameterized.expand(
+        [
+            (
+                "lone_surrogate_in_an_image_url",
+                '<img src="https://userimg-assets.customeriomail.com/a/\ud800.png">',
+                "{}",
+            ),
+            ("lone_surrogate_in_text", "<p>\ud800</p>", "{}"),
+            ("nul", "<p>\x00</p>", "{}"),
+            ("escaped_in_a_webhook_body", "<p>Hi</p>", r'{"a": "\u0000", "b": "\ud800"}'),
+            ("deep_in_a_webhook_body", "<p>Hi</p>", r'{"a": ' + "[" * 250 + r'"\u0000"' + "]" * 250 + "}"),
+        ]
+    )
+    @patch("products.workflows.backend.services.remote_images.requests.get", return_value=MagicMock(status_code=404))
+    def test_a_character_postgres_refuses_stops_no_automation(
+        self, _name: str, body: str, webhook_body: str, _mock_get: MagicMock
+    ) -> None:
+        source = _onboarding_campaign()
+        webhook: dict[str, Any] = {
+            "id": "15",
+            "url": "https://crm.example.com",
+            "request_method": "POST",
+            "body": webhook_body,
+        }
+        campaigns: list[dict[str, Any]] = [
+            {
+                "campaign": {**source.campaign, "id": campaign_id},
+                "actions": [
+                    {"id": "2", "type": "webhook_action", "name": "CRM", "template_id": "15"}
+                    if action["id"] == "2"
+                    else action
+                    for action in source.actions
+                ],
+                "templates": [
+                    dict[str, Any](source.templates["11"], body=campaign_body),
+                    *list(source.templates.values())[1:],
+                    webhook if campaign_id == "43" else {**webhook, "body": "{}"},
+                ],
+            }
+            for campaign_id, campaign_body in (("42", "<p>Hi</p>"), ("43", body), ("44", "<p>Hi</p>"))
+        ]
+
+        # The test client's own JSON renderer refuses a lone surrogate, so the body goes out as a JSON escape.
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/workflow_imports/",
+            data=json.dumps({"source": "customerio", "campaigns": campaigns, "snippets": {"footer": "x"}}),
+            content_type="application/json",
+        )
+
+        assert response.status_code == 200
+        assert [result["status"] for result in response.json()["results"]] == ["created"] * 3
+        assert HogFlow.objects.filter(team=self.team).count() == 3
+
+    @parameterized.expand([("in_time", 20, True), ("past_its_limit", 31, False)])
+    def test_an_image_has_to_finish_within_its_limit(self, _name: str, last_read_seconds: int, copied: bool) -> None:
+        png = io.BytesIO()
+        Image.new("RGB", (3, 2)).save(png, "PNG")
+        waited = 0
+
+        def read(_size: int) -> bytes:
+            nonlocal waited
+            if content := png.read1(1_000_000):
+                return content
+            waited = last_read_seconds
+            return b""
+
+        png.seek(0)
+        response = MagicMock(status_code=200, raw=MagicMock(spec=["read"], read=read))
+        response.__enter__.return_value = response
+        source = _onboarding_campaign()
+        image = "https://userimg-assets.customeriomail.com/images/client-env-1/slow.png"
+        templates = {**source.templates, "11": {**source.templates["11"], "body": f'<img src="{image}">'}}
+        with (
+            patch("products.workflows.backend.services.remote_images.requests.get", return_value=response),
+            patch("products.workflows.backend.services.email_images.time.monotonic", lambda: time.time() + waited),
+        ):
+            self._import(
+                campaigns=[
+                    {"campaign": source.campaign, "actions": source.actions, "templates": list(templates.values())}
+                ]
+            )
+
+        assert UploadedMedia.objects.filter(team=self.team).exists() is copied
+
     @patch("products.workflows.backend.presentation.views.workflow_import_drafts._REQUEST_SECONDS", 0)
-    @patch("products.workflows.backend.services.customerio_import.images.requests.get")
+    @patch("products.workflows.backend.services.remote_images.requests.get")
     def test_no_image_downloads_start_after_the_deadline(self, mock_get: MagicMock) -> None:
         source = _onboarding_campaign()
         image = "https://userimg-assets.customeriomail.com/images/client-env-1/late.png"
@@ -1351,7 +1708,7 @@ class TestWorkflowImportAPI(APIBaseTest):
             ("a user without media access", ["*"], False),
         ]
     )
-    @patch("products.workflows.backend.services.customerio_import.images.requests.get")
+    @patch("products.workflows.backend.services.remote_images.requests.get")
     def test_no_images_are_copied_without_media_access(
         self, _name: str, scopes: list[str], media_access: bool, mock_get: MagicMock
     ) -> None:

@@ -1,14 +1,23 @@
+import sys
+import math
+import logging
+import multiprocessing
 from collections.abc import Callable, Iterable, Sequence
+from concurrent.futures import ProcessPoolExecutor, wait
 from contextlib import suppress
 from datetime import datetime, timedelta
 from functools import wraps
-from typing import Optional, Union
+from typing import Optional, Protocol, Union
+
+import django
+from django.conf import settings as django_settings
 
 import dagster
 
 from posthog.clickhouse import query_tagging
 from posthog.clickhouse.client.execute import KillSwitchLevel, get_kill_switch_level
 from posthog.clickhouse.query_tagging import DagsterTags
+from posthog.dataclasses import frozen
 from posthog.settings import TEST
 
 # What a Dagster schedule function may return.
@@ -176,3 +185,71 @@ def chunk_ranges(start: datetime, end: datetime, chunk_days: int) -> list[tuple[
         chunks.append((cur_start, cur_end))
         cur_end = cur_start
     return chunks
+
+
+def bounded_batches[T](items: Sequence[T], *, max_batches: int, min_batch_size: int) -> list[list[T]]:
+    """Split `items` into at most `max_batches` batches of at least `min_batch_size` items each.
+
+    Dagster+ bills one credit per op execution. A job that maps one op over each batch
+    therefore costs one credit per batch. A fixed batch count keeps that cost flat as the
+    input grows. Fixed-size batches make the cost grow with the fleet instead.
+    """
+    if max_batches < 1 or min_batch_size < 1:
+        raise ValueError(f"max_batches and min_batch_size must be >= 1, got {max_batches} and {min_batch_size}")
+    batch_size = max(min_batch_size, math.ceil(len(items) / max_batches))
+    return [list(items[index : index + batch_size]) for index in range(0, len(items), batch_size)]
+
+
+class LogContext(Protocol):
+    """The part of a Dagster op context that shard code uses, so a child process can stand in for it."""
+
+    @property
+    def log(self) -> logging.Logger: ...
+
+
+@frozen
+class ProcessLogContext:
+    log: logging.Logger
+
+
+def run_in_processes[T, R](fn: Callable[[T], R], items: Sequence[T]) -> list[R]:
+    """Run `fn` on each item in its own spawned process and return the results in item order.
+
+    Dagster+ bills one credit per op execution. A job that needs one process per CPU-bound shard
+    runs the shards here, inside one op, instead of mapping one op over each shard. `fn` must be a
+    module-level function, and items and results must pickle. Each process runs `django.setup()`
+    before its item. Every item runs to the end even when another fails or exits, and the first
+    failure is raised after all of them finish.
+
+    Under tests the items run in this process, because a spawned process does not use the test
+    database.
+    """
+    if django_settings.TEST or len(items) <= 1:
+        return [fn(item) for item in items]
+
+    # Dagster puts the code directory on sys.path only while it imports the code location. A spawned
+    # process copies sys.path, so without this it cannot import posthog.
+    if django_settings.BASE_DIR not in sys.path:
+        sys.path.insert(0, django_settings.BASE_DIR)
+
+    # One single-worker pool per item, because a process that exits abruptly breaks its whole pool.
+    spawn = multiprocessing.get_context("spawn")
+    pools = [ProcessPoolExecutor(max_workers=1, mp_context=spawn, initializer=django.setup) for _ in items]
+    try:
+        futures = [pool.submit(fn, item) for pool, item in zip(pools, items, strict=True)]
+        wait(futures)
+    except BaseException:
+        # Dagster cancels an op by interrupting this process only. Without this, shutdown would wait
+        # for every child to finish its item.
+        for pool in pools:
+            pool.terminate_workers()
+        raise
+    finally:
+        for pool in pools:
+            pool.shutdown(wait=True)
+
+    for future in futures:
+        error = future.exception()
+        if error is not None:
+            raise error
+    return [future.result() for future in futures]
