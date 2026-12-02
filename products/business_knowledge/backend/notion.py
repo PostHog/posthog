@@ -270,7 +270,10 @@ class NotionClient:
     def _children(self, block_id: str, *, depth: int, budget: "_PageBudget") -> list[dict[str, Any]]:
         blocks: list[dict[str, Any]] = []
         cursor: str | None = None
-        while budget.requests > 0:
+        while True:
+            if budget.requests <= 0:
+                # A partial page would be stored as if it were whole, so the page is refused.
+                raise NotionPageTooLargeError("This Notion page has too many blocks to index.")
             budget.requests -= 1
             params: dict[str, Any] = {"page_size": NOTION_PAGE_SIZE}
             if cursor:

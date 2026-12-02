@@ -183,6 +183,21 @@ class TestNotionClient(SimpleTestCase):
             client.page_markdown("page-1")
 
     @responses.activate
+    def test_page_with_more_blocks_than_the_request_budget_is_refused(self) -> None:
+        responses.add(
+            responses.GET,
+            f"{notion.NOTION_API_URL}/v1/blocks/page-1/children",
+            json={"results": [_block("paragraph", "Part")], "has_more": True, "next_cursor": "more"},
+        )
+
+        with (
+            patch.object(notion, "NOTION_MAX_BLOCK_REQUESTS_PER_PAGE", 2),
+            self.assertRaises(notion.NotionPageTooLargeError),
+        ):
+            self.notion_client.page_markdown("page-1")
+        assert len(responses.calls) == 2
+
+    @responses.activate
     def test_listing_follows_cursors_skips_trash_and_stops_at_limit(self) -> None:
         def result(page_id: str, **extra: Any) -> dict[str, Any]:
             return {"id": page_id, "url": "", "last_edited_time": _OLD_EDIT, "properties": {}, **extra}
