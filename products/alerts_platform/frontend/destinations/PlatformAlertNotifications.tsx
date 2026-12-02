@@ -18,7 +18,6 @@ import { QuillAlertNotificationDestinationEditor } from 'products/alerts/fronten
 import { PlatformAlertDestinationTypeEnumApi } from 'products/alerts_platform/frontend/generated/api.schemas'
 
 import { AlertRecipientInput } from './AlertRecipientInput'
-import { AlertRecipientRoleSelect } from './AlertRecipientRoleSelect'
 import {
     AlertDestinationEntry,
     DESTINATION_TYPE_OPTIONS,
@@ -78,6 +77,7 @@ export function PlatformAlertNotifications({
         emailUserIds,
         emailRoleIds,
         inAppUserIds,
+        inAppRoleIds,
         recipientError,
         addDisabledReason,
     } = useValues(logic)
@@ -96,6 +96,7 @@ export function PlatformAlertNotifications({
         setEmailUserIds,
         setEmailRoleIds,
         setInAppUserIds,
+        setInAppRoleIds,
         loadIntegrations,
         loadDestinations,
         setSelectedSlackIntegrationId,
@@ -151,9 +152,11 @@ export function PlatformAlertNotifications({
             <RecipientInput
                 label="Email recipients"
                 help="Only project members who can view Error tracking receive email. Role recipients update as members change."
-                value={emailUserIds}
-                onChange={setEmailUserIds}
-                extraInput={<AlertRecipientRoleSelect value={emailRoleIds} onChange={setEmailRoleIds} />}
+                value={{ userIds: emailUserIds, roleIds: emailRoleIds }}
+                onChange={({ userIds, roleIds }) => {
+                    setEmailUserIds(userIds)
+                    setEmailRoleIds(roleIds)
+                }}
                 error={emailUserIds.length || emailRoleIds.length ? recipientError : undefined}
                 addButton={addButton}
             />
@@ -161,11 +164,14 @@ export function PlatformAlertNotifications({
     } else if (nativeRecipientsSupported && selectedType === PlatformAlertDestinationTypeEnumApi.InApp) {
         recipientInput = (addButton) => (
             <RecipientInput
-                label="Project members"
-                help="Choose members with access to this project."
-                value={inAppUserIds}
-                onChange={setInAppUserIds}
-                error={inAppUserIds.length ? recipientError : undefined}
+                label="In-app recipients"
+                help="Choose project members or roles. Recipients need Error tracking access and enabled in-app notifications."
+                value={{ userIds: inAppUserIds, roleIds: inAppRoleIds }}
+                onChange={({ userIds, roleIds }) => {
+                    setInAppUserIds(userIds)
+                    setInAppRoleIds(roleIds)
+                }}
+                error={inAppUserIds.length || inAppRoleIds.length ? recipientError : undefined}
                 addButton={addButton}
             />
         )

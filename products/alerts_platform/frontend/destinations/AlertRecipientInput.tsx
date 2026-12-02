@@ -1,15 +1,14 @@
 import { ReactNode, useId } from 'react'
 
-import { MemberSelectMultiple } from 'lib/components/MemberSelectMultiple'
+import { AlertRecipientSelect, AlertRecipientSelection } from './AlertRecipientSelect'
 
 export type AlertRecipientInputProps = {
     label: string
     help: string
     error?: string
     addButton: ReactNode
-    extraInput?: ReactNode
-    value: number[]
-    onChange: (value: number[]) => void
+    value: AlertRecipientSelection
+    onChange: (value: AlertRecipientSelection) => void
 }
 
 export function AlertRecipientInput({
@@ -17,7 +16,6 @@ export function AlertRecipientInput({
     label,
     help,
     error,
-    extraInput,
     value,
     onChange,
 }: AlertRecipientInputProps): JSX.Element {
@@ -28,12 +26,7 @@ export function AlertRecipientInput({
             <legend className="text-sm font-medium">{label}</legend>
             <div className="flex flex-col items-start gap-2 @xs:flex-row">
                 <div className="flex w-full min-w-0 flex-1 flex-col gap-2">
-                    <MemberSelectMultiple
-                        idKey="id"
-                        value={value}
-                        onChange={(users) => onChange(users.map(({ id }) => id))}
-                    />
-                    {extraInput}
+                    <AlertRecipientSelect value={value} onChange={onChange} />
                 </div>
                 {addButton}
             </div>

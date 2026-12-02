@@ -106240,13 +106240,17 @@ export namespace Schemas {
          */
       email_role_ids?: string[];
       /**
-         * Project member IDs with access to error tracking. Required when type=in_app.
-         * @minItems 1
+         * Project member IDs with Error tracking access. For in-app notifications, select at least one member or role.
          * @maxItems 20
          * @items.minimum 1
          * @items.maximum 2147483647
          */
       in_app_user_ids?: number[];
+      /**
+         * Organization role IDs. In-app notifications reach only role members who can view Error tracking in the project.
+         * @maxItems 20
+         */
+      in_app_role_ids?: string[];
       /**
          * The alert transitions to send about. Defaults to every kind, or to firing and resolved for PagerDuty, which then hears each incident's trigger and resolve.
          * @minItems 1
@@ -106306,8 +106310,10 @@ export namespace Schemas {
       email_user_ids?: number[];
       /** Organization role IDs selected for email. */
       email_role_ids?: string[];
-      /** User IDs selected for an in-app destination. */
+      /** Project member IDs selected for in-app notifications. */
       in_app_user_ids?: number[];
+      /** Organization role IDs selected for in-app notifications. */
+      in_app_role_ids?: string[];
     }
 
     /**

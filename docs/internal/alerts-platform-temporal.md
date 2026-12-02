@@ -61,7 +61,8 @@ New alerts default to all three supported triggers: issue created, reopened, and
 The error tracking flag also opens this source's configuration and destination APIs without requiring the global `platform-alerts` flag.
 Email destinations accept up to 20 project members and organization roles in total, in `email_user_ids` and `email_role_ids`.
 Delivery resolves current role members and sends only to project members who can view Error tracking. Destinations with only stored email addresses no longer send.
-In-app destinations name up to 20 project members in `in_app_user_ids`; recipients must have Error tracking access when added and when delivery runs.
+In-app destinations accept up to 20 project members and organization roles in total, in `in_app_user_ids` and `in_app_role_ids`.
+Email and in-app use one searchable member-and-role picker. Both channels resolve current role membership and project access at delivery time.
 In-app delivery uses the existing notification inbox, including its `real-time-notifications` flag and member notification preferences.
 The Alerts list shows the types of enabled destinations configured directly on each alert.
 New alerts are enabled by default. Enable or disable an alert from the list.

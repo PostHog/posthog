@@ -30,8 +30,7 @@ import {
     PLATFORM_DESTINATIONS_API,
     describePendingDestination,
     destinationUrlError,
-    emailRecipientsError,
-    inAppUserIdsError,
+    recipientSelectionError,
     isNativeRecipientDestination,
     supportsNativeRecipientDestinations,
     urlInputFor,
@@ -60,6 +59,7 @@ export interface platformAlertDestinationsLogicValues {
     destinationsLoading: boolean
     emailRoleIds: string[]
     emailUserIds: number[]
+    inAppRoleIds: string[]
     inAppUserIds: number[]
     integrationsFailed: boolean
     pagerDutyRegion: AlertPagerDutyRegion
@@ -155,6 +155,9 @@ export interface platformAlertDestinationsLogicActions {
     setEmailUserIds: (emailUserIds: number[]) => {
         emailUserIds: number[]
     }
+    setInAppRoleIds: (inAppRoleIds: string[]) => {
+        inAppRoleIds: string[]
+    }
     setInAppUserIds: (inAppUserIds: number[]) => {
         inAppUserIds: number[]
     }
@@ -200,7 +203,8 @@ export interface platformAlertDestinationsLogicMeta {
             selectedType: PlatformAlertDestinationTypeEnumApi,
             emailUserIds: number[],
             emailRoleIds: string[],
-            inAppUserIds: number[]
+            inAppUserIds: number[],
+            inAppRoleIds: string[]
         ) => string | undefined
         addDisabledReason: (
             destinations: AlertDestinationEntry[],
@@ -244,6 +248,7 @@ export const platformAlertDestinationsLogic = kea<platformAlertDestinationsLogic
         setEmailRoleIds: (emailRoleIds: string[]) => ({ emailRoleIds }),
         setEmailUserIds: (emailUserIds: number[]) => ({ emailUserIds }),
         setInAppUserIds: (inAppUserIds: number[]) => ({ inAppUserIds }),
+        setInAppRoleIds: (inAppRoleIds: string[]) => ({ inAppRoleIds }),
         setPagerDutyRoutingKey: (pagerDutyRoutingKey: string) => ({ pagerDutyRoutingKey }),
         setPagerDutySeverity: (pagerDutySeverity: AlertPagerDutySeverity) => ({ pagerDutySeverity }),
         setPagerDutyRegion: (pagerDutyRegion: AlertPagerDutyRegion) => ({ pagerDutyRegion }),
@@ -294,6 +299,7 @@ export const platformAlertDestinationsLogic = kea<platformAlertDestinationsLogic
         emailRoleIds: [[] as string[], { setEmailRoleIds: (_, { emailRoleIds }) => emailRoleIds }],
         emailUserIds: [[] as number[], { setEmailUserIds: (_, { emailUserIds }) => emailUserIds }],
         inAppUserIds: [[] as number[], { setInAppUserIds: (_, { inAppUserIds }) => inAppUserIds }],
+        inAppRoleIds: [[] as string[], { setInAppRoleIds: (_, { inAppRoleIds }) => inAppRoleIds }],
         pagerDutyRoutingKey: ['', { setPagerDutyRoutingKey: (_, { pagerDutyRoutingKey }) => pagerDutyRoutingKey }],
         pagerDutySeverity: [
             'critical' as AlertPagerDutySeverity,
@@ -367,18 +373,19 @@ export const platformAlertDestinationsLogic = kea<platformAlertDestinationsLogic
                 urlInputFor(selectedType),
         ],
         recipientError: [
-            (s) => [s.selectedType, s.emailUserIds, s.emailRoleIds, s.inAppUserIds],
+            (s) => [s.selectedType, s.emailUserIds, s.emailRoleIds, s.inAppUserIds, s.inAppRoleIds],
             (
                 selectedType: PlatformAlertDestinationTypeEnumApi,
                 emailUserIds: number[],
                 emailRoleIds: string[],
-                inAppUserIds: number[]
+                inAppUserIds: number[],
+                inAppRoleIds: string[]
             ): string | undefined => {
                 if (selectedType === PlatformAlertDestinationTypeEnumApi.Email) {
-                    return emailRecipientsError(emailUserIds, emailRoleIds)
+                    return recipientSelectionError(emailUserIds, emailRoleIds)
                 }
                 if (selectedType === PlatformAlertDestinationTypeEnumApi.InApp) {
-                    return inAppUserIdsError(inAppUserIds)
+                    return recipientSelectionError(inAppUserIds, inAppRoleIds)
                 }
                 return undefined
             },
@@ -475,8 +482,13 @@ export const platformAlertDestinationsLogic = kea<platformAlertDestinationsLogic
                 actions.setEmailUserIds([])
                 actions.setEmailRoleIds([])
             } else if (type === PlatformAlertDestinationTypeEnumApi.InApp) {
-                actions.addPendingDestination({ type, in_app_user_ids: values.inAppUserIds })
+                actions.addPendingDestination({
+                    type,
+                    in_app_user_ids: values.inAppUserIds,
+                    in_app_role_ids: values.inAppRoleIds,
+                })
                 actions.setInAppUserIds([])
+                actions.setInAppRoleIds([])
             } else {
                 actions.addPendingDestination({ type, webhook_url: values.webhookUrl.trim() })
                 actions.setWebhookUrl('')

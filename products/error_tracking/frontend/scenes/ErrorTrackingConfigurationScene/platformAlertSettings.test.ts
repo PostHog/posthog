@@ -25,10 +25,13 @@ describe('error tracking platform alert settings', () => {
         expect(logic.values.settings.some(({ id }) => id === 'error-tracking-platform-alerts')).toBe(enabled)
         expect(logic.values.selectedSetting?.id === 'error-tracking-platform-alerts').toBe(enabled)
         expect(
+            logic.values.settingsFuse.search('Alerts').some(({ item }) => item.id === 'error-tracking-platform-alerts')
+        ).toBe(enabled)
+        expect(
             logic.values.globalSearchIndex
                 .search('assigned')
                 .some(({ item }) => item.settingId === 'error-tracking-platform-alerts')
-        ).toBe(enabled)
+        ).toBe(false)
         expect(logic.values.settings.some(({ id }) => id === 'error-tracking-alerting')).toBe(true)
 
         logic.unmount()

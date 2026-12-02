@@ -91,23 +91,13 @@ export function supportsNativeRecipientDestinations(sourceKind: string, api?: Al
 
 const MAX_RECIPIENTS_PER_DESTINATION = 20
 
-export function emailRecipientsError(userIds: number[], roleIds: string[]): string | undefined {
+export function recipientSelectionError(userIds: number[], roleIds: string[]): string | undefined {
     const count = userIds.length + roleIds.length
     if (!count) {
         return 'Choose at least one project member or organization role.'
     }
     if (count > MAX_RECIPIENTS_PER_DESTINATION) {
         return `Choose at most ${MAX_RECIPIENTS_PER_DESTINATION} members and roles in total.`
-    }
-    return undefined
-}
-
-export function inAppUserIdsError(userIds: number[]): string | undefined {
-    if (!userIds.length) {
-        return 'Choose at least one project member.'
-    }
-    if (userIds.length > MAX_RECIPIENTS_PER_DESTINATION) {
-        return `Choose at most ${MAX_RECIPIENTS_PER_DESTINATION} project members.`
     }
     return undefined
 }
@@ -218,10 +208,12 @@ export function describeDestination(destination: AlertDestinationEntry): Destina
         case PlatformAlertDestinationTypeEnumApi.Email:
             return {
                 title,
-                detail: describeEmailRecipients(destination) ?? 'Replace this destination to choose members or roles.',
+                detail:
+                    describeRecipients(destination.email_user_ids, destination.email_role_ids) ??
+                    'Replace this destination to choose members or roles.',
             }
         case PlatformAlertDestinationTypeEnumApi.InApp:
-            return { title, detail: describeInAppRecipients(destination.in_app_user_ids) }
+            return { title, detail: describeRecipients(destination.in_app_user_ids, destination.in_app_role_ids) }
         case PlatformAlertDestinationTypeEnumApi.Slack:
             return { title, detail: `#${destination.slack_channel_name || destination.slack_channel_id || 'channel'}` }
         case PlatformAlertDestinationTypeEnumApi.Pagerduty:
@@ -238,18 +230,9 @@ export function describeDestination(destination: AlertDestinationEntry): Destina
     }
 }
 
-function describeInAppRecipients(ids: number[] | undefined): string | undefined {
-    if (!ids?.length) {
-        return undefined
-    }
-    return ids.length === 1 ? '1 project member' : `${ids.length} project members`
-}
-
-function describeEmailRecipients(
-    destination: Pick<PlatformAlertCreateDestinationApi, 'email_user_ids' | 'email_role_ids'>
-): string | undefined {
-    const members = destination.email_user_ids?.length ?? 0
-    const roles = destination.email_role_ids?.length ?? 0
+function describeRecipients(userIds: number[] | undefined, roleIds: string[] | undefined): string | undefined {
+    const members = userIds?.length ?? 0
+    const roles = roleIds?.length ?? 0
     return (
         [members && pluralize(members, 'project member'), roles && pluralize(roles, 'organization role')]
             .filter(Boolean)
@@ -261,9 +244,9 @@ export function describePendingDestination(destination: PlatformAlertCreateDesti
     const title = destinationTypeLabel(destination.type)
     switch (destination.type) {
         case PlatformAlertDestinationTypeEnumApi.Email:
-            return { title, detail: describeEmailRecipients(destination) }
+            return { title, detail: describeRecipients(destination.email_user_ids, destination.email_role_ids) }
         case PlatformAlertDestinationTypeEnumApi.InApp:
-            return { title, detail: describeInAppRecipients(destination.in_app_user_ids) }
+            return { title, detail: describeRecipients(destination.in_app_user_ids, destination.in_app_role_ids) }
         case PlatformAlertDestinationTypeEnumApi.Slack:
             return { title, detail: `#${destination.slack_channel_name ?? destination.slack_channel_id ?? 'channel'}` }
         case PlatformAlertDestinationTypeEnumApi.Pagerduty:

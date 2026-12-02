@@ -142,22 +142,33 @@ describe('platformAlertDestinationsLogic', () => {
         expect(logic.values.pendingDestinations).toEqual([])
     })
 
-    it('queues in-app recipients as numeric user IDs', async () => {
+    it('queues in-app recipients by member and role ID', async () => {
+        const roleId = '0192a5b0-0000-7000-8000-000000000001'
         logic.actions.setSelectedType(PlatformAlertDestinationTypeEnumApi.InApp)
         logic.actions.setInAppUserIds([10, 42])
+        logic.actions.setInAppRoleIds([roleId])
         logic.actions.addSelectedDestination()
         await expectLogic(logic).toFinishAllListeners()
 
-        expect(logic.values.pendingDestinations).toEqual([{ type: 'in_app', in_app_user_ids: [10, 42] }])
+        expect(logic.values.pendingDestinations).toEqual([
+            { type: 'in_app', in_app_user_ids: [10, 42], in_app_role_ids: [roleId] },
+        ])
         expect(logic.values.inAppUserIds).toEqual([])
+        expect(logic.values.inAppRoleIds).toEqual([])
     })
 
     it.each([
-        [[], 'Choose at least one project member.'],
-        [Array.from({ length: 21 }, (_, i) => i + 1), 'Choose at most 20 project members.'],
-    ] as const)('does not add an in-app destination with recipients %j', async (userIds, error) => {
+        [[], [], 'Choose at least one project member or organization role.'],
+        [Array.from({ length: 21 }, (_, i) => i + 1), [], 'Choose at most 20 members and roles in total.'],
+        [
+            Array.from({ length: 20 }, (_, i) => i + 1),
+            ['0192a5b0-0000-7000-8000-000000000001'],
+            'Choose at most 20 members and roles in total.',
+        ],
+    ] as const)('does not add an in-app destination with recipients %j', async (userIds, roleIds, error) => {
         logic.actions.setSelectedType(PlatformAlertDestinationTypeEnumApi.InApp)
         logic.actions.setInAppUserIds([...userIds])
+        logic.actions.setInAppRoleIds([...roleIds])
         logic.actions.addSelectedDestination()
         await expectLogic(logic).toFinishAllListeners()
 

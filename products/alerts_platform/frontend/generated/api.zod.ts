@@ -3631,6 +3631,8 @@ export const platformAlertsDestinationsCreateBodyInAppUserIdsItemMax = 214748364
 
 export const platformAlertsDestinationsCreateBodyInAppUserIdsMax = 20
 
+export const platformAlertsDestinationsCreateBodyInAppRoleIdsMax = 20
+
 export const PlatformAlertsDestinationsCreateBody = /* @__PURE__ */ zod.object({
     type: zod
         .enum(['slack', 'webhook', 'teams', 'discord', 'pagerduty', 'email', 'in_app'])
@@ -3675,10 +3677,18 @@ export const PlatformAlertsDestinationsCreateBody = /* @__PURE__ */ zod.object({
         .describe('Organization role IDs. Email reaches only role members who can view Error tracking in the project.'),
     in_app_user_ids: zod
         .array(zod.number().min(1).max(platformAlertsDestinationsCreateBodyInAppUserIdsItemMax))
-        .min(1)
         .max(platformAlertsDestinationsCreateBodyInAppUserIdsMax)
         .optional()
-        .describe('Project member IDs with access to error tracking. Required when type=in_app.'),
+        .describe(
+            'Project member IDs with Error tracking access. For in-app notifications, select at least one member or role.'
+        ),
+    in_app_role_ids: zod
+        .array(zod.uuid())
+        .max(platformAlertsDestinationsCreateBodyInAppRoleIdsMax)
+        .optional()
+        .describe(
+            'Organization role IDs. In-app notifications reach only role members who can view Error tracking in the project.'
+        ),
     event_kinds: zod
         .array(
             zod
