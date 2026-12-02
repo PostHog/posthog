@@ -1,6 +1,15 @@
 {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "properties": {
+        "allowed_senders": {
+            "description": "Strongly recommended. Sender addresses ('ops@acme.com') or domains ('acme.com') this inbox takes mail from. Mail from anyone else is dropped, and a sender only matches when the mail passes DMARC, so a forged From is dropped too. DMARC vouches for the organization domain, so anyone who can send for one of its subdomains can match. Empty takes mail from anyone who knows the address.",
+            "items": {
+                "maxLength": 320,
+                "type": "string"
+            },
+            "maxItems": 100,
+            "type": "array"
+        },
         "name": {
             "description": "A label for the inbox, such as 'Receipts'. It also starts the address, before a random suffix.",
             "maxLength": 200,

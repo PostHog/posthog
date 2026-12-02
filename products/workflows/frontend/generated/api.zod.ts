@@ -26,12 +26,40 @@ export const BroadcastAudienceSuggestionsGenerateBody = /* @__PURE__ */ zod.obje
  */
 export const emailInboxesCreateBodyNameMax = 200
 
+export const emailInboxesCreateBodyAllowedSendersItemMax = 320
+
+export const emailInboxesCreateBodyAllowedSendersMax = 100
+
 export const EmailInboxesCreateBody = /* @__PURE__ */ zod.object({
     name: zod
         .string()
         .max(emailInboxesCreateBodyNameMax)
         .optional()
         .describe("A label for the inbox, such as 'Receipts'. It also starts the address, before a random suffix."),
+    allowed_senders: zod
+        .array(zod.string().max(emailInboxesCreateBodyAllowedSendersItemMax))
+        .max(emailInboxesCreateBodyAllowedSendersMax)
+        .optional()
+        .describe(
+            "Strongly recommended. Sender addresses ('ops@acme.com') or domains ('acme.com') this inbox takes mail from. Mail from anyone else is dropped, and a sender only matches when the mail passes DMARC, so a forged From is dropped too. DMARC vouches for the organization domain, so anyone who can send for one of its subdomains can match. Empty takes mail from anyone who knows the address."
+        ),
+})
+
+/**
+ * Email addresses the project receives mail at. Anyone can send to an address, so treat mail as untrusted.
+ */
+export const emailInboxesPartialUpdateBodyAllowedSendersItemMax = 320
+
+export const emailInboxesPartialUpdateBodyAllowedSendersMax = 100
+
+export const EmailInboxesPartialUpdateBody = /* @__PURE__ */ zod.object({
+    allowed_senders: zod
+        .array(zod.string().max(emailInboxesPartialUpdateBodyAllowedSendersItemMax))
+        .max(emailInboxesPartialUpdateBodyAllowedSendersMax)
+        .optional()
+        .describe(
+            'Sender addresses or domains this inbox takes mail from, replacing the current list. Empty takes mail from anyone. Leave it out to keep the current list.'
+        ),
 })
 
 export const hogFlowTemplatesCreateBodyNameMax = 400

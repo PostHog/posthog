@@ -41,7 +41,7 @@ _RAW_MIME = (
 
 
 def _received(
-    to: str, *, spam: str = "PASS", ses_message_id: str = "ses-1", content: str = _RAW_MIME
+    to: str, *, spam: str = "PASS", dmarc: str = "GRAY", ses_message_id: str = "ses-1", content: str = _RAW_MIME
 ) -> dict[str, Any]:
     return {
         "notificationType": "Received",
@@ -52,7 +52,7 @@ def _received(
             "virusVerdict": {"status": "PASS"},
             "spfVerdict": {"status": "PASS"},
             "dkimVerdict": {"status": "PASS"},
-            "dmarcVerdict": {"status": "GRAY"},
+            "dmarcVerdict": {"status": dmarc},
             "action": {"type": "SNS", "topicArn": TOPIC, "encoding": "UTF8"},
         },
         "content": content.format(to=to),
@@ -173,6 +173,26 @@ class TestInboundEmailEndpoint(BaseTest):
         assert response.status_code == 202
         assert not ReceivedEmail.objects.unscoped().exists()
         assert not self.capture.called
+
+    @parameterized.expand(
+        [
+            ("listed_address", ["ada@example.org"], "PASS", "ada@example.org", True),
+            ("listed_domain", ["example.org"], "PASS", "ada@example.org", True),
+            ("unlisted_sender", ["ops@example.com"], "PASS", "ada@example.org", False),
+            ("forged_from", ["example.org"], "FAIL", "ada@example.org", False),
+            ("from_without_address", ["example.org"], "PASS", "example.org", False),
+        ]
+    )
+    def test_takes_mail_only_from_allowed_senders(
+        self, _name: str, allowed: list[str], dmarc: str, sender: str, stored: bool
+    ) -> None:
+        self.inbox.allowed_senders = allowed
+        self.inbox.save()
+        content = _RAW_MIME.replace("<ada@example.org>", f"<{sender}>")
+
+        self._post(_notification(_received(f"receipts@{DOMAIN}", dmarc=dmarc, content=content)))
+
+        assert ReceivedEmail.objects.unscoped().exists() is stored
 
     def test_rejects_an_unsigned_delivery(self) -> None:
         tampered = {**_notification(_received(f"receipts@{DOMAIN}")), "Message": "{}"}
