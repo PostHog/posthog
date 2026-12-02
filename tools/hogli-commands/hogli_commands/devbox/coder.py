@@ -2133,11 +2133,8 @@ def run_in_workspace(
     For callers that must act on the remote exit code and output instead of
     handing the terminal over to the command.
     """
-    remote_command = shlex.join(command)
-    if in_flox:
-        remote_command = f"cd {REMOTE_REPO_PATH} && exec flox activate -- {remote_command}"
     return subprocess.run(
-        ["ssh", _ssh_host_alias(name), remote_command],
+        ssh_command(name, command, in_flox=in_flox),
         input=input,
         capture_output=True,
         text=True,
