@@ -189,13 +189,15 @@ def resolve_workspace_name(
             own_workspaces = list_user_workspaces()
             default_name = _existing_default_name(own_workspaces, effective_region)
             return default_name or get_workspace_name(region=effective_region), own_workspaces
-        target_name = parse_workspace_target(workspace, region=effective_region)
         # Shared workspace targets (`@user[/label]`) are looked up against the
         # remote owner, so cross-region label fallback is the owner's
         # responsibility -- skip it here.
         if workspace.startswith("@"):
-            return target_name, None
-        return _resolve_own_label(target_name, exact=workspace)
+            return parse_workspace_target(workspace, region=effective_region), None
+        own_workspaces = list_user_workspaces()
+        if any(ws.get("name") == workspace for ws in own_workspaces):
+            return workspace, own_workspaces
+        return _resolve_own_label(parse_workspace_target(workspace, region=effective_region), own_workspaces)
 
     record = current_worktree_box()
     if record is None:
@@ -288,7 +290,7 @@ def _targets_own_box(workspace: str | None) -> bool:
     return workspace is None or not workspace.startswith("@") or is_own_default_target(workspace)
 
 
-def _resolve_own_label(target_name: str, exact: str | None = None) -> tuple[str, list[dict[str, Any]] | None]:
+def _resolve_own_label(target_name: str, workspaces: list[dict[str, Any]]) -> tuple[str, list[dict[str, Any]] | None]:
     """Return ``(name, workspaces)`` for an own-label target, falling back across regions.
 
     If ``target_name`` matches an existing workspace, return it directly.
@@ -296,9 +298,6 @@ def _resolve_own_label(target_name: str, exact: str | None = None) -> tuple[str,
     return that. When no candidate exists, return ``target_name`` so the
     downstream "not found" path runs with a stable name.
     """
-    workspaces = list_user_workspaces()
-    if exact is not None and any(ws.get("name") == exact for ws in workspaces):
-        return exact, workspaces
     if any(ws.get("name") == target_name for ws in workspaces):
         return target_name, workspaces
     label = extract_workspace_label(target_name)

@@ -25,6 +25,7 @@ from hogli_commands.tasks._shared import (
     GATEWAY_PRODUCT,
     GATEWAY_URL,
     LEGACY_KEYS,
+    LENT_RESTART_COMMAND,
     MODAL_KEYS,
     PROVIDER,
     RESTART_COMMAND,
@@ -52,6 +53,7 @@ JWT_KEY = "SANDBOX_JWT_PRIVATE_KEY"
 
 SECRET_KEYS = frozenset({*MODAL_KEYS, TOKEN_KEY})
 LENT_MARKER = "DEVBOX_SECRETS_LENT"
+LENT_NAMES = "DEVBOX_SECRETS_NAMES"
 LENT_REASON = "lent, keep off disk"
 MODAL_REASON = "shared dev token"
 ALL_PRODUCTS_REASON = "all products (DEBUG)"
@@ -71,12 +73,13 @@ REASON_INDENT = " " * 11
 _CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
 _HOST_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$")
 
-Action = Literal["add", "update", "disable", "keep", "manual"]
+Action = Literal["add", "update", "disable", "remove", "keep", "manual"]
 NO_CHANGE_ACTIONS: tuple[Action, ...] = ("keep", "manual")
 ACTION_STYLES: dict[Action, dict[str, Any]] = {
     "add": {"fg": "green"},
     "update": {"fg": "yellow"},
     "disable": {"fg": "red"},
+    "remove": {"fg": "red"},
     "manual": {"fg": "magenta"},
     "keep": {"dim": True},
 }
@@ -84,6 +87,7 @@ SUMMARY_LABELS: dict[Action, str] = {
     "add": "to add",
     "update": "to update",
     "disable": "to disable",
+    "remove": "to remove",
     "manual": "manual",
     "keep": "unchanged",
 }
@@ -228,27 +232,35 @@ def tasks_setup(
     writes: tuple[Write, ...] = ()
     if plan.changes:
         _confirm(plan.changes, interactive=not unattended and _terminal(), yes=yes, force=force)
-        assign, disable = _edits(plan.changes)
-        mint_files = [row.file for row in plan.changes if row.key == TOKEN_KEY and row.new is None]
+        assign, disable, remove = _edits(plan.changes)
+        mint_files = [
+            row.file
+            for row in plan.changes
+            if row.key == TOKEN_KEY and row.action in ("add", "update") and row.new is None
+        ]
         if mint_files:
             token = mint_token(remaining)
             if token is not None:
                 for file in mint_files:
                     assign[file][TOKEN_KEY] = token
-        writes = write_env(root, texts, assign, disable, on_write=_ignore_write if as_json else print_write)
+        writes = write_env(
+            root, texts, assign, disable, remove=remove, on_write=_ignore_write if as_json else print_write
+        )
 
     final = parsed_env(read_env(root))
     checks = _checks(final, plan.funnel_dns, plan.verified_token, plan.lent)
     for check in checks:
         if check.step is not None:
             remaining.setdefault(check.topic, check.step)
-    restart = _restart_command(root) if writes else None
+    restart = _restart_command(plan, root) if writes else None
     _render(plan, Outcome(remaining, checks, writes, dry_run=False, restart=restart), as_json=as_json)
     if non_interactive and remaining:
         raise SystemExit(1)
 
 
-def _restart_command(root: Path) -> str:
+def _restart_command(plan: Plan, root: Path) -> str:
+    if plan.lent:
+        return LENT_RESTART_COMMAND
     if _stack_detached(root):
         return RESTART_DETACHED_COMMAND
     return RESTART_COMMAND
@@ -324,7 +336,8 @@ def build_plan(
 def _lent(environ: Mapping[str, str]) -> dict[str, str]:
     if environ.get(LENT_MARKER) != "1":
         return {}
-    return {key: environ[key] for key in SECRET_KEYS if environ.get(key)}
+    names = set(environ.get(LENT_NAMES, "").split())
+    return {key: environ[key] for key in SECRET_KEYS & names if environ.get(key)}
 
 
 def _rows(parsed: Mapping[str, Mapping[str, list[str]]], key: str, want: Desired, defaults: list[str]) -> list[Row]:
@@ -379,7 +392,7 @@ def _disable_rows(
         for key in sorted(lent):
             values = [value for value in parsed[file].get(key, []) if value]
             if values:
-                rows.append(Row(key, file, values[-1], None, "disable", LENT_REASON))
+                rows.append(Row(key, file, values[-1], None, "remove", LENT_REASON))
         for key, values in parsed[file].items():
             reason = _stale_reason(key, values, managed | set(lent))
             if reason is not None:
@@ -553,6 +566,8 @@ def _summary(rows: tuple[Row, ...]) -> str:
 def _placeholder(row: Row) -> str:
     if row.action == "disable":
         return "commented out"
+    if row.action == "remove":
+        return "removed"
     return "new token"
 
 
@@ -589,15 +604,20 @@ def _confirm(changes: tuple[Row, ...], *, interactive: bool, yes: bool, force: b
         raise click.ClickException("Aborted, nothing changed")
 
 
-def _edits(changes: tuple[Row, ...]) -> tuple[dict[str, dict[str, str]], dict[str, set[str]]]:
+def _edits(
+    changes: tuple[Row, ...],
+) -> tuple[dict[str, dict[str, str]], dict[str, set[str]], dict[str, set[str]]]:
     assign: dict[str, dict[str, str]] = {ENV: {}, ENV_LOCAL: {}}
     disable: dict[str, set[str]] = {ENV: set(), ENV_LOCAL: set()}
+    remove: dict[str, set[str]] = {ENV: set(), ENV_LOCAL: set()}
     for row in changes:
         if row.action == "disable":
             disable[row.file].add(row.key)
+        elif row.action == "remove":
+            remove[row.file].add(row.key)
         elif row.new is not None:
             assign[row.file][row.key] = row.new
-    return assign, disable
+    return assign, disable, remove
 
 
 def _checks(
@@ -606,7 +626,7 @@ def _checks(
     verified_token: str | None,
     lent: Mapping[str, str],
 ) -> tuple[Check, ...]:
-    modal_ok =  all(lent.get(key) or effective(final, key) for key in MODAL_KEYS)
+    modal_ok = all(lent.get(key) or effective(final, key) for key in MODAL_KEYS)
     token = lent.get(TOKEN_KEY) or effective(final, TOKEN_KEY)
     token_problem = None if token is not None and token == verified_token else token_refresh_reason(token, False)
     token_label = "Dev token live" if not token_problem else f"Dev token: {token_problem}"
