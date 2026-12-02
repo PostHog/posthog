@@ -17,6 +17,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use bytes::Bytes;
+use futures::{StreamExt, TryStreamExt};
 use object_store::path::Path;
 use object_store::{GetOptions, GetRange, ObjectStore};
 
@@ -25,10 +26,13 @@ use super::format::{
     Footer, FormatError, Partition, TRAILER_LEN,
 };
 use super::naming::{segment_path, SegmentId};
+use crate::deadline::{io_deadline, with_deadline};
 use crate::store::merge_ranges;
 
 /// Bytes of the first (suffix) read of a segment.
 pub const TAIL_HINT: u64 = 64 * 1024;
+/// Ranged GETs one segment read runs at once.
+const RANGE_CONCURRENCY: usize = 8;
 
 /// Why a segment could not be read. `kind` is a static metric label: "missing" (no such
 /// object), "io" (any other store error), "truncated" (the store returned fewer bytes than
@@ -152,10 +156,7 @@ async fn read_segment_tail_with_hint(
         ..Default::default()
     };
     requests += 1;
-    let result = store.get_opts(&path, options).await?;
-    let object_len = result.meta.size;
-    let tail_range = result.range.clone();
-    let tail = result.bytes().await?;
+    let (object_len, tail_range, tail) = get_with_deadline(store, &path, options).await?;
     bytes_read += tail.len() as u64;
     if tail_range.end != object_len || tail.len() as u64 != tail_range.end - tail_range.start {
         return Err(ReadError::new(
@@ -211,9 +212,28 @@ impl SegmentTail {
             .filter(move |r| partitions.is_none_or(|p| p.contains(&r.partition)))
     }
 
-    /// Bytes of the blocks of `partitions` (`None`: every block), the tail included.
+    /// The ranges [`Self::read_blocks`] fetches for `partitions`: the wanted blocks outside
+    /// the tail, merged with the gaps between them.
+    fn merged_ranges(&self, partitions: Option<&HashSet<Partition>>) -> Vec<Range<u64>> {
+        let remote: Vec<Range<u64>> = self
+            .wanted(partitions)
+            .filter(|r| r.offset < self.tail_start)
+            .map(|r| r.range())
+            .collect();
+        merge_ranges(&remote)
+    }
+
+    /// Bytes a read of `partitions` (`None`: every block) holds at its peak: the tail, the
+    /// merged ranges it fetches (gaps between wanted blocks included) and the decoded
+    /// blocks.
     pub fn wanted_bytes(&self, partitions: Option<&HashSet<Partition>>) -> u64 {
-        self.tail.len() as u64 + self.wanted(partitions).map(|r| r.len).sum::<u64>()
+        let fetched: u64 = self
+            .merged_ranges(partitions)
+            .iter()
+            .map(|r| r.end - r.start)
+            .sum();
+        let decoded: u64 = self.wanted(partitions).map(|r| r.len).sum();
+        self.tail.len() as u64 + fetched + decoded
     }
 
     /// Second step: the blocks of `partitions` (`None`: every block). Blocks inside the
@@ -226,18 +246,16 @@ impl SegmentTail {
         let mut bytes_read = self.bytes_read;
         let mut requests = self.requests;
         let wanted: Vec<&BlockRef> = self.wanted(partitions).collect();
-        let remote: Vec<Range<u64>> = wanted
-            .iter()
-            .filter(|r| r.offset < self.tail_start)
-            .map(|r| r.range())
-            .collect();
-        let merged = merge_ranges(&remote);
+        let merged = self.merged_ranges(partitions);
         requests += merged.len() as u32;
-        let fetched = futures::future::try_join_all(
-            merged
-                .iter()
-                .map(|range| get_bounded(store, &self.path, range)),
-        )
+        // Each future owns its inputs: a stream of futures that borrow them is not `Send`.
+        let fetched: Vec<Bytes> = futures::stream::iter(merged.iter().cloned().map(|range| {
+            let store = store.clone();
+            let path = self.path.clone();
+            async move { get_bounded(&store, &path, &range).await }
+        }))
+        .buffered(RANGE_CONCURRENCY)
+        .try_collect()
         .await?;
         for (range, bytes) in merged.iter().zip(&fetched) {
             bytes_read += bytes.len() as u64;
@@ -273,7 +291,28 @@ async fn get_bounded(
         range: Some(GetRange::Bounded(range.clone())),
         ..Default::default()
     };
-    Ok(store.get_opts(path, options).await?.bytes().await?)
+    Ok(get_with_deadline(store, path, options).await?.2)
+}
+
+/// One GET, body included, under the I/O deadline that bounds the crate's other reads,
+/// so a stalled store turns into a "io" fallback instead of a hung upsert. Returns the
+/// object size, the range the store served and the bytes.
+async fn get_with_deadline(
+    store: &Arc<dyn ObjectStore>,
+    path: &Path,
+    options: GetOptions,
+) -> object_store::Result<(u64, Range<u64>, Bytes)> {
+    with_deadline(
+        io_deadline(),
+        || format!("pk index read of {path}"),
+        async {
+            let result = store.get_opts(path, options).await?;
+            let size = result.meta.size;
+            let range = result.range.clone();
+            Ok((size, range, result.bytes().await?))
+        },
+    )
+    .await
 }
 
 /// `range` of the object out of `buf`, which holds the object from `buf_start`. The

@@ -38,6 +38,10 @@ pub const BLOCK_MAGIC: &[u8; 8] = b"DLPKBLK1";
 pub const FOOTER_MAGIC: &[u8; 8] = b"DLPKFTR1";
 pub const TRAILER_MAGIC: &[u8; 8] = b"DLPKIDX1";
 pub const TRAILER_LEN: usize = 16;
+/// Largest footer a reader fetches. A reader reserves memory for a footer of this size
+/// before its first read, so a damaged trailer cannot make it allocate more; a writer whose
+/// footer would be larger does not write the segment.
+pub const MAX_FOOTER_BYTES: usize = 1024 * 1024;
 /// A block is closed once the next entry would take it past this size.
 pub const MAX_BLOCK_BYTES: usize = 32 * 1024 * 1024;
 /// An entry with more hashes is dropped (its file is probed instead).
@@ -596,6 +600,12 @@ pub fn decode_trailer(tail: &[u8]) -> FResult<u32> {
         return Err(FormatError::new(
             "version",
             format!("trailer format version {version}"),
+        ));
+    }
+    if footer_len as usize > MAX_FOOTER_BYTES {
+        return Err(FormatError::new(
+            "bounds",
+            format!("footer of {footer_len} bytes is over the {MAX_FOOTER_BYTES}-byte cap"),
         ));
     }
     if reserved != 0 {

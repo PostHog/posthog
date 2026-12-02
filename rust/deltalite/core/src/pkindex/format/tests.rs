@@ -501,6 +501,14 @@ fn huge_lengths_fail_without_allocating() {
     let mut object = small_segment().to_vec();
     let n = object.len();
     object[n - 16..n - 12].copy_from_slice(&u32::MAX.to_le_bytes());
+    assert_eq!(reason(decode(&object)), "bounds");
+    // A footer just over the cap is refused from the trailer, before any read of it.
+    let over = u32::try_from(MAX_FOOTER_BYTES + 1).unwrap();
+    object[n - 16..n - 12].copy_from_slice(&over.to_le_bytes());
+    assert_eq!(reason(decode_trailer(&object)), "bounds");
+    let at_cap = u32::try_from(MAX_FOOTER_BYTES).unwrap();
+    object[n - 16..n - 12].copy_from_slice(&at_cap.to_le_bytes());
+    assert!(decode_trailer(&object).is_ok());
     assert_eq!(reason(decode(&object)), "truncated");
     assert_eq!(reason(decode_footer(&footer, None, 10)), "bounds");
 }

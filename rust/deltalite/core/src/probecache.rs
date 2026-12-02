@@ -396,7 +396,7 @@ pub(crate) struct PoolShare {
 impl PoolShare {
     /// Reserve `bytes` from `pool`, or `None` when the pool cannot hold them.
     pub(crate) fn reserve(pool: Arc<dyn HashPool>, bytes: usize) -> Option<Self> {
-        pool.try_reserve(bytes).then_some(Self { pool, bytes })
+        pool.try_reserve(bytes).then(|| Self { pool, bytes })
     }
 }
 

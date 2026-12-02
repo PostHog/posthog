@@ -524,13 +524,42 @@ async fn the_two_step_read_reports_the_bytes_it_will_hold() {
         .unwrap()
         .len;
     let wanted = set(&[value("a")]);
-    assert_eq!(tail.wanted_bytes(Some(&wanted)), TAIL_HINT + a);
+    // The tail, the fetched bytes of blocks outside it, and every wanted block decoded.
+    assert_eq!(tail.wanted_bytes(Some(&wanted)), TAIL_HINT + 2 * a);
     assert_eq!(tail.wanted_bytes(Some(&set(&[]))), TAIL_HINT);
+    let remote: u64 = tail
+        .footer
+        .blocks
+        .iter()
+        .filter(|r| r.offset < tail.tail_start)
+        .map(|r| r.len)
+        .sum();
     assert_eq!(
         tail.wanted_bytes(None),
-        TAIL_HINT + tail.footer.blocks.iter().map(|r| r.len).sum::<u64>()
+        TAIL_HINT + remote + tail.footer.blocks.iter().map(|r| r.len).sum::<u64>()
     );
     let read = tail.read_blocks(&store, Some(&wanted)).await.unwrap();
     assert_eq!(partitions_of(&read), vec![value("a")]);
     assert_eq!(read.requests, 2);
+}
+
+#[tokio::test]
+async fn the_reservation_covers_the_gaps_a_merged_read_fetches() {
+    // "a" and "c" are wanted; the large "b" lies between them and is fetched with them.
+    let bytes = segment(&[
+        (value("a"), 10),
+        (value("b"), 20_000),
+        (value("c"), 10),
+        (value("d"), 20_000),
+    ]);
+    let (_, store) = stored(&bytes, Mode::Pass).await;
+    let wanted = set(&[value("a"), value("c")]);
+    let tail = read_segment_tail_with_hint(&store, seg(), SIG, 1024)
+        .await
+        .unwrap();
+    let need = tail.wanted_bytes(Some(&wanted));
+    let read = tail.read_blocks(&store, Some(&wanted)).await.unwrap();
+    assert_eq!(partitions_of(&read), vec![value("a"), value("c")]);
+    assert!(read.bytes_read > 20_000 * 8, "the gap was fetched");
+    assert!(need >= read.bytes_read, "{need} < {}", read.bytes_read);
 }

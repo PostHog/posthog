@@ -516,3 +516,38 @@ async fn random_batches_match_the_model() {
         }
     }
 }
+
+/// Two calls that each insert the same new key into a different partition read disjoint
+/// partitions, so a partition-scoped conflict check lets both commit and the key ends up
+/// twice. A cross-partition upsert planned on a stale snapshot must refuse to commit, and
+/// the handle's retry, planned on the new snapshot, replaces the other call's row.
+#[tokio::test]
+async fn a_stale_cross_partition_upsert_conflicts_instead_of_duplicating_a_key() {
+    for (mode, cache) in configs() {
+        let c = ctx(mode, cache);
+        let mut t = Table::new(Layout::Partitioned, mode, cache).await;
+        t.upsert(&[row(1, 10, "a")], true).await;
+        let stale = t.handle.table().clone();
+
+        // Another writer inserts key 5 into partition "b" after `stale` was read.
+        t.upsert(&[row(5, 50, "b")], true).await;
+
+        let err = deltalite_core::upsert::upsert(
+            &stale,
+            vec![batch(&[row(5, 51, "c")])],
+            schema(),
+            t.opts(true),
+        )
+        .await
+        .expect_err("a commit planned before the concurrent insert must not land");
+        assert!(matches!(err, Error::Conflict(_)), "{c}: {err:?}");
+
+        t.handle.refresh().await.unwrap();
+        t.upsert(&[row(5, 51, "c")], true).await;
+        assert_eq!(
+            t.rows().await,
+            vec![row(1, 10, "a"), row(5, 51, "c")],
+            "{c}"
+        );
+    }
+}

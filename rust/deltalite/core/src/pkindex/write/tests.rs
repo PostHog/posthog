@@ -352,3 +352,14 @@ async fn a_segment_with_entries_is_written_and_decodes() {
     );
     assert!(pool.reserved() == 0, "entries released their pool share");
 }
+
+#[test]
+fn a_failed_reservation_releases_nothing() {
+    let pool = IndexPool::new(100);
+    let held = crate::probecache::PoolShare::reserve(pool.clone(), 80).unwrap();
+    // A refused share must not give back bytes it never took.
+    assert!(crate::probecache::PoolShare::reserve(pool.clone(), 40).is_none());
+    assert_eq!(pool.reserved(), 80);
+    drop(held);
+    assert_eq!(pool.reserved(), 0);
+}

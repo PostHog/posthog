@@ -58,8 +58,8 @@ use tracing::{debug, info, instrument, warn};
 
 use crate::errors::{Error, Result};
 use crate::limits::{
-    check_source_size, estimate_pk_set_bytes, resolve_max_source_bytes, Budget, ProcessLimits,
-    SourceFootprint,
+    check_source_size, estimate_hash_copy_bytes, estimate_pk_set_bytes, resolve_max_source_bytes,
+    Budget, ProcessLimits, SourceFootprint,
 };
 use crate::pkhash::{cache_signature, KeyHasher};
 use crate::pkindex::format::Partition;
@@ -1132,12 +1132,17 @@ async fn upsert_inner(
     let source_rows: usize = cast.iter().map(RecordBatch::num_rows).sum();
 
     // --- Source-size guard: fail at the front door, not as an OOM mid-rewrite. -------
-    let footprint = source_footprint(
+    let mut footprint = source_footprint(
         &cast,
         &table_schema,
         &opts.primary_keys,
         &opts.order_columns,
     )?;
+    let hash_copies =
+        usize::from(opts.pk_index.reads()) + usize::from(opts.match_across_partitions);
+    footprint.pk_set_bytes = footprint
+        .pk_set_bytes
+        .saturating_add(estimate_hash_copy_bytes(source_rows, hash_copies));
     check_source_size(&footprint, resolve_max_source_bytes(opts.max_source_bytes))?;
 
     let batches = Arc::new(cast);
@@ -1155,7 +1160,8 @@ async fn upsert_inner(
 
     // Index of the first PK column in the table schema, for stats-based pruning.
     let pk0_idx = table_schema.index_of(&opts.primary_keys[0]).ok();
-    let mut cross = if cross::applies(&opts, partition_col.as_deref()) {
+    let cross_applies = cross::applies(&opts, partition_col.as_deref());
+    let mut cross = if cross_applies {
         Some(CrossPartition::build(
             &batches,
             &table_schema,
@@ -1370,12 +1376,22 @@ async fn upsert_inner(
     };
 
     // --- Commit ----------------------------------------------------------------------
+    // A cross-partition upsert read the whole table, but its commit names only the
+    // partitions it writes, and the conflict check of this delta-rs build (no DataFusion)
+    // does not see a concurrent add in another partition: two calls could each insert one
+    // new key into different partitions. With no retry, any commit since the snapshot
+    // fails as a conflict, and `TableHandle` plans the whole upsert again on the new state.
+    let max_retries = if cross_applies {
+        0
+    } else {
+        opts.commit_max_retries
+    };
     let committed = commit_partition_overwrite(
         table,
         snapshot,
         actions,
         &partition_columns,
-        opts.commit_max_retries,
+        max_retries,
         opts.commit_metadata.clone(),
     )
     .await?;

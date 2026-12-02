@@ -612,10 +612,11 @@ impl SegmentAssembly {
                 EntryKind::Written => self.stats.entries_written += 1,
                 EntryKind::Learned => self.stats.learned_entries += 1,
             }
+            self.shares.push(e.share);
         } else {
+            // Dropping the share releases the hashes' reservation now.
             fallbacks.note("entry_too_large");
         }
-        self.shares.push(e.share);
     }
 
     /// PUT the segment, if it has any entry. A failure is counted, never returned: the
@@ -633,6 +634,14 @@ impl SegmentAssembly {
         let bytes = self.builder.encode(created_unix_ms);
         let len = bytes.len();
         let path = segment_path(self.builder.segment());
+        // Readers refuse a footer over the cap, so such a segment would only cost a PUT.
+        if crate::pkindex::format::decode_trailer(&bytes).is_err_and(|e| e.reason == "bounds") {
+            metrics::segment_write("footer_too_large", 0);
+            tracing::warn!(path = %path, "pk index: segment footer over the cap, not written");
+            self.stats.failed = true;
+            self.stats.write_ms = started.elapsed().as_millis() as u64;
+            return self.stats;
+        }
         match store
             .put_with_retries(&path, PutPayload::from_bytes(bytes), PUT_RETRIES)
             .await

@@ -456,17 +456,34 @@ impl CompactIndex {
         }))
     }
 
-    /// Whether `bytes` more of hashes may wait for the cache.
-    fn hold_for_cache(&self, bytes: usize) -> bool {
-        let Some(cache) = &self.cache else {
-            return false;
-        };
-        let cap = cache.max_bytes();
+    /// A hold on `bytes` more of hashes waiting for the cache, or `None` when the holds
+    /// would pass the cache's cap. The hold ends when the bin's entries reach the cache or
+    /// the bin is dropped, so later chunks of a long compaction can warm the cache too.
+    fn hold_for_cache(self: &Arc<Self>, bytes: usize) -> Option<CacheHold> {
+        let cap = self.cache.as_ref()?.max_bytes();
         self.held_for_cache
             .fetch_update(Ordering::AcqRel, Ordering::Acquire, |held| {
                 held.checked_add(bytes).filter(|n| *n <= cap)
             })
-            .is_ok()
+            .ok()?;
+        Some(CacheHold {
+            index: self.clone(),
+            bytes,
+        })
+    }
+}
+
+/// Bytes of [`CompactIndex::held_for_cache`] one bin holds, given back on drop.
+struct CacheHold {
+    index: Arc<CompactIndex>,
+    bytes: usize,
+}
+
+impl Drop for CacheHold {
+    fn drop(&mut self) {
+        self.index
+            .held_for_cache
+            .fetch_sub(self.bytes, Ordering::AcqRel);
     }
 }
 
@@ -477,7 +494,7 @@ struct BinSegment {
     stats: SegmentWriteStats,
     signature: u64,
     /// The entries, kept for the probe cache until the bin's commit lands.
-    for_cache: Option<SegmentAssembly>,
+    for_cache: Option<(SegmentAssembly, CacheHold)>,
 }
 
 /// Write the segment of a bin's outputs. It runs before the bin is handed to the
@@ -485,7 +502,7 @@ struct BinSegment {
 /// PUT is counted and never fails the bin.
 async fn write_bin_segment(
     ctx: &RewriteCtx,
-    index: &CompactIndex,
+    index: &Arc<CompactIndex>,
     bin_index: &UpsertIndex,
     keys: OutputKeys,
 ) -> BinSegment {
@@ -498,7 +515,7 @@ async fn write_bin_segment(
     let path = (stats.bytes > 0).then(|| segment_path(assembly.segment()));
     let for_cache = index
         .hold_for_cache(assembly.approx_bytes())
-        .then_some(assembly);
+        .map(|hold| (assembly, hold));
     BinSegment {
         path,
         stats,
@@ -859,7 +876,7 @@ impl Committer {
                 .collect();
             cache.remove_all(removed.iter().map(String::as_str));
             if let Some(segment) = b.segment.as_mut() {
-                if let Some(assembly) = segment.for_cache.take() {
+                if let Some((assembly, _hold)) = segment.for_cache.take() {
                     assembly.store_in_cache(cache, &self.table_url, segment.signature, false);
                 }
             }

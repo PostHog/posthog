@@ -25,7 +25,7 @@ use std::time::Instant;
 use deltalake::ObjectStore;
 use futures::StreamExt;
 
-use super::format::{Entry, EntryKind, Partition};
+use super::format::{Entry, EntryKind, Partition, MAX_FOOTER_BYTES};
 use super::metrics;
 use super::naming::{parse_data_file, SegmentId};
 use super::read::{read_segment_tail, ReadError, SegmentRead, TAIL_HINT};
@@ -514,7 +514,8 @@ impl CarryBuilder {
             }
             return;
         };
-        // A file the upsert surely removes needs no entry.
+        // An index hit is rewritten, so it needs no copied entry. A hash collision can keep
+        // such a file live; it then only loses this entry and is probed next time.
         if self.trust_index && decisions[i][j] == (IndexDecision::Index { hit: true }) {
             return;
         }
@@ -674,7 +675,11 @@ async fn read_one(
     Option<FetchPermit>,
 ) {
     let budget_error = |e: crate::errors::Error| ReadError::new("budget", e.to_string());
-    let permit = match budgets.acquire_fetch(TAIL_HINT as usize).await {
+    // The tail read may need a second GET for a footer up to the cap: reserve both now.
+    let permit = match budgets
+        .acquire_fetch(TAIL_HINT as usize + MAX_FOOTER_BYTES)
+        .await
+    {
         Ok(p) => p,
         Err(e) => return (segment, Err(budget_error(e)), None),
     };
@@ -682,7 +687,7 @@ async fn read_one(
         Ok(t) => t,
         Err(e) => return (segment, Err(e), None),
     };
-    let need = tail.wanted_bytes(Some(&parts)).saturating_mul(2);
+    let need = tail.wanted_bytes(Some(&parts));
     drop(permit);
     let permit = match budgets
         .acquire_fetch(usize::try_from(need).unwrap_or(usize::MAX))
