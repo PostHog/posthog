@@ -1293,7 +1293,7 @@ class BillingManager:
             json=data,
         )
 
-        handle_billing_service_error(res)
+        handle_billing_service_error(res, valid_codes=(200, 201, 202, 404, 401))
 
         return res.json()
 

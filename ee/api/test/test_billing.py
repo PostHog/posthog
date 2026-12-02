@@ -1258,6 +1258,22 @@ class TestActivateBillingAPI(APILicensedTest):
         self.assertEqual(response.json()["code"], expected_code)
         self.assertNotIn("duplicate key", response.content.decode())
 
+    @patch("ee.billing.billing_manager.http_session.post")
+    def test_purchase_forwards_accepted_preparation(self, mock_post: MagicMock) -> None:
+        selection = {"annual_credit_amount_usd": 10000, "collection_method": "send_invoice"}
+        progress = {"success": True, "purchase": {"purchase_id": 123, "status": "processing", "selection": selection}}
+        mock_post.return_value = MagicMock(status_code=202, json=lambda: progress)
+
+        response = self.client.post(
+            f"/api/organizations/{self.organization.id}/billing/credits/purchase",
+            selection,
+            content_type="application/json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.json(), progress)
+        self.assertEqual(mock_post.call_args.kwargs["json"], selection)
+
     def test_activate_get_returns_405(self):
         url = "/api/billing/activate"
         response = self.client.get(url, {"products": "product_1:plan_1"})

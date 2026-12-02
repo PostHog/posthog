@@ -87,19 +87,158 @@ describe('billingLogic', () => {
     let billingState: BillingType
     let billingAnswer: [number, unknown] | null
     let creditOverviewAnswer: [number, unknown]
+    let creditOverviewRequests: number
 
     beforeEach(() => {
         billingState = billingWithProducts([productWithUsage(0.5)])
         billingAnswer = null
         creditOverviewAnswer = [200, creditOverviewResponse]
+        creditOverviewRequests = 0
         useMocks({
             get: {
                 '/_preflight': [200, { ...preflightJson, cloud: true }],
                 '/api/organizations/:organization_id/billing/': () => billingAnswer ?? [200, billingState],
-                '/api/organizations/:organization_id/billing/credits/overview': () => creditOverviewAnswer,
+                '/api/organizations/:organization_id/billing/credits/overview': () => {
+                    creditOverviewRequests++
+                    return creditOverviewAnswer
+                },
             },
         })
         initKeaTests()
+    })
+
+    it('polls accepted preparation and stops after picking up a refusal', async () => {
+        billingState = { ...billingState, has_active_subscription: true }
+        billingLogic.mount()
+        await expectLogic(() => billingLogic.actions.loadBilling()).toFinishAllListeners()
+        creditOverviewAnswer = [
+            200,
+            {
+                ...creditOverviewResponse,
+                eligible: true,
+                status: 'pending',
+                purchase: { purchase_id: 123, status: 'creating' },
+            },
+        ]
+        jest.useFakeTimers()
+        try {
+            await expectLogic(billingLogic, () => billingLogic.actions.loadCreditOverview()).toFinishAllListeners()
+            creditOverviewAnswer = [
+                200,
+                {
+                    ...creditOverviewResponse,
+                    eligible: true,
+                    status: 'pending',
+                    purchase: { purchase_id: 123, status: 'balance_blocked' },
+                },
+            ]
+            await jest.advanceTimersByTimeAsync(3000)
+            await expectLogic().toFinishAllListeners()
+            expect(billingLogic.values.creditOverview.purchase?.status).toBe('balance_blocked')
+            await jest.advanceTimersByTimeAsync(0)
+            await expectLogic().toFinishAllListeners()
+            const requestsAtRefusal = creditOverviewRequests
+            await jest.advanceTimersByTimeAsync(9000)
+            expect(creditOverviewRequests).toBe(requestsAtRefusal)
+        } finally {
+            jest.useRealTimers()
+        }
+    })
+
+    it('keeps accepted preparation and reuses the request identity when the progress read fails', async () => {
+        const originalUUID = Object.getOwnPropertyDescriptor(crypto, 'randomUUID')
+        const ids = ['00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000002']
+        Object.defineProperty(crypto, 'randomUUID', {
+            configurable: true,
+            value: jest.fn().mockReturnValueOnce(ids[0]).mockReturnValueOnce(ids[1]),
+        })
+        try {
+            const sent: unknown[] = []
+            billingState = { ...billingState, has_active_subscription: true }
+            const purchase = {
+                purchase_id: 123,
+                status: 'processing',
+                paid: false,
+                invoice_url: null,
+                selection: { annual_credit_amount_usd: 10000, collection_method: 'send_invoice' },
+            }
+            useMocks({
+                post: {
+                    '/api/organizations/:organization_id/billing/credits/purchase': async (req) => {
+                        sent.push(await req.request.json())
+                        creditOverviewAnswer = [500, { detail: 'Temporarily unavailable' }]
+                        return [200, { success: true, purchase }]
+                    },
+                },
+            })
+            billingLogic.mount()
+            await expectLogic(billingLogic, () => billingLogic.actions.loadBilling()).toFinishAllListeners()
+            billingLogic.actions.setCreditFormValues({ creditInput: '10000', collectionMethod: 'send_invoice' })
+            await expectLogic(billingLogic, () => billingLogic.actions.submitCreditForm())
+                .toDispatchActions(['submitCreditFormSuccess'])
+                .toFinishAllListeners()
+            expect(billingLogic.values.creditOverview.status).toBe('pending')
+            expect(billingLogic.values.creditOverview.purchase).toEqual(purchase)
+            await expectLogic(billingLogic, () => billingLogic.actions.submitCreditForm()).toFinishAllListeners()
+            billingLogic.actions.setCreditFormValue('creditInput', '20000')
+            await expectLogic(billingLogic, () => billingLogic.actions.submitCreditForm()).toFinishAllListeners()
+            expect(sent).toEqual([
+                { ...purchase.selection, request_id: ids[0] },
+                { ...purchase.selection, request_id: ids[0] },
+                { ...purchase.selection, annual_credit_amount_usd: 20000, request_id: ids[1] },
+            ])
+        } finally {
+            if (originalUUID) {
+                Object.defineProperty(crypto, 'randomUUID', originalUUID)
+            } else {
+                Reflect.deleteProperty(crypto, 'randomUUID')
+            }
+        }
+    })
+
+    it('retries a refusal once while pending, using its saved selection rather than the current form', async () => {
+        const selection = { annual_credit_amount_usd: 10000, collection_method: 'send_invoice' }
+        const sent: unknown[] = []
+        let completeRequest!: () => void
+        const requestPending = new Promise<void>((resolve) => {
+            completeRequest = resolve
+        })
+        let receivedRequest!: () => void
+        const requestReceived = new Promise<void>((resolve) => {
+            receivedRequest = resolve
+        })
+        billingState = { ...billingState, has_active_subscription: true }
+        creditOverviewAnswer = [
+            200,
+            {
+                ...creditOverviewResponse,
+                eligible: true,
+                status: 'pending',
+                purchase: { purchase_id: 123, status: 'balance_blocked', selection },
+            },
+        ]
+        useMocks({
+            post: {
+                '/api/organizations/:organization_id/billing/credits/purchase': async (req) => {
+                    sent.push(await req.request.json())
+                    receivedRequest()
+                    await requestPending
+                    return [200, { success: true }]
+                },
+            },
+        })
+        billingLogic.mount()
+        await expectLogic(billingLogic, () => billingLogic.actions.loadBilling()).toFinishAllListeners()
+        await expectLogic(billingLogic, () => billingLogic.actions.loadCreditOverview()).toFinishAllListeners()
+        billingLogic.actions.setCreditFormValue('creditInput', 20000)
+        billingLogic.actions.retryCreditPurchase()
+        await requestReceived
+        expect(billingLogic.values.creditPurchaseRetrying).toBe(true)
+        billingLogic.actions.retryCreditPurchase()
+        completeRequest()
+        await expectLogic(billingLogic).toFinishAllListeners()
+        expect(billingLogic.values.creditPurchaseRetrying).toBe(false)
+        expect(sent).toEqual([selection])
     })
 
     it.each([
