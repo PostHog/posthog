@@ -4162,6 +4162,21 @@ class TestSavedQueryRun(APIBaseTest):
             ),
             ("query_edited_after_the_run", [(DataModelingJob.Status.COMPLETED, 5)], 2, 200),
             ("query_edited_while_the_run_ran", [(DataModelingJob.Status.COMPLETED, 10)], 8, 200),
+            (
+                "run_that_built_nothing_5_minutes_ago",
+                [(DataModelingJob.Status.COMPLETED, 5, DataModelingJobEngine.CLICKHOUSE, "unchanged")],
+                None,
+                200,
+            ),
+            (
+                "run_that_built_nothing_after_a_completed_run",
+                [
+                    (DataModelingJob.Status.COMPLETED, 5, DataModelingJobEngine.CLICKHOUSE, "unchanged"),
+                    (DataModelingJob.Status.COMPLETED, 10),
+                ],
+                None,
+                429,
+            ),
         ]
     )
     @patch("products.data_modeling.backend.logic.node_materialization.sync_connect")
@@ -4178,12 +4193,14 @@ class TestSavedQueryRun(APIBaseTest):
         if query_edited_minutes_ago is not None:
             saved_query.query_updated_at = now - timedelta(minutes=query_edited_minutes_ago)
             saved_query.save(update_fields=["query_updated_at"])
-        for job_status, started_minutes_ago, *engine in runs:
+        for job_status, started_minutes_ago, *engine_and_run_mode in runs:
+            engine, run_mode = (*engine_and_run_mode, None, None)[:2]
             job = DataModelingJob.objects.create(
                 team=self.team,
                 saved_query=saved_query,
                 status=job_status,
-                engine=engine[0] if engine else DataModelingJobEngine.CLICKHOUSE,
+                engine=engine or DataModelingJobEngine.CLICKHOUSE,
+                run_mode=run_mode,
                 last_run_at=now,
             )
             DataModelingJob.objects.filter(id=job.id).update(created_at=now - timedelta(minutes=started_minutes_ago))

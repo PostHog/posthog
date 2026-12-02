@@ -349,6 +349,20 @@ class TestWarehouseSourcesFacade(BaseTest):
             self._publish(f"my_table__query_{slot}", job_id=f"job-{number}", at=synced_at + timedelta(hours=number))
         assert self._version() not in (None, first)
 
+    def test_published_data_version_moves_on_a_publish_that_was_not_recorded(self) -> None:
+        synced_at = datetime(2026, 8, 1, tzinfo=UTC)
+        ExternalDataSchema.objects.filter(id=self.schema.id).update(
+            initial_sync_complete=True, last_synced_at=synced_at
+        )
+        self.schema.refresh_from_db()
+        self._publish("my_table__query_a", job_id="job-1", at=synced_at)
+        first = self._version()
+
+        # Later publishes cycled back to the same slot, and none of their records was written.
+        DataWarehouseTable.objects.filter(id=self.table.id).update(row_count=12, size_in_s3_mib=3.5)
+
+        assert self._version() not in (None, first)
+
     def test_published_data_version_follows_the_last_sync_when_no_publish_is_on_record(self) -> None:
         synced_at = datetime(2026, 8, 1, tzinfo=UTC)
         ExternalDataSchema.objects.filter(id=self.schema.id).update(

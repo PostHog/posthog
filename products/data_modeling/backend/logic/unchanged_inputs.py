@@ -23,6 +23,8 @@ from enum import StrEnum
 from typing import Any
 from uuid import UUID
 
+from django.db.models import OuterRef, Subquery
+
 from posthog.hogql import ast
 from posthog.hogql.constants import HogQLGlobalSettings
 from posthog.hogql.context import HogQLContext
@@ -262,49 +264,53 @@ def _definition_fingerprint(
     return hashlib.sha256(payload.encode()).hexdigest()
 
 
-def _latest_runs_that_may_have_written(team_id: int, saved_query_ids: Collection[UUID]) -> dict[UUID, str]:
-    """For each model, the id of its latest run that could have changed its table.
+def _latest_run_that_may_have_written() -> Subquery:
+    """For the saved query of the outer row, the id of its latest run that could have changed its table.
 
     A failed or cancelled run counts, because it can end after it published. A run recorded as
-    unchanged wrote nothing, and a running one is seen by the next snapshot.
+    unchanged wrote nothing, and a running one is seen by the next snapshot. The subquery stops at
+    the newest row that qualifies, so its cost does not grow with the model's job history.
     """
-    latest = (
-        DataModelingJob.objects.filter(
-            team_id=team_id, saved_query_id__in=saved_query_ids, engine=DataModelingJobEngine.CLICKHOUSE
-        )
+    return Subquery(
+        DataModelingJob.objects.filter(saved_query_id=OuterRef("pk"), engine=DataModelingJobEngine.CLICKHOUSE)
         .exclude(status__in=[DataModelingJobStatus.SKIPPED, DataModelingJobStatus.RUNNING])
         .exclude(run_mode=DataModelingJob.RunMode.UNCHANGED)
-        .order_by("saved_query_id", "-last_run_at")
-        .distinct("saved_query_id")
-        .values_list("saved_query_id", "id")
+        .order_by("-last_run_at")
+        .values("id")[:1]
     )
-    return {saved_query_id: str(job_id) for saved_query_id, job_id in latest}
+
+
+@frozen
+class _UpstreamModel:
+    saved_query_id: UUID
+    latest_run_id: UUID | None
 
 
 def _source_tokens(team_id: int, tables: Collection[S3Table]) -> dict[str, str] | Ineligible:
     table_ids = {table.table_id for table in tables if table.table_id}
     model_by_table_id = {
-        str(table_id): saved_query_id
-        for saved_query_id, table_id in DataWarehouseSavedQuery.objects.filter(team_id=team_id, table_id__in=table_ids)
+        str(table_id): _UpstreamModel(saved_query_id=saved_query_id, latest_run_id=latest_run_id)
+        for saved_query_id, table_id, latest_run_id in DataWarehouseSavedQuery.objects.filter(
+            team_id=team_id, table_id__in=table_ids
+        )
         .exclude(deleted=True)
-        .values_list("id", "table_id")
+        .annotate(latest_run_id=_latest_run_that_may_have_written())
+        .values_list("id", "table_id", "latest_run_id")
     }
     import_versions = {
         str(table_id): version
         for table_id, version in published_data_versions(team_id, [UUID(table_id) for table_id in table_ids]).items()
     }
-    latest_run_by_model = _latest_runs_that_may_have_written(team_id, set(model_by_table_id.values()))
 
     tokens: dict[str, str] = {}
     for table in tables:
         if not table.table_id:
             return Ineligible(reason=f"reads {table.name}, which is not a stored table")
         if table.table_id in model_by_table_id:
-            saved_query_id = model_by_table_id[table.table_id]
-            run_id = latest_run_by_model.get(saved_query_id)
-            if run_id is None:
+            model = model_by_table_id[table.table_id]
+            if model.latest_run_id is None:
                 return Ineligible(reason=f"reads {table.name}, which has no recorded run")
-            tokens[f"model:{saved_query_id}"] = run_id
+            tokens[f"model:{model.saved_query_id}"] = str(model.latest_run_id)
             continue
         version = import_versions.get(table.table_id)
         if version is None:
@@ -417,6 +423,9 @@ def is_skip_unchanged_builds_enabled(team: Team) -> bool:
             "organization": {"id": str(team.organization_id)},
             "project": {"id": str(team.id)},
         },
+        # A DAG run must not wait on a request to the flags service, so a flag that cannot be
+        # evaluated here reads as off, and every node builds.
+        only_evaluate_locally=True,
         send_feature_flag_events=False,
     )
 

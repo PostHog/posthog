@@ -162,6 +162,21 @@ class TestGetDagStructureActivity:
         node_ids = {str(node.id) for node in dag_nodes}
         assert set(dag.nodes) == node_ids
 
+    @pytest.mark.parametrize("skip_unchanged_builds", [True, False])
+    async def test_lists_skip_candidates_only_for_a_run_that_may_skip(
+        self, activity_environment, ateam, dag_nodes, dag_edges, adag, skip_unchanged_builds: bool
+    ):
+        _, _, model_b, model_c = dag_nodes
+        inputs = GetDAGStructureInputs(
+            team_id=ateam.pk, dag_id=str(adag.id), skip_unchanged_builds=skip_unchanged_builds
+        )
+
+        with patch("products.data_modeling.backend.logic.unchanged_inputs.feature_enabled_or_false", return_value=True):
+            dag = await activity_environment.run(get_dag_structure_activity, inputs)
+
+        expected = sorted([str(model_b.id), str(model_c.id)]) if skip_unchanged_builds else []
+        assert sorted(dag.unchanged_skip_candidates) == expected
+
     async def test_filters_executable_nodes(self, activity_environment, ateam, dag_nodes, adag):
         inputs = GetDAGStructureInputs(team_id=ateam.pk, dag_id=str(adag.id))
         dag = await activity_environment.run(get_dag_structure_activity, inputs)
@@ -972,12 +987,12 @@ class TestExecuteDAGWorkflowWithMocks:
         other_id = str(uuid.uuid4())
 
         @temporal_activity.defn(name="get_dag_structure_activity")
-        async def stub_get_dag_structure(_: GetDAGStructureInputs) -> DAGPlan:
+        async def stub_get_dag_structure(inputs: GetDAGStructureInputs) -> DAGPlan:
             return DAGPlan(
                 nodes=[candidate_id, other_id],
                 executable_nodes=[candidate_id, other_id],
                 edges=[],
-                unchanged_skip_candidates=[candidate_id],
+                unchanged_skip_candidates=[candidate_id] if inputs.skip_unchanged_builds else [],
             )
 
         async with await WorkflowEnvironment.start_time_skipping() as env:

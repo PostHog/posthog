@@ -22,12 +22,15 @@ from .utils import is_node_suspended
 LOGGER = get_logger(__name__)
 
 
-@dataclasses.dataclass
+@dataclasses.dataclass(frozen=False)
 class GetDAGStructureInputs:
     """Inputs for retrieving a DAG's structure."""
 
     team_id: int
     dag_id: str
+    # Whether nodes of this run may skip a build over unchanged inputs. Only then are the
+    # candidates worked out.
+    skip_unchanged_builds: bool = False
 
 
 # TODO(andrew): make this a property / function on the actual DAG record
@@ -62,7 +65,7 @@ def _unchanged_skip_candidates(team_id: int, dag_id: str) -> list[str]:
 
 
 @database_sync_to_async_pool
-def _get_dag_structure_async(team_id: int, dag_id: str) -> DAG:
+def _get_dag_structure_async(team_id: int, dag_id: str, skip_unchanged_builds: bool = False) -> DAG:
     """Retrieve all nodes and edges for a DAG from the database."""
     nodes = Node.objects.filter(team_id=team_id, dag_id=dag_id)
     # a node outlives the query it points at, because deleting one is best-effort while soft-deleting
@@ -86,7 +89,7 @@ def _get_dag_structure_async(team_id: int, dag_id: str) -> DAG:
         ephemeral_nodes=[str(n.id) for n in ephemeral_nodes],
         edges=[(str(e.source.id), str(e.target.id)) for e in edges],
         suspended_nodes=suspended_nodes,
-        unchanged_skip_candidates=_unchanged_skip_candidates(team_id, dag_id),
+        unchanged_skip_candidates=_unchanged_skip_candidates(team_id, dag_id) if skip_unchanged_builds else [],
     )
 
 
@@ -95,7 +98,7 @@ async def get_dag_structure_activity(inputs: GetDAGStructureInputs) -> DAG:
     """Retrieve the structure of a DAG for orchestration."""
     logger = LOGGER.bind()
     logger.info("Retrieving DAG structure", team_id=inputs.team_id, dag_id=inputs.dag_id)
-    dag_structure = await _get_dag_structure_async(inputs.team_id, inputs.dag_id)
+    dag_structure = await _get_dag_structure_async(inputs.team_id, inputs.dag_id, inputs.skip_unchanged_builds)
     logger.info(
         "Retrieved DAG structure",
         team_id=inputs.team_id,

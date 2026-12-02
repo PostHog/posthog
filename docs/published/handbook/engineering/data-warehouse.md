@@ -80,7 +80,8 @@ A model whose rows feed a destination, a workflow, or a person or account proper
 Endpoints always build.
 
 A skipped run is stored as a `Completed` job with `run_mode` `unchanged` and no rows, so freshness checks treat the table as current.
-Only runs started by a cadence schedule skip. A run that a person or a product starts always builds.
+Only runs started by a cadence schedule skip.
+A run that a person or a product starts always builds.
 A model builds at least once every seven days, even when nothing it reads has changed.
 A node with `properties.system.always_rebuild` set never skips.
 

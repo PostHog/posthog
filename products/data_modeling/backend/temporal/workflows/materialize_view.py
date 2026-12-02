@@ -632,8 +632,10 @@ class MaterializeViewWorkflow(PostHogWorkflow):
                     dag_id=inputs.dag_id,
                     parent_workflow_id=parent_workflow_id,
                 ),
-                start_to_close_timeout=dt.timedelta(minutes=5),
-                retry_policy=temporalio.common.RetryPolicy(maximum_attempts=2),
+                # The run holds a slot of its DAG run while it waits, and a check that is slow or
+                # fails costs only the build it could have saved. So it gets one short attempt.
+                start_to_close_timeout=dt.timedelta(minutes=2),
+                retry_policy=temporalio.common.RetryPolicy(maximum_attempts=1),
             )
         except temporalio.exceptions.ActivityError as error:
             if _is_cancellation(error):

@@ -233,14 +233,13 @@ def _serving_engine(inputs: ExecuteDAGInputs) -> str:
     return engine.value
 
 
-def _unchanged_skip_candidates(inputs: ExecuteDAGInputs, candidates: list[str]) -> set[str]:
-    """The nodes of this run that check their inputs before they build.
+def _may_skip_unchanged_builds(inputs: ExecuteDAGInputs) -> bool:
+    """Whether nodes of this run may skip a build when nothing they read has changed.
 
     Only a run that a cadence tier's schedule started may skip. A run that a person or a product
     asked for builds every node it names.
     """
-    scheduled = inputs.trigger == MaterializationRunTrigger.SCHEDULED.value
-    return set(candidates) if scheduled and not inputs.managed_warehouse_only else set()
+    return inputs.trigger == MaterializationRunTrigger.SCHEDULED.value and not inputs.managed_warehouse_only
 
 
 def _dag_status(*, successful_nodes: int, failed_nodes: int, skipped_nodes: int) -> str:
@@ -443,6 +442,7 @@ class ExecuteDAGWorkflow(PostHogWorkflow):
             GetDAGStructureInputs(
                 team_id=inputs.team_id,
                 dag_id=inputs.dag_id,
+                skip_unchanged_builds=_may_skip_unchanged_builds(inputs),
             ),
             start_to_close_timeout=dt.timedelta(minutes=5),
             retry_policy=temporalio.common.RetryPolicy(
@@ -495,7 +495,7 @@ class ExecuteDAGWorkflow(PostHogWorkflow):
         skipped_jobs: list[SkippedDataModelingNode] = []
         unavailable_trino_nodes: set[str] = set(dag_structure.suspended_nodes.get("managed_warehouse", []))
         skipped_trino_jobs: list[SkippedDataModelingNode] = []
-        unchanged_skip_candidates = _unchanged_skip_candidates(inputs, dag_structure.unchanged_skip_candidates)
+        unchanged_skip_candidates = set(dag_structure.unchanged_skip_candidates)
         # execute child workflows with bounded concurrency using a sliding window;
         # the semaphore limits how many child workflows run simultaneously across
         # all levels to be a friendlier neighbor to managed warehouse and ClickHouse infrastructure

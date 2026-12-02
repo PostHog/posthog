@@ -533,19 +533,28 @@ def published_data_versions(team_id: int, table_ids: Collection[UUID]) -> dict[U
         _ExternalDataSchema.objects.filter(team_id=team_id, table_id__in=list(table_ids))
         .exclude(deleted=True)
         .values_list(
-            "table_id", "initial_sync_complete", "last_synced_at", "sync_type_config", "table__queryable_folder"
+            "table_id",
+            "initial_sync_complete",
+            "last_synced_at",
+            "sync_type_config",
+            "table__queryable_folder",
+            "table__row_count",
+            "table__size_in_s3_mib",
         )
     )
     versions: dict[UUID, str] = {}
     seen: set[UUID] = set()
-    for table_id, initial_sync_complete, last_synced_at, sync_type_config, queryable_folder in rows:
+    for table_id, initial_sync_complete, last_synced_at, sync_type_config, folder, row_count, size_in_s3_mib in rows:
         if table_id in seen:
             # Two schemas write this table, so no single sync describes it.
             versions.pop(table_id, None)
             continue
         seen.add(table_id)
         if initial_sync_complete and last_synced_at is not None:
-            versions[table_id] = query_folder_publish_version(queryable_folder, sync_type_config, last_synced_at)
+            publish = query_folder_publish_version(folder, sync_type_config, last_synced_at)
+            # The record of a publish is written best effort. A publish writes the row count and the
+            # size together with the folder, so they move the version when the record was missed.
+            versions[table_id] = f"{publish} {row_count} {size_in_s3_mib}"
     return versions
 
 
