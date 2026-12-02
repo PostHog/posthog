@@ -5,7 +5,7 @@ import subprocess
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any
 
 import pytest
 
@@ -33,9 +33,6 @@ _CONFIGURED = (
 class Sandbox:
     root: Path
     op_installed: bool = True
-    op_accounts: str = '[{"url": "posthog.1password.com"}]'
-    op_read: Literal["ok", "fail", "hang"] = "ok"
-    op_calls: list[tuple[list[str], dict[str, Any]]] = field(default_factory=list)
     token_expires_in: timedelta = timedelta(days=5)
     terminal: bool = False
     minted: list[int | None] = field(default_factory=list)
@@ -58,17 +55,8 @@ def sandbox(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Sandbox:
     box = Sandbox(root=tmp_path)
     box.write(".env.example", _EXAMPLE)
 
-    def op_run(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
-        box.op_calls.append((command, kwargs))
-        if command[1:] == ["account", "list", "--format", "json"]:
-            return subprocess.CompletedProcess(command, 0, box.op_accounts, "")
-        assert command[:2] == ["/bin/op", "read"], f"unexpected subprocess: {command}"
-        if box.op_read == "hang":
-            raise subprocess.TimeoutExpired(command, kwargs["timeout"])
-        if box.op_read == "fail":
-            return subprocess.CompletedProcess(command, 1, "", "[ERROR] You are not currently signed in.")
-        value = {"MODAL_TOKEN_ID": _MODAL_ID, "MODAL_TOKEN_SECRET": _MODAL_SECRET}[command[-1].rsplit("/", 1)[1]]
-        return subprocess.CompletedProcess(command, 0, value, "")
+    def no_subprocess(command: list[str], **_kwargs: Any) -> Any:
+        raise AssertionError(f"tasks:setup must not run a subprocess: {command}")
 
     def token_status(_host: str, token: str) -> dict[str, Any]:
         expires = datetime.now(UTC) + (timedelta(days=7) if token == _NEW_TOKEN else box.token_expires_in)
@@ -80,7 +68,7 @@ def sandbox(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Sandbox:
 
     monkeypatch.setattr(setup, "REPO_ROOT", tmp_path)
     monkeypatch.setattr(setup.shutil, "which", lambda name: "/bin/op" if name == "op" and box.op_installed else None)
-    monkeypatch.setattr(setup.subprocess, "run", op_run)
+    monkeypatch.setattr(subprocess, "run", no_subprocess)
     monkeypatch.setattr(_shared.gateway, "token_status", token_status)
     monkeypatch.setattr(_shared.gateway, "mint_token", mint_token)
     monkeypatch.setattr(setup.coder, "tailscale_self_dns", lambda: _DNS)
@@ -244,10 +232,11 @@ def test_new_keys_are_appended_to_env_local_under_a_header(sandbox: Sandbox) -> 
 
     assert sandbox.read(".env.local") == (
         f"MINE=1\n\n{_shared.HEADER}\nSANDBOX_PROVIDER=MODAL_DOCKER\n"
+        f"MODAL_TOKEN_ID={setup.MODAL_OP_ITEM}/MODAL_TOKEN_ID\n"
+        f"MODAL_TOKEN_SECRET={setup.MODAL_OP_ITEM}/MODAL_TOKEN_SECRET\n"
         "SANDBOX_AI_GATEWAY_URL=https://ai-gateway.us.posthog.com\n"
         f"SANDBOX_AI_GATEWAY_PRODUCTS=*\nSANDBOX_API_URL=https://{_DNS}\n"
-        f"SANDBOX_MCP_URL=https://{_DNS}:10000/mcp\nMODAL_TOKEN_ID={_MODAL_ID}\n"
-        f"MODAL_TOKEN_SECRET={_MODAL_SECRET}\nSANDBOX_AI_GATEWAY_DEV_TOKEN={_NEW_TOKEN}\n"
+        f"SANDBOX_MCP_URL=https://{_DNS}:10000/mcp\nSANDBOX_AI_GATEWAY_DEV_TOKEN={_NEW_TOKEN}\n"
     )
     assert sandbox.minted == [7 * 24 * 60 * 60]
 
@@ -322,41 +311,30 @@ def test_terminal_prompt_declined_changes_nothing(sandbox: Sandbox) -> None:
 
 
 @pytest.mark.parametrize("args,exit_code", [(("--yes",), 0), (("--yes", "--non-interactive"), 1)])
-@pytest.mark.parametrize(
-    "op_state",
-    [{"op_installed": False}, {"op_accounts": "[]"}, {"op_read": "fail"}, {"op_read": "hang"}],
-)
-def test_unusable_op_leaves_modal_keys_as_a_remaining_step(
-    sandbox: Sandbox, args: tuple[str, ...], exit_code: int, op_state: dict[str, Any]
+@pytest.mark.parametrize("op_installed,env", [(False, ""), (True, f"MODAL_TOKEN_ID={_MODAL_ID}\n")])
+def test_modal_keys_become_a_remaining_step_without_op_or_with_half_a_token(
+    sandbox: Sandbox, args: tuple[str, ...], exit_code: int, op_installed: bool, env: str
 ) -> None:
-    for name, value in op_state.items():
-        setattr(sandbox, name, value)
+    sandbox.op_installed = op_installed
+    sandbox.write(".env", env)
 
     result = sandbox.run(*args)
 
     assert result.exit_code == exit_code, result.output
     assert setup.MODAL_STEP in _flat(result.stdout)
-    assert "MODAL_TOKEN_ID" not in env_file.values(sandbox.read(".env.local"))
+    assert "MODAL_TOKEN_SECRET" not in env_file.values(sandbox.read(".env.local"))
 
 
-def test_dry_run_never_runs_op_and_names_the_1password_item(sandbox: Sandbox) -> None:
-    result = sandbox.run("--dry-run")
+@pytest.mark.parametrize("env", ["", "MODAL_TOKEN_ID=\nMODAL_TOKEN_SECRET=\n"])
+def test_missing_modal_token_is_written_as_1password_refs_to_env_local(sandbox: Sandbox, env: str) -> None:
+    sandbox.write(".env", env)
 
-    assert result.exit_code == 0, result.output
-    assert sandbox.op_calls == []
-    assert "'Modal Development Token' in PostHog's General vault in 1Password" in _flat(result.stdout)
-
-
-def test_op_runs_detached_from_the_terminal_with_a_short_timeout(sandbox: Sandbox) -> None:
     result = sandbox.run("--yes")
 
     assert result.exit_code == 0, result.output
-    assert env_file.values(sandbox.read(".env.local"))["MODAL_TOKEN_ID"] == [_MODAL_ID]
-    assert [command[1] for command, _kwargs in sandbox.op_calls] == ["account", "read", "read"]
-    for _command, kwargs in sandbox.op_calls:
-        assert kwargs["start_new_session"] is True
-        assert kwargs["stdin"] == subprocess.DEVNULL
-        assert kwargs["timeout"] <= 15
+    written = env_file.values(sandbox.read(".env.local"))
+    assert written["MODAL_TOKEN_ID"] == [f"{setup.MODAL_OP_ITEM}/MODAL_TOKEN_ID"]
+    assert written["MODAL_TOKEN_SECRET"] == [f"{setup.MODAL_OP_ITEM}/MODAL_TOKEN_SECRET"]
 
 
 @pytest.mark.parametrize(

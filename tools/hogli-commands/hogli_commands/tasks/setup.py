@@ -5,7 +5,6 @@ import re
 import sys
 import json
 import shutil
-import subprocess
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -49,10 +48,8 @@ ENV_EXAMPLE = ".env.example"
 SECRET_KEYS = frozenset({*MODAL_KEYS, TOKEN_KEY})
 MODAL_REASON = "shared Modal dev token"
 ALL_PRODUCTS_REASON = "routes every product (DEBUG-only)"
-OP_ITEM = "op://General/Modal Development Token"
-OP_ACCOUNT_TIMEOUT_SECONDS = 5
-OP_READ_TIMEOUT_SECONDS = 15
-OP_REASON = "read from 'Modal Development Token' in PostHog's General vault in 1Password when applied"
+OP_MARKER = "op://"
+MODAL_OP_ITEM = f"{OP_MARKER}General/7gahz6lcjsaegkuiii4vy4o5hi"
 
 MODAL_STEP = (
     "Fill in MODAL_TOKEN_ID and MODAL_TOKEN_SECRET from 'Modal Development Token' in the General vault of "
@@ -94,6 +91,7 @@ class Desired:
     overwrite_ok: bool = False
     manual: bool = False
     notable: bool = False
+    file: str | None = None
 
 
 @dataclass(frozen=True)
@@ -226,7 +224,6 @@ def tasks_setup(
     if plan.changes:
         _confirm(plan.changes, interactive=not unattended and _terminal(), yes=yes, force=force)
         assign, disable = _edits(plan.changes)
-        _assign_from_1password(plan.changes, assign, remaining)
         mint_row = next((row for row in plan.changes if row.key == TOKEN_KEY and row.new is None), None)
         if mint_row is not None:
             token = mint_token(remaining)
@@ -295,7 +292,7 @@ def build_plan(
 
 
 def _row(parsed: Mapping[str, Mapping[str, list[str]]], key: str, want: Desired, defaults: list[str]) -> Row:
-    file = ENV if key in parsed[ENV] else ENV_LOCAL
+    file = want.file or (ENV if key in parsed[ENV] else ENV_LOCAL)
     current = effective(parsed, key)
     if want.manual:
         return Row(key, file, current, None, "manual", want.reason)
@@ -312,7 +309,12 @@ def _shell_overrides(
 ) -> dict[str, str]:
     exported = {key: value for key, value in environ.items() if effective(parsed, key) is None}
     stale = [
-        key for key, want in desired.items() if not want.manual and key in exported and exported[key] != want.value
+        key
+        for key, want in desired.items()
+        if want.value is not None
+        and not want.value.startswith(OP_MARKER)
+        and key in exported
+        and exported[key] != want.value
     ]
     stale += [key for key in LEGACY_KEYS if key in exported and disable_reason(key, exported[key])]
     return {
@@ -338,8 +340,8 @@ def _disable_rows(parsed: Mapping[str, Mapping[str, list[str]]]) -> list[Row]:
 def _modal_desired(current: Mapping[str, str | None], remaining: dict[str, str]) -> dict[str, Desired]:
     if all(current[key] for key in MODAL_KEYS):
         return {key: Desired(current[key], MODAL_REASON) for key in MODAL_KEYS}
-    if shutil.which("op") is not None:
-        return {key: Desired(None, OP_REASON, overwrite_ok=True) for key in MODAL_KEYS}
+    if not any(current[key] for key in MODAL_KEYS) and shutil.which("op") is not None:
+        return {key: Desired(f"{MODAL_OP_ITEM}/{key}", "1Password ref", file=ENV_LOCAL) for key in MODAL_KEYS}
     remaining["modal"] = MODAL_STEP
     return {
         key: Desired(current[key], MODAL_REASON)
@@ -347,62 +349,6 @@ def _modal_desired(current: Mapping[str, str | None], remaining: dict[str, str])
         else Desired(None, "missing: fill in from 'Modal Development Token' in 1Password", manual=True)
         for key in MODAL_KEYS
     }
-
-
-def _assign_from_1password(
-    changes: tuple[Row, ...], assign: dict[str, dict[str, str]], remaining: dict[str, str]
-) -> None:
-    rows = [row for row in changes if row.key in MODAL_KEYS and row.new is None]
-    if not rows:
-        return
-    tokens = _op_read_modal()
-    if tokens is None:
-        remaining["modal"] = MODAL_STEP
-        return
-    for row in rows:
-        assign[row.file][row.key] = tokens[row.key]
-
-
-def _op_read_modal() -> dict[str, str] | None:
-    op = shutil.which("op")
-    if op is None:
-        return None
-    accounts = _op(op, ["account", "list", "--format", "json"], OP_ACCOUNT_TIMEOUT_SECONDS)
-    if accounts is None or not _has_accounts(accounts.stdout):
-        return None
-    echo(click.style("Reading the Modal token from 1Password. Approve it if 1Password asks.", fg="cyan"), err=True)
-    tokens: dict[str, str] = {}
-    for key in MODAL_KEYS:
-        completed = _op(op, ["read", f"{OP_ITEM}/{key}"], OP_READ_TIMEOUT_SECONDS)
-        value = completed.stdout.strip() if completed is not None else ""
-        if not value or not env_file.is_safe_value(value):
-            return None
-        tokens[key] = value
-    return tokens
-
-
-def _op(op: str, args: list[str], timeout_seconds: float) -> subprocess.CompletedProcess[str] | None:
-    try:
-        completed = subprocess.run(
-            [op, *args],
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            timeout=timeout_seconds,
-            check=False,
-            start_new_session=True,
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-    return completed if completed.returncode == 0 else None
-
-
-def _has_accounts(output: str) -> bool:
-    try:
-        accounts = json.loads(output)
-    except ValueError:
-        return False
-    return isinstance(accounts, list) and len(accounts) > 0
 
 
 def _products_desired(current: str | None, products: str | None) -> Desired:
@@ -485,7 +431,7 @@ def _summary(rows: tuple[Row, ...]) -> str:
 def _placeholder(row: Row) -> str:
     if row.action == "disable":
         return "commented out"
-    return "from 1Password" if row.key in MODAL_KEYS else "new token"
+    return "new token"
 
 
 def _mask(key: str, value: str | None) -> str | None:
