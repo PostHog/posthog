@@ -6479,14 +6479,14 @@ Note: Ghost has no OpenAPI spec, so I read the Admin API pages listed in llms.tx
 
 ## Giphy — gaps
 
-Today (6): `categories`, `gifs_search`, `gifs_trending`, `stickers_search`, `stickers_trending`, `trending_search_terms`
+Today (10): `categories`, `channels_search`, `clips_search`, `clips_trending`, `emoji`, `gifs_search`, `gifs_trending`, `stickers_search`, `stickers_trending`, `trending_search_terms`
 
 Diffed against: <https://developers.giphy.com/docs/api/endpoint/>
 
-- [ ] `/v2/emoji` — full listable GIPHY emoji catalog — a stable, paginable table rather than a query-dependent result set (medium)
-- [ ] `/v1/clips/trending` — GIPHY Clips (GIFs with sound) is a headline content type with no coverage at all (medium)
-- [ ] `/v1/clips/search` — search side of the Clips corpus, mirroring the gifs/stickers search tables already synced (medium)
-- [ ] `/v1/channels/search` — lookup resolving the channel/user object attached to every GIF and sticker row (medium)
+- [x] `/v2/emoji` — full listable GIPHY emoji catalog — a stable, paginable table rather than a query-dependent result set (medium)
+- [x] `/v1/clips/trending` — GIPHY Clips (GIFs with sound) is a headline content type with no coverage at all (medium)
+- [x] `/v1/clips/search` — search side of the Clips corpus, mirroring the gifs/stickers search tables already synced (medium)
+- [x] `/v1/channels/search` — lookup resolving the channel/user object attached to every GIF and sticker row (medium)
 - [ ] `/v1/tags/related/{term}` — related-term expansion for search-term analysis alongside trending_search_terms (low)
 - [ ] `/v1/gifs/search/tags` — autocomplete tag suggestions per term (low)
 
@@ -8675,7 +8675,7 @@ Diffed against: <https://raw.githubusercontent.com/koyeb/koyeb-api-client-go/mai
 
 ## Kubecost — **thin**
 
-Today (11): `allocation_by_cluster`, `allocation_by_controller`, `allocation_by_namespace`, `allocation_by_node`, `allocation_by_pod`, `allocation_by_service`, `assets`, `audit_events`, `cloud_costs`, `external_costs`, `request_sizing_recommendations`
+Today (15): `abandoned_workloads`, `allocation_by_cluster`, `allocation_by_controller`, `allocation_by_namespace`, `allocation_by_node`, `allocation_by_pod`, `allocation_by_service`, `assets`, `audit_events`, `budgets`, `cloud_costs`, `cluster_sizing_recommendations`, `cost_forecasts`, `external_costs`, `request_sizing_recommendations`
 
 Diffed against: <https://docs.kubecost.com/apis/apis-overview>
 
@@ -8687,10 +8687,10 @@ Diffed against: <https://docs.kubecost.com/apis/apis-overview>
 - [x] `GET /model/savings and /model/savings/requestSizingV2` — headline savings-opportunity numbers surfaced in the Savings dashboard (medium). Added `/model/savings/requestSizingV2` as `request_sizing_recommendations` (full refresh, 7-day window). `/model/savings` not added: the docs list it with no parameters or response schema, and it is a total of the other savings endpoints.
 - [x] `GET /model/customCost/timeseries (External Costs API)` — third-party service costs joined into total spend (medium). Added as `external_costs` (one-day windows, incremental on `window_start`).
 - [ ] `GET /model/allocation/trends` — period-over-period percentage change, the metric the UI's total-cost column shows (medium). Not added: the API requires a `names` list of the items to compare, and it returns only a ratio of two windows (`current/previous - 1`) that SQL can compute from the `allocation_by_*` tables.
-- [ ] `GET /model/savings/clusterSizingETL and /model/savings/abandonedWorkloads` — cluster right-sizing and abandoned-workload recommendations (medium)
-- [ ] `GET /model/budget (Budget API)` — budget rules to join against actual allocation spend for over/under reporting (low)
-- [ ] `GET /model/forecast (Forecast API)` — predicted future spend for allocation, assets and cloud cost (low)
-- [ ] `GET /model/projectDisks and /model/projectAddresses` — orphaned disk and IP inventory driving waste cleanup (low)
+- [x] `GET /model/savings/clusterSizingETL and /model/savings/abandonedWorkloads` — cluster right-sizing and abandoned-workload recommendations (medium). Added as `cluster_sizing_recommendations` (one row per cluster, 7-day window) and `abandoned_workloads` (7 days, 500 bytes/s threshold), both full refresh.
+- [x] `GET /model/budget (Budget API)` — budget rules to join against actual allocation spend for over/under reporting (low). Added `GET /model/budgets` (the list route) as `budgets` (full refresh; Slack and Teams webhook URLs are removed from the alert actions).
+- [x] `GET /model/forecast (Forecast API)` — predicted future spend for allocation, assets and cloud cost (low). Added as `cost_forecasts` (full refresh, 30-day prediction window, one request per dataset). The documented path is `/forecasting/forecast/<dataset>`, not `/model/forecast`.
+- [ ] `GET /model/projectDisks and /model/projectAddresses` — orphaned disk and IP inventory driving waste cleanup (low). Skipped: the Kubecost API reference does not document these routes, only the Orphaned Resources UI page.
 
 Note: All four PostHog tables come from just two paths (/model/allocation with three aggregate values, and /model/assets) per products/warehouse_sources/sources/kubecost/settings.py. The docs are now IBM-hosted; docs.kubecost.com/apis/monitoring-apis/README.html 404s but individual API pages resolve.
 
@@ -8830,8 +8830,8 @@ Diffed against: <https://developers.lattice.com/reference>
 - [x] `GET /v1/user/{id}/tasks` — task records tied to goals and users, commonly wanted for follow-through analysis (medium)
 - [x] `GET /v1/tags` — lookup resolving tag ids that appear on goals, users and feedback (medium)
 - [x] `GET /v1/user/{id}/customAttributes (+ /v1/customAttribute/{id}, /v1/customAttributeValue/{id})` — custom HR attributes per user plus the lookup that decodes their ids - the main segmentation dimension (medium)
-- [ ] `GET /v1/question/{id} and /v1/questionRevision/{id}` — lookup resolving question ids carried on reviews and feedback (fetch-by-id only, no list endpoint) (low)
-- [ ] `GET /v1/competency/{id}` — competency lookup referenced by review questions and ratings (low)
+- [ ] `GET /v1/question/{id} and /v1/questionRevision/{id}` — lookup resolving question ids carried on reviews and feedback (fetch-by-id only, no list endpoint) (low) Skipped: no list endpoint, only get by id; the ids are only on review rows, so a table would rescan every review of every cycle on each sync.
+- [ ] `GET /v1/competency/{id}` — competency lookup referenced by review questions and ratings (low) Skipped: no list endpoint, only get by id; the ids are only on review and feedback rows, so a table would rescan both on each sync.
 
 Note: developers.lattice.com is a ReadMe site with no downloadable OpenAPI file; endpoint list and exact paths were read from the embedded reference nav data and confirmed per-page (e.g. api_reviewcycle_reviews resolves to "path":"/v1/reviewCycle/{id}/reviews"). A separate Lattice Talent API exists but its spec is not publicly fetchable.
 

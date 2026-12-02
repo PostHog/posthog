@@ -103,3 +103,5 @@ docs/internal/ci-things-already-tried.md @PostHog/team-devex
 .github/workflows/pr-rebuild-notify.yml @PostHog/team-devex
 .github/scripts/mobile-rebuild.mjs @PostHog/team-devex
 .github/scripts/mobile-rebuild.test.mjs @PostHog/team-devex
+
+/products/authorization/backend/facade/api.py @PostHog/team-platform-features

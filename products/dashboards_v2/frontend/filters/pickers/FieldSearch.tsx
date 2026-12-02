@@ -76,7 +76,7 @@ export function FieldSearch<Option extends FieldOption>({
                 <AutocompleteList className="FieldSearch__list">
                     {(option: Option) => (
                         <AutocompleteItem
-                            key={option.key}
+                            key={`${option.key}:${option.label}`}
                             value={option}
                             onClick={() => onPick(option)}
                             data-attr="dashboard-v2-field-option"

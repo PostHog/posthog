@@ -33,12 +33,12 @@ from products.authorization.backend.presentation.resources import resource_for_o
 from products.replay_vision.backend.billing import observation_credits_for_model, projected_monthly_credits
 from products.replay_vision.backend.consent import require_ai_consent
 from products.replay_vision.backend.core.scanners.stored_config import parse_experiment_config
+from products.replay_vision.backend.facade.enums import ScannerProvider
 from products.replay_vision.backend.models.replay_observation import ReplayObservation, jsonb_typeof
 from products.replay_vision.backend.models.replay_scanner import (
     ReplayScanner,
     ScannerDisabledReason,
     ScannerModel,
-    ScannerProvider,
     ScannerType,
 )
 from products.replay_vision.backend.models.replay_scanner_sweep_state import (
