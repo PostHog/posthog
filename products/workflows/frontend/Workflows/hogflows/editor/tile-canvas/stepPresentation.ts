@@ -101,15 +101,26 @@ function conditionalSplit(action: ActionOf<'conditional_branch'>): StepPresentat
 }
 
 function abTestSplit(action: ActionOf<'ab_test'>): StepPresentation {
+    if (!('arms' in action.config)) {
+        return {
+            kind: 'branch',
+            split: 'ab',
+            paths: [0, 1].map((index) => ({
+                name: abTestArmLabel(action, index),
+                rule: 'Split set in the experiment',
+                edge: branchEdge(index),
+                share: 50,
+            })),
+        }
+    }
+    const { arms } = action.config
     return {
         kind: 'branch',
         split: 'ab',
-        paths: (action.config.arms ?? []).map((arm, index) => ({
+        paths: arms.map((arm, index) => ({
             name: abTestArmLabel(action, index),
             rule:
-                index === 1 && action.config.arms[1].holdout
-                    ? `${arm.weight}% of people, sent nothing`
-                    : `${arm.weight}% of people`,
+                index === 1 && arms[1].holdout ? `${arm.weight}% of people, sent nothing` : `${arm.weight}% of people`,
             edge: branchEdge(index),
             share: arm.weight,
         })),
