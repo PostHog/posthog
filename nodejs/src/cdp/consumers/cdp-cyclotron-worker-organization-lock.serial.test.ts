@@ -18,7 +18,7 @@ import {
     insertHogFunction,
 } from '../_tests/fixtures'
 import { startPostgresProxy } from '../_tests/postgres-proxy'
-import { createOrganizationAdmission } from '../services/organization-admission'
+import { ORGANIZATION_ACTIVE_QUERY_TAG, createOrganizationAdmission } from '../services/organization-admission'
 import { CyclotronJobInvocationHogFunction, HogFunctionInvocationGlobalsWithInputs, HogFunctionType } from '../types'
 import { CdpCyclotronWorker } from './cdp-cyclotron-worker.consumer'
 
@@ -127,7 +127,7 @@ describe('CdpCyclotronWorker in shadow mode while the organization table is lock
 
         const results = []
         let lockHeldAfterDelivery = false
-        const lookupSent = proxy.requestContaining('fetch-organization-active */ SELECT')
+        const lookupSent = proxy.requestContaining(`${ORGANIZATION_ACTIVE_QUERY_TAG} SELECT`)
         try {
             results.push(...(await worker.processInvocations([queuedFor(fn)])))
             await lookupSent

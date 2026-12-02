@@ -31,6 +31,7 @@ export function parseDeactivatedOrganizationsMode(value: string): DeactivatedOrg
     return mode
 }
 
+export const ORGANIZATION_ACTIVE_QUERY_TAG = '/* nodejs:fetch-organization-active */'
 const SHADOW_LOOKUP_TIMEOUT_MS = 5_000
 const CLIENT_DEADLINE_MARGIN_MS = 1_000
 const MIN_LOOKUP_TIMEOUT_MS = 100
@@ -125,7 +126,7 @@ export class OrganizationAdmission {
         const client = await this.postgres.connect(PostgresUse.COMMON_READ)
         const run = <R extends QueryResultRow>(text: string, values?: unknown[]): Promise<QueryResult<R>> => {
             const query = {
-                text: `/* nodejs:fetch-organization-active */ ${text}`,
+                text: `${ORGANIZATION_ACTIVE_QUERY_TAG} ${text}`,
                 values,
                 query_timeout: this.lookupTimeoutMs + CLIENT_DEADLINE_MARGIN_MS,
             }
