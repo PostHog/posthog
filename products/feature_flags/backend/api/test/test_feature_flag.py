@@ -5472,14 +5472,12 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
         elif save == "edit_cohort_group_rollout":
             filters = {"groups": [{**cohort_group, "rollout_percentage": 50}, other_group]}
             response = self.client.patch(flag_url, {"filters": filters}, format="json")
-        elif save in ("restore", "restore_archived"):
-            response = self.client.patch(flag_url, {"deleted": False}, format="json")
-        elif save == "restore_resending_filters":
-            response = self.client.patch(flag_url, {"deleted": False, "filters": flag.filters}, format="json")
-        elif save == "restore_uppercase_false":
-            response = self.client.patch(flag_url, {"deleted": "FALSE"}, format="json")
-        elif save == "restore_uppercase_false_resending_filters":
-            response = self.client.patch(flag_url, {"deleted": "FALSE", "filters": flag.filters}, format="json")
+        elif save in ("restore", "restore_archived", "restore_uppercase_false"):
+            deleted = "FALSE" if save == "restore_uppercase_false" else False
+            response = self.client.patch(flag_url, {"deleted": deleted}, format="json")
+        elif save in ("restore_resending_filters", "restore_uppercase_false_resending_filters"):
+            deleted = "FALSE" if save.startswith("restore_uppercase") else False
+            response = self.client.patch(flag_url, {"deleted": deleted, "filters": flag.filters}, format="json")
         elif save == "rename":
             response = self.client.patch(flag_url, {"name": "Renamed"}, format="json")
         elif save.startswith("resend"):

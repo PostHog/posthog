@@ -138,6 +138,7 @@ from products.feature_flags.backend.api.filters_schema import (
     PRESERVE_UNKNOWN_KEYS_CONTEXT_KEY,
     FeatureFlagFiltersSerializer,
     FinitePercentageField,
+    FlagConditionGroupSerializer,
 )
 from products.feature_flags.backend.api.remote_config_shadow import shadow_compare_remote_config
 from products.feature_flags.backend.dependency_formats import DependencyConfigFormatError, validate_dependency_formats
@@ -1878,11 +1879,10 @@ class FeatureFlagSerializer(
         returning = (self.instance.deleted or self.instance.archived) and not (
             attrs.get("deleted", self.instance.deleted) or attrs.get("archived", self.instance.archived)
         )
-        restoring = self._restores_deleted_flag()
+        restoring = self.instance.deleted and attrs.get("deleted") is False
         if not (enabling or returning or restoring):
             return
 
-        stays_archived = not (enabling or returning)
         try:
             if attrs.get("active", self.instance.active):
                 self._validate_dependency_formats(self.instance.filters or {}, traverse=True)
@@ -1890,7 +1890,7 @@ class FeatureFlagSerializer(
                 self.instance,
                 self.context.get("request"),
                 require_view=restoring,
-                allow_deleted=stays_archived,
+                allow_deleted=not (enabling or returning),
             )
         except serializers.ValidationError as exc:
             raise serializers.ValidationError({"filters": exc.detail}) from exc
@@ -2737,10 +2737,8 @@ class FeatureFlagSerializer(
     def _restores_deleted_flag(self) -> bool:
         if self.instance is None or not self.instance.deleted or not isinstance(self.initial_data, Mapping):
             return False
-        if "deleted" not in self.initial_data:
-            return False
         try:
-            return serializers.BooleanField().to_internal_value(self.initial_data["deleted"]) is False
+            return self.fields["deleted"].to_internal_value(self.initial_data.get("deleted")) is False
         except serializers.ValidationError:
             # The `deleted` field reports the invalid value itself.
             return False
@@ -2756,9 +2754,9 @@ class FeatureFlagSerializer(
         keys: set[str] = set()
         for group in stored_filters.get("groups") or []:
             keys.add(_condition_group_key(group))
-            structural = FeatureFlagFiltersSerializer(data={"groups": [copy.deepcopy(group)]}, context=context)
+            structural = FlagConditionGroupSerializer(data=copy.deepcopy(group), context=context)
             if structural.is_valid():
-                keys.update(_condition_group_key(normalized) for normalized in structural.validated_data["groups"])
+                keys.add(_condition_group_key(structural.validated_data))
         return keys
 
     def _validate_condition_cohorts(
