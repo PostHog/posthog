@@ -169,6 +169,14 @@ class TestAnonymousAgentRegistration(AgentRegistrationTestCase):
             f"/api/projects/{team.id}/", {"name": "Renamed"}, format="json", HTTP_AUTHORIZATION=token_auth
         )
         self.assertEqual(settings_change.status_code, 403, settings_change.content)
+        warehouse_destination = token_client.post(
+            f"/api/projects/{team.id}/external_data_destinations/", {}, format="json", HTTP_AUTHORIZATION=token_auth
+        )
+        self.assertEqual(warehouse_destination.status_code, 403, warehouse_destination.content)
+        plugin_destination = token_client.post(
+            f"/api/projects/{team.id}/pipeline_destination_configs/", {}, format="json", HTTP_AUTHORIZATION=token_auth
+        )
+        self.assertEqual(plugin_destination.status_code, 403, plugin_destination.content)
 
         revoked = self.agent.get("/api/agent_registration/status/", HTTP_AUTHORIZATION=f"Bearer {pre_claim_token}")
         self.assertEqual(revoked.status_code, status.HTTP_401_UNAUTHORIZED)

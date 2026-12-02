@@ -8,12 +8,15 @@ from posthog.scopes.exposure import RISKY_SCOPE_WARNINGS, UNPRIVILEGED_SCOPES
 
 PRE_CLAIM_SCOPES: tuple[str, ...] = ("project:read",)
 
-# After the claim the agent acts as the person in the project. The claim page asks for no scope by name, so the
-# agent gets no scope that the consent screen warns about, such as reading the person's account, and no scope whose
-# effects outlive the agent's access, such as minting a credential or sending data to another service. The token
-# is scoped to the project, so organization endpoints refuse it.
+# The consent screen doesn't warn about these scopes, but each one can set up a destination: `external_data_source`
+# also covers data warehouse destinations, and the legacy plugin config endpoints create destinations and site apps.
+DESTINATION_SCOPES: frozenset[str] = frozenset({"external_data_source:write", "plugin:write"})
+
+# After the claim the agent acts as the person in the project. The claim page names no scope, so the token leaves out
+# the scopes behind each thing the page says the agent can't do. The token is scoped to the project, so organization
+# endpoints refuse it.
 POST_CLAIM_SCOPES: tuple[str, ...] = tuple(
-    sorted(UNPRIVILEGED_SCOPES - set(RISKY_SCOPE_WARNINGS) - WORKLOAD_TRUST_POLICY_DENIED_SCOPES)
+    sorted(UNPRIVILEGED_SCOPES - set(RISKY_SCOPE_WARNINGS) - WORKLOAD_TRUST_POLICY_DENIED_SCOPES - DESTINATION_SCOPES)
 )
 
 # Products an unclaimed project may turn on. Every other product needs a claim, because it sends data or messages
