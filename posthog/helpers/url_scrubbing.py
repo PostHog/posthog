@@ -1,5 +1,5 @@
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from urllib.parse import ParseResult, SplitResult, unquote
 
 from structlog.typing import EventDict, WrappedLogger
@@ -41,7 +41,8 @@ CREDENTIAL_NAME_SUFFIX = re.compile(r"[_.-](?:secret|token|password|passwd|signa
 
 _MAX_DEPTH = 6
 _SCHEMED_NAMES = frozenset({"authorization", "proxy-authorization"})
-_PUBLIC_PROJECT_TOKEN = re.compile(r"phc_[A-Za-z0-9]+")
+_PROJECT_TOKEN_NAMES = frozenset({"token", "api_token"})
+_PUBLIC_TOKEN_FORMS = re.compile(r"phc_[A-Za-z0-9]+|[A-Za-z0-9_-]{4}\.\.\.[A-Za-z0-9_-]{4}|\*{8}")
 _VALUE = r"[^\s&#\"'<>\\,;]+"
 _QUOTE = r"\s*+(?:\\?[\"']\s*+)?+"
 _PARAM_START = r"(?:(?<=[?&#;])|(?<=%3[Ff])|(?<=%2[36]))"
@@ -123,19 +124,19 @@ def _redact_bearer(match: re.Match[str]) -> str:
 
 def _walk(key: object, value: object, depth: int) -> object:
     name = key.decode(errors="replace") if isinstance(key, bytes) else key
-    if isinstance(name, str) and is_credential_name(name):
-        return value if _cannot_hold_credential(value) else REDACTED
-    if depth > _MAX_DEPTH:
-        return REDACTED
     try:
+        if isinstance(name, str) and is_credential_name(name):
+            return value if _cannot_hold_credential(name.lower(), value) else REDACTED
+        if depth > _MAX_DEPTH:
+            return REDACTED
         return _walk_value(value, depth)
     except Exception:
         return REDACTED
 
 
-def _cannot_hold_credential(value: object) -> bool:
+def _cannot_hold_credential(name: str, value: object) -> bool:
     if isinstance(value, str):
-        return _PUBLIC_PROJECT_TOKEN.fullmatch(value) is not None
+        return name in _PROJECT_TOKEN_NAMES and _PUBLIC_TOKEN_FORMS.fullmatch(value) is not None
     return value is None or isinstance(value, bool)
 
 
@@ -150,14 +151,27 @@ def _walk_value(value: object, depth: int) -> object:
         return {_scrub_key(key): _walk(key, item, depth + 1) for key, item in value.items()}
     if isinstance(value, list | tuple):
         return [_walk(None, item, depth + 1) for item in value]
-    return _object(value)
+    return _ScrubbedObject(value)
 
 
-def _object(value: object) -> object:
-    text = repr(value)
-    scrubbed = scrub_log_text(text)
-    plain = str(value)
-    return value if scrubbed == text and scrub_log_text(plain) == plain else scrubbed
+class _ScrubbedObject:
+    __slots__ = ("_value",)
+
+    def __init__(self, value: object) -> None:
+        self._value = value
+
+    def __repr__(self) -> str:
+        return _render(repr, self._value)
+
+    def __str__(self) -> str:
+        return _render(str, self._value)
+
+
+def _render(render: Callable[[object], str], value: object) -> str:
+    try:
+        return scrub_log_text(render(value))
+    except Exception:
+        return REDACTED
 
 
 def _scrub_key(key: object) -> object:

@@ -327,7 +327,7 @@ async def test_logger_scrubs_credential_urls(log_capture: LogCapture) -> None:
     assert entry_dict["msg"] == f"Fetching {scrubbed}"
     assert entry_dict["request"] == {"url": scrubbed, "headers": {"Authorization": "[REDACTED]"}}
     assert entry_dict["password"] == "[REDACTED]"
-    assert entry_dict["error"] == f"ValueError('404 for url: {scrubbed}')"
+    assert entry_dict["error"] == f"404 for url: {scrubbed}"
     assert entry_dict["exception.message"] == f"404 for url: {scrubbed}"
     (produced_message,) = log_capture.produce_entries
     produced = cast(bytes, produced_message).decode()
@@ -358,8 +358,11 @@ def test_logger_scrubs_before_the_otel_mirror_and_on_the_console() -> None:
     (record,) = [item.log_record for item in exporter.get_finished_logs()]
     assert record.body == f"Fetching {scrubbed}"
     assert record.attributes is not None
-    assert record.attributes["url"] == scrubbed
-    assert record.attributes["error"] == f"ValueError('404 for url: {scrubbed}')"
+    assert dict(record.attributes) == {
+        "logger": "test_logger_scrubs_before_the_otel_mirror",
+        "url": scrubbed,
+        "exception_type": "ValueError",
+    }
     output = console.getvalue()
     assert "\x1b[" in output
     assert f"ValueError: 404 for url: {scrubbed}" in output

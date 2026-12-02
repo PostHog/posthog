@@ -10,6 +10,7 @@ from django.http import QueryDict
 from django.test import SimpleTestCase
 
 import httpx
+import structlog
 from parameterized import parameterized
 
 from posthog.helpers.url_scrubbing import REDACTED, scrub_log_event, scrub_log_text
@@ -36,6 +37,23 @@ class _ClientWithUrlInStr:
 
     def __repr__(self) -> str:
         return "<client>"
+
+
+class _CountedRender:
+    def __init__(self) -> None:
+        self.renders = 0
+
+    def __repr__(self) -> str:
+        self.renders += 1
+        return "<rows from https://user:pw@example.com/a>"
+
+    __str__ = __repr__
+
+
+class _FailingType:
+    @property
+    def __class__(self) -> type:
+        raise RuntimeError("lazy value failed")
 
 
 class _UnreadableMapping(dict):
@@ -88,23 +106,38 @@ class TestScrubLogEvent(SimpleTestCase):
                 {"next": "https://example.com/a", "page": "2"},
             ),
             ("named_tuple", _Result(200, "https://user:pw@example.com/a"), [200, "https://example.com/a"]),
-            ("object_with_a_credential", _ClientWithUrlInStr("https://user:pw@example.com/a"), "<client>"),
             ("unreadable_mapping", _UnreadableMapping(page=2), REDACTED),
             (
                 "httpx_headers",
                 httpx.Headers({"Proxy-Authorization": "Basic ZmFrZTpmYWtl", "Accept": "text/plain"}),
                 {"proxy-authorization": REDACTED, "accept": "text/plain"},
             ),
+            ("credential_with_a_failing_type", {"token": _FailingType()}, {"token": REDACTED}),
             ("bytes_key", {b"Authorization": b"Basic ZmFrZTpmYWtl"}, {"b'Authorization'": REDACTED}),
             (
                 "values_that_hold_no_credential",
-                {"query": {"token": "phc_fakePublicKey123"}, "has_state_token": True, "secret": None},
-                {"query": {"token": "phc_fakePublicKey123"}, "has_state_token": True, "secret": None},
+                {
+                    "query": {"token": "phc_fakePublicKey123"},
+                    "api_token": "phc_...ab12",
+                    "has_token": True,
+                    "secret": None,
+                },
+                {
+                    "query": {"token": "phc_fakePublicKey123"},
+                    "api_token": "phc_...ab12",
+                    "has_token": True,
+                    "secret": None,
+                },
             ),
             (
                 "credential_values_near_them",
-                {"token": "phc_fake public", "api_key": "phx_fakeSecret123", "password": 0},
-                {"token": REDACTED, "api_key": REDACTED, "password": REDACTED},
+                {
+                    "token": "phc_fake public",
+                    "password": "phc_fakePublicKey123",
+                    "client_secret": "********",
+                    "api_key": 0,
+                },
+                {"token": REDACTED, "password": REDACTED, "client_secret": REDACTED, "api_key": REDACTED},
             ),
             (
                 "tuple_key",
@@ -119,7 +152,25 @@ class TestScrubLogEvent(SimpleTestCase):
     def test_keeps_an_object_without_a_credential(self) -> None:
         value = uuid.UUID("0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b")
 
-        assert _walked(value) is value
+        assert (repr(_walked(value)), str(_walked(value))) == (repr(value), str(value))
+
+    def test_scrubs_each_rendering_of_an_object(self) -> None:
+        walked = _walked(_ClientWithUrlInStr("https://user:pw@example.com/a"))
+
+        assert (repr(walked), str(walked)) == ("<client>", "client for https://example.com/a")
+
+    @parameterized.expand(
+        [
+            ("structlog_json", structlog.processors.JSONRenderer()),
+            ("temporal_json", lambda _logger, _name, event: json.dumps(event, default=str)),
+        ]
+    )
+    def test_renders_an_object_once_in_its_sink(self, _name: str, renderer: structlog.typing.Processor) -> None:
+        value = _CountedRender()
+
+        line = renderer(None, "info", scrub_log_event(None, "info", {"field": value}))
+
+        assert (json.loads(line), value.renders) == ({"field": "<rows from https://example.com/a>"}, 1)
 
     def test_keeps_routing_keys_and_exc_info_as_given(self) -> None:
         error = ValueError("https://user:pw@example.com/a")
