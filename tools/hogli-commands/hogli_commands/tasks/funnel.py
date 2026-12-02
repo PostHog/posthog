@@ -137,6 +137,8 @@ def up(devbox_target: str | None, dry_run: bool, non_interactive: bool) -> None:
     if devbox is not None and forward_pid is None:
         forward_pid = _start_forward(devbox)
         _save_state(State(devbox=devbox, forward_pid=forward_pid, funnels=state.funnels))
+    if not all(probe.ok for probe in _run(_local_checks(targets))):
+        _exit_with_steps({"gate": GATE_STEP})
     owned = dict(state.funnels)
     added = [funnel for funnel in funnels if funnel.ownership in ("free", "stale")]
     for funnel in added:
@@ -149,8 +151,6 @@ def up(devbox_target: str | None, dry_run: bool, non_interactive: bool) -> None:
     remaining = _laptop_env_steps(dns) if devbox is None else _sync_devbox(devbox_target, devbox, dns, non_interactive)
     if not public:
         remaining["public"] = PUBLIC_STEP
-    if not _probe(_checks_for("gate", targets[API_PUBLIC_PORT])[0]).ok:
-        remaining["gate"] = GATE_STEP
     if remaining:
         _exit_with_steps(remaining)
 
@@ -509,31 +509,27 @@ def _remote_failure_step(devbox: str, dns: str, stderr: str) -> str:
 
 
 def _probes(targets: Mapping[int, str], dns: str | None) -> list[Probe]:
-    bases = [("gate", targets[API_PUBLIC_PORT])]
+    checks = _local_checks(targets)
     if dns is not None:
-        bases.append(("public URL", f"https://{dns}"))
-    checks = [check for label, base in bases for check in _checks_for(label, base)]
-    if dns is not None:
-        checks.append(
-            ProbeCheck(
-                name="public MCP blocks no token",
-                method="POST",
-                url=f"https://{dns}:{MCP_PUBLIC_PORT}/mcp",
-                authorized=False,
-                expected=404,
-            )
-        )
-        checks.append(
-            ProbeCheck(
-                name="public MCP blocks /metrics",
-                method="GET",
-                url=f"https://{dns}:{MCP_PUBLIC_PORT}/metrics",
-                authorized=True,
-                expected=404,
-            )
-        )
+        checks.extend(_checks_for("public URL", f"https://{dns}"))
+        checks.extend(_mcp_checks("public MCP", f"https://{dns}:{MCP_PUBLIC_PORT}"))
+    return _run(checks)
+
+
+def _local_checks(targets: Mapping[int, str]) -> list[ProbeCheck]:
+    return [*_checks_for("gate", targets[API_PUBLIC_PORT]), *_mcp_checks("MCP gate", targets[MCP_PUBLIC_PORT])]
+
+
+def _run(checks: list[ProbeCheck]) -> list[Probe]:
     with ThreadPoolExecutor(max_workers=len(checks)) as pool:
         return list(pool.map(_probe, checks))
+
+
+def _mcp_checks(label: str, base: str) -> list[ProbeCheck]:
+    return [
+        ProbeCheck(name=f"{label} blocks no token", method="POST", url=f"{base}/mcp", authorized=False, expected=404),
+        ProbeCheck(name=f"{label} blocks /metrics", method="GET", url=f"{base}/metrics", authorized=True, expected=404),
+    ]
 
 
 def _checks_for(label: str, base: str) -> list[ProbeCheck]:
