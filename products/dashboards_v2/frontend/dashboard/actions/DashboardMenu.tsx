@@ -28,9 +28,11 @@ function useDashboardActions(): MenuAction[] {
         dashboardActions,
         filters,
         showSlideshow,
+        showLockFilters,
     } = useDashboard()
     const hasFilterKinds = !!filters && filters.kinds.length > 0
     const showFilterBar = !!dashboard.showFilterBar
+    const hasFilters = (dashboard.filters ?? []).length > 0
     // The image shows only the tab on screen, so with several tabs the menu says it is the tab.
     const severalTabs = gridTabs(dashboard).length > 1
     const downloadLabel = severalTabs ? 'Download tab as' : 'Download as'
@@ -72,11 +74,23 @@ function useDashboardActions(): MenuAction[] {
         if (hasFilterKinds) {
             actions.push({
                 key: 'allow-filters',
-                label: 'Show filter bar',
+                label: 'Show filter bar to everyone',
                 dataAttr: 'dashboard-v2-allow-filters',
+                group: 'filters',
                 disabledReason: disabledReasonFor('setShowFilterBar'),
                 checked: showFilterBar,
                 onSelect: () => onEdit({ edit: 'setShowFilterBar', shown: !showFilterBar }),
+            })
+        }
+        const lockReason = disabledReasonFor('setFilterLocked')
+        if (showFilterBar && hasFilters && lockReason === null) {
+            actions.push({
+                key: 'lock-filters',
+                label: 'Lock filters for viewers…',
+                dataAttr: 'dashboard-v2-lock-filters',
+                group: 'filters',
+                disabledReason: null,
+                onSelect: () => showLockFilters(true),
             })
         }
         return dashboardActions ? dashboardActions(actions) : actions
@@ -96,6 +110,8 @@ function useDashboardActions(): MenuAction[] {
         onEdit,
         hasFilterKinds,
         showFilterBar,
+        hasFilters,
+        showLockFilters,
     ])
 }
 
