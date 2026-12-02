@@ -15,16 +15,13 @@ from posthog.storage.object_storage import ObjectStorageError
 from products.tasks.backend import task_profiles
 from products.tasks.backend.facade.api import (
     create_and_run_task,
+    find_task_run_agent_error,
     parse_task_run_log_entries,
     read_task_run_conversation_logs,
+    read_task_run_turn,
 )
 from products.tasks.backend.logic.run_log_view import view_of
-from products.tasks.backend.logic.services.custom_prompt_internals import (
-    AgentTurnFailed,
-    TurnLogState,
-    _check_logs,
-    _extract_agent_error,
-)
+from products.tasks.backend.logic.services.custom_prompt_internals import AgentTurnFailed, TurnLogState
 from products.tasks.backend.models import TaskRun
 
 POLL_SECONDS = 3.0
@@ -150,7 +147,7 @@ def snapshot(run_id: str, *, final: bool = False) -> Snapshot:
     run = TaskRun.objects.get(id=run_id)
     state: TurnLogState | AgentTurnFailed
     try:
-        state = _check_logs(run)
+        state = read_task_run_turn(run_id)
     except AgentTurnFailed as failure:
         state = failure
     content = read_task_run_conversation_logs(run.id, run.task_id, run.team_id) or ""
@@ -171,7 +168,7 @@ def turn_of(state: TurnLogState | AgentTurnFailed, content: str, items: list[dic
         return Turn(finished=True, reply=None, error=str(state))
     if _awaits_reply(items):
         return Turn(finished=False, reply=None, error=None)
-    agent_error = _extract_agent_error(content)
+    agent_error = find_task_run_agent_error(content)
     error = agent_error.describe() if agent_error is not None else None
     if state.refused:
         return Turn(finished=True, reply=None, error=error or "the model refused this turn")
