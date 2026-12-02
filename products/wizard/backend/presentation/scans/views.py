@@ -9,7 +9,6 @@ from rest_framework.response import Response
 from posthog.api.mixins import ValidatedRequest, validated_request
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.permissions import get_authenticator_scopes
-from posthog.scopes.checks import scopes_not_covered
 
 from products.wizard.backend.facade import api as wizard_facade
 from products.wizard.backend.facade.contracts import RecordWizardScanInput, WizardScanSignal, WizardScanTool
@@ -35,9 +34,7 @@ class WizardScanViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         if self.action != "create":
             return None
         held = get_authenticator_scopes(getattr(request, "successful_authenticator", None)) or []
-        if scopes_not_covered(held, [WAREHOUSE_SCAN_SCOPE]):
-            return None
-        return [WAREHOUSE_SCAN_SCOPE]
+        return [WAREHOUSE_SCAN_SCOPE] if WAREHOUSE_SCAN_SCOPE in held else None
 
     @validated_request(
         request_serializer=RecordWizardScanRequestSerializer,

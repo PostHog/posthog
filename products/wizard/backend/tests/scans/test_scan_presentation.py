@@ -20,6 +20,11 @@ class TestWizardScanViewSet(APIBaseTest):
             f"/api/projects/{self.team.id}/wizard/scans/", self._payload(), format="json"
         ).status_code
 
+    def _authenticate_with_scopes(self, scopes: list[str]) -> None:
+        token = self.create_personal_api_key_with_scopes(scopes)
+        self.client.logout()
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
+
     def test_records_a_scan_once_per_session(self) -> None:
         assert self._post() == status.HTTP_201_CREATED
         assert self._post() == status.HTTP_200_OK
@@ -32,16 +37,12 @@ class TestWizardScanViewSet(APIBaseTest):
         ]
     )
     def test_scan_scopes(self, scopes: list[str], expected_status: int) -> None:
-        token = self.create_personal_api_key_with_scopes(scopes)
-        self.client.logout()
-        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
+        self._authenticate_with_scopes(scopes)
 
         assert self._post() == expected_status
 
     def test_warehouse_scope_does_not_list_detected_sources(self) -> None:
-        token = self.create_personal_api_key_with_scopes(["external_data_source:write"])
-        self.client.logout()
-        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
+        self._authenticate_with_scopes(["external_data_source:write"])
 
         response = self.client.get(f"/api/projects/{self.team.id}/wizard/scans/detected_sources/")
 
