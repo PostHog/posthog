@@ -322,6 +322,8 @@ def update_slack_channel_settings(
     default_integration_id: int | None,
     default_repository: str | None,
     untagged_question_mode: SlackChannelQuestionMode | None,
+    task_instructions: str | None,
+    from_agent_task: bool,
 ) -> SlackChannelSettings:
     from products.slack_app.backend.logic import settings_page  # noqa: PLC0415
 
@@ -332,4 +334,6 @@ def update_slack_channel_settings(
         default_integration_id=default_integration_id,
         default_repository=default_repository,
         untagged_question_mode=untagged_question_mode,
+        task_instructions=task_instructions,
+        from_agent_task=from_agent_task,
     )

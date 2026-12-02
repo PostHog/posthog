@@ -454,7 +454,7 @@ def _get_resource_rows(
     logger.warning(f"Pulumi Cloud: resources hit the page cap ({MAX_PAGES}) for org={organization}")
 
 
-def _policy_issues_request(start_row: int) -> dict[str, Any]:
+def _grid_request(start_row: int) -> dict[str, Any]:
     # The grid request format requires every list and the filter model, even when empty.
     return {
         "startRow": start_row,
@@ -493,7 +493,7 @@ def _get_policy_issue_rows(
                 headers,
                 logger,
                 params={"closed": "true" if closed else "false"},
-                json_body=_policy_issues_request(start_row),
+                json_body=_grid_request(start_row),
             )
             issues = data.get("policyIssues") or []
             if not issues:
@@ -512,6 +512,49 @@ def _get_policy_issue_rows(
                 break
         else:
             logger.warning(f"Pulumi Cloud: policy_issues hit the page cap ({MAX_PAGES}) for org={organization}")
+
+
+def _get_policy_rows(
+    session: requests.Session,
+    headers: dict[str, str],
+    logger: FilteringBoundLogger,
+    organization: str,
+    resumable_source_manager: ResumableSourceManager[PulumiCloudResumeConfig],
+    config: PulumiCloudEndpointConfig,
+) -> Iterator[list[dict[str, Any]]]:
+    url = f"{PULUMI_CLOUD_BASE_URL}{_format_path(config.path, organization)}"
+
+    resume = resumable_source_manager.load_state() if resumable_source_manager.can_resume() else None
+    start_row = resume.offset if resume is not None and resume.offset else 0
+
+    for _ in range(MAX_PAGES):
+        data = _fetch(session, url, headers, logger, json_body=_grid_request(start_row))
+        policies = data.get("policies") or []
+        if not policies:
+            return
+        start_row += len(policies)
+        # Same grid paging as policy issues: advance by the rows received and trust `totalCount`.
+        total_count = data.get("totalCount")
+        has_more = start_row < total_count if isinstance(total_count, int) else len(policies) >= PAGE_SIZE
+        if has_more:
+            resumable_source_manager.save_state(PulumiCloudResumeConfig(offset=start_row))
+        yield policies
+        if not has_more:
+            return
+    logger.warning(f"Pulumi Cloud: policies hit the page cap ({MAX_PAGES}) for org={organization}")
+
+
+def _get_team_rows(
+    session: requests.Session,
+    headers: dict[str, str],
+    logger: FilteringBoundLogger,
+    organization: str,
+    config: PulumiCloudEndpointConfig,
+) -> Iterator[list[dict[str, Any]]]:
+    url = f"{PULUMI_CLOUD_BASE_URL}{_format_path(config.path, organization)}"
+    teams = _fetch(session, url, headers, logger).get("teams") or []
+    if teams:
+        yield teams
 
 
 def _resource_summary_date(row: dict[str, Any]) -> str | None:
@@ -679,6 +722,10 @@ def get_rows(
         yield from _get_member_rows(session, headers, logger, organization, resumable_source_manager, config)
     elif endpoint == "stack_tags":
         yield from _get_stack_tag_rows(session, headers, logger, organization, resumable_source_manager, config)
+    elif endpoint == "teams":
+        yield from _get_team_rows(session, headers, logger, organization, config)
+    elif endpoint == "policies":
+        yield from _get_policy_rows(session, headers, logger, organization, resumable_source_manager, config)
     else:
         raise ValueError(f"Unknown Pulumi Cloud endpoint: {endpoint}")
 

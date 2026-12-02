@@ -1,5 +1,8 @@
 """The saved-query viewset and the request bodies of its actions."""
 
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, cast
 
@@ -21,7 +24,9 @@ from posthog.api.mixins import ValidatedRequest, validated_request
 from posthog.api.pagination import BoundedPageNumberPagination
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.auth import SessionAuthentication
+from posthog.event_usage import report_user_action
 from posthog.exceptions import Conflict
+from posthog.exceptions_capture import capture_exception
 from posthog.helpers.impersonation import is_impersonated
 from posthog.models import User
 from posthog.models.activity_logging.activity_log import Change, Detail, load_activity, log_activity
@@ -70,6 +75,7 @@ from products.warehouse_sources.backend.facade.api import team_has_had_direct_qu
 from products.warehouse_sources.backend.facade.models import sync_frequency_to_sync_frequency_interval
 
 from . import editing, incremental_config, lifecycle, lineage, sync_cadence, view_state
+from .rename_reporting import RENAME_EVENT, RenameReport, RenameStage, route_saved_query_id
 
 logger = structlog.get_logger(__name__)
 
@@ -842,6 +848,37 @@ class DataWarehouseSavedQueryViewSet(TeamAndOrgViewSetMixin, AccessControlViewSe
         ):
             raise exceptions.PermissionDenied(RENAME_NEEDS_EDIT_ACCESS_DETAIL)
 
+    def _send_rename_report(self, report: RenameReport, error: Exception | None) -> None:
+        properties = report.properties(error)
+        if properties is None:
+            return
+        try:
+            report_user_action(self.request.user, RENAME_EVENT, properties, team=self.team, request=self.request)
+            return
+        except Exception:
+            # A malformed optional header, such as a Referer that does not parse, makes the properties taken from
+            # the request raise. A caller controls that header, so this failure is logged but not sent to error
+            # tracking. The retry below sends the event without those properties.
+            logger.warning(
+                "Failed to report rename with request properties", analytics_event=RENAME_EVENT, exc_info=True
+            )
+        try:
+            report_user_action(self.request.user, RENAME_EVENT, properties, team=self.team)
+        except Exception as reporting_error:
+            capture_exception(reporting_error)
+            logger.exception("Failed to report rename", analytics_event=RENAME_EVENT)
+
+    @contextmanager
+    def _reporting_rename(self, stage: RenameStage) -> Iterator[RenameReport]:
+        """Report one event for the request, whatever way it ends, and let the error go on unchanged."""
+        report = RenameReport(stage=stage, saved_query_id=route_saved_query_id(self.kwargs.get("pk")))
+        try:
+            yield report
+        except Exception as error:
+            self._send_rename_report(report, error)
+            raise
+        self._send_rename_report(report, None)
+
     @extend_schema(
         request=SavedQueryRenamePlanRequestSerializer,
         responses={
@@ -860,16 +897,21 @@ class DataWarehouseSavedQueryViewSet(TeamAndOrgViewSetMixin, AccessControlViewSe
 
         Changes nothing.
         """
-        saved_query: DataWarehouseSavedQuery = self.get_object()
-        body = SavedQueryRenamePlanRequestSerializer(data=request.data)
-        body.is_valid(raise_exception=True)
-        new_name, _ = self._validated_new_name(saved_query, body.validated_data["name"])
+        with self._reporting_rename("plan") as report:
+            saved_query: DataWarehouseSavedQuery = self.get_object()
+            body = SavedQueryRenamePlanRequestSerializer(data=request.data)
+            body.is_valid(raise_exception=True)
+            new_name, _ = self._validated_new_name(saved_query, body.validated_data["name"])
 
-        try:
-            plan = plan_model_rename(self.team, saved_query.id, new_name)
-        except ModelRenameRefusedError as error:
-            raise serializers.ValidationError(str(error))
-        self._require_edit_access(plan)
+            started = time.monotonic()
+            try:
+                plan = plan_model_rename(self.team, saved_query.id, new_name)
+            except ModelRenameRefusedError as error:
+                raise serializers.ValidationError(str(error))
+            finally:
+                report.duration_ms = round((time.monotonic() - started) * 1000)
+            report.plan = plan
+            self._require_edit_access(plan)
         payload = {
             "name": new_name,
             "dependents": [
@@ -913,54 +955,62 @@ class DataWarehouseSavedQueryViewSet(TeamAndOrgViewSetMixin, AccessControlViewSe
         The update does not change what those models compute, so none of them is rebuilt. Nothing is renamed
         when any of them is blocked.
         """
-        saved_query: DataWarehouseSavedQuery = self.get_object()
-        body = SavedQueryRenameRequestSerializer(data=request.data)
-        body.is_valid(raise_exception=True)
-        old_name = saved_query.name
-        new_name, context = self._validated_new_name(saved_query, body.validated_data["name"])
+        with self._reporting_rename("apply") as report:
+            saved_query: DataWarehouseSavedQuery = self.get_object()
+            body = SavedQueryRenameRequestSerializer(data=request.data)
+            body.is_valid(raise_exception=True)
+            old_name = saved_query.name
+            new_name, context = self._validated_new_name(saved_query, body.validated_data["name"])
 
-        with transaction.atomic():
-            user = cast(User, request.user)
-            was_impersonated = is_impersonated(request)
-            try:
-                apply_model_rename(
-                    self.team,
-                    saved_query.id,
-                    new_name,
-                    body.validated_data["plan_token"],
-                    authorize=self._require_edit_access,
+            def authorize(plan: ModelRenamePlan) -> None:
+                report.plan = plan
+                self._require_edit_access(plan)
+
+            with transaction.atomic():
+                user = cast(User, request.user)
+                was_impersonated = is_impersonated(request)
+                started = time.monotonic()
+                try:
+                    report.plan = apply_model_rename(
+                        self.team,
+                        saved_query.id,
+                        new_name,
+                        body.validated_data["plan_token"],
+                        authorize=authorize,
+                        user=user,
+                        was_impersonated=was_impersonated,
+                    )
+                except ModelRenamePlanStaleError:
+                    raise Conflict(RENAME_PLAN_STALE_DETAIL)
+                except ModelRenameBlockedError:
+                    raise serializers.ValidationError(RENAME_BLOCKED_DETAIL)
+                except ModelRenameRefusedError as error:
+                    raise serializers.ValidationError(str(error))
+                except DataWarehouseSavedQuery.DoesNotExist:
+                    raise exceptions.NotFound()
+                finally:
+                    report.duration_ms = round((time.monotonic() - started) * 1000)
+                log_activity(
+                    organization_id=self.team.organization_id,
+                    team_id=self.team_id,
                     user=user,
                     was_impersonated=was_impersonated,
+                    item_id=saved_query.id,
+                    scope="DataWarehouseSavedQuery",
+                    activity="updated",
+                    detail=Detail(
+                        name=new_name,
+                        changes=[
+                            Change(
+                                type="DataWarehouseSavedQuery",
+                                action="changed",
+                                field="name",
+                                before=old_name,
+                                after=new_name,
+                            )
+                        ],
+                    ),
                 )
-            except ModelRenamePlanStaleError:
-                raise Conflict(RENAME_PLAN_STALE_DETAIL)
-            except ModelRenameBlockedError:
-                raise serializers.ValidationError(RENAME_BLOCKED_DETAIL)
-            except ModelRenameRefusedError as error:
-                raise serializers.ValidationError(str(error))
-            except DataWarehouseSavedQuery.DoesNotExist:
-                raise exceptions.NotFound()
-            log_activity(
-                organization_id=self.team.organization_id,
-                team_id=self.team_id,
-                user=user,
-                was_impersonated=was_impersonated,
-                item_id=saved_query.id,
-                scope="DataWarehouseSavedQuery",
-                activity="updated",
-                detail=Detail(
-                    name=new_name,
-                    changes=[
-                        Change(
-                            type="DataWarehouseSavedQuery",
-                            action="changed",
-                            field="name",
-                            before=old_name,
-                            after=new_name,
-                        )
-                    ],
-                ),
-            )
         saved_query.refresh_from_db()
         # The context the name was validated with: a fresh one would build the team's database a third time.
         serializer = self.get_serializer_class()(saved_query, context=context)

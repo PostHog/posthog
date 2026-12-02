@@ -72,6 +72,11 @@ class CustomPropertyDefinition(TeamScopedRootMixin, UUIDModel, CreatedMetaFields
         help_text="For group targets only: the group type index (0-4). Null for account/person targets.",
     )
     name = models.CharField(max_length=400)
+    key = models.CharField(
+        max_length=400,
+        null=True,
+        help_text="Snake-cased name, set once on create. SQL queries reference the property by it, so renames keep it.",
+    )
     description = models.TextField(null=True)
     display_type = models.CharField(
         choices=[(t.value, t.value) for t in DisplayType], default=DisplayType.TEXT.value, max_length=20
@@ -91,6 +96,11 @@ class CustomPropertyDefinition(TeamScopedRootMixin, UUIDModel, CreatedMetaFields
             models.UniqueConstraint(
                 fields=["team", "name"],
                 name="unique_custom_property_per_team",
+            ),
+            models.UniqueConstraint(
+                fields=["team", "key"],
+                condition=models.Q(key__isnull=False),
+                name="unique_custom_property_key_per_team",
             ),
             models.CheckConstraint(
                 condition=models.Q(is_big_number=False) | models.Q(display_type__in=NUMERIC_DISPLAY_TYPES),

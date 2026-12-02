@@ -9,7 +9,7 @@ import type {
 } from '@posthog/quill-charts'
 
 import type { DataFrame } from '../../../query/queryTypes'
-import { fieldValues, seriesNames, timeOf, timeSeriesFromFrames } from './timeSeriesFrames'
+import { fieldValues, seriesNames, timeKey, timeOf, timeSeriesFromFrames } from './timeSeriesFrames'
 
 type FieldType = DataFrame['fields'][number]['type']
 
@@ -28,12 +28,17 @@ function sum(values: unknown[]): number {
 // Past this, a chart lays out and draws more slices, rows or steps than any tile can show.
 export const MAX_CATEGORIES = 50
 
-/** The largest `MAX_CATEGORIES` of `series`, kept in their order, since a funnel's order is its steps. */
-function largest(series: Series[]): Series[] {
-    if (series.length <= MAX_CATEGORIES) {
+/** The series from the largest first value to the smallest, in a new array. */
+export function largestFirst(series: Series[]): Series[] {
+    return [...series].sort((a, b) => b.data[0] - a.data[0])
+}
+
+/** The largest `max` of `series`, kept in their order, since a funnel's order is its steps. */
+function largest(series: Series[], max: number): Series[] {
+    if (series.length <= max) {
         return series
     }
-    const kept = new Set([...series].sort((a, b) => b.data[0] - a.data[0]).slice(0, MAX_CATEGORIES))
+    const kept = new Set(largestFirst(series).slice(0, max))
     return series.filter((one) => kept.has(one))
 }
 
@@ -42,7 +47,7 @@ function largest(series: Series[]): Series[] {
  * per row. Frames without one, such as time series or totals, give one category per frame, valued by the sum of its
  * numbers. Only the largest `MAX_CATEGORIES` are kept.
  */
-export function categoriesFromFrames(frames: DataFrame[]): Series[] {
+export function categoriesFromFrames(frames: DataFrame[], max = MAX_CATEGORIES): Series[] {
     if (fieldsOf(frames[0], 'string').length > 0) {
         return largest(
             frames.flatMap((frame, index) => {
@@ -55,12 +60,18 @@ export function categoriesFromFrames(frames: DataFrame[]): Series[] {
                           data: [Number(values.values[row]) || 0],
                       }))
                     : []
-            })
+            }),
+            max
         )
     }
     // Summed from the frame, not the time series, because a total has no time to line its numbers up against.
     return largest(
-        seriesNames(frames).map((names, index) => ({ ...names, data: [sum(fieldValues(frames[index], 'number'))] }))
+        seriesNames(frames).map((names, index) => ({
+            ...names,
+            data: [sum(fieldValues(frames[index], 'number'))],
+            ...(frames[index].labels ? { meta: frames[index].labels } : {}),
+        })),
+        max
     )
 }
 
@@ -141,15 +152,35 @@ export function boxPlotFromFrames(frames: DataFrame[]): { labels: string[]; seri
     }
 }
 
+/** Whether `slopeFromFrames` finds two ends, without building the aligned series. */
+export function hasSlopeEnds(frames: DataFrame[]): boolean {
+    const measured = new Set<string>()
+    for (const frame of frames) {
+        const values = fieldValues(frame, 'number')
+        for (const [index, time] of fieldValues(frame, 'time').entries()) {
+            if (Number.isFinite(values[index]) && measured.add(timeKey(time)).size >= 2) {
+                return true
+            }
+        }
+    }
+    return false
+}
+
 export function slopeFromFrames(frames: DataFrame[]): { labels: string[]; series: Series[] } {
     const { labels, series } = timeSeriesFromFrames(frames)
-    if (labels.length < 2) {
+    // The ends are the first and last dates any series was measured at, so a range that starts before the data
+    // still draws. A series without a value at an end keeps the gap there, so no value is shown at a date it was not
+    // measured.
+    const measured = labels.flatMap((_, index) =>
+        series.some((one) => Number.isFinite(one.data[index])) ? [index] : []
+    )
+    if (measured.length < 2) {
         return { labels: [], series: [] }
     }
+    const [start, end] = [measured[0], measured[measured.length - 1]]
     return {
-        labels: [labels[0], labels[labels.length - 1]],
-        // A series without a value at an end keeps the gap there, so no value is shown at a date it was not measured.
-        series: series.map((one) => ({ ...one, data: [one.data[0] ?? NaN, one.data.at(-1) ?? NaN] })),
+        labels: [labels[start], labels[end]],
+        series: series.map((one) => ({ ...one, data: [one.data[start] ?? NaN, one.data[end] ?? NaN] })),
     }
 }
 

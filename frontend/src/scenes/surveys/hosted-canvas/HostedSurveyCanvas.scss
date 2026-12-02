@@ -19,8 +19,7 @@
     }
 
     .PostHogHostedSurvey.HostedSurveyPreviewFrame:not(.HostedSurveyPreviewFrame--mobile) {
-        flex: 1;
-        min-height: 0;
+        flex: 1 0 auto;
         padding: clamp(2rem, 5dvh, 4rem) clamp(1.5rem, 4vw, 2.5rem);
     }
 
@@ -186,6 +185,25 @@ textarea.inline-editable {
 
     @media (min-width: 1440px) {
         grid-template-columns: minmax(0, 1fr) 360px;
+    }
+}
+
+// Matches the xl breakpoint where the rail, canvas, and settings sit side by side.
+@media (min-width: 1280px) {
+    .HostedSurveyEditorGrid {
+        grid-template-rows: minmax(0, 1fr);
+        height: min(85dvh, 900px);
+    }
+
+    .HostedSurveyCanvasLayout {
+        grid-template-rows: minmax(0, 1fr);
+        min-height: 0;
+
+        .HostedSurveyCanvasStage,
+        .HostedSurveySettingsPanel {
+            min-height: 0;
+            overflow-y: auto;
+        }
     }
 }
 
