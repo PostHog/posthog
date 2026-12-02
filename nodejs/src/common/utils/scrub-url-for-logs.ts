@@ -16,6 +16,7 @@ const USER_INFO = /\b([A-Za-z][A-Za-z0-9+.-]{0,31}:\\?\/\\?\/)(?:\\[^\s/?#]|[^\s
 const ASSIGNMENT =
     /(?:%3F|%26|%23|\b)([A-Za-z](?:[\w.-]|%[0-9A-F]{2}){0,48}?)\s*(?:\\?["']\s*)?(?:[:=]|%3D)\s*(?:\\?["']\s*)?((?:bearer|basic|token|digest)\s+)?/gi
 const ASSIGNMENT_AT = new RegExp(ASSIGNMENT.source, 'iy')
+const SCHEME_WORD = /^(?:bearer|basic|token|digest)$/i
 const AMBIGUOUS_ASSIGNMENT = /([?&#;]|%3F|%26|%23)(code|key|sig|auth|appid)(=|%3D)[^\s&#"'<>\\,;]+/gi
 const BEARER = /\b(bearer(?:\s+|%20|\+))([A-Za-z0-9._~+/=%-]{16,})/gi
 const KEY_PREFIXES =
@@ -37,7 +38,7 @@ const looksLikeToken = (token: string): boolean => {
 const secondWordEnd = (text: string, from: number): number => {
     SECOND_WORD.lastIndex = from
     const word = SECOND_WORD.exec(text)
-    if (!word) {
+    if (!word || SCHEME_WORD.test(word[1])) {
         return from
     }
     ASSIGNMENT_AT.lastIndex = SECOND_WORD.lastIndex - word[1].length
