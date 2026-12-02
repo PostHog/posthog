@@ -122,9 +122,10 @@ const JOINED_URL = /,[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2}/g
 const QUERY_OR_FRAGMENT = /[?#]/g
 const PARAMETER_MARK = /[=&]/g
 
-const PATH_BEFORE_AT = /^[/\\][^/\\]*[/\\]/
+const QUOTE_IN_USER = /^[^:]*'/
+const HOST_AFTER_AT = /^(?:[^/\\?#&=]*[.:[][^/\\?#&=]*|localhost)$/i
 
-const stripUserInfo = (text: string): string => {
+const stripUserInfo = (text: string, inText: boolean): string => {
     const authority = authorityStart(text)
     if (!authority) {
         return text
@@ -144,23 +145,25 @@ const stripUserInfo = (text: string): string => {
                 : text.lastIndexOf('@', delimiterAfter(text, next, special) - 1)
         if (
             at >= start &&
-            (/[&=]/.test(text.slice(at + 1, delimiterAfter(text, at + 1, special))) ||
-                PATH_BEFORE_AT.test(text.slice(end, at)))
+            !HOST_AFTER_AT.test(text.slice(at + 1, delimiterAfter(text, at + 1, special)).replace(/[&=].*/s, '='))
         ) {
             at = -1
         }
     }
+    if (inText && at >= start && QUOTE_IN_USER.test(text.slice(start, at))) {
+        return text
+    }
     return at < start ? text : `${text.slice(0, start)}${text.slice(at + 1)}`
 }
 
-const clearParsedUserInfo = (text: string): string => {
+const clearParsedUserInfo = (text: string, inText: boolean): string => {
     let url: URL
     try {
         url = new URL(text)
     } catch {
         return text
     }
-    if (!url.username && !url.password) {
+    if ((!url.username && !url.password) || (inText && /'|%27/.test(url.username))) {
         return text
     }
     url.username = ''
@@ -183,27 +186,24 @@ const isCredentialName = (name: string): boolean => {
 
 const NAME_END = /[=&?]/g
 const SAFE_VALUE_END = /[&?]/g
-
-const SAFE_VALUE_END_IN_TEXT = /[&?]|,(?=[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2})/g
 const PLAIN_VALUE_END = /&/g
-const PLAIN_VALUE_END_IN_TEXT = /&|,(?=[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2})/g
+const CREDENTIAL_VALUE_END = /&/g
 const REDIRECT_VALUE = /[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2}|[/\\]/y
+const TOKEN_VALUE = /(?:[A-Za-z0-9._~+/=:@*$?-]|%[0-9A-Fa-f]{2})*/y
+const NAME_AT_END = /[A-Za-z0-9_.%-]*$/
 
-const safeValueEnd = (params: string, valueStart: number, inText: boolean): number => {
+const safeValueEnd = (params: string, valueStart: number): number => {
     REDIRECT_VALUE.lastIndex = valueStart
-    const redirect = REDIRECT_VALUE.test(params)
-    const end = redirect
-        ? inText
-            ? SAFE_VALUE_END_IN_TEXT
-            : SAFE_VALUE_END
-        : inText
-          ? PLAIN_VALUE_END_IN_TEXT
-          : PLAIN_VALUE_END
-    return nextMatch(end, params, valueStart)
+    return nextMatch(REDIRECT_VALUE.test(params) ? SAFE_VALUE_END : PLAIN_VALUE_END, params, valueStart)
 }
 
-const CREDENTIAL_VALUE_END = /&/g
-const CREDENTIAL_VALUE_END_IN_TEXT = /&|,(?=[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2}|[A-Za-z_][\w.-]*=)/g
+const tokenValueEnd = (params: string, valueStart: number): number => {
+    TOKEN_VALUE.lastIndex = valueStart
+    TOKEN_VALUE.test(params)
+    return TOKEN_VALUE.lastIndex
+}
+
+const nameInText = (name: string): string => NAME_AT_END.exec(name)?.[0] ?? ''
 
 const redactParams = (params: string, inText: boolean): string => {
     let output = ''
@@ -213,21 +213,24 @@ const redactParams = (params: string, inText: boolean): string => {
         if (nameEnd < 0) {
             return output + params.slice(start)
         }
-        if (params[nameEnd] === '=' && isCredentialName(params.slice(start, nameEnd))) {
-            const valueEnd = nextMatch(
-                inText ? CREDENTIAL_VALUE_END_IN_TEXT : CREDENTIAL_VALUE_END,
-                params,
-                nameEnd + 1
-            )
-            output += `${params.slice(start, nameEnd)}=${REDACTED}`
+        const name = params.slice(start, nameEnd)
+        if (params[nameEnd] === '=' && isCredentialName(inText ? nameInText(name) : name)) {
+            if (inText) {
+                const valueEnd = tokenValueEnd(params, nameEnd + 1)
+                output += `${name}=${valueEnd > nameEnd + 1 ? REDACTED : ''}`
+                start = valueEnd
+                continue
+            }
+            const valueEnd = nextMatch(CREDENTIAL_VALUE_END, params, nameEnd + 1)
+            output += `${name}=${REDACTED}`
             if (valueEnd < 0) {
                 return output
             }
-            start = params[valueEnd] === '&' ? valueEnd + 1 : valueEnd
-            output += params[valueEnd] === '&' ? '&' : ''
+            output += '&'
+            start = valueEnd + 1
             continue
         }
-        const end = params[nameEnd] === '=' ? safeValueEnd(params, nameEnd + 1, inText) : nameEnd
+        const end = params[nameEnd] === '=' ? safeValueEnd(params, nameEnd + 1) : nameEnd
         if (end < 0) {
             return output + params.slice(start)
         }
@@ -240,7 +243,7 @@ const redactParams = (params: string, inText: boolean): string => {
 const NESTED_USER_INFO = /(\b[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2})(?:[^/\\?#&',]|,(?![A-Za-z_][\w.-]*=))*@/g
 
 const scrubUrl = (value: unknown, inText: boolean): string => {
-    const outerScrubbed = clearParsedUserInfo(stripUserInfo(asText(value)))
+    const outerScrubbed = clearParsedUserInfo(stripUserInfo(asText(value), inText), inText)
     const withoutUserInfo = inText ? outerScrubbed.replace(NESTED_USER_INFO, '$1') : outerScrubbed
     const hash = withoutUserInfo.indexOf('#')
     const beforeFragment = hash < 0 ? withoutUserInfo : withoutUserInfo.slice(0, hash)
@@ -256,88 +259,22 @@ const scrubUrl = (value: unknown, inText: boolean): string => {
 
 export const scrubUrlForLogs = (value: unknown): string => scrubUrl(value, false)
 
-const URL_SCHEME = String.raw`\b[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2}`
-const HOST_BEFORE_FIELD = String.raw`(?:[^\s'"<>\x60/\\?#@,]*@)?(?:\[[0-9A-Fa-f:.]*\]|[^\s'"<>\x60/\\?#@:,]*)(?::[0-9]*)?(?=,[A-Za-z_][\w.-]*=)`
-const USER_INFO = String.raw`(?:[^\s'"<>\x60/\\?#@:]*:(?![0-9]*')[^\s"<>\x60/\\?#@]*@)?`
-const urlUntil = (closer?: string): string => {
-    const rest = closer
-        ? `(?:[^\\s'"<>\\x60\\${closer}]|\\${closer}(?![\\s,;]|:(?![0-9])|$))+`
-        : String.raw`[^\s'"<>\x60]+`
-    return `${URL_SCHEME}(?:${HOST_BEFORE_FIELD}|${USER_INFO}${rest})`
-}
-const URL_IN_TEXT = new RegExp(
-    [
-        ...[
-            ['(', ')'],
-            ['[', ']'],
-            ['{', '}'],
-        ].map(([opener, closer]) => `(?<=\\${opener})${urlUntil(closer)}`),
-        urlUntil(),
-    ].join('|'),
-    'g'
-)
+const URL_REST = String.raw`(?:[^\s"<>${'`'},]|,(?![A-Za-z_][\w.-]*=|[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2}))*`
+const URL_IN_TEXT = new RegExp(String.raw`\b[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2}${URL_REST}`, 'g')
+const CREDENTIAL_FIELD_AHEAD = /,([A-Za-z_][\w.-]*)=/y
+const URL_CONTINUES = new RegExp(URL_REST, 'y')
 
-const AUTHORITY_ENDED = /^[^:]*:[/\\]{2}[^/\\?#]*[/\\?#]/
-
-const QUOTED_URL_END = /[\s"<>`]/
-const ENDS_BRACKETED_URL = /^(?:[\s,;]|:(?![0-9])|$)/
-const CLOSERS: Record<string, string> = { '(': ')', '[': ']', '{': '}' }
-const CLOSES_QUOTE = /[\s"<>`,;:)\]}]/
-const SCHEME_AHEAD = /[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2}/y
-
-const FIELD_AHEAD = /[A-Za-z_][\w.-]*=/y
-
-const startsField = (text: string, at: number): boolean => {
-    FIELD_AHEAD.lastIndex = at
-    return FIELD_AHEAD.test(text)
-}
-
-const startsUrl = (text: string, at: number): boolean => {
-    SCHEME_AHEAD.lastIndex = at
-    return SCHEME_AHEAD.test(text)
-}
-
-const endOfQuotedUrl = (text: string, start: number, closer: string | undefined): number => {
-    let nameStart = start
-    let sawEquals = false
-    let inCredential = false
-    let inQuery = false
-    const quoted = text[start - 1] === "'"
-    for (let i = start; i < text.length; i++) {
-        const char = text[i]
-        if (QUOTED_URL_END.test(char) || (char === closer && ENDS_BRACKETED_URL.test(text.slice(i + 1, i + 3)))) {
-            return i
+const endOfUrl = (text: string, end: number): number => {
+    for (;;) {
+        CREDENTIAL_FIELD_AHEAD.lastIndex = end
+        const field = CREDENTIAL_FIELD_AHEAD.exec(text)
+        if (!field || !isCredentialName(field[1])) {
+            return end
         }
-        if (
-            char === '&' ||
-            char === '#' ||
-            (char === '?' && !inCredential) ||
-            (char === ',' && inCredential && (startsUrl(text, i + 1) || startsField(text, i + 1)))
-        ) {
-            nameStart = i + 1
-            sawEquals = false
-            inCredential = false
-            inQuery ||= char === '?' || char === '#'
-        } else if (char === '=' && !sawEquals) {
-            sawEquals = true
-            inCredential = isCredentialName(text.slice(nameStart, i))
-        } else if (
-            char === "'" &&
-            (inCredential || inQuery || quoted) &&
-            (i + 1 === text.length || CLOSES_QUOTE.test(text[i + 1]))
-        ) {
-            return i
-        }
+        URL_CONTINUES.lastIndex = CREDENTIAL_FIELD_AHEAD.lastIndex
+        URL_CONTINUES.exec(text)
+        end = URL_CONTINUES.lastIndex
     }
-    return text.length
-}
-
-const escapingBackslash = (text: string, start: number, end: number): number => {
-    let backslashes = 0
-    while (end - backslashes > start && text[end - backslashes - 1] === '\\') {
-        backslashes++
-    }
-    return text[end] === '"' && backslashes % 2 === 1 ? 1 : 0
 }
 
 const redactOutsideUrls = (text: string): string => redactSecretShapes(text, BEARER_TOKEN, looksLikeToken)
@@ -347,11 +284,7 @@ const scrubUrlsInText = (text: string): string => {
     let last = 0
     URL_IN_TEXT.lastIndex = 0
     for (let match = URL_IN_TEXT.exec(text); match; match = URL_IN_TEXT.exec(text)) {
-        let end = match.index + match[0].length
-        if (text[end] === "'" && AUTHORITY_ENDED.test(match[0])) {
-            end = endOfQuotedUrl(text, match.index, CLOSERS[text[match.index - 1]])
-        }
-        end -= escapingBackslash(text, match.index, end)
+        const end = endOfUrl(text, match.index + match[0].length)
         output += redactOutsideUrls(text.slice(last, match.index)) + scrubUrl(text.slice(match.index, end), true)
         last = end
         URL_IN_TEXT.lastIndex = end
