@@ -153,6 +153,31 @@ class TestWindowWalk:
         assert result.raised is None
         assert result.params("zone") == ["DE", "SE"]
 
+    @time_machine.travel(_NOW, tick=False)
+    def test_fossil_only_rows_get_the_requested_zone(self) -> None:
+        def fossil_page(zone: str, rows: list[dict[str, Any]]) -> ScriptedResponse:
+            return ScriptedResponse(json={"zone": zone, "unit": "gCO2eq/kWh", "data": rows})
+
+        result = _driver("DE, SE").run(
+            "carbon_intensity_fossil_only",
+            [
+                fossil_page("DE", [{"value": 610, "datetime": "2025-06-14T00:00:00.000Z"}]),
+                fossil_page(
+                    "SE",
+                    [
+                        {"value": 420, "datetime": "2025-06-14T00:00:00.000Z"},
+                        {"value": 415, "datetime": "2025-06-14T01:00:00.000Z"},
+                    ],
+                ),
+            ],
+            should_use_incremental_field=True,
+            db_incremental_field_last_value=datetime(2025, 6, 14, 0, 0, 0, tzinfo=UTC),
+        )
+
+        assert result.raised is None
+        assert result.paths == ["/v3/carbon-intensity-fossil-only/past-range"] * 2
+        assert [(row["zone"], row["value"]) for row in result.rows] == [("DE", 610), ("SE", 420), ("SE", 415)]
+
     def test_unknown_endpoint_raises(self) -> None:
         result = _driver().run("forecast", [])
 
@@ -178,41 +203,80 @@ class TestWindowWalk:
 
 
 class TestSnapshotEndpoints:
-    def test_forecast_rows_carry_zone_and_issue_time_from_envelope(self) -> None:
-        result = _driver("DE, SE").run(
-            "carbon_intensity_forecast",
-            [
-                ScriptedResponse(
-                    json={
+    @pytest.mark.parametrize(
+        ("endpoint", "path", "responses", "expected_rows"),
+        [
+            # Carbon intensity forecast points carry only the hour and value; zone and issue time
+            # come from the envelope.
+            (
+                "carbon_intensity_forecast",
+                "/v3/carbon-intensity/forecast",
+                [
+                    {
                         "zone": "DE",
                         "updatedAt": "2025-06-15T11:00:00.000Z",
                         "forecast": [
                             {"carbonIntensity": 250, "datetime": "2025-06-15T12:00:00.000Z"},
                             {"carbonIntensity": 240, "datetime": "2025-06-15T13:00:00.000Z"},
                         ],
+                    },
+                    {"zone": "SE", "updatedAt": "2025-06-15T11:00:00.000Z", "forecast": []},
+                ],
+                [
+                    {
+                        "carbonIntensity": 250,
+                        "datetime": datetime(2025, 6, 15, 12, 0, 0, tzinfo=UTC),
+                        "zone": "DE",
+                        "updatedAt": datetime(2025, 6, 15, 11, 0, 0, tzinfo=UTC),
+                    },
+                    {
+                        "carbonIntensity": 240,
+                        "datetime": datetime(2025, 6, 15, 13, 0, 0, tzinfo=UTC),
+                        "zone": "DE",
+                        "updatedAt": datetime(2025, 6, 15, 11, 0, 0, tzinfo=UTC),
+                    },
+                ],
+            ),
+            # Power breakdown forecast points are full rows under `data`, with their own timestamps.
+            (
+                "power_breakdown_forecast",
+                "/v3/power-breakdown/forecast",
+                [
+                    {
+                        "zone": "DE",
+                        "data": [
+                            {
+                                "zone": "DE",
+                                "datetime": "2025-06-15T12:00:00.000Z",
+                                "updatedAt": "2025-06-15T10:30:00.000Z",
+                                "createdAt": "2025-06-14T09:00:00.000Z",
+                                "powerProductionBreakdown": {"wind": 1200, "solar": None},
+                            }
+                        ],
+                    },
+                    {"zone": "SE", "data": []},
+                ],
+                [
+                    {
+                        "zone": "DE",
+                        "datetime": datetime(2025, 6, 15, 12, 0, 0, tzinfo=UTC),
+                        "updatedAt": datetime(2025, 6, 15, 10, 30, 0, tzinfo=UTC),
+                        "createdAt": datetime(2025, 6, 14, 9, 0, 0, tzinfo=UTC),
+                        "powerProductionBreakdown": {"wind": 1200, "solar": None},
                     }
-                ),
-                ScriptedResponse(json={"zone": "SE", "updatedAt": "2025-06-15T11:00:00.000Z", "forecast": []}),
-            ],
-        )
+                ],
+            ),
+        ],
+    )
+    def test_forecast_rows_are_shaped_per_zone(
+        self, endpoint: str, path: str, responses: list[dict[str, Any]], expected_rows: list[dict[str, Any]]
+    ) -> None:
+        result = _driver("DE, SE").run(endpoint, [ScriptedResponse(json=body) for body in responses])
 
         assert result.raised is None
-        assert result.paths == ["/v3/carbon-intensity/forecast", "/v3/carbon-intensity/forecast"]
+        assert result.paths == [path, path]
         assert result.params("zone") == ["DE", "SE"]
-        assert result.rows == [
-            {
-                "carbonIntensity": 250,
-                "datetime": datetime(2025, 6, 15, 12, 0, 0, tzinfo=UTC),
-                "zone": "DE",
-                "updatedAt": datetime(2025, 6, 15, 11, 0, 0, tzinfo=UTC),
-            },
-            {
-                "carbonIntensity": 240,
-                "datetime": datetime(2025, 6, 15, 13, 0, 0, tzinfo=UTC),
-                "zone": "DE",
-                "updatedAt": datetime(2025, 6, 15, 11, 0, 0, tzinfo=UTC),
-            },
-        ]
+        assert result.rows == expected_rows
 
     @pytest.mark.parametrize("body", [{"zone": "DE"}, {"zone": "DE", "forecast": None}])
     def test_forecast_response_without_forecast_list_fails_the_sync(self, body: dict[str, Any]) -> None:

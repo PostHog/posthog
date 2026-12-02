@@ -1,13 +1,10 @@
-import json
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
 from datetime import datetime
-from enum import StrEnum
 from itertools import batched
 from typing import Any
 from uuid import UUID
 
-from django.core.cache import cache
 from django.db import transaction
 from django.db.models import Q, Value
 from django.db.models.functions import Coalesce
@@ -15,11 +12,8 @@ from django.db.models.signals import post_save
 from django.dispatch import receiver
 
 import structlog
-import posthoganalytics
-from celery import current_app
 
 from posthog.dataclasses import frozen
-from posthog.models.team.team import Team
 
 from products.tasks.backend.constants import STOPPED_BEFORE_TURN_CLOSED_STATE_KEY
 from products.tasks.backend.facade.profiles import find_task_profile
@@ -51,25 +45,12 @@ REASONS: dict[str, frozenset[str | None]] = {
 RUN_SYNC_ACTOR = "task_run"
 BACKFILL_ACTOR = "backfill"
 STATUS_REPAIR_ACTOR = "status_repair"
-REOPEN_ACTOR = "reopen"
-SHADOW_ACTOR_PREFIX = "shadow:"
-DONE_FLAG = "tasks-task-done"
-DONE_MODE_CACHE_SECONDS = 60
-DONE_RETRY_TASK = "products.tasks.backend.tasks.tasks.finish_task_after_closed_turn"
-DONE_RETRY_SECONDS = 2 * DONE_MODE_CACHE_SECONDS
-_UNRESOLVED_DONE_MODE = "unresolved"
 
 _DERIVED_FROM_RUN_FIELDS = frozenset({"status", "scheduled_at", "error_message"})
 _LIVE_TASK_STATUSES = (Task.Status.QUEUED, Task.Status.RUNNING)
 _OPEN_RUN_STATUSES = (TaskRun.Status.NOT_STARTED, TaskRun.Status.QUEUED, TaskRun.Status.IN_PROGRESS)
 _QUERY_CHUNK = 1000
 MAX_REPAIRS_PER_PASS = 500
-
-
-class DoneMode(StrEnum):
-    OFF = "off"
-    SHADOW = "shadow"
-    ENFORCE = "enforce"
 
 
 @frozen
@@ -214,64 +195,6 @@ def _legacy_columns(task_id: UUID | str) -> dict[str, Any]:
     return columns
 
 
-def done_mode(profile_key: str | None, team_id: int) -> DoneMode | None:
-    if not profile_key:
-        return DoneMode.OFF
-    key = f"tasks:done_mode:{team_id}:{profile_key}"
-    try:
-        cached = cache.get(key)
-    except Exception:
-        cached = None
-    if cached is not None:
-        return None if cached == _UNRESOLVED_DONE_MODE else DoneMode(cached)
-    mode = _resolve_done_mode(profile_key, team_id)
-    try:
-        cache.set(key, _UNRESOLVED_DONE_MODE if mode is None else mode.value, DONE_MODE_CACHE_SECONDS)
-    except Exception:
-        logger.warning("task_done_mode_cache_failed", profile=profile_key, team_id=team_id, exc_info=True)
-    return mode
-
-
-def _resolve_done_mode(profile_key: str, team_id: int) -> DoneMode | None:
-    try:
-        team = Team.objects.only("uuid", "organization_id").get(pk=team_id)
-        organization_id = str(team.organization_id)
-        payload = posthoganalytics.get_feature_flag_payload(
-            DONE_FLAG,
-            distinct_id=str(team.uuid),
-            groups={"organization": organization_id},
-            group_properties={"organization": {"id": organization_id}},
-            only_evaluate_locally=False,
-            send_feature_flag_events=False,
-        )
-        if isinstance(payload, str):
-            payload = json.loads(payload)
-    except Exception:
-        logger.warning("task_done_mode_unresolved", profile=profile_key, team_id=team_id, exc_info=True)
-        return None
-    if not isinstance(payload, dict):
-        return None
-    try:
-        return DoneMode(str(payload.get(profile_key, DoneMode.OFF)))
-    except ValueError:
-        return DoneMode.OFF
-
-
-def keeps_done(mode: DoneMode | None) -> bool:
-    return mode != DoneMode.OFF
-
-
-def latest_change_is_shadow_done(team_id: int, task_id: UUID | str) -> bool:
-    latest = (
-        TaskStatusChange.objects.for_team(team_id, canonical=True)
-        .filter(task_id=task_id)
-        .order_by("-created_at", "-id")
-        .values_list("status", "changed_by")
-        .first()
-    )
-    return latest is not None and latest[0] == Task.Status.DONE and latest[1].startswith(SHADOW_ACTOR_PREFIX)
-
-
 def _record_change(
     team_id: int, task_id: UUID | str, value: TaskStatusValue, *, run_id: UUID | None, changed_by: str
 ) -> None:
@@ -344,35 +267,13 @@ def mark_done(
     only_if: Q | None = None,
 ) -> bool:
     stored = _stored_task_status(task_id, lock=False)
-    if stored is None or stored.value is None:
-        return False
-    mode = done_mode(stored.profile, stored.team_id)
-    if mode is None or mode == DoneMode.OFF:
-        return False
-    profile = stored.profile or "none"
-    if mode == DoneMode.SHADOW:
-        current = stored.value.status
-        if Task.Status.DONE not in TRANSITIONS[current] or (expected is not None and current != expected):
-            return False
-        if only_if is not None and not Task.objects.filter(only_if, pk=task_id).exists():
-            return False
-        if latest_change_is_shadow_done(stored.team_id, task_id):
-            return False
-        _record_change(
-            stored.team_id,
-            task_id,
-            TaskStatusValue(status=Task.Status.DONE, reason=reason),
-            run_id=run_id,
-            changed_by=f"{SHADOW_ACTOR_PREFIX}{actor}",
-        )
-        observe_task_done(profile=profile, reason=reason, mode=mode)
-        logger.info("task_would_mark_done", task_id=str(task_id), profile=stored.profile, reason=reason, actor=actor)
+    if stored is None or stored.value is None or not stored.profile:
         return False
     moved = transition(
         task_id, Task.Status.DONE, reason=reason, actor=actor, run_id=run_id, expected=expected, only_if=only_if
     )
     if moved:
-        observe_task_done(profile=profile, reason=reason, mode=mode)
+        observe_task_done(profile=stored.profile, reason=reason)
     return moved
 
 
@@ -385,53 +286,15 @@ def _done_on_turn_close(profile_key: str | None, run: LatestRun) -> bool:
     return profile.done_on_turn_close and not run.stopped_before_turn_closed
 
 
-def _finish_closed_turn(task_id: UUID | str, stored: StoredTaskStatus, run: LatestRun, *, actor: str) -> bool:
-    if not _done_on_turn_close(stored.profile, run):
-        return True
-    if done_mode(stored.profile, stored.team_id) is None:
-        return False
-    mark_done(task_id, reason=Task.StatusReason.FINISHED, actor=actor, run_id=run.id, expected=Task.Status.IDLE)
-    return True
-
-
-def finish_closed_turn(task_id: UUID | str) -> bool:
-    stored = _stored_task_status(task_id, lock=False)
-    run = _latest_run(task_id)
-    if stored is None or run is None or stored.value != _TURN_CLOSED or derive_task_status(run) != _TURN_CLOSED:
-        return True
-    return _finish_closed_turn(task_id, stored, run, actor=RUN_SYNC_ACTOR)
-
-
-def _retry_finish_closed_turn(task_id: UUID | str) -> None:
-    try:
-        current_app.send_task(DONE_RETRY_TASK, args=[str(task_id)], countdown=DONE_RETRY_SECONDS)
-    except Exception:
-        logger.warning("task_done_retry_not_scheduled", task_id=str(task_id), exc_info=True)
-
-
-def _keeps_stored_done(stored: StoredTaskStatus) -> bool:
-    return (
-        stored.value is not None
-        and stored.value.status == Task.Status.DONE
-        and keeps_done(done_mode(stored.profile, stored.team_id))
-    )
-
-
-def reopen_done_task(task_id: UUID | str) -> bool:
-    with transaction.atomic():
-        stored = _stored_task_status(task_id, lock=True)
-        if stored is None or stored.value is None or stored.value.status != Task.Status.DONE:
-            return False
-        run = _latest_run(task_id)
-        _write_status(stored, task_id, derive_task_status(run), run_id=run.id if run else None, changed_by=REOPEN_ACTOR)
-    return True
+def _is_done(stored: StoredTaskStatus) -> bool:
+    return stored.value is not None and stored.value.status == Task.Status.DONE
 
 
 def sync_task_status(task_id: UUID | str, *, changed_by: str = RUN_SYNC_ACTOR) -> bool:
     stored = _stored_task_status(task_id, lock=False)
     if stored is None or stored.value == derive_task_status(_latest_run(task_id)):
         return False
-    if _keeps_stored_done(stored):
+    if _is_done(stored):
         return False
     with transaction.atomic():
         stored = _stored_task_status(task_id, lock=True)
@@ -442,7 +305,7 @@ def sync_task_status(task_id: UUID | str, *, changed_by: str = RUN_SYNC_ACTOR) -
         previous = stored.value
         if previous == derived:
             return False
-        if _keeps_stored_done(stored):
+        if _is_done(stored):
             return False
         if previous is not None and derived.status not in {
             previous.status,
@@ -458,8 +321,10 @@ def sync_task_status(task_id: UUID | str, *, changed_by: str = RUN_SYNC_ACTOR) -
             changed_by=changed_by,
             extra_columns=_legacy_columns(task_id) if previous is None else None,
         )
-    if run is not None and derived == _TURN_CLOSED and not _finish_closed_turn(task_id, stored, run, actor=changed_by):
-        _retry_finish_closed_turn(task_id)
+    if run is not None and derived == _TURN_CLOSED and _done_on_turn_close(stored.profile, run):
+        mark_done(
+            task_id, reason=Task.StatusReason.FINISHED, actor=changed_by, run_id=run.id, expected=Task.Status.IDLE
+        )
     return True
 
 

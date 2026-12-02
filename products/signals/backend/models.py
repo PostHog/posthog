@@ -312,6 +312,9 @@ class SignalTeamConfig(ModelActivityMixin, UUIDModel):
     # Opt-out of anomaly scoring (see anomaly_scores/queue.py). The `anomaly-scoring` flag payload
     # still decides which projects are enrolled, so turning this on cannot enroll a project.
     anomaly_scoring_enabled = models.BooleanField(default=True, db_default=True)
+    # Days without activity before the inactivity sweep closes a report, and 0 for never. Null means
+    # the team never chose, which `auto_close_after_days` in report_auto_close.py resolves.
+    auto_close_inactive_reports_after_days = models.PositiveSmallIntegerField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -3480,6 +3483,11 @@ class SignalScoutConfig(ModelActivityMixin, TeamScopedRootMixin, UUIDModel):
     max_report_actions_per_day = models.SmallIntegerField(
         default=DEFAULT_SCOUT_REPORT_ACTIONS_PER_DAY, db_default=DEFAULT_SCOUT_REPORT_ACTIONS_PER_DAY
     )
+    # How many messages this scout may send through its routes in a rolling 24 hours. Null uses the
+    # project default, `0` stops sending and keeps the routes. Resolved against the flag payload's
+    # ceiling by `message_routes.resolve_scout_message_cap`, so a stored value above it is clamped.
+    # Gated in the config API like the routes, because it widens how often the scout interrupts people.
+    max_messages_per_day = models.SmallIntegerField(null=True, blank=True)
     # Opt-in guard on the lifecycle fields (`enabled`, `emit`, deletion, and this flag). Off by
     # default, so the fleet keeps the plain `signal_scout:write` bar. On, only the scout's
     # resolved acting user or a project admin may pause, resume, switch to dry run, or delete it
@@ -4006,6 +4014,8 @@ class SignalScoutMessage(TeamScopedRootMixin, UUIDModel):
         DUPLICATE = "duplicate", "Duplicate"
         # Left queued by a failed send for longer than the cap window, so no longer worth sending.
         EXPIRED = "expired", "Expired"
+        # The scout's cap, read again at send time, was already spent: lowered mid-run, or filled by an overlapping run.
+        OVER_CAP = "over_cap", "Over cap"
 
     # See SignalScoutConfig.all_teams for rationale: the end-of-run send runs with no team scope set.
     all_teams = models.Manager()  # noqa: DJ012

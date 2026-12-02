@@ -30,6 +30,7 @@ from django.db.models import Exists, OuterRef, Prefetch, Q, QuerySet
 from pydantic import JsonValue
 
 from posthog.caching.insight_result import InsightResult
+from posthog.constants import UserType
 from posthog.helpers.full_text_search import to_search_results
 from posthog.models.user import User
 from posthog.models.user_home_settings import UserHomeSettings
@@ -85,6 +86,7 @@ from products.dashboards.backend.models.dashboard import Dashboard
 from products.dashboards.backend.models.dashboard_templates import DashboardTemplate
 from products.dashboards.backend.models.dashboard_tile import DashboardTile
 from products.dashboards.backend.v2 import (
+    board_schema as v2_board_schema,
     board_stream as v2_board_stream,
     boards as v2_boards,
     cached_tiles as v2_cached_tiles,
@@ -137,18 +139,17 @@ def _dashboard_insights(
     insight_tiles = DashboardTile.objects.filter(dashboard=dashboard, insight__isnull=False, insight__deleted=False)
     if short_id is not None:
         insight_tiles = insight_tiles.filter(insight__short_id=short_id)
-    tiles = DashboardTile.sort_tiles_by_layout(insight_tiles.select_related("insight"))
+    tiles = DashboardTile.sort_tiles_by_layout(insight_tiles.only("id", "layouts", "filters_overrides"))[:limit]
+    short_ids = dict(insight_tiles.filter(pk__in=[tile.pk for tile in tiles]).values_list("pk", "insight__short_id"))
     return DashboardInsights(
         dashboard_id=dashboard.id,
         name=dashboard.name,
         filters=dashboard.filters or {},
         variables=dashboard.variables or None,
         tiles=tuple(
-            DashboardInsightTile(
-                insight_short_id=tile.insight.short_id, filters_overrides=tile.filters_overrides or None
-            )
-            for tile in tiles[:limit]
-            if tile.insight is not None
+            DashboardInsightTile(insight_short_id=short_ids[tile.pk], filters_overrides=tile.filters_overrides or None)
+            for tile in tiles
+            if tile.pk in short_ids
         ),
     )
 
@@ -1192,6 +1193,7 @@ def _to_template_creator(user: User | None) -> contracts.DashboardTemplateCreato
     if user is None:
         return None
     return contracts.DashboardTemplateCreator(
+        type=UserType(user.type),
         id=user.id,
         uuid=user.uuid,
         distinct_id=user.distinct_id,
@@ -1422,9 +1424,10 @@ __all__ = [
 
 
 @contextmanager
-def shared_tile_work(team: "Team", user: User | None) -> Iterator[None]:
-    """Tiles serialized inside the block share their per-tile setup when `dashboard-v2` is on for the team."""
-    with v2_first_load.shared_tile_work(team, user):
+def shared_tile_work(team: "Team", user: User | None, tile_hogql: Iterable[str] = ()) -> Iterator[None]:
+    """Tiles serialized inside the block share their per-tile setup when `dashboard-v2` is on for the team.
+    `tile_hogql` is the HogQL the tiles run, whose shared setup is done for all of them up front."""
+    with v2_first_load.shared_tile_work(team, user, tile_hogql):
         yield
 
 
@@ -1578,20 +1581,43 @@ def get_board(team_id: int, uid: str) -> contracts.BoardDetail:
     return v2_boards.get_board(team_id, uid)
 
 
+def check_board_spec(spec: dict[str, JsonValue]) -> None:
+    """Raise `BoardSpecInvalid` for a document nested too deep or holding a value Postgres refuses in jsonb.
+
+    Safe on any parsed JSON, however deep: run it before anything that serializes the document recursively.
+    """
+    v2_board_schema.check_storable(spec)
+
+
 def create_board(team_id: int, user_id: int, spec: dict[str, JsonValue]) -> contracts.BoardDetail:
     """Save a document as a new native board at version 1, upgraded to the current schema. Raises `BoardSpecInvalid`."""
     return v2_boards.create_board(team_id, user_id, spec)
 
 
 def update_board(
-    team_id: int, uid: str, user_id: int, spec: dict[str, JsonValue], base_version: int | None
+    team_id: int, uid: str, user_id: int, spec: dict[str, JsonValue], base_version: int | None, message: str = ""
 ) -> contracts.BoardDetail:
     """Replace a board's document and add 1 to its version.
 
     Raises `BoardVersionConflict` when `base_version` is given and the board is at another version, and
     `BoardReadOnly` for a board that is not native.
     """
-    return v2_boards.update_board(team_id, uid, user_id, spec, base_version)
+    return v2_boards.update_board(team_id, uid, user_id, spec, base_version, message)
+
+
+def list_board_versions(team_id: int, uid: str, page: PageRequest) -> Page[contracts.BoardVersionSummary]:
+    """A live board's saved versions, newest first. Every save, restore included, adds one. Older ones are pruned."""
+    return v2_boards.list_versions(team_id, uid, page)
+
+
+def restore_board(
+    team_id: int, uid: str, user_id: int, version: int, base_version: int | None
+) -> contracts.BoardDetail:
+    """Save an earlier version's document as the board's next version. History is never rewritten.
+
+    Raises `BoardVersionNotFound`, `BoardVersionConflict` and `BoardReadOnly` as `update_board` does.
+    """
+    return v2_boards.restore_board(team_id, uid, user_id, version, base_version)
 
 
 def delete_board(team_id: int, uid: str, user_id: int) -> None:

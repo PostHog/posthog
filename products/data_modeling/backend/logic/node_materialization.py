@@ -53,6 +53,7 @@ from products.data_modeling.backend.schedule import get_v2_saved_query_ids
 from products.data_modeling.backend.temporal.activities.materialize_view_managed_warehouse import (
     is_managed_warehouse_shadow_enabled,
 )
+from products.data_modeling.backend.temporal.activities.preempt_dag_run import single_node_workflow_id
 from products.data_modeling.backend.temporal.workflows.execute_dag import (
     TRINO_SHADOW_RUN_TIMEOUT,
     ExecuteDAGInputs,
@@ -123,7 +124,7 @@ def start_node_materialization(
         temporal.start_workflow(
             "data-modeling-materialize-view",
             asdict(inputs),
-            id=f"materialize-view-{node.id}",
+            id=single_node_workflow_id(str(node.id)),
             task_queue=str(settings.DATA_MODELING_TASK_QUEUE),
             id_conflict_policy=WorkflowIDConflictPolicy.USE_EXISTING,
             id_reuse_policy=WorkflowIDReusePolicy.ALLOW_DUPLICATE,

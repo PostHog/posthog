@@ -5,7 +5,8 @@ import { LemonField } from 'lib/lemon-ui/LemonField'
 
 import { OrganizationBasicType, PersonalAPIKeyType, TeamBasicType } from '~/types'
 
-import { EditingKeyFormValues, KeyExpirationOption, expiresAtForOption, isExpired } from './personalAPIKeysLogic'
+import { KeyExpirationOption, expiresAtForOption, isExpired } from '../shared/apiKeyExpiration'
+import { EditingKeyFormValues } from './personalAPIKeysLogic'
 
 export const EXPIRY_DATE_FORMAT = 'MMMM D, YYYY'
 export const EXPIRY_TIME_FORMAT = 'h:mm A'

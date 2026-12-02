@@ -24,7 +24,7 @@ from drf_spectacular.utils import (
     extend_schema_view,
 )
 from rest_framework import serializers, viewsets
-from rest_framework.exceptions import PermissionDenied
+from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.serializers import BaseSerializer
@@ -75,11 +75,13 @@ from products.notebooks.backend.analytics import (
 from products.notebooks.backend.collab import submit_steps
 from products.notebooks.backend.facade.api import to_markdown_notebook_content
 from products.notebooks.backend.facade.app_releases import (
+    plan_draft_queries,
     plan_viewer_queries,
     read_published_run_rows,
     read_release,
     record_release,
     review_release,
+    run_app_cell,
 )
 from products.notebooks.backend.facade.compute_pricing import (
     COMPUTE_PRESETS,
@@ -160,6 +162,7 @@ from products.notebooks.backend.presentation.reusable_widget_serializers import 
 )
 from products.notebooks.backend.presentation.widget_analytics import reusable_widget_origin
 from products.notebooks.backend.presentation.widget_serializers import (
+    LiveWidgetFrameQuerySerializer,
     WidgetCancelRequestSerializer,
     WidgetErrorSerializer,
     WidgetFrameQuerySerializer,
@@ -309,7 +312,14 @@ class NotebookMinimalSerializer(serializers.ModelSerializer, UserAccessControlSe
         extra_kwargs = _NOTEBOOK_FIELD_HELP_TEXTS
 
 
+class NotebookAppCellDependenciesSerializer(serializers.Serializer):
+    node_id = serializers.CharField()
+    dataframe = serializers.CharField()
+    upstream = serializers.ListField(child=serializers.CharField())
+
+
 class NotebookAppReleaseReviewSerializer(serializers.Serializer):
+    dependencies = NotebookAppCellDependenciesSerializer(many=True, required=False)
     has_previous = serializers.BooleanField()
     problems = serializers.ListField(child=serializers.CharField())
     results_as_of = serializers.DateTimeField(allow_null=True)
@@ -322,10 +332,38 @@ class NotebookAppViewerRequestSerializer(serializers.Serializer):
     )
 
 
+class NotebookAppWidgetSlotSerializer(serializers.Serializer):
+    run_id = serializers.UUIDField(
+        required=False, allow_null=True, help_text="Completed source run approved for this published widget slot."
+    )
+    node_id = serializers.CharField()
+    version_id = serializers.UUIDField()
+    slot = serializers.CharField()
+
+
+class NotebookAppDraftQueryRequestSerializer(NotebookAppViewerRequestSerializer):
+    layout = NotebookAppLayoutSerializer()
+
+
+class NotebookAppComputeRequestSerializer(NotebookAppViewerRequestSerializer):
+    node_id = serializers.CharField(max_length=200)
+
+
+class NotebookAppDraftComputeRequestSerializer(NotebookAppComputeRequestSerializer):
+    layout = NotebookAppLayoutSerializer()
+
+
+class NotebookAppComputeResultSerializer(serializers.Serializer):
+    text = serializers.CharField(required=False, allow_blank=True)
+    columns = serializers.ListField(child=serializers.CharField(), required=False)
+    rows = serializers.ListField(child=serializers.ListField(child=serializers.JSONField()), required=False)
+
+
 class NotebookAppViewerQuerySerializer(serializers.Serializer):
     node_id = serializers.CharField()
     query = serializers.CharField()
     matches_defaults = serializers.BooleanField()
+    widget_slots = NotebookAppWidgetSlotSerializer(many=True, required=False)
 
 
 class NotebookAppReleaseSerializer(serializers.Serializer):
@@ -897,9 +935,9 @@ class NotebookViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, ForbidD
         throttles = super().get_throttles()
         if self.action == "create":
             return [*throttles, NotebookCreateBurstThrottle(), NotebookCreateSustainedThrottle()]
-        if self.action == "app_queries":
+        if self.action in ("app_queries", "app_draft_queries"):
             return [*throttles, NotebookAppQueryBurstThrottle(), NotebookAppQuerySustainedThrottle()]
-        if self.action in ("kernel_start", "kernel_restart"):
+        if self.action in ("kernel_start", "kernel_restart", "app_compute", "app_draft_compute"):
             return [*throttles, NotebookKernelStartBurstThrottle(), NotebookKernelStartSustainedThrottle()]
         return throttles
 
@@ -946,6 +984,66 @@ class NotebookViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, ForbidD
         inputs = {v["name"]: v.get("value") for v in params.validated_data["variables"]}
         plans = plan_viewer_queries(notebook.team_id, notebook.pk, params.validated_data["revision"], inputs)
         return Response(NotebookAppViewerQuerySerializer(plans, many=True).data)
+
+    @extend_schema(
+        request=NotebookAppDraftQueryRequestSerializer, responses=NotebookAppViewerQuerySerializer(many=True)
+    )
+    @action(
+        methods=["POST"],
+        detail=True,
+        url_path="app_draft_queries",
+        pagination_class=None,
+        filter_backends=[],
+        required_scopes=["notebook:write", "query:read"],
+    )
+    def app_draft_queries(self, request: Request, **kwargs) -> Response:
+        notebook = self.get_object()
+        if not notebook_app_builder_enabled(request.user, self.team):
+            raise Http404()
+        self._require_query_access()
+        params = NotebookAppDraftQueryRequestSerializer(data=request.data)
+        params.is_valid(raise_exception=True)
+        data = params.validated_data
+        inputs = {v["name"]: v.get("value") for v in data["variables"]}
+        plans = plan_draft_queries(notebook.team_id, notebook.pk, data["revision"], data["layout"], inputs)
+        return Response(NotebookAppViewerQuerySerializer(plans, many=True).data)
+
+    @extend_schema(request=NotebookAppComputeRequestSerializer, responses=NotebookAppComputeResultSerializer)
+    @action(methods=["POST"], detail=True, url_path="app_compute", required_scopes=["notebook:read", "query:read"])
+    def app_compute(self, request: Request, **kwargs) -> Response:
+        return self._compute_app_cell(request, NotebookAppComputeRequestSerializer(data=request.data))
+
+    @extend_schema(request=NotebookAppDraftComputeRequestSerializer, responses=NotebookAppComputeResultSerializer)
+    @action(
+        methods=["POST"], detail=True, url_path="app_draft_compute", required_scopes=["notebook:write", "query:read"]
+    )
+    def app_draft_compute(self, request: Request, **kwargs) -> Response:
+        return self._compute_app_cell(request, NotebookAppDraftComputeRequestSerializer(data=request.data))
+
+    def _compute_app_cell(self, request: Request, params: NotebookAppComputeRequestSerializer) -> Response:
+        notebook = self.get_object()
+        if not notebook_app_builder_enabled(request.user, self.team):
+            raise Http404()
+        self._require_query_access()
+        user = self._current_user()
+        if user is None:
+            raise PermissionDenied("Sign in to run this calculation.")
+        params.is_valid(raise_exception=True)
+        data = params.validated_data
+        inputs = {v["name"]: v.get("value") for v in data["variables"]}
+        try:
+            result = run_app_cell(
+                notebook.team_id,
+                notebook.pk,
+                user,
+                data["revision"],
+                data["node_id"],
+                inputs,
+                draft_layout=data.get("layout"),
+            )
+        except (ExposedHogQLError, KernelSandboxLimitExceeded) as error:
+            raise ValidationError(str(error)) from error
+        return Response(NotebookAppComputeResultSerializer(result).data)
 
     def _get_notebook_for_kernel(self) -> Notebook:
         if self.kwargs.get(self.lookup_field) == "scratchpad":
@@ -1593,10 +1691,7 @@ class NotebookViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, ForbidD
                 location=OpenApiParameter.PATH,
                 description="Allowed dataframe slot requested by the widget.",
             ),
-            OpenApiParameter("version_id", OpenApiTypes.UUID, OpenApiParameter.QUERY, required=False),
-            OpenApiParameter("run_id", OpenApiTypes.UUID, OpenApiParameter.QUERY, required=False),
-            OpenApiParameter("offset", OpenApiTypes.INT, OpenApiParameter.QUERY, required=False),
-            OpenApiParameter("limit", OpenApiTypes.INT, OpenApiParameter.QUERY, required=False),
+            LiveWidgetFrameQuerySerializer,
         ],
     )
     @action(
@@ -1615,7 +1710,7 @@ class NotebookViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, ForbidD
     ) -> Response:
         if node_id is None or frame_name is None:
             raise Http404()
-        query = WidgetFrameQuerySerializer(data=request.query_params)
+        query = LiveWidgetFrameQuerySerializer(data=request.query_params)
         query.is_valid(raise_exception=True)
         self._require_query_access()
         if self._current_user() is None:

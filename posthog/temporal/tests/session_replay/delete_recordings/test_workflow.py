@@ -16,8 +16,6 @@ from posthog.temporal.session_replay.delete_recordings.types import (
     DeletionConfig,
     LoadChunkInput,
     LoadRecordingsPage,
-    PurgeDeletedMetadataInput,
-    PurgeDeletedMetadataResult,
     RecordingsWithPersonInput,
     RecordingsWithQueryInput,
     RecordingsWithSessionIdsInput,
@@ -28,7 +26,6 @@ from posthog.temporal.session_replay.delete_recordings.workflow import (
     DeleteRecordingsWithQueryWorkflow,
     DeleteRecordingsWithSessionIdsWorkflow,
     DeleteRecordingsWithTeamWorkflow,
-    PurgeDeletedRecordingMetadataWorkflow,
 )
 
 TEST_CONFIG = DeletionConfig(deleted_by="test@posthog.com")
@@ -659,43 +656,6 @@ def test_delete_recordings_with_query_workflow_parse_inputs():
 
 
 @pytest.mark.asyncio
-async def test_purge_deleted_recording_metadata_workflow():
-    from datetime import UTC, datetime
-
-    TEST_GRACE_PERIOD_DAYS = 30
-
-    @activity.defn(name="purge-deleted-metadata")
-    async def purge_deleted_metadata_mocked(input: PurgeDeletedMetadataInput) -> PurgeDeletedMetadataResult:
-        assert input.grace_period_days == TEST_GRACE_PERIOD_DAYS
-        now = datetime.now(UTC)
-        return PurgeDeletedMetadataResult(
-            started_at=now,
-            completed_at=now,
-        )
-
-    task_queue_name = str(uuid.uuid4())
-    workflow_id = str(uuid.uuid4())
-    async with await WorkflowEnvironment.start_time_skipping() as env:
-        async with Worker(
-            env.client,
-            task_queue=task_queue_name,
-            workflows=[PurgeDeletedRecordingMetadataWorkflow],
-            activities=[purge_deleted_metadata_mocked],
-            workflow_runner=temporalio.worker.UnsandboxedWorkflowRunner(),
-        ):
-            result = await env.client.execute_workflow(
-                PurgeDeletedRecordingMetadataWorkflow.run,
-                PurgeDeletedMetadataInput(grace_period_days=TEST_GRACE_PERIOD_DAYS),
-                id=workflow_id,
-                task_queue=task_queue_name,
-            )
-
-    purge_result = PurgeDeletedMetadataResult.model_validate(result)
-    assert purge_result.started_at is not None
-    assert purge_result.completed_at is not None
-
-
-@pytest.mark.asyncio
 async def test_delete_recordings_with_session_ids_workflow():
     TEST_TEAM_ID: int = 66666
     TEST_SESSION_IDS = ["session-a", "session-b", "session-c"]
@@ -882,11 +842,6 @@ def test_delete_recordings_with_session_ids_workflow_parse_inputs():
     assert result.total_session_ids == 25000
     assert result.team_id == 123
     assert result.config.batch_size == 50
-
-
-def test_purge_deleted_recording_metadata_workflow_parse_inputs():
-    result = PurgeDeletedRecordingMetadataWorkflow.parse_inputs(['{"grace_period_days": 14}'])
-    assert result.grace_period_days == 14
 
 
 @pytest.mark.parametrize(
