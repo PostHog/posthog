@@ -119,7 +119,9 @@ WORKFLOW_SLACK_FRAMING_BLOCK = (
 
 class WorkflowTaskSandboxEnvironmentInvalid(Exception):
     def __init__(self) -> None:
-        super().__init__("Cloud environment not found, not shared with the project, or holds environment variables")
+        super().__init__(
+            "Cloud environment not found, not shared with the project, or holds environment variables or a custom image"
+        )
 
 
 class WorkflowTaskConnectorsInvalid(Exception):
@@ -550,16 +552,16 @@ def _daily_task_counts(team_id: int, hog_flow_id: uuid.UUID) -> _DailyTaskCounts
 
 def validate_sandbox_environment(team_id: int, environment_id: str) -> None:
     """Raises `WorkflowTaskSandboxEnvironmentInvalid` unless the id names a cloud environment of
-    this team that is shared with the whole project and holds no environment variables. A workflow
-    is a team resource anyone may edit, and an event can steer its agent, so the step picks network
-    access only: secrets reach a workflow run through its connectors."""
+    this team that is shared with the whole project and holds no environment variables or custom image.
+    A workflow is a team resource anyone may edit, and an event can steer its agent, so the step picks
+    network access only: secrets reach a workflow run through its connectors."""
     try:
         environment = SandboxEnvironment.objects.filter(
             id=environment_id, team_id=team_id, private=False, internal=False
         ).first()
     except (ValueError, DjangoValidationError):
         environment = None
-    valid = environment is not None and not environment.environment_variables
+    valid = environment is not None and not environment.environment_variables and environment.custom_image_id is None
     if not valid:
         raise WorkflowTaskSandboxEnvironmentInvalid()
 

@@ -43,7 +43,11 @@ export default function CyclotronJobInputTaskSandboxEnvironment({
 
     // Mirrors validate_sandbox_environment: the step picks network access, never secrets.
     const shared = (environments ?? []).filter(
-        (environment) => !environment.private && !environment.internal && !environment.has_environment_variables
+        (environment) =>
+            !environment.private &&
+            !environment.internal &&
+            !environment.has_environment_variables &&
+            !environment.custom_image_id
     )
     const selected = shared.find((environment) => environment.id === value)
     const missing = typeof value === 'string' && value !== '' && environments !== null && !selected
@@ -94,7 +98,7 @@ export default function CyclotronJobInputTaskSandboxEnvironment({
                                 />
                             ),
                         })),
-                        footer: 'Lists environments shared with the project that hold no environment variables.',
+                        footer: 'Lists environments shared with the project that hold no environment variables or custom image.',
                     },
                 ]}
             />
@@ -105,8 +109,8 @@ export default function CyclotronJobInputTaskSandboxEnvironment({
             ) : null}
             {missing ? (
                 <LemonBanner type="error">
-                    The cloud environment this step used was deleted or is no longer shared with the project. Pick
-                    another one, or the step fails when it runs.
+                    The cloud environment this step used was deleted, is no longer shared with the project, or now holds
+                    environment variables or a custom image. Pick another one, or the step fails when it runs.
                 </LemonBanner>
             ) : null}
             {selected?.network_access_level === SandboxEnvironmentNetworkAccessLevelEnumApi.Full ? (

@@ -32,7 +32,14 @@ from products.tasks.backend.logic.services.workflow_tasks import (
     WORKFLOW_TASK_RATE_CAP_PER_DAY,
     WORKFLOW_TASK_TEAM_RATE_CAP_PER_DAY,
 )
-from products.tasks.backend.models import Channel, SandboxEnvironment, Task, TaskRun, TeamTasksConfig
+from products.tasks.backend.models import (
+    Channel,
+    SandboxCustomImage,
+    SandboxEnvironment,
+    Task,
+    TaskRun,
+    TeamTasksConfig,
+)
 from products.tasks.backend.visibility import task_control_q, task_visibility_q
 from products.workflows.backend.facade.team_extension import TeamWorkflowsConfig
 from products.workflows.backend.facade.testing import create_workflow_for_test
@@ -362,6 +369,7 @@ class TestWorkflowTasksAPI(APIBaseTest):
             ("internal", {"internal": True}, False),
             ("other_team", {"other_team": True}, False),
             ("with_secrets", {"environment_variables": {"API_TOKEN": "secret"}}, False),
+            ("with_custom_image", {"custom_image": True}, False),
         ]
     )
     def test_runs_in_the_picked_cloud_environment_only_when_shared_with_the_project(
@@ -377,6 +385,11 @@ class TestWorkflowTasksAPI(APIBaseTest):
             private=kind.get("private", False),
             internal=kind.get("internal", False),
             environment_variables=kind.get("environment_variables", {}),
+            custom_image=SandboxCustomImage.objects.for_team(team.id).create(
+                team=team, created_by=self.user, name="custom", status=SandboxCustomImage.Status.READY
+            )
+            if kind.get("custom_image")
+            else None,
         )
 
         response = self._post({"sandbox_environment": str(environment.id)})

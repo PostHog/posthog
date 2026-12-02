@@ -84,6 +84,10 @@ from products.tasks.backend.logic.services.sandbox_config import (
     MAX_SANDBOX_TTL_SECONDS,
 )
 from products.tasks.backend.logic.services.store_skills import disabled_store_skills_state, resolve_store_skills_state
+from products.tasks.backend.logic.services.workflow_tasks import (
+    WorkflowTaskSandboxEnvironmentInvalid,
+    validate_sandbox_environment,
+)
 from products.tasks.backend.logic.stream.redis_stream import get_task_run_stream_generation
 from products.tasks.backend.models import SandboxCustomImage, SandboxEnvironment, Task, TaskRun
 from products.tasks.backend.redis import run_uses_dedicated_stream
@@ -1149,8 +1153,17 @@ def get_task_processing_context(input: GetTaskProcessingContextInput) -> TaskPro
             )
         else:
             sandbox_environment_name = sandbox_environment.name
-            network_only = profile is not None and profile.network.picked_environment_network_only
-            custom_image = None if network_only else sandbox_environment.custom_image
+            if profile is not None and profile.network.picked_environment_network_only:
+                # A queued run meets the rule a fresh trigger does, so editing the environment cannot widen it.
+                try:
+                    validate_sandbox_environment(task.team_id, sandbox_environment_id)
+                except WorkflowTaskSandboxEnvironmentInvalid as error:
+                    raise TaskInvalidStateError(
+                        str(error),
+                        {"sandbox_environment_id": sandbox_environment_id, "team_id": task.team_id},
+                        cause=error,
+                    )
+            custom_image = sandbox_environment.custom_image
             if custom_image is not None:
                 has_explicit_custom_image = True
                 if not custom_image.is_accessible_to_user(task.created_by_id):
