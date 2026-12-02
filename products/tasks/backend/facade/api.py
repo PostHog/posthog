@@ -5907,10 +5907,10 @@ def report_task_analysis_activity(
 
 
 def read_task_run_logs(
-    run_id: str | UUID, task_id: str | UUID, team_id: int, *, reader: Callable[[object], bool] | None = None
+    run_id: str | UUID, task_id: str | UUID, team_id: int, *, viewer: contracts.TaskRunContextViewer | None = None
 ) -> str | None:
     """Concatenated JSONL logs across the run's resume chain (oldest ancestor first)."""
-    logs = get_task_run_logs(run_id, task_id, team_id, reader=reader)
+    logs = get_task_run_logs(run_id, task_id, team_id, viewer=viewer)
     if logs is None:
         return None
     return read_task_run_log_content(logs)
@@ -5985,9 +5985,12 @@ def thread_view_of_log_content(log_content: str) -> str:
     return "\n".join(lines)
 
 
-def _check_chain_context(chain: list[TaskRun], reader: Callable[[object], bool] | None) -> None:
-    if reader is None:
+def _check_chain_context(chain: list[TaskRun], team_id: int, viewer: contracts.TaskRunContextViewer | None) -> None:
+    if viewer is None:
         return
+    from products.signals.backend.facade.metric_access import metric_context_reader
+
+    reader = metric_context_reader(team_id=team_id, user_id=viewer.user_id, token_scopes=viewer.token_scopes)
     for ancestor in chain:
         state = ancestor.state or {}
         if "analytics_query_context" in state and not reader(state["analytics_query_context"]):
@@ -5995,21 +5998,21 @@ def _check_chain_context(chain: list[TaskRun], reader: Callable[[object], bool] 
 
 
 def check_task_run_history_context(
-    run_id: str | UUID, task_id: str | UUID, team_id: int, *, reader: Callable[[object], bool] | None
+    run_id: str | UUID, task_id: str | UUID, team_id: int, *, viewer: contracts.TaskRunContextViewer | None
 ) -> None:
     run = _get_visible_run(run_id, task_id, team_id)
     if run is not None:
-        _check_chain_context(run.get_history_chain(), reader)
+        _check_chain_context(run.get_history_chain(), team_id, viewer)
 
 
 def read_task_run_conversation_logs(
-    run_id: str | UUID, task_id: str | UUID, team_id: int, *, reader: Callable[[object], bool] | None = None
+    run_id: str | UUID, task_id: str | UUID, team_id: int, *, viewer: contracts.TaskRunContextViewer | None = None
 ) -> str | None:
     run = _get_visible_run(run_id, task_id, team_id)
     if run is None:
         return None
     chain = run.get_history_chain()
-    _check_chain_context(chain, reader)
+    _check_chain_context(chain, team_id, viewer)
     return _conversation_log_content(run, chain)
 
 
@@ -6096,7 +6099,7 @@ def read_task_run_conversation_log_slice(
     tail_bytes: int,
     before: int | None = None,
     start: int | None = None,
-    reader: Callable[[object], bool] | None = None,
+    viewer: contracts.TaskRunContextViewer | None = None,
 ) -> contracts.TaskRunLogSliceDTO | None:
     """Part of the conversation log, read from the run logs that overlap it.
 
@@ -6108,7 +6111,7 @@ def read_task_run_conversation_log_slice(
     if run is None:
         return None
     chain = run.get_history_chain()
-    _check_chain_context(chain, reader)
+    _check_chain_context(chain, team_id, viewer)
     if run.task.runtime == Task.Runtime.PI:
         return contracts.TaskRunLogSliceDTO(
             content=_conversation_log_content(run, chain), offset=0, count=0, sliced=False
@@ -6136,13 +6139,13 @@ def read_task_run_conversation_log_page(
     start: int,
     limit: int | None,
     log_filter: contracts.TaskRunLogFilter,
-    reader: Callable[[object], bool] | None = None,
+    viewer: contracts.TaskRunContextViewer | None = None,
 ) -> contracts.TaskRunLogPageDTO | None:
     run = _get_visible_run(run_id, task_id, team_id)
     if run is None:
         return None
     chain = run.get_history_chain()
-    _check_chain_context(chain, reader)
+    _check_chain_context(chain, team_id, viewer)
     origin = str(chain[0].id)
     if run.task.runtime == Task.Runtime.PI:
         content = _marked_log_content(chain)
@@ -6166,14 +6169,14 @@ def read_task_run_log_tail(run_id: str | UUID, task_id: str | UUID, team_id: int
 
 
 def get_task_run_logs(
-    run_id: str | UUID, task_id: str | UUID, team_id: int, *, reader: Callable[[object], bool] | None = None
+    run_id: str | UUID, task_id: str | UUID, team_id: int, *, viewer: contracts.TaskRunContextViewer | None = None
 ) -> list[TaskRunLog] | None:
     """Logs across the run's resume chain (oldest ancestor first). ``None`` if the run isn't found."""
     run = _get_visible_run(run_id, task_id, team_id)
     if run is None:
         return None
     chain = run.get_resume_chain()
-    _check_chain_context(chain, reader)
+    _check_chain_context(chain, team_id, viewer)
     return [ancestor.log for ancestor in chain]
 
 

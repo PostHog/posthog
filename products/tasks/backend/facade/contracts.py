@@ -866,9 +866,15 @@ class TaskRunLogPageDTO:
     origin: str
 
 
+@dataclass(frozen=True, kw_only=True)
+class TaskRunContextViewer:
+    user_id: int | None
+    token_scopes: tuple[str, ...] | None
+
+
 @dataclass(frozen=True)
 class TaskRunLogObjectPageDTO:
-    entries: list[dict]
+    entries: list[dict[str, object]]
     total_count: int
     matching_count: int
 

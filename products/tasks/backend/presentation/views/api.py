@@ -3,7 +3,7 @@ import re
 import json
 import asyncio
 import dataclasses
-from collections.abc import AsyncGenerator, Callable, Iterable, Iterator, Mapping
+from collections.abc import AsyncGenerator, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from time import perf_counter
 from typing import TYPE_CHECKING, Any, NoReturn, cast
@@ -2553,10 +2553,10 @@ class TaskRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             raise NotFound("Task run not found")
         return task_id
 
-    def _log_context_reader(self) -> Callable[[object], bool] | None:
+    def _log_context_viewer(self) -> tasks_contracts.TaskRunContextViewer | None:
         if self._sent_by_run_sandbox:
             return None
-        return run_context.analytics_context_reader(request=self.request, team_id=self.team_id)
+        return run_context.context_viewer(request=self.request)
 
     def _get_run_or_404(self, pk) -> tasks_contracts.TaskRunDetailDTO:
         task_id = self._ensure_task_accessible()
@@ -3924,7 +3924,7 @@ class TaskRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
                 tasks_facade.mark_task_run_stream_watched(pk, task_id, self.team_id)
         log_headers: dict[str, str] = {}
         log_page: tasks_contracts.TaskRunLogPageDTO | None = None
-        reader = self._log_context_reader()
+        viewer = self._log_context_viewer()
         with timer("s3_read"), _run_context_denied():
             if "tail_bytes" in query:
                 log_slice = tasks_facade.read_task_run_conversation_log_slice(
@@ -3934,7 +3934,7 @@ class TaskRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
                     tail_bytes=query["tail_bytes"],
                     before=query.get("before"),
                     start=query.get("start"),
-                    reader=reader,
+                    viewer=viewer,
                 )
                 log_content = log_slice.content if log_slice else None
                 if log_slice is not None and log_slice.sliced:
@@ -3953,7 +3953,7 @@ class TaskRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
                     start=query.get("start", 0),
                     limit=query.get("limit"),
                     log_filter=_log_filter(query),
-                    reader=reader,
+                    viewer=viewer,
                 )
                 log_content = log_page.content if log_page else None
                 if log_page is not None:
@@ -3963,7 +3963,7 @@ class TaskRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
                         "X-Log-Origin": log_page.origin,
                     }
             else:
-                log_content = tasks_facade.read_task_run_conversation_logs(pk, task_id, self.team_id, reader=reader)
+                log_content = tasks_facade.read_task_run_conversation_logs(pk, task_id, self.team_id, viewer=viewer)
         if log_content is None:
             raise NotFound()
         if query["view"] == TaskRunLogsView.THREAD:
@@ -4057,7 +4057,7 @@ class TaskRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
     def stream_token(self, request, pk=None, **kwargs):
         task_id = self._ensure_task_accessible()
         with _run_context_denied():
-            tasks_facade.check_task_run_history_context(pk, task_id, self.team_id, reader=self._log_context_reader())
+            tasks_facade.check_task_run_history_context(pk, task_id, self.team_id, viewer=self._log_context_viewer())
         stream_info = tasks_facade.get_task_run_stream_info(pk, task_id, self.team_id)
         token = tasks_facade.create_task_run_stream_read_token(pk, task_id, self.team_id)
         if stream_info is None or token is None:
@@ -4593,7 +4593,7 @@ class TaskRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         timer = ServerTimingsGathered()
 
         with timer("s3_read"), _run_context_denied():
-            log_content = tasks_facade.read_task_run_logs(pk, task_id, self.team_id, reader=self._log_context_reader())
+            log_content = tasks_facade.read_task_run_logs(pk, task_id, self.team_id, viewer=self._log_context_viewer())
         if log_content is None:
             raise NotFound()
 
@@ -4810,17 +4810,17 @@ class TaskRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         thin_tail = run_stream_thin_tail(stream_info.state) and not start_latest
         backlog_serve_after: int | None = None
         backlog_logs: list[tasks_facade.TaskRunLog] = []
-        reader = self._log_context_reader()
+        viewer = self._log_context_viewer()
         if thin_tail:
             if not last_event_id:
                 backlog_serve_after = -1
             else:
                 backlog_serve_after = parse_log_cursor(last_event_id)
             with _run_context_denied():
-                backlog_logs = tasks_facade.get_task_run_logs(pk, task_id, self.team_id, reader=reader) or []
+                backlog_logs = tasks_facade.get_task_run_logs(pk, task_id, self.team_id, viewer=viewer) or []
         else:
             with _run_context_denied():
-                tasks_facade.check_task_run_history_context(pk, task_id, self.team_id, reader=reader)
+                tasks_facade.check_task_run_history_context(pk, task_id, self.team_id, viewer=viewer)
 
         async def async_stream() -> AsyncGenerator[bytes]:
             redis_stream = TaskRunRedisStream(stream_key, use_dedicated_stream)
