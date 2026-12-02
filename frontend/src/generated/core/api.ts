@@ -109,6 +109,7 @@ import type {
     ProjectSecretAPIKeyApi,
     ProjectSecretApiKeysListParams,
     PropertyDefinitionsListParams,
+    PropertyDefinitionsRetrieveParams,
     PropertyUsageMetricsRequestApi,
     PropertyUsageMetricsResponseApi,
     RenameTagRequestApi,
@@ -2707,16 +2708,33 @@ export const propertyDefinitionsList = async (
     })
 }
 
-export const getPropertyDefinitionsRetrieveUrl = (projectId: string, id: string) => {
-    return `/api/projects/${projectId}/property_definitions/${id}/`
+export const getPropertyDefinitionsRetrieveUrl = (
+    projectId: string,
+    id: string,
+    params?: PropertyDefinitionsRetrieveParams
+) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/property_definitions/${id}/?${stringifiedParams}`
+        : `/api/projects/${projectId}/property_definitions/${id}/`
 }
 
 export const propertyDefinitionsRetrieve = async (
     projectId: string,
     id: string,
+    params?: PropertyDefinitionsRetrieveParams,
     options?: RequestInit
 ): Promise<EnterprisePropertyDefinitionApi> => {
-    return apiMutator<EnterprisePropertyDefinitionApi>(getPropertyDefinitionsRetrieveUrl(projectId, id), {
+    return apiMutator<EnterprisePropertyDefinitionApi>(getPropertyDefinitionsRetrieveUrl(projectId, id, params), {
         ...options,
         method: 'GET',
     })
@@ -3516,7 +3534,7 @@ export const getRevokeLeakedKeyCreateUrl = () => {
 }
 
 /**
- * Public, unauthenticated endpoint for self-service revocation of a leaked PostHog personal API key, project secret API key, legacy feature flags secure API key, or OAuth access/refresh token. If the token matches a real credential, it is revoked immediately and the owner is notified by email. This includes an expired OAuth access token: the paired refresh token it protects may still be live. A legacy feature flags secure API key is matched through its migrated project secret API key row; it cannot be rotated automatically, so its project admins get an email to rotate it.
+ * Public, unauthenticated endpoint for self-service revocation of a leaked PostHog personal API key, project secret API key, legacy feature flags secure API key, or OAuth access/refresh token. If the token matches a real credential, it is revoked immediately and the owner is notified by email. This includes an expired OAuth access token: the paired refresh token it protects may still be live. A legacy feature flags secure API key is matched through its migrated project secret API key row and rolled like any other project secret API key.
  *
  * This endpoint only checks the region it is running on. `"found": false` does not guarantee the token is safe. If you're not sure which region issued it, check both: https://app.posthog.com/api/revoke_leaked_key and https://eu.posthog.com/api/revoke_leaked_key.
  * @summary Report and revoke a leaked PostHog API key or token

@@ -42,7 +42,6 @@ from posthog.hogql.database.schema.util.where_clause_extractor import (
     flatten_ors,
 )
 from posthog.hogql.errors import QueryError
-from posthog.hogql.functions.cohort import inline_cohorts_may_read_flag_call_union
 from posthog.hogql.parser import parse_expr, parse_select
 from posthog.hogql.property import (
     action_to_expr,
@@ -52,7 +51,6 @@ from posthog.hogql.property import (
     property_to_expr,
 )
 from posthog.hogql.query import execute_hogql_query
-from posthog.hogql.transforms.flag_calls_from_flag_evaluations import names_flag_called_event
 from posthog.hogql.visitor import TraversingVisitor, clone_expr
 
 from posthog.caching.insights_api import BASE_MINIMUM_INSIGHT_REFRESH_INTERVAL, REDUCED_MINIMUM_INSIGHT_REFRESH_INTERVAL
@@ -125,6 +123,9 @@ SESSION_RESTRICTION_FEATURE_FLAG_KEY = "web-analytics-session-restriction"
 SESSION_RESTRICTION_MIN_SESSIONS_IN_RANGE = 2_000_000
 SESSION_RESTRICTION_MAX_MATCHING_SHARE = 0.5
 
+# Turns on the sessionFilterGlobalJoin modifier for a team. A modifier set on the query itself wins.
+SESSION_FILTER_GLOBAL_JOIN_FEATURE_FLAG_KEY = "web-analytics-session-filter-global-join"
+
 # Property filter types that resolve only to PostHog's built-in tables: events, sessions, persons,
 # elements and the cohort membership tables. A person property joined in from the warehouse has its
 # own type, `data_warehouse_person_property`, so a plain person filter never reads the warehouse.
@@ -188,6 +189,26 @@ class WebAnalyticsQueryRunner(AnalyticsQueryRunner[WAR], ABC):
     def __init__(self, *args: Any, bypass_warehouse_access_control: bool = False, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         self.bypass_warehouse_access_control = bypass_warehouse_access_control
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        # The legacy web_pre_aggregated_* tables are being dropped, so neither a project's stored modifier nor a
+        # query's own value may route a read to them.
+        self.modifiers.useWebAnalyticsPreAggregatedTables = False
+        # Runs again after dashboard filters are applied, which can add or remove a session filter.
+        if not hasattr(self, "_session_filter_global_join_requested"):
+            self._session_filter_global_join_requested = self.modifiers.sessionFilterGlobalJoin
+        if self._session_filter_global_join_requested is not None:
+            return
+        has_session_filter = any(
+            getattr(prop, "type", None) == "session" for prop in getattr(self.query, "properties", None) or []
+        )
+        enabled = has_session_filter and evaluate_team_rollout_flag(
+            self.team,
+            SESSION_FILTER_GLOBAL_JOIN_FEATURE_FLAG_KEY,
+            "web_analytics_session_filter_global_join_flag_failed",
+        )
+        self.modifiers.sessionFilterGlobalJoin = True if enabled else None
 
     def record_lazy_precompute_computed_at(self, computed_at: datetime) -> None:
         if self.lazy_precompute_computed_at is None or computed_at < self.lazy_precompute_computed_at:
@@ -1010,14 +1031,6 @@ SELECT
         if getattr(self.query, "includeRevenue", False):
             return False
         goal = getattr(self.query, "conversionGoal", None)
-        # The built-in-only database has no flag_evaluations table and turns off the flag-call swap and union.
-        # A goal that names `$feature_flag_called` would then count only the flag calls that `events` holds.
-        if (
-            goal is not None
-            and self.conversion_goal_expr is not None
-            and names_flag_called_event(self.conversion_goal_expr)
-        ):
-            return False
         filters = [
             *(getattr(self.query, "properties", None) or []),
             *self._test_account_filters,
@@ -1035,14 +1048,7 @@ SELECT
         ):
             return False
         # The built-in-only database carries no per-user access control.
-        if team_has_property_access_rules(team_id=self.team.pk):
-            return False
-        # An inline cohort reads flag calls through the flag-call union. The built-in-only database turns the union
-        # off, and the cohort then counts only the flag calls that `events` holds.
-        return not (
-            any(get_property_type(prop) == "cohort" for prop in filters)
-            and inline_cohorts_may_read_flag_call_union(self.team, self.modifiers)
-        )
+        return not team_has_property_access_rules(team_id=self.team.pk)
 
     @cached_property
     def _posthog_tables_database(self) -> Database:

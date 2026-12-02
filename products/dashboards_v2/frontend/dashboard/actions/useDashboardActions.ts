@@ -20,14 +20,15 @@ export function useDashboardActions(): MenuAction[] {
         disabledReasonFor,
         onEdit,
         downloadImage,
+        downloadAllTabsImage,
         copyImage,
         downloadingImage,
         dashboardActions,
         filters,
         showSlideshow,
     } = useDashboard()
-    const hasFilterTypes = !!filters && filters.types.length > 0
-    const allowFilters = !!dashboard.allowFilters
+    const hasFilterKinds = !!filters && filters.kinds.length > 0
+    const showFilterBar = !!dashboard.showFilterBar
     // The image shows only the tab on screen, so with several tabs the menu says it is the tab.
     const severalTabs = gridTabs(dashboard).length > 1
     const downloadLabel = severalTabs ? 'Download tab as' : 'Download as'
@@ -53,6 +54,7 @@ export function useDashboardActions(): MenuAction[] {
                 making: downloadingImage,
                 download: (format) => downloadImage(format),
                 copy: () => copyImage(),
+                downloadAll: gridTabs(dashboard).length > 1 ? downloadAllTabsImage : undefined,
             })
         )
         const appearance = showAction(
@@ -65,14 +67,14 @@ export function useDashboardActions(): MenuAction[] {
         if (appearance) {
             actions.push(appearance)
         }
-        if (hasFilterTypes) {
+        if (hasFilterKinds) {
             actions.push({
                 key: 'allow-filters',
-                label: 'Allow filters',
+                label: 'Show filter bar',
                 dataAttr: 'dashboard-v2-allow-filters',
-                disabledReason: disabledReasonFor('setAllowFilters'),
-                checked: allowFilters,
-                onSelect: () => onEdit({ edit: 'setAllowFilters', allowed: !allowFilters }),
+                disabledReason: disabledReasonFor('setShowFilterBar'),
+                checked: showFilterBar,
+                onSelect: () => onEdit({ edit: 'setShowFilterBar', shown: !showFilterBar }),
             })
         }
         return dashboardActions ? dashboardActions(actions) : actions
@@ -82,6 +84,7 @@ export function useDashboardActions(): MenuAction[] {
         downloadLabel,
         copyLabel,
         downloadImage,
+        downloadAllTabsImage,
         copyImage,
         downloadingImage,
         dashboardActions,
@@ -89,7 +92,7 @@ export function useDashboardActions(): MenuAction[] {
         panels,
         disabledReasonFor,
         onEdit,
-        hasFilterTypes,
-        allowFilters,
+        hasFilterKinds,
+        showFilterBar,
     ])
 }

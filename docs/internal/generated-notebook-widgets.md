@@ -12,11 +12,19 @@ Costs come from recorded gateway usage and include the same markup as PostHog AI
 Older versions and generations without available usage records do not show a cost.
 The estimate does not include separate failed or canceled generation jobs, or notebook compute.
 
+## Controls inside a notebook widget
+
+In an editable notebook, open a widget’s settings and select **Variables this widget can change**. After you approve the build, the widget can read those variables and propose changes. The preview shows the variable and exact proposed value. It displays whitespace and non-ASCII characters using escape sequences and shows the character count for text. Choose **Apply to notebook** to save it for everyone with notebook access and rerun the dependent SQL and Python cells in dependency order. The notebook’s cell runner requires the affected cells to be available in the editor.
+
+Generate or improve the widget with a request such as “Add a lookback slider that changes the notebook variable weeks.” A live widget subscribes to its dataframes with `ph.watchFrame(name, onFrame, onError)`. It subscribes to a variable with `ph.watchInput(name, onValue)` and changes it with `await ph.setInput(name, value)`. The optional fourth argument to `ph.watchFrame` accepts `{ onLoadingChange }` so the widget can show progress alongside the affected result. Both subscriptions return cleanup functions for React effects. Data updates preserve the widget’s local state. Older generated builds can be rebuilt to use subscriptions.
+
 ## Notebook apps and variables
 
 Drag the bottom-right corner of an app card to resize it. In **Component settings**, you can also adjust **Width** in grid columns and enter a **Height** in pixels. Clear the height to restore automatic sizing. Publishing includes these sizes in the app release.
 
 To filter on several values, add a **List of text** notebook variable, then bind an app input to it. Choose **Multi-select dropdown** and enter one option per line. The variable holds the selected strings, including an empty list when cleared. For a variable named `regions`, use `WHERE region IN {regions}` in a native SQL cell. To show all regions when the selection is empty, use `WHERE empty({regions}) OR region IN {regions}`. A Python cell receives `regions` as a list.
+
+Choose **Dropdown from query** to fill an input from a native SQL cell. Select the cell and the column that contains the choices. The cell can stay off the app canvas. Reference another input in its SQL to create cascading choices. The dropdown shows up to 100 distinct values from the available rows. A viewer can replace or clear a selection that falls outside the refreshed choices.
 
 **Preview** opens the draft with a separate set of inputs. Authors can filter results and switch tabs as a viewer would. Returning to the builder discards those preview inputs and preserves the notebook defaults. Expand **Data dependencies** in the publication checks to inspect output dataframes and open their source cells. Widget previews read the same declared source dataframes as published apps.
 
@@ -36,7 +44,7 @@ The built-in template produces ordinary app components linked to notebook cells.
 
 The first funnel step requires the selected flag value on the event. When you reuse a funnel, that value replaces any existing event filter for the same flag on its first step. Funnels that count people, groups, or unique sessions offer **View drop-off recordings** for actors who dropped off at the last step. The separate playlist shows recordings with the flag value over the funnel's date range, including for funnels with custom aggregations. A funnel built from two events uses the last 30 days. An existing funnel without a start date uses the last seven days.
 
-Generated code reads approved dataframe snapshots through `ph.readFrame`. It has no direct notebook-variable API. To expose control values, create a one-row SQL dataframe, for example `SELECT {region} AS region, {weeks} AS weeks, {target} AS target`, and ask the widget to read that frame alongside the analytical results. The analytical cells must use the same variables for filtering and calculations. Run these cells before generation so their schemas are available.
+In published grid apps, generated widgets read approved dataframe snapshots through `ph.readFrame`. To expose the app’s viewer-local control values to these widgets, create a one-row SQL dataframe, for example `SELECT {region} AS region, {weeks} AS weeks, {target} AS target`, and ask the widget to read that frame alongside the analytical results. The analytical cells must use the same variables for filtering and calculations. Run these cells before generation so their schemas are available.
 
 SQL inputs read the completed query's cached rows, rather than only its saved preview. Follow `nextOffset` to read subsequent pages and check `truncated` before presenting totals. Reaching the SQL result-cache ceiling marks the frame as truncated; aggregate large datasets in the notebook before passing them to a widget. Expired SQL results require rerunning the source cell.
 
@@ -52,9 +60,13 @@ Choose **Saved views** to name the current tab and applied filters. Your views a
 
 When you publish a SQL result, the app keeps up to 300 cached rows. Published results share an 8 MiB limit per release. If the original query cache expired before publication or a result exceeds the remaining space, the viewer shows the saved first page and labels it as partial. Reading these rows requires access to the notebook, queries, and any connected data source.
 
+Choose **Date range** on an input bound to a date variable and choose a second date variable for the end. In a query, reference the two variables as the lower and upper bounds. Each viewer can change or clear either date.
+
 In the notebook editor, inputs change the shared notebook variables. A widget becomes stale when one of its SQL or Python inputs, including upstream dependencies, becomes stale. A successful notebook run refreshes the widget's preview with the latest dataframe snapshots. If Run all fails or is interrupted after one of the widget's source cells succeeds, the preview still refreshes when all its inputs are current. Individual source-cell runs refresh the widget once its dependencies are current. This does not change the selected widget version or grant preview approval for generated code.
 
 PostHog AI and MCP agents use the `building-notebook-apps` skill to compose source cells, variables, widget generation or reusable-widget bindings, and the app layout. An open app picks up the agent's source edits after the current notebook load finishes, provided the notebook has no unsaved local edits. Agents must inspect actual results, verify controls with a different value, and report unfinished runs, generation, or preview approval. Static app text is explanatory; live totals and rates belong in calculated cells or dataframe-backed widgets.
+
+Python and connected SQL outputs initially show their saved results. **Run Python for me** and **Run query for me** evaluate the published source and its dependencies with the viewer’s current inputs. Apps created before release snapshots were available need to be published again to enable calculations. The Python sandbox is private to one execution and closes when it finishes. Connected queries use the viewer’s source permissions. Runs accept up to 20 cells, 500 source rows and 512 KiB per result. Native SQL uses each direct adapter’s read-only checks and accepts queries without notebook variable placeholders. PostgreSQL app queries also reject calls that change session settings or cancel other sessions. For PostgreSQL identifiers with accents or other Unicode characters, write the characters directly in double quotes, such as `"région"`. Organization-wide native grants are unavailable in viewer compute. Saved insights retain their published results. Private results stay available when switching app tabs. A Python cell can return its named dataframe or end with a dataframe expression. Use a SQL cell to supply data from PostHog to Python. A SQL output that depends on Python also offers **Run query for me**.
 
 ## Dashboard widgets
 
@@ -98,7 +110,7 @@ The dashboard keeps the selected generated version; generating a new version in 
 - A preview without dataframe inputs runs immediately when its automated review found no potential issues. Previews with dataframe access, flagged reviews, and legacy unreviewed versions require exact-build consent at a gate that links to the source.
 - Every ready build exposes the SHA-256 of its frozen Canvas artifact manifest. Choosing “Run widget” at a gate records consent for that exact hash. A later gated build with different artifact contents requires a new decision. A build with identical contents reuses the earlier consent.
 - “View source” remains available before a widget runs and reads the source belonging to the selected historical version.
-- Generation uses dataframes with completed runs and skips cells that have not run. Each preview load pins permission-checked pages to one run and reads at most 5,000 rows per connected dataframe without sending values to the model. Across all its dataframes, one preview reads at most 200 pages and 32 MiB of response data.
+- Generation uses dataframes with completed runs and skips cells that have not run. Each preview load pins permission-checked pages to one run and reads at most 5,000 rows per connected dataframe without sending values to the model. Across all its dataframes, one preview reads at most 200 pages and 32 MiB of response data. For live widgets with a granted input or an active dataframe subscription, the read budget renews each minute. A live connection accepts at most 216 bridge messages per second, including input changes.
 - Improving a notebook widget requires completed results for its existing inputs, including renamed connections, and preserves their slots and schemas. Unrelated cells without completed results are still skipped.
 - Notebook-managed Canvas artifacts use a restricted source policy. Signed artifact URLs can render them, but the ordinary Canvas API cannot list or edit them.
 - `<Widget>` is the only notebook markdown tag for generated widgets.
@@ -249,9 +261,9 @@ The generated-code trust flow works as follows:
 2. A fast model reviews the validated source as untrusted input. It looks for concrete exfiltration, deception, dynamic execution, browser access, side effects, and resource-abuse risks that static checks cannot reliably identify.
 3. The immutable widget version stores the highest severity, summary, findings, review model, review-instruction version, and review time. Restoring a version carries forward the review of that exact source.
 4. Canvas publishes the source only after the review returns a valid result. A missing, malformed, or failed review fails the generation job closed.
-5. A build whose review found no potential issues runs immediately only when it has no dataframe access. In notebooks, the review result remains available in the title menu.
-6. Builds with dataframe access, reviews with findings, and legacy versions without a persisted review stop before execution and require exact-build consent.
-7. Canvas records a SHA-256 over the complete frozen artifact manifest. The hash covers artifact contents only, with no build or version id, so a build with different contents has a different hash and requires a new execution decision when gated. A build with identical contents keeps the same hash and reuses the earlier decision.
+5. A build whose review found no potential issues runs immediately only when it has no dataframe access or granted variables. In notebooks, the review result remains available in the title menu.
+6. Builds with dataframe access or granted variables, reviews with findings, and legacy versions without a persisted review stop before execution and require exact-build consent.
+7. Canvas records a SHA-256 over the complete frozen artifact manifest. The hash covers artifact contents only, with no build or version id, so a build with different contents has a different hash and requires a new execution decision when gated. A build with identical contents keeps the same hash. Widgets with variable access also bind consent to the project, notebook, widget node, granted variable names and dataframe bindings. Changing a variable's value keeps the approval.
 
 Exact-build execution choices are stored in the browser, partitioned by PostHog user ID. Generated widgets are not rendered in publicly shared notebooks. This client-side consent state is a user-experience boundary; server authorization remains the data boundary.
 
@@ -277,6 +289,8 @@ The sandboxed cross-origin iframe, Canvas CSP, signed artifact route, capability
 The automated review is advisory because a model cannot prove arbitrary or obfuscated JavaScript safe. A clean review improves the first-pass decision but does not replace the runtime controls above or provide a security guarantee.
 
 ## Usage instrumentation
+
+The notebook editor captures the phase of a widget input update and the number of affected cells. Variable names, values, and query results stay out of this event.
 
 The backend emits `reusable widget operation` after a successful database commit for publish, attach, fork, save version, discard, restore, demo data edits, and accepted generation jobs.
 The `operation` values are `publish`, `attach`, `fork`, `save_version`, `discard`, `restore`, `demo_data_update`, and `generate`.

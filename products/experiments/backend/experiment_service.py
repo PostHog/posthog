@@ -59,6 +59,7 @@ from posthog.exceptions import (
 from posthog.models.activity_logging.activity_log import Change, Detail, Trigger, log_activity
 from posthog.models.activity_logging.model_activity import is_impersonated_session
 from posthog.models.activity_logging.utils import get_changed_fields_local
+from posthog.models.integration.github import GITHUB_LOGIN_RE
 from posthog.models.person.util import get_person_ids_and_uuids_by_uuids
 from posthog.models.property.parse import parse_property_group_data
 from posthog.models.team.extensions import get_or_create_team_extension
@@ -2212,7 +2213,7 @@ class ExperimentService:
         )
         if feature_flag is None or feature_flag.deleted or feature_flag.archived:
             return
-        if feature_flag.experiment_set.deleted_is_false().filter(archived=False).exclude(id=experiment.id).exists():
+        if feature_flag.experiment_set.not_deleted().filter(archived=False).exclude(id=experiment.id).exists():
             return
 
         can_edit = user_can_edit_flag(feature_flag, team=self.team, user=self.user)
@@ -2952,6 +2953,16 @@ class ExperimentService:
 
         return experiment
 
+    def _cleanup_pr_assignee_login(self) -> str | None:
+        if not isinstance(self.user, User):
+            return None
+        # The team fallback can hold another member's login: linking an existing installation
+        # copies the installer's login onto the new integration.
+        login = self.user.get_github_login(include_team_fallback=False)
+        if not login or not GITHUB_LOGIN_RE.fullmatch(login):
+            return None
+        return login
+
     def _maybe_open_cleanup_pr(
         self,
         experiment: Experiment,
@@ -3007,7 +3018,7 @@ class ExperimentService:
                 experiment.save(update_fields=["repository"])
 
             plan = cleanup_plan(conclusion, experiment.feature_flag.variants or [])
-            title, description = build_cleanup_prompt(experiment, flag_key, plan)
+            prompt = build_cleanup_prompt(experiment, flag_key, plan, self._cleanup_pr_assignee_login())
             team = experiment.team
             user_id = self.user.id
             experiment_id = experiment.id
@@ -3016,8 +3027,8 @@ class ExperimentService:
                 try:
                     created = tasks_facade.create_and_run_task(
                         team=team,
-                        title=title,
-                        description=description,
+                        title=prompt.title,
+                        description=prompt.description,
                         profile=CLEANUP,
                         user_id=user_id,
                         repository=repository,
@@ -4316,9 +4327,7 @@ class ExperimentService:
         feature_flag_config: dict | None = None,
     ) -> None:
         """Validate update payload before any database mutations occur."""
-        # `deleted` is nullable, so a restore is any write that leaves it not true. The flag API
-        # rejects a null before this point, but this service has callers of its own.
-        restoring = experiment.deleted and "deleted" in update_data and not update_data["deleted"]
+        restoring = experiment.deleted and update_data.get("deleted") is False
         if restoring:
             assert_experiment_restorable(experiment)
             # Every flag write in this method runs before the restore reaches the database, so
@@ -4551,7 +4560,7 @@ class ExperimentService:
             base_name = f"{source_experiment.name} (Copy)"
             clone_name = base_name
             counter = 1
-            while Experiment.objects.for_team(target.id).deleted_is_false().filter(name=clone_name).exists():
+            while Experiment.objects.for_team(target.id).not_deleted().filter(name=clone_name).exists():
                 clone_name = f"{base_name} {counter}"
                 counter += 1
 
@@ -5167,7 +5176,7 @@ class ExperimentService:
         previous_30d_start = today - timedelta(days=60)
         previous_30d_end = last_30d_start
 
-        base_queryset = Experiment.objects.on_exact_team(self.team.id).deleted_is_false().filter(archived=False)
+        base_queryset = Experiment.objects.on_exact_team(self.team.id).not_deleted().filter(archived=False)
 
         launched_last_30d = base_queryset.filter(
             start_date__gte=last_30d_start, start_date__lt=today + timedelta(days=1)

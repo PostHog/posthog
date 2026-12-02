@@ -53,6 +53,7 @@ def run_refresh(now: datetime.datetime) -> DueListRefreshResult:
     if not refresh.enabled:
         return DueListRefreshResult()
     capture_census(refresh.census or [], now)
+    backlog = refresh.train_backlog
     result = DueListRefreshResult(
         enabled=True,
         teams_refreshed=refresh.teams_refreshed,
@@ -75,6 +76,13 @@ def run_refresh(now: datetime.datetime) -> DueListRefreshResult:
             "duration_ms": result.duration_ms,
             "active_insights": refresh.active,
             **{f"active_{reason}": count for reason, count in (refresh.active_reasons or {}).items()},
+            # Over the whole due list of every eligible team, also the teams that this run did not refresh.
+            "due_list_rows": backlog.rows if backlog else None,
+            "stored_models": backlog.models if backlog else None,
+            "older_detector_version_models": backlog.older_detector_version if backlog else None,
+            "train_backlog_hard": backlog.hard if backlog else None,
+            "train_backlog_soft": backlog.soft if backlog else None,
+            "train_backlog_ms": backlog.duration_ms if backlog else None,
         },
     )
     return result
