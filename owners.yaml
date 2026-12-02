@@ -58,6 +58,8 @@ teams:
 rules:
     - match: Dockerfile.llm-analytics
       owners: team-ai-observability
+    - match: Dockerfile.aeo
+      owners: team-analytics
     - match:
           - Dockerfile
           - 'docker-compose*.yml'

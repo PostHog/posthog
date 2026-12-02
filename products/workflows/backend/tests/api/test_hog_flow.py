@@ -63,8 +63,7 @@ from products.event_definitions.backend.models import PropertyDefinition
 from products.feature_flags.backend.user_blast_radius import BlastRadiusResult
 from products.messaging.backend.facade.categories import update_category
 from products.messaging.backend.facade.testing import create_message_category_for_test
-from products.replay_vision.backend.models.replay_scanner import ReplayScanner
-from products.replay_vision.backend.tests.helpers import create_experiment
+from products.replay_vision.backend.facade import testing as replay_vision_testing
 from products.skills.backend.models.skills import LLMSkill
 from products.tasks.backend.facade.contracts import WorkflowLastRunDTO
 from products.workflows.backend.facade.blast_radius import INCOMPLETE_AUDIENCE_CONDITION
@@ -9906,26 +9905,27 @@ class TestReplayVisionActionValidation(APIBaseTest):
         self, _name: str, scanner_access: str, expected: int
     ) -> None:
         self._enable_access_control()
-        scanner = ReplayScanner.objects.create(
+        scanner_id = replay_vision_testing.create_scanner(
             team=self.team, name="checkout", scanner_type="monitor", scanner_config={"prompt": "checked out?"}
         )
         AccessControl.objects.create(
-            team=self.team, resource="replay_scanner", resource_id=str(scanner.id), access_level=scanner_access
+            team=self.team, resource="replay_scanner", resource_id=str(scanner_id), access_level=scanner_access
         )
 
-        response = self._save_step({"type": "scanner", "scanner_id": str(scanner.id)})
+        response = self._save_step({"type": "scanner", "scanner_id": str(scanner_id)})
 
         assert response.status_code == expected, response.json()
 
     def test_the_step_refuses_an_experiment_scanner(self) -> None:
-        scanner = ReplayScanner.objects.create(
+        experiment_id = replay_vision_testing.create_experiment(team=self.team, flag_key="workflow-flag")
+        scanner_id = replay_vision_testing.create_scanner(
             team=self.team,
             name="experiment",
             scanner_type="experiment",
-            scanner_config={"prompt": "p", "experiment_id": create_experiment(self.team, "workflow-flag").id},
+            scanner_config={"prompt": "p", "experiment_id": experiment_id},
         )
 
-        response = self._save_step({"type": "scanner", "scanner_id": str(scanner.id)})
+        response = self._save_step({"type": "scanner", "scanner_id": str(scanner_id)})
 
         assert response.status_code == 400, response.json()
         assert "Experiment scanners can't run from a workflow" in str(response.json())
