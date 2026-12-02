@@ -18,7 +18,7 @@ from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, OpenApiResponse, extend_schema
 from rest_framework import mixins, status, viewsets
 from rest_framework.decorators import action as drf_action
-from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
+from rest_framework.exceptions import NotFound, PermissionDenied, Throttled, ValidationError
 from rest_framework.filters import SearchFilter
 from rest_framework.pagination import LimitOffsetPagination
 from rest_framework.request import Request
@@ -796,7 +796,7 @@ class CatalogViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         # bucket that the source's other callers share.
         throttle = JoinCandidatesSourceThrottle()
         if not throttle.allow_request(request, self):
-            self.throttled(request, throttle.wait())
+            raise Throttled(wait=throttle.wait())
         candidates = [
             api.JoinCandidateSpec(
                 **{
