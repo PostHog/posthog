@@ -886,8 +886,7 @@ No dedicated evidence tables, prompt archive, or dispatch receipts are required.
 
 ## Local development
 
-Local sandboxed agents are for PostHog staff, because they use a staff AI gateway dev mode token.
-They run on Modal sandboxes, set up with `hogli tasks:setup` and `hogli tasks:funnel up`; follow the [Cloud runs setup guide](https://github.com/PostHog/posthog/blob/master/docs/internal/sandboxes-setup-guide.md).
+Local sandboxed agents are for PostHog staff. Set them up with the internal [Cloud runs setup guide](https://github.com/PostHog/posthog/blob/master/docs/internal/sandboxes-setup-guide.md).
 
 ### Workflow integration tests
 
