@@ -205,7 +205,7 @@ def _run_pdf_extract(data: bytes) -> pdf_extract.PdfExtractResult:
         logger.warning("pdf_extract_failed", returncode=process.returncode)
         raise FileTooLargeError(_PDF_TOO_COMPLEX_MESSAGE)
 
-    return cast(pdf_extract.PdfExtractResult, json.loads(process.stdout.decode("utf-8", "surrogatepass")))
+    return cast(pdf_extract.PdfExtractResult, json.loads(process.stdout))
 
 
 def _parse_pdf(data: bytes, filename: str) -> ParsedFile:

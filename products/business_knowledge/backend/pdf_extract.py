@@ -19,7 +19,6 @@ import sys
 import json
 import logging
 import resource
-import contextlib
 from typing import TypedDict
 
 from pypdf import PdfReader
@@ -71,10 +70,12 @@ def extract_pdf_pages(data: bytes, max_text_bytes: int) -> PdfExtractResult:
         except Exception:
             text = ""
             skipped_pages.append(i)
-        text_bytes += len(text.encode("utf-8", "surrogatepass"))
+        # pypdf can return lone surrogates, which the strict UTF-8 encoders after this module reject.
+        encoded = text.encode("utf-8", "replace")
+        text_bytes += len(encoded)
         if text_bytes > max_text_bytes:
             return {"error": ERROR_TEXT_TOO_LARGE}
-        pages.append(text)
+        pages.append(encoded.decode("utf-8"))
     return {"page_count": page_count, "pages": pages, "skipped_pages": skipped_pages}
 
 
@@ -82,9 +83,12 @@ def _limit_own_resources() -> None:
     # SIGXCPU at the CPU limit writes a core dump unless the core size limit is zero.
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     resource.setrlimit(resource.RLIMIT_CPU, (CPU_LIMIT_SECONDS, CPU_LIMIT_SECONDS))
-    # macOS refuses RLIMIT_AS.
-    with contextlib.suppress(ValueError, OSError):
+    try:
         resource.setrlimit(resource.RLIMIT_AS, (MEMORY_LIMIT_BYTES, MEMORY_LIMIT_BYTES))
+    except (ValueError, OSError):
+        # macOS refuses RLIMIT_AS, so only local development may parse without a memory limit.
+        if sys.platform != "darwin":
+            raise
 
 
 def main() -> None:
@@ -92,7 +96,7 @@ def main() -> None:
     logging.disable(logging.CRITICAL)
     max_text_bytes = int(sys.argv[1])
     result = extract_pdf_pages(sys.stdin.buffer.read(), max_text_bytes)
-    payload = json.dumps(result, ensure_ascii=False).encode("utf-8", "surrogatepass")
+    payload = json.dumps(result, ensure_ascii=False).encode("utf-8", "replace")
     if len(payload) > max_text_bytes * MAX_JSON_OVERHEAD:
         payload = json.dumps({"error": ERROR_TEXT_TOO_LARGE}).encode()
     sys.stdout.buffer.write(payload)
