@@ -2464,7 +2464,9 @@ class HogFlowActionSerializer(serializers.Serializer):
                 # Outside a request (internal re-saves) nothing new is authored, and a stored step keeps
                 # saving when the flag is dialled down.
                 unchanged=get_team is None or (stored_config is not None and stored_config == data.get("config")),
-                enabled=lambda: self.context.setdefault("_ab_tests_enabled", ab_tests_enabled(get_team())),
+                enabled=lambda: self.context.setdefault(
+                    "_ab_tests_enabled", ab_tests_enabled(self.context["get_team"]())
+                ),
             )
             if data["config"].get("goal") is not None:
                 goal = HogFlowConversionSerializer(data=data["config"]["goal"])

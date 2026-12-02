@@ -6,6 +6,8 @@ from rest_framework import serializers
 from posthog.models.team.team import Team
 from posthog.ph_client import feature_enabled_or_false
 
+from products.workflows.backend.facade.enums import HogFlowABTestMetric
+
 AB_TEST_ACTION_TYPE: Final = "ab_test"
 AB_TESTS_FLAG: Final = "workflows-ab-tests"
 AB_TEST_ARM_COUNT: Final = 2
@@ -31,7 +33,7 @@ class _ArmSerializer(serializers.Serializer):
 
 class ABTestConfigSerializer(serializers.Serializer):
     arms = _ArmSerializer(many=True)
-    metric = serializers.ChoiceField(choices=["conversion", "clicks"])
+    metric = serializers.ChoiceField(choices=HogFlowABTestMetric.choices)
     goal = serializers.JSONField(required=False, allow_null=True)
 
     def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
