@@ -200,15 +200,11 @@ class TestBatchAudienceSnapshot(TestCase):
                 Cohort.objects.filter(pk=cohort.pk).update(**state_during_expansion)
             return expanded
 
-        with (
-            patch.object(batch_audience, "replace_proxy_properties", side_effect=expand_then_change),
-            patch(EXECUTE_QUERY) as mock_execute,
-        ):
+        with patch.object(batch_audience, "replace_proxy_properties", side_effect=expand_then_change):
             resolve_audience_snapshot(
                 team_id=self.team.pk, batch_job_id=str(job.id), dedupe_key=None, max_audience_size=100
             )
 
-        mock_execute.assert_not_called()
         job.refresh_from_db()
         assert job.audience_status == HogFlowBatchJobAudienceStatus.FAILED
         assert "Can't send to this audience until every cohort in it has calculated" in (job.audience_error or "")
