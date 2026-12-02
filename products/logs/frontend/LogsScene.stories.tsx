@@ -569,11 +569,7 @@ export function LogsSceneServicesTabV2(): JSX.Element {
     return <App />
 }
 LogsSceneServicesTabV2.parameters = {
-    featureFlags: [
-        FEATURE_FLAGS.LOGS_SERVICES_VIEW,
-        FEATURE_FLAGS.LOGS_SERVICES_VIEW_V2,
-        FEATURE_FLAGS.LOGS_SERVICES_VIEW_GRID,
-    ],
+    featureFlags: [FEATURE_FLAGS.LOGS_SERVICES_VIEW, FEATURE_FLAGS.LOGS_SERVICES_VIEW_V2],
     testOptions: {
         // v2-specific, so this fails rather than passes if the gate falls through to the v1 table.
         // A rendered row also means the virtualized list measured its container.

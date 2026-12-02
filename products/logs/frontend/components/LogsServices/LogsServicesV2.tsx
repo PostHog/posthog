@@ -44,7 +44,7 @@ export function LogsServicesV2(): JSX.Element {
                     {searchTerm ? 'Refine your search to see the rest.' : 'Use search to find the rest.'}
                 </LemonBanner>
             )}
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
                 {showGrid && (
                     <LemonSegmentedButton
                         size="small"
@@ -71,7 +71,7 @@ export function LogsServicesV2(): JSX.Element {
             </div>
             {/* The scene container is a fixed height and does not scroll, so this region has to. */}
             <div className="flex-1 min-h-0 overflow-y-auto" data-attr="logs-services-v2">
-                {showGrid && viewMode === 'grid' ? (
+                {viewMode === 'grid' ? (
                     <ServicesGrid />
                 ) : (
                     <ServicesList
