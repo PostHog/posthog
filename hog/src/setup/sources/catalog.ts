@@ -110,11 +110,12 @@ export function toDetectors(body: unknown): Detector[] {
 
 type CatalogLoad = { ok: true; detectors: Detector[] } | { ok: false; failures: Record<string, string> }
 
-// The folder's host first, so a self-hosted PostHog can serve its own catalog, then US and EU, which
-// serve the same catalog.
+// US and EU serve the same catalog, so a Cloud host can read it from either. A self-hosted host reads
+// only its own, so setup for a self-hosted PostHog sends nothing to PostHog Cloud.
 function catalogHosts(host: Host): { name: string; host: Host }[] {
-    const regions = REGION_IDS.map((id) => ({ name: id as string, host: REGIONS[id] }))
-    return regionOf(host) ? regions : [{ name: 'pinned', host }, ...regions]
+    return regionOf(host)
+        ? REGION_IDS.map((id) => ({ name: id as string, host: REGIONS[id] }))
+        : [{ name: 'pinned', host }]
 }
 
 async function fetchDetectors(runtime: Runtime, host: Host): Promise<Detector[]> {

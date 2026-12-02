@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 
-import { hostUrl, type Host } from '@/posthog/host'
+import { hostUrl, regionOf, type Host } from '@/posthog/host'
 import type { ProjectId } from '@/posthog/ids'
 import { VERSION } from '@/version'
 
@@ -100,6 +100,10 @@ async function detectSources(run: SetupRun): Promise<void> {
     const { runtime, telemetry } = run.ctx
     const { host, projectId } = await run.target()
     const catalog = await loadCatalog(runtime, host)
+    // An older self-hosted PostHog serves no catalog, which is not a fault to report.
+    if (!catalog.ok && regionOf(host) === undefined) {
+        return
+    }
     if (!catalog.ok) {
         telemetry.capture(CATALOG_UNAVAILABLE_EVENT, { failures: catalog.failures })
         run.context.warnings.push(
