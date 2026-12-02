@@ -2,9 +2,11 @@ import { formatResponse } from '@/lib/response'
 import { serializeInformationalJson } from '@/lib/response-budget'
 import {
     POSTHOG_FORMATTED_RESULTS_OVERRIDE_KEY,
+    POSTHOG_IMAGES_KEY,
     POSTHOG_INFORMATIONAL_RESPONSE_KEY,
     POSTHOG_TEXT_PROJECTION_KEY,
     type Context,
+    type ToolResultImage,
 } from '@/tools/types'
 
 /**
@@ -48,6 +50,26 @@ export function withAgentNote<T>(result: T, note: string): WithAgentNote<T> {
         return { results: result, _agentNote: note } as unknown as WithAgentNote<T>
     }
     return { ...result, _agentNote: note } as WithAgentNote<T>
+}
+
+export type WithImages<T extends object> = T & { [POSTHOG_IMAGES_KEY]: ToolResultImage[] }
+
+/** Attaches images that the response builder sends as MCP image content after the text. */
+export function withImages<T extends object>(result: T, images: ToolResultImage[]): WithImages<T> {
+    return { ...result, [POSTHOG_IMAGES_KEY]: images }
+}
+
+export function toolResultImages(result: unknown): ToolResultImage[] {
+    if (result === null || typeof result !== 'object') {
+        return []
+    }
+    const images = (result as { [POSTHOG_IMAGES_KEY]?: unknown })[POSTHOG_IMAGES_KEY]
+    return Array.isArray(images) ? (images as ToolResultImage[]) : []
+}
+
+export function omittedImagesNote(images: ToolResultImage[]): string {
+    const noun = images.length === 1 ? 'image was' : 'images were'
+    return `${images.length} ${images[0]?.mimeType ?? 'image'} ${noun} left out because this client shows text only.`
 }
 
 const INFORMATIONAL_RESPONSE_NOTICE =

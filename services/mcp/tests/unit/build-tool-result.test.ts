@@ -12,6 +12,7 @@ import {
 import { estimateTokens } from '@/lib/estimate-tokens'
 import { formatResponse } from '@/lib/response'
 import { CHART_LINK_LABEL } from '@/lib/time-series-chart-data'
+import { withImages } from '@/tools/tool-utils'
 import { POSTHOG_FORMATTED_RESULTS_OVERRIDE_KEY, POSTHOG_META_KEY } from '@/tools/types'
 import { APP_DATA_META_KEY } from '@/ui-apps/types'
 
@@ -515,6 +516,27 @@ describe('buildToolResultPayload — non-query use cases', () => {
 
         expect(payload.content).toEqual([{ type: 'text', text: 'informational result' }])
     })
+
+    it.each(['optimized', 'json'] as const)(
+        'sends attached images as image content after the text, not inside it (%s)',
+        (outputFormat) => {
+            const image = { data: 'iVBORw0KGgoAAAANSUhEUg'.repeat(50), mimeType: 'image/png' as const }
+
+            const payload = buildToolResultPayload({
+                handlerResult: withImages({ summary: 'Rendered dashboard 1' }, [image, image]),
+                toolName: 'screenshot',
+                params: { output_format: outputFormat },
+            })
+
+            expect(payload.content).toEqual([
+                { type: 'text', text: expect.stringContaining('Rendered dashboard 1') },
+                { type: 'image', ...image },
+                { type: 'image', ...image },
+            ])
+            expect(payload.content[0].text).not.toContain(image.data)
+            expect(estimateResponseTokens(payload)).toBe(estimateTokens(payload.content[0].text))
+        }
+    )
 
     it('passes string handler results through verbatim (no character-indexed expansion)', () => {
         // Regression guard for the original bug: `execute-sql` and other

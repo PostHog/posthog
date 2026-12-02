@@ -15,7 +15,13 @@ import {
 } from '@/lib/response-budget'
 import { buildTimeSeriesChartData } from '@/lib/time-series-chart-data'
 import { isPrepareConfirmedActionResult } from '@/tools/confirmed-action-runtime'
-import { POSTHOG_FORMATTED_RESULTS_OVERRIDE_KEY, POSTHOG_META_KEY, POSTHOG_TEXT_PROJECTION_KEY } from '@/tools/types'
+import { toolResultImages } from '@/tools/tool-utils'
+import {
+    POSTHOG_FORMATTED_RESULTS_OVERRIDE_KEY,
+    POSTHOG_IMAGES_KEY,
+    POSTHOG_META_KEY,
+    POSTHOG_TEXT_PROJECTION_KEY,
+} from '@/tools/types'
 import { APP_DATA_META_KEY, type AnalyticsMetadata, type WithAnalytics } from '@/ui-apps/types'
 
 export interface ToolResultMeta {
@@ -67,8 +73,11 @@ export interface BuildToolResultOptions {
  */
 export const EXEC_BUILT_PAYLOAD = '__execBuiltPayload' as const
 
+export type TextContentPart = { type: 'text'; text: string }
+export type ImageContentPart = { type: 'image'; data: string; mimeType: string }
+
 export interface ToolResultPayload {
-    content: Array<{ type: 'text'; text: string }>
+    content: [TextContentPart, ...ImageContentPart[]]
     structuredContent?: Record<string, unknown>
     _meta?: Record<string, unknown>
     [EXEC_BUILT_PAYLOAD]?: true
@@ -99,6 +108,18 @@ interface BuiltResponseText {
 }
 
 const builtResponseText = new WeakMap<ToolResultPayload, BuiltResponseText>()
+
+function isTextPart(part: TextContentPart | ImageContentPart): part is TextContentPart {
+    return part.type === 'text'
+}
+
+// Image parts are excluded: base64 is not model text, and cutting it corrupts the image.
+function joinedText(response: ToolResultPayload): string {
+    return response.content
+        .filter(isTextPart)
+        .map((part) => part.text)
+        .join('')
+}
 
 /** Stamp a payload as exec-built so `isToolCallPayload` recognizes it. */
 export function markExecPayload(payload: ToolResultPayload): ToolResultPayload {
@@ -138,7 +159,7 @@ export function estimateResponseTokens(response: ToolResultPayload): number {
     if (response.structuredContent && built?.structuredContentOnly) {
         return estimateTokens(response.structuredContent) + estimateTokens(built.footers.join('\n\n'))
     }
-    return estimateTokens(response.content.map((part) => part.text).join(''))
+    return estimateTokens(joinedText(response))
 }
 
 /**
@@ -159,7 +180,7 @@ export function capResponseToBudget(
     }
     const maxBytes = maxResponseBytes(maxTokens) - reservedBytes
     const built = builtResponseText.get(response)
-    const text = response.content.map((part) => part.text).join('')
+    const text = joinedText(response)
     const structuredContent = response.structuredContent
     const textFits = byteLength(text) <= maxBytes
     const structuredFits = !structuredContent || byteLength(JSON.stringify(structuredContent)) <= maxBytes
@@ -181,7 +202,10 @@ export function capResponseToBudget(
             : bounded === body
               ? footerText
               : joinFooters(footers.filter((footer) => footer !== built?.nextPageHint))
-        capped.content = [{ type: 'text', text: bounded + keptFooterText }]
+        capped.content = [
+            { type: 'text', text: bounded + keptFooterText },
+            ...response.content.filter((part): part is ImageContentPart => part.type === 'image'),
+        ]
     }
     if (!structuredFits) {
         // The model reads the bounded copy; a UI app draws from `_meta`, which hosts keep away from the model.
@@ -248,10 +272,11 @@ export function buildToolResultPayload(opts: BuildToolResultOptions): ToolResult
     } else if (Array.isArray(handlerResult)) {
         rawResult = [...handlerResult]
     } else {
-        const { [POSTHOG_FORMATTED_RESULTS_OVERRIDE_KEY]: _ignored, ...rest } = (handlerResult ?? {}) as Record<
-            string,
-            unknown
-        >
+        const {
+            [POSTHOG_FORMATTED_RESULTS_OVERRIDE_KEY]: _ignored,
+            [POSTHOG_IMAGES_KEY]: _images,
+            ...rest
+        } = (handlerResult ?? {}) as Record<string | symbol, unknown>
         rawResult = rest
     }
 
@@ -334,7 +359,10 @@ export function buildToolResultPayload(opts: BuildToolResultOptions): ToolResult
     const text = [body, ...footers].join('\n\n')
 
     const payload: ToolResultPayload = {
-        content: [{ type: 'text', text }],
+        content: [
+            { type: 'text', text },
+            ...toolResultImages(handlerResult).map((image): ImageContentPart => ({ type: 'image', ...image })),
+        ],
     }
     builtResponseText.set(payload, {
         structuredContentOnly,
