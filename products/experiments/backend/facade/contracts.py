@@ -1530,6 +1530,17 @@ class ExperimentActionReference:
 
 
 @frozen
+class ExperimentCohortReference:
+    """An experiment that is not archived or deleted and whose exposure criteria or metrics filter on a cohort."""
+
+    id: int
+    name: str
+    team_id: int
+    # Read by the access rules, which give the creator access.
+    created_by_id: int | None
+
+
+@frozen
 class ExperimentListWidgetRow:
     """One experiment in the dashboard experiments list widget."""
 
@@ -1741,7 +1752,7 @@ class ExperimentBasic:
     running_time_calculation: dict[str, Any] | None
     excluded_variants: tuple[str, ...] | None
     archived: bool
-    deleted: bool | None
+    deleted: bool
     created_by_id: int | None
     created_by: ExperimentCreator | None
     created_at: datetime
@@ -1824,7 +1835,7 @@ class ExperimentUpdate:
     saved_metrics_ids: list[JsonValue] | None = None
     filters: JsonValue = None
     archived: bool = False
-    deleted: bool | None = None
+    deleted: bool = False
     type: str | None = None
     exposure_criteria: dict[str, JsonValue] | None = None
     metrics: list[JsonValue] | None = None

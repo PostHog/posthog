@@ -79,6 +79,10 @@ class GithubReposError(Exception):
     """User-safe failure. The message is shown to the caller."""
 
 
+class NoRepositoriesSelected(GithubReposError):
+    """The project has not selected any repository for business knowledge."""
+
+
 class RepositoryHitKind(models.TextChoices):
     PATH = "path", "Path"
     README = "readme", "Readme"
@@ -226,14 +230,14 @@ def search_repositories(
     repo: str | None,
     library_id: UUID | None = None,
 ) -> RepositorySearchOutcome:
-    integration, allowed = _require_allowlist(team)
+    try:
+        integration, allowed = _require_allowlist(team)
+    except NoRepositoriesSelected:
+        # Agents call this on every project that has the tool, so an unset feature is an empty answer, not a failure.
+        return _empty_search(team, user, library_id)
     allowed = _restrict_to_library(team, allowed, library_id, repo)
     if not allowed:
-        outcome = RepositorySearchOutcome(hits=[], repositories=[])
-        _capture_tool(
-            team, user, "search", 0, [], result_chars=_serialized_chars(outcome), library_scoped=library_id is not None
-        )
-        return outcome
+        return _empty_search(team, user, library_id)
     targets = _targets(allowed, repo)
     terms = search_terms(query)
     if not terms:
@@ -250,6 +254,14 @@ def search_repositories(
         states,
         result_chars=_serialized_chars(outcome),
         library_scoped=library_id is not None,
+    )
+    return outcome
+
+
+def _empty_search(team: Team, user: User | SyntheticUser, library_id: UUID | None) -> RepositorySearchOutcome:
+    outcome = RepositorySearchOutcome(hits=[], repositories=[])
+    _capture_tool(
+        team, user, "search", 0, [], result_chars=_serialized_chars(outcome), library_scoped=library_id is not None
     )
     return outcome
 
@@ -371,7 +383,7 @@ def search_terms(query: str) -> list[str]:
 def _require_allowlist(team: Team) -> tuple[IntegrationRecord, list[str]]:
     integration_id, allowed = selected_repositories(team)
     if integration_id is None or not allowed:
-        raise GithubReposError("No GitHub repositories are selected for business knowledge.")
+        raise NoRepositoriesSelected("No GitHub repositories are selected for business knowledge.")
     integration = _integration_for(team.id, integration_id)
     if integration is None:
         raise GithubReposError("GitHub installation not found on this project.")

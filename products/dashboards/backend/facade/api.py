@@ -138,18 +138,17 @@ def _dashboard_insights(
     insight_tiles = DashboardTile.objects.filter(dashboard=dashboard, insight__isnull=False, insight__deleted=False)
     if short_id is not None:
         insight_tiles = insight_tiles.filter(insight__short_id=short_id)
-    tiles = DashboardTile.sort_tiles_by_layout(insight_tiles.select_related("insight"))
+    tiles = DashboardTile.sort_tiles_by_layout(insight_tiles.only("id", "layouts", "filters_overrides"))[:limit]
+    short_ids = dict(insight_tiles.filter(pk__in=[tile.pk for tile in tiles]).values_list("pk", "insight__short_id"))
     return DashboardInsights(
         dashboard_id=dashboard.id,
         name=dashboard.name,
         filters=dashboard.filters or {},
         variables=dashboard.variables or None,
         tiles=tuple(
-            DashboardInsightTile(
-                insight_short_id=tile.insight.short_id, filters_overrides=tile.filters_overrides or None
-            )
-            for tile in tiles[:limit]
-            if tile.insight is not None
+            DashboardInsightTile(insight_short_id=short_ids[tile.pk], filters_overrides=tile.filters_overrides or None)
+            for tile in tiles
+            if tile.pk in short_ids
         ),
     )
 

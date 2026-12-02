@@ -19,7 +19,8 @@ on:
             timeout-minutes:
                 description: 'Per-image build timeout'
                 type: number
-                default: 30
+                # Fits both build attempts, the debug symbol export and upload, and job setup.
+                default: 70
             event-name:
                 description: 'PostHog event name for failure reporting'
                 type: string
@@ -209,10 +210,15 @@ jobs:
                       echo "Native symbol upload disabled for this build"
                   fi
 
+            # A build that fails on a network error, such as an unreachable package mirror,
+            # usually passes on a second attempt. The step timeouts make a hung attempt fail,
+            # because a job timeout cancels the job and skips the retry and the alert.
             - name: Build and push image
               id: docker_build
+              continue-on-error: true
+              timeout-minutes: 25
               uses: depot/build-push-action@5f3b3c2e5a00f0093de47f657aeaefcedff27d18 # v1.17.0
-              with:
+              with: &rust-image-build
                   project: ${{ matrix.project }}
                   context: ./rust/
                   file: ${{ matrix.dockerfile }}
@@ -234,6 +240,13 @@ jobs:
                   secrets: |
                       SCCACHE_WEBDAV_ENDPOINT=${{ steps.sccache.outputs.endpoint }}
                       SCCACHE_WEBDAV_TOKEN=${{ steps.sccache.outputs.token }}
+
+            - name: Build and push image (retry)
+              id: docker_build_retry
+              if: steps.docker_build.outcome == 'failure'
+              timeout-minutes: 25
+              uses: depot/build-push-action@5f3b3c2e5a00f0093de47f657aeaefcedff27d18 # v1.17.0
+              with: *rust-image-build
 
             # The symbols stage of rust/Dockerfile: the binary and the workspace sources its
             # debug info names. The same arguments as the image build, so the builder stage
@@ -267,6 +280,18 @@ jobs:
                       SCCACHE_WEBDAV_ENDPOINT=${{ steps.sccache.outputs.endpoint }}
                       SCCACHE_WEBDAV_TOKEN=${{ steps.sccache.outputs.token }}
 
+            # The job can mint OIDC tokens, so the version and the checksum of its archive are pinned.
+            # Copy the checksum from the release's SHA256SUMS when the version changes.
+            - name: Set up hog
+              id: hog
+              if: steps.export_symbols.outcome == 'success'
+              continue-on-error: true
+              timeout-minutes: 5
+              uses: PostHog/setup-hog@2ba71d7be6836a4140f4a16a3e98860c709f1986 # v1.0.0
+              with:
+                  version: 1.0.0
+                  sha256: e31e92bb57fcc0b1fc748c360e797b03e5f1fc1c15a2279f27fb5bb104cea232 # hog-linux-x64.tar.gz
+
             # They go to the internal PostHog project (HOG_PROJECT_ID=2 on US cloud), and hog logs
             # in with this job's OIDC token, through the trust policy for master pushes of the deploy
             # repo. hog finds each source file at the path DWARF records, so the sources go back to
@@ -274,25 +299,14 @@ jobs:
             # for hog, so it stamps no release: symbolication resolves by GNU build id alone, and
             # the image jobs run concurrently, so a shared lookup-then-create release would race.
             - name: Upload native debug symbols
-              if: steps.export_symbols.outcome == 'success'
+              if: steps.hog.outcome == 'success'
               continue-on-error: true
               timeout-minutes: 5
               env:
                   BIN: ${{ matrix.bin || matrix.image }}
                   HOG_PROJECT_ID: '2'
-                  # Copy the checksum from the release's SHA256SUMS when HOG_VERSION changes.
-                  HOG_VERSION: 0.3.0
-                  HOG_SHA256: 9dff37a41ec5bf947c190fc4760e95a051be9ea7744eb3d0f4a4e7be695674bc
               run: |
                   set -euo pipefail
-                  hog_dir="$RUNNER_TEMP/hog"
-                  mkdir -p "$hog_dir"
-                  curl --proto '=https' --tlsv1.2 -fsSL --retry 5 --retry-all-errors --retry-max-time 60 --connect-timeout 10 \
-                      -o "$hog_dir/hog.tar.gz" \
-                      "https://github.com/PostHog/posthog/releases/download/hog%2Fv$HOG_VERSION/hog-linux-x64.tar.gz"
-                  echo "$HOG_SHA256  $hog_dir/hog.tar.gz" | sha256sum -c -
-                  # hog runs hog-worker from its own folder, so the archive is extracted whole.
-                  tar -xzf "$hog_dir/hog.tar.gz" -C "$hog_dir"
 
                   # The build produced the archive, so its members are untrusted: a dependency's build
                   # script can name any path in a dep-info file. This unpacks it unprivileged into an
@@ -334,7 +348,7 @@ jobs:
                       mkdir -p "$platform_dir/binary"
                       mv "$platform_dir/$BIN" "$platform_dir/binary/"
                       status=0
-                      env -u GITHUB_SHA "$hog_dir/hog" error-tracking upload "$platform_dir/binary" --include-source || status=$?
+                      env -u GITHUB_SHA hog error-tracking upload "$platform_dir/binary" --include-source || status=$?
                       sudo umount /app
                       if [ "$status" -ne 0 ]; then
                           exit "$status"
@@ -354,8 +368,10 @@ jobs:
                   fi
                   echo "json=${props}}" >> "$GITHUB_OUTPUT"
 
+            # The missed-deploy Slack alert reads this copy of the event, and only a build that
+            # pushes can deploy.
             - name: Report failure
-              if: failure() && github.event_name != 'pull_request'
+              if: failure() && github.event_name != 'pull_request' && inputs.push
               uses: PostHog/posthog-github-action@58dea254b598fb5d469c0699c98af8288a7f7650 # v1.2.0
               with:
                   posthog-token: ${{ secrets.POSTHOG_API_TOKEN }}
@@ -374,7 +390,7 @@ jobs:
             - name: Container image digest
               if: inputs.push
               env:
-                  DIGEST: ${{ steps.docker_build.outputs.digest }}
+                  DIGEST: ${{ steps.docker_build_retry.outputs.digest || steps.docker_build.outputs.digest }}
               run: echo "$DIGEST" > /tmp/digest-${{ matrix.image }}.txt
 
             - name: Upload digest

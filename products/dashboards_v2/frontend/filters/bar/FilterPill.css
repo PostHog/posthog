@@ -1,0 +1,7 @@
+.FilterPill--unset button {
+    border-style: dashed;
+}
+
+.FilterPill__control {
+    display: contents;
+}

@@ -1,5 +1,5 @@
 from posthog.test.base import APIBaseTest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from django.core.cache import cache
 from django.db import connection
@@ -8,6 +8,7 @@ from django.utils import timezone
 
 from parameterized import parameterized
 from rest_framework import status
+from slack_sdk.errors import SlackApiError
 
 from posthog.models import Organization, OrganizationMembership, User
 from posthog.models.github_integration_base import ReauthorizationRequired
@@ -16,9 +17,16 @@ from posthog.models.team.team import Team
 from posthog.models.user_integration import UserIntegration
 
 from products.access_control.backend.models.access_control import AccessControl
-from products.slack_app.backend.models import SlackChannel, SlackChannelSettings, SlackSettings
+from products.slack_app.backend.models import SlackChannel, SlackChannelSettings, SlackSettings, SlackUserProfileCache
 
 SLACK_TEAM_ID = "T12345"
+SLACK_USERS = {
+    "admin": {"is_admin": True},
+    "owner": {"is_owner": True},
+    "member": {},
+    "member_cached_as_admin": {},
+    "deactivated": {"is_admin": True, "deleted": True},
+}
 
 
 class TestSlackAppSettings(APIBaseTest):
@@ -50,20 +58,75 @@ class TestSlackAppSettings(APIBaseTest):
             user=self.user, kind="slack", integration_id=slack_user_id, config={"slack_team_id": SLACK_TEAM_ID}
         )
 
+    def _slack_answers(self, slack_role: str | None) -> MagicMock:
+        # Patches the Slack client the admin check uses. The role names what users.info returns for the linked user.
+        mock_slack = patch("products.slack_app.backend.logic.workspace_setup.SlackIntegration").start()
+        self.addCleanup(patch.stopall)
+        users_info = mock_slack.return_value.client.users_info
+        if slack_role is None:
+            return users_info
+        self._link_slack_user()
+        if slack_role == "lookup_fails":
+            users_info.side_effect = SlackApiError("boom", {"error": "ratelimited"})
+            return users_info
+        if slack_role == "member_cached_as_admin":
+            SlackUserProfileCache.objects.create(
+                integration=self.integration, slack_user_id="U123", is_admin=True, refreshed_at=timezone.now()
+            )
+        users_info.return_value = {"ok": True, "user": SLACK_USERS[slack_role]}
+        return users_info
+
     @parameterized.expand(
         [
-            ("member", OrganizationMembership.Level.MEMBER, False, status.HTTP_403_FORBIDDEN),
-            ("admin", OrganizationMembership.Level.ADMIN, False, status.HTTP_200_OK),
-            ("member_who_installed", OrganizationMembership.Level.MEMBER, True, status.HTTP_200_OK),
+            ("member", OrganizationMembership.Level.MEMBER, False, None, status.HTTP_403_FORBIDDEN),
+            ("admin", OrganizationMembership.Level.ADMIN, False, None, status.HTTP_200_OK),
+            ("member_who_installed", OrganizationMembership.Level.MEMBER, True, None, status.HTTP_200_OK),
+            ("member_linked_to_a_slack_admin", OrganizationMembership.Level.MEMBER, False, "admin", status.HTTP_200_OK),
+            ("member_linked_to_a_slack_owner", OrganizationMembership.Level.MEMBER, False, "owner", status.HTTP_200_OK),
+            (
+                "member_linked_to_a_slack_member",
+                OrganizationMembership.Level.MEMBER,
+                False,
+                "member",
+                status.HTTP_403_FORBIDDEN,
+            ),
+            (
+                "member_demoted_since_the_cache",
+                OrganizationMembership.Level.MEMBER,
+                False,
+                "member_cached_as_admin",
+                status.HTTP_403_FORBIDDEN,
+            ),
+            (
+                "member_linked_to_a_deactivated_admin",
+                OrganizationMembership.Level.MEMBER,
+                False,
+                "deactivated",
+                status.HTTP_403_FORBIDDEN,
+            ),
+            (
+                "member_whose_slack_lookup_fails",
+                OrganizationMembership.Level.MEMBER,
+                False,
+                "lookup_fails",
+                status.HTTP_403_FORBIDDEN,
+            ),
+            ("admin_with_slack_down", OrganizationMembership.Level.ADMIN, False, "lookup_fails", status.HTTP_200_OK),
         ]
     )
     def test_only_admins_and_the_installer_change_workspace_settings(
-        self, _name: str, level: OrganizationMembership.Level, installed: bool, expected: int
+        self,
+        _name: str,
+        level: OrganizationMembership.Level,
+        installed: bool,
+        slack_role: str | None,
+        expected: int,
     ) -> None:
         self._set_level(level)
         if installed:
             self.integration.created_by = self.user
             self.integration.save()
+        users_info = self._slack_answers(slack_role)
 
         response = self.client.patch(
             self._url("workspace/"),
@@ -71,6 +134,8 @@ class TestSlackAppSettings(APIBaseTest):
             format="json",
         )
 
+        if level == OrganizationMembership.Level.ADMIN:
+            users_info.assert_not_called()
         assert response.status_code == expected
         row = SlackSettings.objects.filter(slack_workspace_id=SLACK_TEAM_ID, slack_user_id__isnull=True).first()
         if expected == status.HTTP_200_OK:
@@ -81,12 +146,22 @@ class TestSlackAppSettings(APIBaseTest):
         else:
             assert row is None
 
-    @parameterized.expand([("admin_in_both", True), ("member_in_the_other", False), ("outside_the_other", None)])
+    @parameterized.expand(
+        [
+            ("admin_in_both", True, False),
+            ("member_in_the_other", False, False),
+            ("outside_the_other", None, False),
+            ("slack_admin_member_in_the_other", False, True),
+            ("slack_admin_outside_the_other", None, True),
+        ]
+    )
     def test_workspace_settings_need_access_in_every_organization_on_the_workspace(
-        self, _name: str, admin_in_other: bool | None
+        self, _name: str, admin_in_other: bool | None, slack_admin: bool
     ) -> None:
         # One row holds the workspace settings, so an admin of one organization must not undo another's choice.
+        # A Slack admin counts only in the organizations where they can open a project.
         self._set_level(OrganizationMembership.Level.ADMIN)
+        self._slack_answers("admin" if slack_admin else None)
         other_organization = Organization.objects.create(name="Other org")
         self._slack_install(Team.objects.create(organization=other_organization))
         if admin_in_other is not None:
@@ -98,7 +173,7 @@ class TestSlackAppSettings(APIBaseTest):
 
         response = self.client.patch(self._url("workspace/"), {"external_channels_enabled": True}, format="json")
 
-        allowed = admin_in_other is True
+        allowed = admin_in_other is True or (slack_admin and admin_in_other is not None)
         assert response.status_code == (status.HTTP_200_OK if allowed else status.HTTP_403_FORBIDDEN)
         assert self.client.get(self._url()).json()["can_edit_workspace"] is allowed
         assert SlackSettings.objects.filter(slack_workspace_id=SLACK_TEAM_ID, slack_user_id__isnull=True).exists() is (
@@ -311,23 +386,35 @@ class TestSlackAppSettings(APIBaseTest):
             default_repository="other/secret",
             updated_by=other_editor,
         )
+        approver = User.objects.create(email="approver@other.example.com", first_name="Robin")
+        SlackChannel.objects.create(
+            slack_workspace_id=SLACK_TEAM_ID, slack_channel_id="C111", approved_at=timezone.now(), approved_by=approver
+        )
 
         response = self.client.put(
             self._url("channels/C111/"),
             {
                 "default_integration_id": self.integration.id,
                 "default_repository": "example/web-app",
-                "untagged_question_mode": "ask",
+                "untagged_question_mode": "auto",
             },
             format="json",
         )
 
         assert response.status_code == status.HTTP_200_OK
         assert response.json()["updated_by_name"] == "Jamie"
+        assert response.json()["approved_by_name"] == "Robin"
         channels = self.client.get(self._url("channels/")).json()["channels"]
-        assert [(c["default_repository"], c["default_integration_id"]) for c in channels] == [
-            ("example/web-app", self.integration.id)
-        ]
+        assert [
+            (
+                c["default_repository"],
+                c["default_integration_id"],
+                c["untagged_question_mode"],
+                c["approved_by_name"],
+                c["approved_at"] is not None,
+            )
+            for c in channels
+        ] == [("example/web-app", self.integration.id, "auto", "Robin", True)]
         assert SlackChannelSettings.objects.get(organization=other_organization).default_repository == "other/secret"
 
         cleared = self.client.put(
@@ -337,6 +424,7 @@ class TestSlackAppSettings(APIBaseTest):
         )
 
         assert cleared.status_code == status.HTTP_200_OK
+        assert cleared.json()["approved_by_name"] == "Robin"
         assert not SlackChannelSettings.objects.filter(organization=self.organization).exists()
 
     @parameterized.expand([("connected", True), ("not_connected", False)])
@@ -384,7 +472,10 @@ class TestSlackAppSettings(APIBaseTest):
         assert "Reconnect GitHub" in response.json()["detail"]
 
     @parameterized.expand(
-        [("project_scope_only", ["integration:read"], 403), ("with_user_scope", ["integration:read", "user:read"], 200)]
+        [
+            ("project_scope_only", ["integration:read"], status.HTTP_403_FORBIDDEN),
+            ("with_user_scope", ["integration:read", "user:read"], 200),
+        ]
     )
     def test_repository_options_need_the_user_scope(self, _name: str, scopes: list[str], expected: int) -> None:
         cache.clear()
@@ -401,7 +492,6 @@ class TestSlackAppSettings(APIBaseTest):
             ("project_of_another_organization", "other_organization", None, "C111", None),
             ("repository_not_owner_slash_name", None, "web-app", "C111", None),
             ("not_a_channel_id", None, None, "general", None),
-            ("channel_cannot_answer_automatically", None, None, "C111", "auto"),
         ]
     )
     def test_channel_settings_refuse_bad_values(

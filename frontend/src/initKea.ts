@@ -57,6 +57,9 @@ const ERROR_FILTER_ALLOW_LIST = [
     'loadOfflineHistoryPrimaryPage',
     'loadOfflineHistoryComparisonPage',
     'loadPreflight', // Gracefully handled if it fails
+    'loadWarehouseOverviewHealthIssues', // The warehouse overview renders its own retry state
+    'loadWarehouseOverviewRecentRuns', // The warehouse overview renders its own retry state
+    'loadWarehouseOverviewJobStats', // The warehouse overview renders its own retry state
     'loadUser', // App won't load (unless loading from shared dashboards)
     'loadFunnels', // Special error handling on insights
     'authenticate', // Special error handling on login
@@ -139,6 +142,20 @@ const ERROR_FILTER_ALLOW_LIST_BY_LOGIC_PATH: Record<string, string> = {
     fetchMatchingCounts: 'products.tracing.frontend.tracingDataLogic', // The matching-count label is hidden when the count fails
     loadPreview: 'products.metrics.frontend.components.metricVariableEditorLogic', // The variable editor shows the error under the preview
     loadSiteSnapshot: 'products.surveys.draftReview.surveySiteSnapshotLogic', // The preview falls back to its generic frame
+    // The warehouse console pages render each failure inline with a retry, and the running list and workload poll every 10 to 15 seconds
+    loadRunning: 'products.data_warehouse.frontend.scenes.WarehouseQueriesScene.warehouseQueriesLogic',
+    loadHistory: 'products.data_warehouse.frontend.scenes.WarehouseQueriesScene.warehouseQueriesLogic',
+    loadMoreHistory: 'products.data_warehouse.frontend.scenes.WarehouseQueriesScene.warehouseQueriesLogic',
+    loadOverviewUsage: 'products.data_warehouse.frontend.scenes.WarehouseOverviewScene.warehouseConsoleOverviewLogic',
+    loadWorkload: 'products.data_warehouse.frontend.scenes.WarehouseOverviewScene.warehouseConsoleOverviewLogic',
+    loadUsage: 'products.data_warehouse.frontend.scenes.WarehouseUsageScene.warehouseUsageLogic',
+    loadSettings: 'products.data_warehouse.frontend.scenes.WarehouseUsageScene.warehouseUsageLogic',
+    loadStorage: 'products.data_warehouse.frontend.scenes.WarehouseStorageScene.warehouseStorageLogic',
+    loadLogins: 'products.data_warehouse.frontend.scenes.WarehouseAccessScene.warehouseLoginsLogic',
+    // The console Performance tab and the warehouse data pages show each failure inline with a retry, and both poll
+    loadMonitoringSeries: 'scenes.data-warehouse.scene.managedWarehouseTrinoMonitoringLogic',
+    loadMonitoringSnapshot: 'scenes.data-warehouse.scene.managedWarehouseTrinoMonitoringLogic',
+    loadManagedWarehouseDataStatus: 'scenes.data-warehouse.scene.managedWarehouseDataStatusLogic',
     // The prompts view shows its own error
     loadAeoPrompts: 'products.webAnalytics.contentAutopilot.contentAutopilotPromptsLogic',
     // The AI visibility filter bar shows a retry in place of the topic filter
@@ -166,11 +183,12 @@ const ERROR_FILTER_ALLOW_LIST_BY_LOGIC_PATH: Record<string, string> = {
     // The trace view's Summary mode shows the error
     loadSummary: 'products.ai_observability.frontend.redesign.trace.traceSummaryLogic',
     requestSummary: 'products.ai_observability.frontend.redesign.trace.traceSummaryLogic',
-    loadDistributedTraceId: 'products.ai_observability.frontend.redesign.trace.traceDistributedTraceLogic', // The trace header shows no link when the read fails
+    loadDistributedTraces: 'products.ai_observability.frontend.redesign.trace.traceDistributedTraceLogic', // The trace view shows no distributed trace links when the read fails
     loadTracePullRequest: 'products.ai_observability.frontend.redesign.trace.traceGitPullRequestLogic', // The trace view's git chip stays plain when the read fails
     loadTracesPage: 'products.ai_observability.frontend.redesign.traces.tracesListLogic', // The traces list shows the error, or toasts its own when rows stay on screen
     loadMetrics: 'products.ai_observability.frontend.redesign.home.homeLogic', // Home shows the error, or the range banner
     loadDashboardId: 'products.ai_observability.frontend.redesign.home.homeLogic', // Home hides the dashboard link
+    loadExpensivePeoplePage: 'products.ai_observability.frontend.redesign.home.homeLogic', // Home's most expensive users section shows the error with a retry
     loadSessionsPage: 'products.ai_observability.frontend.redesign.sessions.sessionsListLogic', // The sessions list shows the error, or toasts its own when rows stay on screen
     loadErrorsPage: 'products.ai_observability.frontend.redesign.errors.errorsListLogic', // The errors list shows the error or the range banner, or toasts its own when rows stay on screen
     loadErrorNewCount: 'products.ai_observability.frontend.redesign.errors.errorNewCountLogic', // The New chip shows a failure mark
@@ -180,6 +198,11 @@ const ERROR_FILTER_ALLOW_LIST_BY_LOGIC_PATH: Record<string, string> = {
     loadToolDetail: 'products.ai_observability.frontend.redesign.tools.toolDrawerLogic', // The tool drawer shows the failure with a retry
     loadToolRecentFailures: 'products.ai_observability.frontend.redesign.tools.toolDrawerLogic', // The tool drawer shows the failure with a retry
     loadToolRecentCalls: 'products.ai_observability.frontend.redesign.tools.toolDrawerLogic', // The tool drawer shows the failure with a retry
+    loadPeoplePage: 'products.ai_observability.frontend.redesign.people.peopleListLogic', // The people list shows the error, or toasts its own when rows stay on screen
+    loadPeopleNewCount: 'products.ai_observability.frontend.redesign.people.peopleNewCountLogic', // The New chip shows a failure mark
+    loadPersonDetail: 'products.ai_observability.frontend.redesign.people.personDrawerLogic', // The person drawer shows the failure with a retry
+    loadPersonRecentTraces: 'products.ai_observability.frontend.redesign.people.personDrawerLogic', // The person drawer shows the failure with a retry
+    loadPersonRecentSessions: 'products.ai_observability.frontend.redesign.people.personDrawerLogic', // The person drawer shows the failure with a retry
     loadConversationPage: 'products.ai_observability.frontend.redesign.sessions.sessionConversationLogic', // The conversation shows the error in place, with a retry
     loadTraceStepItem: 'scenes.ai-observability.saveToDatasetButtonLogic', // The add to dataset dropdown shows the error with a retry
     // Setup mode polls these every few seconds and shows its own retry text, so a toast per poll would stack up

@@ -59,6 +59,7 @@ from posthog.exceptions import (
 from posthog.models.activity_logging.activity_log import Change, Detail, Trigger, log_activity
 from posthog.models.activity_logging.model_activity import is_impersonated_session
 from posthog.models.activity_logging.utils import get_changed_fields_local
+from posthog.models.integration.github import GITHUB_LOGIN_RE
 from posthog.models.person.util import get_person_ids_and_uuids_by_uuids
 from posthog.models.property.parse import parse_property_group_data
 from posthog.models.team.extensions import get_or_create_team_extension
@@ -69,6 +70,7 @@ from products.approvals.backend.actions.experiments import LaunchExperimentActio
 from products.approvals.backend.ownership import scope_by_owner_enabled
 from products.approvals.backend.policies import PolicyEngine
 from products.cohorts.backend.models.cohort import Cohort
+from products.experiments.backend.cohort_references import cohort_ids
 from products.experiments.backend.facade.contracts import (
     ExperimentHealthFinding,
     ExperimentVelocityStats,
@@ -2058,6 +2060,7 @@ class ExperimentService:
         if not experiment.is_draft:
             raise ValidationError("Experiment has already been launched.")
         self.assert_user_may_run_warehouse_native_sources(experiment)
+        self.reject_deleted_cohorts(experiment, action="launching")
 
         # Validate feature flag configuration
         feature_flag = experiment.feature_flag
@@ -2210,7 +2213,7 @@ class ExperimentService:
         )
         if feature_flag is None or feature_flag.deleted or feature_flag.archived:
             return
-        if feature_flag.experiment_set.deleted_is_false().filter(archived=False).exclude(id=experiment.id).exists():
+        if feature_flag.experiment_set.not_deleted().filter(archived=False).exclude(id=experiment.id).exists():
             return
 
         can_edit = user_can_edit_flag(feature_flag, team=self.team, user=self.user)
@@ -2275,6 +2278,7 @@ class ExperimentService:
         """
         if not experiment.archived:
             raise ValidationError("Experiment is not archived.")
+        self.reject_deleted_cohorts(experiment, action="unarchiving")
 
         experiment.archived = False
         self._bump_version_and_save(experiment, update_fields=["archived"])
@@ -2284,6 +2288,49 @@ class ExperimentService:
         self._report_lifecycle_event(experiment, "experiment unarchived", request=request)
 
         return experiment
+
+    def reject_deleted_cohorts(
+        self,
+        experiment: Experiment,
+        *,
+        action: str,
+        update_data: dict | None = None,
+        saved_metric_ids: Iterable[int] | None = None,
+    ) -> None:
+        """Refuse to launch, unarchive or restore an experiment that filters on a deleted or missing cohort.
+
+        HogQL rejects such a cohort, so the exposure query and every metric of the experiment would fail. The cohort
+        delete guard skips archived and deleted experiments, so their cohorts can be deleted in the meantime.
+        ``update_data`` and ``saved_metric_ids`` give the values a PATCH is about to write.
+        """
+        update_data = update_data or {}
+        saved_metrics = (
+            ExperimentSavedMetric.objects.filter(id__in=saved_metric_ids, team_id=self.team.id)
+            if saved_metric_ids is not None
+            else experiment.saved_metrics.all()
+        )
+        ids = cohort_ids(
+            [
+                *(
+                    update_data.get(field, getattr(experiment, field))
+                    for field in ("exposure_criteria", "metrics", "metrics_secondary")
+                ),
+                *saved_metrics.values_list("query", flat=True),
+            ]
+        )
+        if not ids:
+            return
+        live_ids = set(
+            Cohort.objects.filter(team__project_id=self.team.project_id, pk__in=ids, deleted=False).values_list(
+                "pk", flat=True
+            )
+        )
+        # The error names IDs only, because the caller may not be allowed to read these cohorts.
+        if gone := sorted(ids - live_ids):
+            raise ValidationError(
+                f"This experiment filters on deleted or missing cohorts: ID {', '.join(map(str, gone))}. Restore "
+                f"them, or remove them from the exposure criteria and metrics, before {action} the experiment."
+            )
 
     def _unarchive_linked_feature_flag(
         self, experiment: Experiment, *, can_write_feature_flag: bool = True, request: Any | None = None
@@ -2906,6 +2953,16 @@ class ExperimentService:
 
         return experiment
 
+    def _cleanup_pr_assignee_login(self) -> str | None:
+        if not isinstance(self.user, User):
+            return None
+        # The team fallback can hold another member's login: linking an existing installation
+        # copies the installer's login onto the new integration.
+        login = self.user.get_github_login(include_team_fallback=False)
+        if not login or not GITHUB_LOGIN_RE.fullmatch(login):
+            return None
+        return login
+
     def _maybe_open_cleanup_pr(
         self,
         experiment: Experiment,
@@ -2961,7 +3018,7 @@ class ExperimentService:
                 experiment.save(update_fields=["repository"])
 
             plan = cleanup_plan(conclusion, experiment.feature_flag.variants or [])
-            title, description = build_cleanup_prompt(experiment, flag_key, plan)
+            prompt = build_cleanup_prompt(experiment, flag_key, plan, self._cleanup_pr_assignee_login())
             team = experiment.team
             user_id = self.user.id
             experiment_id = experiment.id
@@ -2970,8 +3027,8 @@ class ExperimentService:
                 try:
                     created = tasks_facade.create_and_run_task(
                         team=team,
-                        title=title,
-                        description=description,
+                        title=prompt.title,
+                        description=prompt.description,
                         profile=CLEANUP,
                         user_id=user_id,
                         repository=repository,
@@ -3859,6 +3916,16 @@ class ExperimentService:
         update_variants = self._flag_config_variants(feature_flag_config)
         stats_config_updated = "stats_config" in update_data
         launching = experiment.is_draft and update_data.get("start_date") is not None
+        returning = (experiment.archived or experiment.deleted) and not (
+            update_data.get("archived", experiment.archived) or update_data.get("deleted", experiment.deleted)
+        )
+        if launching or returning:
+            self.reject_deleted_cohorts(
+                experiment,
+                action="launching" if launching else "unarchiving" if experiment.archived else "restoring",
+                update_data=update_data,
+                saved_metric_ids=list(_links_by_id(saved_metrics_data)) if update_saved_metrics else None,
+            )
         durable_baseline_pin: dict | None = None
         if stats_config_updated or update_variants is not None or launching:
             variant_keys = self._resolved_variant_keys(experiment, feature_flag_config)
@@ -4260,9 +4327,7 @@ class ExperimentService:
         feature_flag_config: dict | None = None,
     ) -> None:
         """Validate update payload before any database mutations occur."""
-        # `deleted` is nullable, so a restore is any write that leaves it not true. The flag API
-        # rejects a null before this point, but this service has callers of its own.
-        restoring = experiment.deleted and "deleted" in update_data and not update_data["deleted"]
+        restoring = experiment.deleted and update_data.get("deleted") is False
         if restoring:
             assert_experiment_restorable(experiment)
             # Every flag write in this method runs before the restore reaches the database, so
@@ -4495,7 +4560,7 @@ class ExperimentService:
             base_name = f"{source_experiment.name} (Copy)"
             clone_name = base_name
             counter = 1
-            while Experiment.objects.for_team(target.id).deleted_is_false().filter(name=clone_name).exists():
+            while Experiment.objects.for_team(target.id).not_deleted().filter(name=clone_name).exists():
                 clone_name = f"{base_name} {counter}"
                 counter += 1
 
@@ -5111,7 +5176,7 @@ class ExperimentService:
         previous_30d_start = today - timedelta(days=60)
         previous_30d_end = last_30d_start
 
-        base_queryset = Experiment.objects.on_exact_team(self.team.id).deleted_is_false().filter(archived=False)
+        base_queryset = Experiment.objects.on_exact_team(self.team.id).not_deleted().filter(archived=False)
 
         launched_last_30d = base_queryset.filter(
             start_date__gte=last_30d_start, start_date__lt=today + timedelta(days=1)
