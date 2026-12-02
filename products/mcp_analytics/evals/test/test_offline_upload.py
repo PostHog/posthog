@@ -84,7 +84,7 @@ def _fake_api(server: OfflineServer) -> Any:
 
 def _upload(run: AgentRunReport, report: GradedReport) -> OfflineServer:
     server = OfflineServer()
-    with patch.dict("os.environ", {KEY_ENV: "test-only-token"}), _fake_api(server):
+    with patch.dict("os.environ", {KEY_ENV: "test-only-token"}, clear=True), _fake_api(server):
         upload_graded_run(run, report)
     return server
 
@@ -215,7 +215,7 @@ class TestUploadGradedRun(SimpleTestCase):
         run = dataclasses.replace(_run(_trial()), **changed)
         report = _graded(run, Verdict(grader="judge", passed=True, score=1.0, rationale="ok"))
 
-        with patch.dict("os.environ", {KEY_ENV: "test-only-token"}), _fake_api(OfflineServer()):
+        with patch.dict("os.environ", {KEY_ENV: "test-only-token"}, clear=True), _fake_api(OfflineServer()):
             with self.assertRaises(UploadFailed):
                 upload_graded_run(run, report)
 
@@ -240,7 +240,7 @@ class TestUploadGradedRun(SimpleTestCase):
 
         transport = httpx.MockTransport(respond)
         with (
-            patch.dict("os.environ", {KEY_ENV: "test-only-token"}),
+            patch.dict("os.environ", {KEY_ENV: "test-only-token"}, clear=True),
             patch("httpx.AsyncClient", new=partial(httpx.AsyncClient, transport=transport)),
             self.assertRaises(UploadFailed),
         ):
