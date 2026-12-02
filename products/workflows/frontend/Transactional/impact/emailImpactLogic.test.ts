@@ -36,6 +36,8 @@ const IMPACT: TransactionalEmailImpactApi = {
 }
 const WITHOUT_EVENT: TransactionalEmailImpactApi = { ...IMPACT, after_click: null, without_click: null }
 
+const TAG_DATE_NOTE = `carry the tag only from ${dayjs.utc('2026-12-01T20:00:00Z').local().format('MMMM D, YYYY')}`
+
 describe('emailImpactLogic', () => {
     let logic: ReturnType<typeof emailImpactLogic.build>
     let requestedFrom: string[]
@@ -379,12 +381,12 @@ describe('emailImpactLogic', () => {
                         ? "From sends with link tracking on. Links with a query in sensitive sends aren't measured."
                         : 'From sends with link tracking on'
                 )
-                expect(!!session()?.noteDetail?.includes('carry the tag from December 1, 2026')).toBe(sensitiveNote)
+                expect(!!session()?.noteDetail?.includes(TAG_DATE_NOTE)).toBe(sensitiveNote)
 
                 logic.actions.setDays(7)
                 await jest.advanceTimersByTimeAsync(500)
 
-                expect(session()?.noteDetail?.includes('carry the tag from')).not.toBe(true)
+                expect(session()?.noteDetail?.includes('carry the tag only from')).not.toBe(true)
             } finally {
                 jest.useRealTimers()
             }
@@ -406,13 +408,13 @@ describe('emailImpactLogic', () => {
             const detail = (): string | undefined =>
                 logic.values.steps?.find(({ key }) => key === 'session')?.noteDetail
 
-            expect(detail()).toContain('carry the tag from December 1, 2026')
+            expect(detail()).toContain(TAG_DATE_NOTE)
 
             jest.setSystemTime(new Date('2026-12-02T23:00:00Z'))
             logic.actions.setEvent('plan upgraded')
             await jest.advanceTimersByTimeAsync(500)
 
-            expect(detail()).not.toContain('carry the tag from')
+            expect(detail()).not.toContain('carry the tag only from')
         } finally {
             jest.useRealTimers()
         }
@@ -439,7 +441,7 @@ describe('emailImpactLogic', () => {
             const session = logic.values.steps?.find(({ key }) => key === 'session')
 
             expect(session?.value).toBe(5)
-            expect(session?.noteDetail).toContain('carry the tag from December 1, 2026')
+            expect(session?.noteDetail).toContain(TAG_DATE_NOTE)
         } finally {
             jest.useRealTimers()
         }

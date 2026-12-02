@@ -319,7 +319,7 @@ export function MessageTemplate(props: MessageTemplateSceneLogicProps): JSX.Elem
                                                 what each email contained, turns link click tracking off by default, and
                                                 records only the site address when click tracking is on. With the
                                                 project's link tracking also on, links to your sending domain without a
-                                                query still get the run tag, so Impact can count their sessions.
+                                                query can still get the run tag, so Impact can count their sessions.
                                             </p>
                                         </div>
                                     </div>

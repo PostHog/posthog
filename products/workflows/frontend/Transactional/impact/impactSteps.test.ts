@@ -190,7 +190,7 @@ describe('impactSteps', () => {
             'every-send',
             'December 1, 2026',
             "From sends with link tracking on. Links with a query in sensitive sends aren't measured.",
-            /Sensitive sends carry the tag from December 1, 2026, so clicks on earlier sends aren't counted\.$/,
+            /Sensitive sends can carry the tag only from December 1, 2026, so clicks on earlier sends aren't counted\.$/,
         ],
     ] as const)(
         'counts the sessions of %s and says which links it leaves out',
@@ -203,7 +203,11 @@ describe('impactSteps', () => {
     )
 
     it.each([
-        ['starts just before sensitive sends got the tag', '2026-12-01T19:59:59Z', 'December 1, 2026'],
+        [
+            'starts just before sensitive sends got the tag',
+            '2026-12-01T19:59:59Z',
+            dayjs.utc('2026-12-01T20:00:00Z').local().format('MMMM D, YYYY'),
+        ],
         ['starts when sensitive sends got the tag', '2026-12-01T20:00:00Z', null],
         ['starts after sensitive sends got the tag', '2026-12-08T12:00:00Z', null],
     ])('names the tag date only when the period %s', (_, periodStart, date) => {
