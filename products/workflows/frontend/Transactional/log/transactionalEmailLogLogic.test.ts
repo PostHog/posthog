@@ -187,6 +187,7 @@ describe('transactionalEmailLogLogic', () => {
     it.each([
         ['without a status', 'reason=soft', {}],
         ['under a status it does not belong to', 'status=failed&reason=soft', { status: 'failed' }],
+        ['under a status that is not a delivery status', 'status=constructor&reason=soft', { status: 'constructor' }],
     ])('ignores the reason of a shared link %s, whose page shows no Reason filter', async (_name, query, sent) => {
         router.actions.push(`/transactional/log?${query}`)
         await expectLogic(logic).toFinishAllListeners()
