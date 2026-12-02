@@ -7,7 +7,7 @@ from collections.abc import Callable, Mapping, Sequence
 from copy import deepcopy
 from datetime import datetime, timedelta
 from time import monotonic
-from typing import Any, NamedTuple, Optional, TypeVar, cast
+from typing import Any, Final, NamedTuple, Optional, TypeVar, cast
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from django.conf import settings
@@ -208,7 +208,6 @@ from products.workflows.backend.facade.broadcast_conversion import (
 )
 from products.workflows.backend.facade.content import DRAFT_CONTENT_FIELDS, deep_merge, snapshot_content
 from products.workflows.backend.facade.contracts import (
-    EMAIL_FROM_CODE_FLAG,
     EmailDesignRenderFailed,
     EmailDesignRenderingNotConfigured,
     StaffPausedError,
@@ -245,6 +244,7 @@ from products.workflows.backend.facade.email_design import (
 from products.workflows.backend.facade.email_health import (
     email_domain_sharers,
     email_infrastructure_health_enabled,
+    email_step_sender_ids,
     fetch_aws_tenant_reputation,
     fetch_email_infrastructure_health,
     fetch_email_totals_by_source,
@@ -253,6 +253,7 @@ from products.workflows.backend.facade.email_health import (
     get_email_sending_state,
     pause_requires_staff,
     team_email_sending_allowance,
+    unusable_email_steps,
     verified_email_domains,
 )
 from products.workflows.backend.facade.enums import (
@@ -263,7 +264,9 @@ from products.workflows.backend.facade.enums import (
     HogFlowScheduleStatus,
     HogFlowState,
     HogFlowWarningCode,
+    MessageChannel,
     RealtimeAudienceCohortState,
+    WorkflowKind,
     WorkflowProposalStatus,
 )
 from products.workflows.backend.facade.message_assets import fetch_message_asset_html, fetch_message_assets
@@ -303,7 +306,6 @@ from products.workflows.backend.facade.sandbox_email import (
     has_verified_own_sender,
     is_sensitive,
     own_only_settings,
-    own_sender_verification,
     provision_sandbox_sender,
     provision_sandbox_sender_if_available,
     require_sandbox_runtime,
@@ -361,6 +363,12 @@ from products.workflows.backend.facade.validation import (
     realtime_audience_cohort,
     realtime_cohort_cant_finish_error,
 )
+from products.workflows.backend.facade.workflow_classification import (
+    STEP_TYPE_TEMPLATE_IDS,
+    channels_of,
+    kind_of,
+    lifecycle_event_properties,
+)
 from products.workflows.backend.facade.workflows import (
     ADD_TO_STATIC_COHORT_TEMPLATE_ID,
     ALL_MARKETING_CATEGORY_ID,
@@ -412,6 +420,7 @@ from products.workflows.backend.presentation.views.hog_flow_fields import (
     HOG_FLOW_VARIABLES_MAX_BYTES,
     HogFlowActionTypeField,
     HogFlowConditionFiltersSerializer,
+    HogFlowFiltersSerializer,
     HogFlowMaskingSerializer,
     HogFlowVariableSerializer,
 )
@@ -458,17 +467,6 @@ def cohort_conditions_rolled_out(user: Any, organization_id: str) -> bool:
 LISTED_ORIGIN_PRODUCTS: list[str] = [
     origin for origin in HogFlowOriginProduct.values if origin != HogFlowOriginProduct.TRANSACTIONAL_EMAIL_KEYS
 ]
-
-
-def _code_sends_rolled_out(team: Any) -> bool:
-    organization_id = str(team.organization_id)
-    return feature_enabled_or_false(
-        EMAIL_FROM_CODE_FLAG,
-        str(team.uuid),
-        groups={"organization": organization_id},
-        group_properties={"organization": {"id": organization_id}},
-        send_feature_flag_events=False,
-    )
 
 
 def _authored_condition(condition: Optional[dict]) -> Optional[dict]:
@@ -714,17 +712,9 @@ def _first_error_string(detail: Any) -> Optional[str]:
     return None
 
 
-# The literal template_id each fixed-template node type requires. A saved library template
-# (from workflows-list-email-templates) is referenced via config.template_uuid, never here -
-# putting its UUID in template_id is the dominant authoring mistake on these nodes.
 # A trigger config's `type` doubles as its filter source, so the two vocabularies are the same set.
 DATA_WAREHOUSE_TRIGGER_TYPES = DATA_WAREHOUSE_SOURCES
 
-_FIXED_TEMPLATE_IDS = {
-    "function_email": "template-email",
-    "function_sms": "template-twilio",
-    "function_push": "template-native-push",
-}
 
 # The "Create AI task" step. Its inputs name things (connectors, a model, a repository) that
 # only make sense checked against live state, so it gets extra save-time checks beyond the
@@ -872,6 +862,17 @@ def _looks_like_uuid(value: str) -> bool:
         return True
     except (ValueError, AttributeError, TypeError):
         return False
+
+
+CLASSIFIED_WORKFLOW_EVENTS: Final = frozenset({"hog_flow_created", "hog_flow_activated", "hog_flow_draft_published"})
+
+
+def _classification_properties(
+    event: str, instance: "Workflow | WorkflowRef | WorkflowEditState | _DeletedWorkflow"
+) -> Mapping[str, object]:
+    if event not in CLASSIFIED_WORKFLOW_EVENTS or not isinstance(instance, Workflow):
+        return {}
+    return lifecycle_event_properties(instance.origin_product, instance.actions, instance.trigger)
 
 
 def _entry_attempt_id(result: WorkflowWriteResult) -> Optional[str]:
@@ -1035,7 +1036,7 @@ def _describe_unknown_template(action: dict, template_id: str) -> str:
                 f"to a '{trigger_type}' trigger, so don't copy another type's."
             )
 
-    fixed_id = _FIXED_TEMPLATE_IDS.get(action.get("type", ""))
+    fixed_id = STEP_TYPE_TEMPLATE_IDS.get(action.get("type", ""))
     if fixed_id and _looks_like_uuid(template_id):
         return (
             f"Template not found. template_id must be the literal '{fixed_id}' for this step type. "
@@ -1248,7 +1249,7 @@ def _with_saved_template_content(action: dict, team: Team, context: dict) -> Opt
     config = step["config"]
     try:
         _apply_fixed_template_id(
-            config, config.get("template_id") or "", _FIXED_TEMPLATE_IDS["function_email"], strict=False
+            config, config.get("template_id") or "", STEP_TYPE_TEMPLATE_IDS["function_email"], strict=False
         )
     except serializers.ValidationError:
         return None
@@ -1789,7 +1790,7 @@ _HOG_FLOW_WAIT_UNTIL_EVENT_SCHEMA = {
     "type": "object",
     "properties": {
         "filters": {
-            "anyOf": [{"$ref": "#/components/schemas/HogFunctionFilters"}, {"type": "null"}],
+            "anyOf": [{"$ref": "#/components/schemas/HogFlowFilters"}, {"type": "null"}],
             "description": (
                 "Event/action filters; the workflow wakes when a matching event fires. Must target "
                 "at least one event or action (entries targeting neither are dropped)."
@@ -1826,7 +1827,7 @@ HOG_FLOW_ACTION_CONFIG_SCHEMA = {
                     ),
                     "properties": {
                         "filters": {
-                            "anyOf": [{"$ref": "#/components/schemas/HogFunctionFilters"}, {"type": "null"}],
+                            "anyOf": [{"$ref": "#/components/schemas/HogFlowFilters"}, {"type": "null"}],
                             "description": "Property conditions, e.g. {properties: [{key, value, operator, type}]}.",
                         },
                         "name": {"type": "string", "description": "Optional display name."},
@@ -1871,7 +1872,7 @@ class HogFlowActionSerializer(serializers.Serializer):
     )
     created_at = serializers.IntegerField(required=False, help_text="Created at (epoch ms). Frontend-managed.")
     updated_at = serializers.IntegerField(required=False, help_text="Updated at (epoch ms). Frontend-managed.")
-    filters = HogFunctionFiltersSerializer(
+    filters = HogFlowFiltersSerializer(
         required=False, default=None, allow_null=True, help_text="Property filters gating this action."
     )
     type = HogFlowActionTypeField(
@@ -2572,7 +2573,7 @@ class HogFlowActionSerializer(serializers.Serializer):
         if "function" in data.get("type", "") or trigger_is_function:
             config = data.setdefault("config", {})
             template_id = config.get("template_id", "")
-            fixed_template_id = _FIXED_TEMPLATE_IDS.get(data.get("type", ""))
+            fixed_template_id = STEP_TYPE_TEMPLATE_IDS.get(data.get("type", ""))
             if fixed_template_id:
                 template_id = _apply_fixed_template_id(config, template_id, fixed_template_id, strict=strict)
             _refuse_a_non_boolean_run_link_tag([data])
@@ -2612,7 +2613,7 @@ class HogFlowActionSerializer(serializers.Serializer):
             else:
                 input_schema = template.inputs_schema
                 inputs = data.get("config", {}).get("inputs", {})
-                if template_id == _FIXED_TEMPLATE_IDS["function_push"]:
+                if template_id == STEP_TYPE_TEMPLATE_IDS["function_push"]:
                     _fill_default_push_title(inputs, input_schema)
 
                 function_inputs_context = {
@@ -2662,7 +2663,7 @@ class HogFlowActionSerializer(serializers.Serializer):
                     self._validate_run_scout_action()
                 if strict and template_id == _CLASSIFY_TEMPLATE_ID:
                     self._validate_classify_action(data["config"]["inputs"])
-                if strict and template_id == _FIXED_TEMPLATE_IDS["function_push"]:
+                if strict and template_id == STEP_TYPE_TEMPLATE_IDS["function_push"]:
                     _validate_push_action(data["config"]["inputs"])
                 if template_id == _REPLAY_VISION_TEMPLATE_ID:
                     self._validate_replay_vision_action(data["config"].get("inputs") or {}, strict=strict)
@@ -2920,7 +2921,7 @@ class HogFlowActionSerializer(serializers.Serializer):
                 raise serializers.ValidationError({"config": f"delay_until.expression could not be read as SQL: {e}"})
 
 
-@extend_schema_field(HogFunctionFiltersSerializer)
+@extend_schema_field(HogFlowFiltersSerializer)
 class HogFlowConversionEventFiltersField(serializers.JSONField):
     # Schema-typed as HogFunctionFilters for codegen, but runtime-lenient: drafts may hold invalid
     # filters, and HogFlowSerializer.validate compiles/validates these with draft leniency.
@@ -3758,6 +3759,15 @@ class HogFlowMinimalSerializer(UserAccessControlSerializerMixin, serializers.Ser
     version = serializers.IntegerField(read_only=True)
     status = serializers.ChoiceField(choices=HogFlowState.choices, read_only=True)
     origin_product = serializers.ChoiceField(choices=HogFlowOriginProduct.choices, read_only=True, allow_null=True)
+    kind = serializers.SerializerMethodField(
+        help_text=(
+            "What the workflow is: the surface that owns it (loop, broadcast, transactional email or push), "
+            "else messaging when a live step sends email, SMS or push, else automation."
+        )
+    )
+    channels = serializers.SerializerMethodField(
+        help_text="Channels the live steps send on: email, sms or push. Empty when no step sends a message."
+    )
     created_at = serializers.DateTimeField(read_only=True)
     created_by = UserBasicSerializer(read_only=True)
     updated_at = serializers.DateTimeField(read_only=True)
@@ -3810,6 +3820,8 @@ class HogFlowMinimalSerializer(UserAccessControlSerializerMixin, serializers.Ser
             "version",
             "status",
             "origin_product",
+            "kind",
+            "channels",
             "created_at",
             "created_by",
             "updated_at",
@@ -3851,6 +3863,14 @@ class HogFlowMinimalSerializer(UserAccessControlSerializerMixin, serializers.Ser
             last_runs = list_workflow_last_runs(instance.team_id, user_id, [instance.id])
         last_run = last_runs.get(instance.id)
         return HogFlowLastRunSerializer(last_run).data if last_run else None
+
+    @extend_schema_field(serializers.ChoiceField(choices=WorkflowKind.choices))
+    def get_kind(self, instance: Workflow) -> str:
+        return kind_of(instance.origin_product, channels_of(instance.actions)).value
+
+    @extend_schema_field(serializers.ListField(child=serializers.ChoiceField(choices=MessageChannel.choices)))
+    def get_channels(self, instance: Workflow) -> list[str]:
+        return sorted(channel.value for channel in channels_of(instance.actions))
 
     @extend_schema_field(serializers.IntegerField(allow_null=True))
     def get_pending_suggestions(self, hog_flow: Workflow) -> int | None:
@@ -4312,6 +4332,8 @@ class HogFlowSerializer(HogFlowMinimalSerializer):
             "version",
             "status",
             "origin_product",
+            "kind",
+            "channels",
             "source_record",
             "entry_attempt_id",
             "created_at",
@@ -4856,28 +4878,6 @@ def _patched_sender_ids(email_patch: Any) -> list[Any]:
     return [_patched_sender_id(email_patch), *(rotation if isinstance(rotation, list) else [rotation])]
 
 
-def _email_step_sender_ids(action: dict) -> list[str | None]:
-    config = action.get("config") or {}
-    if action.get("type") != "function_email" and config.get("template_id") != "template-email":
-        return []
-    email_input = (config.get("inputs") or {}).get("email")
-    value = email_input.get("value") if isinstance(email_input, dict) else None
-    sender = value.get("from") if isinstance(value, dict) else None
-    if not isinstance(sender, dict):
-        return []
-    # The send path picks from the rotation alone when one is set.
-    rotation = sender.get("integrationIds")
-    configured = rotation if isinstance(rotation, list) and rotation else [sender.get("integrationId")]
-    # JSON can carry an id as 42.0, which the send path reads as sender 42.
-    configured = [int(value) if isinstance(value, float) and value.is_integer() else value for value in configured]
-    # The send path loads a sender only from a JSON number, so an id stored as text, such as "42", names none.
-    return [
-        str(sender_id) if isinstance(sender_id, int) else None
-        for sender_id in configured
-        if sender_id not in (None, "")
-    ]
-
-
 def _refuse_unusable_email_senders(actions: list[dict], *, team_id: int) -> None:
     # The opt-out keeps a senderless step off the test sender, so without this every send of it would fail.
     problems: list[str] = [
@@ -4886,28 +4886,20 @@ def _refuse_unusable_email_senders(actions: list[dict], *, team_id: int) -> None
         if step_action.get("type") == "function_email"
         and isinstance(step_action.get("config"), dict)
         and step_action["config"].get("run_link_tag_enabled") is False
-        and not _email_step_sender_ids(step_action)
+        and not email_step_sender_ids(step_action)
     ]
-    named = [(step_action, _email_step_sender_ids(step_action)) for step_action in actions]
-    if not any(sender_ids for _, sender_ids in named):
-        if problems:
-            raise serializers.ValidationError({"actions": " ".join(problems)})
-        return
-    verification = own_sender_verification(team_id)
-    for step_action, sender_ids in named:
-        for sender_id in sender_ids:
-            if sender_id is not None and verification.get(sender_id):
-                continue
-            step = step_action.get("name") or "Email"
-            if sender_id in verification:
-                url = absolute_uri(f"/project/{team_id}/workflows/channels/email/{sender_id}")
-                problems.append(
-                    f'The "{step}" step sends from a sender whose domain isn\'t verified yet, so its emails '
-                    f"would fail. Verify the domain at {url}, or choose a verified sender."
-                )
-            else:
-                problems.append(f"The \"{step}\" step's email sender can't be found. Choose another sender.")
-            break
+    for step in unusable_email_steps(actions, team_id=team_id):
+        if step.has_no_sender:
+            continue
+        sender = step.senders[0]
+        if sender.unverified:
+            url = absolute_uri(f"/project/{team_id}/workflows/channels/email/{sender.sender_id}")
+            problems.append(
+                f'The "{step.name}" step sends from a sender whose domain isn\'t verified yet, so its emails '
+                f"would fail. Verify the domain at {url}, or choose a verified sender."
+            )
+        else:
+            problems.append(f"The \"{step.name}\" step's email sender can't be found. Choose another sender.")
     if problems:
         raise serializers.ValidationError({"actions": " ".join(problems)})
 
@@ -5070,7 +5062,11 @@ class HogFlowTestConfigurationSerializer(HogFlowSerializer):
     # Generated clients validate this override against its schema, and a response-only field there would
     # make them reject an override that omits it.
     class Meta(HogFlowSerializer.Meta):
-        fields = [name for name in HogFlowSerializer.Meta.fields if name not in ("warnings", "entry_attempt_id")]
+        fields = [
+            name
+            for name in HogFlowSerializer.Meta.fields
+            if name not in ("warnings", "entry_attempt_id", "kind", "channels")
+        ]
 
 
 class HogFlowInvocationSerializer(serializers.Serializer):
@@ -6419,7 +6415,7 @@ class HogFlowViewSet(
             team_id=self.team_id,
             function_kind="hog_flow",
             function_id=str(hog_flow.id),
-            payload={**serializer.data, "replay_code_sends": _code_sends_rolled_out(self.team)},
+            payload={**serializer.data, "replay_code_sends": True},
         )
 
         if res.status_code != 200:
@@ -6537,13 +6533,14 @@ class HogFlowViewSet(
                     "origin_product": getattr(instance, "origin_product", None),
                     "team_id": str(self.team_id),
                     "organization_id": str(self.organization.id),
+                    **_classification_properties(event, instance),
                     **(extra_properties or {}),
                 },
                 team=self.team,
                 request=self.request,
             )
         except Exception as e:
-            logger.warning("Failed to capture workflow usage event", event=event, error=str(e))
+            logger.warning("Failed to capture workflow usage event", workflow_event=event, error=str(e))
 
     def perform_create(self, serializer):
         if self._is_mcp_request(self.request) and serializer.validated_data.get("status") == HogFlowState.ACTIVE:

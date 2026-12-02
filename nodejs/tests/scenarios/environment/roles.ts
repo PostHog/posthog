@@ -152,6 +152,7 @@ export function roleSpecs(
         AWS_ACCESS_KEY_ID: 'scenario',
         AWS_SECRET_ACCESS_KEY: 'scenario',
         PERSONHOG_ENABLED: 'true',
+        CDP_EMAIL_SES_ONE_ATTEMPT_TEAMS: '*',
         ...settings,
     }
     const directOf = (index: number): string | undefined =>

@@ -2,8 +2,9 @@ import { funnelTitle } from 'scenes/trends/persons-modal/persons-modal-utils'
 import { openPersonsModal } from 'scenes/trends/persons-modal/PersonsModal'
 
 import { ExperimentActorsQuery, ExperimentQuery, NodeKind } from '~/queries/schema/schema-general'
-import { EXPOSURE_DEFAULT_EVENT } from '~/scenes/experiments/exposureContract'
 import { Experiment, StepOrderValue } from '~/types'
+
+import { EXPOSURE_DEFAULT_EVENT } from 'products/experiments/frontend/exposureContract'
 
 /**
  * `funnelStep` for the actors query behind a click on frontend step `stepIndex`, or null when the

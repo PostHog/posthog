@@ -38,6 +38,36 @@ x-single-temporal-queue: &single-temporal-queue
 x-batch-exports: &batch-exports
     BATCH_EXPORTS_ENABLED: ${BATCH_EXPORTS_ENABLED:-false}
 
+x-instance-config: &instance-config
+    EMAIL_ENABLED: ${EMAIL_ENABLED:-}
+    EMAIL_HOST: ${EMAIL_HOST:-}
+    EMAIL_PORT: ${EMAIL_PORT:-}
+    EMAIL_HOST_USER: ${EMAIL_HOST_USER:-}
+    EMAIL_HOST_PASSWORD: ${EMAIL_HOST_PASSWORD:-}
+    EMAIL_USE_TLS: ${EMAIL_USE_TLS:-}
+    EMAIL_USE_SSL: ${EMAIL_USE_SSL:-}
+    EMAIL_DEFAULT_FROM: ${EMAIL_DEFAULT_FROM:-}
+    EMAIL_REPLY_TO: ${EMAIL_REPLY_TO:-}
+    EMAIL_TIMEOUT: ${EMAIL_TIMEOUT:-}
+    GITHUB_APP_SLUG: ${GITHUB_APP_SLUG:-}
+    GITHUB_WEBHOOK_SECRET: ${GITHUB_WEBHOOK_SECRET:-}
+    SLACK_APP_CLIENT_ID: ${SLACK_APP_CLIENT_ID:-}
+    SLACK_APP_CLIENT_SECRET: ${SLACK_APP_CLIENT_SECRET:-}
+    SLACK_APP_SIGNING_SECRET: ${SLACK_APP_SIGNING_SECRET:-}
+    SUPPORT_SLACK_APP_CLIENT_ID: ${SUPPORT_SLACK_APP_CLIENT_ID:-}
+    SUPPORT_SLACK_APP_CLIENT_SECRET: ${SUPPORT_SLACK_APP_CLIENT_SECRET:-}
+    SUPPORT_SLACK_SIGNING_SECRET: ${SUPPORT_SLACK_SIGNING_SECRET:-}
+    SUPPORT_TEAMS_APP_ID: ${SUPPORT_TEAMS_APP_ID:-}
+    SUPPORT_TEAMS_APP_SECRET: ${SUPPORT_TEAMS_APP_SECRET:-}
+    SUPPORT_TEAMS_APP_TENANT_ID: ${SUPPORT_TEAMS_APP_TENANT_ID:-}
+    SUPPORT_TEAMS_CATALOG_APP_ID: ${SUPPORT_TEAMS_CATALOG_APP_ID:-}
+    CONVERSATIONS_EMAIL_INBOUND_DOMAIN: ${CONVERSATIONS_EMAIL_INBOUND_DOMAIN:-}
+    CONVERSATIONS_HMAC_SIGNING_SECRET: ${CONVERSATIONS_HMAC_SIGNING_SECRET:-}
+    CONVERSATIONS_EMAIL_WEBHOOK_SIGNING_KEY: ${CONVERSATIONS_EMAIL_WEBHOOK_SIGNING_KEY:-}
+    CONVERSATIONS_EMAIL_MAILGUN_API_KEY: ${CONVERSATIONS_EMAIL_MAILGUN_API_KEY:-}
+    GROWTH_RESCORE_WEBHOOK_SECRET: ${GROWTH_RESCORE_WEBHOOK_SECRET:-}
+    REDIRECT_APP_TO_US: ${REDIRECT_APP_TO_US:-}
+
 # The Node consumers default to a short fetch.wait.max.ms, so on an idle install Redpanda spends its
 # CPU answering empty fetches. A fetch still returns as soon as data arrives, because fetch.min.bytes
 # stays at 1, so a longer wait only cuts the polling while there is nothing to read.
@@ -131,6 +161,9 @@ services:
         # Hobby runs one worker, so the scheduler runs inside it and shares its memory.
         command: ./bin/docker-worker-celery --with-embedded-scheduler
         logging: *default-logging
+        networks:
+            - default
+            - browserless
         environment:
             # Each Celery pool process loads all of Django. Celery starts one per CPU by default,
             # which is more memory than a small host has. Raise it in .env on a larger host.
@@ -166,7 +199,7 @@ services:
             HEATMAP_BROWSERLESS_URL: 'http://browserless:3000'
             HEATMAP_BROWSERLESS_TOKEN: ${BROWSERLESS_SECRET:-$POSTHOG_SECRET}
             HEATMAP_BROWSERLESS_SCREENSHOT_COOKIES_ENABLED: ${HEATMAP_BROWSERLESS_SCREENSHOT_COOKIES_ENABLED:-false}
-            <<: [*single-temporal-queue, *batch-exports]
+            <<: [*single-temporal-queue, *batch-exports, *instance-config]
             # Point Django at the Rust feature-flags container; the setting
             # otherwise defaults to localhost:3001.
             FEATURE_FLAGS_SERVICE_URL: 'http://feature-flags:3001'
@@ -254,7 +287,7 @@ services:
             DEPLOYMENT: 'hobby'
             PERSONHOG_ADDR: 'personhog-router:50052'
             PERSONHOG_ENABLED: 'true'
-            <<: [*single-temporal-queue, *batch-exports]
+            <<: [*single-temporal-queue, *batch-exports, *instance-config]
             # Point Django at the Rust feature-flags container; the setting
             # otherwise defaults to localhost:3001.
             FEATURE_FLAGS_SERVICE_URL: 'http://feature-flags:3001'
@@ -623,6 +656,11 @@ services:
         image: ghcr.io/browserless/chromium:v2.51.2
         restart: unless-stopped
         logging: *default-logging
+        # Browserless loads pages from outside this install, such as heatmap screenshot URLs.
+        # Keep it off the default network so those pages cannot reach the databases and other
+        # internal services. Only the services that call browserless join this network.
+        networks:
+            - browserless
         environment:
             TOKEN: ${BROWSERLESS_SECRET:-$POSTHOG_SECRET}
             LOG_LEVEL: warn
@@ -665,6 +703,9 @@ services:
             file: docker-compose.base.yml
             service: temporal-django-worker
         logging: *default-logging
+        networks:
+            - default
+            - browserless
         volumes:
             - ./compose:/compose
         image: $REGISTRY_URL:$POSTHOG_APP_TAG
@@ -692,7 +733,7 @@ services:
             OBJECT_STORAGE_SECRET_ACCESS_KEY: ${OBJECT_STORAGE_SECRET_ACCESS_KEY:?}
             PERSONHOG_ADDR: 'personhog-router:50052'
             PERSONHOG_ENABLED: 'true'
-            <<: [*single-temporal-queue, *batch-exports]
+            <<: [*single-temporal-queue, *batch-exports, *instance-config]
             # The worker imports only the data warehouse sources that this install has, because
             # importing every source's vendor SDK costs memory that a small host needs.
             TEMPORAL_PRELOAD_ALL_DATA_IMPORT_SOURCES: ${TEMPORAL_PRELOAD_ALL_DATA_IMPORT_SOURCES:-false}
@@ -1185,6 +1226,7 @@ services:
 
 networks:
     otel_network:
+    browserless:
 
 volumes:
     zookeeper-data:

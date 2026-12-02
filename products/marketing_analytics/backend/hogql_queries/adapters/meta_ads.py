@@ -1,8 +1,12 @@
 # Meta Ads Marketing Source Adapter
 
+from datetime import UTC, datetime, timedelta
+from typing import cast
+
 from posthog.schema import MarketingAnalyticsDrillDownLevel, NativeMarketingSource
 
 from posthog.hogql import ast
+from posthog.hogql.placeholders import replace_placeholders
 
 from products.warehouse_sources.backend.facade.models import DataWarehouseTable
 
@@ -18,8 +22,9 @@ META_SPECIFIC_ACTION_TYPES = META_CONVERSION_ACTION_TYPES["specific"]
 # `actions` reports every custom pixel event under one `offsite_conversion.fb_pixel_custom` total.
 # Only `conversions` breaks that total down by event name, with this prefix.
 META_CUSTOM_PIXEL_EVENT_ACTION_TYPE_PREFIX = "offsite_conversion.fb_pixel_custom."
-META_ADSET_OPTIMIZED_ACTION_TYPES_ALIAS = "meta_adset_optimized_action_types"
+META_ADSET_OPTIMIZED_CONVERSIONS_ALIAS = "meta_adset_optimized_conversions"
 _ADSET_LEVELS = (MarketingAnalyticsDrillDownLevel.AD_GROUP, MarketingAnalyticsDrillDownLevel.AD)
+_UNBOUNDED_WINDOW = (datetime(1970, 1, 1, tzinfo=UTC), datetime(2100, 1, 1, tzinfo=UTC))
 
 
 class MetaAdsAdapter(MarketingSourceAdapter[MetaAdsConfig]):
@@ -174,12 +179,47 @@ class MetaAdsAdapter(MarketingSourceAdapter[MetaAdsConfig]):
             return adset_table
         return None
 
-    def _reads_optimized_action_types_per_campaign(self) -> bool:
+    def _adset_stats_table_with_conversion_columns(self) -> DataWarehouseTable | None:
+        adset_stats_table = self.config.adset_stats_table
+        if (
+            adset_stats_table is not None
+            and self._table_has_column(adset_stats_table, "actions")
+            and self._table_has_column(adset_stats_table, "conversions")
+        ):
+            return adset_stats_table
+        return None
+
+    def _reads_adset_optimized_conversions_per_campaign(self) -> bool:
         return (
             self.context.drill_down_level not in _ADSET_LEVELS
             and self._adset_table_with_promoted_object() is not None
-            and self._table_has_column(self.config.stats_table, "conversions")
+            and self._adset_stats_table_with_conversion_columns() is not None
         )
+
+    def _cost_source_tables(self) -> list[DataWarehouseTable]:
+        tables = super()._cost_source_tables()
+        adset_stats_table = self._adset_stats_table_with_conversion_columns()
+        if adset_stats_table is not None and self._reads_adset_optimized_conversions_per_campaign():
+            tables.append(adset_stats_table)
+        return tables
+
+    def build_query(self) -> ast.SelectQuery | None:
+        query = super().build_query()
+        if query is None or not self._reads_adset_optimized_conversions_per_campaign():
+            return query
+        return cast(ast.SelectQuery, replace_placeholders(query, self._read_time_adset_stats_window()))
+
+    def _read_time_adset_stats_window(self) -> dict[str, ast.Expr]:
+        # The subquery over adset_stats is bounded by the same time_window placeholders as a
+        # materialization job. A live read binds them to the requested range, widened by a day on
+        # each side because that range is in the team's timezone and the bound is in UTC. Extra
+        # days cost nothing in results: the join on (campaign, day) drops days the outer WHERE removed.
+        if self.context.date_range is None:
+            window_min, window_max = _UNBOUNDED_WINDOW
+        else:
+            window_min = self.context.date_range.date_from() - timedelta(days=1)
+            window_max = self.context.date_range.date_to() + timedelta(days=1)
+        return {"time_window_min": ast.Constant(value=window_min), "time_window_max": ast.Constant(value=window_max)}
 
     @staticmethod
     def _optimized_custom_event(adset_table_name: str) -> ast.Expr:
@@ -204,85 +244,123 @@ class MetaAdsAdapter(MarketingSourceAdapter[MetaAdsConfig]):
             ],
         )
 
-    def _build_optimized_action_types_per_campaign(self, adset_table_name: str) -> ast.SelectQuery:
-        campaign_id = ast.Call(
-            name="toString", args=[ast.Field(chain=[adset_table_name, self._adset_campaign_fk_column])]
+    def _build_optimized_event_sum(self, stats_table_name: str, adset_table_name: str) -> ast.Expr:
+        action_type = ast.Call(
+            name="JSONExtractString", args=[ast.Field(chain=["x"]), ast.Constant(value="action_type")]
+        )
+        conversions = ast.Call(
+            name="coalesce", args=[ast.Field(chain=[stats_table_name, "conversions"]), ast.Constant(value="[]")]
+        )
+        return self._build_array_sum(
+            conversions,
+            ast.And(
+                exprs=[
+                    ast.Call(name="notEmpty", args=[self._optimized_custom_event(adset_table_name)]),
+                    ast.CompareOperation(
+                        left=action_type,
+                        op=ast.CompareOperationOp.Eq,
+                        right=self._optimized_custom_event_action_type(adset_table_name),
+                    ),
+                ]
+            ),
+        )
+
+    def _build_adset_optimized_conversions_per_campaign_day(
+        self, adset_table: DataWarehouseTable, adset_stats_table: DataWarehouseTable
+    ) -> ast.SelectQuery:
+        adsets = adset_table.name
+        stats = adset_stats_table.name
+        campaign_id = ast.Call(name="toString", args=[ast.Field(chain=[adsets, self._adset_campaign_fk_column])])
+        day = ast.Call(name="toDate", args=[self._stats_date_field(stats)])
+        standard_conversions = self._build_array_sum_for_action_types(
+            ast.Call(name="coalesce", args=[ast.Field(chain=[stats, "actions"]), ast.Constant(value="[]")]),
+            [*META_OMNI_ACTION_TYPES, *META_FALLBACK_ACTION_TYPES, *META_SPECIFIC_ACTION_TYPES],
+        )
+        # An ad set row falls through to its optimized event only when it has no standard
+        # conversions, so the campaign adds exactly the rows its ad sets count in that tier.
+        optimized_conversions = ast.Call(
+            name="if",
+            args=[
+                ast.CompareOperation(
+                    left=standard_conversions, op=ast.CompareOperationOp.Eq, right=ast.Constant(value=0)
+                ),
+                self._build_optimized_event_sum(stats, adsets),
+                ast.Constant(value=0),
+            ],
         )
         return ast.SelectQuery(
             select=[
-                ast.Alias(alias="adset_campaign_id", expr=campaign_id),
-                ast.Alias(
-                    alias="action_types",
-                    expr=ast.Call(
-                        name="groupUniqArray", args=[self._optimized_custom_event_action_type(adset_table_name)]
+                ast.Alias(alias="campaign_id", expr=campaign_id),
+                ast.Alias(alias="day", expr=day),
+                ast.Alias(alias="conversions", expr=ast.Call(name="SUM", args=[optimized_conversions])),
+            ],
+            select_from=ast.JoinExpr(
+                table=ast.Field(chain=[stats]),
+                next_join=ast.JoinExpr(
+                    table=ast.Field(chain=[adsets]),
+                    join_type="INNER JOIN",
+                    constraint=ast.JoinConstraint(
+                        expr=ast.CompareOperation(
+                            left=ast.Call(
+                                name="toString", args=[ast.Field(chain=[stats, self._adset_stats_fk_column])]
+                            ),
+                            op=ast.CompareOperationOp.Eq,
+                            right=ast.Call(name="toString", args=[ast.Field(chain=[adsets, self._adset_pk_column])]),
+                        ),
+                        constraint_type="ON",
                     ),
                 ),
-            ],
-            select_from=ast.JoinExpr(table=ast.Field(chain=[adset_table_name])),
-            where=ast.Call(name="notEmpty", args=[self._optimized_custom_event(adset_table_name)]),
-            group_by=[campaign_id],
+            ),
+            where=ast.And(
+                exprs=[
+                    ast.Call(name="notEmpty", args=[self._optimized_custom_event(adsets)]),
+                    self._materialization_date_where(stats),
+                ]
+            ),
+            group_by=[campaign_id, day],
         )
 
     def _get_from(self) -> ast.JoinExpr:
         from_expr = super()._get_from()
         adset_table = self._adset_table_with_promoted_object()
-        if adset_table is None or not self._reads_optimized_action_types_per_campaign():
+        adset_stats_table = self._adset_stats_table_with_conversion_columns()
+        if (
+            adset_table is None
+            or adset_stats_table is None
+            or not self._reads_adset_optimized_conversions_per_campaign()
+        ):
             return from_expr
 
         last_join = from_expr
         while last_join.next_join is not None:
             last_join = last_join.next_join
+        stats_table_name = self.config.stats_table.name
         last_join.next_join = ast.JoinExpr(
-            table=self._build_optimized_action_types_per_campaign(adset_table.name),
-            alias=META_ADSET_OPTIMIZED_ACTION_TYPES_ALIAS,
+            table=self._build_adset_optimized_conversions_per_campaign_day(adset_table, adset_stats_table),
+            alias=META_ADSET_OPTIMIZED_CONVERSIONS_ALIAS,
             join_type="LEFT JOIN",
             constraint=ast.JoinConstraint(
-                expr=ast.CompareOperation(
-                    left=ast.Call(
-                        name="toString",
-                        args=[ast.Field(chain=[self.config.campaign_table.name, self._campaign_pk_column])],
-                    ),
-                    op=ast.CompareOperationOp.Eq,
-                    right=ast.Field(chain=[META_ADSET_OPTIMIZED_ACTION_TYPES_ALIAS, "adset_campaign_id"]),
+                expr=ast.And(
+                    exprs=[
+                        ast.CompareOperation(
+                            left=ast.Call(
+                                name="toString",
+                                args=[ast.Field(chain=[self.config.campaign_table.name, self._campaign_pk_column])],
+                            ),
+                            op=ast.CompareOperationOp.Eq,
+                            right=ast.Field(chain=[META_ADSET_OPTIMIZED_CONVERSIONS_ALIAS, "campaign_id"]),
+                        ),
+                        ast.CompareOperation(
+                            left=ast.Call(name="toDate", args=[self._stats_date_field(stats_table_name)]),
+                            op=ast.CompareOperationOp.Eq,
+                            right=ast.Field(chain=[META_ADSET_OPTIMIZED_CONVERSIONS_ALIAS, "day"]),
+                        ),
+                    ]
                 ),
                 constraint_type="ON",
             ),
         )
         return from_expr
-
-    def _build_optimized_action_type_filter(self) -> ast.Expr | None:
-        action_type = ast.Call(
-            name="JSONExtractString", args=[ast.Field(chain=["x"]), ast.Constant(value="action_type")]
-        )
-        if self._reads_optimized_action_types_per_campaign():
-            return ast.Call(
-                name="has",
-                args=[ast.Field(chain=[META_ADSET_OPTIMIZED_ACTION_TYPES_ALIAS, "action_types"]), action_type],
-            )
-
-        adset_table = self._adset_table_with_promoted_object()
-        if adset_table is None or self.context.drill_down_level not in _ADSET_LEVELS:
-            return None
-        return ast.And(
-            exprs=[
-                ast.Call(name="notEmpty", args=[self._optimized_custom_event(adset_table.name)]),
-                ast.CompareOperation(
-                    left=action_type,
-                    op=ast.CompareOperationOp.Eq,
-                    right=self._optimized_custom_event_action_type(adset_table.name),
-                ),
-            ]
-        )
-
-    def _build_optimized_conversion_sum(self) -> ast.Expr | None:
-        stats_table = self._level_tables().stats_table
-        action_filter = self._build_optimized_action_type_filter()
-        if action_filter is None or not self._table_has_column(stats_table, "conversions"):
-            return None
-        conversions = ast.Call(
-            name="coalesce", args=[ast.Field(chain=[stats_table.name, "conversions"]), ast.Constant(value="[]")]
-        )
-        return self._build_array_sum(conversions, action_filter)
 
     def _build_actions_conversion_sum(
         self, column_name: str, apply_currency: bool = False, count_optimized_custom_event: bool = False
@@ -295,9 +373,10 @@ class MetaAdsAdapter(MarketingSourceAdapter[MetaAdsConfig]):
         2. Aggregated types (lead, purchase) — already deduplicated across channels
         3. Specific types (offsite_conversion.fb_pixel_lead) — channel-specific breakdowns
         4. With `count_optimized_custom_event`, the custom pixel event that the ad set optimizes for.
-           An ad set or ad row counts only that event, and a campaign row counts the events that
-           its ad sets optimize for. Other custom action types stay out because they overlap:
-           a custom conversion built on a custom event repeats the count of that event.
+           An ad set or ad row counts only that event. A campaign row adds the optimized event of
+           each ad set row that has no standard conversions. Other custom action types stay out
+           because they overlap: a custom conversion built on a custom event repeats the count of
+           that event.
 
         Previously, tiers 2 and 3 were combined into a single fallback, causing
         double counting (e.g. lead=2 + offsite_conversion.fb_pixel_lead=2 = 4 instead of 2).
@@ -317,7 +396,15 @@ class MetaAdsAdapter(MarketingSourceAdapter[MetaAdsConfig]):
         fallback_sum = self._build_array_sum_for_action_types(field_non_null, META_FALLBACK_ACTION_TYPES)
         specific_sum = self._build_array_sum_for_action_types(field_non_null, META_SPECIFIC_ACTION_TYPES)
 
-        optimized_sum = self._build_optimized_conversion_sum() if count_optimized_custom_event else None
+        adset_table = self._adset_table_with_promoted_object()
+        optimized_sum: ast.Expr | None = None
+        if (
+            count_optimized_custom_event
+            and adset_table is not None
+            and self.context.drill_down_level in _ADSET_LEVELS
+            and self._table_has_column(stats_table, "conversions")
+        ):
+            optimized_sum = self._build_optimized_event_sum(stats_table_name, adset_table.name)
         if optimized_sum is not None:
             specific_sum = ast.Call(
                 name="if",
@@ -332,7 +419,7 @@ class MetaAdsAdapter(MarketingSourceAdapter[MetaAdsConfig]):
         # if omni > 0 then omni
         # else if aggregated > 0 then aggregated
         # else specific, which falls through to the optimized custom event when it is 0
-        array_sum = ast.Call(
+        array_sum: ast.Expr = ast.Call(
             name="if",
             args=[
                 ast.CompareOperation(
@@ -355,6 +442,18 @@ class MetaAdsAdapter(MarketingSourceAdapter[MetaAdsConfig]):
                 ),
             ],
         )
+        if count_optimized_custom_event and self._reads_adset_optimized_conversions_per_campaign():
+            array_sum = ast.ArithmeticOperation(
+                left=array_sum,
+                op=ast.ArithmeticOperationOp.Add,
+                right=ast.Call(
+                    name="coalesce",
+                    args=[
+                        ast.Field(chain=[META_ADSET_OPTIMIZED_CONVERSIONS_ALIAS, "conversions"]),
+                        ast.Constant(value=0),
+                    ],
+                ),
+            )
 
         if apply_currency:
             converted = self._apply_currency_conversion(stats_table, stats_table_name, "account_currency", array_sum)

@@ -21,7 +21,7 @@ Rules a live type must follow (`WidgetSpec` enforces rule 3 at construction — 
 
 ## Backend conventions
 
-The seed query is ordinary product code — a `query_fn` in `products/dashboards/backend/widgets/<type>.py` delegating to the product's query module (the WA seeds will live in a dedicated module such as `products/web_analytics/backend/hogql_queries/live_widget_seeds.py`, named apart from the /web/live page's own client-side seed queries).
+The seed query is ordinary product code — a `query_fn` in `products/dashboards/backend/widgets/<type>.py` delegating to the product's query module (the WA seeds will live in a dedicated module under `products/web_analytics/backend/hogql_queries/`, named apart from the /web/live page's own client-side seed queries).
 Conventions:
 
 - Return `generatedAt` (`datetime.now(UTC).isoformat()` at query time) in every payload.
@@ -57,4 +57,4 @@ On top of the normal [new-type checklist](checklist-new-widget-type.md):
 5. Components: `useLiveWidgetSeed(payload, seedAction)`, render from selectors, `LiveWidgetEmptyState` when the window is empty.
 6. `hogli build:widget-types` (regenerates the manifest the FE catalog reads `live` from), then the normal verify suite.
 
-Web analytics live widgets (`products/dashboards/frontend/widgets/web_analytics/`) are the first consumer to follow this recipe end to end.
+The first planned consumer of this recipe is web analytics live widgets.

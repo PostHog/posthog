@@ -283,23 +283,6 @@ FORECAST_PREVIEW_UNAVAILABLE_MESSAGE = (
 )
 
 
-def _insight_alert_flag_enabled(context: dict[str, Any], flag: str) -> bool:
-    # Scope the flag to the alert's organization (via team scope), not the user's current
-    # organization — otherwise a user in multiple orgs could flip their current org to a
-    # flag-on org and create an alert in a team where the flag is disabled. get_organization is
-    # always injected by TeamAndOrgViewSetMixin; access it unconditionally so the org-scoping
-    # invariant can't silently degrade to an unscoped check.
-    user = context["request"].user
-    org = context["get_organization"]()
-    return bool(
-        posthoganalytics.feature_enabled(
-            flag,
-            str(user.distinct_id),
-            groups={"organization": str(org.id)},
-        )
-    )
-
-
 MAX_DETECTOR_INSTRUCTIONS_CHARS = 2000
 LLM_DETECTOR_MODEL_CHOICES = tuple(model.value for model in LLMDetectorModel)
 
@@ -513,13 +496,10 @@ def _admit_llm_alert_write(
 
 def _enforce_alert_feature_flags(context: dict[str, Any], insight: Insight) -> None:
     # Shared by create/update (AlertSerializer) and simulate (AlertSimulateSerializer), so a
-    # flag-gated insight kind gets the same rejection on every alerts entry point.
+    # non-alertable insight kind gets the same rejection on every alerts entry point.
     kind = insight.alertable_query_kind
     if kind is None:
         raise ValidationError("Alerts are not supported for this insight.")
-    # Gated on the Metrics product flag itself: anyone who can see the product can alert on it.
-    if kind == NodeKind.METRICS_QUERY and not _insight_alert_flag_enabled(context, "metrics"):
-        raise ValidationError("Metrics insight alerts are not enabled for your account.")
 
 
 def _token_lacks_metrics_scope(request) -> bool:
@@ -3512,9 +3492,20 @@ class ThresholdViewSet(TeamAndOrgViewSetMixin, viewsets.ReadOnlyModelViewSet):
             alert.threshold.id = alert.id
             alert.threshold.created_at = alert.created_at
             alerts.append(alert)
-        native_ids = native_insight_alert_ids_by_insight(self.team_id, [insight_id]).get(insight_id, [])
+        # Also the copies whose rows are gone; the rows still here were read above.
+        native_ids = native_insight_alert_ids_by_insight(
+            self.team_id, [insight_id], row_ids=[alert.id for alert in moved]
+        ).get(insight_id, [])
         if native_ids and self._readable_insight(insight_id):
-            views = native_insight_alert_views(self.team_id, native_ids)
+            views = native_insight_alert_views(self.team_id, native_ids, owned_copies=True)
+            # A copy whose row survives on an insight the read gates hide stays hidden with its row.
+            rows = set(
+                AlertConfiguration.objects.filter(
+                    team_id=self.team_id,
+                    id__in=[view.legacy_configuration_id for view in views if view.legacy_configuration_id],
+                ).values_list("id", flat=True)
+            )
+            views = tuple(view for view in views if view.legacy_configuration_id not in rows)
             # An alert with no insight row is shown with a placeholder threshold; only a held one is listed.
             # A view that moved to another insight since the lookup was not checked against this one.
             held = [

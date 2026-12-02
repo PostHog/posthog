@@ -828,6 +828,34 @@ class TestGetTaskProcessingContextActivity:
         assert "Check the product intent." in run.state["agent_instructions"]
         assert "Open draft PRs." not in run.state["agent_instructions"]
 
+    @pytest.mark.parametrize(
+        "access_repositories,expects_paragraph",
+        [
+            (["posthog/posthog-js", "posthog/pr-assets"], True),
+            (["posthog/posthog-js"], False),
+            (None, False),
+        ],
+    )
+    @pytest.mark.django_db(transaction=True)
+    def test_client_started_run_is_told_about_its_extra_repositories(
+        self,
+        activity_environment: ActivityEnvironment,
+        test_task: Task,
+        access_repositories: list[str] | None,
+        expects_paragraph: bool,
+    ) -> None:
+        test_task.origin_product = Task.OriginProduct.SIGNAL_REPORT
+        test_task.save(update_fields=["origin_product"])
+        extra_state: dict[str, Any] = {"pending_user_message": "Fix the bug the report describes."}
+        if access_repositories is not None:
+            extra_state["github_access_repositories"] = access_repositories
+        run = test_task.create_run(extra_state=extra_state)
+        async_to_sync(_run_context)(activity_environment, GetTaskProcessingContextInput(run_id=str(run.id)))
+        run.refresh_from_db()
+        instructions = run.state.get("agent_instructions") or ""
+        assert ("Your GitHub credentials also cover `posthog/pr-assets`" in instructions) is expects_paragraph
+        assert "`posthog/posthog-js`, " not in instructions
+
     def _create_task_with_repo(self, team, user, github_integration, repo_config):
         return Task.objects.create(
             team=team,
@@ -1467,17 +1495,21 @@ class TestGetTaskProcessingContextActivity:
 
     @pytest.mark.django_db(transaction=True)
     @pytest.mark.parametrize(
-        "environment,expected",
+        "profile,environment,expected",
         [
-            ("internal", []),
-            ("picked_by_a_person", None),
-            (None, []),
+            ("business_knowledge", "internal", []),
+            ("business_knowledge", None, []),
+            ("user", "picked_by_a_person", None),
+            ("image_builder", "picked_by_a_person", None),
+            ("business_knowledge", "picked_by_a_person", TaskInvalidStateError),
+            ("mcp_analytics", "picked_by_a_person", TaskInvalidStateError),
+            ("wizard", "picked_by_a_person", TaskInvalidStateError),
         ],
     )
-    def test_a_profiled_task_takes_its_network_from_the_profile_unless_a_person_picked_the_environment(
-        self, activity_environment, test_task, environment, expected
+    def test_a_profiled_task_takes_its_network_from_the_profile_and_refuses_a_picked_environment_that_widens_it(
+        self, activity_environment, test_task, profile, environment, expected
     ):
-        test_task.profile = "business_knowledge"
+        test_task.profile = profile
         test_task.save(update_fields=["profile"])
         extra_state = {}
         if environment is not None:
@@ -1491,12 +1523,14 @@ class TestGetTaskProcessingContextActivity:
             )
             extra_state["sandbox_environment_id"] = str(sandbox_environment.id)
         task_run = test_task.create_run(extra_state=extra_state)
+        input_data = GetTaskProcessingContextInput(run_id=str(task_run.id))
 
-        result = async_to_sync(activity_environment.run)(
-            get_task_processing_context, GetTaskProcessingContextInput(run_id=str(task_run.id))
-        )
-
-        assert result.allowed_domains == expected
+        if expected is TaskInvalidStateError:
+            with pytest.raises(TaskInvalidStateError, match="does not accept sandbox environment"):
+                async_to_sync(activity_environment.run)(get_task_processing_context, input_data)
+        else:
+            result = async_to_sync(activity_environment.run)(get_task_processing_context, input_data)
+            assert result.allowed_domains == expected
 
     @pytest.mark.django_db(transaction=True)
     def test_get_task_processing_context_rejects_other_users_private_sandbox_environment(

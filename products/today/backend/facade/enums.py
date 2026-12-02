@@ -29,11 +29,6 @@ class FigureSourceKind(LabeledStrEnum):
     RESEARCH = "research", "Agent's research"
 
 
-class HighlightLabel(LabeledStrEnum):
-    RISK = "risk", "Risk"
-    OPPORTUNITY = "opportunity", "Opportunity"
-
-
 class HighlightsStatus(LabeledStrEnum):
     COMPUTING = "computing", "Computing"
     READY = "ready", "Ready"
@@ -45,24 +40,6 @@ class HighlightPriority(LabeledStrEnum):
     P2 = "P2", "P2"
     P3 = "P3", "P3"
     P4 = "P4", "P4"
-
-
-class HighlightUnit(LabeledStrEnum):
-    EVENTS = "events", "Events"
-    PEOPLE = "people", "People"
-    NUMBER = "number", "Number"
-
-
-class HighlightMetricReason(LabeledStrEnum):
-    ROUTINE = "routine", "You open this often"
-    DASHBOARD = "dashboard", "On a dashboard you open often"
-    KEY_METRIC = "key_metric", "Project key metric"
-    POPULAR = "popular", "Opened often in this project"
-    WATCHED = "watched", "You get updates on this"
-    BUILT = "built", "You created or edited this"
-    EXPERIMENT = "experiment", "An experiment you run"
-    AGENT = "agent", "Your agents query this"
-    EVALUATION = "evaluation", "An evaluation you created"
 
 
 class HighlightPinStatus(LabeledStrEnum):
@@ -77,14 +54,20 @@ class PulseSlotStatus(LabeledStrEnum):
     ERROR = "error", "Could not load"
 
 
-class HighlightInterval(LabeledStrEnum):
-    DAY = "day", "Day"
-    WEEK = "week", "Week"
-    MONTH = "month", "Month"
-
-
 class SeasonalActionKind(LabeledStrEnum):
     ASK_AI = "ask_ai", "Do it with PostHog AI"
+    OPEN_PAGE = "open_page", "Open a page in PostHog"
+    OPEN_URL = "open_url", "Open a PostHog guide in a new tab"
+
+
+class SeasonalItemRule(LabeledStrEnum):
+    ALWAYS = "always", "Everyone"
+    ERROR_ALERTS = "error_alerts", "Uses error tracking; done when new issues alert"
+    METRIC_ALERT = "metric_alert", "Has a key trends insight; done when one of them has an alert"
+    SCOUT = "scout", "Can set up the Inbox with AI on; done when the Inbox is watching"
+    ROLLING_OUT_FLAGS = "rolling_out_flags", "Created a flag that is only partly rolled out; the person ticks it"
+    RUNNING_EXPERIMENTS = "running_experiments", "Has a running experiment of their own"
+    CHAT_CONNECTOR = "chat_connector", "Everyone; done when the Claude app is connected"
 
 
 class SeasonalItemIcon(LabeledStrEnum):
@@ -122,3 +105,56 @@ class HogAccessory(LabeledStrEnum):
     XMAS_ANTLERS = "xmas-antlers", "Christmas antlers"
     XMAS_HAT = "xmas-hat", "Christmas hat"
     XMAS_SCARF = "xmas-scarf", "Christmas scarf"
+
+
+class PlaceItemKind(LabeledStrEnum):
+    LINK = "link", "Link"
+    SECTION = "section", "Section"
+
+
+class RailDisplay(LabeledStrEnum):
+    ICONS_AND_LABELS = "icons-labels", "Icons and labels"
+    ICONS = "icons", "Icons only"
+
+
+class PlaceIcon(LabeledStrEnum):
+    HOME = "home", "Home"
+    CHATS = "chats", "Chats"
+    ANALYTICS = "analytics", "Analytics"
+    PEOPLE = "people", "People"
+    RELEASE = "release", "Release"
+    MONITOR = "monitor", "Monitor"
+    AUTOMATE = "automate", "Automate"
+    DATA = "data", "Data"
+    STAR = "star", "Star"
+    BOLT = "bolt", "Bolt"
+    BUG = "bug", "Bug"
+    FLASK = "flask", "Flask"
+    ROCKET = "rocket", "Rocket"
+    HEART = "heart", "Heart"
+    TARGET = "target", "Target"
+    BOOK = "book", "Book"
+    GLOBE = "globe", "Globe"
+    LETTER = "letter", "Letter"
+    SPARKLES = "sparkles", "Sparkles"
+    FOLDER = "folder", "Folder"
+    BELL = "bell", "Bell"
+    CODE = "code", "Code"
+    SHIELD = "shield", "Shield"
+    STACK = "stack", "Stack"
+    DASHBOARD = "dashboard", "Dashboard"
+    LIST = "list", "List"
+    GRAPH = "graph", "Graph"
+    PULSE = "pulse", "Pulse"
+    BULB = "bulb", "Light bulb"
+    CALENDAR = "calendar", "Calendar"
+    CAKE = "cake", "Cake"
+    MEGAPHONE = "megaphone", "Megaphone"
+    WRENCH = "wrench", "Wrench"
+    TESTTUBE = "testtube", "Test tube"
+    NOTEBOOK = "notebook", "Notebook"
+    PIGGY = "piggy", "Piggy bank"
+    COFFEE = "coffee", "Coffee"
+    PUZZLE = "puzzle", "Puzzle"
+    LOCK = "lock", "Lock"
+    HEADSET = "headset", "Headset"
