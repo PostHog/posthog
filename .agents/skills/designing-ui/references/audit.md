@@ -7,8 +7,7 @@ An audit reports and edits nothing.
 
 ## 1. Collect the target
 
-- A diff: `git diff origin/master...HEAD -- '*.tsx' '*.ts' '*.scss' '*.css'`, plus any story files it touches.
-- A surface: its component files, its logic, and its stories.
+- Run the scope script, per "Scope" in [SKILL.md](../SKILL.md). Check only the files it lists. In a `changes` scope, check only the changed lines.
 - Note the library of each file (quill or LemonUI) before you check it.
   The quill-only rules in design.md do not apply to LemonUI code.
 
@@ -44,7 +43,7 @@ Render what a rule can only show at runtime, such as a menu's chosen state or a 
 
 ## 4. Report
 
-1. **Scope.** The files or surface you audited, and the library of each.
+1. **Scope.** The scope and target, the "Files in scope" list the script printed, and the library of each file.
 2. **Fails.** A table, with fails that block the main task first: `file:line`, what is wrong, the fix, and the rule it breaks as a link.
 3. **Checked and clean.** The standards rows you checked and found no problem in, so the reader knows what the audit covered.
 4. **Not checked.** What you could not verify, and why: for example, the story would not render.

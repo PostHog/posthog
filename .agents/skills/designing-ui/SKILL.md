@@ -1,16 +1,14 @@
 ---
 name: designing-ui
 description: >
-  Index of PostHog's UI design standards, plus the procedures to critique, audit and polish a surface.
-  Use when deciding how a screen, panel, menu, form or component should look, read or behave;
-  when asked to critique, audit, polish, clean up or review the design or UX of PostHog UI;
-  or when unsure which standard covers a design question.
-  Routes to one small file per category: content design (labels, tooltips, errors, empty states),
-  what a surface shows (progressive disclosure), layout and spacing, quill components and tokens, LemonUI,
-  states, visual craft and AI-slop tells, motion, and accessibility.
-  Applies to LemonUI and quill alike.
-  For file structure and component extraction use /writing-ui-components; for voice and word choice use /writing-user-facing-copy.
-argument-hint: '[critique|audit|polish] [target]'
+  Critiques, audits and polishes PostHog UI against the platform UX standards,
+  scoped to the current changeset, one screen, or one component.
+  Use when asked to critique, audit, polish or review the design or UX of a PostHog screen, panel, dialog or component;
+  before reporting a visible UI change done;
+  or when unsure which standard covers layout, motion, accessibility, or what a surface should show.
+  Holds the index of those standards, for LemonUI and quill alike.
+  For wording use /writing-user-facing-copy; for file structure and component extraction use /writing-ui-components.
+argument-hint: '[critique|audit|polish] [changes | screen <story or scene file> | component <file or folder>]'
 ---
 
 # Designing UI
@@ -48,16 +46,38 @@ Read only the rows your task touches.
 | States                      | A surface loads data, can fail, can be empty, or has a control some people cannot use                             | [design.md](../../../frontend/src/design.md) §4; [writing-ui-components](../writing-ui-components/SKILL.md) "Resolution states"                                                       |
 | Visual craft                | You style anything a component does not style for you, or a surface looks generated                               | [anti-patterns.md](../writing-ui-components/references/anti-patterns.md) "The AI-slop component"                                                                                      |
 | Motion                      | You add a transition, an animation or a loading indicator                                                         | [references/motion.md](references/motion.md)                                                                                                                                          |
-| Accessibility               | You build a control, a popup or a form                                                                            | [design.md](../../../frontend/src/design.md) §8; [writing-ui-components](../writing-ui-components/SKILL.md) "Visual discipline"                                                       |
+| Accessibility               | You build a control, a form, a list people add to, or anything draggable                                          | [references/accessibility.md](references/accessibility.md); [design.md](../../../frontend/src/design.md) §8 for quill popups                                                          |
 | First-run empty states      | A product scene has no data yet                                                                                   | [building-product-empty-states](../building-product-empty-states/SKILL.md)                                                                                                            |
 | Scene actions               | You add a button or toggle to a scene header or panel                                                             | [scene-menu-bar](../scene-menu-bar/SKILL.md)                                                                                                                                          |
 | Charts                      | You use `@posthog/quill-charts`                                                                                   | [working-with-charts](../working-with-charts/SKILL.md)                                                                                                                                |
 
 ## Tasks
 
-Run a task with a target: `/designing-ui critique the insight header`.
-A narrow target, such as one panel or one dialog, gets a closer review than a whole scene.
-When the user names no task, ask which one. Do not pick one for them.
+Run a task with a scope: `/designing-ui critique screen frontend/src/scenes/cohorts/Cohorts.stories.tsx`.
+When the user names no task, ask which one, because a critique and an audit only report while a polish changes code.
+
+### Scope
+
+Every task starts by running the scope script from the repository root, and works only from what it prints:
+
+```sh
+python3 .agents/skills/designing-ui/scripts/ui_scope.py changes
+python3 .agents/skills/designing-ui/scripts/ui_scope.py screen <story or scene file>
+python3 .agents/skills/designing-ui/scripts/ui_scope.py component <file or folder>
+```
+
+| Scope       | Covers                                                                    | Reports                                                                            |
+| ----------- | ------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| `changes`   | The UI files the branch changed against `master`, and their changed lines | Fails on changed lines. Problems elsewhere on the surface go under "Already there" |
+| `screen`    | One page: a story or scene file, and the files in its folder              | Every fail in the files in scope                                                   |
+| `component` | One component or a folder of them, such as one section of a page          | Every fail in the files in scope                                                   |
+
+- When the user names no scope and `changes` lists files, use `changes`. When it lists none, ask which screen or component.
+- When the user names a surface in words, such as "the insight header", find its story or component file, and pass that file.
+- Copy the script's "Files in scope" list into the report. Report on and change only those files.
+  A file under "Used by the files above, outside the scope" is not reviewed. Name it only when a fail in scope comes from it.
+- Render the stories the script lists. When it lists none, render the running app, or put the state under "Not checked".
+- The script also runs the [CI rules](references/ci-rules.md) on the files in scope. Each of its lint findings is a fail.
 
 | Task               | The user asks to …                                               | Procedure                                                                                                         |
 | ------------------ | ---------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
@@ -72,24 +92,17 @@ Reading the code does not confirm a visual change.
 Render the surface before you report on it or call it done.
 
 - A component or a state: a Storybook story, per [working-with-storybook](../working-with-storybook/SKILL.md).
-- A scene or a flow: the running app, per [qa-frontend](../qa-frontend/SKILL.md).
+- A scene or a flow: the running app, per [run-posthog](../run-posthog/SKILL.md).
+- How much to render for a small change: [verifying-changes](../verifying-changes/SKILL.md).
 - Check light and dark, and a narrow scene of about 520px.
 - Batch the checks. Fix everything one look shows before you look again.
 - Stop every Storybook or dev server you started for the check once you are done, and confirm its port is free. Remove any temporary launch config you added. Leave a server running only when the user asks to look at it.
 
 ## What CI blocks
 
-Three semgrep rules in `.semgrep/rules/devex/` fail a PR that adds a new finding. Findings already on `master` do not fail it.
-
-| Rule id                           | Blocks                                             |
-| --------------------------------- | -------------------------------------------------- |
-| `ui-color-must-use-a-token`       | A raw color in a class name or an inline style     |
-| `ui-click-handler-needs-a-button` | `onClick` on a `<div>` or `<span>`                 |
-| `ui-icon-button-needs-a-name`     | An icon-only button with no tooltip, label or text |
-
-The pre-push preflight runs them too. Everything else in this skill is checked by a critique or a review, not by CI.
-
-When one fails, read [ci-rules.md](references/ci-rules.md): why each rule exists, its fix, its listed exceptions, and when to ask instead of suppressing it.
+Three semgrep rules block new UI defects in CI and in the pre-push preflight: raw colors, clickable `<div>`s and unnamed icon buttons.
+When one fails, read [ci-rules.md](references/ci-rules.md) for its fix, its listed exceptions, and when to ask instead of suppressing it.
+Everything else in this skill is checked by a critique or a review, not by CI.
 
 ## Adding or changing a standard
 

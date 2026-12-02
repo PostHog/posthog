@@ -38,7 +38,7 @@ Bring the whole surface to the same level. Do not perfect one corner and leave t
 - Behavior stays the same unless a finding says it is wrong.
 - `data-attr` values, event names and other wire strings stay frozen ([writing-ui-components](../../writing-ui-components/SKILL.md) "Naming and vocabulary").
 - On a quill branch behind `today-rail-nav`, the flag-off LemonUI branch stays unchanged ([design.md](../../../../frontend/src/design.md) §7).
-- Touch only the target.
+- Touch only the files in scope, per "Scope" in [SKILL.md](../SKILL.md). In a `changes` scope, fix the fails, not the "Already there" list.
   When a neighbor breaks a rule, note it for the PR description instead of fixing it ([platform-ux.md](../../../../frontend/src/platform-ux.md), "When to read this").
 - A copy change follows [writing-user-facing-copy](../../writing-user-facing-copy/SKILL.md).
   Ask before you change a factual claim or a term the product uses elsewhere.

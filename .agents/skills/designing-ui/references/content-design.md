@@ -18,7 +18,8 @@ Each one adds reading and hides the text that matters.
 
 ## Where text sits
 
-- Explain a surface with its layout before you add help: a clear label, a unit, a visible line of help text, or an empty state that says what goes there.
+- When a surface needs explaining, use its layout first: a clear label, a unit, or an empty state that says what goes there.
+  A visible line of help text comes next, and an info icon last.
   Where an info icon is allowed, and where it is not, is decided in [platform-ux.md](../../../../frontend/src/platform-ux.md).
 - A tooltip never holds something a person needs to finish the task, because touch users cannot open it.
   The rules for tooltips and overlays are in [design.md](../../../../frontend/src/design.md) §3 ("Overlays").
@@ -38,6 +39,7 @@ Each one adds reading and hides the text that matters.
   When one screen says "Delete" and another says "Remove" for the same action, one of them is wrong.
 - A destructive action names the object and the consequence in the confirmation title, and repeats the verb on the button: "Delete 3 dashboards?" with a "Delete dashboards" button.
   When the action can be undone safely, offer undo instead of a confirmation.
+  Removing something not saved yet, such as a row in an unsaved form, needs neither.
 - Icons and the ellipsis on a labelled action follow the icon rule in [design.md](../../../../frontend/src/design.md) §5.
 - Link text makes sense on its own: "Read the filters docs", not "here".
 
@@ -61,6 +63,8 @@ Each one adds reading and hides the text that matters.
   "No results for these filters" with "Clear filters", not "Nothing here".
 - Loading text names the operation only when the wait is long enough to read it.
   Never show progress the system did not measure.
+- Status text describes what is saved.
+  While a change is unsaved, it says what happens after saving: "Live after you save", not "Filter is active".
 - Success text is short and confirms the outcome.
   Small confirmations next to the trigger, such as "Copied", use an anchored toast.
 
