@@ -64,6 +64,8 @@ On the notebooks index, **Build an app** opens the template chooser on the list 
 
 Local and self-hosted installations can enable the builder with `notebook-app-builder` in `PERSISTED_FEATURE_FLAGS`. The browser and backend honor that setting; cloud installations still evaluate the project rollout.
 
+The app prompt's primary action sends the request to PostHog AI with the current notebook attached. It can create or change source queries, notebook variables, and the app together. **Change design only** uses the existing dataframe exports to revise an existing generated canvas. Both paths use PostHog AI credits; a failed handoff keeps the prompt available to retry.
+
 To review a rollout, choose **Start from a template** in an empty app, or **Add from template…** under **More app actions** in a populated app. Choose **Feature launch review**, a project flag and value, and either two events or a funnel from the notebook. **Save to draft** adds the flag, an adoption funnel, and a recordings playlist. In a populated app they appear on a new tab.
 
 The built-in template produces ordinary app components linked to notebook cells. Select a component in the builder to change its title, width, or tab. Choose **Open source cell** to edit the underlying notebook content. Editors can also refine the draft with **Ask AI**. Choose **Review and publish** when it is ready for viewers.

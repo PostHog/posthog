@@ -100,19 +100,27 @@ describe('app builder AI updates', () => {
     })
 
     it('sends the requested edit with Opus 5.5 and retains it until AI opens', async () => {
-        const messages: { prompt: string; model?: string }[] = []
+        const messages: { prompt: string; model?: string; autoSubmit?: boolean }[] = []
         jest.spyOn(aiPrompt, 'openAiPrompt')
             .mockResolvedValueOnce(false)
             .mockImplementation(async (prompt, options) => {
                 if (options?.target === 'sidepanel') {
-                    messages.push({ prompt, model: options.model })
+                    messages.push({ prompt, model: options.model, autoSubmit: options.autoSubmit })
                 }
                 return true
             })
-        render(<NotebookCanvasPrompt hasApp openAgent={jest.fn()} />)
+        render(
+            <NotebookCanvasPrompt
+                hasApp
+                openAgent={jest.fn()}
+                improveWidget={async () => {
+                    throw new Error('The primary prompt must reach the notebook agent')
+                }}
+            />
+        )
         const field = screen.getByRole<HTMLTextAreaElement>('textbox')
         fireEvent.change(field, { target: { value: 'Compare signups by channel' } })
-        const send = screen.getByRole<HTMLButtonElement>('button', { name: 'Send to AI' })
+        const send = screen.getByRole<HTMLButtonElement>('button', { name: 'Update app with AI' })
         fireEvent.click(send)
         await waitFor(() => expect(send.disabled).toBe(false))
         expect(field.value).toBe('Compare signups by channel')
@@ -122,6 +130,7 @@ describe('app builder AI updates', () => {
             {
                 prompt: 'Compare signups by channel',
                 model: 'claude-opus-5-5',
+                autoSubmit: true,
             },
         ])
     })
@@ -164,7 +173,7 @@ describe('app builder AI updates', () => {
         const { rerender } = render(promptEditor('original'))
         const field = screen.getByRole<HTMLTextAreaElement>('textbox')
         fireEvent.change(field, { target: { value: 'Change the heading' } })
-        const submit = screen.getByText('Generate or improve app')
+        const submit = screen.getByText('Change design only')
         fireEvent.click(submit)
         await screen.findByText('Retry edit')
         expect(field.value).toBe('Change the heading')
