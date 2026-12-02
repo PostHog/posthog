@@ -1,4 +1,5 @@
-import type { TimeRange } from '../filters/time/timeRangeSchema'
+import type { TimeRange } from '../../filters/time/timeRangeSchema'
+import { MAX_TARGETS, own } from '../core/importReport'
 
 /**
  * A rule-based NRQL → HogQL translator for the common shapes of a New Relic dashboard query:
@@ -141,8 +142,6 @@ const UNITS: Record<string, { since: string; interval: string; seconds: number }
     WEEK: { since: 'w', interval: 'Week', seconds: 604800 },
     MONTH: { since: 'M', interval: 'Month', seconds: 2592000 },
 }
-export const own = <T>(record: Record<string, T>, key: string): T | undefined =>
-    Object.prototype.hasOwnProperty.call(record, key) ? record[key] : undefined
 const unitOf = (token: Token | undefined): (typeof UNITS)[string] | undefined =>
     own(UNITS, upper(token).replace(/S$/, ''))
 
@@ -189,8 +188,12 @@ interface Column {
     alias: string
 }
 
+// percentage() repeats its inner aggregate, so each level of nesting doubles the query.
+const MAX_FILTER_NESTING = 4
+
 class Translator {
     properties = new Set<string>()
+    filterDepth = 0
 
     property(name: string): string {
         if (name === 'timestamp') {
@@ -274,7 +277,7 @@ class Translator {
                 return token.text
             }
             if (token.text === '-') {
-                return `-${factor()}`
+                return `-(${factor()})`
             }
             if (token.text === '(') {
                 const inner = this.selectItem(argsUntilClose(), cond)
@@ -319,10 +322,18 @@ class Translator {
             if (parts.length !== 2 || upper(where[0]) !== 'WHERE') {
                 throw new NrqlError(`${name}() needs an aggregate and a WHERE condition.`)
             }
-            const condition = this.condition(where.slice(1))
-            const both = cond ? `(${cond}) and (${condition})` : condition
-            const filtered = this.selectItem(parts[0], both)
-            return lowered === 'filter' ? filtered : `((${filtered}) / (${this.selectItem(parts[0], cond)}) * 100)`
+            if (this.filterDepth >= MAX_FILTER_NESTING) {
+                throw new NrqlError(`It nests filter() or percentage() more than ${MAX_FILTER_NESTING} deep.`)
+            }
+            this.filterDepth++
+            try {
+                const condition = this.condition(where.slice(1))
+                const both = cond ? `(${cond}) and (${condition})` : condition
+                const filtered = this.selectItem(parts[0], both)
+                return lowered === 'filter' ? filtered : `((${filtered}) / (${this.selectItem(parts[0], cond)}) * 100)`
+            } finally {
+                this.filterDepth--
+            }
         }
         if (lowered === 'percentile') {
             if (parts.length !== 2 || parts[1].length !== 1 || parts[1][0].kind !== 'number') {
@@ -579,6 +590,9 @@ export function translateNrql(nrql: string): NrqlTranslation | NrqlFailure {
         }
         if (columns.length === 0) {
             throw new NrqlError('Its SELECT is empty.')
+        }
+        if (columns.length > MAX_TARGETS) {
+            throw new NrqlError(`Its SELECT has more than ${MAX_TARGETS} columns.`)
         }
 
         const facets = splitList(clauses.get('FACET') ?? []).map((facet) => {
