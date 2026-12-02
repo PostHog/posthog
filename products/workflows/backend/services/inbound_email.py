@@ -93,7 +93,8 @@ def receive_inbound_email(sns_message: str) -> None:
     received_at = parse_datetime(str(mail.get("timestamp", ""))) or timezone.now()
     for inbox in inboxes:
         team = Team.objects.get(id=inbox.team_id)
-        if not inbound_email_enabled(team) or _over_daily_cap(team.id):
+        # No flag check here: only the flagged API creates inboxes, so mail reaches only flagged projects.
+        if _over_daily_cap(team.id):
             logger.info("inbound_email_skipped", team_id=team.id, ses_message_id=ses_message_id)
             continue
         email, created = ReceivedEmail.objects.unscoped().get_or_create(

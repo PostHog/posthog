@@ -72,13 +72,9 @@ class TestInboundEmailEndpoint(BaseTest):
         self.client = Client()
         cache.clear()
         self.inbox = EmailInbox.objects.unscoped().create(team=self.team, local_part="receipts")
-        for target, kwargs in (
-            ("posthog.ingress.verify.sns_signature._fetch_signing_cert", {"return_value": _CERT_PEM}),
-            ("products.workflows.backend.services.inbound_email.inbound_email_enabled", {"return_value": True}),
-        ):
-            patcher = patch(target, **kwargs)
-            patcher.start()
-            self.addCleanup(patcher.stop)
+        cert = patch("posthog.ingress.verify.sns_signature._fetch_signing_cert", return_value=_CERT_PEM)
+        cert.start()
+        self.addCleanup(cert.stop)
         capture = patch("products.workflows.backend.services.inbound_email.capture_internal")
         self.capture: MagicMock = capture.start()
         self.capture.return_value.error = None
