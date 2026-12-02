@@ -129,22 +129,38 @@ class TestProviderImportsAPI(APIBaseTest):
         assert response.status_code == expected, response.json()
         start_workflow.assert_not_called()
 
-    @parameterized.expand([("person_viewer", "viewer", 403), ("person_editor", "editor", 400)])
-    def test_importing_contacts_needs_person_edit_access(
+    @parameterized.expand(
+        [
+            ("person_viewer", "contacts", "person", "viewer", 403),
+            ("person_editor", "contacts", "person", "editor", 400),
+            ("integration_viewer", "domain_setup", "integration", "viewer", 403),
+            ("integration_editor", "domain_setup", "integration", "editor", 400),
+        ]
+    )
+    def test_steps_need_edit_access_to_what_they_write(
         self,
         _mock_client_class: MagicMock,
         start_workflow: MagicMock,
         _name: str,
-        person_access: str,
+        step: str,
+        resource: str,
+        access: str,
         expected: int,
     ) -> None:
         self.organization.available_product_features = [
             {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
         ]
         self.organization.save(update_fields=["available_product_features"])
-        AccessControl.objects.create(team=self.team, resource="person", resource_id=None, access_level=person_access)
+        AccessControl.objects.create(
+            team=self.team,
+            resource="project",
+            resource_id=str(self.team.id),
+            organization_member=self.organization_membership,
+            access_level="admin",
+        )
+        AccessControl.objects.create(team=self.team, resource=resource, resource_id=None, access_level=access)
 
-        response = self.client.post(self._url(), {"provider": "resend", "steps": ["contacts"], "api_key": "re_key"})
+        response = self.client.post(self._url(), {"provider": "resend", "steps": [step], "api_key": "re_key"})
 
         assert response.status_code == expected, response.json()
         start_workflow.assert_not_called()

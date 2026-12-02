@@ -7,7 +7,7 @@ from django.db import models
 from drf_spectacular.utils import OpenApiResponse, extend_schema
 from rest_framework import serializers, status, viewsets
 from rest_framework.decorators import action
-from rest_framework.exceptions import APIException, NotFound, PermissionDenied, ValidationError
+from rest_framework.exceptions import APIException, NotFound, PermissionDenied, Throttled, ValidationError
 from rest_framework.request import Request
 from rest_framework.response import Response
 
@@ -18,6 +18,7 @@ from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.event_usage import report_user_action
 from posthog.exceptions import Conflict
 from posthog.permissions import TeamMemberStrictManagementPermission, get_authenticator_scopes
+from posthog.rate_limit import EmailSenderCreateThrottle
 from posthog.scopes.checks import scopes_not_covered
 
 from products.authorization.backend.facade import api as authorization
@@ -336,6 +337,12 @@ class ProviderImportViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
                 raise PermissionDenied(
                     "You need permission to add integrations in this project to add sending domains."
                 )
+            if not self.user_access_control.check_access_level_for_resource("integration", "editor"):
+                raise PermissionDenied("You need edit access to integrations to add sending domains.")
+            # Shares the add-domain budget, since each new domain creates an identity at the email provider.
+            throttle = EmailSenderCreateThrottle()
+            if not throttle.allow_request(request, self):
+                raise Throttled(wait=throttle.wait())
         provider = next((provider for provider in self._providers() if provider.key == data["provider"]), None)
         if provider is None:
             raise ValidationError(f"Unknown import provider: {data['provider']}.")
