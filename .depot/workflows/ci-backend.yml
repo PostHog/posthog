@@ -651,6 +651,9 @@ jobs:
                         # That check and the other hogli commands in repo-checks import modules from
                         # this tree, and the backend filter matches only the ones the test setup imports.
                         - 'tools/hogli-commands/**'
+                        # repo-checks fails a change to posthog-cli, which is frozen, and no other
+                        # filter matches cli/.
+                        - 'cli/**'
                       hoglint:
                         # Hoglint reads every Python file under the repo root (hoglint.toml
                         # `source_roots`), and the backend filter leaves some of them out, such as
@@ -2021,6 +2024,14 @@ jobs:
             - name: Check for new files under ee/
               if: github.event_name == 'pull_request'
               run: python .github/scripts/check-no-new-ee-files.py --against HEAD^1 --committed
+            # posthog-cli takes no new work. The label lets through the changes Team Growth agrees to.
+            # The merge queue's PR carries no labels, and the PR's own run already checked its diff.
+            - name: Check posthog-cli stays frozen
+              if: >
+                  github.event_name == 'pull_request' &&
+                  !startsWith(github.head_ref, 'trunk-merge/') &&
+                  !contains(github.event.pull_request.labels.*.name, 'posthog-cli-maintenance')
+              run: python .github/scripts/check-posthog-cli-frozen.py --against HEAD^1 --committed
             - name: Check for test files left with no team owner
               if: github.event_name == 'pull_request'
               run: ./bin/hogli lint:test-owners --against HEAD^1 --committed
