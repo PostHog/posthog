@@ -43,7 +43,7 @@ export interface ActivityLogDetail {
 
 export type ActivityLogItem = {
     id?: string
-    user?: Pick<UserBasicType, 'email' | 'first_name' | 'last_name'>
+    user?: Pick<UserBasicType, 'email' | 'first_name' | 'last_name' | 'type'>
     activity: string
     created_at: string
     scope: ActivityScope | string
@@ -97,10 +97,11 @@ export type HumanizedChange = {
 export type HumanizedActivityLogItem = {
     id?: string
     email?: string | null
-    /** The email to offer on hover, or null when the row already prints it as the actor's name. */
-    emailToReveal?: string | null
+    /** What hovering the actor shows: the account type for a service account, otherwise the email unless the row already prints it as the actor's name. */
+    actorHint?: string | null
     name?: string
     isSystem?: boolean
+    isServiceAccount?: boolean
     wasImpersonated?: boolean
     /** SDK, integration, or scout that triggered this action. Self-reported through the x-posthog-client header, except for a scout, which the server names. */
     client?: string | null
@@ -152,13 +153,14 @@ export function humanize(
             logLines.push({
                 id: logItem.id,
                 email: actorEmailForLogItem(logItem),
-                emailToReveal: actorEmailToRevealForLogItem(logItem),
+                actorHint: actorHintForLogItem(logItem),
                 name: workload
                     ? workloadActorLabel(workload)
                     : logItem.was_impersonated
                       ? `PostHog Support${impersonatedUserName ? ` (as ${impersonatedUserName})` : ''}`
                       : (projectKeyName ?? impersonatedUserName),
                 isSystem: logItem.is_system && !projectKeyName,
+                isServiceAccount: isServiceAccountActor(logItem),
                 wasImpersonated: logItem.was_impersonated,
                 client: logItem.client,
                 description,
@@ -222,7 +224,20 @@ export function actorEmailForLogItem(logItem: ActivityLogItem): string | null {
     if (logItem.is_system || logItem.was_impersonated || parseWorkloadAttribution(logItem)) {
         return null
     }
+    // A service account's address is generated and nothing receives mail there.
+    if (logItem.user?.type === 'service_account') {
+        return null
+    }
     return logItem.user?.email ?? null
+}
+
+export function isServiceAccountActor(logItem: ActivityLogItem): boolean {
+    return (
+        !logItem.is_system &&
+        !logItem.was_impersonated &&
+        !parseWorkloadAttribution(logItem) &&
+        logItem.user?.type === 'service_account'
+    )
 }
 
 // Kept apart from actorEmailForLogItem because that one also feeds the Gravatar lookup, and a
@@ -232,13 +247,23 @@ export function actorEmailToRevealForLogItem(logItem: ActivityLogItem): string |
     return email && email !== userNameForLogItem(logItem) ? email : null
 }
 
+export function actorHintForLogItem(logItem: ActivityLogItem): string | null {
+    return isServiceAccountActor(logItem) ? 'Service account' : actorEmailToRevealForLogItem(logItem)
+}
+
 /** The person who did the thing, with their email on hover. */
 export function ActivityLogUserName({ logItem }: { logItem: ActivityLogItem }): JSX.Element {
     const workload = parseWorkloadAttribution(logItem)
     if (workload) {
         return <WorkloadActorName attribution={workload} teamId={logItem.team_id} />
     }
-    return <UserNameWithEmail name={userNameForLogItem(logItem)} email={actorEmailForLogItem(logItem)} />
+    return (
+        <UserNameWithEmail
+            name={userNameForLogItem(logItem)}
+            email={actorEmailForLogItem(logItem)}
+            hint={isServiceAccountActor(logItem) ? 'Service account' : undefined}
+        />
+    )
 }
 
 export function activityLogSummary(
