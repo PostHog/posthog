@@ -37,7 +37,6 @@ const formatSeriesName = (series: NamableSeries, fallback: string, prefix: strin
     if (series.metric_name) {
         return prefix + series.metric_name
     }
-    // The fallback describes the whole query, so it would name every clause the same.
     return (prefix && series.clause) || fallback
 }
 
