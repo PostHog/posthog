@@ -21,6 +21,9 @@ Quill popups have more rules in [design.md](../../../../frontend/src/design.md) 
 ## Color
 
 - Color is never the only signal. A status also has a word or an icon.
+- No text is below 3:1 against its background, in light or in dark mode. A disabled control is exempt.
+  Every quill text token clears 3:1 on the surfaces it is made for, so a lower number means the surface dimmed the text, set its own color, or put a token on the wrong surface.
+  3:1 is a floor, not the WCAG AA target of 4.5:1, which some quill tokens do not meet yet.
 
 ## Focus
 

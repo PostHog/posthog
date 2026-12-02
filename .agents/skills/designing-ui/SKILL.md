@@ -24,6 +24,7 @@ Read only the rows your task touches.
   UI behind the `today-rail-nav` flag, MCP apps and PostHog Desktop use quill.
   The rest of the web app uses LemonUI.
   The rule is in [.agents/code-style.md](../../code-style.md) ("Frontend").
+- Add no helper text, intro line or tooltip by default. Generated UI over-explains, and people then have to remove it ([content-design.md](references/content-design.md) "Say less").
 - PostHog is a tool people work in.
   Every surface serves a task: scan, compare, configure, decide.
   Clarity and consistency outrank expression, and a surface that looks like the rest of PostHog is right by default.
