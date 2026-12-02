@@ -113,7 +113,8 @@ function sampleFrames({ query, time, legend, filters = [] }: Parameters<RunQuery
         return day.toISOString().slice(0, 10)
     })
     const base = 200 + Math.round(random() * 2000)
-    const breakdown = analyticsBreakdownFilter(filters, sampleKind(query))?.breakdown
+    const breakdownFilter = analyticsBreakdownFilter(filters, sampleKind(query))
+    const breakdown = breakdownFilter?.breakdown ?? breakdownFilter?.breakdowns?.[0]?.property
     const breakdownNames = (key: string): string[] =>
         Object.hasOwn(SAMPLE_BREAKDOWN_VALUES, key) ? SAMPLE_BREAKDOWN_VALUES[key] : ['Other']
     const names = typeof breakdown === 'string' ? breakdownNames(breakdown) : seriesNames(query)

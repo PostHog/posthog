@@ -9,6 +9,7 @@ const {
     mockRedisFailures,
     mockPinned,
     mockGetApiKey,
+    mockInboxForYouCount,
     mockAnalyticsContext,
     mockDistinctId,
     mockOrgLookups,
@@ -27,6 +28,7 @@ const {
         request: vi.fn(),
     },
     mockGetApiKey: vi.fn(),
+    mockInboxForYouCount: vi.fn(),
     mockAnalyticsContext: { current: undefined as MCPAnalyticsContext | undefined },
     mockDistinctId: { current: 'distinct-id' },
     mockAiConsent: { current: undefined as boolean | undefined },
@@ -178,6 +180,7 @@ vi.mock('@/hono/request-context', async () => {
                             setDefaultOrganizationAndProject: vi.fn(async () => {}),
                             getProjectId: vi.fn(async () => '1'),
                             getApiKey: mockGetApiKey,
+                            getOrFetchInboxForYouCount: mockInboxForYouCount,
                             getAiConsentGiven: vi.fn(async () => {
                                 mockOrgLookups.started += 1
                                 return mockAiConsent.current
@@ -201,7 +204,12 @@ vi.mock('@/hono/request-context', async () => {
 })
 
 import type { RedisLike } from '@/hono/cache/RedisCache'
-import { MCP_CURSOR_EXEC_MODE_FLAG, MCP_EXEC_SKILLS_FEATURE_FLAG, MCP_SERVED_SKILLS_LIST_FLAG } from '@/hono/constants'
+import {
+    MCP_CURSOR_EXEC_MODE_FLAG,
+    MCP_EXEC_SKILLS_FEATURE_FLAG,
+    MCP_SELF_DRIVING_NUDGE_FLAG,
+    MCP_SERVED_SKILLS_LIST_FLAG,
+} from '@/hono/constants'
 import { GUIDANCE_RULE_FLAGS } from '@/hono/guidance/rules'
 import { MCP_GUIDANCE_SELF_DRIVING_ACTIVATION_FLAG } from '@/hono/guidance/rules'
 import { reserveSelfDrivingCapDelivery, selfDrivingCapKeys } from '@/hono/guidance/self-driving-cap'
@@ -210,6 +218,7 @@ import { MCP_INTERVIEW_RECRUITMENT_FLAG } from '@/hono/interview-recruitment'
 import { RequestStateResolver } from '@/hono/request-state-resolver'
 import { ToolCatalog } from '@/hono/tool-catalog'
 import { StateLookupCache } from '@/lib/cache/StateLookupCache'
+import { CHATGPT_APP_OAUTH_CLIENT_ID } from '@/lib/oauth-constants'
 import type { MCPAnalyticsContext } from '@/lib/posthog/analytics'
 import { getPostHogClient } from '@/lib/posthog/client'
 import { evaluateFeatureFlags, resolveFeatureFlagOverrides } from '@/lib/posthog/flags'
@@ -1165,7 +1174,130 @@ describe('RequestStateResolver MCP client contexts', () => {
 
         expect(result.useSingleExec).toBe(true)
         expect(result.gatewayToolsEnabled).toBe(enabled)
+        // The inbox instructions line reads the origin from the state to leave out runs that PostHog started.
+        expect(result.taskOriginProduct).toBe(overrides.taskOriginProduct)
     })
+
+    it.each([
+        {
+            name: 'the test variant',
+            flag: 'test',
+            props: {},
+            scopes: ['*'],
+            tools: ['inbox-reports-list'],
+            count: 3,
+            exposed: true,
+        },
+        {
+            name: 'a flag without variants',
+            flag: true,
+            props: {},
+            scopes: ['*'],
+            tools: ['inbox-reports-list'],
+            count: 3,
+            exposed: false,
+        },
+        {
+            name: 'the control variant',
+            flag: 'control',
+            props: {},
+            scopes: ['*'],
+            tools: ['inbox-reports-list'],
+            count: 3,
+            exposed: true,
+        },
+        {
+            name: 'the test variant without the list tool',
+            flag: 'test',
+            props: {},
+            scopes: ['*'],
+            tools: [],
+            count: undefined,
+            exposed: false,
+        },
+        {
+            name: 'the test variant in a run that PostHog started',
+            flag: 'test',
+            props: { mcpConsumer: 'posthog-code', taskOriginProduct: 'signal_report' },
+            // Only a server-minted token makes the declared consumer count.
+            scopes: ['internal_run:read'],
+            tools: ['inbox-reports-list'],
+            count: undefined,
+            exposed: false,
+        },
+        {
+            name: 'the test variant on the PostHog app for ChatGPT and Codex',
+            flag: 'test',
+            props: { apiToken: 'pha_test' },
+            scopes: ['*'],
+            tools: ['inbox-reports-list'],
+            oauthClientId: CHATGPT_APP_OAUTH_CLIENT_ID,
+            count: undefined,
+            exposed: true,
+        },
+        {
+            name: 'the test variant on an OAuth token whose client id left the cache',
+            flag: 'test',
+            props: { apiToken: 'pha_test' },
+            scopes: ['*'],
+            tools: ['inbox-reports-list'],
+            count: undefined,
+            exposed: true,
+        },
+        {
+            name: 'the test variant on an OAuth token from another client',
+            flag: 'test',
+            props: { apiToken: 'pha_test' },
+            scopes: ['*'],
+            tools: ['inbox-reports-list'],
+            oauthClientId: 'another-client',
+            count: 3,
+            exposed: true,
+        },
+        {
+            name: 'the test variant on Claude web or desktop',
+            flag: 'test',
+            props: { mcpClientName: 'Claude Desktop', mcpVendorClient: 'ClaudeAI' },
+            scopes: ['*'],
+            tools: ['inbox-reports-list'],
+            count: undefined,
+            exposed: false,
+        },
+        {
+            name: 'the test variant with an empty inbox',
+            flag: 'test',
+            props: {},
+            scopes: ['*'],
+            tools: ['inbox-reports-list'],
+            waiting: 0,
+            count: 0,
+            exposed: false,
+        },
+    ])(
+        'reads the inbox count and reports the exposure only where the inbox line could show: $name',
+        async ({ flag, props, scopes, tools, oauthClientId, waiting = 3, count, exposed }) => {
+            mockApiKey.scopes = scopes
+            if (oauthClientId) {
+                mockTokenStore.set('oauthClientId', oauthClientId)
+            }
+            const reportExposure = vi.fn()
+            vi.mocked(evaluateFeatureFlags).mockResolvedValueOnce({
+                flags: { [MCP_SELF_DRIVING_NUDGE_FLAG]: flag },
+                payloads: {},
+                reportExposure,
+            })
+            mockInboxForYouCount.mockReset().mockResolvedValue(waiting)
+            const { resolver, getFilteredTools } = makeResolverWithCatalog()
+            getFilteredTools.mockReturnValue(tools.map((name) => ({ name, scopes: [] })))
+
+            const result = await resolver.resolve(makeProps(props))
+
+            expect({ count: result.inboxWaitingCount, exposures: reportExposure.mock.calls }).toEqual({
+                count,
+                exposures: exposed ? [[MCP_SELF_DRIVING_NUDGE_FLAG]] : [],
+            })
+        }
+    )
 
     it('keeps Store connections on individual tools without nested connectors', async () => {
         vi.mocked(resolveFeatureFlagOverrides).mockReturnValueOnce({ 'mcp-gateway': true })

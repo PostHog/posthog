@@ -581,6 +581,92 @@ describe('GuidanceEngine', () => {
         })
     })
 
+    describe('the cohorts-create messaging experiment', () => {
+        const messagingRule = GUIDANCE_RULES.find((r) => r.id === 'cohorts-create-messaging')!
+        const staticQuery = { kind: 'HogQLQuery', query: 'select person_id from events limit 10' }
+        const personFilters = {
+            properties: {
+                type: 'OR',
+                values: [
+                    { type: 'AND', values: [{ key: 'plan', type: 'person', operator: 'exact', value: ['free'] }] },
+                ],
+            },
+        }
+        const cohortsCreate: GuidanceCall = {
+            toolName: 'cohorts-create',
+            args: { name: 'Churned', is_static: true, query: staticQuery },
+            isError: false,
+        }
+        let exposures: string[] = []
+        const messagingState = (
+            flagValue: boolean | string | undefined,
+            overrides: Partial<ResolvedState> = {}
+        ): ResolvedState =>
+            makeToolExecutorState([{ name: 'cohorts-create' }, { name: 'broadcasts-create' }], {
+                toolFeatureFlags: { 'xpm-mcp-placement': flagValue },
+                suppressAnalytics: false,
+                reportFlagExposure: (flag) => exposures.push(flag),
+                ...overrides,
+            })
+
+        beforeEach(() => {
+            exposures = []
+        })
+
+        it('offers the broadcast with a fresh attempt id in the treated arm', async () => {
+            const notice = await new GuidanceEngine(makeGuidanceRedis(), [messagingRule]).evaluate(
+                messagingState('after_cohorts_create'),
+                cohortsCreate
+            )
+
+            expect(notice?.attemptId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
+            expect(notice?.text).toBe(
+                'This static cohort can be the audience of a broadcast in broadcasts-create, ' +
+                    'through a batch trigger on the cohort. ' +
+                    `A broadcast for this cohort takes entry_attempt_id: "${notice?.attemptId}". ` +
+                    'The user reviews and launches a broadcast in the broadcast editor.'
+            )
+            expect(guidanceAnalyticsProperties(notice)).toEqual({
+                mcp_guidance_rule: 'cohorts-create-messaging',
+                mcp_guidance_outcome: 'shown',
+                mcp_guidance_attempt_id: notice?.attemptId,
+            })
+        })
+
+        it.each([
+            ['a roster without broadcasts-create', [{ name: 'cohorts-create' }], cohortsCreate],
+            [
+                'a failed cohorts-create',
+                [{ name: 'cohorts-create' }, { name: 'broadcasts-create' }],
+                { ...cohortsCreate, isError: true },
+            ],
+            [
+                'a dynamic cohort on person properties',
+                [{ name: 'cohorts-create' }, { name: 'broadcasts-create' }],
+                { ...cohortsCreate, args: { name: 'Free plan', filters: personFilters } },
+            ],
+            [
+                'a cohort whose canonical static flag is false',
+                [{ name: 'cohorts-create' }, { name: 'broadcasts-create' }],
+                {
+                    ...cohortsCreate,
+                    args: { name: 'Free plan', is_static: false, isStatic: true, filters: personFilters },
+                },
+            ],
+            [
+                'a call whose arguments did not parse',
+                [{ name: 'cohorts-create' }, { name: 'broadcasts-create' }],
+                { ...cohortsCreate, args: undefined },
+            ],
+        ])('stays silent and reports no exposure for %s', async (_label, tools, call) => {
+            const state = messagingState('after_cohorts_create', { allTools: tools as ResolvedState['allTools'] })
+            await expect(
+                new GuidanceEngine(makeGuidanceRedis(), [messagingRule]).evaluate(state, call)
+            ).resolves.toBeUndefined()
+            expect(exposures).toEqual([])
+        })
+    })
+
     it('shows nothing and logs when Redis fails', async () => {
         const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
         const engine = new GuidanceEngine(makeGuidanceRedis(true), [{ ...rule, threshold: 1 }])
