@@ -487,7 +487,13 @@ describe('CLI skills library', () => {
                     ),
                 }),
                 [CONTEXT_MILL_URL]: zipSync({
-                    ...unzipSync(contextMill()),
+                    ...unzipSync(
+                        contextMill(
+                            strToU8(
+                                '---\nname: audit\ndescription: Audit an install.\nmetadata:\n  aliases: funnels\n---\n\n# Audit'
+                            )
+                        )
+                    ),
                     'manifest.json': strToU8(JSON.stringify(manifest)),
                 }),
             }).fetch,
@@ -496,6 +502,7 @@ describe('CLI skills library', () => {
 
         const byAlias = await library.read({ skill: 'posthog:instrument-funnels' })
         const byName = await library.read({ skill: 'funnels' })
+        const resource = await library.read({ skill: 'audit' })
         const installed = await library.install('instrument-audit', { cwd: dir })
         const listed = await library.catalog()
         const found = await library.search('instrument')
@@ -503,6 +510,7 @@ describe('CLI skills library', () => {
 
         expect(byAlias).toEqual(byName)
         expect(byAlias.ok && byAlias.value.reads).toEqual([expect.objectContaining({ skill: 'funnels' })])
+        expect(resource.ok && resource.value.reads).toEqual([expect.objectContaining({ skill: 'audit' })])
         expect(installed.ok && installed.value.skill.directory).toBe(path.join(dir, '.agents/skills/audit'))
         expect(listed.ok && listed.value.skills.map((skill) => skill.name)).toEqual([
             'funnels',
