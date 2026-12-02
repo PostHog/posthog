@@ -10,9 +10,11 @@ a classifier, a score distribution for a scorer, and prose for a summarizer.
 Counts come from Postgres on every call, so they never lag the observations.
 """
 
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from typing import Any
 
+from django.db import DEFAULT_DB_ALIAS, connections, transaction
 from django.db.models import Avg, Count, F, FloatField, Max, Min, Q, QuerySet, TextField
 from django.db.models.fields.json import KT
 from django.db.models.functions import Cast, Coalesce
@@ -23,6 +25,10 @@ from products.replay_vision.backend.models.replay_observation import Observation
 from products.replay_vision.backend.models.replay_scanner import ReplayScanner, ScannerType
 from products.replay_vision.backend.scanner_access import snapshot_experiment_scope_q
 from products.replay_vision.backend.scope.load import stored_scope
+
+# A share is of the answers read, not of every answer the scanner ever gave, so one request's
+# work stays finite however long a scanner has run.
+CLASSIFIER_ROWS_READ = 10_000
 
 # How many of a breakdown's most common tags the classifier aggregate names. The rest fall into
 # the count, so one with a long freeform tail still reports an honest denominator.
@@ -123,7 +129,27 @@ def scanner_breakdown_readout(
 
     `observations` arrives pre-filtered by the caller's access, so this adds the scope's labelling
     and nothing about who may see what.
+
+    The counts and the per-format aggregate are separate queries, so they run under one repeatable
+    read. Without it a scan completing between them lets a verdict mix exceed the observations
+    beside it, and a share built from the two reads past 100%.
     """
+    with _one_snapshot():
+        return _readout(scanner, observations)
+
+
+@contextmanager
+def _one_snapshot() -> Iterator[None]:
+    """Hold every read of one breakdown at the same moment. A caller's own transaction wins."""
+    opens_transaction = not connections[DEFAULT_DB_ALIAS].in_atomic_block
+    with transaction.atomic(using=DEFAULT_DB_ALIAS):
+        if opens_transaction:
+            with connections[DEFAULT_DB_ALIAS].cursor() as cursor:
+                cursor.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        yield
+
+
+def _readout(scanner: ReplayScanner, observations: QuerySet[ReplayObservation]) -> ScannerBreakdownReadout:
     scope = stored_scope(scanner) or {}
     rows = observations.filter(status=ObservationStatus.SUCCEEDED)
     experiment_id = scope.get("experiment_id")
@@ -242,17 +268,24 @@ def _mixes_by_breakdown(
 def _classifier_mixes(attributed: QuerySet[ReplayObservation]) -> dict[str, ClassifierMix]:
     """Tag shares per breakdown, counted in Python because the tags are a JSON array per answer.
 
-    Unnesting them in SQL would need a lateral join the ORM cannot express, and the rows here are
-    one scanner's answers rather than the table, so the reads stay bounded by the caller's filter.
+    Unnesting them in SQL would need a lateral join the ORM cannot express, so the rows are read
+    here instead. Two bounds keep one request's work finite on a scanner with a long history:
+    `iterator()` streams rather than caching every row on the queryset, and only the newest
+    `CLASSIFIER_ROWS_READ` answers are read. A truncated read reports the answers it saw, which
+    `ClassifierMix.observations` states, rather than a share of a number it did not count.
     """
     per_breakdown: dict[str, dict[str, int]] = {}
     answers: dict[str, int] = {}
     # Re-annotated rather than taken from the caller's queryset, because the stubs resolve field
     # names from the model and lose an annotation that crosses a function boundary.
-    rows = attributed.annotate(breakdown_of_row=breakdown_label()).values_list(
-        "breakdown_of_row", "scanner_result__model_output__tags", "scanner_result__model_output__tags_freeform"
+    rows = (
+        attributed.annotate(breakdown_of_row=breakdown_label())
+        .order_by("-completed_at")
+        .values_list(
+            "breakdown_of_row", "scanner_result__model_output__tags", "scanner_result__model_output__tags_freeform"
+        )[:CLASSIFIER_ROWS_READ]
     )
-    for breakdown, tags, freeform in rows:
+    for breakdown, tags, freeform in rows.iterator():
         answers[breakdown] = answers.get(breakdown, 0) + 1
         counts = per_breakdown.setdefault(breakdown, {})
         # Deduped per answer: `tags` is not normalized on the way in, and a repeat would make a
