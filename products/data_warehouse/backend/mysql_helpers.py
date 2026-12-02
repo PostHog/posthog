@@ -111,7 +111,6 @@ def get_mysql_source_location_for_schema_model(
 
 class _MySQLReconcileHooks(SqlReconcileHooks[MySQLSourceLocation]):
     engine = "mysql"
-    keeps_location_matched_rows = True
 
     def __init__(self, source: ExternalDataSource) -> None:
         super().__init__(source)

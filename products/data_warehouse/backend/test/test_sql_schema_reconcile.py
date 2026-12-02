@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 from parameterized import parameterized
 
+from products.data_warehouse.backend.mysql_helpers import reconcile_mysql_schemas
 from products.data_warehouse.backend.postgres_helpers import reconcile_postgres_schemas
 from products.data_warehouse.backend.snowflake_helpers import reconcile_snowflake_schemas
 from products.warehouse_sources.backend.facade.models import ExternalDataSchema, ExternalDataSource
@@ -90,3 +91,62 @@ class TestReconcileSqlSchemas(APIBaseTest):
             reconcile(source=source, source_schemas=source_schemas, team_id=self.team.pk)
 
         assert saved_names == ["table_a", "table_b"]
+
+    @parameterized.expand(
+        [
+            (
+                "mysql",
+                reconcile_mysql_schemas,
+                ExternalDataSourceType.MYSQL,
+                {"host": "localhost", "port": 3306, "database": "app_db", "schema": "app_db"},
+                SourceSchema(
+                    name="app_db.users",
+                    supports_incremental=False,
+                    supports_append=False,
+                    columns=[("id", "int", False)],
+                    source_schema="app_db",
+                    source_table_name="users",
+                ),
+            ),
+            (
+                "snowflake",
+                reconcile_snowflake_schemas,
+                ExternalDataSourceType.SNOWFLAKE,
+                {"database": "ANALYTICS", "schema": "PUBLIC"},
+                SourceSchema(
+                    name="PUBLIC.users",
+                    supports_incremental=False,
+                    supports_append=False,
+                    columns=[("id", "NUMBER", False)],
+                    source_catalog="ANALYTICS",
+                    source_schema="PUBLIC",
+                    source_table_name="users",
+                ),
+            ),
+        ]
+    )
+    def test_direct_query_keeps_bare_row_matched_by_qualified_discovered_name(
+        self,
+        _name: str,
+        reconcile: ReconcileFn,
+        source_type: ExternalDataSourceType,
+        job_inputs: dict[str, Any],
+        discovered: SourceSchema,
+    ) -> None:
+        source = self._create_source(source_type, ExternalDataSource.AccessMethod.DIRECT, job_inputs)
+        users = ExternalDataSchema.objects.create(
+            team_id=self.team.pk, source_id=source.pk, name="users", should_sync=True
+        )
+        orders = ExternalDataSchema.objects.create(
+            team_id=self.team.pk, source_id=source.pk, name="orders", should_sync=True
+        )
+
+        stale_names = reconcile(source=source, source_schemas=[discovered], team_id=self.team.pk)
+
+        assert stale_names == ["orders"]
+        users.refresh_from_db()
+        orders.refresh_from_db()
+        assert users.deleted is False
+        assert users.table is not None
+        assert users.table.deleted is False
+        assert orders.deleted is True

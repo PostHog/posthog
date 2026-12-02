@@ -37,7 +37,6 @@ class SqlReconcileHooks[Location: Hashable](ABC):
 
     # Prefix of this engine's log events.
     engine: str
-    keeps_location_matched_rows: bool = False
 
     def __init__(self, source: ExternalDataSource) -> None:
         self.source = source
@@ -210,7 +209,7 @@ def reconcile_sql_schemas[Location: Hashable](
     matched_ids = {matched.id for _, matched, _ in resolved}
     stale_names: list[str] = []
     for s in reconciliation.stale_schemas:
-        if hooks.keeps_location_matched_rows and s.id in matched_ids:
+        if s.id in matched_ids:
             continue
         hooks.hide_table(s.table)
         if not s.deleted:
