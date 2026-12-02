@@ -3510,6 +3510,7 @@ no-product-lists-in-core	ee.hogai.core.agent_modes.presets.flags	products.experi
 no-product-lists-in-core	ee.hogai.core.agent_modes.presets.flags	products.feature_flags.backend.max_tools	1
 no-product-lists-in-core	ee.hogai.core.agent_modes.presets.product_analytics	products.alerts.backend.max_tools	1
 no-product-lists-in-core	ee.hogai.core.agent_modes.presets.session_replay	products.replay_vision.backend.max_tools	1
+no-product-lists-in-core	ee.hogai.core.agent_modes.presets.session_replay	products.session_replay.backend.max_tools	1
 no-product-lists-in-core	ee.hogai.core.agent_modes.presets.survey	products.surveys.backend.max_tools	1
 no-product-lists-in-core	posthog.apps	products.cdp.backend.tasks.hog_functions	1
 no-product-lists-in-core	posthog.hogql_queries.query_runner	products.access_control.backend.facade.property_access	1
