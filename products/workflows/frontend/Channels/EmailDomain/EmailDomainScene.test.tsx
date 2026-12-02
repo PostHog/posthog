@@ -224,7 +224,7 @@ describe('EmailDomainScene', () => {
         seedSender()
         await open(`${urls.workflowsEmailDomain(SENDER_ID)}?domain_connect=email`)
         expectStep('Checking your settings…')
-        expectProgress('0 of 8 found')
+        expectProgress('0 of 7 found')
         expect(backend.senderConfig(SENDER_ID)?.verified).toBe(false)
 
         backend.publishRecords(DOMAIN)

@@ -11,6 +11,8 @@ import type {
     EmailDomainStatusRecordApi,
 } from 'products/integrations/frontend/generated/api.schemas'
 
+import { isRecordOptional } from '../emailDomainStatusLogic'
+
 export const RECORD_KIND_LABEL: Record<EmailDomainSetupRecordKindEnumApi, string> = {
     verification: 'Proves you own the domain',
     dkim: 'Signs your emails (DKIM)',
@@ -22,7 +24,7 @@ export const RECORD_KIND_LABEL: Record<EmailDomainSetupRecordKindEnumApi, string
 }
 
 export const RECORD_KIND_HINT: Partial<Record<EmailDomainSetupRecordKindEnumApi, string>> = {
-    spf: 'Already have an SPF record at this name? Add include:amazonses.com to it instead of adding a second one.',
+    spf: 'Your emails pass SPF through the MAIL FROM records, so you can skip this one, for example when this name already has a CNAME record. If it has an SPF record, add include:amazonses.com to it instead of adding a second one.',
     mail_from_spf:
         'Already have an SPF record at this name? Add include:amazonses.com to it instead of adding a second one.',
     dmarc: 'Already have a DMARC record? Keep yours and skip this one.',
@@ -104,6 +106,7 @@ export function DnsRecordRows({
                                 {record.type}
                             </LemonTag>
                             <span className="text-sm font-medium">{RECORD_KIND_LABEL[record.kind]}</span>
+                            {isRecordOptional(record) && <LemonTag type="muted">Optional</LemonTag>}
                             {showStatus && (
                                 <span
                                     className={clsx(
