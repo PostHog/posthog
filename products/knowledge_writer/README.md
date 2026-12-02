@@ -31,7 +31,7 @@ The sandbox cannot push, so the server commits exactly what it checked, on the d
 A run for a page that one open, unapproved writer pull request already changes starts from that pull request's head and joins it: the server fast-forwards its branch and adds the new source to its links, so related sources share one pull request instead of conflicting.
 A run for a page that one maintainer's open pull request already changes starts from that pull request's head and opens on its branch, so the two do not conflict.
 When that pull request closes, the writer's own is closed and its sources run again, because a squash merge leaves the stacked branch showing lines that already landed.
-A joining run with anything to flag turns that pull request into a draft, and a run never joins or stacks on a pull request that changes a rules file, because its rules would reach the run unreviewed.
+A joining run with anything to flag turns that pull request into a draft, and a run never starts from a head that differs from the default branch by more than docs pages, the nav and redirects, because its rules or tool config would reach the sandbox unreviewed.
 The checks are a second layer under the review, not a replacement for it.
 
 ## Rollout

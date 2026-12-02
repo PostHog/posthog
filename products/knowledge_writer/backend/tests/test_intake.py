@@ -12,6 +12,7 @@ from collections.abc import Mapping
 from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -56,6 +57,7 @@ from products.knowledge_writer.backend.logic.pull_requests import (
     AUTHOR_FLAG_UNREADABLE,
     AUTHOR_NOT_OPTED_IN,
     DRAFT_EVENT,
+    GITHUB_COMPARE_FILES_LIMIT,
     GITHUB_REST_PULL_REQUEST_FILES_LIMIT,
     LINK_BACK_START,
     OPEN_PULL_REQUEST_FILES,
@@ -320,6 +322,7 @@ class DocsGitHub:
         self.person_merged_at: str | None = None
         self.person_head_sha = PERSON_HEAD_SHA
         self.person_comparison = "identical"
+        self.reverted_paths_by_sha: dict[str, tuple[str, ...]] = {}
         self.body_status_code = 200
         self.moved_branch_tip: str | None = None
         self.ref_update_status_code = 200
@@ -436,7 +439,7 @@ class DocsGitHub:
                 }
             )
         if "/compare/" in path:
-            return _replied({"status": self.person_comparison})
+            return _replied({"status": self.person_comparison, "files": self.start_commit_files(path)})
         if path.endswith(f"/pulls/{OPENED_PULL_REQUEST_NUMBER}"):
             return _replied(
                 {
@@ -555,6 +558,17 @@ class DocsGitHub:
             },
             "reviews": {"nodes": [{"authorAssociation": association} for association in self.approving_associations]},
         }
+
+    def start_commit_files(self, compare_path: str) -> list[dict]:
+        start_sha = compare_path.rsplit("...", 1)[1]
+        heads = [listed for listed in self.listed if listed["head"]["sha"] == start_sha]
+        stacked_on = {listed.get("base") for listed in heads}
+        bases = [listed for listed in self.listed if listed["head"]["ref"] in stacked_on]
+        merged_paths = self.reverted_paths_by_sha.get(start_sha, ())
+        return [
+            *({"filename": path, "status": "added"} for path in merged_paths),
+            *(changed for listed in [*heads, *bases] for changed in self.listed_files(listed["number"])),
+        ][:GITHUB_COMPARE_FILES_LIMIT]
 
     def change_type(self, changed_path: str) -> str:
         return "RENAMED" if changed_path in self.renamed_from_by_path else "MODIFIED"
@@ -1967,7 +1981,7 @@ def test_a_request_joins_only_a_writer_pull_request_it_can_take(
     assert (outcome.status, is_joined) == ("started", expected_is_joined)
 
 
-PERSON_PULL_REQUEST = {
+PERSON_PULL_REQUEST: dict[str, Any] = {
     "number": PERSON_PULL_REQUEST_NUMBER,
     "html_url": f"https://github.com/PostHog/posthog.com/pull/{PERSON_PULL_REQUEST_NUMBER}",
     "body": "Rework the retention page.",
@@ -2117,7 +2131,8 @@ def test_a_persons_closed_pull_request_reruns_the_requests_stacked_on_it_from_th
             for queued in (call.args[0] for call in start_docs_queue.call_args_list)
         ]
 
-    rerun_task_ids = {launched.outcome.task_id for launched in launches} - {None, stacked.task_id}
+    launched_task_ids = {launched.outcome.task_id for launched in launches if launched.outcome.task_id is not None}
+    rerun_task_ids = launched_task_ids - {stacked.task_id}
     assert (docs_github.closed_pull_request_count, len(rerun_task_ids)) == (
         expected_close_count,
         int(expected_is_rerun),
@@ -2142,6 +2157,25 @@ def test_a_persons_closed_pull_request_reruns_the_requests_stacked_on_it_from_th
         ),
         pytest.param({"base": "docs/other"}, (DOCS_PAGE_PATH,), None, None, False, id="skips_one_on_another_branch"),
         pytest.param({}, (DOCS_PAGE_PATH, RULES_FILE_PATH), None, None, False, id="skips_a_rules_file_change"),
+        pytest.param(
+            {}, (DOCS_PAGE_PATH, "contents/docs/.lintstagedrc.js"), None, None, False, id="skips_a_tool_config_change"
+        ),
+        pytest.param(
+            {},
+            (DOCS_PAGE_PATH, "contents/docs/.claude/skills/retention/SKILL.md"),
+            None,
+            None,
+            False,
+            id="skips_an_agent_skill_change",
+        ),
+        pytest.param(
+            {"reverted_paths": ("contents/docs/AGENTS.md",)},
+            (DOCS_PAGE_PATH,),
+            PERSON_HEAD_BRANCH,
+            None,
+            False,
+            id="skips_one_whose_head_still_holds_a_reverted_rules_file",
+        ),
         pytest.param({}, (DOCS_PAGE_PATH,), "master", None, True, id="joins_a_writer_pull_request_first"),
         pytest.param({}, (DOCS_PAGE_PATH,), PERSON_HEAD_BRANCH, PERSON_STACK, True, id="joins_one_stacked_on_a_person"),
         pytest.param(
@@ -2161,7 +2195,7 @@ def test_a_persons_closed_pull_request_reruns_the_requests_stacked_on_it_from_th
 def test_a_request_stacks_only_on_a_pull_request_it_can_take(
     team,
     writer_env,
-    person_changes: dict[str, object],
+    person_changes: dict[str, Any],
     changed_paths: tuple[str, ...],
     writer_base: str | None,
     expected_stack: dict[str, object] | None,
@@ -2174,6 +2208,9 @@ def test_a_request_stacks_only_on_a_pull_request_it_can_take(
             PERSON_PULL_REQUEST_NUMBER: person_changes.get("changed_paths", changed_paths),
         },
     )
+    docs_github.reverted_paths_by_sha = {
+        listed["head"]["sha"]: person_changes.get("reverted_paths", ()) for listed in docs_github.listed
+    }
     docs_github.listed = [
         *({**listed, "base": writer_base} for listed in docs_github.listed),
         {**PERSON_PULL_REQUEST, **person_changes},

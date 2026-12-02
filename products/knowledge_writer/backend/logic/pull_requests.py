@@ -30,6 +30,7 @@ from ..facade.contracts import DocsRequest
 from ..feature_flags import open_pull_requests_author_flag_state, open_pull_requests_flag_state
 from ..settings import WriterSettings, configured_writer_user_id, docs_source_for, writer_settings
 from .docs_pages import (
+    COMPANION_PATHS,
     DOCS_SOURCE_EXTENSIONS,
     CompanionCheck,
     PatchMismatch,
@@ -41,6 +42,7 @@ from .docs_pages import (
     docs_folder_page_key,
     extra_pages,
     is_companion_path,
+    is_docs_path,
     is_editable_base_mode,
     is_rules_file,
 )
@@ -107,6 +109,7 @@ MAX_PULL_REQUEST_PAGES = 20
 OPEN_PULL_REQUESTS_PER_QUERY = 50
 OPEN_PULL_REQUEST_FILES = 100
 GITHUB_REST_PULL_REQUEST_FILES_LIMIT = 3000
+GITHUB_COMPARE_FILES_LIMIT = 300
 MAX_PULL_REQUEST_FILE_PAGES = GITHUB_REST_PULL_REQUEST_FILES_LIMIT // OPEN_PULL_REQUEST_FILES
 MAX_OPEN_PULL_REQUEST_QUERIES = 40
 OPEN_PULL_REQUESTS_QUERY = """
@@ -424,13 +427,17 @@ def open_docs_pull_requests(writer: WriterSettings) -> list[OpenDocsPullRequest]
             return None
         listing, default_branch = repository["pullRequests"], repository["defaultBranchRef"]["name"]
         for node in listing["nodes"]:
+            writer_pull_request = listed_writer_pull_request(node, writer.docs_repository, app_login)
+            stackable = stackable_pull_request(node, writer.docs_repository, default_branch)
+            if writer_pull_request is None and stackable is None:
+                continue
             pull_request_paths = changed_paths_of(github, writer.docs_repository, node)
             if pull_request_paths is None:
                 return None
             found.append(
                 OpenDocsPullRequest(
-                    writer_pull_request=listed_writer_pull_request(node, writer.docs_repository, app_login),
-                    stackable=stackable_pull_request(node, writer.docs_repository, default_branch),
+                    writer_pull_request=writer_pull_request,
+                    stackable=stackable,
                     stacked_base_branch=None if node["baseRefName"] == default_branch else node["baseRefName"],
                     head_sha=node["headRefOid"],
                     is_approved=any(
@@ -508,15 +515,16 @@ def pull_request_paths(github: GitHubIntegration, docs_repository: str, number: 
         changed_files = pull_request_files_page(github, docs_repository, number, page)
         if changed_files is None:
             return None
-        changed_paths.extend(
-            path
-            for changed in changed_files
-            for path in (changed["filename"], changed.get("previous_filename"))
-            if path
-        )
+        changed_paths.extend(paths_of_changed_files(changed_files))
         if len(changed_files) < OPEN_PULL_REQUEST_FILES:
             return PullRequestPaths(changed_paths=tuple(changed_paths), has_unlisted_paths=False)
     return PullRequestPaths(changed_paths=tuple(changed_paths), has_unlisted_paths=True)
+
+
+def paths_of_changed_files(changed_files: Sequence[dict]) -> tuple[str, ...]:
+    return tuple(
+        path for changed in changed_files for path in (changed["filename"], changed.get("previous_filename")) if path
+    )
 
 
 def pull_request_files_page(
@@ -558,20 +566,39 @@ def open_pull_request_page_claim(
         or any(docs_folder_page_key(path, docs_folders) in routed_page_keys for path in listed.changed_paths)
     ]
     writer_overlapping = [listed for listed in overlapping if listed.writer_pull_request is not None]
-    if len(writer_overlapping) == 1 and is_joinable(writer_overlapping[0]):
+    if len(writer_overlapping) == 1 and not writer_overlapping[0].is_approved:
         return joining_claim(writer_overlapping[0], open_pull_requests)
     stackable_overlapping = [listed for listed in overlapping if listed.stackable is not None]
-    if len(stackable_overlapping) == 1 and has_only_reviewable_paths(stackable_overlapping[0]):
+    if len(stackable_overlapping) == 1:
         return PageClaim(stacked=stackable_overlapping[0].stackable)
     return FREE_PAGES
 
 
-def is_joinable(listed: OpenDocsPullRequest) -> bool:
-    return not listed.is_approved and has_only_reviewable_paths(listed)
+def start_commit_paths(writer: WriterSettings, base_sha: str, start_sha: str) -> PullRequestPaths:
+    compared = read_github_json(
+        writer_docs_github(writer),
+        f"/repos/{writer.docs_repository}/compare/{base_sha}...{start_sha}",
+        endpoint="/repos/{owner}/{repo}/compare/{basehead}",
+    )
+    if not isinstance(compared, dict):
+        raise WriterPullRequestFailed("knowledge writer read a comparison that is not an object")
+    changed_files = compared["files"]
+    return PullRequestPaths(
+        changed_paths=paths_of_changed_files(changed_files),
+        has_unlisted_paths=len(changed_files) >= GITHUB_COMPARE_FILES_LIMIT,
+    )
 
 
-def has_only_reviewable_paths(listed: OpenDocsPullRequest) -> bool:
-    return not listed.has_unlisted_paths and not any(is_rules_file(path) for path in listed.changed_paths)
+def changes_only_docs(start_paths: PullRequestPaths, docs_folders: tuple[str, ...]) -> bool:
+    return not start_paths.has_unlisted_paths and all(
+        is_docs_page_or_companion(path, docs_folders) for path in start_paths.changed_paths
+    )
+
+
+def is_docs_page_or_companion(path: str, docs_folders: tuple[str, ...]) -> bool:
+    if is_rules_file(path) or any(segment.startswith(".") for segment in path.split("/")):
+        return False
+    return path in COMPANION_PATHS or (path.endswith(DOCS_SOURCE_EXTENSIONS) and is_docs_path(path, docs_folders))
 
 
 def joining_claim(listed: OpenDocsPullRequest, open_pull_requests: Sequence[OpenDocsPullRequest]) -> PageClaim:
@@ -584,9 +611,7 @@ def joining_claim(listed: OpenDocsPullRequest, open_pull_requests: Sequence[Open
         (
             other.stackable
             for other in open_pull_requests
-            if other.stackable is not None
-            and other.stackable.head_branch == listed.stacked_base_branch
-            and has_only_reviewable_paths(other)
+            if other.stackable is not None and other.stackable.head_branch == listed.stacked_base_branch
         ),
         None,
     )
@@ -779,7 +804,7 @@ def is_stacked_rerun_wanted(task_id: UUID, writer: WriterSettings) -> bool:
     published = stored_published_pull_request(task_id, writer.team_id)
     if published is None:
         return is_stack_refused(task_id, writer.team_id)
-    github = rerun_github(writer)
+    github = writer_docs_github(writer)
     base = read_pull_request(github, writer.docs_repository, stacked.number)
     if base["state"] != "closed":
         return False
@@ -796,10 +821,10 @@ def is_landed_by(base: dict, merged_into_base_at: str) -> bool:
     return bool(base.get("merged_at")) and github_time(base["merged_at"]) >= github_time(merged_into_base_at)
 
 
-def rerun_github(writer: WriterSettings) -> GitHubIntegration:
+def writer_docs_github(writer: WriterSettings) -> GitHubIntegration:
     github = docs_github(writer.team_id, writer.docs_repository.split("/", 1)[0], priority=Priority.NORMAL)
     if github is None:
-        raise WriterPullRequestFailed("knowledge writer lost its docs GitHub integration before rerunning a stack")
+        raise WriterPullRequestFailed("knowledge writer lost its docs GitHub integration")
     return github
 
 
@@ -807,7 +832,7 @@ def close_pull_request_to_rerun(task_id: UUID, writer: WriterSettings) -> None:
     published = stored_published_pull_request(task_id, writer.team_id)
     if published is None:
         return
-    github = rerun_github(writer)
+    github = writer_docs_github(writer)
     if read_pull_request(github, writer.docs_repository, published.number)["state"] == "closed":
         return
     tasks_facade.update_task_state_entry(

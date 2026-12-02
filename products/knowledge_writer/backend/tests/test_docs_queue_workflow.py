@@ -57,7 +57,8 @@ async def test_the_docs_queue_batches_waiting_requests_into_one_run_and_a_rechec
 ) -> None:
     launched_batches: list[list[str]] = []
     database_outage = [ConnectionError()] * docs_queue_workflow.IN_FLIGHT_CHECK_ATTEMPTS
-    in_flight_answers = iter([True, *database_outage, False, False])
+    scripted_answers: list[bool | ConnectionError] = [True, *database_outage, False, False]
+    in_flight_answers = iter(scripted_answers)
     first_launched = threading.Event()
     outage_attempts = iter(range(docs_queue_workflow.LAUNCH_ATTEMPTS))
 
