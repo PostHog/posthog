@@ -70,6 +70,7 @@ function fakeSkills(catalog: CatalogSkill[] = CATALOG): SkillsLibrary {
                     'posthog:instrument-integration',
                     'posthog:instrument-feature-flags',
                     'posthog:instrument-metrics',
+                    'posthog:instrument-session-replay',
                 ],
                 assets: [],
             }),
@@ -251,7 +252,7 @@ describe('hog setup', () => {
                 read: [
                     'hog skills read instrument-integration',
                     'hog skills read instrument-integration --file references/COMMANDMENTS.md',
-                    'hog skills read integration-session-replay',
+                    'hog skills read instrument-session-replay',
                     'hog skills read instrument-feature-flags',
                 ],
             },
@@ -358,7 +359,7 @@ describe('hog setup', () => {
         expect(polls.length).toBeGreaterThan(1)
         expect(polls.every((request) => (request.body as { refresh: string }).refresh === 'force_blocking')).toBe(true)
         expect((reviewed.json() as any).context.products.slice(0, 2)).toMatchObject([
-            { id: 'session-replay', chosen: true, command: 'hog skills read integration-session-replay' },
+            { id: 'session-replay', chosen: true, command: 'hog skills read instrument-session-replay' },
             { id: 'feature-flags', chosen: true, command: 'hog skills read instrument-feature-flags' },
         ])
 
