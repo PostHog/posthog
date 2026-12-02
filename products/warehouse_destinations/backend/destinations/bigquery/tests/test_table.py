@@ -7,7 +7,7 @@ from google.cloud import bigquery
 
 from products.warehouse_destinations.backend.core.errors import ColumnTypeMappingError
 from products.warehouse_destinations.backend.core.json_type import JsonType
-from products.warehouse_destinations.backend.destinations.bigquery.table import (
+from products.warehouse_destinations.backend.facade.destinations.bigquery import (
     BigQueryField,
     BigQueryTable,
     BigQueryTimePartitioning,

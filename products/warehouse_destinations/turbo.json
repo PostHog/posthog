@@ -5,6 +5,7 @@
             "inputs": [
                 "backend/facade/**",
                 "backend/core/table.py",
+                "backend/destinations/bigquery/table.py",
                 "backend/presentation/**",
                 "backend/webhook_consumers.py",
                 "backend/tasks/**",
