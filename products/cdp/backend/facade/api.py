@@ -23,7 +23,7 @@ from posthog.models.team import Team
 from posthog.models.user import User
 
 from products.actions.backend.facade.enums import ACTIONS_ARRAY_JSONPATH
-from products.cdp.backend.flag_gated_templates import FLAG_GATED_TEMPLATE_IDS, gated_template_enabled
+from products.cdp.backend.flag_gated_templates import FLAG_GATED_TEMPLATE_IDS, gated_template_flag
 from products.cdp.backend.internal_events import register_alert_destination_edit_gate
 from products.cdp.backend.models.hog_function_template import HogFunctionTemplate
 from products.cdp.backend.models.hog_functions import HogFunction
@@ -39,17 +39,29 @@ __all__ = [
     "create_hog_functions",
     "has_enabled_hog_function_for_warehouse_table",
     "hog_functions_referencing_action",
+    "HogFunctionTemplateAvailabilityUnknown",
     "is_hog_function_template_available",
     "register_alert_destination_edit_gate",
     "warehouse_tables_with_enabled_hog_functions",
 ]
 
 
-def is_hog_function_template_available(template_id: str, team: Team) -> bool:
+class HogFunctionTemplateAvailabilityUnknown(Exception):
+    """The template's rollout flag could not be evaluated for the team."""
+
+
+def is_hog_function_template_available(template_id: str, team: Team, *, raise_when_unknown: bool = False) -> bool:
+    """Whether the team can use the template. A flag that cannot be evaluated counts as off, unless
+    `raise_when_unknown` asks for HogFunctionTemplateAvailabilityUnknown instead."""
     if HogFunctionTemplate.get_template(template_id) is None:
         return False
     flag = FLAG_GATED_TEMPLATE_IDS.get(template_id)
-    return flag is None or gated_template_enabled(flag, team)
+    if flag is None:
+        return True
+    enabled = gated_template_flag(flag, team)
+    if enabled is None and raise_when_unknown:
+        raise HogFunctionTemplateAvailabilityUnknown()
+    return enabled is True
 
 
 def create_hog_functions(

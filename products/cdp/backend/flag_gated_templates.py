@@ -20,6 +20,11 @@ FLAG_GATED_TEMPLATE_IDS = {
 
 def gated_template_enabled(flag_key: str, team: "Team") -> bool:
     # A flag-eval blip hides the pre-release template rather than exposing it: fail closed.
+    return gated_template_flag(flag_key, team) is True
+
+
+def gated_template_flag(flag_key: str, team: "Team") -> bool | None:
+    """The flag's value for this team, or None when it could not be evaluated."""
     try:
         return bool(
             posthoganalytics.feature_enabled(
@@ -41,7 +46,7 @@ def gated_template_enabled(flag_key: str, team: "Team") -> bool:
             flag=flag_key,
             exc_info=True,
         )
-        return False
+        return None
 
 
 def hidden_gated_template_ids(team: "Team") -> list[str]:

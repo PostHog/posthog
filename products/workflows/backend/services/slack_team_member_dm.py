@@ -8,14 +8,17 @@ controls therefore cannot point the PostHog bot at an arbitrary person in the Sl
 import re
 import uuid
 import hashlib
+from typing import Literal
 
 from django.db.models import QuerySet
 
 import redis
 import structlog
+from prometheus_client import Counter
 from slack_sdk.errors import SlackApiError
 
 from posthog.egress.slack.client import SlackWebClient
+from posthog.email import is_email_available
 from posthog.helpers.email_utils import EmailLookupHandler
 from posthog.integrations import IntegrationManager, IntegrationNotFound, IntegrationRecord
 from posthog.models.integration import SlackIntegration
@@ -38,6 +41,18 @@ from products.workflows.backend.facade.contracts import (
 from products.workflows.backend.facade.enums import TeamMemberSlackDmOutcome
 
 logger = structlog.get_logger(__name__)
+
+_FAILURES = Counter(
+    "workflows_slack_dm_team_member_failures_total",
+    "Slack DMs to a team member that failed without a clear answer: `unconfirmed` sends may or may not have "
+    "arrived, and the `*_unavailable` kinds asked the worker to retry.",
+    labelnames=["kind"],
+)
+
+
+def count_team_member_slack_dm_failure(kind: Literal["unconfirmed", "lookup_unavailable", "flag_unavailable"]) -> None:
+    _FAILURES.labels(kind=kind).inc()
+
 
 _SLACK_CALL_TIMEOUT_SECONDS = 5
 _IN_FLIGHT_TTL_SECONDS = 6 * _SLACK_CALL_TIMEOUT_SECONDS
@@ -158,11 +173,13 @@ def _post(slack: SlackIntegration, team: Team, slack_user_id: str, text: str) ->
     except SlackApiError as exc:
         code = _slack_error_code(exc)
         if not _is_rate_limited(exc) and _may_have_posted(exc, code):
+            count_team_member_slack_dm_failure("unconfirmed")
             logger.warning("slack_dm_team_member_outcome_unknown", team_id=team.id, error=code)
             raise TeamMemberSlackDmUndeliverable(_UNCONFIRMED_DETAIL) from exc
         logger.warning("slack_dm_team_member_failed", team_id=team.id, error=code)
         raise _SendRefused(_rate_limit_detail(exc) or f"Slack refused the message ({code}).") from exc
     except Exception as exc:
+        count_team_member_slack_dm_failure("unconfirmed")
         logger.warning("slack_dm_team_member_outcome_unknown", team_id=team.id, exc_info=True)
         raise TeamMemberSlackDmUndeliverable(_UNCONFIRMED_DETAIL) from exc
 
@@ -208,7 +225,8 @@ def _resolve_slack_member(
     The Slack account the user linked to PostHog decides when there is one, even when Slack no longer
     lets it receive a DM, because the email address may now belong to someone else in Slack. Without a
     link, their PostHog email against the workspace directory finds them, so the step works before
-    anyone links an account. `get_user_by_id` then rejects bots, guests, deactivated members, and Slack
+    anyone links an account. That needs an instance that sends email, where a changed email address
+    counts only once its owner verifies it. `get_user_by_id` then rejects bots, guests, deactivated members, and Slack
     Connect members whose home workspace is another one. `users.lookupByEmail` also returns Slack Connect
     members, whose profile email is set by another workspace's admin.
     """
@@ -216,11 +234,14 @@ def _resolve_slack_member(
         linked = _linked_slack_member_id(user, integration)
         if linked:
             return linked if slack.get_user_by_id(linked) else None
+        if not is_email_available():
+            return None
         by_email = _slack_member_id_by_email(client, user.email)
         return by_email if by_email and slack.get_user_by_id(by_email) else None
     except SlackApiError as exc:
         _raise_if_rate_limited(exc)
         if _is_temporary_lookup_error(exc):
+            count_team_member_slack_dm_failure("lookup_unavailable")
             logger.warning(
                 "slack_dm_team_member_lookup_unavailable",
                 error=_slack_error_code(exc),

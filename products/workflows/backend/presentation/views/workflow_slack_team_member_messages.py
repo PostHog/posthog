@@ -20,7 +20,10 @@ from products.workflows.backend.facade.contracts import (
 )
 from products.workflows.backend.facade.enums import TeamMemberSlackDmOutcome
 from products.workflows.backend.facade.service_jwt import WORKFLOW_SLACK_DM_TEAM_MEMBER_PURPOSE
-from products.workflows.backend.facade.slack_team_member_dm import send_team_member_slack_dm
+from products.workflows.backend.facade.slack_team_member_dm import (
+    count_team_member_slack_dm_failure,
+    send_team_member_slack_dm,
+)
 from products.workflows.backend.presentation.views.workflow_step_auth import WorkflowStepJWTAuthentication
 
 SLACK_DM_TEAM_MEMBER_TEMPLATE_ID = "template-posthog-slack-dm-team-member"
@@ -95,7 +98,7 @@ class WorkflowSlackTeamMemberMessageViewSet(viewsets.GenericViewSet):
             ),
             503: OpenApiResponse(
                 response=WorkflowSlackTeamMemberMessageResponseSerializer,
-                description="Slack could not look up the team member right now. Nothing was sent, so the caller retries.",
+                description="PostHog could not check the rollout flag, or Slack could not look up the team member, right now. Nothing was sent, so the caller retries.",
             ),
         },
         summary="Send a workflow Slack message to a team member",
@@ -104,7 +107,17 @@ class WorkflowSlackTeamMemberMessageViewSet(viewsets.GenericViewSet):
         # The team comes from the verified token, not the URL or body.
         team_id = cast(int, cast(InternalAPIUser, request.user).current_team_id)
         team = Team.objects.filter(id=team_id).first()
-        if team is None or not cdp_facade.is_hog_function_template_available(SLACK_DM_TEAM_MEMBER_TEMPLATE_ID, team):
+        try:
+            available = team is not None and cdp_facade.is_hog_function_template_available(
+                SLACK_DM_TEAM_MEMBER_TEMPLATE_ID, team, raise_when_unknown=True
+            )
+        except cdp_facade.HogFunctionTemplateAvailabilityUnknown:
+            count_team_member_slack_dm_failure("flag_unavailable")
+            return _respond(
+                "PostHog could not check whether messaging a team member on Slack is on. Trying again.",
+                status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+        if not available:
             return _respond(
                 "Messaging a team member on Slack is switched off for this project.", status.HTTP_403_FORBIDDEN
             )

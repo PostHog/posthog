@@ -10,6 +10,7 @@ from django.test import override_settings
 import redis
 import structlog
 from parameterized import parameterized
+from prometheus_client import REGISTRY
 from rest_framework import status
 from slack_sdk import WebClient
 from slack_sdk.errors import SlackApiError
@@ -38,6 +39,10 @@ ROLLOUT_FLAG = "workflow-slack-dm-team-member-action"
 
 def _slack_member(member_id: str, **overrides: object) -> dict:
     return {"ok": True, "user": {"id": member_id, "team_id": SLACK_WORKSPACE_ID, **overrides}}
+
+
+def _failures(kind: str) -> float:
+    return REGISTRY.get_sample_value("workflows_slack_dm_team_member_failures_total", {"kind": kind}) or 0.0
 
 
 def _slack_error(
@@ -97,6 +102,13 @@ class TestWorkflowSlackTeamMemberMessagesAPI(APIBaseTest):
         )
         flag_patch.start()
         self.addCleanup(flag_patch.stop)
+        self.email_available = True
+        email_patch = patch(
+            "products.workflows.backend.services.slack_team_member_dm.is_email_available",
+            side_effect=lambda: self.email_available,
+        )
+        email_patch.start()
+        self.addCleanup(email_patch.stop)
 
     def _lookup_by_email(self, email: str) -> dict:
         if email not in self.slack_directory:
@@ -198,6 +210,38 @@ class TestWorkflowSlackTeamMemberMessagesAPI(APIBaseTest):
 
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
         self.assertEqual(self._sent_to(), [])
+
+    def test_flag_that_cannot_be_read_asks_for_a_retry_that_sends_once(self) -> None:
+        flags_on = self.flags_on
+
+        def flag_service_down(key: str, distinct_id: str, **_: object) -> bool:
+            raise TimeoutError("flags timed out")
+
+        before = _failures("flag_unavailable")
+        with patch("posthoganalytics.feature_enabled", side_effect=flag_service_down):
+            failed = self._post()
+        self.flags_on = flags_on
+        retried = self._post()
+
+        self.assertEqual(failed.status_code, status.HTTP_503_SERVICE_UNAVAILABLE)
+        self.assertEqual(_failures("flag_unavailable") - before, 1)
+        self.assertEqual(retried.status_code, status.HTTP_200_OK)
+        self.assertEqual(self._sent_to(), ["U-by-email"])
+
+    @parameterized.expand(
+        [("unlinked_member_is_refused", None, []), ("linked_member_still_gets_it", "U-linked", ["U-linked"])]
+    )
+    def test_instance_without_email_never_resolves_the_member_by_email(
+        self, _name: str, linked: str | None, expected_sends: list[str]
+    ) -> None:
+        self.email_available = False
+        if linked:
+            self._link_slack(linked)
+
+        self._post()
+
+        self.assertEqual(self._sent_to(), expected_sends)
+        self.slack_client.users_lookupByEmail.assert_not_called()
 
     def test_retry_of_a_sent_step_replays_after_the_workspace_is_disconnected(self) -> None:
         integration_id = self.integration.id
@@ -341,12 +385,14 @@ class TestWorkflowSlackTeamMemberMessagesAPI(APIBaseTest):
     )
     def test_temporary_lookup_error_asks_for_a_retry_that_sends_once(self, _name: str, error: SlackApiError) -> None:
         self.slack_client.users_lookupByEmail.side_effect = [error, {"ok": True, "user": {"id": "U-by-email"}}]
+        before = _failures("lookup_unavailable")
 
         with capture_logs(processors=[structlog.contextvars.merge_contextvars]) as logs:
             failed = self._post()
         retried = self._post()
 
         self.assertEqual(failed.status_code, status.HTTP_503_SERVICE_UNAVAILABLE)
+        self.assertEqual(_failures("lookup_unavailable") - before, 1)
         failure = next(log for log in logs if log["event"] == "slack_dm_team_member_lookup_unavailable")
         self.assertEqual(failure["step_dispatch_key"], "run-1:dm:0")
         self.assertEqual(retried.status_code, status.HTTP_200_OK)
@@ -354,11 +400,13 @@ class TestWorkflowSlackTeamMemberMessagesAPI(APIBaseTest):
 
     def test_failure_logs_name_the_workflow_step(self) -> None:
         self.slack_client.chat_postMessage.side_effect = _slack_error("internal_error")
+        before = _failures("unconfirmed")
 
         with capture_logs(processors=[structlog.contextvars.merge_contextvars]) as logs:
             response = self._post(idempotency_key="run-7:assign_dm:2")
 
         self.assertEqual(response.status_code, status.HTTP_422_UNPROCESSABLE_ENTITY)
+        self.assertEqual(_failures("unconfirmed") - before, 1)
         failure = next(log for log in logs if log["event"] == "slack_dm_team_member_outcome_unknown")
         self.assertEqual(failure["step_dispatch_key"], "run-7:assign_dm:2")
         self.assertIn("hog_flow_id", failure)
