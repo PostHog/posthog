@@ -236,7 +236,7 @@ describe('paymentEntryLogic', () => {
                 post: {
                     '/api/organizations/:organization_id/billing/activate': () => [
                         409,
-                        { type: 'invalid_request', code: 'plan_change_in_progress', detail: message },
+                        { type: 'invalid_request', code: 'billing_request_rejected', detail: message },
                     ],
                 },
             })

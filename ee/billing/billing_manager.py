@@ -404,29 +404,6 @@ def _raise_for_organization_error(res: requests.Response, *, map_not_found: bool
     raise BillingQueryRejected()
 
 
-class PlanChangeInProgress(APIException):
-    """Billing hasn't finished an earlier plan change for this organization, so it refused a new one."""
-
-    status_code = status.HTTP_409_CONFLICT
-    default_code = "plan_change_in_progress"
-    default_detail = "Your previous plan change is still being processed. Try again in a minute."
-
-
-def _raise_for_plan_change_in_progress(res: requests.Response, message_field: str) -> None:
-    """Pass billing's 409 on a plan change to the caller with billing's sentence for it.
-
-    Neither plan-change endpoint returns 409 for anything else, so the caller can wait and retry.
-    """
-    if res.status_code != status.HTTP_409_CONFLICT:
-        return
-    try:
-        body: object = res.json()
-    except JSONDecodeError:
-        body = None
-    message = body.get(message_field) if isinstance(body, dict) else None
-    raise PlanChangeInProgress(message if isinstance(message, str) and message.strip() else None)
-
-
 def _plan_change_body(res: requests.Response) -> dict[str, Any]:
     """Billing's body for a plan change. A 202 means billing accepted the change but hasn't applied it yet."""
     body = res.json()
@@ -781,7 +758,6 @@ class BillingManager:
             json=data,
         )
 
-        _raise_for_plan_change_in_progress(res, "error")
         handle_billing_service_error(res, valid_codes=(200, 201, 202, 404, 401))
 
         return _plan_change_body(res)
@@ -1561,7 +1537,6 @@ class BillingManager:
             json=data,
         )
 
-        _raise_for_plan_change_in_progress(res, "detail")
         handle_billing_service_error(res, valid_codes=(200, 201, 202, 404, 401))
         # A full status carries `computed_at`, so a status queued before the plan switch can't roll it back.
         self.get_billing(organization)

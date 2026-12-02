@@ -1257,7 +1257,7 @@ describe('billingLogic', () => {
 
         it('shows the message from billing when an earlier plan change is still processing', async () => {
             const message = 'Your previous plan change is still being processed. Try again in a minute.'
-            answerSwitchWith([409, { type: 'invalid_request', code: 'plan_change_in_progress', detail: message }])
+            answerSwitchWith([409, { type: 'invalid_request', code: 'billing_request_rejected', detail: message }])
             const captureException = jest.spyOn(posthog, 'captureException').mockImplementation(() => undefined)
 
             await expectLogic(billingLogic, () =>
