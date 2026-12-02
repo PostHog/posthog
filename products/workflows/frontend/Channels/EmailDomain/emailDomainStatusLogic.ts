@@ -33,11 +33,12 @@ const MAX_VERIFICATION_RECORD_ATTEMPTS = 3
 const RECORD_KINDS_THAT_PREDATE_SETUP: EmailDomainSetupRecordKindEnumApi[] = ['dmarc', 'spf']
 
 // Readiness never checks the SPF record of the sending domain, because SPF passes through the MAIL FROM domain.
-// That name often holds a CNAME, which leaves no room for a TXT record, so a missing one must not read as a blocker.
+// A sending subdomain can hold a CNAME, which leaves no room for a TXT record, so a missing one must not read as a blocker.
 const OPTIONAL_RECORD_KINDS: EmailDomainSetupRecordKindEnumApi[] = ['spf']
 
 export const isRecordOptional = (record: EmailDomainStatusRecordApi): boolean =>
     OPTIONAL_RECORD_KINDS.includes(record.kind)
+
 const isRecordFound = (record: EmailDomainStatusRecordApi): boolean => record.status !== 'pending'
 const isSetupEvidence = (record: EmailDomainStatusRecordApi): boolean =>
     isRecordFound(record) && !RECORD_KINDS_THAT_PREDATE_SETUP.includes(record.kind)
