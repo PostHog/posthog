@@ -313,18 +313,21 @@ Breaker state lives in Redis, so one worker tripping the breaker is seen by all 
 
 There is **no fail-open redirect to `default`** — product tables don't exist there, so a redirect would only produce a different error. The isolation win is _fast, contained failure_, not silent degradation. Tune via `PRODUCT_DB_CIRCUIT_BREAKER_*` env vars; disabled in tests by default.
 
-## Running tests with Turbo
+## Running product tests
 
-Products use Turborepo for selective testing. Only tests affected by your changes run.
+CI runs each product as one pytest over its whole folder, from `products/<product_name>/`, with the arguments in `PRODUCT_PYTEST_ARGV` (`.github/scripts/turbo-discover.js`).
+`products/conftest.py` skips the subtrees that other jobs run: each product's top-level `dags/`, `signals/backend/emission`, `signals/eval`, `stamphog/packages` and `warehouse_sources/sources`.
+
+`hogli test` runs the same command for a product folder, then the product's other tests, such as Jest and Go, with their own runners.
+Extra arguments go to pytest only, and a folder without Python tests skips pytest:
 
 ```bash
-# Run all product tests
-pnpm turbo run backend:test
+hogli test products/visual_review
+```
 
-# Run specific product tests
-pnpm turbo run backend:test --filter=@posthog/products-visual_review
+Turbo still decides which products CI runs. Its dry run lists the products that have a `backend:test` script, and its affected query decides which of them a change reaches:
 
-# Dry-run to see what would execute
+```bash
 pnpm turbo run backend:test --dry-run=json
 ```
 

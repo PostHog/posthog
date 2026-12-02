@@ -724,6 +724,9 @@ class TestVerifyGroupLeaseSync:
             (300, OWNER_B, False),  # live lease held by someone else
             (None, OWNER_A, False),  # no lease row at all
         ],
+        # The owners are uuid4 values, so the default ids change per process and the
+        # quarantine rerun, which matches failures by node id, could not find them.
+        ids=["live_lease_right_owner", "expired_lease", "other_owner", "no_lease"],
     )
     async def test_matches_lease_state(self, conn, _db_url, lease_expires_in, checked_owner, expected):
         if lease_expires_in is not None:
