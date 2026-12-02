@@ -12,7 +12,7 @@
   6. **Prompt for your coding agent.** The block below.
 - `priority`: P2 when the interval's lower bound is at least twice the baseline and the bucket reaches at least 2% of `all_users` in query 1a. P3 otherwise.
 - `actionability` and `repository`: `requires_human_input` with `NO_REPO`. When the run holds a checkout of the repository that defines the server's tools, `immediately_actionable` with that repository.
-- `suggested_reviewers`: whoever owns the MCP server, through `scout-members-list`. Cache the choice and its evidence under `reviewer:mcp_struggles`.
+- `suggested_reviewers`: whoever owns the MCP server, through `scout-members-list`. Cache the choice and its evidence under `reviewer:mcp_agent_struggles`.
 
 ## Prompt for your coding agent
 
@@ -38,7 +38,7 @@ PostHog measured a struggle rate of <rate>% (95% interval <low>-<high>%) over <j
 List the report's checks with `scout-report-check-list` first. A report with an open check for this finding needs no second one.
 Then write one `agent` check with `scout-report-check-create`:
 
-- `skill_name`: `signals-scout-mcp-agent-struggles`, so this scout answers it from its own records.
+- `skill_name`: the `skill_name` from your run identity, so this scout answers it from its own records.
 - Leave `next_run_at` unset. The report is open, so the check waits as `pending` and the report's move to resolved starts it.
 - `instructions`, with the numbers filled in:
   "Finding `<finding key>` had a struggle rate of <rate>% (95% interval <low>-<high>%, <judged> judged, <users> users) against a baseline of <baseline>% when filed. Run query 6 of this scout's queries reference with its bucket, its goal key and the fix date: the date the report was resolved plus 2 days. Fewer than 10 judged conversations: inconclusive, reason `awaiting_data`. Pass: the post-fix interval's lower bound is at or below the current baseline from query 4, and the post-fix rate is below <low>%. Fail: the lower bound still clears the baseline. Anything else: inconclusive, reason `needs_manual_verification`."

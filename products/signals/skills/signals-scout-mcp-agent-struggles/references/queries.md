@@ -18,6 +18,7 @@
 - Match `event = '$mcp_tool_call'` only, and keep `properties.$mcp_source = 'posthog_mcp_analytics'`, which selects SDK-instrumented calls.
 - A conversation is one `$session_id`. Use the bare column, never `properties.$session_id`.
 - Test a property's presence with `isNotNull(...)`, never with `!= ''`.
+- Replace `<skill name>` with the `skill_name` from your run identity, so a renamed copy of this scout reads its own records.
 - Queries 3 to 6 read this scout's own `$scout_structured_output` records. Each filters on `skill_name`, the metrics version and the record kind. Only `bucket` verdicts enter a finding's rate and only `global` verdicts enter the baseline. Verdicts with `struggle_capability_missing` stay out of every rate.
 
 ## 0. Coverage probe
@@ -90,7 +91,7 @@ LEFT JOIN (
     SELECT toString(properties.output_struggle_bucket) AS bucket, count() AS judged_7d, max(timestamp) AS last_sampled
     FROM events
     WHERE event = '$scout_structured_output'
-        AND properties.skill_name = 'signals-scout-mcp-agent-struggles'
+        AND properties.skill_name = '<skill name>'
         AND properties.output_struggle_record_kind = 'conversation_verdict'
         AND properties.output_struggle_stratum = 'bucket'
         AND timestamp >= now() - INTERVAL 7 DAY
@@ -121,7 +122,7 @@ FROM (
                 if((
                     SELECT count() FROM events
                     WHERE event = '$scout_structured_output'
-                        AND properties.skill_name = 'signals-scout-mcp-agent-struggles'
+                        AND properties.skill_name = '<skill name>'
                         AND properties.output_struggle_record_kind = 'conversation_verdict'
                         AND timestamp >= now() - INTERVAL 9 DAY
                 ) = 0, 7, 1) AS window_days
@@ -141,7 +142,7 @@ FROM (
                         AND $session_id NOT IN (
                             SELECT toString(properties.subject) FROM events
                             WHERE event = '$scout_structured_output'
-                                AND properties.skill_name = 'signals-scout-mcp-agent-struggles'
+                                AND properties.skill_name = '<skill name>'
                                 AND properties.output_struggle_record_kind = 'conversation_verdict'
                                 AND timestamp >= now() - INTERVAL 10 DAY
                         )
@@ -205,7 +206,7 @@ SELECT
     max(timestamp) AS last_seen
 FROM events
 WHERE event = '$scout_structured_output'
-    AND properties.skill_name = 'signals-scout-mcp-agent-struggles'
+    AND properties.skill_name = '<skill name>'
     AND properties.output_struggle_metrics_version = '1'
     AND properties.output_struggle_record_kind = 'conversation_verdict'
     AND timestamp >= now() - INTERVAL 30 DAY
@@ -216,7 +217,7 @@ LIMIT 200
 
 ## 4. Goal groups, rates and intervals
 
-One row per goal within a bucket over the last 7 days of `bucket` verdicts, this run's included. `finding_key` is the pair, so a rate never mixes buckets.
+One row per goal within a bucket over the last 7 days of `bucket` verdicts. This run's verdicts are not queryable yet, so it covers the runs before it. `finding_key` is the pair, so a rate never mixes buckets.
 It computes the struggle rate, the 95% Wilson interval and the project baseline from the `global` verdicts, so no run does that arithmetic by hand.
 `p` is struggled over judged; the interval is `(p + z²/2n ± z·sqrt(p(1-p)/n + z²/4n²)) / (1 + z²/n)` with `z = 1.96`.
 
@@ -226,7 +227,7 @@ SELECT concat(bucket, '/', goal_key) AS finding_key, goal, judged, struggled, us
     round(100.0 * (p + 1.9208 / judged - 1.96 * sqrt(p * (1 - p) / judged + 0.9604 / (judged * judged))) / (1 + 3.8416 / judged), 1) AS wilson_low_pct,
     round(100.0 * (p + 1.9208 / judged + 1.96 * sqrt(p * (1 - p) / judged + 0.9604 / (judged * judged))) / (1 + 3.8416 / judged), 1) AS wilson_high_pct,
     round(100.0 * baseline.1 / nullIf(baseline.2, 0), 1) AS baseline_pct, baseline.1 AS baseline_struggled, baseline.2 AS baseline_judged,
-    this_run, own_tool_error, tool_error, orientation, wrong_tool, data_not_there, permissions
+    own_tool_error, tool_error, orientation, wrong_tool, data_not_there, permissions
 FROM (
     SELECT
         toString(properties.output_struggle_bucket) AS bucket,
@@ -236,7 +237,6 @@ FROM (
         countIf(toString(properties.output_struggle_outcome) IN ('partial', 'failed')) AS struggled,
         struggled / judged AS p,
         uniqIf(toString(properties.output_struggle_user_hash), toString(properties.output_struggle_outcome) IN ('achieved', 'partial', 'failed')) AS users,
-        countIf(properties.run_id = '<this run id>') AS this_run,
         countIf(toString(properties.output_struggle_outcome) IN ('partial', 'failed') AND properties.output_struggle_friction = 'tool_error' AND toString(properties.output_struggle_friction_tool) = bucket) AS own_tool_error,
         countIf(toString(properties.output_struggle_outcome) IN ('partial', 'failed') AND properties.output_struggle_friction = 'tool_error') AS tool_error,
         countIf(toString(properties.output_struggle_outcome) IN ('partial', 'failed') AND properties.output_struggle_friction = 'orientation') AS orientation,
@@ -248,7 +248,7 @@ FROM (
                 countIf(toString(properties.output_struggle_outcome) IN ('achieved', 'partial', 'failed')))
             FROM events
             WHERE event = '$scout_structured_output'
-                AND properties.skill_name = 'signals-scout-mcp-agent-struggles'
+                AND properties.skill_name = '<skill name>'
                 AND properties.output_struggle_metrics_version = '1'
                 AND properties.output_struggle_record_kind = 'conversation_verdict'
                 AND properties.output_struggle_stratum = 'global'
@@ -257,7 +257,7 @@ FROM (
         ) AS baseline
     FROM events
     WHERE event = '$scout_structured_output'
-        AND properties.skill_name = 'signals-scout-mcp-agent-struggles'
+        AND properties.skill_name = '<skill name>'
         AND properties.output_struggle_metrics_version = '1'
         AND properties.output_struggle_record_kind = 'conversation_verdict'
         AND properties.output_struggle_stratum = 'bucket'
@@ -270,7 +270,7 @@ ORDER BY wilson_low_pct DESC
 LIMIT 100
 ```
 
-The friction columns count struggled conversations only. `own_tool_error` counts those where the bucket's own tool failed. Sum `this_run` over the rows to confirm this run's bucket verdicts have landed.
+The friction columns count struggled conversations only. `own_tool_error` counts those where the bucket's own tool failed.
 The baseline record takes `baseline_judged`, `baseline_struggled` and `baseline_pct`, and the row count as `struggle_goal_groups`.
 
 ## 5. Evidence conversations for one finding
@@ -289,7 +289,7 @@ SELECT
     timestamp AS judged_at
 FROM events
 WHERE event = '$scout_structured_output'
-    AND properties.skill_name = 'signals-scout-mcp-agent-struggles'
+    AND properties.skill_name = '<skill name>'
     AND properties.output_struggle_record_kind = 'conversation_verdict'
     AND properties.output_struggle_bucket = '<bucket>'
     AND properties.output_struggle_goal_key = '<goal key>'
@@ -317,7 +317,7 @@ FROM (
         uniqIf(toString(properties.output_struggle_user_hash), toString(properties.output_struggle_outcome) IN ('achieved', 'partial', 'failed')) AS users
     FROM events
     WHERE event = '$scout_structured_output'
-        AND properties.skill_name = 'signals-scout-mcp-agent-struggles'
+        AND properties.skill_name = '<skill name>'
         AND properties.output_struggle_metrics_version = '1'
         AND properties.output_struggle_record_kind = 'conversation_verdict'
         AND properties.output_struggle_stratum = 'bucket'
