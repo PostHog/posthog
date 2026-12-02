@@ -160,10 +160,12 @@ export function formatBucket(bucketStart: string, granularity: WorkflowGranulari
 /** Labels a chart can key its bands by: a label that repeats, as on a fall-back night, gains its UTC offset. */
 export function formatBuckets(bucketStarts: string[], granularity: WorkflowGranularity, timezone: string): string[] {
     const labels = bucketStarts.map((bucketStart) => formatBucket(bucketStart, granularity, timezone))
+    const uses = new Map<string, number>()
+    for (const label of labels) {
+        uses.set(label, (uses.get(label) ?? 0) + 1)
+    }
     return labels.map((label, index) =>
-        labels.indexOf(label) === labels.lastIndexOf(label)
-            ? label
-            : `${label} ${dayjs(bucketStarts[index]).tz(timezone).format('Z')}`
+        uses.get(label) === 1 ? label : `${label} ${dayjs(bucketStarts[index]).tz(timezone).format('Z')}`
     )
 }
 
