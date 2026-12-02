@@ -165,6 +165,20 @@ class TestBatchAudience(ClickhouseTestMixin, BaseTest):
             ),
             ("filters_out_test_accounts", [{"type": "AND", "values": [_SUBSCRIBED]}], True, _NOT_CALCULATED),
             (
+                "negated_condition_declared_as_precalculated",
+                [{"type": "AND", "values": [_SUBSCRIBED, {**_FREE, "negation": True}]}],
+                False,
+                _NOT_CALCULATED,
+                "precalculated-cohort",
+            ),
+            (
+                "negated_condition_declared_as_static",
+                [{"type": "AND", "values": [_SUBSCRIBED, {**_FREE, "negation": True}]}],
+                False,
+                _NOT_CALCULATED,
+                "static-cohort",
+            ),
+            (
                 "flag_condition_beside_a_negated_one",
                 [{"type": "AND", "values": [{**_FREE, "negation": True}, _BETA_FLAG]}],
                 False,
@@ -173,7 +187,7 @@ class TestBatchAudience(ClickhouseTestMixin, BaseTest):
         ]
     )
     def test_an_uncalculated_cohort_whose_conditions_cannot_inline_is_refused_until_it_calculates(
-        self, _name, cohort_groups, filter_test_accounts, expected_rejection
+        self, _name, cohort_groups, filter_test_accounts, expected_rejection, reference_type="cohort"
     ):
         cohort = Cohort.objects.create(
             team=self.team,
@@ -183,7 +197,7 @@ class TestBatchAudience(ClickhouseTestMixin, BaseTest):
                 **({"filterTestAccounts": True} if filter_test_accounts else {}),
             },
         )
-        filters = {"properties": [{"key": "id", "type": "cohort", "value": cohort.pk, "operator": "in"}]}
+        filters = {"properties": [{"key": "id", "type": reference_type, "value": cohort.pk, "operator": "in"}]}
 
         def snapshot() -> list[str]:
             return get_batch_audience_person_ids_snapshot(

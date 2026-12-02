@@ -101,7 +101,7 @@ def reject_cohorts_without_members(project_id: int, prop_group: PropertyGroup) -
                     "Try again when its calculation finishes."
                 }
             )
-        if prop.type == "cohort" and not _filters_on_behavior(cohort):
+        if not _filters_on_behavior(cohort):
             raise exceptions.ValidationError(
                 {
                     "filters": f"Can't send to cohort {cohort.pk} until it has calculated who's in it. "
