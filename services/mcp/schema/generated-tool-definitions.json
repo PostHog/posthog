@@ -2462,7 +2462,7 @@
         "feature_flag": "organization-billing-api"
     },
     "billing-overview-get": {
-        "description": "Fetch the organization's current billing state: subscribed products and addons, available features, plan tier, usage summary against limits, spending limits, and trial status. Use this to understand what the customer is paying for, which features they have access to, or aggregate usage for the current billing period. For time-series breakdowns of usage call billing-usage-get; for cost (spend) breakdowns call billing-spend-get. To check whether the customer has access to a specific feature (e.g. group analytics, white-labelling), inspect the keys and names in `available_product_features`.",
+        "description": "Fetch the organization's current billing state: subscribed products and addons, available features, plan tier, usage summary against limits, spending limits, and trial status. Use this to understand what the customer is paying for, which features they have access to, or aggregate usage for the current billing period. For time-series breakdowns of usage call billing-usage-get; for cost (spend) breakdowns call billing-spend-get. To check whether the customer has access to a specific feature (e.g. group analytics, white-labelling), inspect the keys and names in `available_product_features`. Load the understanding-billing-usage skill before you answer what a product costs, or whether to self-host PostHog or build it instead.",
         "category": "Billing",
         "feature": "billing",
         "summary": "Get billing overview",
@@ -2525,7 +2525,7 @@
         "feature_flag": "organization-billing-api"
     },
     "billing-spend-get": {
-        "description": "Fetch time-series spend (cost in USD) breakdowns for the organization across a date range. Same dimensional parameters as billing-usage-get, but values are dollar amounts rather than usage volumes. Requires billing usage/spend read access: owners always, admins when owner-only billing is off, or members only when owner-only billing is off and the org has the member read-only billing usage/spend flag enabled. This member grant applies only to usage/spend, not billing-overview-get or billing admin actions. Use this to investigate cost spikes, compare spend across periods, or attribute spend to specific products or teams. Use the returned pricing_reset_dates to locate pricing resets; these organization-wide usage dates can differ from the subscription renewal date.",
+        "description": "Fetch time-series spend (cost in USD) breakdowns for the organization across a date range. Same dimensional parameters as billing-usage-get, but values are dollar amounts rather than usage volumes. Requires billing usage/spend read access: owners always, admins when owner-only billing is off, or members only when owner-only billing is off and the org has the member read-only billing usage/spend flag enabled. This member grant applies only to usage/spend, not billing-overview-get or billing admin actions. Use this to investigate cost spikes, compare spend across periods, or attribute spend to specific products or teams. Use the returned pricing_reset_dates to locate pricing resets; these organization-wide usage dates can differ from the subscription renewal date. Load the understanding-billing-usage skill before you answer what a product costs, or whether to self-host PostHog or build it instead.",
         "category": "Billing",
         "feature": "billing",
         "summary": "Get spend breakdown",
@@ -2588,7 +2588,7 @@
         "feature_flag": "organization-billing-api"
     },
     "billing-usage-get": {
-        "description": "Fetch time-series usage breakdowns for the organization across a date range. Supports per-team (project) and per-usage-type dimensions. Requires billing usage/spend read access: owners always, admins when owner-only billing is off, or members only when owner-only billing is off and the org has the member read-only billing usage/spend flag enabled. This member grant applies only to usage/spend, not billing-overview-get or billing admin actions. Use this to investigate usage spikes, compare periods, or attribute usage to specific projects. For a single-snapshot aggregate view call billing-overview-get when the caller has full billing access; for cost (spend) breakdowns call billing-spend-get.",
+        "description": "Fetch time-series usage breakdowns for the organization across a date range. Supports per-team (project) and per-usage-type dimensions. Requires billing usage/spend read access: owners always, admins when owner-only billing is off, or members only when owner-only billing is off and the org has the member read-only billing usage/spend flag enabled. This member grant applies only to usage/spend, not billing-overview-get or billing admin actions. Use this to investigate usage spikes, compare periods, or attribute usage to specific projects. For a single-snapshot aggregate view call billing-overview-get when the caller has full billing access; for cost (spend) breakdowns call billing-spend-get. Load the understanding-billing-usage skill before you answer what a product costs, or whether to self-host PostHog or build it instead.",
         "category": "Billing",
         "feature": "billing",
         "summary": "Get usage breakdown",
