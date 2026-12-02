@@ -172,7 +172,7 @@ role "ingestion_events" {
 # query_log_archive proxy every node carries and the read tables that queries for projects
 # on events_json need there.
 role "events" {
-  env "local-multi" { layers = ["roles/shared/qla.hcl", "roles/shared/web_dimensional_columns.hcl", "roles/coshared/aux_data/web_dimensional_by_day.hcl", "roles/events/local"] }
+  env "local-multi" { layers = ["roles/shared/qla.hcl", "roles/shared/web_dimensional_columns.hcl", "roles/coshared/aux_data/web_dimensional_by_day.hcl", "roles/coshared/aux_data/series_values_preaggregated.hcl", "roles/events/local"] }
 }
 
 role "ingestion_small" {
