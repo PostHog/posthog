@@ -33,7 +33,7 @@ class WizardScanViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
                 response=WizardScanResultSerializer, description="This session already reported its scan."
             ),
         },
-        summary="Record the tools and projects a wizard scan found in a codebase",
+        summary="Record the tools and apps a wizard scan found in a codebase",
     )
     def create(self, request: ValidatedRequest, *args: Any, **kwargs: Any) -> Response:
         data = request.validated_data
@@ -55,7 +55,7 @@ class WizardScanViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
                             WizardScanSignal(source=signal["source"], name=signal["name"], file=signal["file"])
                             for signal in tool["signals"]
                         ),
-                        project=tool["project"],
+                        app=tool["app"],
                     )
                     for tool in data["tools"]
                 ),

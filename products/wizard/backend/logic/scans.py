@@ -58,13 +58,13 @@ def _classify(row: WizardDetectedTool) -> None:
     row.alternative_to = list(classification.alternative_to) if classification else []
 
 
-def _projects_by_kind(tools: tuple[WizardScanTool, ...]) -> dict[str, list[str]]:
-    projects: dict[str, set[str]] = {}
+def _apps_by_kind(tools: tuple[WizardScanTool, ...]) -> dict[str, list[str]]:
+    apps: dict[str, set[str]] = {}
     for tool in tools:
-        paths = projects.setdefault(tool.kind, set())
-        if tool.project is not None:
-            paths.add(tool.project)
-    return {kind: sorted(paths) for kind, paths in projects.items()}
+        paths = apps.setdefault(tool.kind, set())
+        if tool.app is not None:
+            paths.add(tool.app)
+    return {kind: sorted(paths) for kind, paths in apps.items()}
 
 
 def record_scan(params: RecordWizardScanInput) -> WizardScanResult:
@@ -72,8 +72,8 @@ def record_scan(params: RecordWizardScanInput) -> WizardScanResult:
     tools: dict[str, WizardScanTool] = {}
     for tool in params.tools:
         tools.setdefault(tool.kind, tool)
-    # A kind repeated once per project keeps every project that uses it.
-    projects = _projects_by_kind(params.tools)
+    # A kind repeated once per app keeps every app that uses it.
+    apps = _apps_by_kind(params.tools)
 
     # A child environment's scans are stored under its parent team. The lookup, the created row and the lock
     # must use the same id, or a replayed session misses its stored scan and fails on the unique constraint.
@@ -113,7 +113,7 @@ def record_scan(params: RecordWizardScanInput) -> WizardScanResult:
                 .using("default")
                 .filter(workspace_fingerprint=params.workspace_fingerprint)
             }
-            changes = _apply_scan(scan, tools, projects, existing, complete=params.complete)
+            changes = _apply_scan(scan, tools, apps, existing, complete=params.complete)
             # robust: the scan is already stored, so an analytics failure must not turn the request into a 500.
             # A lambda rather than functools.partial, because Django logs a robust callback's failure through
             # its __qualname__, which a partial does not have.
@@ -135,7 +135,7 @@ def _lock_workspace(team_id: int, workspace_fingerprint: str) -> None:
 def _apply_scan(
     scan: WizardScan,
     tools: dict[str, WizardScanTool],
-    projects: dict[str, list[str]],
+    apps: dict[str, list[str]],
     existing: dict[str, WizardDetectedTool],
     *,
     complete: bool,
@@ -161,7 +161,7 @@ def _apply_scan(
         else:
             to_update.append(row)
         row.signals = _signals_json(tool)
-        row.projects = projects.get(kind, [])
+        row.apps = apps.get(kind, [])
         row.last_seen_scan = scan
         row.last_seen_at = scanned_at
         row.removed_in_scan = None
@@ -198,7 +198,7 @@ def _apply_scan(
         to_update,
         [
             "signals",
-            "projects",
+            "apps",
             "warehouse_source_type",
             "alternative_to",
             "last_seen_scan",

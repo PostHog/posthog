@@ -38,11 +38,11 @@ export interface WizardScanToolApi {
      */
     signals: WizardScanSignalApi[]
     /**
-     * Path of the project that uses the tool, from the workspace root. `.` is that root.
+     * Path of the app that uses the tool, from the workspace root. `.` is that root.
      * @maxLength 512
      * @nullable
      */
-    project?: string | null
+    app?: string | null
 }
 
 /**
@@ -62,24 +62,23 @@ export const WizardRepoTypeEnumApi = {
  * * `agentic` - agentic
  * * `person` - person
  */
-export type WizardProjectTraitSourceEnumApi =
-    (typeof WizardProjectTraitSourceEnumApi)[keyof typeof WizardProjectTraitSourceEnumApi]
+export type WizardAppTraitSourceEnumApi = (typeof WizardAppTraitSourceEnumApi)[keyof typeof WizardAppTraitSourceEnumApi]
 
-export const WizardProjectTraitSourceEnumApi = {
+export const WizardAppTraitSourceEnumApi = {
     Static: 'static',
     Decisions: 'decisions',
     Agentic: 'agentic',
     Person: 'person',
 } as const
 
-export interface WizardProjectTraitSourceAnswerApi {
+export interface WizardAppTraitSourceAnswerApi {
     /** The trait source: static rules, the Decisions model, an agent, or a person.
      *
      * * `static` - static
      * * `decisions` - decisions
      * * `agentic` - agentic
      * * `person` - person */
-    source: WizardProjectTraitSourceEnumApi
+    source: WizardAppTraitSourceEnumApi
     /** The value this source gave the trait. */
     value: unknown
     /**
@@ -92,25 +91,25 @@ export interface WizardProjectTraitSourceAnswerApi {
 }
 
 /**
- * The settled value of each trait, an attribute of the project such as `framework`, keyed by trait name.
+ * The settled value of each trait, an attribute of the app such as `framework`, keyed by trait name.
  */
-export type WizardDiscoveredProjectApiTraits = { [key: string]: unknown }
+export type WizardDiscoveredAppApiTraits = { [key: string]: unknown }
 
 /**
  * The value each trait source gave, keyed by trait name.
  */
-export type WizardDiscoveredProjectApiSources = { [key: string]: WizardProjectTraitSourceAnswerApi[] }
+export type WizardDiscoveredAppApiSources = { [key: string]: WizardAppTraitSourceAnswerApi[] }
 
-export interface WizardDiscoveredProjectApi {
+export interface WizardDiscoveredAppApi {
     /**
-     * Path of the project, a directory that could be an app, from the repository root. `.` is that root.
+     * Path of the app from the repository root, such as `apps/web`. `.` is that root.
      * @maxLength 512
      */
     path: string
-    /** The settled value of each trait, an attribute of the project such as `framework`, keyed by trait name. */
-    traits: WizardDiscoveredProjectApiTraits
+    /** The settled value of each trait, an attribute of the app such as `framework`, keyed by trait name. */
+    traits: WizardDiscoveredAppApiTraits
     /** The value each trait source gave, keyed by trait name. */
-    sources: WizardDiscoveredProjectApiSources
+    sources: WizardDiscoveredAppApiSources
     /**
      * Names of the traits whose sources disagree.
      * @maxItems 64
@@ -119,14 +118,14 @@ export interface WizardDiscoveredProjectApi {
     unsettled: string[]
 }
 
-export interface WizardProjectOptionApi {
+export interface WizardAppOptionApi {
     /**
-     * Path of the project, a directory that could be an app, from the repository root. `.` is that root.
+     * Path of the app from the repository root, such as `apps/web`. `.` is that root.
      * @maxLength 512
      */
     path: string
     /**
-     * The framework the setup agent detected in the project, such as `nextjs`. Null when it found none.
+     * The framework the setup agent detected in the app, such as `nextjs`. Null when it found none.
      * @maxLength 64
      * @nullable
      */
@@ -137,16 +136,16 @@ export interface WizardProjectOptionApi {
      * @nullable
      */
     framework_name?: string | null
-    /** Whether the program can run in this project. */
+    /** Whether the program can run in this app. */
     eligible: boolean
     /**
-     * Why the program cannot run in this project, such as `has-posthog` or `library`. Null for an eligible project.
+     * Why the program cannot run in this app, such as `has-posthog` or `library`. Null for an eligible app.
      * @maxLength 50
      * @nullable
      * @pattern ^[a-z0-9]+(?:-[a-z0-9]+)*$
      */
     exclusion_reason?: string | null
-    /** Whether a source named this project the repository's main app. */
+    /** Whether a source named this app the repository's main app. */
     is_main_app: boolean
 }
 
@@ -155,47 +154,46 @@ export interface WizardProjectOptionApi {
  * * `caller` - caller
  * * `default` - default
  */
-export type WizardProjectPickedByEnumApi =
-    (typeof WizardProjectPickedByEnumApi)[keyof typeof WizardProjectPickedByEnumApi]
+export type WizardAppPickedByEnumApi = (typeof WizardAppPickedByEnumApi)[keyof typeof WizardAppPickedByEnumApi]
 
-export const WizardProjectPickedByEnumApi = {
+export const WizardAppPickedByEnumApi = {
     Person: 'person',
     Caller: 'caller',
     Default: 'default',
 } as const
 
-export interface WizardProjectDiscoverySelectionApi {
+export interface WizardAppDiscoverySelectionApi {
     /**
-     * The program whose project selection this is, such as `posthog-integration`.
+     * The program whose app selection this is, such as `posthog-integration`.
      * @maxLength 50
      * @pattern ^[a-z0-9]+(?:-[a-z0-9]+)*$
      */
     program_id: string
     /**
-     * The options: each project as this program sees it, eligible or not.
+     * The options: each app as this program sees it, eligible or not.
      * @maxItems 25
      */
-    projects: WizardProjectOptionApi[]
+    apps: WizardAppOptionApi[]
     /**
-     * Path of the project the run takes when nobody picks another.
+     * Path of the app the run takes when nobody picks another.
      * @maxLength 512
      */
-    default_project: string
+    default_app: string
     /**
-     * Path of the project the run works in.
+     * Path of the app the run works in.
      * @maxLength 512
      */
-    selected_project: string
-    /** Who picked the project: `person` in the terminal, `caller` with a flag, or `default` when nobody picked.
+    selected_app: string
+    /** Who picked the app: `person` in the terminal, `caller` with a flag, or `default` when nobody picked.
      *
      * * `person` - person
      * * `caller` - caller
      * * `default` - default */
-    picked_by: WizardProjectPickedByEnumApi
+    picked_by: WizardAppPickedByEnumApi
 }
 
-export interface WizardProjectDiscoveryApi {
-    /** Whether the repository holds several projects or one.
+export interface WizardAppDiscoveryApi {
+    /** Whether the repository holds several apps or one.
      *
      * * `monorepo` - monorepo
      * * `single` - single */
@@ -206,21 +204,21 @@ export interface WizardProjectDiscoveryApi {
      * @nullable
      */
     workspace_tool?: string | null
-    /** False when the setup agent could not look at the whole repository, so projects can be missing. */
+    /** False when the setup agent could not look at the whole repository, so apps can be missing. */
     complete: boolean
     /**
-     * How many projects the setup agent found. This can be more than the number of projects listed.
+     * How many apps the setup agent found. This can be more than the number of apps listed.
      * @minimum 0
      * @maximum 100000
      */
-    project_count: number
+    app_count: number
     /**
-     * The projects the setup agent found, with their traits.
+     * The apps the setup agent found, with their traits.
      * @maxItems 25
      */
-    projects: WizardDiscoveredProjectApi[]
-    /** The selection: the options, the default and the project picked. Null for a program that picks no project. */
-    selection?: WizardProjectDiscoverySelectionApi | null
+    apps: WizardDiscoveredAppApi[]
+    /** The selection: the options, the default and the app picked. Null for a program that picks no app. */
+    selection?: WizardAppDiscoverySelectionApi | null
 }
 
 export interface RecordWizardScanRequestApi {
@@ -254,8 +252,8 @@ export interface RecordWizardScanRequestApi {
     tools: WizardScanToolApi[]
     /** False when the scan could not read the whole workspace. Tools it did not find are then kept. */
     complete?: boolean
-    /** The projects the scan found, their traits, and the project the run works in. */
-    discovery?: WizardProjectDiscoveryApi | null
+    /** The apps the scan found, their traits, and the app the run works in. */
+    discovery?: WizardAppDiscoveryApi | null
 }
 
 export interface WizardScanResultApi {

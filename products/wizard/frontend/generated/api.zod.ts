@@ -10,7 +10,7 @@
 import * as zod from 'zod'
 
 /**
- * @summary Record the tools and projects a wizard scan found in a codebase
+ * @summary Record the tools and apps a wizard scan found in a codebase
  */
 export const wizardDiscoveryCreateBodySessionIdMax = 255
 
@@ -31,50 +31,50 @@ export const wizardDiscoveryCreateBodyToolsItemSignalsItemFileMax = 512
 
 export const wizardDiscoveryCreateBodyToolsItemSignalsMax = 50
 
-export const wizardDiscoveryCreateBodyToolsItemProjectMax = 512
+export const wizardDiscoveryCreateBodyToolsItemAppMax = 512
 
 export const wizardDiscoveryCreateBodyToolsMax = 300
 
 export const wizardDiscoveryCreateBodyCompleteDefault = true
 export const wizardDiscoveryCreateBodyDiscoveryOneWorkspaceToolMax = 64
 
-export const wizardDiscoveryCreateBodyDiscoveryOneProjectCountMin = 0
-export const wizardDiscoveryCreateBodyDiscoveryOneProjectCountMax = 100000
+export const wizardDiscoveryCreateBodyDiscoveryOneAppCountMin = 0
+export const wizardDiscoveryCreateBodyDiscoveryOneAppCountMax = 100000
 
-export const wizardDiscoveryCreateBodyDiscoveryOneProjectsItemPathMax = 512
+export const wizardDiscoveryCreateBodyDiscoveryOneAppsItemPathMax = 512
 
-export const wizardDiscoveryCreateBodyDiscoveryOneProjectsItemSourcesItemConfidenceMin = 0
-export const wizardDiscoveryCreateBodyDiscoveryOneProjectsItemSourcesItemConfidenceMax = 1
+export const wizardDiscoveryCreateBodyDiscoveryOneAppsItemSourcesItemConfidenceMin = 0
+export const wizardDiscoveryCreateBodyDiscoveryOneAppsItemSourcesItemConfidenceMax = 1
 
-export const wizardDiscoveryCreateBodyDiscoveryOneProjectsItemSourcesMaxOne = 8
+export const wizardDiscoveryCreateBodyDiscoveryOneAppsItemSourcesMaxOne = 8
 
-export const wizardDiscoveryCreateBodyDiscoveryOneProjectsItemUnsettledItemMax = 64
+export const wizardDiscoveryCreateBodyDiscoveryOneAppsItemUnsettledItemMax = 64
 
-export const wizardDiscoveryCreateBodyDiscoveryOneProjectsItemUnsettledMax = 64
+export const wizardDiscoveryCreateBodyDiscoveryOneAppsItemUnsettledMax = 64
 
-export const wizardDiscoveryCreateBodyDiscoveryOneProjectsMax = 25
+export const wizardDiscoveryCreateBodyDiscoveryOneAppsMax = 25
 
 export const wizardDiscoveryCreateBodyDiscoveryOneSelectionOneProgramIdMax = 50
 
 export const wizardDiscoveryCreateBodyDiscoveryOneSelectionOneProgramIdRegExp = new RegExp(
     '^[a-z0-9]+(?:-[a-z0-9]+)\*$'
 )
-export const wizardDiscoveryCreateBodyDiscoveryOneSelectionOneProjectsItemPathMax = 512
+export const wizardDiscoveryCreateBodyDiscoveryOneSelectionOneAppsItemPathMax = 512
 
-export const wizardDiscoveryCreateBodyDiscoveryOneSelectionOneProjectsItemFrameworkMax = 64
+export const wizardDiscoveryCreateBodyDiscoveryOneSelectionOneAppsItemFrameworkMax = 64
 
-export const wizardDiscoveryCreateBodyDiscoveryOneSelectionOneProjectsItemFrameworkNameMax = 128
+export const wizardDiscoveryCreateBodyDiscoveryOneSelectionOneAppsItemFrameworkNameMax = 128
 
-export const wizardDiscoveryCreateBodyDiscoveryOneSelectionOneProjectsItemExclusionReasonMax = 50
+export const wizardDiscoveryCreateBodyDiscoveryOneSelectionOneAppsItemExclusionReasonMax = 50
 
-export const wizardDiscoveryCreateBodyDiscoveryOneSelectionOneProjectsItemExclusionReasonRegExp = new RegExp(
+export const wizardDiscoveryCreateBodyDiscoveryOneSelectionOneAppsItemExclusionReasonRegExp = new RegExp(
     '^[a-z0-9]+(?:-[a-z0-9]+)\*$'
 )
-export const wizardDiscoveryCreateBodyDiscoveryOneSelectionOneProjectsMax = 25
+export const wizardDiscoveryCreateBodyDiscoveryOneSelectionOneAppsMax = 25
 
-export const wizardDiscoveryCreateBodyDiscoveryOneSelectionOneDefaultProjectMax = 512
+export const wizardDiscoveryCreateBodyDiscoveryOneSelectionOneDefaultAppMax = 512
 
-export const wizardDiscoveryCreateBodyDiscoveryOneSelectionOneSelectedProjectMax = 512
+export const wizardDiscoveryCreateBodyDiscoveryOneSelectionOneSelectedAppMax = 512
 
 export const WizardDiscoveryCreateBody = /* @__PURE__ */ zod.object({
     session_id: zod.string().max(wizardDiscoveryCreateBodySessionIdMax).describe('The wizard run that made the scan.'),
@@ -123,11 +123,11 @@ export const WizardDiscoveryCreateBody = /* @__PURE__ */ zod.object({
                     )
                     .max(wizardDiscoveryCreateBodyToolsItemSignalsMax)
                     .describe('The signals that matched this tool.'),
-                project: zod
+                app: zod
                     .string()
-                    .max(wizardDiscoveryCreateBodyToolsItemProjectMax)
+                    .max(wizardDiscoveryCreateBodyToolsItemAppMax)
                     .nullish()
-                    .describe('Path of the project that uses the tool, from the workspace root. `.` is that root.'),
+                    .describe('Path of the app that uses the tool, from the workspace root. `.` is that root.'),
             })
         )
         .max(wizardDiscoveryCreateBodyToolsMax)
@@ -143,7 +143,7 @@ export const WizardDiscoveryCreateBody = /* @__PURE__ */ zod.object({
                     .enum(['monorepo', 'single'])
                     .describe('\* `monorepo` - monorepo\n\* `single` - single')
                     .describe(
-                        'Whether the repository holds several projects or one.\n\n\* `monorepo` - monorepo\n\* `single` - single'
+                        'Whether the repository holds several apps or one.\n\n\* `monorepo` - monorepo\n\* `single` - single'
                     ),
                 workspace_tool: zod
                     .string()
@@ -153,28 +153,26 @@ export const WizardDiscoveryCreateBody = /* @__PURE__ */ zod.object({
                 complete: zod
                     .boolean()
                     .describe(
-                        'False when the setup agent could not look at the whole repository, so projects can be missing.'
+                        'False when the setup agent could not look at the whole repository, so apps can be missing.'
                     ),
-                project_count: zod
+                app_count: zod
                     .number()
-                    .min(wizardDiscoveryCreateBodyDiscoveryOneProjectCountMin)
-                    .max(wizardDiscoveryCreateBodyDiscoveryOneProjectCountMax)
-                    .describe(
-                        'How many projects the setup agent found. This can be more than the number of projects listed.'
-                    ),
-                projects: zod
+                    .min(wizardDiscoveryCreateBodyDiscoveryOneAppCountMin)
+                    .max(wizardDiscoveryCreateBodyDiscoveryOneAppCountMax)
+                    .describe('How many apps the setup agent found. This can be more than the number of apps listed.'),
+                apps: zod
                     .array(
                         zod.object({
                             path: zod
                                 .string()
-                                .max(wizardDiscoveryCreateBodyDiscoveryOneProjectsItemPathMax)
+                                .max(wizardDiscoveryCreateBodyDiscoveryOneAppsItemPathMax)
                                 .describe(
-                                    'Path of the project, a directory that could be an app, from the repository root. `.` is that root.'
+                                    'Path of the app from the repository root, such as `apps\/web`. `.` is that root.'
                                 ),
                             traits: zod
                                 .record(zod.string(), zod.unknown())
                                 .describe(
-                                    'The settled value of each trait, an attribute of the project such as `framework`, keyed by trait name.'
+                                    'The settled value of each trait, an attribute of the app such as `framework`, keyed by trait name.'
                                 ),
                             sources: zod
                                 .record(
@@ -194,10 +192,10 @@ export const WizardDiscoveryCreateBody = /* @__PURE__ */ zod.object({
                                                 confidence: zod
                                                     .number()
                                                     .min(
-                                                        wizardDiscoveryCreateBodyDiscoveryOneProjectsItemSourcesItemConfidenceMin
+                                                        wizardDiscoveryCreateBodyDiscoveryOneAppsItemSourcesItemConfidenceMin
                                                     )
                                                     .max(
-                                                        wizardDiscoveryCreateBodyDiscoveryOneProjectsItemSourcesItemConfidenceMax
+                                                        wizardDiscoveryCreateBodyDiscoveryOneAppsItemSourcesItemConfidenceMax
                                                     )
                                                     .nullish()
                                                     .describe(
@@ -205,19 +203,17 @@ export const WizardDiscoveryCreateBody = /* @__PURE__ */ zod.object({
                                                     ),
                                             })
                                         )
-                                        .max(wizardDiscoveryCreateBodyDiscoveryOneProjectsItemSourcesMaxOne)
+                                        .max(wizardDiscoveryCreateBodyDiscoveryOneAppsItemSourcesMaxOne)
                                 )
                                 .describe('The value each trait source gave, keyed by trait name.'),
                             unsettled: zod
-                                .array(
-                                    zod.string().max(wizardDiscoveryCreateBodyDiscoveryOneProjectsItemUnsettledItemMax)
-                                )
-                                .max(wizardDiscoveryCreateBodyDiscoveryOneProjectsItemUnsettledMax)
+                                .array(zod.string().max(wizardDiscoveryCreateBodyDiscoveryOneAppsItemUnsettledItemMax))
+                                .max(wizardDiscoveryCreateBodyDiscoveryOneAppsItemUnsettledMax)
                                 .describe('Names of the traits whose sources disagree.'),
                         })
                     )
-                    .max(wizardDiscoveryCreateBodyDiscoveryOneProjectsMax)
-                    .describe('The projects the setup agent found, with their traits.'),
+                    .max(wizardDiscoveryCreateBodyDiscoveryOneAppsMax)
+                    .describe('The apps the setup agent found, with their traits.'),
                 selection: zod
                     .union([
                         zod.object({
@@ -225,82 +221,76 @@ export const WizardDiscoveryCreateBody = /* @__PURE__ */ zod.object({
                                 .string()
                                 .max(wizardDiscoveryCreateBodyDiscoveryOneSelectionOneProgramIdMax)
                                 .regex(wizardDiscoveryCreateBodyDiscoveryOneSelectionOneProgramIdRegExp)
-                                .describe(
-                                    'The program whose project selection this is, such as `posthog-integration`.'
-                                ),
-                            projects: zod
+                                .describe('The program whose app selection this is, such as `posthog-integration`.'),
+                            apps: zod
                                 .array(
                                     zod.object({
                                         path: zod
                                             .string()
-                                            .max(wizardDiscoveryCreateBodyDiscoveryOneSelectionOneProjectsItemPathMax)
+                                            .max(wizardDiscoveryCreateBodyDiscoveryOneSelectionOneAppsItemPathMax)
                                             .describe(
-                                                'Path of the project, a directory that could be an app, from the repository root. `.` is that root.'
+                                                'Path of the app from the repository root, such as `apps\/web`. `.` is that root.'
                                             ),
                                         framework: zod
                                             .string()
-                                            .max(
-                                                wizardDiscoveryCreateBodyDiscoveryOneSelectionOneProjectsItemFrameworkMax
-                                            )
+                                            .max(wizardDiscoveryCreateBodyDiscoveryOneSelectionOneAppsItemFrameworkMax)
                                             .nullish()
                                             .describe(
-                                                'The framework the setup agent detected in the project, such as `nextjs`. Null when it found none.'
+                                                'The framework the setup agent detected in the app, such as `nextjs`. Null when it found none.'
                                             ),
                                         framework_name: zod
                                             .string()
                                             .max(
-                                                wizardDiscoveryCreateBodyDiscoveryOneSelectionOneProjectsItemFrameworkNameMax
+                                                wizardDiscoveryCreateBodyDiscoveryOneSelectionOneAppsItemFrameworkNameMax
                                             )
                                             .nullish()
                                             .describe('Display name of the framework, such as `Next.js`.'),
-                                        eligible: zod
-                                            .boolean()
-                                            .describe('Whether the program can run in this project.'),
+                                        eligible: zod.boolean().describe('Whether the program can run in this app.'),
                                         exclusion_reason: zod
                                             .string()
                                             .max(
-                                                wizardDiscoveryCreateBodyDiscoveryOneSelectionOneProjectsItemExclusionReasonMax
+                                                wizardDiscoveryCreateBodyDiscoveryOneSelectionOneAppsItemExclusionReasonMax
                                             )
                                             .regex(
-                                                wizardDiscoveryCreateBodyDiscoveryOneSelectionOneProjectsItemExclusionReasonRegExp
+                                                wizardDiscoveryCreateBodyDiscoveryOneSelectionOneAppsItemExclusionReasonRegExp
                                             )
                                             .nullish()
                                             .describe(
-                                                'Why the program cannot run in this project, such as `has-posthog` or `library`. Null for an eligible project.'
+                                                'Why the program cannot run in this app, such as `has-posthog` or `library`. Null for an eligible app.'
                                             ),
                                         is_main_app: zod
                                             .boolean()
-                                            .describe("Whether a source named this project the repository's main app."),
+                                            .describe("Whether a source named this app the repository's main app."),
                                     })
                                 )
-                                .max(wizardDiscoveryCreateBodyDiscoveryOneSelectionOneProjectsMax)
-                                .describe('The options: each project as this program sees it, eligible or not.'),
-                            default_project: zod
+                                .max(wizardDiscoveryCreateBodyDiscoveryOneSelectionOneAppsMax)
+                                .describe('The options: each app as this program sees it, eligible or not.'),
+                            default_app: zod
                                 .string()
-                                .max(wizardDiscoveryCreateBodyDiscoveryOneSelectionOneDefaultProjectMax)
-                                .describe('Path of the project the run takes when nobody picks another.'),
-                            selected_project: zod
+                                .max(wizardDiscoveryCreateBodyDiscoveryOneSelectionOneDefaultAppMax)
+                                .describe('Path of the app the run takes when nobody picks another.'),
+                            selected_app: zod
                                 .string()
-                                .max(wizardDiscoveryCreateBodyDiscoveryOneSelectionOneSelectedProjectMax)
-                                .describe('Path of the project the run works in.'),
+                                .max(wizardDiscoveryCreateBodyDiscoveryOneSelectionOneSelectedAppMax)
+                                .describe('Path of the app the run works in.'),
                             picked_by: zod
                                 .enum(['person', 'caller', 'default'])
                                 .describe('\* `person` - person\n\* `caller` - caller\n\* `default` - default')
                                 .describe(
-                                    'Who picked the project: `person` in the terminal, `caller` with a flag, or `default` when nobody picked.\n\n\* `person` - person\n\* `caller` - caller\n\* `default` - default'
+                                    'Who picked the app: `person` in the terminal, `caller` with a flag, or `default` when nobody picked.\n\n\* `person` - person\n\* `caller` - caller\n\* `default` - default'
                                 ),
                         }),
                         zod.null(),
                     ])
                     .optional()
                     .describe(
-                        'The selection: the options, the default and the project picked. Null for a program that picks no project.'
+                        'The selection: the options, the default and the app picked. Null for a program that picks no app.'
                     ),
             }),
             zod.null(),
         ])
         .optional()
-        .describe('The projects the scan found, their traits, and the project the run works in.'),
+        .describe('The apps the scan found, their traits, and the app the run works in.'),
 })
 
 /**

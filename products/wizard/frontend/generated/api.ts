@@ -41,7 +41,7 @@ export const getWizardDiscoveryCreateUrl = (projectId: string) => {
 }
 
 /**
- * @summary Record the tools and projects a wizard scan found in a codebase
+ * @summary Record the tools and apps a wizard scan found in a codebase
  */
 export const wizardDiscoveryCreate = async (
     projectId: string,
