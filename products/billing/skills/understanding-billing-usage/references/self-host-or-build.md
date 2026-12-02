@@ -12,6 +12,9 @@ Self-hosting runs the same PostHog code on their own infrastructure.
 Building replaces PostHog with a pipeline they design, run, and staff.
 A third variant is sending events to a warehouse and BI tool the team already runs; see "If they already run a warehouse and BI tool" below.
 
+Cover self-hosting only when the user asks about it.
+If they ask only about building, compare building with staying on cloud, and do not offer self-hosting as another option.
+
 Find out first which product the user wants to replace.
 The workflow is the same for each product, but the live page, the bill lines, and the defaults differ.
 For session replay and feature flags, also follow "Session replay and feature flags" below.
@@ -53,7 +56,7 @@ A weekend build that ships events straight into ClickHouse is cheap to run, but 
 5. **Work out the break-even headcount.**
    Follow "Break-even headcount" below and lead the comparison with it.
    It uses their bill, so it holds even if they disagree with the staffing defaults.
-6. **Give a verdict for each option**: stay on cloud with reductions, self-host PostHog, or build their own.
+6. **Give a verdict for staying on cloud with reductions, and for each option the user asked about**: self-host PostHog or build their own.
    Name which "when building is the right call" criteria they meet, if any, and which costs the ledger could not price.
 
 ## Break-even headcount
@@ -237,7 +240,7 @@ For both products:
   Ask who would own it and how much of their week it would take.
 - If the user has no infrastructure or one-off build figure, leave it out of the formula.
   Say that the result is then the most headcount the alternative can afford, so the real figure is lower.
-- Self-hosting PostHog to replace only this product still means running the whole PostHog stack.
+- If the user asks about self-hosting PostHog to replace only this product, say that it still means running the whole PostHog stack.
   Ask whether the rest of their bill would move too.
 
 ### Session replay
@@ -307,6 +310,6 @@ Treat it as its own option, because the staffing table does not fit it.
   Ask the user, and label what they give you.
 - Separate measured numbers (their billing data) from estimates (their ledger inputs and the defaults).
 - Lead with the break-even headcount, which rests on their bill, before any staffing default.
-- Say where the numbers favor building, self-hosting, or the warehouse option, including when the result is close.
+- Say where the numbers favor building, self-hosting, or the warehouse option that the user asked about, including when the result is close.
 - If billing tools are unavailable, still read the pages and build the ledger from the volumes the user gives you,
   and say the numbers are theirs, not measured.
