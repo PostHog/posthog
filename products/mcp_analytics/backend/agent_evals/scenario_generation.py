@@ -22,27 +22,28 @@ from posthog.schema import DateRange, EventPropertyFilter, HogQLFilters, HogQLQu
 from posthog.dataclasses import frozen
 
 from products.mcp_analytics.backend.agent_evals.scenarios import Scenario, ScenarioFile
+from products.mcp_analytics.backend.hogql_queries.base import EFFECTIVE_TOOL_SQL
 
 DEFAULT_DRAFT_MODEL = "claude-sonnet-5-5"
 MAX_ID_LENGTH = 64
 MAX_ERROR_DETAIL_LENGTH = 200
 
-FETCH_QUERY = """
+FETCH_QUERY = f"""
 SELECT
-    coalesce(nullIf(toString(properties.$mcp_exec_tool_call_name), ''), toString(properties.$mcp_tool_name)) AS tool,
+    {EFFECTIVE_TOOL_SQL} AS tool,
     toString(properties.$mcp_intent) AS intent,
     toString(properties.$mcp_parameters) AS parameters,
     coalesce(nullIf(toString(properties.$mcp_error_code), ''), nullIf(toString(properties.$mcp_error_type), '')) AS error_code
 FROM events
 WHERE event = '$mcp_tool_call'
-    AND {filters}
-    AND tool = {tool}
-    AND (toString(properties.$mcp_is_error) = 'true') = {failed}
+    AND {{filters}}
+    AND tool = {{tool}}
+    AND (toString(properties.$mcp_is_error) IN ('true', '1')) = {{failed}}
     AND intent != ''
     AND parameters != ''
 ORDER BY cityHash64(toString(uuid))
 LIMIT 1 BY intent
-LIMIT {limit}
+LIMIT {{limit}}
 """
 
 DRAFT_INSTRUCTIONS = """\
@@ -88,7 +89,6 @@ DRAFT_FORMAT: JSONOutputFormatParam = {
 REJECTIONS = (anthropic.AuthenticationError, anthropic.PermissionDeniedError, anthropic.NotFoundError)
 
 Outcome = Literal["failed", "succeeded"]
-SkipReason = Literal["unusable", "invalid", "model_error"]
 
 
 @frozen
@@ -126,10 +126,14 @@ type Drafter = Callable[[RecordedCall], Awaitable[TaskDraft]]
 @frozen
 class GenerationResult:
     scenarios: tuple[Scenario, ...]
-    skipped: dict[SkipReason, int]
+    skipped: dict[str, int]
 
 
 class QueryFailed(Exception):
+    pass
+
+
+class DraftCutShort(Exception):
     pass
 
 
@@ -193,14 +197,14 @@ def make_drafter(client: anthropic.AsyncAnthropic, model: str) -> Drafter:
             output_config={"format": DRAFT_FORMAT},
         )
         if response.stop_reason != "end_turn":
-            raise ValueError(f"drafter stopped with {response.stop_reason}")
+            raise DraftCutShort(response.stop_reason)
         text = next(block.text for block in response.content if block.type == "text")
         return TaskDraft.model_validate_json(text)
 
     return drafter
 
 
-async def draft_scenario(call: RecordedCall, number: int, drafter: Drafter) -> Scenario | SkipReason:
+async def draft_scenario(call: RecordedCall, number: int, drafter: Drafter) -> Scenario | str:
     try:
         draft = await drafter(call)
     except ValidationError:
@@ -209,9 +213,10 @@ async def draft_scenario(call: RecordedCall, number: int, drafter: Drafter) -> S
         raise ModelRejected(
             f"the model provider rejected the request (HTTP {rejection.status_code}); check the API key and --model"
         ) from None
-    except Exception:
+    except Exception as error:
         # One failed model call must not discard the drafts already paid for in the rest of the run.
-        return "model_error"
+        # The type alone tells a setup fault from an outage, and its message can quote the recorded call.
+        return f"model_error {type(error).__name__}"
     if not draft.usable:
         return "unusable"
     try:
@@ -235,7 +240,7 @@ def scenario_id(tool: str, error_code: str | None, number: int) -> str:
 async def generate_scenarios(calls: tuple[RecordedCall, ...], drafter: Drafter, concurrency: int) -> GenerationResult:
     slots = asyncio.Semaphore(concurrency)
 
-    async def draft(call: RecordedCall, number: int) -> Scenario | SkipReason:
+    async def draft(call: RecordedCall, number: int) -> Scenario | str:
         async with slots:
             return await draft_scenario(call, number, drafter)
 
@@ -247,10 +252,10 @@ async def generate_scenarios(calls: tuple[RecordedCall, ...], drafter: Drafter, 
 
 
 def scenarios_yaml(scenarios: tuple[Scenario, ...]) -> str:
-    scenario_file = ScenarioFile(version=1, scenarios=scenarios)
+    scenario_file = ScenarioFile(version=1, reviewed=False, scenarios=scenarios)
     return yaml.safe_dump(scenario_file.model_dump(mode="json"), sort_keys=False, allow_unicode=True)
 
 
-def format_skipped(skipped: dict[SkipReason, int]) -> str:
+def format_skipped(skipped: dict[str, int]) -> str:
     reasons = ", ".join(f"{reason} {count}" for reason, count in sorted(skipped.items()))
     return f"skipped {sum(skipped.values())} calls" + (f" ({reasons})" if reasons else "")

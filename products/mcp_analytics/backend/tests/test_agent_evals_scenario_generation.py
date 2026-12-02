@@ -1,4 +1,5 @@
 import json
+import stat
 import asyncio
 import tempfile
 from collections.abc import Callable
@@ -9,6 +10,7 @@ from typing import Any, cast
 
 from unittest import mock
 
+from django.conf import settings
 from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.test import SimpleTestCase, override_settings
@@ -23,6 +25,7 @@ from posthog.hogql.parser import parse_select
 from products.mcp_analytics.backend.agent_evals.scenario_generation import (
     FETCH_QUERY,
     CallSample,
+    DraftCutShort,
     Drafter,
     QueryFailed,
     RecordedCall,
@@ -199,7 +202,7 @@ class TestMakeDrafter(SimpleTestCase):
 
     @parameterized.expand([("refusal",), ("max_tokens",)])
     def test_a_reply_that_did_not_end_normally_is_an_error_not_a_draft(self, stop_reason: StopReason) -> None:
-        with self.assertRaisesMessage(ValueError, f"drafter stopped with {stop_reason}"):
+        with self.assertRaisesMessage(DraftCutShort, stop_reason):
             asyncio.run(_drafter(_FakeMessages(_reply(_REPLY_JSON, stop_reason)))(CALL))
 
 
@@ -209,7 +212,7 @@ class TestDraftScenario(SimpleTestCase):
             ("usable", _fixed(DRAFT), Scenario(id="example-widget-list-validation-error-7", intent=DRAFT.intent, success_criteria=DRAFT.success_criteria, expected_tools=("example-widget-list",))),
             ("unusable", _fixed(TaskDraft(usable=False, intent="", success_criteria="")), "unusable"),
             ("fails_scenario_validation", _fixed(TaskDraft(usable=True, intent="Too short", success_criteria="ok")), "invalid"),
-            ("model_call_raised", _crashing, "model_error"),
+            ("model_call_raised", _crashing, "model_error TimeoutError"),
             ("a_reply_with_a_wrong_type_is_not_trusted", _drafter(_FakeMessages(_reply(json.dumps({"usable": "false", "intent": DRAFT.intent, "success_criteria": DRAFT.success_criteria})))), "invalid"),
             ("surrounding_whitespace_is_trimmed", _fixed(TaskDraft(usable=True, intent=DRAFT.intent + " \x85", success_criteria="\n" + DRAFT.success_criteria)), Scenario(id="example-widget-list-validation-error-7", intent=DRAFT.intent, success_criteria=DRAFT.success_criteria, expected_tools=("example-widget-list",))),
         ]
@@ -238,7 +241,7 @@ class TestGenerateScenarios(SimpleTestCase):
         result = asyncio.run(generate_scenarios(calls, drafter, concurrency=2))
 
         assert [scenario.id for scenario in result.scenarios] == ["t-ok-1", "t-ok-5"]
-        assert result.skipped == {"unusable": 1, "invalid": 1, "model_error": 1}
+        assert result.skipped == {"unusable": 1, "invalid": 1, "model_error TimeoutError": 1}
 
     @parameterized.expand(
         [
@@ -269,7 +272,7 @@ class TestScenariosYaml(SimpleTestCase):
         )
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "scenarios.yaml"
-            path.write_text(scenarios_yaml(scenarios))
+            path.write_text(scenarios_yaml(scenarios).replace("reviewed: false", "reviewed: true"))
 
             assert load_scenarios(path).scenarios == scenarios
 
@@ -293,8 +296,10 @@ class TestGenerateCommand(SimpleTestCase):
             ("property_given_twice", {"POSTHOG_PERSONAL_API_KEY": API_KEY}, {"property": ["a=1", "a=2"]}, "--property a is given more than once"),
             ("bad_host", {"POSTHOG_PERSONAL_API_KEY": API_KEY}, {"host": "ftp://example.com"}, "--host"),
             ("malformed_host", {"POSTHOG_PERSONAL_API_KEY": API_KEY}, {"host": "https://[::1"}, "--host"),
+            ("cleartext_host", {"POSTHOG_PERSONAL_API_KEY": API_KEY}, {"host": "http://example.com"}, "--host must be https"),
             ("non_positive_limit", {"POSTHOG_PERSONAL_API_KEY": API_KEY}, {"limit": 0}, "--limit"),
             ("out_is_a_directory", {"POSTHOG_PERSONAL_API_KEY": API_KEY}, {"out": Path(tempfile.gettempdir())}, "--out"),
+            ("out_in_the_public_repository", {"POSTHOG_PERSONAL_API_KEY": API_KEY}, {"out": Path(settings.BASE_DIR) / "scenarios.yaml"}, "--out is inside this repository"),
         ]
     )  # fmt: skip
     @override_settings(ANTHROPIC_API_KEY="sk-example")
@@ -307,7 +312,7 @@ class TestGenerateCommand(SimpleTestCase):
         assert message in str(raised.exception)
         assert API_KEY not in str(raised.exception)
 
-    def _run_with(self, drafter: Drafter) -> str:
+    def _run_with(self, drafter: Drafter, **options: object) -> str:
         def handler(request: httpx.Request) -> httpx.Response:
             return httpx.Response(200, json={"results": [["t", "Check it again", "{}", None]]})
 
@@ -317,15 +322,21 @@ class TestGenerateCommand(SimpleTestCase):
             mock.patch.object(generate_mcp_eval_scenarios.httpx, "Client", lambda **kwargs: client),
             mock.patch.object(generate_mcp_eval_scenarios, "make_drafter", lambda client, model: drafter),
         ):
-            return self._run()
+            return self._run(**options)
 
     @override_settings(ANTHROPIC_API_KEY="sk-example")
-    def test_a_run_writes_scenarios_the_runner_can_load(self) -> None:
-        printed = self._run_with(_fixed(DRAFT))
+    def test_a_run_writes_private_scenarios_the_runner_loads_once_reviewed(self) -> None:
+        out = self.directory / "out.yaml"
 
-        [scenario] = load_scenarios(self.directory / "out.yaml").scenarios
+        printed = self._run_with(_fixed(DRAFT), host="http://localhost:8010")
+
+        assert stat.S_IMODE(out.stat().st_mode) == 0o600
+        with self.assertRaisesMessage(ValueError, "set `reviewed: true`"):
+            load_scenarios(out)
+        out.write_text(out.read_text().replace("reviewed: false", "reviewed: true"))
+        [scenario] = load_scenarios(out).scenarios
         assert (scenario.id, scenario.intent, scenario.expected_tools) == ("t-ok-1", DRAFT.intent, ("t",))
-        assert printed.splitlines() == [f"wrote 1 scenarios to {self.directory / 'out.yaml'}", "skipped 0 calls"]
+        assert printed.splitlines() == [f"wrote 1 scenarios to {out}", "skipped 0 calls"]
 
     @override_settings(ANTHROPIC_API_KEY="sk-example")
     def test_a_run_that_keeps_nothing_writes_nothing_and_says_why(self) -> None:

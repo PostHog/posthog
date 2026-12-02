@@ -4,8 +4,9 @@ The PostHog key comes from ``POSTHOG_PERSONAL_API_KEY`` (it needs the ``query:re
 never appears in the process list.
 
 The recorded intents and arguments are sent to the model provider, so run this only on a project
-whose data may go there. A generated file is derived from real usage: do not commit it to this
-public repository.
+whose data may go there. A generated file is derived from real usage, so ``--out`` must be outside
+this public repository. Each intent is text an MCP client recorded: ``run_mcp_evals`` refuses the
+file until someone has read it and set ``reviewed: true``.
 """
 
 import os
@@ -34,6 +35,7 @@ from products.mcp_analytics.backend.agent_evals.scenario_generation import (
 )
 
 KEY_ENV = "POSTHOG_PERSONAL_API_KEY"
+LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 REQUEST_TIMEOUT_SECONDS = 120
 
 
@@ -99,12 +101,17 @@ class Command(BaseCommand):
         if not result.scenarios:
             raise CommandError(f"no scenarios kept: {format_skipped(result.skipped)}")
 
+        out.touch(mode=0o600)
+        # A file from an earlier run keeps its mode through touch.
+        out.chmod(0o600)
         out.write_text(scenarios_yaml(result.scenarios), encoding="utf-8")
         self.stdout.write(f"wrote {len(result.scenarios)} scenarios to {out}\n{format_skipped(result.skipped)}")
 
 
 def _writable(out: Path) -> Path:
     """Checked before any request, because a failed write would lose drafts that were already paid for."""
+    if out.resolve().is_relative_to(Path(settings.BASE_DIR).resolve()):
+        raise CommandError("--out is inside this repository, which is public: write the scenarios outside it")
     try:
         out.parent.mkdir(parents=True, exist_ok=True)
     except OSError as error:
@@ -123,6 +130,8 @@ def _host(raw: str) -> str:
         raise CommandError(f"--host is not a URL: {raw}") from None
     if parts.scheme not in ("http", "https") or not parts.hostname:
         raise CommandError("--host must be an http or https URL")
+    if parts.scheme == "http" and parts.hostname not in LOOPBACK_HOSTS:
+        raise CommandError(f"--host must be https, because plain http would send {KEY_ENV} in the clear")
     if parts.username or parts.password or parts.query or parts.fragment:
         raise CommandError(f"--host must have no credentials or query; use {KEY_ENV}")
     return raw

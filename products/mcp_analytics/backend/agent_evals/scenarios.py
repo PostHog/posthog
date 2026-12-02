@@ -20,6 +20,7 @@ class ScenarioFile(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     version: Literal[1]
+    reviewed: bool = True
     scenarios: tuple[Scenario, ...] = Field(min_length=1)
 
     @model_validator(mode="after")
@@ -32,4 +33,10 @@ class ScenarioFile(BaseModel):
 
 
 def load_scenarios(path: Path) -> ScenarioFile:
-    return ScenarioFile.model_validate(yaml.safe_load(path.read_text(encoding="utf-8")))
+    scenario_file = ScenarioFile.model_validate(yaml.safe_load(path.read_text(encoding="utf-8")))
+    if not scenario_file.reviewed:
+        # A generated intent is text some MCP client recorded, and an agent would act on it with the operator's token.
+        raise ValueError(
+            f"{path} was generated and nobody has reviewed it: read each scenario, then set `reviewed: true`"
+        )
+    return scenario_file
