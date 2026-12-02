@@ -2122,6 +2122,7 @@ class TestCustomPropertyDefinitionViewSet(APIBaseTest):
         self.assertEqual(status.HTTP_201_CREATED, response.status_code, response.json())
         data = response.json()
         self.assertEqual(data["name"], "ARR")
+        self.assertEqual(data["key"], "arr")
         self.assertEqual(data["display_type"], "currency")
         self.assertTrue(data["is_big_number"])
         self.assertIn("id", data)
@@ -2196,10 +2197,11 @@ class TestCustomPropertyDefinitionViewSet(APIBaseTest):
         self.assertEqual(status.HTTP_201_CREATED, response.status_code, response.json())
         self.assertFalse(response.json()["is_big_number"])
 
-    def test_create_with_duplicate_name_returns_409(self):
+    @parameterized.expand([("same_name", "ARR"), ("same_key", "arr")])
+    def test_create_with_duplicate_name_returns_409(self, _name, second_name):
         self._create(name="ARR")
 
-        response = self._create(name="ARR")
+        response = self._create(name=second_name)
 
         self.assertEqual(status.HTTP_409_CONFLICT, response.status_code, response.json())
 

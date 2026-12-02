@@ -7,6 +7,7 @@ import {
     DropdownMenuTrigger,
 } from '@posthog/quill'
 
+import { FilterActionMenuItems } from '../bar/FilterActionMenuItems'
 import { FilterPillContent } from '../bar/FilterPillContent'
 import type { FilterControlProps } from '../filterDefinition'
 import type { BreakdownFilterConfig, BreakdownFilterValue } from './breakdownFilterSpec'
@@ -16,6 +17,7 @@ export function BreakdownFilter({
     value,
     onChange,
     defaultOpen,
+    actions,
 }: FilterControlProps<BreakdownFilterConfig, BreakdownFilterValue>): JSX.Element {
     const { options } = filter.config
     const pickedIndex = options.findIndex((option) => option.type === value?.type && option.key === value?.key)
@@ -41,6 +43,7 @@ export function BreakdownFilter({
                         </DropdownMenuRadioItem>
                     ))}
                 </DropdownMenuRadioGroup>
+                <FilterActionMenuItems actions={actions} />
             </DropdownMenuContent>
         </DropdownMenu>
     )

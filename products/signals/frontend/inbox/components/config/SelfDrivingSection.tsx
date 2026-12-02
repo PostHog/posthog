@@ -26,6 +26,7 @@ import { DEFAULT_PULL_REQUEST_LABEL, GITHUB_LABEL_NAME_MAX_LENGTH, SignalReportP
 import { AUTONOMY_PRIORITY_OPTIONS } from '../../utils/autonomyPriorityOptions'
 import { AutonomySettingGroup } from './AutonomySettingGroup'
 import { AutonomySettingRow } from './AutonomySettingRow'
+import { InactiveReportsRow } from './InactiveReportsRow'
 
 const MY_THRESHOLD_DEFAULT_VALUE = '__default__'
 const MY_THRESHOLD_SEGMENTS = [{ value: MY_THRESHOLD_DEFAULT_VALUE, label: 'Default' }, ...AUTONOMY_PRIORITY_OPTIONS]
@@ -944,6 +945,7 @@ export function SelfDrivingSection(): JSX.Element {
             </AutonomySettingGroup>
             <AutonomySettingGroup title="Reports" description="Applies to everyone in this project.">
                 <DailyReportLimitRow />
+                <InactiveReportsRow />
             </AutonomySettingGroup>
         </div>
     )

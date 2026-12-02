@@ -424,6 +424,7 @@ def _channel_settings(row: SlackChannelSettingsRow, approval: SlackChannel | Non
         default_integration_id=read_integration_id(row.default_integration_id),
         default_repository=row.default_repository,
         untagged_question_mode=row.untagged_question_mode,
+        task_instructions=row.task_instructions,
         updated_by_name=row.updated_by.first_name or None if row.updated_by else None,
         updated_at=row.updated_at,
         approved_at=approval.approved_at if approval else None,
@@ -466,6 +467,8 @@ def update_channel_settings(
     default_integration_id: int | None,
     default_repository: str | None,
     untagged_question_mode: SlackChannelQuestionMode | None,
+    task_instructions: str | None,
+    from_agent_task: bool = False,
 ) -> SlackChannelSettings:
     """Replace the organization's settings for one channel. Clearing every setting removes the row."""
     if not SLACK_CHANNEL_ID.match(slack_channel_id):
@@ -483,20 +486,36 @@ def update_channel_settings(
     repository = default_repository.strip() if default_repository else None
     if repository is not None and not REPOSITORY.match(repository):
         raise SlackSettingsInvalid("Enter the repository as owner/name.")
+    instructions = task_instructions or None
+    settings: dict[str, str | None] = {
+        "default_integration_id": store_integration_id(default_integration_id),
+        "default_repository": repository,
+        "untagged_question_mode": untagged_question_mode.value if untagged_question_mode else None,
+        "task_instructions": instructions,
+    }
 
     lookup: dict[str, Any] = {
         "slack_workspace_id": slack_workspace_id,
         "slack_channel_id": slack_channel_id,
         "organization_id": organization_id,
     }
+    # Every later task in the channel follows the instructions, so a task must not change them: text that a task
+    # read would otherwise become a standing instruction for other people's tasks.
+    if (
+        from_agent_task
+        and instructions
+        != SlackChannelSettingsRow.objects.filter(**lookup).values_list("task_instructions", flat=True).first()
+    ):
+        raise SlackSettingsInvalid("Change the task instructions in PostHog. A task can't change them.")
     approval = _approvals(slack_workspace_id, [slack_channel_id]).get(slack_channel_id)
-    if default_integration_id is None and repository is None and untagged_question_mode is None:
+    if all(value is None for value in settings.values()):
         SlackChannelSettingsRow.objects.filter(**lookup).delete()
         result = SlackChannelSettings(
             slack_channel_id=slack_channel_id,
             default_integration_id=None,
             default_repository=None,
             untagged_question_mode=None,
+            task_instructions=None,
             updated_by_name=None,
             updated_at=None,
             approved_at=approval.approved_at if approval else None,
@@ -515,12 +534,7 @@ def update_channel_settings(
             )
         row, _ = SlackChannelSettingsRow.objects.update_or_create(
             **lookup,
-            defaults={
-                "default_integration_id": store_integration_id(default_integration_id),
-                "default_repository": repository,
-                "untagged_question_mode": untagged_question_mode.value if untagged_question_mode else None,
-                "updated_by": user,
-            },
+            defaults={**settings, "updated_by": user},
         )
         result = _channel_settings(row, approval)
     _capture_change(
@@ -531,6 +545,7 @@ def update_channel_settings(
         has_default_project=default_integration_id is not None,
         has_default_repository=repository is not None,
         untagged_question_mode=untagged_question_mode.value if untagged_question_mode else None,
+        has_task_instructions=instructions is not None,
     )
     return result
 

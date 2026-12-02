@@ -359,8 +359,9 @@ export function mapHttpStatusToStreamError(status: number | undefined): StreamEr
  * prepend context blocks when attachments are present — `<posthog_trusted_context>` and/or
  * `<posthog_untrusted_context>` from the frontend builder (`utils/posthogContextBlock.ts`), or the
  * legacy `<posthog_context>` wrapper from the deprecated backend `context_wrapper.py` path and old
- * persisted history. A task started from Slack carries the thread as `<slack_thread_context>`, and
- * each Slack follow-up as `<slack_thread_context_update>` (products/slack_app). Stripping every
+ * persisted history. A task started from Slack carries the thread as `<slack_thread_context>`, its
+ * channel's instructions as `<slack_channel_instructions>`, and each Slack follow-up as
+ * `<slack_thread_context_update>` (products/slack_app). Stripping every
  * leading block keeps a replayed prompt identical to the one the live send path echoed via
  * `pushHumanMessage`.
  */
@@ -370,6 +371,7 @@ const CONTEXT_BLOCK_TAGS = [
     'posthog_context',
     'slack_thread_context',
     'slack_thread_context_update',
+    'slack_channel_instructions',
 ]
 
 export interface SplitUserMessageContent {

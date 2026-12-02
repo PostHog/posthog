@@ -4076,7 +4076,7 @@ dependencies = [
 
 [[package]]
 name = "deltalite-python"
-version = "0.1.18"
+version = "0.1.19"
 dependencies = [
  "arrow",
  "arrow-array",
@@ -9952,9 +9952,9 @@ dependencies = [
 
 [[package]]
 name = "posthog"
-version = "1.9.1"
+version = "1.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b078a3d6c3657c47f714ac0513bb46a3ab07349bb0e62a5c46aeeecf5203093e"
+checksum = "dc7e0c428ce578592db0ce40806ad1d7ba90bdd5dc7e25ef4605ba2e37acda9e"
 dependencies = [
  "backtrace",
  "brotli 9.1.1",

@@ -338,6 +338,7 @@ def resolve_query(item: QueryBatchInput, *, tz: tzinfo = UTC) -> ResolvedQuery:
     date_from = to_posthog_date(item.date_from) if item.date_from else None
     date_to = to_posthog_date(item.date_to) if item.date_to else None
     target = item.target
+    named = named_variables(item.variables)
     if target.language == QueryBatchLanguage.PROMQL:
         telemetry = telemetry_range(item)
         telemetry_from, telemetry_to = telemetry.date_from, telemetry.date_to
@@ -362,16 +363,19 @@ def resolve_query(item: QueryBatchInput, *, tz: tzinfo = UTC) -> ResolvedQuery:
                 "clauses": [],
                 "dateRange": {"date_from": date_from, "date_to": date_to},
                 "interval": interval,
+                **({"variables": _metrics_variables(named)} if named else {}),
             },
             filters=None,
             variables=None,
         )
     if target.language == QueryBatchLanguage.HOGQL:
+        sql, values = fill_named_variables(target.query, named)
         return ResolvedQuery(
             query=_with_engine(
                 {
                     "kind": "HogQLQuery",
-                    "query": target.query,
+                    "query": sql,
+                    **({"values": values} if values else {}),
                     "filters": {
                         **({"dateRange": {"date_from": date_from, "date_to": date_to}} if has_time else {}),
                         **({"properties": item.properties} if item.properties else {}),
@@ -382,7 +386,7 @@ def resolve_query(item: QueryBatchInput, *, tz: tzinfo = UTC) -> ResolvedQuery:
                 target.engine,
             ),
             filters=None,
-            variables=item.variables,
+            variables={key: value for key, value in (item.variables or {}).items() if key not in named} or None,
         )
     try:
         parsed = json.loads(target.query)
@@ -414,7 +418,88 @@ def resolve_query(item: QueryBatchInput, *, tz: tzinfo = UTC) -> ResolvedQuery:
     if item.interval:
         query = _with_interval(query, item.interval)
     variables = item.variables if item.variables is not None else parsed.get("variables")
-    return ResolvedQuery(query=query, filters=filters, variables=variables if isinstance(variables, dict) else None)
+    if not isinstance(variables, dict):
+        variables = None
+    return ResolvedQuery(query=query, filters=filters, variables=sql_variable_overrides(query, variables))
+
+
+_VARIABLE_PLACEHOLDER = re.compile(r"\{\s*variables\.([A-Za-z_][A-Za-z0-9_]*)\s*\}")
+
+
+def fill_named_variables(sql: str, named: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    """Points each `{variables.name}` a dashboard variable has values for at a HogQL constant placeholder, so a value
+    never becomes SQL text. One value is a string and several are a list, so write `x = {variables.name}` or
+    `x IN {variables.name}`. A name with no values stays as it is, and HogQL reports it as an unknown variable."""
+    values: dict[str, Any] = {}
+
+    def replace(match: re.Match[str]) -> str:
+        name = match.group(1)
+        key = f"dashboard_variable_{name}"
+        if key in values:
+            return f"{{{key}}}"
+        value = _picked_value(name, named.get(name))
+        if value is None:
+            return match.group(0)
+        values[key] = value
+        return f"{{{key}}}"
+
+    return _VARIABLE_PLACEHOLDER.sub(replace, sql), values
+
+
+MAX_VARIABLE_VALUES = 20
+
+
+def _picked_value(name: str, picked: Optional[dict[str, Any]]) -> Optional[str | list[str]]:
+    """One value is a string and several, All over a fixed list, or any pick of a multiselect variable, are a list. All
+    with no options can't be sent, because the options come from a query the backend doesn't run."""
+    if not picked:
+        return None
+    options = [str(value) for value in picked["values"]]
+    if picked.get("all") and not options:
+        raise InvalidTarget(
+            f"All isn't supported for the SQL variable {name}, because its options come from a query. Pick values instead."
+        )
+    if not options:
+        return None
+    if len(options) > MAX_VARIABLE_VALUES:
+        raise InvalidTarget(f"The SQL variable {name} has more than {MAX_VARIABLE_VALUES} values. Pick fewer.")
+    return options[0] if len(options) == 1 and not picked.get("all") and not picked.get("multi") else options
+
+
+def _metrics_variables(named: dict[str, Any]) -> dict[str, Any]:
+    # `multi` only tells SQL to keep a list; a metrics query rejects keys it doesn't know.
+    return {name: {key: value for key, value in picked.items() if key != "multi"} for name, picked in named.items()}
+
+
+def named_variables(variables: Optional[dict[str, Any]]) -> dict[str, Any]:
+    """The dashboard's own variables, `{name: {"values": [...], "all"?: bool}}`, the shape a metrics query takes."""
+    return {
+        name: value
+        for name, value in (variables or {}).items()
+        if isinstance(value, dict) and isinstance(value.get("values"), list)
+    }
+
+
+def sql_variable_overrides(query: dict[str, Any], variables: Optional[dict[str, Any]]) -> Optional[dict[str, Any]]:
+    """`/query`'s `variables_override` for a query node. Overrides keyed by SQL variable ID pass through, and a named
+    dashboard variable sets each SQL variable the query declares under the same `code_name`."""
+    if not variables:
+        return None
+    named = named_variables(variables)
+    overrides = {key: value for key, value in variables.items() if key not in named}
+    source = query.get("source")
+    node = source if isinstance(source, dict) else query
+    declared = node.get("variables")
+    if named and isinstance(declared, dict):
+        for variable_id, declared_variable in declared.items():
+            code_name = declared_variable.get("code_name") if isinstance(declared_variable, dict) else None
+            if not isinstance(code_name, str):
+                continue
+            value = _picked_value(code_name, named.get(code_name))
+            if value is None:
+                continue
+            overrides[variable_id] = {"variableId": variable_id, "code_name": code_name, "value": value}
+    return overrides or None
 
 
 def _with_interval(query: dict[str, Any], interval: str) -> dict[str, Any]:

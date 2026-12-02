@@ -16,7 +16,11 @@ from products.replay_vision.backend.billing import observation_credits_for_model
 from products.replay_vision.backend.core.scanners.monitor import MonitorOutput
 from products.replay_vision.backend.distinct_ids import replay_vision_distinct_id
 from products.replay_vision.backend.error_kinds import INELIGIBLE_KINDS, ErrorKind, FailureKind, parse_error_reason
-from products.replay_vision.backend.models.replay_observation import ObservationStatus, ReplayObservation
+from products.replay_vision.backend.models.replay_observation import (
+    GROUP_KEY_MAX_LENGTH,
+    ObservationStatus,
+    ReplayObservation,
+)
 from products.replay_vision.backend.models.replay_observation_usage import ReplayObservationUsage
 from products.replay_vision.backend.temporal.decorators import track_activity
 from products.replay_vision.backend.temporal.metrics import (
@@ -180,6 +184,19 @@ def mark_observation_ineligible_activity(inputs: MarkObservationIneligibleInputs
     )
 
 
+def _fits_group_key(variant: str | None) -> str | None:
+    """The label, or None when it cannot be stored.
+
+    Variant keys live in a flag's JSONB filters, so nothing bounds their length, while `group_key`
+    is a varchar. An oversized one would raise inside the transaction below and roll back the
+    result and its usage receipt, failing a scan that otherwise succeeded. The result still carries
+    the full key, so the readout reads it through the fallback instead.
+    """
+    if variant is None:
+        return None
+    return variant if len(variant) <= GROUP_KEY_MAX_LENGTH else None
+
+
 def mark_observation_succeeded(inputs: MarkObservationSucceededInputs) -> None:
     """Flip pending/running → succeeded and persist the scanner result. Idempotent: SUCCEEDED is not in the source filter."""
     with transaction.atomic():
@@ -190,6 +207,9 @@ def mark_observation_succeeded(inputs: MarkObservationSucceededInputs) -> None:
             status=ObservationStatus.SUCCEEDED,
             completed_at=timezone.now(),
             scanner_result=inputs.scanner_result.model_dump(mode="json"),
+            # Written in the same update as the result it labels, so the indexed column and the
+            # frozen result can never disagree about which group a session fell in.
+            group_key=_fits_group_key(inputs.scanner_result.experiment_variant),
         )
         if not updated:
             # A retry of a scan that already succeeded resends its usage, because a worker lost after the commit never sent it.
