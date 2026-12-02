@@ -155,6 +155,13 @@ function insertAt<T>(list: T[], value: T, index?: number): T[] {
     return [...list.slice(0, at), value, ...list.slice(at)]
 }
 
+const MAX_PLACES = 40
+const MAX_ITEMS_PER_PLACE = 150
+
+function exceedsPlaceLimits(places: TodayPlace[]): boolean {
+    return places.length > MAX_PLACES || places.some((place) => place.items.length > MAX_ITEMS_PER_PLACE)
+}
+
 export const todayPlacesLogic = kea<todayPlacesLogicType>([
     path(['layout', 'today', 'places', 'todayPlacesLogic']),
     connect(() => ({
@@ -221,7 +228,7 @@ export const todayPlacesLogic = kea<todayPlacesLogicType>([
             null as TodayPlace[] | null,
             TODAY_USER_PERSIST_OPTIONS,
             {
-                setPlaces: (_, { places }) => places,
+                setPlaces: (state, { places }) => (exceedsPlaceLimits(places) ? state : places),
                 resetPlaces: () => null,
                 receivePlaces: (state, { response }) => (response.places ? response.places.map(placeFromApi) : state),
             },
@@ -343,33 +350,53 @@ export const todayPlacesLogic = kea<todayPlacesLogicType>([
                 return
             }
             const editsAtStart = cache.edits ?? 0
+            const editedSince = (): boolean => (cache.edits ?? 0) !== editsAtStart || cache.saving || cache.unsaved
             try {
                 const response = await todayPlacesRetrieve(String(values.currentProjectId))
-                const editedDuringLoad = (cache.edits ?? 0) !== editsAtStart || cache.saving || cache.unsaved
-                if (editedDuringLoad && values.placesVersion !== null) {
-                    return
-                }
-                if (editedDuringLoad && response.places) {
-                    cache.serverDisplay = response.rail_display
-                    actions.setPlacesVersion(response.version)
-                    actions.savePlaces()
+                cache.disposables.dispose('placesLoadRetry')
+                cache.loadFailures = 0
+                if (values.placesVersion !== null) {
+                    if (!editedSince() && response.places) {
+                        actions.receivePlaces(response)
+                    }
                     return
                 }
                 if (response.places) {
+                    if (cache.editedBeforeInit) {
+                        lemonToast.info('Your saved rail loaded, so the change you made while it loaded was not kept')
+                    }
+                    cache.editedBeforeInit = false
                     actions.receivePlaces(response)
                     return
                 }
+                const keepLocal = response.version === 0 || !!cache.editedBeforeInit
+                const editsBeforeSeed = cache.edits ?? 0
                 const seeded = await todayPlacesUpdate(String(values.currentProjectId), {
-                    places: (response.version === 0 || editedDuringLoad ? values.places : defaultPlaces()).map(
-                        placeToApi
-                    ),
+                    places: (keepLocal ? values.places : defaultPlaces()).map(placeToApi),
                     rail_display: response.version === 0 ? values.railDisplay : response.rail_display,
                     base_version: response.version,
                 })
+                cache.editedBeforeInit = false
+                if ((cache.edits ?? 0) !== editsBeforeSeed) {
+                    cache.serverDisplay = seeded.rail_display
+                    actions.setPlacesVersion(seeded.version)
+                    cache.unsaved = true
+                    actions.savePlaces()
+                    return
+                }
                 actions.receivePlaces(seeded)
             } catch (error) {
                 if (error instanceof ApiError && error.status === 409) {
                     actions.loadPlaces()
+                    return
+                }
+                if (values.placesVersion === null) {
+                    cache.loadFailures = (cache.loadFailures ?? 0) + 1
+                    const delay = Math.min(60_000, 2_000 * 2 ** (cache.loadFailures - 1))
+                    cache.disposables.add(() => {
+                        const timer = window.setTimeout(() => actions.loadPlaces(), delay)
+                        return () => window.clearTimeout(timer)
+                    }, 'placesLoadRetry')
                 }
             }
         },
@@ -433,10 +460,18 @@ export const todayPlacesLogic = kea<todayPlacesLogicType>([
                 cache.saving = false
             }
         },
-        setPlaces: ({ undoLabel }, _, __, previousState) => {
+        setPlaces: ({ places, undoLabel }, _, __, previousState) => {
+            if (exceedsPlaceLimits(places)) {
+                lemonToast.error(
+                    `The rail holds up to ${MAX_PLACES} places, and a place holds up to ${MAX_ITEMS_PER_PLACE} items`
+                )
+                return
+            }
             cache.edits = (cache.edits ?? 0) + 1
             if (values.placesVersion !== null) {
                 cache.unsaved = true
+            } else {
+                cache.editedBeforeInit = true
             }
             actions.savePlaces()
             if (!undoLabel) {
@@ -479,6 +514,10 @@ export const todayPlacesLogic = kea<todayPlacesLogicType>([
             actions.showPane(pane as TodayRailPane)
         },
         createPlace: ({ draft, index }) => {
+            if (values.places.length >= MAX_PLACES) {
+                lemonToast.error(`The rail holds up to ${MAX_PLACES} places`)
+                return
+            }
             const seed = draft ? placeSeedFor(draft) : { name: 'New place', icon: 'star' }
             const place: TodayPlace = {
                 id: newPlaceId(),
@@ -542,6 +581,10 @@ export const todayPlacesLogic = kea<todayPlacesLogicType>([
             actions.setPlaces(replacePlace(values.places, placeId, (place) => ({ ...place, ...patch })))
         },
         duplicatePlace: ({ placeId }) => {
+            if (values.places.length >= MAX_PLACES) {
+                lemonToast.error(`The rail holds up to ${MAX_PLACES} places`)
+                return
+            }
             const index = values.places.findIndex((place) => place.id === placeId)
             const source = values.places[index]
             if (!source) {

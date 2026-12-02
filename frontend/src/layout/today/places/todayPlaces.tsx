@@ -501,6 +501,8 @@ export function isPlaceReorder(event: React.DragEvent): boolean {
     return Array.from(event.dataTransfer.types).includes(TODAY_PLACE_MIME)
 }
 
+export const MAX_PLACE_HREF_LENGTH = 2000
+
 function isInternalPath(href: unknown): href is string {
     return typeof href === 'string' && href.startsWith('/') && !href.startsWith('//') && !href.includes('\\')
 }
@@ -529,7 +531,7 @@ function validDragItem(value: unknown): TodayPlaceDragItem | null {
     if (draft.kind === 'section') {
         return { item: { kind: 'section', label }, ...source }
     }
-    if (draft.kind !== 'link' || !isInternalPath(draft.href) || draft.href.length > 2000) {
+    if (draft.kind !== 'link' || !isInternalPath(draft.href) || draft.href.length > MAX_PLACE_HREF_LENGTH) {
         return null
     }
     const iconColor = Array.isArray(draft.iconColor)
@@ -573,6 +575,9 @@ export function readPlaceDrop(event: React.DragEvent): TodayPlaceDragItem | null
         return null
     }
     const href = `${url.pathname}${url.search}`
+    if (href.length > MAX_PLACE_HREF_LENGTH) {
+        return null
+    }
     const page = productPageForHref(href)
     if (page && placePath(page.href ?? '') === placePath(href)) {
         return { item: { ...productLink(page), href } }

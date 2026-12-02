@@ -34,6 +34,7 @@ import {
     placePath,
     productLink,
     recordDraft,
+    MAX_PLACE_HREF_LENGTH,
     productPageForHref,
 } from '~/layout/today/places/todayPlaces'
 import { todayPlacesLogic } from '~/layout/today/places/todayPlacesLogic'
@@ -83,6 +84,9 @@ function AddRow({
 }
 
 function currentPageDraft(pathname: string, search: string): TodayPlaceItemDraft | null {
+    if (`${pathname}${search}`.length > MAX_PLACE_HREF_LENGTH) {
+        return null
+    }
     const page = productPageForHref(pathname)
     if (page && placePath(page.href ?? '') === placePath(pathname)) {
         return { ...productLink(page), href: `${pathname}${search}` }
