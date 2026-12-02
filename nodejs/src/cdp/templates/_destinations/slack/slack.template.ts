@@ -53,8 +53,8 @@ if (not is_update and can_customize and not empty(inputs.username)) {
 let res := fetch(is_update ? 'https://slack.com/api/chat.update' : 'https://slack.com/api/chat.postMessage', {
   'body': body,
   'method': 'POST',
+  'auth': inputs.slack_workspace,
   'headers': {
-    'Authorization': f'Bearer {inputs.slack_workspace.access_token}',
     'Content-Type': 'application/json'
   }
 });
@@ -73,6 +73,7 @@ return {'channel': res.body.channel, 'ts': res.body.ts};
             integration: 'slack',
             label: 'Slack workspace',
             requiredScopes: 'chat:write',
+            auth: true,
             secret: false,
             hidden: false,
             required: true,
