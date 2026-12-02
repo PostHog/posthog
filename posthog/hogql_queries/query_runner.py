@@ -2847,10 +2847,13 @@ class QueryRunner(ABC, Generic[Q, R, CR]):
             ) as slo:
                 try:
                     # Abort early if the user doesn't have access to the query runner.
-                    # We'll proceed as usual if there's no user connected to this request, or for an
-                    # anonymous principal (SharedLinkUser) - the share link is its authorization.
+                    # We'll proceed as usual if there's no user connected to this request. For an
+                    # anonymous principal (SharedLinkUser) the share link is its authorization, unless
+                    # the runner adds a check in validate_shared_link_access.
                     # We're capturing the error for analytics purposes, but we reraise the same one
-                    if user is not None and not user.is_anonymous:
+                    if isinstance(user, SharedLinkUser):
+                        self.validate_shared_link_access(user)
+                    elif user is not None and not user.is_anonymous:
                         try:
                             self.validate_query_runner_access(user)
                         except UserAccessControlError as error:
@@ -3675,6 +3678,12 @@ class QueryRunner(ABC, Generic[Q, R, CR]):
         interval = query_date_range.interval_name if query_date_range else "minute"
         mode = ThresholdMode.LAZY if lazy else ThresholdMode.DEFAULT
         return cache_target_age(interval, last_refresh=last_refresh, mode=mode)
+
+    def validate_shared_link_access(self, user: SharedLinkUser) -> None:
+        """Runs before the cache is read for a share link, so it also gates cached results.
+
+        The share link is the authorization, so by default this passes. Raise `UserAccessControlError` to refuse.
+        """
 
     def validate_query_runner_access(self, user: User) -> bool:
         """

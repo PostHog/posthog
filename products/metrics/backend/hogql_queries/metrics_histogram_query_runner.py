@@ -93,6 +93,11 @@ class MetricsHistogramQueryRunner(TailRefreshMixin, AnalyticsQueryRunner[Metrics
         user_access_control.assert_access_level_for_resource("metrics", "viewer")
         return True
 
+    def validate_shared_link_access(self, user: SharedLinkUser) -> None:
+        creator = shared_link_creator(user)
+        if creator is not None:
+            self.validate_query_runner_access(creator)
+
     def _enforce_share_creator_access(self) -> None:
         # Shared-link renders skip validate_query_runner_access, so a share runs with its creator's metrics access.
         creator = shared_link_creator(cast("Optional[User | SharedLinkUser]", self.user))

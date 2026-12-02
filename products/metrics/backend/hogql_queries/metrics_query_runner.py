@@ -159,6 +159,11 @@ class MetricsQueryRunner(TailRefreshMixin, AnalyticsQueryRunner[MetricsQueryResp
             raise UserAccessControlError("metrics", "viewer")
         return True
 
+    def validate_shared_link_access(self, user: SharedLinkUser) -> None:
+        creator = shared_link_creator(user)
+        if creator is not None:
+            self.validate_query_runner_access(creator)
+
     def query_status_labels(self) -> list[str] | None:
         # Retrieving an async result skips validate_query_runner_access, so the status carries the sources to check.
         resources = derived_metric_resources(clause.metricName for clause in self.query.clauses)
