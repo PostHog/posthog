@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 
-import { hostUrl } from '@/posthog/host'
+import { hostUrl, type Host } from '@/posthog/host'
 import type { ProjectId } from '@/posthog/ids'
 import { VERSION } from '@/version'
 
@@ -25,16 +25,16 @@ const SCAN_TIMEOUT_MS = 5000
 
 // The Wizard records its scans the same way, which lets PostHog offer the sources an app uses. Like
 // the Wizard, setup records one only while telemetry is on, and a failure, such as a token without
-// the scope, leaves setup as it was.
+// the scope, leaves setup as it was. True when PostHog has the scan.
 async function recordScan(
     run: SetupRun,
-    projectId: ProjectId | undefined,
+    projectId: ProjectId,
     scan: FolderScan,
     tools: DetectedTool[]
-): Promise<void> {
+): Promise<boolean> {
     const { runtime, telemetry } = run.ctx
-    if (!telemetry.isEnabled || projectId === undefined) {
-        return
+    if (!telemetry.isEnabled) {
+        return false
     }
     const body = {
         // The endpoint keeps one scan per session, and each setup run is its own scan.
@@ -46,22 +46,27 @@ async function recordScan(
         complete: scan.complete,
         tools: tools.map((tool) => ({ kind: tool.kind, signals: tool.signals })),
     }
-    await run
+    return run
         .api()
         .then((api) =>
             api.post(`/api/projects/${projectId}/wizard/scans/`, body, z.unknown(), { timeoutMs: SCAN_TIMEOUT_MS })
         )
-        .catch(() => undefined)
+        .then(
+            () => true,
+            () => false
+        )
 }
 
 const ConnectLinkSchema = z.object({ connect_url: z.string(), index_url: z.string() })
 
-// The project's connect page lists every source a scan found, and each source has its own page under it,
-// where the person signs in or enters credentials and PostHog creates the source. PostHog builds these
-// links, so they follow its routes. Without them, as on an older self-hosted PostHog, setup links the
-// new-source page.
+// The project's connect page lists every source a recorded scan found, and each source has its own page
+// under it, where the person signs in or enters credentials and PostHog creates the source. PostHog
+// builds these links, so they follow its routes. Without them, as on an older self-hosted PostHog,
+// setup links the new-source page. Setup prints the links to a person and an agent, so a link to
+// another site than the host counts as none.
 async function connectLinks(
     run: SetupRun,
+    host: Host,
     projectId: ProjectId,
     sourceTypes: string[]
 ): Promise<{ index: string; bySource: Map<string, string> } | undefined> {
@@ -79,7 +84,9 @@ async function connectLinks(
             )
         )
         .catch(() => undefined)
-    if (!links?.[0]) {
+    const origin = hostUrl(host, '/').origin
+    const onHost = (url: string): boolean => URL.canParse(url) && new URL(url).origin === origin
+    if (!links?.[0] || !links.every((link) => onHost(link.connect_url) && onHost(link.index_url))) {
         return undefined
     }
     return {
@@ -120,10 +127,13 @@ async function detectSources(run: SetupRun): Promise<void> {
             warehouse_source_count: found.length,
         })
     }
-    const [, links] = await Promise.all([
-        recordScan(run, projectId, scan, tools),
-        projectId === undefined ? undefined : connectLinks(run, projectId, kinds.slice(0, MAX_SOURCE_LINKS)),
-    ])
+    // Without a recorded scan the connect page lists nothing, and asking for links would send the kinds
+    // setup found to PostHog while telemetry is off.
+    const recorded = projectId !== undefined && (await recordScan(run, projectId, scan, tools))
+    const links =
+        recorded && found.length > 0
+            ? await connectLinks(run, host, projectId, kinds.slice(0, MAX_SOURCE_LINKS))
+            : undefined
     run.context.sourcesIndexUrl = links?.index
     run.context.sources = found.map((source) => ({
         kind: source.kind,
