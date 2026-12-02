@@ -106,6 +106,7 @@ APIScopeObject = Literal[
     "mcp_builtin_agent",
     "mcp_analytics",
     "mcp_registry",  # Endpoints are gone; kept advertised until OAuth clients stop requesting it.
+    "messaging",
     "messaging_preference",
     "metrics",
     "notebook",
@@ -144,7 +145,6 @@ APIScopeObject = Literal[
     "toolbar",
     "tracing",
     "transactional_email",
-    "transactional_push",
     "field_note",
     "uploaded_media",
     "usage_metric",
