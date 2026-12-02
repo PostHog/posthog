@@ -51,9 +51,8 @@ function prepare(datum: ViolinPlotDatum, logScale: boolean): PreparedViolin | nu
     const usable = datum.values.filter((value) => Number.isFinite(value) && (!logScale || value > 0))
     let prepared: PreparedViolin | null = null
     if (usable.length > 0) {
-        const summary = summarizeSorted(usable.slice().sort((a, b) => a - b))
-        const sorted = usable.map((value) => (logScale ? Math.log10(value) : value)).sort((a, b) => a - b)
-        prepared = { sorted, summary }
+        usable.sort((a, b) => a - b)
+        prepared = { sorted: logScale ? usable.map(Math.log10) : usable, summary: summarizeSorted(usable) }
     }
     cache.set(datum, prepared)
     return prepared
@@ -161,7 +160,8 @@ export function computeViolinShapes(
 ): Map<string, (ViolinShape | null)[]> {
     let lo = Number.POSITIVE_INFINITY
     let hi = Number.NEGATIVE_INFINITY
-    for (const s of series) {
+    const visible = series.filter((s) => !s.visibility?.excluded)
+    for (const s of visible) {
         for (const datum of s.data) {
             const sorted = datum ? prepare(datum, logScale)?.sorted : undefined
             if (sorted) {
@@ -174,7 +174,7 @@ export function computeViolinShapes(
     const minBandwidth = (span > 0 ? span : Math.max(Math.abs(hi), 1)) * MIN_BANDWIDTH_RATIO
 
     const shapes = new Map<string, (ViolinShape | null)[]>()
-    for (const s of series) {
+    for (const s of visible) {
         shapes.set(
             s.key,
             s.data.map((datum) => (datum ? computeViolinShape(datum, { logScale, showPoints, minBandwidth }) : null))
