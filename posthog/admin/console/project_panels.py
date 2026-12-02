@@ -165,6 +165,10 @@ def _other_environments(team: Team) -> str:
     return f" It also deletes the project's other environments: {', '.join(others)}." if others else ""
 
 
+# Staff access alone must not start an irreversible deletion, so the Platform Features team decides who may.
+DELETION_GATE = Gate.group(cast(str, PLATFORM_FEATURES.staff_group))
+
+
 @console.register_panel
 class ProjectDeletionPanel(Panel):
     record = "team"
@@ -205,7 +209,7 @@ class ProjectDeletionPanel(Panel):
                         "While the deletion waits, an admin of the project can cancel it in the project settings. "
                         "Once it starts, it cannot be undone."
                     ),
-                    gate=Gate.owner(),
+                    gate=DELETION_GATE,
                 )
             ]
         if project.can_cancel_deletion():
@@ -221,7 +225,7 @@ class ProjectDeletionPanel(Panel):
                     ),
                     form_class=ReasonForm,
                     undo_hint="This cannot be undone. The project and all its data are deleted.",
-                    gate=Gate.owner(),
+                    gate=DELETION_GATE,
                 )
             ]
         return []

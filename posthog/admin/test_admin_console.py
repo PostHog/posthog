@@ -1531,6 +1531,7 @@ class TestAdminConsoleViews(BaseTest):
         [
             ("starts_the_workflow", True, False, None, None, False, 302, True),
             ("staff_outside_the_deletion_group", False, False, None, None, False, 403, False),
+            ("clickhouse_staff", False, False, None, None, False, 403, False),
             ("bulk_deletes_paused", True, True, None, None, False, 503, False),
             ("workflow_start_fails", True, False, RuntimeError("temporal down"), None, False, 500, False),
             (
@@ -1563,6 +1564,8 @@ class TestAdminConsoleViews(BaseTest):
         report_deleted: MagicMock,
     ) -> None:
         if in_group:
+            Group.objects.get_or_create(name="Platform Features Team")[0].user_set.add(self.user)
+        elif _name == "clickhouse_staff":
             Group.objects.get_or_create(name=DELETION_AUTHORIZED_GROUP)[0].user_set.add(self.user)
         start.side_effect = start_error
         report_deleted.side_effect = report_error
