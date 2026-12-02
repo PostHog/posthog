@@ -313,8 +313,8 @@ def _source_tokens(team_id: int, tables: Collection[S3Table]) -> dict[str, str] 
     return tokens
 
 
-def capture_inputs(team: Team, saved_query: DataWarehouseSavedQuery, *, now: datetime) -> InputSnapshot | Ineligible:
-    """Snapshot what the model reads. Call it before the run reads anything."""
+def _query_to_compile(team: Team, saved_query: DataWarehouseSavedQuery) -> str | Ineligible:
+    """The model's SQL, unless the model must build whatever its inputs are."""
     if saved_query.table_id is None:
         return Ineligible(reason="the model has no materialized table")
     sql = (saved_query.query or {}).get("query")
@@ -328,14 +328,11 @@ def capture_inputs(team: Team, saved_query: DataWarehouseSavedQuery, *, now: dat
             # The table is due a rebuild, for example after its watermark was cleared, and unchanged
             # sources do not make that rebuild unnecessary.
             return Ineligible(reason=f"the next run rebuilds the table ({plan.reason})")
+    return sql
 
-    try:
-        compiled = _compile(team, saved_query, sql)
-    except BaseHogQLError as error:
-        # The build that follows reports the error to the model's owner.
-        return Ineligible(reason=f"the query does not compile ({type(error).__name__})")
-    if isinstance(compiled, Ineligible):
-        return compiled
+
+def _tracked_tables(compiled: _CompiledQuery) -> list[S3Table] | Ineligible:
+    """The tables the query reads, when every one is a stored table and no function reads the clock."""
     if compiled.unrecognized_reads:
         return Ineligible(reason=f"reads from an unrecognized source ({compiled.unrecognized_reads[0]})")
     stored_tables: list[S3Table] = []
@@ -348,7 +345,24 @@ def capture_inputs(team: Team, saved_query: DataWarehouseSavedQuery, *, now: dat
     volatile = volatile_function(compiled.printed_sql)
     if volatile is not None:
         return Ineligible(reason=f"calls {volatile}(), which changes between runs")
+    return stored_tables
 
+
+def capture_inputs(team: Team, saved_query: DataWarehouseSavedQuery, *, now: datetime) -> InputSnapshot | Ineligible:
+    """Snapshot what the model reads. Call it before the run reads anything."""
+    sql = _query_to_compile(team, saved_query)
+    if isinstance(sql, Ineligible):
+        return sql
+    try:
+        compiled = _compile(team, saved_query, sql)
+    except BaseHogQLError as error:
+        # The build that follows reports the error to the model's owner.
+        return Ineligible(reason=f"the query does not compile ({type(error).__name__})")
+    if isinstance(compiled, Ineligible):
+        return compiled
+    stored_tables = _tracked_tables(compiled)
+    if isinstance(stored_tables, Ineligible):
+        return stored_tables
     tokens = _source_tokens(team.pk, stored_tables)
     if isinstance(tokens, Ineligible):
         return tokens

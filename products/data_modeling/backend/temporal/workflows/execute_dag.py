@@ -233,6 +233,16 @@ def _serving_engine(inputs: ExecuteDAGInputs) -> str:
     return engine.value
 
 
+def _unchanged_skip_candidates(inputs: ExecuteDAGInputs, candidates: list[str]) -> set[str]:
+    """The nodes of this run that check their inputs before they build.
+
+    Only a run that a cadence tier's schedule started may skip. A run that a person or a product
+    asked for builds every node it names.
+    """
+    scheduled = inputs.trigger == MaterializationRunTrigger.SCHEDULED.value
+    return set(candidates) if scheduled and not inputs.managed_warehouse_only else set()
+
+
 def _dag_status(*, successful_nodes: int, failed_nodes: int, skipped_nodes: int) -> str:
     if failed_nodes == 0 and skipped_nodes == 0:
         return COMPLETED_STATUS
@@ -485,12 +495,7 @@ class ExecuteDAGWorkflow(PostHogWorkflow):
         skipped_jobs: list[SkippedDataModelingNode] = []
         unavailable_trino_nodes: set[str] = set(dag_structure.suspended_nodes.get("managed_warehouse", []))
         skipped_trino_jobs: list[SkippedDataModelingNode] = []
-        # Only a run that a cadence tier's schedule started may skip. A run that a person or a
-        # product asked for builds every node it names.
-        scheduled = inputs.trigger == MaterializationRunTrigger.SCHEDULED.value
-        unchanged_skip_candidates: set[str] = (
-            set(dag_structure.unchanged_skip_candidates) if scheduled and not managed_warehouse_only else set()
-        )
+        unchanged_skip_candidates = _unchanged_skip_candidates(inputs, dag_structure.unchanged_skip_candidates)
         # execute child workflows with bounded concurrency using a sliding window;
         # the semaphore limits how many child workflows run simultaneously across
         # all levels to be a friendlier neighbor to managed warehouse and ClickHouse infrastructure
