@@ -296,7 +296,7 @@ class TestSourceFilterPreview(ClickhouseTestMixin, _LinearSourceFilterTest):
         catalog.filter_query_eligible = True
         catalog.save()
         updated_at = (timezone.now() - timedelta(days=1)).isoformat()
-        issues_by_repository = {
+        issues_by_repository: dict[str, list[tuple[int, int, str | None]]] = {
             "widgets": [(101, 1, "https://github.com/example-org/widgets/issues/1")],
             "gadgets": [
                 (201, 1, "https://github.com/example-org/gadgets/issues/1"),
