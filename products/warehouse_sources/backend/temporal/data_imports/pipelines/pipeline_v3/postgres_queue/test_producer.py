@@ -7,6 +7,8 @@ from unittest.mock import MagicMock, PropertyMock, patch
 
 import psycopg
 
+from posthog.dataclasses import frozen
+
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.messages import ReplaceScopeRef
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.postgres_queue.producer import (
     PostgresProducer,
@@ -416,12 +418,19 @@ def queue_db_url(django_db_setup: None) -> str:
     return url
 
 
-def _stored_source_types(url: str) -> list[tuple[int, bool, str | None]]:
+@frozen
+class _StoredBatch:
+    batch_index: int
+    is_final_batch: bool
+    source_type: str | None
+
+
+def _stored_batches(url: str) -> list[_StoredBatch]:
     with psycopg.Connection.connect(url, autocommit=True) as conn:
         rows = conn.execute(
             f"SELECT batch_index, is_final_batch, source_type FROM {BATCH_TABLE} ORDER BY created_at, is_final_batch"
         ).fetchall()
-    return [(row[0], row[1], row[2]) for row in rows]
+    return [_StoredBatch(batch_index=row[0], is_final_batch=row[1], source_type=row[2]) for row in rows]
 
 
 @pytest.mark.django_db(transaction=True)
@@ -436,7 +445,9 @@ class TestPostgresProducerSourceType:
         finally:
             producer.close()
 
-        assert _stored_source_types(queue_db_url) == [(0, False, source_type)]
+        assert _stored_batches(queue_db_url) == [
+            _StoredBatch(batch_index=0, is_final_batch=False, source_type=source_type)
+        ]
 
     @pytest.mark.parametrize(
         "earlier_source_type, producer_source_type, expected",
@@ -473,4 +484,7 @@ class TestPostgresProducerSourceType:
         finally:
             continuation.close()
 
-        assert _stored_source_types(queue_db_url) == [(0, False, earlier_source_type), (0, True, expected)]
+        assert _stored_batches(queue_db_url) == [
+            _StoredBatch(batch_index=0, is_final_batch=False, source_type=earlier_source_type),
+            _StoredBatch(batch_index=0, is_final_batch=True, source_type=expected),
+        ]
