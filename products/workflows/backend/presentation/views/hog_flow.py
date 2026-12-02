@@ -767,6 +767,15 @@ def _validate_push_action(inputs: Any) -> None:
         raise serializers.ValidationError({"inputs": {"title": "Add a notification title."}})
 
 
+def _strip_client_compiled_filter_keys(filters: Any) -> None:
+    # A lenient draft keeps its raw filters when they fail validation, and a test invocation forwards them to the
+    # CDP worker, which runs any bytecode it finds. Only server compilation may write these keys, so a filter
+    # without them fails closed in the worker.
+    if isinstance(filters, dict):
+        for key in ("bytecode", "bytecode_error", "bytecode_contract", "transpiled"):
+            filters.pop(key, None)
+
+
 def _strip_replay_vision_code(inputs: Any) -> None:
     # A draft keeps its raw inputs when they fail validation, so client-compiled code or a Liquid template can still
     # be there. The engine would render those instead of the literal value the access checks read.
@@ -2389,6 +2398,8 @@ class HogFlowActionSerializer(serializers.Serializer):
                     if not strict:
                         if serializer.is_valid():
                             data["config"]["filters"] = serializer.validated_data
+                        else:
+                            _strip_client_compiled_filter_keys(filters)
                     else:
                         serializer.is_valid(raise_exception=True)
                         # The builder refuses this; the API and MCP paths did not. Stored without a
@@ -2500,6 +2511,8 @@ class HogFlowActionSerializer(serializers.Serializer):
                 if is_draft:
                     if serializer.is_valid():
                         data["config"]["filters"] = serializer.validated_data
+                    else:
+                        _strip_client_compiled_filter_keys(filters)
                 else:
                     serializer.is_valid(raise_exception=True)
                     data["config"]["filters"] = serializer.validated_data
@@ -2715,6 +2728,8 @@ class HogFlowActionSerializer(serializers.Serializer):
         if conditions:
             for condition in conditions:
                 filters = condition.get("filters")
+                # Stripped up front: a lenient draft keeps event filters here without validating them.
+                _strip_client_compiled_filter_keys(filters)
                 if filters is None:
                     # A conditional_branch condition without a 'filters' wrapper (e.g. a bare {properties: [...]})
                     # has nothing to compile, so it silently becomes always-false and the branch never matches.
@@ -2795,6 +2810,8 @@ class HogFlowActionSerializer(serializers.Serializer):
                     if not strict:
                         if serializer.is_valid():
                             event_config["filters"] = serializer.validated_data
+                        else:
+                            _strip_client_compiled_filter_keys(filters)
                     else:
                         serializer.is_valid(raise_exception=True)
                         event_config["filters"] = serializer.validated_data

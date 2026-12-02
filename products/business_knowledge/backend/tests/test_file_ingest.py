@@ -10,6 +10,8 @@ from rest_framework import status as http_status
 
 from products.business_knowledge.backend.constants import CHUNK_HARD_MAX_CHARS, MAX_FILE_SIZE_BYTES, MAX_TEXT_SIZE_BYTES
 from products.business_knowledge.backend.file_parse import (
+    DOCX_UNREADABLE_MESSAGE,
+    PDF_UNREADABLE_MESSAGE,
     EncryptedPDFError,
     FileParseError,
     FileTooLargeError,
@@ -272,6 +274,32 @@ class TestParseFileHappyPaths:
         assert result.metadata["row_count"] == 10_000
 
 
+def _make_docx_with_main_part_type(main_part_content_type: str) -> bytes:
+    content_types_xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+        '<Override PartName="/docProps/app.xml"'
+        ' ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.extended+xml"/>'
+        f'<Override PartName="/word/document.xml" ContentType="{main_part_content_type}"/>'
+        "</Types>"
+    )
+    rels_xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        '<Relationship Id="rId1"'
+        ' Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument"'
+        ' Target="word/document.xml"/>'
+        "</Relationships>"
+    )
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("[Content_Types].xml", content_types_xml)
+        zf.writestr("_rels/.rels", rels_xml)
+        zf.writestr("word/document.xml", "<w:document/>")
+    return buf.getvalue()
+
+
 # ---------------------------------------------------------------------------
 # parse_file — security rejections
 # ---------------------------------------------------------------------------
@@ -305,10 +333,26 @@ class TestParseFileSecurity:
             with pytest.raises(ZipBombError):
                 parse_file(data, "bomb.docx")
 
-    def test_malformed_pdf_raises_file_parse_error(self) -> None:
-        data = b"%PDF-1.4 this is not a real PDF structure at all"
-        with pytest.raises(FileParseError):
-            parse_file(data, "broken.pdf")
+    @parameterized.expand(
+        [
+            (
+                "malformed_pdf",
+                b"%PDF-1.4 this is not a real PDF structure at all",
+                "broken.pdf",
+                PDF_UNREADABLE_MESSAGE,
+            ),
+            (
+                "docx_with_non_word_main_part",
+                _make_docx_with_main_part_type("application/octet-stream"),
+                "odd.docx",
+                DOCX_UNREADABLE_MESSAGE,
+            ),
+        ]
+    )
+    def test_unreadable_file_returns_fixed_message(self, _name, data, filename, expected_message) -> None:
+        with pytest.raises(FileParseError) as excinfo:
+            parse_file(data, filename)
+        assert str(excinfo.value) == expected_message
 
     def test_unsupported_binary_rejected(self) -> None:
         with pytest.raises(UnsupportedFileTypeError):

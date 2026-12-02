@@ -984,6 +984,12 @@ def _shared_projection_chain(depth: int) -> str:
             6,
         ),
         ("SELECT toDecimal(id, 5) AS share, multiplyDecimal(amount, share) FROM ledger", 5),
+        ("SELECT multiplyDecimal(toDecimal(-1.0, 4), roundBankers(multiplyDecimal(amount, rate), 2)) FROM ledger", 8),
+        ("SELECT multiplyDecimal(round(amount, 1), toDecimal(1, 1)) FROM ledger", 2),
+        ("SELECT multiplyDecimal(rate - coalesce(amount, 0), amount) FROM ledger", 8),
+        ("SELECT multiplyDecimal(amount + 1, amount) FROM ledger", 2),
+        ("SELECT multiplyDecimal(if(id > 0, amount - rate, least(amount, rate - amount)), amount) FROM ledger", 8),
+        ("SELECT multiplyDecimal(greatest(amount, toDecimal(1, 4)), amount) FROM ledger", 4),
     ],
 )
 def test_multiply_decimal_takes_the_largest_operand_scale(query: str, scale: int) -> None:
@@ -3677,11 +3683,39 @@ def test_lowers_lag_in_frame_when_the_offset_is_inside_the_frame() -> None:
 
 
 @pytest.mark.parametrize(
+    ("query", "expected"),
+    [
+        (
+            "SELECT row_number() OVER (ORDER BY created_at ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) FROM users",
+            'row_number() OVER (ORDER BY "users"."created_at" ASC)',
+        ),
+        (
+            "SELECT rank() OVER (ORDER BY created_at RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) FROM users",
+            'rank() OVER (ORDER BY "users"."created_at" ASC)',
+        ),
+        (
+            "SELECT dense_rank() OVER (ORDER BY created_at ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) FROM users",
+            'row_number() OVER (ORDER BY "users"."created_at" ASC)',
+        ),
+        (
+            "SELECT first_value(user_id) OVER w, row_number() OVER w FROM users "
+            "WINDOW w AS (ORDER BY created_at ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)",
+            'first_value("users"."user_id") OVER "w", row_number() OVER (ORDER BY "users"."created_at" ASC)',
+        ),
+    ],
+)
+def test_drops_the_frame_from_ranking_window_functions(query: str, expected: str) -> None:
+    sql, _ = prepare_and_print_ast(parse_select(query), _context_with_trino_table(), "trino")
+
+    assert expected in sql
+
+
+@pytest.mark.parametrize(
     ("expression", "feature_code"),
     [
         ("lag(user_id) OVER ()", "TRINO_WINDOW_ORDER_REQUIRED"),
         (
-            "row_number() OVER (ORDER BY created_at ROWS BETWEEN 1 PRECEDING AND CURRENT ROW)",
+            "lag(user_id) OVER (ORDER BY created_at ROWS BETWEEN 1 PRECEDING AND CURRENT ROW)",
             "TRINO_WINDOW_FRAME_UNSUPPORTED",
         ),
     ],

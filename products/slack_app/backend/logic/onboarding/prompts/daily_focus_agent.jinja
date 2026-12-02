@@ -54,3 +54,10 @@ Return JSON with:
     Any reply counts, even a guess, a suggestion or "nothing changed on our side".
 
 Never quote a message and never copy private details. Return empty lists when nothing qualifies.
+{% if not threads %}
+
+If the Slack tools fail so you cannot read the person's Slack, for example every call is refused, blocked or rate
+limited, stop. Do not wait for a retry and do not explain in prose. Return the JSON object with "slack_unavailable" set
+to "rate_limited", "not_authorized" when the access is refused or blocked, or "other", and empty lists. Leave
+"slack_unavailable" out whenever you could read Slack, also on a quiet day.
+{% endif %}

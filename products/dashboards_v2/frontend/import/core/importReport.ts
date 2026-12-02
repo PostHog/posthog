@@ -35,11 +35,12 @@ export interface ImportRequirements {
     logStreams: string[]
 }
 
-/** A dashboard variable. Boards have no variables yet, so each query uses the value it was saved with. */
+/** A dashboard variable. With `filter`, it became a variable filter; otherwise queries use the value it was saved with. */
 export interface ImportedVariable {
     name: string
     kind: string
     value?: string
+    filter?: boolean
 }
 
 export interface ImportReport {
