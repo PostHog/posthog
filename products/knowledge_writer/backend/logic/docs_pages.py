@@ -33,6 +33,7 @@ LIST_ITEM_PATTERN = re.compile(r"\s*(?:\d+[.)]|[-*+])\s")
 NON_PROSE_LINE_PREFIXES = ("|", "<", "{", "export ")
 BLOCKQUOTE_MARKER_PATTERN = re.compile(r"^\s*(?:>\s?)+")
 LINK_TARGET_PATTERN = re.compile(r"\]\([^)]*\)|https?://\S+")
+CODE_FENCE_PATTERN = re.compile(r"^\s*(?P<marker>`{3,}|~{3,})(?P<info>.*)$")
 SOURCE_DIFF_ATTACHMENT_NAME = "knowledge-writer-source.diff"
 HARNESS_FOLDER = ".posthog"
 WRITER_QUOTES_PATH = ".git/writer-quotes.json"
@@ -968,43 +969,91 @@ def dense_block_problems(
         for changed_file in changed_files
         if changed_file["filename"].endswith(DOCS_SOURCE_EXTENSIONS) and not is_rules_file(changed_file["filename"])
     ]
-    removed_page_blocks = [
-        block
+    base_blocks_by_page = {
+        changed_file["filename"]: prose_blocks(base_texts.get(changed_file["filename"]) or "")
         for changed_file in docs_pages
-        if changed_file["status"] == "removed"
-        for block in prose_blocks(base_texts.get(changed_file["filename"]) or "")
-    ]
-    return [
-        problem
+    }
+    head_blocks_by_page = {
+        changed_file["filename"]: prose_blocks(head_texts.get(changed_file["filename"]) or "")
+        for changed_file in docs_pages
+    }
+    base_block_texts_by_page = {path: {block.text for block in blocks} for path, blocks in base_blocks_by_page.items()}
+    changed_blocks = [
+        (changed_file["filename"], head_block)
         for changed_file in docs_pages
         if changed_file["status"] != "removed"
-        for problem in file_dense_block_problems(
-            changed_file["filename"],
-            [*prose_blocks(base_texts.get(changed_file["filename"]) or ""), *removed_page_blocks],
-            head_texts.get(changed_file["filename"]) or "",
-        )
+        for head_block in head_blocks_by_page[changed_file["filename"]]
+        if head_block.text not in base_block_texts_by_page[changed_file["filename"]]
     ]
-
-
-def file_dense_block_problems(path: str, base_blocks: list[ProseBlock], head_text: str) -> list[str]:
-    unchanged_texts = {block.text for block in base_blocks}
-    changed_blocks = [block for block in prose_blocks(head_text) if block.text not in unchanged_texts]
-    base_word_counters = [Counter(block.text.split()) for block in base_blocks]
-    source_index_by_changed_block = [
-        source_base_index(Counter(changed_block.text.split()), base_word_counters) for changed_block in changed_blocks
+    if not changed_blocks:
+        return []
+    base_word_counters_by_page = {
+        path: [Counter(block.text.split()) for block in base_blocks]
+        for path, base_blocks in base_blocks_by_page.items()
+    }
+    sources = [
+        best_source(path, changed_block, base_blocks_by_page, base_word_counters_by_page)
+        for path, changed_block in changed_blocks
     ]
-    claim_count_by_base_index = Counter(index for index in source_index_by_changed_block if index is not None)
+    departed_copy_count_by_source = Counter(
+        {
+            (path, text): departed_copy_count
+            for path, base_blocks in base_blocks_by_page.items()
+            for text, departed_copy_count in (
+                Counter(block.text for block in base_blocks)
+                - Counter(block.text for block in head_blocks_by_page[path])
+            ).items()
+        }
+    )
+    claim_count_by_source = Counter(
+        (source_path, source_block.text) for source_path, source_block in filter(None, sources)
+    )
+    own_page_claim_count_by_source = Counter(
+        (path, source[1].text)
+        for (path, _), source in zip(changed_blocks, sources)
+        if source is not None and source[0] == path
+    )
     problems = []
-    for changed_block, source_index in zip(changed_blocks, source_index_by_changed_block):
-        edited_base_block = (
-            base_blocks[source_index]
-            if source_index is not None and claim_count_by_base_index[source_index] == 1
-            else None
+    for (path, changed_block), source in zip(changed_blocks, sources):
+        source_block = allowed_source_block(
+            path, source, own_page_claim_count_by_source, claim_count_by_source, departed_copy_count_by_source
         )
-        problem = dense_block_problem(path, changed_block, edited_base_block)
+        problem = dense_block_problem(path, changed_block, source_block)
         if problem is not None:
             problems.append(problem)
     return problems
+
+
+def best_source(
+    path: str,
+    changed_block: ProseBlock,
+    base_blocks_by_page: Mapping[str, list[ProseBlock]],
+    base_word_counters_by_page: Mapping[str, list[Counter[str]]],
+) -> tuple[str, ProseBlock] | None:
+    candidate_paths = [path, *(other_path for other_path in base_blocks_by_page if other_path != path)]
+    candidates = [
+        (candidate_path, block) for candidate_path in candidate_paths for block in base_blocks_by_page[candidate_path]
+    ]
+    source_index = source_base_index(
+        Counter(changed_block.text.split()),
+        [counter for candidate_path in candidate_paths for counter in base_word_counters_by_page[candidate_path]],
+    )
+    return None if source_index is None else candidates[source_index]
+
+
+def allowed_source_block(
+    path: str,
+    source: tuple[str, ProseBlock] | None,
+    own_page_claim_count_by_source: Counter[tuple[str, str]],
+    claim_count_by_source: Counter[tuple[str, str]],
+    departed_copy_count_by_source: Counter[tuple[str, str]],
+) -> ProseBlock | None:
+    if source is None:
+        return None
+    source_path, source_block = source
+    source_key = (source_path, source_block.text)
+    claim_count_by_key = own_page_claim_count_by_source if source_path == path else claim_count_by_source
+    return source_block if claim_count_by_key[source_key] <= departed_copy_count_by_source[source_key] else None
 
 
 def source_base_index(head_word_counter: Counter[str], base_word_counters: list[Counter[str]]) -> int | None:
@@ -1040,12 +1089,13 @@ def prose_blocks(text: str) -> list[ProseBlock]:
     lines = [BLOCKQUOTE_MARKER_PATTERN.sub("", line, count=1) for line in text.split("\n")]
     blocks: list[ProseBlock] = []
     block_start: int | None = None
-    is_in_code_block = False
+    open_fence: str | None = None
     for line_index in range(body_start_line(lines), len(lines)):
         line = lines[line_index]
-        is_fence = line.strip().startswith(CODE_FENCE)
-        is_in_code_block = is_in_code_block != is_fence
-        is_block_line = not (is_fence or is_in_code_block) and is_prose_line(line)
+        open_fence_after_line = open_fence_after(line, open_fence)
+        is_code_line = open_fence is not None or open_fence_after_line is not None
+        open_fence = open_fence_after_line
+        is_block_line = not is_code_line and is_prose_line(line)
         starts_list_item = LIST_ITEM_PATTERN.match(line) is not None
         if block_start is not None and (not is_block_line or starts_list_item):
             blocks.append(prose_block(lines, block_start, line_index))
@@ -1055,6 +1105,18 @@ def prose_blocks(text: str) -> list[ProseBlock]:
     if block_start is not None:
         blocks.append(prose_block(lines, block_start, len(lines)))
     return blocks
+
+
+def open_fence_after(line: str, open_fence: str | None) -> str | None:
+    fence = CODE_FENCE_PATTERN.match(line)
+    if fence is None:
+        return open_fence
+    if open_fence is None:
+        return fence["marker"]
+    is_closing_fence = (
+        fence["marker"][0] == open_fence[0] and len(fence["marker"]) >= len(open_fence) and not fence["info"].strip()
+    )
+    return None if is_closing_fence else open_fence
 
 
 def body_start_line(lines: list[str]) -> int:

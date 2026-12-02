@@ -1696,6 +1696,11 @@ DENSE_PAGE = (
 DENSE_PAGE_MODIFIED = [{"filename": "page.mdx", "status": "modified"}]
 DENSE_PAGE_RENAMED = [{"filename": "page.mdx", "status": "removed"}, {"filename": "renamed.mdx", "status": "added"}]
 FIFTY_WORDS = " ".join(["word"] * 50)
+REPEATED_LIST_ITEM = "- Runs every 24 hours from v7.1.0, hourly from v8.2.0 and live from v9.3.0 onward."
+REPEATED_ITEM_PAGE = f"Exports:\n\n{REPEATED_LIST_ITEM}\n\nImports:\n\n{REPEATED_LIST_ITEM}\n"
+REPEATED_ITEM_PAGE_MODIFIED = [{"filename": "repeated.mdx", "status": "modified"}]
+SYNCED_LIST_ITEM = REPEATED_LIST_ITEM.replace("Runs every", "Syncs every")
+BACKFILLED_LIST_ITEM = REPEATED_LIST_ITEM.replace("Runs every", "Backfills every")
 
 
 @pytest.mark.parametrize(
@@ -1741,12 +1746,34 @@ FIFTY_WORDS = " ".join(["word"] * 50)
             [],
         ),
         (DENSE_PAGE_RENAMED, DENSE_PAGE, []),
+        (
+            DENSE_PAGE_MODIFIED,
+            f"{DENSE_PAGE}\n~~~\nnpm i a@1.0.0 b@2.0.0 c@3.0.0\n~~~\n\n"
+            "````mdx\n```bash\nnpm i a@1.0.0 b@2.0.0 c@3.0.0\n```\nPin a@1.0.0, b@2.0.0 and c@3.0.0.\n````\n",
+            [],
+        ),
+        (REPEATED_ITEM_PAGE_MODIFIED, REPEATED_ITEM_PAGE.replace("Runs every", "Syncs every"), []),
+        (
+            REPEATED_ITEM_PAGE_MODIFIED,
+            f"Exports:\n\n{REPEATED_LIST_ITEM}\n\nImports:\n\n{SYNCED_LIST_ITEM}\n\nBackfills:\n\n{BACKFILLED_LIST_ITEM}\n",
+            ["repeated.mdx line 7", "repeated.mdx line 11"],
+        ),
+        ([*REPEATED_ITEM_PAGE_MODIFIED, *DENSE_PAGE_MODIFIED], f"{DENSE_PAGE}\n{SYNCED_LIST_ITEM}\n", []),
+        (
+            [*REPEATED_ITEM_PAGE_MODIFIED, *DENSE_PAGE_MODIFIED],
+            f"{DENSE_PAGE}\n{SYNCED_LIST_ITEM}\n\n{BACKFILLED_LIST_ITEM}\n",
+            ["page.mdx line 11", "page.mdx line 13"],
+        ),
     ],
 )
 def test_the_sandbox_check_flags_only_blocks_the_change_makes_dense(
     changed_files: list[dict], head_text: str, expected_problem_lines: list[str]
 ) -> None:
-    problems = dense_block_problems(changed_files, {"page.mdx": DENSE_PAGE}, {changed_files[-1]["filename"]: head_text})
+    problems = dense_block_problems(
+        changed_files,
+        {"page.mdx": DENSE_PAGE, "repeated.mdx": REPEATED_ITEM_PAGE},
+        {"repeated.mdx": f"Exports:\n\n{SYNCED_LIST_ITEM}\n\nImports:\n", changed_files[-1]["filename"]: head_text},
+    )
 
     assert [problem.partition(":")[0] for problem in problems] == expected_problem_lines
 
