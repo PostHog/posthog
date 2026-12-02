@@ -18,7 +18,6 @@ import { RunLinkTagSwitch } from '../../Workflows/hogflows/steps/components/RunL
 import { utmKeysFromDefaultAfterEdit } from '../../Workflows/hogflows/steps/components/utmDefaults'
 import { UTM_TAG_KEYS, UtmTagFields } from '../../Workflows/hogflows/steps/components/UtmTagFields'
 import { UtmTeamDefaultControls } from '../../Workflows/hogflows/steps/components/UtmTeamDefaultControls'
-import { hasDeliverableSender } from '../../Workflows/hogflows/steps/email/emailStepVariants'
 import {
     BroadcastEmailValue,
     DEFAULT_BROADCAST_EMAIL,
@@ -162,7 +161,7 @@ export function BroadcastContentStep(): JSX.Element {
                     send until its domain is verified.
                 </LemonBanner>
             ) : null}
-            {!integrationsLoading && hasDeliverableSender(integrations) === false ? <BroadcastSandboxTest /> : null}
+            <BroadcastSandboxTest />
             {senderSetup ? (
                 <EmailSetupModal
                     integration={senderSetup === 'new' ? undefined : senderSetup}

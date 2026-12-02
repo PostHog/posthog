@@ -3,15 +3,18 @@ import { useActions, useValues } from 'kea'
 import { IconSend } from '@posthog/icons'
 import { LemonBanner, LemonButton } from '@posthog/lemon-ui'
 
+import { integrationsLogic } from 'lib/integrations/integrationsLogic'
 import { projectLogic } from 'scenes/projectLogic'
 import { teamLogic } from 'scenes/teamLogic'
 import { userLogic } from 'scenes/userLogic'
 
 import { sandboxSenderLogic } from '../../Channels/sandboxSenderLogic'
+import { hasDeliverableSender } from '../../Workflows/hogflows/steps/email/emailStepVariants'
 import { workflowsEmailSuspensionLogic } from '../../workflowsEmailSuspensionLogic'
 import { broadcastTestSendLogic } from '../broadcastTestSendLogic'
 
 export function BroadcastSandboxTest(): JSX.Element | null {
+    const { integrations } = useValues(integrationsLogic)
     const { canAdoptSandbox } = useValues(sandboxSenderLogic)
     const { suspensionStatus } = useValues(workflowsEmailSuspensionLogic)
     const { currentTeamId } = useValues(teamLogic)
@@ -20,8 +23,9 @@ export function BroadcastSandboxTest(): JSX.Element | null {
     const { sandboxTestBanner, sandboxTestDisabledReason, sandboxTestResultLoading } = useValues(broadcastTestSendLogic)
     const { sendSandboxTest } = useActions(broadcastTestSendLogic)
 
-    const inProjectEnvironment = currentTeamId === currentProjectId
-    if (!canAdoptSandbox || suspensionStatus?.email_sending_suspended !== false || !inProjectEnvironment) {
+    const onlyTestSender = hasDeliverableSender(integrations) === false && canAdoptSandbox
+    const canSend = suspensionStatus?.email_sending_suspended === false && currentTeamId === currentProjectId
+    if (!onlyTestSender || !canSend) {
         return null
     }
 
