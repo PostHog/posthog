@@ -29,12 +29,11 @@ from products.experiments.backend.health.metric_compiles import load_metric_comp
 from products.experiments.backend.health.metric_windows import has_metric_windows, load_primary_metric_windows
 from products.experiments.backend.health.pause_history import load_pause_history
 from products.experiments.backend.health.primary_metric import load_primary_metric
-from products.experiments.backend.health.registry import EXPERIMENT_HEALTH_CHECKS, evaluate, not_checked_health
+from products.experiments.backend.health.registry import EXPERIMENT_HEALTH_CHECKS, evaluate
 from products.experiments.backend.health.secondary_metrics import (
     load_secondary_metrics,
     secondary_significance_disabled,
 )
-from products.experiments.backend.health.skips import NOT_ON_FLAG_RULE
 from products.experiments.backend.hogql_queries.cuped_config import activation_blocks_cuped, metric_supports_cuped
 from products.experiments.backend.hogql_queries.utils import FrequentistSettings
 from products.experiments.backend.metric_calculation.config import (
@@ -73,15 +72,11 @@ def evaluate_experiment_health(
     flag's recent calls, as far as `reader_access` and `user`'s warehouse access allow. With `at_launch`, the checks of
     a draft that run only after launch also run as if it launched now."""
     experiment = _load_experiment(team_id, experiment_id)
-    if experiment.is_rule_linked:
-        # The checks and the setup read the release conditions and the variants of a v1 flag, and none reads a
-        # feature flag rule yet.
-        return not_checked_health(EXPERIMENT_HEALTH_CHECKS, NOT_ON_FLAG_RULE)
     team_config = _team_config(experiment)
     ctx = _health_context(experiment, team_config, reader_access, user)
     launched = _launched_now(experiment, ctx) if at_launch and not ctx.is_launched else None
     return replace(
-        evaluate(ctx, EXPERIMENT_HEALTH_CHECKS, launched=launched),
+        evaluate(ctx, EXPERIMENT_HEALTH_CHECKS, launched=launched, on_flag_rule=experiment.is_rule_linked),
         setup=_health_setup(experiment, ctx, team_config),
         stale_before=_stale_before(experiment, timezone.now()),
     )
@@ -250,7 +245,8 @@ def _health_context(
     reader_access: ExperimentHealthReaderAccess,
     user: User | None,
 ) -> HealthContext:
-    flag_history = load_flag_history(experiment, reader_access=reader_access)
+    # The history reads v1 flag edits, and no check that runs on a rule reads it.
+    flag_history = None if experiment.is_rule_linked else load_flag_history(experiment, reader_access=reader_access)
     context = load_health_context(
         experiment,
         flag_history=flag_history,
