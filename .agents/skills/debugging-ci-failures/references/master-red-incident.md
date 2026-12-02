@@ -48,6 +48,8 @@ The calls below are complete. Run `info <name>` first only for a tool whose call
 The server collects logs on a schedule, so a run that just ended can answer `logs_available: false`.
 Read a GitHub run's log with `gh` in that case, and when the thinned region does not hold the error.
 
+`curl` and `jq` read the GitHub and Depot status pages, which are public.
+
 `hogli ci:insights`, the `depot` CLI, and the `trunk` MCP server need a login or a dev environment, and an unattended task has neither.
 The commands above read the same evidence.
 
@@ -99,28 +101,8 @@ A run that ends with no gate verdict posts no gate check.
 
 ## State outside the run
 
-Two conditions outside the failing run change the verdict or the next action, and either can start or end while the incident is open.
-Check both before the first reply, and again before you answer a follow-up about recovery or what to do next.
-
-**A platform incident.** GitHub and Depot publish their incidents as public JSON:
-
-```bash
-for page in https://www.githubstatus.com https://status.depot.dev; do
-  curl -s "$page/api/v2/incidents.json" | jq '[.incidents[:5][] | {name, status, impact, created_at, resolved_at, shortlink}]'
-done
-```
-
-An incident whose time span covers the failing run supports an infrastructure verdict, so cite it with its `shortlink`, or with the status page when it has none.
-An incident that opened after the run ended does not explain the run, so say that it is later.
-
-**A frozen master.** During a security embargo, team-security pauses the private mirror and turns off the merge queue, so nothing lands and a red push lane stays red until a person re-runs it.
-The mirror runs on a 15-minute cron, and while it is paused every run ends as `skipped`:
-
-```bash
-gh run list --repo PostHog/posthog --workflow private-sync.yml --limit 3 --json conclusion,createdAt
-```
-
-When the newest runs are `skipped`, master is frozen. Say so, and do not attribute the lack of new runs to CI or to a stuck queue.
+A platform incident or held merges change the verdict or the next action, and either can start or end while the incident is open.
+Run the parent's "Rule out a platform outage first" and "Check whether merges are held" before the first reply and before any follow-up about recovery or the next action.
 
 ## What misleads a diagnosis here
 

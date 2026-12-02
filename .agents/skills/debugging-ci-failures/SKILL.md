@@ -55,6 +55,34 @@ across unrelated PRs.
 
 Report an outage as an outage, name the component, and stop recommending reruns.
 
+Without a browser, read the same pages as JSON.
+Set `since` to the failing run's creation time, so the list holds every incident still open or resolved after it:
+
+```bash
+for page in https://www.githubstatus.com https://status.depot.dev; do
+  curl -fsS -m 10 "$page/api/v2/incidents.json" |
+    jq --arg since "<failing-run-created-at>" '[.incidents[] | select(.resolved_at == null or .resolved_at >= $since) | {name, created_at, resolved_at, components: [.components[]?.name], shortlink}]'
+done
+```
+
+A provider posts an incident after its impact starts, so an incident created up to about an hour after the run can still explain it.
+It explains the failure when its components match, such as `Actions` for a runner that shut down.
+Cite its `shortlink`, or the status page when it has none, and say when it opened relative to the run.
+When a fetch fails, say that the status is unknown, not that there is no incident.
+
+## Check whether merges are held
+
+A red push lane stays red while nothing new lands on master, and merges are often held while the private mirror is paused.
+The mirror, `private-sync.yml`, runs about every 15 minutes, and each run ends as `skipped` during the pause:
+
+```bash
+gh run list --repo PostHog/posthog --workflow private-sync.yml --limit 20 --json conclusion,createdAt
+gh api repos/PostHog/posthog/commits/master --jq .commit.committer.date
+```
+
+When the newest run is `skipped` and master has no commit since the first skipped run of that streak, say that merges look held.
+Do not blame CI or a stuck queue for the lack of new runs, and point the next action at a re-run of the failed job.
+
 ## Safety rules
 
 Do not do any of these without explicit approval in the current conversation:
