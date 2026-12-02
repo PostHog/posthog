@@ -8,6 +8,7 @@ from posthog.models.team import Team
 
 from products.workflows.backend.facade.contracts import EmailInboxNotFound, EmailInboxRecord, ReceivedEmailRecord
 from products.workflows.backend.models import EmailInbox, ReceivedEmail
+from products.workflows.backend.services import email_inboxes as inbox_writes
 from products.workflows.backend.services.inbound_email import inbound_email_enabled
 
 from ee.hogai.utils.untrusted import as_untrusted_data, neutralize_markup
@@ -25,7 +26,7 @@ def inboxes_enabled(team_id: int) -> bool:
 
 
 def create_inbox(*, team_id: int, name: str, created_by_id: int | None) -> EmailInboxRecord:
-    return _inbox_record(EmailInbox.objects.create(team_id=team_id, name=name, created_by_id=created_by_id))
+    return _inbox_record(inbox_writes.create_inbox(team_id=team_id, name=name, created_by_id=created_by_id))
 
 
 def list_inboxes(*, team_id: int) -> list[EmailInboxRecord]:
@@ -37,7 +38,8 @@ def get_inbox(*, team_id: int, inbox_id: UUID) -> EmailInboxRecord:
 
 
 def delete_inbox(*, team_id: int, inbox_id: UUID) -> None:
-    _inbox(team_id, inbox_id).delete()
+    if not inbox_writes.delete_inbox(team_id=team_id, inbox_id=inbox_id):
+        raise EmailInboxNotFound(str(inbox_id))
 
 
 def list_emails(
