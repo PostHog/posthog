@@ -147,8 +147,8 @@ class TestWorkflowEndpointMapping(BaseTest):
             # argMaxIf defaults to must all map to None.
             ("PostHog", "posthog", "Deploy", 2, 0, 0, 0, None, float("nan"), float("nan"), None, 0, 0, "", 0, 0, 0, 0),
         ]
-        # Columns: owner, name, workflow, bucket_start, run_count, completed, successes, failures.
-        bucket_rows = [("PostHog", "posthog", "CI", _seed_now() - timedelta(days=1), 10, 8, 7, 1)]
+        # Columns: owner, name, workflow, [(bucket_start, run_count, completed, successes, failures)].
+        bucket_rows = [("PostHog", "posthog", "CI", [(_seed_now() - timedelta(days=1), 10, 8, 7, 1)])]
         prev_rows = [("PostHog", "posthog", "CI", 0.95)]
         with mock.patch(
             _RUN_QUERY,
@@ -752,6 +752,44 @@ class TestWorkflowEndpointsWarehouse(_EndpointsWarehouseMixin, BaseTest):
         assert [item.workflow_name for item in scoped] == ["CI"]
         assert scoped[0].run_count == ci.run_count
 
+    @parameterized.expand(
+        [
+            ("utc_day", "UTC", "-30d", True),
+            ("half_hour_offset_day", "Asia/Kolkata", "-30d", True),
+            ("half_hour_offset_hour", "Asia/Kolkata", "-36h", False),
+        ]
+    )
+    def test_workflow_health_lists_every_workflow(
+        self, _name: str, timezone_name: str, date_from: str, daily: bool
+    ) -> None:
+        self.team.timezone = timezone_name
+        self.team.save()
+        started = _ago(1)
+        self._create_table(
+            "github_pull_requests",
+            PULL_REQUESTS_COLUMNS,
+            [_pr_row(30, "alice", "open", 0, started, head_sha="sha30")],
+        )
+        self._create_table(
+            "github_workflow_runs",
+            WORKFLOW_RUNS_COLUMNS,
+            [
+                _run_row(7000 + index, f"Workflow {index:03d}", "sha30", "completed", "success", started, started)
+                for index in range(101)
+            ],
+        )
+        # Run buckets truncate the UTC start, whatever the team timezone.
+        start_hour = datetime.strptime(started, "%Y-%m-%d %H:%M:%S").replace(minute=0, second=0)
+        expected_bucket = start_hour.replace(hour=0) if daily else start_hour
+
+        items = api.list_workflow_health(team=self.team, date_from=date_from)
+
+        assert sorted(item.workflow_name for item in items) == [f"Workflow {index:03d}" for index in range(101)]
+        for item in items:
+            assert [(bucket.bucket_start, bucket.run_count) for bucket in item.buckets if bucket.run_count] == [
+                (expected_bucket, 1)
+            ]
+
     def test_workflow_health_prev_window_survives_raw_scan_floor(self) -> None:
         # The previous-window query must floor its raw scan on prev_from. A floor on date_from would
         # drop the run at _ago(45), which is inside the previous window [-60d, -30d).
@@ -1165,7 +1203,15 @@ class TestWorkflowEndpointsWarehouse(_EndpointsWarehouseMixin, BaseTest):
                 _run_row(9604, "Deploy", "sha-b", "completed", "success", _ago(2), _ago(2), head_branch="main"),
                 # Commit C: one workflow is still running, so the commit has no verdict or duration.
                 _run_row(9605, "CI", "sha-c", "completed", "success", _ago(1), _ago(1), head_branch="main"),
-                _run_row(9606, "Deploy", "sha-c", "in_progress", None, _ago(1), _ago(1), head_branch="main"),
+                _run_row(9606, "Deploy", "sha-c", "in_progress", None, _ago(1), _ago(0), head_branch="main"),
+                # Commit F: a run with no update for a day stopped reporting, so it holds nothing open.
+                _run_row(9609, "CI", "sha-f", "completed", "success", _ago(5), _ago(4), head_branch="main"),
+                _run_row(9610, "Deploy", "sha-f", "in_progress", None, _ago(5), _ago(5), head_branch="main"),
+                _run_row(9611, "CI", "sha-g", "completed", "success", _ago(8), _ago(8), head_branch="main"),
+                _run_row(9612, "CI", "sha-g", "in_progress", None, _ago(7), _ago(7), head_branch="main"),
+                _run_row(9613, "CI", "sha-h", "completed", "success", _ago(10), _ago(10), head_branch="main"),
+                _run_row(9614, "CI", "sha-h", "completed", "success", _ago(9), None, head_branch="main"),
+                _run_row(9615, "Deploy", "sha-h", "completed", "success", _ago(9), _ago(9), head_branch="main"),
                 # A PR-branch commit and a commit outside the window.
                 _run_row(9607, "CI", "sha-d", "completed", "failure", _ago(1), _ago(1), head_branch="feat"),
                 _run_row(9608, "CI", "sha-e", "completed", "success", _ago(60), _ago(60), head_branch="main"),
@@ -1173,8 +1219,12 @@ class TestWorkflowEndpointsWarehouse(_EndpointsWarehouseMixin, BaseTest):
         )
         activity = api.get_repo_run_activity(team=self.team)
         by_started = sorted(activity.points, key=lambda p: p.run_started_at)
-        assert len(activity.points) == 3
-        commit_a, commit_b, commit_c = by_started
+        assert len(activity.points) == 6
+        commit_h, commit_g, commit_f, commit_a, commit_b, commit_c = by_started
+        assert commit_g.conclusion == "neutral"
+        assert (commit_h.conclusion, commit_h.duration_seconds) == ("success", None)
+        assert commit_f.conclusion == "success"
+        assert commit_f.duration_seconds is not None
         assert commit_a.conclusion == "success"
         assert commit_a.duration_seconds is not None and commit_a.duration_seconds > 0
         assert commit_b.conclusion == "failure"
