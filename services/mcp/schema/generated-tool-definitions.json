@@ -19550,7 +19550,7 @@
         "feature": "workflows",
         "summary": "Make push template sendable from code (execute)",
         "title": "Make push template sendable from code (execute)",
-        "required_scopes": ["messaging:write", "hog_flow:read"],
+        "required_scopes": ["hog_flow:write"],
         "api_operations": ["POST /api/projects/{project_id}/messaging_templates/{id}/make_transactional/"],
         "annotations": {
             "destructiveHint": true,
@@ -19566,7 +19566,7 @@
         "feature": "workflows",
         "summary": "Make push template sendable from code (prepare)",
         "title": "Make push template sendable from code (prepare)",
-        "required_scopes": ["messaging:write", "hog_flow:read"],
+        "required_scopes": ["hog_flow:write"],
         "annotations": {
             "destructiveHint": false,
             "idempotentHint": true,
