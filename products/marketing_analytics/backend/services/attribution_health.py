@@ -57,7 +57,7 @@ MAX_GLOBAL_UNMATCHED = 50
 HOGQL_GROUP_LIMIT = 500
 
 
-@dataclass
+@frozen
 class UnmatchedUtmSample:
     """A raw utm_source value that doesn't match any integration. `suggested_integration`
     is set when one of its tokens is a known alias (e.g. `facebook_paid` → Meta) and some of
