@@ -17,6 +17,7 @@ from posthog.models.user import User
 
 from products.slack_app.backend.logic.shared_channels import SharedChannelAccess
 from products.slack_app.backend.models import (
+    SlackChannelSettings,
     SlackSettings,
     SlackThreadTaskMapping,
     SlackUserProfileCache,
@@ -181,19 +182,53 @@ class TestRouteThreadMessage(TestCase):
             ("a question that tags the app", {"text": "<@U0BOT> how many signups last week?"}, None, False, False),
             ("a group DM", {"channel_type": "mpim"}, None, False, False),
             ("the author picks up only tagged messages", {}, UntaggedFollowupMode.NEVER, False, False),
+            ("the workspace picks up only tagged messages", {}, None, False, False, UntaggedFollowupMode.NEVER),
+            (
+                "the workspace picks up only tagged messages in a channel that answers automatically",
+                {},
+                None,
+                False,
+                True,
+                UntaggedFollowupMode.NEVER,
+                UntaggedFollowupMode.AUTO,
+            ),
+            (
+                "the author picks up only tagged messages in a channel that answers automatically",
+                {},
+                UntaggedFollowupMode.NEVER,
+                False,
+                False,
+                None,
+                UntaggedFollowupMode.AUTO,
+            ),
             ("an author without a PostHog account", {"user": "U_UNKNOWN"}, None, False, False),
             ("an externally shared channel", {}, None, True, False),
         ]
     )
     def test_top_level_question_starts_the_untagged_question_workflow(
-        self, _name, overrides, author_mode, ext_shared, expect_dispatch
+        self, _name, overrides, author_mode, ext_shared, expect_dispatch, workspace_mode=None, channel_mode=None
     ):
         if author_mode is not None:
             SlackSettings.objects.create(
                 slack_workspace_id="T_SLACK", slack_user_id="U_BOB", untagged_question_mode=author_mode
             )
+        if workspace_mode is not None:
+            SlackSettings.objects.create(
+                slack_workspace_id="T_SLACK", slack_user_id=None, untagged_question_mode=workspace_mode
+            )
+        if channel_mode is not None:
+            SlackChannelSettings.objects.create(
+                slack_workspace_id="T_SLACK",
+                slack_channel_id="C002",
+                organization=self.organization,
+                untagged_question_mode=channel_mode,
+            )
         event = self._make_question_event(**overrides)
         with (
+            patch(
+                "products.slack_app.backend.services.channel_settings.is_slack_app_web_settings_enabled",
+                return_value=True,
+            ),
             patch("products.slack_app.backend.api.get_cached_bot_user_id", return_value="U0BOT"),
             patch("products.slack_app.backend.api._start_mention_workflow") as mock_start,
             patch("products.slack_app.backend.api._post_user_resolution_failure_reply") as mock_failure_reply,
@@ -495,7 +530,7 @@ class TestRouteThreadMessage(TestCase):
             patch(
                 "products.slack_app.backend.api.SlackIntegration.missing_scopes", return_value=frozenset({"chat:write"})
             ),
-            patch("products.slack_app.backend.api._notify_missing_slack_scopes") as mock_notify,
+            patch("products.slack_app.backend.api.notify_missing_scopes") as mock_notify,
             patch("products.slack_app.backend.api._start_mention_workflow") as mock_start,
         ):
             result = self._route(self._make_event())

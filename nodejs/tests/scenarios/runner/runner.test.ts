@@ -1021,7 +1021,6 @@ async function startDeliveringRoles(
         endpoint: worker.SES_ENDPOINT,
         region: worker.SES_REGION,
         credentials: { accessKeyId: worker.AWS_ACCESS_KEY_ID!, secretAccessKey: worker.AWS_SECRET_ACCESS_KEY! },
-        maxAttempts: 1,
     })
     cdp.email.emailService.sesTransport = ses
     let jobsToLeaveRunning = leaveOneJobRunning ? 1 : 0
@@ -1360,12 +1359,12 @@ describe('runner through seed, drive and judge', () => {
     afterEach(async () => {
         jest.restoreAllMocks()
         jest.useRealTimers()
+        const stopping = roles
+        roles = undefined
         try {
-            await cleanUp()
-        } finally {
-            const stopping = roles
-            roles = undefined
             await stopping?.stop()
+        } finally {
+            await cleanUp()
         }
     })
 

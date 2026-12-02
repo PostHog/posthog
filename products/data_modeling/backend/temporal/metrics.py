@@ -6,6 +6,7 @@ from temporalio import activity, workflow
 from temporalio.common import MetricCounter, MetricHistogramFloat
 
 from products.data_modeling.backend.facade.enums import MaterializationRunTrigger
+from products.data_modeling.backend.logic.cohort_scheduling import AD_HOC_TIER, tier_label
 from products.data_modeling.backend.temporal.activities.utils import is_externally_aborted
 from products.managed_warehouse.backend.facade.contracts import TRINO_INSTANCE_REPLACED_ERROR_PREFIX
 
@@ -59,7 +60,6 @@ DATA_MODELING_DURATION_HISTOGRAM_BUCKETS = [
     82_800.0,  # TRINO_SHADOW_RUN_TIMEOUT
 ]
 
-AD_HOC_TIER = "ad_hoc"
 UNKNOWN_RUN_MODE = "unknown"
 
 COMPLETED_STATUS = "completed"
@@ -69,11 +69,6 @@ QUALITY_BLOCKED_STATUS = "quality_blocked"
 
 TRIGGER_SPAN_ATTRIBUTE = "trigger"
 REQUESTED_AT_SPAN_ATTRIBUTE = "requested_at"
-
-# Tier schedule runs are `execute-dag-{dag_id}:{seconds}[:{anchor}]-{timestamp}`, and their Trino
-# shadows are `execute-dag-trino-{dag_id}:{seconds}[:{anchor}]`.
-_TIER_WORKFLOW_ID = re.compile(r"^execute-dag-(?:trino-)?[0-9a-f-]{36}:(\d+)")
-
 
 NO_ERROR_LABEL = "none"
 OTHER_ERROR_CODE = "other"
@@ -85,12 +80,6 @@ TRINO_DEADLINE_ERROR_PREFIXES = (
 _TRINO_COMPILER_CODE = re.compile(r"\[(TRINO_[A-Z0-9_]+)\]")
 _TRINO_ERROR_NAME = re.compile(r"Trino\w*Error\(type=\w+, name=(\w+),")
 _HTTP_ERROR_STATUS = re.compile(r"error (\d{3}):")
-
-
-def tier_label(dag_workflow_id: str | None) -> str:
-    """The cadence tier in seconds of the DAG run with this workflow id, or `ad_hoc` for any other run."""
-    match = _TIER_WORKFLOW_ID.match(dag_workflow_id or "")
-    return match.group(1) if match else AD_HOC_TIER
 
 
 def run_trigger(dag_workflow_id: str, requested_trigger: str) -> str:

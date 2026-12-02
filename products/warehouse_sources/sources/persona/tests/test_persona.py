@@ -21,7 +21,9 @@ from products.warehouse_sources.sources.persona.persona import (
     get_rows,
     persona_source,
 )
+from products.warehouse_sources.sources.persona.source import PersonaSource
 from products.warehouse_sources.sources.sdk import UNVERSIONED_API_VERSION
+from products.warehouse_sources.sources.sdk.testing import error_message_matches
 
 
 class _FakeResumableManager:
@@ -124,7 +126,7 @@ class TestRedirectsRefused:
             m.get(self.API_URL, status_code=status, headers={"Location": self.TARGET_URL})
             m.get(self.TARGET_URL, status_code=403)
 
-            with pytest.raises(PersonaRedirectError, match="redirected the API request to withpersona.com"):
+            with pytest.raises(PersonaRedirectError, match="redirected the API request to withpersona.com") as raised:
                 list(
                     get_rows(
                         api_key="persona_test",
@@ -137,6 +139,18 @@ class TestRedirectsRefused:
 
             assert [r.hostname for r in m.request_history] == ["api.withpersona.com"]
             assert m.request_history[0].headers["Authorization"] == "Bearer persona_test"
+
+        # A redirect is a vendor edge condition, so it stays retryable. Once retries run out, the job
+        # shows the redirect copy instead of the raw error.
+        source = PersonaSource()
+        error = str(raised.value)
+        assert error_message_matches(error, source.get_retryable_errors())
+        messages = [
+            message
+            for pattern, message in source.get_retry_exhausted_errors().items()
+            if error_message_matches(error, [pattern])
+        ]
+        assert len(messages) == 1
 
     def test_validate_credentials_returns_the_redirect_status_without_following(self) -> None:
         with requests_mock.Mocker() as m:

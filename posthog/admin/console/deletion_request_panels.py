@@ -132,9 +132,9 @@ class DeletionRequestOverviewPanel(Panel):
         assert isinstance(obj, DataDeletionRequest)
         team = Team.objects.filter(pk=obj.team_id).only("id", "name").first()
         if team is None:
-            team_fact = Fact(label="Team", value=f"Team {obj.team_id} no longer exists", tone=Tone.WARNING)
+            team_fact = Fact(label="Project", value=f"Project {obj.team_id} no longer exists", tone=Tone.WARNING)
         else:
-            team_fact = Fact(label="Team", value=f"{team.name} ({team.pk})", href=RECORD_TYPES["team"].url(team))
+            team_fact = Fact(label="Project", value=f"{team.name} ({team.pk})", href=RECORD_TYPES["team"].url(team))
         if obj.approved_automatically:
             approved = f"Automatically, {_when(obj.approved_at)}"
         elif obj.approved:
@@ -358,7 +358,7 @@ class Criterion:
 def criteria_values(obj: DataDeletionRequest) -> list[Criterion]:
     criteria = [
         ("Type", request_type_label(obj)),
-        ("Team", str(obj.team_id)),
+        ("Project", str(obj.team_id)),
         ("Time range", f"{_when(obj.start_time)} to {_when(obj.end_time)}"),
         ("Events", "All events" if obj.delete_all_events else ", ".join(obj.events)),
         ("Properties", ", ".join(obj.properties)),
@@ -410,7 +410,7 @@ def _backlog_notice(obj: DataDeletionRequest) -> Notice:
         return Notice(text=f"Could not count the events already queued for deletion: {error}")
     return Notice(
         text=f"{backlog.total:,} events are queued for deletion and not deleted yet, "
-        f"{backlog.for_team:,} of them for team {obj.team_id}."
+        f"{backlog.for_team:,} of them for project {obj.team_id}."
     )
 
 
@@ -522,7 +522,7 @@ def _refuse_while_a_property_removal_is_unfinished(
     else:
         messages.error(
             request,
-            f"Property removal {', '.join(unfinished)} on this team started and did not complete. Its run may hold "
+            f"Property removal {', '.join(unfinished)} on this project started and did not complete. Its run may hold "
             "this request's rows in its staged files. Verify again after it completes.",
         )
     return HttpResponse(status=409)
@@ -795,7 +795,7 @@ class DeletionRequestCriteriaPanel(Panel):
         facts = [
             Fact(label=criterion.label, value=criterion.value, mono=True)
             for criterion in criteria_values(obj)
-            if criterion.label not in ("Type", "Team")
+            if criterion.label not in ("Type", "Project")
         ]
         if obj.criteria_updated_at is not None:
             editor = obj.criteria_updated_by.email if obj.criteria_updated_by else "a deleted user"
@@ -838,7 +838,7 @@ class NewDeletionRequestTool(ConsoleTool):
     title = "New deletion request"
     owner = CLICKHOUSE
     group = "Data deletion"
-    description = "Creates a draft request to delete events, or properties from events, of one team."
+    description = "Creates a draft request to delete events, or properties from events, of one project."
 
     def page(self, request: HttpRequest) -> Page:
         return Page(

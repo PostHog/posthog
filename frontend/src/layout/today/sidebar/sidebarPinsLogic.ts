@@ -24,6 +24,14 @@ export function pinTargetKey(target: PinTarget): string {
     return pinKey(target.type, target.ref ?? target.href ?? '')
 }
 
+/** The shortcut behind a pinned row. A row can key on its resolved href while its shortcut stored only a ref. */
+export function pinShortcutId(
+    pin: { key: string; type?: string; ref?: string },
+    pinnedShortcutIds: Map<string, string>
+): string | undefined {
+    return pinnedShortcutIds.get(pin.key) ?? (pin.ref ? pinnedShortcutIds.get(pinKey(pin.type, pin.ref)) : undefined)
+}
+
 /** A chat pins on its task rather than as a shortcut, but its new pin slides in the same way. */
 export function sessionPinKey(sessionId: string): string {
     return pinKey('session', sessionId)

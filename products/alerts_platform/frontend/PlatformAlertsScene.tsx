@@ -1,7 +1,7 @@
 import { useActions, useValues } from 'kea'
 import { useEffect, useMemo, useRef } from 'react'
 
-import { IconChevronRight } from '@posthog/icons'
+import { IconChevronRight, IconClock } from '@posthog/icons'
 import { LemonBanner, LemonButton, LemonTable, LemonTableColumns, LemonTabs, Link, Tooltip } from '@posthog/lemon-ui'
 
 import { NotFound } from 'lib/components/NotFound'
@@ -17,6 +17,7 @@ import { SceneContent } from '~/layout/scenes/components/SceneContent'
 import { SceneTitleSection } from '~/layout/scenes/components/SceneTitleSection'
 
 import { PlatformAlertDestinationIcons } from './PlatformAlertDestinationIcons'
+import { PlatformAlertDrawer } from './PlatformAlertDrawer'
 import {
     PlatformAlertListRow,
     SOURCE_KINDS,
@@ -44,7 +45,8 @@ export const scene: SceneExport = {
 
 function listColumns(
     expandedIds: readonly string[],
-    toggleExpanded: (id: string) => void
+    toggleExpanded: (id: string) => void,
+    openAlert: (id: string) => void
 ): LemonTableColumns<PlatformAlertListRow> {
     return [
         {
@@ -95,7 +97,17 @@ function listColumns(
                         ) : (
                             <span className="w-6 shrink-0" />
                         )}
-                        <Link to={urls.platformAlert(configuration.id)} data-attr="platform-alerts-row-link">
+                        <Link
+                            to={urls.platformAlert(configuration.id)}
+                            onClick={(event) => {
+                                // Cmd and Ctrl never get here, so with shift and alt they all open the full page.
+                                if (!event.shiftKey && !event.altKey) {
+                                    event.preventDefault()
+                                    openAlert(configuration.id)
+                                }
+                            }}
+                            data-attr="platform-alerts-row-link"
+                        >
                             {configuration.name}
                         </Link>
                     </div>
@@ -144,9 +156,12 @@ function listColumns(
             title: 'Interval',
             render: (_, row) =>
                 row.kind === 'group' ? null : (
-                    <Tooltip title={describeSchedule(row.configuration)}>
-                        <span className="border-dotted border-b">{describeInterval(row.configuration)}</span>
-                    </Tooltip>
+                    <span className="inline-flex items-center gap-1">
+                        <IconClock className="shrink-0" />
+                        <Tooltip title={describeSchedule(row.configuration)}>
+                            <span className="border-dotted border-b">{describeInterval(row.configuration)}</span>
+                        </Tooltip>
+                    </span>
                 ),
         },
         {
@@ -172,8 +187,12 @@ export function PlatformAlertsScene(): JSX.Element {
         listRows,
         expandedIds,
     } = useValues(platformAlertsLogic)
-    const { loadConfigurations, setPage, setActiveTab, toggleExpanded } = useActions(platformAlertsLogic)
-    const columns = useMemo(() => listColumns(expandedIds, toggleExpanded), [expandedIds, toggleExpanded])
+    const { loadConfigurations, setPage, setActiveTab, toggleExpanded, setOpenedAlertId } =
+        useActions(platformAlertsLogic)
+    const columns = useMemo(
+        () => listColumns(expandedIds, toggleExpanded, setOpenedAlertId),
+        [expandedIds, toggleExpanded, setOpenedAlertId]
+    )
     // The table's own pagination counts its rows, and an open alert adds a row for each group.
     const alertPagination = usePagination(configurationsPage?.results ?? [], {
         controlled: true,
@@ -223,9 +242,24 @@ export function PlatformAlertsScene(): JSX.Element {
                 loading={configurationsPageLoading || configurationsPage === null}
                 rowKey={(row) => (row.kind === 'group' ? row.group.id : row.configuration.id)}
                 rowClassName={(row) => (row.kind === 'group' ? 'bg-surface-secondary' : null)}
+                onRow={(row) =>
+                    row.kind === 'group'
+                        ? {}
+                        : {
+                              onClick: (event) => {
+                                  const target = event.target as HTMLElement
+                                  // Controls keep their own actions. React also passes up clicks from the
+                                  // menus and modals a row opens, which render outside the row.
+                                  if (event.currentTarget.contains(target) && !target.closest('a, button')) {
+                                      setOpenedAlertId(row.configuration.id)
+                                  }
+                              },
+                          }
+                }
                 emptyState="No alert configurations on the platform for this project yet."
             />
             <PaginationControl {...alertPagination} nouns={['alert', 'alerts']} bordered />
+            <PlatformAlertDrawer />
         </div>
     )
 

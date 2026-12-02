@@ -92,4 +92,60 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "response": "The returned message: its timestamp, result, and raw body.",
         },
     },
+    "agent_run_messages": {
+        "description": "One message an agent run produced, in the AI SDK message format: assistant text, "
+        "reasoning, tool calls, and tool results.",
+        "docs_url": "https://docs.browserbase.com/reference/api/list-run-messages",
+        "columns": {
+            "run_id": "Identifier of the agent run that produced the message.",
+            "id": "Identifier of the message within its run.",
+            "created_at": "Timestamp when the message was produced.",
+            "message": "The AI SDK response message: its role (assistant or tool) and its content, as plain "
+            "text or a list of typed parts.",
+        },
+    },
+    "functions": {
+        "description": "A Browserbase Function deployed to the project.",
+        "docs_url": "https://docs.browserbase.com/reference/api/list-functions",
+        "columns": {
+            "id": "Unique identifier for the function.",
+            "project_id": "Identifier of the project the function belongs to.",
+            "name": "Name of the function.",
+            "created_at": "Timestamp when the function was created.",
+            "updated_at": "Timestamp when the function was last updated.",
+        },
+    },
+    "function_invocations": {
+        "description": "One invocation of a published function version, with its parameters, status, and result.",
+        "docs_url": "https://docs.browserbase.com/reference/api/list-version-invocations",
+        "columns": {
+            "id": "Unique identifier for the invocation.",
+            "project_id": "Identifier of the project the invocation ran in.",
+            "function_id": "Identifier of the function that was invoked.",
+            "version_id": "Identifier of the function version that was invoked.",
+            "session_id": "Identifier of the browser session the invocation ran in.",
+            "region": "Region the invocation ran in.",
+            "params": "Parameters the invocation was called with.",
+            "status": "Current status of the invocation (PENDING, RUNNING, COMPLETED, or FAILED).",
+            "results": "Value the invocation returned, once it has finished.",
+            "created_at": "Timestamp when the invocation was created.",
+            "updated_at": "Timestamp when the invocation was last updated.",
+            "started_at": "Timestamp when the invocation started running.",
+            "ended_at": "Timestamp when the invocation ended.",
+            "expires_at": "Timestamp when the invocation expires.",
+        },
+    },
+    "downloads": {
+        "description": "A file the browser downloaded during a session.",
+        "docs_url": "https://docs.browserbase.com/reference/api/list-downloads",
+        "columns": {
+            "id": "Unique identifier for the download.",
+            "session_id": "Identifier of the session the download belongs to.",
+            "filename": "Name of the downloaded file.",
+            "mime_type": "MIME type of the file.",
+            "size": "File size in bytes.",
+            "checksum": "SHA-256 checksum of the file.",
+            "created_at": "Timestamp when the file was downloaded.",
+        },
+    },
 }

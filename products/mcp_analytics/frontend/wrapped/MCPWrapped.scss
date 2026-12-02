@@ -17,32 +17,6 @@
         z-index: 1;
     }
 
-    // A faint grid of dots, strongest at the top and bottom, behind every card.
-    &::before {
-        position: absolute;
-        inset: 0;
-        z-index: 0;
-        pointer-events: none;
-        content: '';
-        background-image: radial-gradient(rgb(255 255 255 / 16%) 1px, transparent 1.4px);
-        background-size: 16px 16px;
-        mask-image: linear-gradient(180deg, rgb(0 0 0 / 90%) 0%, rgb(0 0 0 / 15%) 45%, rgb(0 0 0 / 60%) 100%);
-    }
-
-    // A soft light behind the hedgehog.
-    &::after {
-        position: absolute;
-        right: -18%;
-        bottom: -16%;
-        z-index: 0;
-        width: 78%;
-        aspect-ratio: 1;
-        pointer-events: none;
-        content: '';
-        background: radial-gradient(circle, rgb(255 255 255 / 42%) 0%, rgb(255 255 255 / 12%) 38%, transparent 68%);
-        border-radius: 50%;
-    }
-
     // The app styles headings with its own text color, which would be unreadable on these grounds.
     h2 {
         color: inherit;
@@ -89,7 +63,7 @@
 // A soft block behind the one figure a story line is about, the way posthog.com marks what matters.
 .MCPWrapped__mark {
     padding: 0.05em 0.25em;
-    font-weight: 700;
+    font-weight: 600;
     background: rgb(255 255 255 / 22%);
     border-radius: 0.3em;
     box-decoration-break: clone;
@@ -204,9 +178,7 @@
     gap: 0.375rem;
     padding-left: 0.375rem;
     color: white;
-
-    // Painted from the border edge, or the gradient repeats under the transparent border at both ends.
-    background: linear-gradient(110deg, var(--wrapped-from), var(--wrapped-to)) border-box;
+    background: var(--wrapped-color);
     border-color: transparent;
     transition: filter 150ms ease;
 
