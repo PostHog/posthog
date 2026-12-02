@@ -17,6 +17,7 @@ from posthog.helpers.impersonation import is_impersonated
 from posthog.models.activity_logging.activity_log import Change, Detail, log_activity
 from posthog.models.user import User
 
+from products.authorization.backend.facade.contracts import Subject
 from products.cdp.backend.internal_events import INTERNAL_EVENT_READ_SCOPES
 from products.cdp.backend.models.hog_functions.utils import humanize_hog_function_type
 
@@ -245,6 +246,17 @@ def _cohort_post_restore(context: RestoreContext, cohort: Any) -> None:
     )
 
 
+def _cohort_pre_restore(context: RestoreContext, cohort: Any) -> None:
+    from posthog.api.cohort import (
+        validate_cohort_restorable,  # noqa: PLC0415 — keeps the cohort API off the import path
+    )
+
+    user = context.user
+    validate_cohort_restorable(
+        cohort, Subject(user_id=user.pk) if isinstance(user, User) and user.pk is not None else None
+    )
+
+
 def _action_post_delete(context: DeletionContext, action: Any) -> None:
     _log_deletion_activity(
         context,
@@ -386,6 +398,7 @@ def register_core_file_system_types() -> None:
         undo_message="Send PATCH /api/projects/@current/cohorts/{id} with deleted=false.",
     )
     register_post_delete_hook("cohort", _cohort_post_delete)
+    register_pre_restore_hook("cohort", _cohort_pre_restore)
     register_post_restore_hook("cohort", _cohort_post_restore)
 
     for hog_type in HOG_FUNCTION_TYPES:

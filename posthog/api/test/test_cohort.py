@@ -59,6 +59,7 @@ from posthog.tasks.calculate_cohort import (
 from posthog.test.db_context_capturing import capture_db_queries
 from posthog.test.persons import create_person
 
+from products.access_control.backend.facade.testing import create_access_control
 from products.access_control.backend.models.access_control import AccessControl
 from products.actions.backend.facade.testing import create_action
 from products.cohorts.backend.models.backfill import CohortBackfillKind, CohortBackfillTrigger
@@ -3709,6 +3710,144 @@ email@example.org,
             response.json().items(),
         )
         self.assertEqual(patch_calculate_cohort.call_count, 0)
+
+    @parameterized.expand(
+        [
+            ("create", "create", False, None),
+            ("create_from_legacy_groups", "create_groups", False, None),
+            ("update_adds_reference", "update", False, None),
+            ("delete_that_adds_reference", "delete", False, None),
+            ("static_cohort_turned_dynamic", "reactivate_static", False, None),
+            ("restore", "restore", False, None),
+            ("rename_resending_unchanged_criteria", "rename", False, 200),
+            ("rename_resending_unchanged_legacy_groups", "rename_groups", False, 200),
+            ("viewable_cohort", "create", True, 201),
+        ]
+    )
+    @patch("django.db.transaction.on_commit", side_effect=lambda func: func())
+    @patch("posthog.api.cohort.report_user_action")
+    @patch("posthog.tasks.calculate_cohort.calculate_cohort_ch.delay")
+    def test_including_a_cohort_requires_view_access(
+        self, _name, save, viewable, expected_status, patch_calculate_cohort, patch_capture, patch_on_commit
+    ):
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL},
+        ]
+        self.organization.save()
+        # A cohort's creator keeps access, so another member creates the included cohort.
+        private = Cohort.objects.create(
+            team=self.team,
+            name="Private cohort",
+            groups=[{"properties": [{"key": "email", "value": "x@example.com", "type": "person"}]}],
+            created_by=self._create_user("cohort-owner@example.com"),
+        )
+        if not viewable:
+            create_access_control(
+                team_id=self.team.id,
+                resource="cohort",
+                resource_id=str(private.pk),
+                access_level="none",
+                organization_member_id=self.organization_membership.id,
+            )
+        filters = {
+            "properties": {
+                "type": "AND",
+                "values": [{"type": "AND", "values": [{"type": "cohort", "key": "id", "value": private.pk}]}],
+            }
+        }
+        cohorts_url = f"/api/projects/{self.team.id}/cohorts"
+
+        if save == "create":
+            response = self.client.post(cohorts_url, data={"name": "cohort A", "filters": filters}, format="json")
+        elif save == "create_groups":
+            groups = [{"properties": [{"type": "cohort", "key": "id", "value": str(private.pk)}]}]
+            response = self.client.post(cohorts_url, data={"name": "cohort A", "groups": groups}, format="json")
+        elif save == "update":
+            cohort_a = Cohort.objects.create(team=self.team, name="cohort A", created_by=self.user)
+            response = self.client.patch(f"{cohorts_url}/{cohort_a.pk}", data={"filters": filters}, format="json")
+        elif save == "delete":
+            cohort_a = Cohort.objects.create(team=self.team, name="cohort A", created_by=self.user)
+            response = self.client.patch(
+                f"{cohorts_url}/{cohort_a.pk}", data={"deleted": True, "filters": filters}, format="json"
+            )
+        elif save == "reactivate_static":
+            cohort_a = Cohort.objects.create(
+                team=self.team, name="cohort A", is_static=True, filters=filters, created_by=self.user
+            )
+            response = self.client.patch(f"{cohorts_url}/{cohort_a.pk}", data={"is_static": False}, format="json")
+        elif save == "rename":
+            cohort_a = Cohort.objects.create(team=self.team, name="cohort A", filters=filters, created_by=self.user)
+            response = self.client.patch(
+                f"{cohorts_url}/{cohort_a.pk}", data={"name": "cohort A, renamed", "filters": filters}, format="json"
+            )
+        elif save == "rename_groups":
+            groups = [{"properties": [{"type": "cohort", "key": "id", "value": str(private.pk)}]}]
+            cohort_a = Cohort.objects.create(team=self.team, name="cohort A", groups=groups, created_by=self.user)
+            response = self.client.patch(
+                f"{cohorts_url}/{cohort_a.pk}", data={"name": "cohort A, renamed", "groups": groups}, format="json"
+            )
+        else:
+            cohort_a = Cohort.objects.create(
+                team=self.team, name="cohort A", deleted=True, filters=filters, created_by=self.user
+            )
+            response = self.client.patch(f"{cohorts_url}/{cohort_a.pk}", data={"deleted": False}, format="json")
+
+        if expected_status is not None:
+            self.assertEqual(response.status_code, expected_status, response.content)
+            return
+        expected_detail = (
+            f"This cohort can't be restored because it includes cohort with id {private.pk}, which you don't have access to."
+            if save == "restore"
+            else f"You don't have access to cohort with id {private.pk}. Choose another cohort or remove this criterion."
+        )
+        self.assertEqual(response.status_code, 400, response.content)
+        self.assertLessEqual(
+            {"type": "validation_error", "code": "cohort_access_denied", "detail": expected_detail}.items(),
+            response.json().items(),
+        )
+        self.assertEqual(patch_calculate_cohort.call_count, 0)
+
+    @patch("posthog.api.cohort.report_user_action")
+    @patch("posthog.tasks.calculate_cohort.calculate_cohort_ch.delay")
+    def test_deleted_cohort_error_hides_name_of_cohort_the_member_cannot_view(
+        self, patch_calculate_cohort, patch_capture
+    ):
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL},
+        ]
+        self.organization.save()
+        private = Cohort.objects.create(
+            team=self.team,
+            name="Private cohort",
+            deleted=True,
+            created_by=self._create_user("cohort-owner@example.com"),
+        )
+        create_access_control(
+            team_id=self.team.id,
+            resource="cohort",
+            resource_id=str(private.pk),
+            access_level="none",
+            organization_member_id=self.organization_membership.id,
+        )
+        filters = {
+            "properties": {
+                "type": "AND",
+                "values": [{"type": "AND", "values": [{"type": "cohort", "key": "id", "value": private.pk}]}],
+            }
+        }
+        cohort_a = Cohort.objects.create(team=self.team, name="cohort A", filters=filters, created_by=self.user)
+
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/cohorts/{cohort_a.pk}",
+            data={"name": "cohort A, renamed", "filters": filters},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 400, response.content)
+        self.assertEqual(
+            response.json()["detail"],
+            f"Cohort with id {private.pk} has been deleted. Choose another cohort or remove this criterion.",
+        )
 
     @parameterized.expand(
         [
@@ -10014,10 +10153,10 @@ class TestCohortRealtimeSwitch(APIBaseTest):
             param("includes_a_cohort_that_is_on_with_no_slot_left", others_on=1, includes="on"),
             # The turn-on after the save refuses a cohort the editor can't edit, and a refusal here would name it.
             param(
-                "includes_a_cohort_past_the_plan_that_the_editor_cannot_view",
+                "includes_a_cohort_past_the_plan_that_the_editor_cannot_edit",
                 includes="off",
                 included_days=15,
-                included_access="none",
+                included_access="viewer",
             ),
             param("window_past_the_plan_of_a_cohort_that_is_off", enabled=False, window_days=15),
             # Migration 0023 turned on the cohorts of teams whose users don't see realtime cohorts.
