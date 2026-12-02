@@ -147,6 +147,11 @@ class TestScrubUrlForLogs(SimpleTestCase):
                 "https://user:123\\abc@example.com/a?page=2",
                 "https://example.com/a?page=2",
             ),
+            (
+                "host_and_port_before_a_backslash_kept",
+                "https://docs.example.com:443\\team@book.example/guide",
+                "https://docs.example.com:443\\team@book.example/guide",
+            ),
             ("slash_in_password", "postgres://u:ab/cd@example.com/db", "postgres://example.com/db"),
             ("question_mark_in_password", "rediss://:pa?ss@example.com", "rediss://example.com"),
             ("hash_in_password", "rediss://:pa#ss@example.com/0", "rediss://example.com/0"),
@@ -852,6 +857,11 @@ class TestScrubUrlForLogs(SimpleTestCase):
                 "ordered_dict_with_credential",
                 OrderedDict({"url": "https://user:pw@example.com/a"}),
                 "OrderedDict({'url': 'https://example.com/a'})",
+            ),
+            (
+                "multi_value_dict_with_credential",
+                MultiValueDict({"next": ["https://user:pw@example.com/a"], "page": ["1", "2"]}),
+                "<MultiValueDict: {'next': ['https://example.com/a'], 'page': ['1', '2']}>",
             ),
         ]
     )

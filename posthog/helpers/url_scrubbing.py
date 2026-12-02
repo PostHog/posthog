@@ -5,6 +5,8 @@ from dataclasses import dataclass
 from typing import Any, TypeVar, cast
 from urllib.parse import ParseResult, SplitResult, quote, unquote, unquote_plus, urlparse, urlsplit
 
+from django.utils.datastructures import MultiValueDict
+
 REDACTED = "[REDACTED]"
 
 _Text = TypeVar("_Text")
@@ -207,7 +209,8 @@ def _scrub_readable_value(value: object, depth: int) -> object:
     if depth <= 0 and isinstance(value, dict | list | tuple):
         return value
     if isinstance(value, dict):
-        keys = [(key, _scrub_log_value(key, 0), item) for key, item in value.items()]
+        pairs = _pairs(value)
+        keys = [(key, _scrub_log_value(key, 0), item) for key, item in pairs]
         kept = {key for key, scrubbed_key, _ in keys if scrubbed_key is key or scrubbed_key == key}
         scrubbed_dict: dict[object, object] = {}
         suffixes: dict[Any, int] = {}
@@ -216,7 +219,7 @@ def _scrub_readable_value(value: object, depth: int) -> object:
                 scrubbed_key = _unique_key(scrubbed_key, lambda name: name in scrubbed_dict or name in kept, suffixes)
             scrubbed_dict[scrubbed_key] = _scrub_log_value(item, depth - 1)
         unchanged = len(scrubbed_dict) == len(value) and all(
-            key in scrubbed_dict and _same(scrubbed_dict[key], item) for key, item in value.items()
+            key in scrubbed_dict and _same(scrubbed_dict[key], item) for key, item in pairs
         )
         if unchanged:
             return value
@@ -237,10 +240,17 @@ def _scrub_readable_value(value: object, depth: int) -> object:
 def _rebuilt(kind: type, items: dict[object, object]) -> object:
     try:
         rebuilt = kind(items)
-        same_values = len(rebuilt) == len(items) and all(rebuilt[key] is item for key, item in items.items())
+        rebuilt_items = dict(_pairs(rebuilt))
+        same_values = len(rebuilt_items) == len(items) and all(
+            key in rebuilt_items and rebuilt_items[key] is item for key, item in items.items()
+        )
     except Exception:
         return items
     return rebuilt if same_values else items
+
+
+def _pairs(mapping: dict) -> list[tuple[Any, Any]]:
+    return list(mapping.lists() if isinstance(mapping, MultiValueDict) else mapping.items())
 
 
 def _same(scrubbed: object, original: object) -> bool:
@@ -369,7 +379,9 @@ def _strip_user_info(text: str, in_text: bool) -> str:
     start, special = authority
     end = _delimiter_after(text, start, special)
     at = text.rfind("@", start, end)
-    if at < 0 and (_has_invalid_port(text[start:end]) or text.startswith("\\", end)):
+    if at < 0 and (
+        _has_invalid_port(text[start:end]) or (text.startswith("\\", end) and not _names_a_host(text[start:end]))
+    ):
         following = text.find("@", end)
         fragment = text.find("#", end + 1)
         joined = following >= 0 and _JOINED_URL.search(text, start, following) is not None
@@ -385,6 +397,11 @@ def _strip_user_info(text: str, in_text: bool) -> str:
     if at < 0 or (in_text and _quote_in_user(text, start, at)):
         return text
     return text[:start] + text[at + 1 :]
+
+
+def _names_a_host(authority: str) -> bool:
+    host = authority.partition(":")[0].lower()
+    return authority.startswith("[") or "." in host or host == "localhost"
 
 
 def _quote_in_user(text: str, start: int, at: int) -> bool:
