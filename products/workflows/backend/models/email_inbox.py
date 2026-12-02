@@ -8,7 +8,8 @@ from posthog.models.utils import UUIDModel
 
 
 def generate_local_part() -> str:
-    return secrets.token_hex(6)
+    # The address is the only thing that lets mail in, so it must be unguessable.
+    return secrets.token_hex(16)
 
 
 class EmailInbox(TeamScopedRootMixin, UUIDModel):
