@@ -608,6 +608,20 @@ def flag_version_conflict_message(sent_version: int, current_version: int) -> st
     )
 
 
+def flag_edit_conflict_message(last_modified_by: User | None, editor: Any) -> str:
+    next_step = "Load the latest version and save again."
+    if last_modified_by is None:
+        return f"This feature flag changed since you started editing it. {next_step}"
+    # One account also writes through other tabs, PostHog AI, the API, and linked experiments and
+    # surveys, so its own email read back to it does not say where the newer change came from.
+    if last_modified_by.pk == getattr(editor, "pk", None):
+        return (
+            "Your account changed this feature flag since you started editing it, from another tab, "
+            f"PostHog AI, the API, or a linked experiment or survey. {next_step}"
+        )
+    return f"{last_modified_by.email} changed this feature flag since you started editing it. {next_step}"
+
+
 def find_dependent_flags(flag_to_check: FeatureFlag) -> list[FeatureFlag]:
     """Find all active flags that depend on the given flag via flag-type filter properties."""
     return list(
@@ -3019,9 +3033,7 @@ class FeatureFlagSerializer(
                         original_flag,
                     )
                     if len(conflicting_changes) > 0:
-                        raise Conflict(
-                            f"The feature flag was updated by {locked_instance.last_modified_by.email if locked_instance.last_modified_by else 'another user'} since you started editing it. Please refresh and try again."
-                        )
+                        raise Conflict(flag_edit_conflict_message(locked_instance.last_modified_by, request.user))
                     validated_data = self._discard_unchanged_stale_fields(validated_data, original_flag)
 
                 if not self._v2_write:

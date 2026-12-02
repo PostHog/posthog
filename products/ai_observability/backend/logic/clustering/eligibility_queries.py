@@ -19,10 +19,16 @@ def _skipped_clustering_team_ids() -> frozenset[int]:
     return frozenset(skipped)
 
 
-def eligible_clustering_team_ids(team_ids: list[int] | None = None) -> set[int]:
-    configs = ClusteringConfig.objects.filter(
-        enabled=True, team__organization__is_ai_data_processing_approved=True
-    ).exclude(team_id__in=_skipped_clustering_team_ids())
+def load_clustering_enabled_team_ids(team_ids: list[int] | None = None) -> set[int]:
+    """The projects with clustering on whose organization approved AI data processing. Reads the database only, so a
+    user request can call it."""
+    configs = ClusteringConfig.objects.filter(enabled=True, team__organization__is_ai_data_processing_approved=True)
     if team_ids is not None:
         configs = configs.filter(team_id__in=team_ids)
     return set(configs.values_list("team_id", flat=True))
+
+
+def eligible_clustering_team_ids(team_ids: list[int] | None = None) -> set[int]:
+    """The projects the clustering scheduler runs: those with clustering enabled, less the ones its feature flag skips.
+    Reads the flag, so only the scheduler and its jobs call it."""
+    return load_clustering_enabled_team_ids(team_ids) - _skipped_clustering_team_ids()
