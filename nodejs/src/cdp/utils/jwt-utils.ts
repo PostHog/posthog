@@ -30,6 +30,8 @@ export enum PosthogJwtAudience {
     CONVERSATIONS_TICKETS = 'posthog:conversations:tickets',
     // Must match PosthogJwtAudience.CUSTOMER_ANALYTICS_ACCOUNTS in posthog/jwt.py exactly.
     CUSTOMER_ANALYTICS_ACCOUNTS = 'posthog:customer_analytics:accounts',
+    // Must match PosthogJwtAudience.CDP_LIQUID_VALIDATE in posthog/jwt.py exactly.
+    CDP_LIQUID_VALIDATE = 'posthog:cdp:liquid_validate',
 }
 
 export class JWT {

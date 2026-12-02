@@ -18,6 +18,7 @@ function makeMockOwner(id: number, firstName: string, lastName: string): UserBas
         last_name: lastName,
         email: `${firstName.toLowerCase()}@example.com`,
         is_email_verified: true,
+        type: 'human',
         hedgehog_config: null,
     }
 }
@@ -33,6 +34,7 @@ function makeMockScout(overrides: MockScoutOverrides): SignalScoutConfigApi {
     return {
         scout_origin: 'canonical',
         scout_role: 'specialist',
+        run_billing: 'billed',
         owners: [],
         enabled: true,
         status: 'active',
@@ -248,6 +250,7 @@ export const mockLargeScoutFleet: SignalScoutConfigApi[] = [
         skill_name: 'signals-scout-inbox-validation',
         description: 'whether the fixes shipped from this inbox actually held',
         scout_role: 'operational',
+        run_billing: 'included',
         auto_pause_exempt: true,
         run_interval_minutes: 60,
         last_run_at: '2026-06-10T23:00:00Z',
