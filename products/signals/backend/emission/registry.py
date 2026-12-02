@@ -10,9 +10,10 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from posthog.dataclasses import frozen
 
-from products.signals.backend.github_recovery import SIGNAL_BACKLOG_WINDOW
 from products.warehouse_sources.backend.facade.sources import github_split_schema_name
 from products.warehouse_sources.backend.facade.types import ExternalDataSourceType
+
+from ..github_recovery import SIGNAL_BACKLOG_WINDOW
 
 
 class InternalSourceType(str, enum.Enum):
