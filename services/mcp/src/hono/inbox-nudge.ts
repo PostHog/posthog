@@ -1,7 +1,6 @@
+import { INBOX_LIST_TOOL } from '@/lib/constants'
 import { type CustomerSurfaceInput, isCustomerFacingSurface } from '@/lib/event-source'
 import type { FlagValue } from '@/lib/posthog/flags'
-
-export const INBOX_LIST_TOOL = 'inbox-reports-list'
 
 export interface InboxNudgeInput {
     flag: FlagValue

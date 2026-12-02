@@ -3,6 +3,7 @@ import type { Tool as McpTool } from '@modelcontextprotocol/sdk/types.js'
 
 import { hasScope } from '@/lib/api'
 import { isPostHogCodeConsumer } from '@/lib/client-detection'
+import { INBOX_LIST_TOOL } from '@/lib/constants'
 import { nameExecRead, type QueryToolInfo } from '@/lib/instructions'
 import {
     HOGQL_GUIDE_ID,
@@ -37,7 +38,7 @@ import { getToolDefinition } from '@/tools/toolDefinitions'
 
 import { trackSkillInvoked } from './analytics'
 import { MCP_EXEC_SKILLS_FEATURE_FLAG, MCP_INBOX_FIRST_FLAG, MCP_SELF_DRIVING_NUDGE_FLAG } from './constants'
-import { INBOX_LIST_TOOL, isInboxNudgeShown } from './inbox-nudge'
+import { isInboxNudgeShown } from './inbox-nudge'
 import { getEffectiveMCPClientContext } from './mcp-context'
 import type { ResolvedState } from './request-state-resolver'
 import { toMcpInputSchema } from './tool-catalog'
