@@ -1,5 +1,5 @@
 version: 1
 owners: []
 rules:
-    - match: ['/activityDescriptions.tsx', '/activityDescriptions.test.tsx']
+    - match: '/activityDescriptions.test.tsx'
       owners: team-platform-features
