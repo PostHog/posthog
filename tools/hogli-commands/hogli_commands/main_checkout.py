@@ -180,10 +180,14 @@ def install_dependencies(root: Path) -> bool:
     # flox's on-activate script runs uv sync and pnpm install, the same path a new checkout takes.
     if shutil.which("flox") is None:
         return False
+    # The watcher starts inside an activated environment. Dropping its FLOX_* markers makes this a
+    # fresh activation, so the parent's activation state cannot decide whether on-activate runs.
+    env = {key: value for key, value in os.environ.items() if not key.startswith(("FLOX_", "_FLOX"))}
     try:
         result = subprocess.run(
             ["flox", "activate", "-d", str(root), "--", "true"],
             cwd=root,
+            env=env,
             capture_output=True,
             timeout=INSTALL_TIMEOUT_SECONDS,
             check=False,
