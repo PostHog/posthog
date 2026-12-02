@@ -125,5 +125,4 @@ Create an API key in SafeBase with the `accounts:view` scope. The source only re
             team_id=inputs.team_id,
             job_id=inputs.job_id,
             resumable_source_manager=resumable_source_manager,
-            logger=inputs.logger,
         )
